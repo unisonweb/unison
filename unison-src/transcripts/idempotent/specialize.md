@@ -780,9 +780,10 @@ scratch/main> add
           10
 ```
 
-Where the handled code isn't all known, a known handler is fused away (below). An
-interpreter that aborts on subtraction below zero, around a loop, becomes a loop that
-returns an abort as a value, with no handler and no requests left:
+Where the handled code isn't all known, a known handler is fused away (below), unless it
+gains nothing by it. A handler that never resumes, around a recursion that isn't a tail call,
+is kept as it is: the interpreter that aborts on subtraction below zero becomes an ordinary
+recursive function that makes a real `abort` request, under the real handler:
 
 ``` unison
 ability Abort where
@@ -862,7 +863,7 @@ scratch/main> add
           --       { a }            -> Some a
           --       { abort _ -> _ } -> None))
           --   [IfZero Arg (Num 1) (Mul Arg (Call 0 (Sub Arg (Num 1))))]
-          runA.specialized#00in8j2jbd prog x =
+          runA.specialized#01h9qsuug4 prog x =
             evalA' x1 =
               lit = 0
               v1 = Nat.eq x1 lit
@@ -870,34 +871,25 @@ scratch/main> add
                 false ->
                   lit1 = 1
                   v2 = Nat.lt x1 lit1
-                  match v2 with
-                    false ->
-                      lit2 = 1
-                      r2 = x1 Nat.- lit2
-                      r3 = evalA' r2
-                      match r3 with
-                        Right p1 ->
-                          match p1 with
-                            Cons r4 rest1 ->
-                              r5 = x1 Nat.* r4
-                              nil = ()
-                              p2 = Cons r5 nil
-                              Right p2
-                        Left done1 -> Left done1
-                    _ ->
-                      con = None
-                      Left con
-                _ ->
-                  lit3 = 1
-                  nil1 = ()
-                  p3 = Cons lit3 nil1
-                  Right p3
-            r = evalA' x
-            match r with
-              Right p ->
-                match p with
-                  Cons r1 rest -> Some r1
-              Left done -> done
+                  v3 =
+                    match v2 with
+                      false ->
+                        lit2 = 1
+                        x1 Nat.- lit2
+                      _ -> abort x1
+                  v4 = evalA' v3
+                  x1 Nat.* v4
+                _ -> 1
+            fn v5 =
+              match v5 with
+                {abort p1} ->
+                  cont1 = shift {Abort}
+                  None
+                {a} -> Some a
+            clo = partialApply fn
+            handle {Abort}
+              evalA' x
+            with clo
           """
 ```
 
@@ -1027,7 +1019,7 @@ scratch/main> add
           """
 ```
 
-Around a loop, the state is passed to the loop and returned from it:
+Around a loop, the state is passed to the loop, which returns what the `handle` gives:
 
 ``` unison
 > specialize (s n -> runSt s do count n) 0 4
@@ -1047,7 +1039,7 @@ Around a loop, the state is passed to the loop and returned from it:
           ⧩
           """
           -- specialize (s n -> runSt s do count n) 0
-          #ebblk9csf5$Lambda0.specialized#01dbee1gph s n =
+          #ebblk9csf5$Lambda0.specialized#02irudi1b1 s n =
             count' n1 v4 =
               lit2 = 0
               v5 = Nat.eq n1 lit2
@@ -1057,9 +1049,7 @@ Around a loop, the state is passed to the loop and returned from it:
                   lit3 = 1
                   v7 = n1 Nat.- lit3
                   count' v7 v6
-                _ ->
-                  p1 = (v4, v4)
-                  Right p1
+                _ -> v4
             lit = 0
             v1 = Nat.eq n lit
             match v1 with
@@ -1067,24 +1057,16 @@ Around a loop, the state is passed to the loop and returned from it:
                 v2 = s Nat.+ n
                 lit1 = 1
                 v3 = n Nat.- lit1
-                r = count' v3 v2
-                match r with
-                  Right p ->
-                    match p with
-                      Cons r1 rest ->
-                        match rest with
-                          Cons s1 rest1 -> r1
-                  Left done -> done
+                count' v3 v2
               _ -> s
           """
 ```
 
 A call of an unknown function in a fused handler's scope could perform its requests unseen.
 The call is made under a real handler made of the fused handler's cases, the bridge. It takes
-the state and gives it back with the call's result, so the code around the call stays fused:
-the first `St.get` is the state itself, and the last one is the state the bridge gave back.
-A handler whose cases do more than resume as their last act (one that resumes twice, say)
-has no such bridge, and stays as it is around its body:
+the state, and what follows the call as a closure, which it calls with the call's result and
+the state once the call is over. So the code around the call stays fused: the first `St.get`
+is the state itself, and the last one is the state the bridge passed on.
 
 ``` unison
 > specialize (s f -> runSt s do St.put (f St.get) ; St.get) 3 (x -> x Nat.* 2)
@@ -1109,37 +1091,29 @@ has no such bridge, and stays as it is around its body:
           --       use St get
           --       put (f get)
           --       get) 3
-          #3g43jqq72r$Lambda0.specialized#02t02bvenp s f =
-            bridge' general request =
+          #3g43jqq72r$Lambda0.specialized#003ihf5qle s f =
+            resume r s1 = r
+            bridge' general k1 request =
               match request with
                 {St.get} ->
                   cont1 = shift {St}
-                  bridge1 = partialApply bridge' general
+                  bridge1 = partialApply bridge' general k1
                   handle {St}
                     cont1 general
                   with bridge1
                 {put s'} ->
                   cont2 = shift {St}
                   con = ()
-                  bridge2 = partialApply bridge' s'
+                  bridge2 = partialApply bridge' s' k1
                   handle {St}
                     cont2 con
                   with bridge2
-                {r2} ->
-                  p1 = (r2, general)
-                  Right p1
-            bridge = partialApply bridge' s
-            r =
-              handle {St}
-                f s
-              with bridge
-            match r with
-              Right p ->
-                match p with
-                  Cons r1 rest ->
-                    match rest with
-                      Cons s1 rest1 -> r1
-              Left done -> done
+                {r1} -> k1 r1 general
+            k = partialApply resume
+            bridge = partialApply bridge' s k
+            handle {St}
+              f s
+            with bridge
           """
 ```
 
@@ -1198,7 +1172,7 @@ doubling n =
            (473, 473)
 ```
 
-A handler's pure case can use the state, and gets the state the loop gave back:
+A handler's pure case can use the state, and gets the state the loop ended with:
 
 ``` unison
 runSt2 : Nat -> '{St} a -> (a, Nat)
@@ -1247,10 +1221,11 @@ scratch/main> add
           ((7, 10), (7, 10))
 ```
 
-A loop passes the handler's state when every case that resumes re-installs the handler as
-its last act. Under a handler whose case does more with what the resumption gives back, or
-resumes twice, the loop becomes a function that takes the rest of the body as a parameter
-and gives the `handle`'s value:
+A loop under a fused handler is a function that is passed the handler's state and gives the
+`handle`'s value. When the recursive call isn't the last thing in the handler's body, what
+follows it is passed too, as a closure, and the function calls it with its result. Here the
+handler's case does more with what the resumption gives back, and that work stays where it
+is, after the call:
 
 ``` unison
 ability Tick where
@@ -1329,121 +1304,162 @@ scratch/main> add
           ⧩
           """
           -- specialize (z n -> runTick do ticks (z Nat.+ n)) 0
-          #uhua17h7qj$Lambda0.specialized#01m43b0094 z n =
-            resume r =
-              lit = 0
-              (lit, r)
-            ticks' n1 k1 =
-              lit1 = 0
-              v2 = Nat.eq n1 lit1
-              match v2 with
+          #uhua17h7qj$Lambda0.specialized#01un7ov1nt z n =
+            resume n2 r =
+              r1 = r Nat.+ n2
+              lit5 = 0
+              (lit5, r1)
+            ticks' n3 k1 =
+              lit6 = 0
+              v5 = Nat.eq n3 lit6
+              match v5 with
                 false ->
-                  lit2 = 1
-                  v3 = n1 Nat.- lit2
-                  k2 = partialApply resume1 n1 k1
-                  r1 = ticks' v3 k2
-                  match r1 with
-                    Cons n2 p1 ->
-                      match p1 with
-                        Cons a p2 ->
-                          match p2 with
+                  lit7 = 1
+                  v6 = n3 Nat.- lit7
+                  k2 = partialApply resume1 n3 k1
+                  p4 = ticks' v6 k2
+                  match p4 with
+                    Cons n4 p5 ->
+                      match p5 with
+                        Cons a1 p6 ->
+                          match p6 with
                             () ->
-                              lit3 = 1
-                              v4 = n2 Nat.+ lit3
-                              (v4, a)
+                              lit8 = 1
+                              v7 = n4 Nat.+ lit8
+                              (v7, a1)
                 _ ->
-                  lit4 = 0
-                  k1 lit4
-            resume1 n1 k1 r2 =
-              r3 = r2 Nat.+ n1
+                  lit9 = 0
+                  k1 lit9
+            resume1 n3 k1 r2 =
+              r3 = r2 Nat.+ n3
               k1 r3
             v1 = z Nat.+ n
-            k = partialApply resume
-            ticks' v1 k
+            lit = 0
+            v2 = Nat.eq v1 lit
+            match v2 with
+              false ->
+                lit1 = 1
+                v3 = v1 Nat.- lit1
+                k = partialApply resume v1
+                p1 = ticks' v3 k
+                match p1 with
+                  Cons n1 p2 ->
+                    match p2 with
+                      Cons a p3 ->
+                        match p3 with
+                          () ->
+                            lit2 = 1
+                            v4 = n1 Nat.+ lit2
+                            (v4, a)
+              _ ->
+                lit3 = 0
+                lit4 = 0
+                (lit3, lit4)
+          
+          #uhua17h7qj$Lambda0.specialized#01un7ov1nt#return z n =
+            v1 = z Nat.+ n
+            lit = 0
+            v2 = Nat.eq v1 lit
+            match v2 with
+              false ->
+                lit1 = 1
+                v3 = v1 Nat.- lit1
+                k = partialApply resume v1
+                p1 = ticks' v3 k
+                match p1 with
+                  Cons n1 p2 ->
+                    match p2 with
+                      Cons a p3 ->
+                        match p3 with
+                          () ->
+                            lit2 = 1
+                            v4 = n1 Nat.+ lit2
+                            yield (# v4, a #)
+              _ ->
+                lit3 = 0
+                lit4 = 0
+                yield (# lit3, lit4 #)
           """
 
     4 | > runtime.ir (specialize (z n -> allOf do coins z n) 0)
           ⧩
           """
           -- specialize (z n -> allOf do coins z n) 0
-          #2db5t71k7e$Lambda0.specialized#00ds2apkr1 z n =
-            resume z n r2 =
-              match r2 with
+          #2db5t71k7e$Lambda0.specialized#01g03pfoug z c n =
+            resume z n r =
+              match r with
                 false ->
                   lit1 = 1
-                  v2 = n Nat.- lit1
-                  k = partialApply resume1
+                  v4 = n Nat.- lit1
                   lit2 = 0
-                  v3 = Nat.eq v2 lit2
-                  match v3 with
-                    false ->
-                      con2 = true
-                      r3 = resume2 z v2 k con2
-                      con3 = false
-                      r4 = resume2 z v2 k con3
-                      r3 List.++ r4
-                    _ -> k z
-                _ ->
-                  r5 = z Nat.+ n
-                  lit3 = 1
-                  v4 = n Nat.- lit3
-                  k1 = partialApply resume1
-                  lit4 = 0
-                  v5 = Nat.eq v4 lit4
+                  v5 = Nat.eq v4 lit2
                   match v5 with
                     false ->
+                      con2 = true
+                      v6 = resume1 z v4 con2
+                      con3 = false
+                      v7 = resume1 z v4 con3
+                      v6 List.++ v7
+                    _ -> List.empty z
+                _ ->
+                  r1 = z Nat.+ n
+                  lit3 = 1
+                  v8 = n Nat.- lit3
+                  lit4 = 0
+                  v9 = Nat.eq v8 lit4
+                  match v9 with
+                    false ->
                       con4 = true
-                      r6 = resume2 r5 v4 k1 con4
+                      v10 = resume1 r1 v8 con4
                       con5 = false
-                      r7 = resume2 r5 v4 k1 con5
-                      r6 List.++ r7
-                    _ -> k1 r5
-            resume1 r8 = List.empty r8
-            -- calling convention: acc:UN n1:BX k2:BX r9:BX
-            resume2 acc n1 k2 r9 =
-              match r9 with
+                      v11 = resume1 r1 v8 con5
+                      v10 List.++ v11
+                    _ -> List.empty r1
+            -- calling convention: acc:UN n1:BX r2:BX
+            resume1 acc n1 r2 =
+              match r2 with
                 false ->
                   lit5 = 1
-                  v6 = n1 Nat.- lit5
+                  v12 = n1 Nat.- lit5
                   lit2 = 0
-                  v3 = Nat.eq v6 lit2
-                  match v3 with
+                  v5 = Nat.eq v12 lit2
+                  match v5 with
                     false ->
                       con2 = true
-                      r3 = resume2 acc v6 k2 con2
+                      v6 = resume1 acc v12 con2
                       con3 = false
-                      r4 = resume2 acc v6 k2 con3
-                      r3 List.++ r4
-                    _ -> k2 acc
+                      v7 = resume1 acc v12 con3
+                      v6 List.++ v7
+                    _ -> List.empty acc
                 _ ->
-                  r10 = acc Nat.+ n1
-                  lit6 = 1
-                  v7 = n1 Nat.- lit6
-                  lit7 = 0
-                  v8 = Nat.eq v7 lit7
-                  match v8 with
+                  r3 = acc Nat.+ n1
+                  lit3 = 1
+                  v8 = n1 Nat.- lit3
+                  lit4 = 0
+                  v9 = Nat.eq v8 lit4
+                  match v9 with
                     false ->
-                      con6 = true
-                      r11 = resume2 r10 v7 k2 con6
-                      con = false
-                      r = resume2 r10 v7 k2 con
-                      r11 List.++ r
-                    _ -> k2 r10
+                      con4 = true
+                      v10 = resume1 r3 v8 con4
+                      con5 = false
+                      v11 = resume1 r3 v8 con5
+                      v10 List.++ v11
+                    _ -> List.empty r3
             lit = 0
             v1 = Nat.eq n lit
             match v1 with
               false ->
                 con = true
-                r = resume z n con
+                v2 = resume z n con
                 con1 = false
-                r1 = resume z n con1
-                r List.++ r1
-              _ -> List.empty z
+                v3 = resume z n con1
+                v2 List.++ v3
+              _ -> c
           """
 ```
 
-A continuation that is resumed twice, or needed in another function, is made a residual
-function of the request's result and the handler's state, and resuming it is a call:
+A continuation that is resumed twice is made a residual function of the request's result and
+the handler's state, and resuming it is a call:
 
 ``` unison
 twoTicks : Nat ->{Tick} Nat
@@ -1501,38 +1517,167 @@ scratch/main> add
           """
           -- specialize (z n -> allOf do twoFlips (z Nat.+ n)) 0
           #dhlrbln58n$Lambda1.specialized#03ojsrodg9 z n =
-            resume v1 r2 =
-              match r2 with
+            resume v1 r =
+              match r with
                 false ->
                   lit = 0
                   con2 = true
-                  r3 = resume1 lit con2
+                  v4 = resume1 lit con2
                   con3 = false
-                  r4 = resume1 lit con3
-                  r3 List.++ r4
+                  v5 = resume1 lit con3
+                  v4 List.++ v5
                 _ ->
-                  con4 = true
-                  r5 = resume1 v1 con4
-                  con5 = false
-                  r6 = resume1 v1 con5
-                  r5 List.++ r6
-            -- calling convention: n1:UN r7:BX
-            resume1 n1 r7 =
-              match r7 with
+                  con = true
+                  v2 = resume1 v1 con
+                  con1 = false
+                  v3 = resume1 v1 con1
+                  v2 List.++ v3
+            -- calling convention: n1:UN r1:BX
+            resume1 n1 r1 =
+              match r1 with
                 false ->
                   lit1 = 20
-                  r8 = n1 Nat.+ lit1
-                  List.empty r8
+                  r2 = n1 Nat.+ lit1
+                  List.empty r2
                 _ ->
                   lit2 = 10
-                  r9 = n1 Nat.+ lit2
-                  List.empty r9
+                  r3 = n1 Nat.+ lit2
+                  List.empty r3
             v1 = z Nat.+ n
             con = true
-            r = resume v1 con
+            v2 = resume v1 con
             con1 = false
-            r1 = resume v1 con1
-            r List.++ r1
+            v3 = resume v1 con1
+            v2 List.++ v3
+          """
+```
+
+A loop under two handlers is passed the state of both. Here the inner handler's case goes on
+after resuming, so what it left waiting between the two handlers is passed as a closure:
+
+``` unison
+stIn : Nat -> '{g, St} a ->{g} a
+stIn s p =
+  go s = cases
+    { a } -> a
+    { St.get -> k } -> handle k s with go s
+    { St.put s' -> k } -> handle k () with go s'
+  handle p () with go s
+
+tickIn : '{g, Tick} a ->{g} (Nat, a)
+tickIn p =
+  go = cases
+    { a } -> (0, a)
+    { tick -> k } -> match handle k () with go with
+      (n, a) -> (n Nat.+ 1, a)
+  handle p () with go
+
+both : Nat ->{St, Tick} Nat
+both n = if Nat.eq n 0 then St.get else
+  tick
+  St.put (St.get Nat.+ n)
+  both (n Nat.- 1) Nat.+ 1
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + both   : Nat ->{Tick, St} Nat
+  + stIn   : Nat -> '{g, St} a ->{g} a
+  + tickIn : '{g, Tick} a ->{g} (Nat, a)
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> add
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
+  Done.
+```
+
+``` unison
+> (stIn 3 do tickIn do both 5, specialize (s n -> stIn s do tickIn do both n) 3 5)
+> (tickIn do stIn 3 do both 5, specialize (s n -> tickIn do stIn s do both n) 3 5)
+> runtime.ir (specialize (s n -> stIn s do tickIn do both n) 3)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > (stIn 3 do tickIn do both 5, specialize (s n -> stIn s do tickIn do both n) 3 5)
+          ⧩
+          ((5, 23), (5, 23))
+
+    2 | > (tickIn do stIn 3 do both 5, specialize (s n -> tickIn do stIn s do both n) 3 5)
+          ⧩
+          ((5, 23), (5, 23))
+
+    3 | > runtime.ir (specialize (s n -> stIn s do tickIn do both n) 3)
+          ⧩
+          """
+          -- specialize (s n -> stIn s do tickIn do both n) 3
+          #mghdsg3dj8$Lambda1.specialized#008m008j2j s n =
+            resume r s1 =
+              match r with
+                Cons n1 p1 ->
+                  match p1 with
+                    Cons a p2 ->
+                      match p2 with
+                        () ->
+                          lit3 = 1
+                          v4 = n1 Nat.+ lit3
+                          (v4, a)
+            resume1 r1 s2 k2 =
+              lit4 = 1
+              r2 = r1 Nat.+ lit4
+              lit5 = 0
+              con6 = (lit5, r2)
+              k2 con6 s2
+            both' n2 v5 k3 k4 =
+              lit6 = 0
+              v6 = Nat.eq n2 lit6
+              match v6 with
+                false ->
+                  v7 = v5 Nat.+ n2
+                  lit7 = 1
+                  v8 = n2 Nat.- lit7
+                  k5 = partialApply resume3 k3
+                  k6 = partialApply resume2 k4
+                  both' v8 v7 k5 k6
+                _ -> k3 v5 v5 k4
+            resume2 k4 r3 s3 =
+              match r3 with
+                Cons n3 p3 ->
+                  match p3 with
+                    Cons a1 p4 ->
+                      match p4 with
+                        () ->
+                          lit8 = 1
+                          v9 = n3 Nat.+ lit8
+                          con9 = (v9, a1)
+                          k4 con9 s3
+            resume3 k3 r4 s4 k7 =
+              lit9 = 1
+              r5 = r4 Nat.+ lit9
+              k3 r5 s4 k7
+            lit = 0
+            v1 = Nat.eq n lit
+            match v1 with
+              false ->
+                v2 = s Nat.+ n
+                lit1 = 1
+                v3 = n Nat.- lit1
+                k = partialApply resume1
+                k1 = partialApply resume
+                both' v3 v2 k k1
+              _ ->
+                lit2 = 0
+                (lit2, s)
           """
 ```
 

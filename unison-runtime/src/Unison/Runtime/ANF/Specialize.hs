@@ -216,10 +216,10 @@ fullyKnown = \case
 -- | The key of a residual function: the function, and what is known of
 -- its arguments, with each unknown one a hole.
 --
--- With how the function is called: 0 as it is; above 1, under fused
+-- With how the function is called: 0 as it is; above 4, under fused
 -- handlers whose states it is passed, giving the outermost @handle@'s
 -- value, the number saying which of them it has a continuation parameter
--- for ('residualFnAs'); 4 a bridge. And with the abilities of those
+-- for ('residualFnAs'); 3 and 4 a bridge. And with the abilities of those
 -- handlers.
 --
 -- And with the abilities of the fused handlers out of reach (outside a

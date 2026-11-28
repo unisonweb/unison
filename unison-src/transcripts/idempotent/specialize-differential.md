@@ -701,7 +701,7 @@ scratch/main> run regressions
 
 scratch/main> run checkLoopSeeds
 
-  Report [] 0 10 20
+  Report [] 0 3 27
 
 scratch/main> run checkLoops
 
