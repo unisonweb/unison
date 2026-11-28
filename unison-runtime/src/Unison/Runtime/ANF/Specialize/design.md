@@ -178,26 +178,26 @@ The partial evaluator is one recursive function, `partialEval`, over the runtime
 ```haskell
 type Term = ANormal Reference Symbol
 
-partialEval :: SpecEnv -> SpecLimits -> E -> Term -> K -> M Term
-partialEval env lim e t k =
-  tick lim k >> case t of
+partialEval :: E -> Term -> K -> M Term
+partialEval e t k =
+  tick k >> case t of
     TVar v -> ret k (look e v)
     TLets _ [v] [m] bn bo -> do
       fid <- newId
-      partialEval env lim e bn (push (FLet fid m v e bo) k)
-    TMatch v br -> match env lim e v br k
+      partialEval e bn (push (FLet fid m v e bo) k)
+    TMatch v br -> match e v br k
     TCon r tg as -> ret k (Con r tg (map (look e) as))
-    TApp (FVar f) as -> call env lim e (look e f) (map (look e) as) k
-    TApp (FPrim p) as -> prim env e p (map (look e) as) k
-    TApp (FReq r t) as -> request env lim e r t (map (look e) as) k
-    THnd rs h Nothing body -> handler env lim e t rs h body k
+    TApp (FVar f) as -> call e (look e f) (map (look e) as) k
+    TApp (FPrim p) as -> prim e p (map (look e) as) k
+    TApp (FReq r t) as -> request e r t (map (look e) as) k
+    THnd rs h Nothing body -> handler e t rs h body k
     ...
-    _ -> opaque env e t k
+    _ -> opaque e t k
 ```
 
 - **`E`** is the environment: each variable's `Abs`.
 - **`K`** is the continuation: where the partially evaluated result (of type `Abs`) goes. It is a stack of frames, each one something waiting for a value, such as the rest of a `let` (`FLet`). `ret k a` gives a value to the innermost frame.
-- **`M`** is a state monad over `IO`: fresh names, the functions generated so far, and budgets.
+- **`M`** is a reader over a state monad over `IO`. The reader holds what never changes during a specialization: what the runtime provides (`SpecEnv`) and the limits. The state holds fresh names, the functions generated so far, and how much of each budget is used.
 - **The result**, the `M Term`, is not the residual code for that value: it is the residual code for this term *and everything after it*.
 
 ### Matches on known values disappear; matches on unknown values refine what is known in each arm
@@ -205,10 +205,10 @@ partialEval env lim e t k =
 A match on something known picks its arm in partialEval, and the match disappears:
 
 ```haskell
-match env lim e v br k = case (look e v, br) of
+match e v br k = case (look e v, br) of
   (Con _ t fs, MatchData _ cs df)
     | Just (_, ABTN.TAbss vs body) <- EC.lookup t cs ->
-        partialEval env lim (foldr (uncurry bind) e (zip vs fs)) body k
+        partialEval (foldr (uncurry bind) e (zip vs fs)) body k
   ...
   _ -> dynamic
 ```
@@ -784,7 +784,7 @@ data GiveUp = GiveUp String           -- abandon this specialization
 Here's what this looks like in code, with the rollback logic:
 
 ```haskell
-liftIO (try (runStateT attempt s0)) >>= \case
+attemptFrom s0 attempt >>= \case
   Right (code, s1) -> put s1 >> pure code
   Left (Escape i why)
     | i == fid -> do
