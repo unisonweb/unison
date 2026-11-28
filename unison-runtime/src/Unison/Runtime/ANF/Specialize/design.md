@@ -555,8 +555,6 @@ after.specialized#03n7p8vu1r _ s n =
 - **At the end, `sumTo'` calls `k1 lit3 s2`:** its result, `0`, and the state.
 - **The recursive call passes `k2`,** which is `resume1 n1 k1`: add `n1` to the result, then go on with `k1`. Each round allocates that closure.
 
-A closure is used, and not a returned pair of the result and the state, because it also covers a case that doesn't call `k`: such a case ends the whole `handle`, and the function returns the case's value without calling the closure.
-
 A handler whose case does more work after resuming, like one that counts requests by adding one to what the resumption gives back, is treated the same way: its state is passed as arguments, and code after a call is a closure.
 
 #### More than one handler
