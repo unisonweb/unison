@@ -37,7 +37,7 @@ import Unison.ABT.Normalized qualified as ABTN
 import Unison.Prelude
 import Unison.Reference (Reference, Reference' (Builtin))
 import Unison.Runtime.ANF
-import Unison.Runtime.Builtin.Decls (eitherLeftId, eitherRef, eitherRightId, exceptionRef, pairRef, unitRef)
+import Unison.Runtime.Builtin.Decls (exceptionRef, unitRef)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc)
 import Unison.Runtime.MCode (CombIx (..))
 import Unison.Runtime.Stack
@@ -127,35 +127,15 @@ type Term = ANormal Reference Symbol
 data Fn = Fn !Reference !Word64
   deriving (Ord, Show)
 
--- | The number of a handler in force ('Frame'), from 'sNextId'. A fused
--- @handle@, the body of a residual function walked under fused handlers,
--- and a bridge each get one (or one per handler they hold), and the
--- continuations ('K') and tables ('S') that belong to one name it by it.
+-- | The number of a frame of the continuation ('KFrame'), from 'sNextId'.
+-- Two frames with one number are one frame, pushed once and reached along
+-- two paths.
 newtype FrameId = FrameId Int
   deriving (Eq, Ord, Show)
 
--- | The frame this many after one, of frames numbered in a row: a
--- residual function's body numbers the handlers it is passed that way.
-frameAfter :: FrameId -> Int -> FrameId
-frameAfter (FrameId n) i = FrameId (n + i)
-
--- | How many frames after the second the first is.
-framesAfter :: FrameId -> FrameId -> Int
-framesAfter (FrameId n) (FrameId m) = n - m
-
--- | The number of a continuation captured while specializing: its key in
--- 'sKonts', from 'sNextId'.
+-- | The number of a continuation captured while specializing, from
+-- 'sNextId': what a key holds of it ('KKont').
 newtype KontId = KontId Int
-  deriving (Eq, Ord, Show)
-
--- | Whether a continuation was captured after a frame was installed: the
--- two are numbered from one counter.
-madeUnder :: KontId -> FrameId -> Bool
-madeUnder (KontId k) (FrameId f) = k > f
-
--- | The number of a join point being made: its key in 'sJoins', from
--- 'sNextId'.
-newtype JoinId = JoinId Int
   deriving (Eq, Ord, Show)
 
 -- | The number of a call being unfolded ('eStack'), from 'sNextUnfold'.
@@ -177,14 +157,39 @@ data Abs
     Dyn Symbol Mem
   | -- | a request handled while specializing (a fused handler's argument):
     -- the ability, the operation, its arguments and its continuation
-    SReq Reference CTag [Abs] KontId
+    SReq Reference CTag [Abs] Kont
   | -- | the value a fused handler's body finished with, given to the handler
     SPure Abs
   | -- | the continuation of a request handled while specializing
-    SKont KontId
+    SKont Kont
   | -- | the request a bridge's handler is given, unknown: its variable, and
-    -- the bridge's frames ('bridgeFn')
-    SBridge Symbol FrameId
+    -- the bridge ('bridgeFn')
+    SBridge Symbol Bridge
+
+-- | The continuation of a request handled while specializing, with its
+-- number, the frame of the handler that was given the request, and whether
+-- it is resumed by calling a function made of it ('resume').
+data Kont = Kont !KontId !FrameId !Bool KontBody
+
+data KontBody
+  = -- | the frames between the request and its handler, innermost first:
+    -- resuming pushes them back ('resume')
+    KFrames [KFrame]
+  | -- | a real continuation, in a variable of the output: the one a
+    -- bridge's handler is given with a request made by code not walked
+    KReal Symbol Bridge
+
+-- | What the body of a bridge knows of itself ('bridgeFn'): its function,
+-- its continuation parameter, the handler as it takes it (its parameters
+-- where its state is unknown), the abilities, and the frame an escape from
+-- its body names.
+data Bridge = Bridge
+  { bFn :: Symbol,
+    bKp :: Symbol,
+    bTmpl :: Abs,
+    bRefs :: [Reference],
+    bId :: FrameId
+  }
 
 pattern Con :: Reference -> CTag -> [Abs] -> Abs
 pattern Con r t fields <- Con_ _ r t fields
@@ -210,21 +215,24 @@ fullyKnown = \case
 
 -- | The key of a residual function: the function, and what is known of
 -- its arguments, with each unknown one a hole.
--- | With how the function is called: 0 as it is, 1 passing handlers'
--- states, 2 returning a @handle@'s value ('residualFnWith').
 --
--- And with the abilities of the fused handlers there are outside a kept
--- one, for a function made inside the kept one: its body was walked with a
--- request to any of them escaping, so it makes none, and it can be shared
--- only where the same holds. A function made with no fused handler around
--- may request anything.
-data Key = Key Int [Reference] Fn [KArg]
+-- With how the function is called: 0 as it is; above 1, under fused
+-- handlers whose states it is passed, giving the outermost @handle@'s
+-- value, the number saying which of them it has a continuation parameter
+-- for ('residualFnAs'); 4 a bridge. And with the abilities of those
+-- handlers.
+--
+-- And with the abilities of the fused handlers out of reach (outside a
+-- kept handler, or outside the ones it is passed): its body was walked
+-- with a request to any of them escaping, so it makes none, and it can be
+-- shared only where the same holds. A function made with no fused handler
+-- around may request anything.
+data Key = Key Int [[Reference]] [Reference] Fn [KArg]
   deriving (Eq, Ord)
 
--- | The abilities of the fused handlers in force, for the key of a
--- function called as it is.
-fusedRefs :: [Frame] -> [Reference]
-fusedRefs frames = S.toList (S.fromList (concat [frRefs f | f <- frames, isFused f]))
+-- | The abilities of some fused handlers, for a key.
+fusedRefs :: [(FrameId, [Reference])] -> [Reference]
+fusedRefs = S.toList . S.fromList . concatMap snd
 
 -- | What is known of one argument, as part of a 'Key': an 'Abs' with its
 -- variables forgotten, so that two calls knowing the same things have the
@@ -235,7 +243,7 @@ data KArg
   | KCon Reference CTag [KArg]
   | KClo Fn [KArg]
   | KHole Mem
-  | -- | a continuation captured while specializing ('sKonts'): code
+  | -- | a continuation captured while specializing ('Kont'): code
     -- specialized on one resumes that one
     KKont KontId
 
@@ -258,84 +266,141 @@ data GiveUp = GiveUp String
 data Redo = Redo UnfoldId Int
   deriving (Show)
 
+-- | The continuation with this number is resumed a second time. Walking
+-- its frames again each time doubles the work at every request that
+-- follows another, so the walk goes back to the request, and every
+-- resumption is a call of one function made of the frames ('resume').
+newtype Reify = Reify KontId
+  deriving (Show)
+
 -- | Something in the scope of the fused handler with this number could
 -- perform its requests without the walk seeing them: the handler can't be
 -- fused, and its @handle@ is walked again, kept.
 data Escape = Escape FrameId String
   deriving (Show)
 
--- | The continuation with this number, of a request handled while
--- specializing, is needed as more than the rest of the walk: resumed a
--- second time, or used in another function. The walk goes back to the
--- request and makes it a residual function ('request').
-newtype Reify = Reify KontId
-  deriving (Show)
+-- | One frame of the continuation: something waiting for a value.
+data KFrame
+  = -- | the rest of a let: the binder, how it is held, the scope, the body
+    FLet !FrameId Mem Symbol E Term
+  | -- | a call of the value on more arguments (a function applied to more
+    -- arguments than it takes)
+    FApp !FrameId E [Abs]
+  | -- | a fused @handle@: the abilities, the handler, and the scope of the
+    -- @handle@. A value reaching it is given to the handler's pure case; a
+    -- request for one of the abilities is given to the handler, with the
+    -- frames above this one as its continuation ('request')
+    FDelim !FrameId [Reference] Abs E
+  | -- | in the body of a residual function made under fused handlers, the
+    -- part of the caller's continuation above one of them, unknown here: a
+    -- parameter holding a closure ('contFn'). With the frame of the handler
+    -- under it, and what the closure takes after the value: the state of
+    -- each handler from that one out, as a handler with a variable for each
+    -- unknown part, and the continuation parameter above each, if it has one
+    FParam !FrameId !FrameId Symbol [(Maybe Symbol, Abs)]
+  | -- | the code after an unknown match, while its arms are walked: an arm
+    -- that reaches it leaves a call of the join point there ('joined')
+    FJoin !FrameId
 
--- | A handler in force over the code being walked: fused (handled while
--- specializing), or kept (left in the output as a real @handle@), which
--- is a barrier to fused ones further out, since a request can't be
--- handled across it ('withBarrier').
-data Frame
-  = Fused
-      { frId :: !FrameId,
-        frRefs :: [Reference],
-        frHandler :: Abs,
-        -- | where the @handle@'s value goes
-        frOuter :: K,
-        -- | how many targets there were when it was installed
-        frDepth :: !Int,
-        -- | the frame of a residual function's body in a fused handler's
-        -- scope: it owns no target, since the body returns to the
-        -- function's caller (state passing, 'residualFn')
-        frSegment :: !Bool
-      }
-  | Barrier
+-- | Where a value goes: the frames waiting for it, innermost first, down
+-- to the end of the code being made (a residual function's body, or the
+-- body of a kept handler). The handlers handled while specializing are
+-- frames of it, so a request finds its handler here, and what is between
+-- the two is its continuation.
+--
+-- The end names the fused handlers out of reach beyond it, innermost
+-- first: a request for one of them can't be handled from here, and
+-- escapes. Each push keeps the innermost fused handler, in reach or not,
+-- for 'guardFused'.
+data K
+  = KEnd [(FrameId, [Reference])]
+  | KPush !(Maybe FrameId) KFrame K
 
--- | What a target is: a fused handler's pure case, the end of the body of a
--- fused handler (a resumption as that body, which is how a case re-installs
--- its handler), or any other site that resumed a continuation.
-data Tgt = TPure FrameId | TBody FrameId | TSite
+innermost :: K -> Maybe FrameId
+innermost = \case
+  KEnd bs -> fst <$> listToMaybe bs
+  KPush i _ _ -> i
 
--- | The continuation of a request handled while specializing: the rest of
--- the walk from the request, and the frames and targets between it and the
--- handler, which a resumption puts back.
-data Kont = Kont
-  { koRest :: Abs -> M Term,
-    koFrames :: [Frame],
-    koTargets :: [(Tgt, Abs -> M Term)],
-    koFrame :: !FrameId,
-    koUsed :: !Bool
-  }
+push :: KFrame -> K -> K
+push f k = KPush (case f of FDelim i _ _ _ -> Just i; _ -> innermost k) f k
 
--- | How a continuation made a function deals with the fused handlers
--- outside the one that handled its request ('restAsFunction').
-data Outside
-  = -- | there are none
-    NoneOutside
-  | -- | it is passed their states and gives them back with its value, as a
-    -- state-passing function does: the handlers with holes for the states
-    PassOutside [Abs]
-  | -- | it runs on through them to the end of a value-returning function:
-    -- the handlers with holes, their frames' numbers and where each
-    -- returns, and where the handler of the request returned
-    ThroughOutside [Abs] [(FrameId, K)] K
+frameId :: KFrame -> FrameId
+frameId = \case
+  FLet i _ _ _ _ -> i
+  FApp i _ _ -> i
+  FDelim i _ _ _ -> i
+  FParam i _ _ _ -> i
+  FJoin i -> i
+
+isDelim :: KFrame -> Bool
+isDelim = \case
+  FDelim {} -> True
+  _ -> False
+
+-- | A join frame passes its value on, and is there only so that arms can
+-- share what follows: a function that takes over what follows leaves it
+-- out.
+isJoin :: KFrame -> Bool
+isJoin = \case
+  FJoin {} -> True
+  _ -> False
+
+isEnd :: K -> Bool
+isEnd = \case
+  KEnd _ -> True
+  _ -> False
+
+-- | The frames down to the end, and the fused handlers beyond it.
+frames :: K -> ([KFrame], [(FrameId, [Reference])])
+frames = \case
+  KEnd bs -> ([], bs)
+  KPush _ f k -> let (fs, bs) = frames k in (f : fs, bs)
+
+-- | The fused handlers in reach, innermost first.
+inReach :: K -> [KFrame]
+inReach = filter isDelim . fst . frames
+
+-- | Every fused handler, in reach or not, innermost first.
+fusedAll :: K -> [(FrameId, [Reference])]
+fusedAll k = [(i, rs) | FDelim i rs _ _ <- fs] ++ bs
+  where
+    (fs, bs) = frames k
+
+-- | The end of code made apart from what follows it (the body of a kept
+-- handler, the arms of a match bound to a variable): every fused handler
+-- is out of reach.
+stop :: K -> K
+stop = KEnd . fusedAll
+
+dropK :: Int -> K -> K
+dropK n k
+  | n <= 0 = k
+  | otherwise = case k of
+      KPush _ _ k' -> dropK (n - 1) k'
+      end -> end
+
+-- | How the value a continuation takes is held.
+kMem :: K -> Mem
+kMem = \case
+  KPush _ (FLet _ m _ _ _) _ -> m
+  _ -> BX
+
+-- | What a handler's case is about to capture with its @shift@: the
+-- continuation of a request handled while specializing, or, in a bridge,
+-- the real one.
+data Pending = PKont Kont | PBridge Bridge
 
 -- | The state of one specialization, threaded through the whole walk
--- ('M'). It holds three kinds of thing:
+-- ('M'): the output so far (the residual functions and constants made, the
+-- table that shares them by key, counters for fresh names), and the limits
+-- and how much of them is used.
 --
--- * the output so far: the residual functions and constants made, the
---   table that shares them by key, and counters for fresh names;
--- * the limits and how much of them is used (steps, code emitted);
--- * for handlers handled while specializing, what is in force at the
---   point the walk has reached: the frames, where their bodies return to,
---   and the continuations captured, with the tables that tie a residual
---   function or a join point to the frames it was made under.
---
--- A walk that has to be abandoned ('Redo', 'Escape', 'Reify') puts back
--- the state it started with. What must survive that is in an 'IORef'.
+-- A walk that has to be abandoned ('Redo', 'Escape') puts back the state it
+-- started with. What must survive that is in an 'IORef'.
 --
 -- What is known of each variable is not here: it is in 'E', which is
--- passed down and so follows scope.
+-- passed down and so follows scope. Neither are the handlers in force:
+-- they are in 'K'.
 data S = S
   { sFresh :: !Word64,
     -- | the next number for an indirect let, per lambda
@@ -351,51 +416,24 @@ data S = S
     -- | the keys of the residual functions being built, innermost first,
     -- for the whistle ('residualFn')
     sBuilding :: [(Fn, [KArg])],
-    -- | the handlers in force, innermost first
-    sFrames :: [Frame],
-    -- | where the bodies of fused handlers return to, innermost first: the
-    -- handler's own pure case, or the site that resumed the body
-    sTargets :: [(Tgt, Abs -> M Term)],
-    sKonts :: M.Map KontId Kont,
+    -- | the next number for a frame or a continuation
     sNextId :: !Int,
-    -- | the continuation a handler's case is about to capture with @shift@
-    sPending :: Maybe (KontId, Reference),
-    -- | the abilities and the handler as passed, of each state-passing
-    -- residual function being built, by the number of its frame
-    sReturns :: M.Map FrameId [Frame],
-    -- | the continuation parameter and the frames at the start, of each
-    -- value-returning residual function being built ('KEnd')
-    sEnds :: M.Map FrameId (Symbol, [Frame]),
+    -- | what a handler's case is about to capture with @shift@
+    sPending :: Maybe (Pending, Reference),
     -- | the lets and matches generated so far ('emitted')
     sEmitted :: !Int,
-    -- | per join point being made, where arms reached the code after the
-    -- match: the placeholder left there, the value, and the continuations
-    -- resumed by then ('joined')
-    sJoins :: M.Map JoinId [(Symbol, Abs, [KontId], [Abs])],
-    -- | what follows each fused @handle@, by the number of its first frame
-    -- ('KOuter')
-    sOuters :: M.Map FrameId K,
-    -- | the continuations made residual functions ('request'): the
-    -- function, its handler with holes where its parameters go, the
-    -- abilities, and the frame that handled the request
-    -- and what it does about the handlers outside that one
-    sReified :: M.Map KontId (Symbol, Abs, [Reference], FrameId, Outside),
+    -- | per join point being made, the continuation at its match, and
+    -- where arms reached the code after the match: the placeholder left
+    -- there, the value, and the handlers in force ('joined')
+    sJoins :: M.Map FrameId (K, [(Symbol, Abs, [Abs])]),
     -- | the residual functions that are join points
     sJoinFns :: S.Set Symbol,
-    -- | the functions whose loops under handlers of these abilities
-    -- couldn't pass the handlers' states and return a @handle@'s value
-    -- instead ('valueCall'), with how many of the handlers, from the
-    -- innermost, that is the value of: done that way from then on. Outside the state
-    -- that an escape rolls back, so that what one attempt learned isn't
-    -- learned again by each attempt around it
-    sValued :: IORef (M.Map (Fn, [[Reference]]) Int),
-    -- | the continuations of the requests a bridge's handler is given
-    -- ('bridgeFn'): the number of the bridge's frames, and the variable
-    -- the real continuation is in once the case's shift is reached
-    sBridgeK :: M.Map KontId (FrameId, Maybe Symbol),
-    -- | the bridge whose body has the frames with this number, and whether
-    -- all of its handler's state is unknown in it ('bridgeFn')
-    sBridgeOf :: M.Map FrameId (Symbol, Bool),
+    -- | the continuations resumed by walking their frames, and the
+    -- functions made of the ones resumed by a call, by the continuation,
+    -- the handlers it runs under and which of them have a continuation
+    -- parameter ('resume')
+    sResumed :: S.Set KontId,
+    sKontFns :: M.Map (KontId, [KArg], [Bool], [Reference]) Symbol,
     -- | the unfoldings the walk is inside of, by number, and the next
     -- number ('Redo')
     sUnfolding :: S.Set UnfoldId,
@@ -423,32 +461,6 @@ data E = E
     -- the fused handlers it was under and its number
     eStack :: [(Fn, [KArg], [KArg], UnfoldId)]
   }
-
--- | Where a value goes: the tail of a residual function, or the rest of a
--- let, given how its binder is held.
-data K
-  = KTail
-  | -- | the binder's name in the output
-    KBind Mem Symbol (Abs -> M Term)
-  | -- | the end of the body of the fused handler with this number: the
-    -- value goes to the innermost target ('sTargets')
-    KDelim FrameId
-  | -- | the end of the body of the state-passing residual function whose
-    -- frame has this number: @Right (result, state)@ ('returnRight')
-    KReturn FrameId
-  | -- | the value of a case that didn't resume, in that function, of
-    -- the handler it was passed at this place (0 the innermost): @Left@ of
-    -- which handler and the value ('abortValue')
-    KAbort FrameId Int
-  | -- | the end of the body of the value-returning residual function with
-    -- this number: its continuation parameter called with the value and
-    -- the handler's state ('valueCall')
-    KEnd FrameId
-  | -- | what follows the @handle@ first fused as the frame with this
-    -- number ('sOuters'), named so that two handlers can be seen to return
-    -- to the same place: a case that re-installs its handler as its last
-    -- act gives the new one this same continuation
-    KOuter FrameId Mem
 
 -- | The specialization of the lambda at an index of a group, on its first
 -- arguments: a group whose entry takes those arguments, then the extra
@@ -488,12 +500,12 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
     | length vs < length args -> pure (Left "more arguments than parameters")
     | otherwise ->
         either (\(GiveUp why) -> Left why) id <$> Control.Exception.try @GiveUp do
-          fmap (either (\(Reify _) -> Left "a continuation needed as a function, with no request to go back to") id) . Control.Exception.try @Reify $
+          fmap (either (\(Reify _) -> Left "a continuation resumed twice, with no request to go back to") id) . Control.Exception.try @Reify $
             either (\(Escape _ why) -> Left ("an escape from a fused handler: " ++ why)) id
               <$> Control.Exception.try @Escape
                 ( Right <$> do
                     newIORef M.empty >>= \loopsRef ->
-                      newIORef M.empty >>= \valuedRef -> flip evalStateT (S 0 1 0 M.empty [] [] env lim [] [] [] M.empty 0 Nothing M.empty M.empty 0 M.empty M.empty M.empty S.empty valuedRef M.empty M.empty S.empty 1 loopsRef) do
+                      flip evalStateT (S {sFresh = 0, sLetNum = 1, sSteps = 0, sMemo = M.empty, sFns = [], sConsts = [], sEnv = env, sLim = lim, sBuilding = [], sNextId = 0, sPending = Nothing, sEmitted = 0, sJoins = M.empty, sJoinFns = S.empty, sResumed = S.empty, sKontFns = M.empty, sUnfolding = S.empty, sNextUnfold = 1, sLoops = loopsRef}) do
                         argSyms <- traverse freshNamed (take (length args) vs)
                         restSyms <- traverse freshNamed (drop (length args) vs)
                         let restMems = drop (length args) ccs
@@ -504,8 +516,8 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
                             -- (its number is 0)
                             e0 = newEnv (localBinds r locals ++ binds) False 0 [(Fn r i, map (keyOf . snd) binds, [], UnfoldId 0)]
                         body0 <-
-                          unfolding (UnfoldId 0) (partialEval env lim e0 body KTail) $
-                            residualCall env lim (Fn r i) (map snd binds) KTail
+                          unfolding (UnfoldId 0) (partialEval env lim e0 body (KEnd [])) $
+                            residualCall env lim (Fn r i) (map snd binds) (KEnd [])
                         consts <- gets (reverse . sConsts)
                         fns0 <- gets sFns
                         let constSyms = argSyms ++ map fst consts
@@ -580,21 +592,20 @@ freshNamed v = do
 syn :: Text -> Symbol
 syn = Var.named
 
--- | The tags of a state-passing function's results ('resultMatch').
-leftTag, rightTag :: CTag
-leftTag = CTag (fromIntegral eitherLeftId)
-rightTag = CTag (fromIntegral eitherRightId)
-
 letNum :: M Word16
 letNum = do
   n <- gets sLetNum
   modify' \s -> s {sLetNum = n + 1}
   pure n
 
-tick :: SpecLimits -> M ()
-tick lim = do
+-- | Counts a step of the walk. Out of steps under a fused handler, that
+-- handler is given up on, as when the code grows too big ('emitted'): a
+-- continuation resumed more than once is walked each time, which can take
+-- long. With none in force, the specialization is given up on.
+tick :: SpecLimits -> K -> M ()
+tick lim k = do
   n <- gets sSteps
-  when (n >= slSteps lim) . liftIO . throwIO $ GiveUp "steps"
+  when (n >= slSteps lim) (guardFused k "the steps of the walk" >> giveUp "steps")
   modify' \s -> s {sSteps = n + 1}
 
 look :: E -> Symbol -> Abs
@@ -614,92 +625,141 @@ newEnv binds = E vars (M.keysSet (M.filter (not . fullyKnown) vars))
   where
     vars = M.fromList binds
 
+newId :: M FrameId
+newId = do
+  n <- gets sNextId
+  modify' \s -> s {sNextId = n + 1}
+  pure (FrameId n)
+
+-- | A value given to the continuation: to its innermost frame, with the
+-- rest of the frames as the continuation from there.
 ret :: K -> Abs -> M Term
-ret KTail a = toVar a (pure . TVar)
-ret (KBind _ _ k) a = k a
-ret (KDelim _) a = popTarget >>= \(_, tgt) -> tgt a
-ret (KReturn fid) a = returnRight fid a
-ret (KAbort rid i) v = do
-  valued <- gets (M.member rid . sEnds)
-  when valued . liftIO . throwIO $
-    Escape (frameAfter rid i) "a case that doesn't resume, of a handler inside another, in a loop returning the outer handle's value"
-  n <- gets (maybe 1 (length . takeWhile isFused) . M.lookup rid . sReturns)
-  toVar v (abortValue n i)
-ret (KEnd lid) a = do
-  now <- get
-  case M.lookup lid (sEnds now) >>= \(kp, entry) -> (kp,) <$> endsAs now entry of
-    Just (kp, (vals, outer, behind, targets)) -> do
-      put now {sFrames = behind, sTargets = targets}
-      toVar a \x -> toVars vals \ls -> dynResult outer BX (TApp (FVar kp) (x : ls))
-    Nothing -> liftIO (throwIO (Escape lid "a loop that ends with a handler not as it was passed"))
-ret (KOuter fid _) a =
-  gets (M.lookup fid . sOuters) >>= \case
-    Just k -> ret k a
-    Nothing -> giveUp "the continuation of an unknown handler"
-
--- | Whether the body of a value-returning residual function, given the
--- frames it started with, can end in this state by calling its
--- continuation parameter: the handlers in force are its own, or ones that
--- cases installed in their place around a resumption, of the same
--- functions. The continuation runs the rest of the caller's body under
--- handlers with the states it is passed, through their pure cases, which
--- is what would follow here. Gives the states to pass, where the outermost
--- of those handles returns (the function's own end, or the case that
--- installed the handler and goes on after it), and the frames and targets
--- left once those handles are over.
-endsAs :: S -> [Frame] -> Maybe ([Abs], K, [Frame], [(Tgt, Abs -> M Term)])
-endsAs now entry = do
-  let segs = takeWhile isFused entry
-      n = length segs
-      (cur, behind) = splitAt n (sFrames now)
-  guard (n > 0 && length cur == n && all isFused cur && length behind == length entry - n)
-  guard (not (any isFused (take 1 behind)))
-  guard (and (zipWith (\f g -> frRefs f == frRefs g) segs cur))
-  -- a handler inside the outermost must return where the function's own
-  -- did: a case that installed it and goes on after it has work waiting
-  -- inside the outer handle, which the continuation knows nothing of
-  guard (and (zipWith (\f g -> frId f == frId g || sameK (frOuter f) (frOuter g)) (init segs) (init cur)))
-  vals <- concat <$> zipWithM alignTo (map frHandler segs) (map (opened (sEnv now) . frHandler) cur)
-  let outermost = last cur
-      own = if frSegment outermost then 0 else 1
-      above = length (sTargets now) - frDepth outermost - own
-      -- what is between here and the outermost handle's end: the ends of
-      -- resumed bodies, which pass their value on, and the pure cases of
-      -- these handlers, nothing else
-      ids = map frId cur
-      between = \case
-        TBody _ -> True
-        TPure i -> i `elem` ids
-        TSite -> False
-  guard (above >= 0 && all (between . fst) (take (above + own) (sTargets now)))
-  pure (vals, frOuter outermost, behind, drop (above + own) (sTargets now))
-
-popTarget :: M (Tgt, Abs -> M Term)
-popTarget =
-  gets sTargets >>= \case
-    tgt : ts -> tgt <$ modify' \st -> st {sTargets = ts}
-    [] -> giveUp "no target for a fused handler's body"
+ret k a = case k of
+  KEnd _ -> toVar k a (pure . TVar)
+  KPush _ f below -> do
+    env <- gets sEnv
+    lim <- gets sLim
+    case f of
+      FLet _ _ v e bo -> partialEval env lim (bind v a e) bo below
+      FApp _ e as -> call env lim e a as below
+      -- the end of a fused handler's body: its pure case
+      FDelim _ _ h e -> callHandler env lim e h (SPure a) below
+      FParam _ did kp takes -> contCall did kp takes a below
+      FJoin jid -> joinAt jid a below
 
 -- | Gives an unknown result: a residual computation of it, then the rest.
 dynResult :: K -> Mem -> Term -> M Term
-dynResult KTail _ code = pure code
-dynResult (KBind m h k) _ code = do
-  emitted
-  x <- freshNamed h
-  n <- letNum
-  rest <- k (Dyn x m)
-  pure (TLets (Indirect n) [x] [m] code rest)
-dynResult k _ code = dynResult (KBind BX (syn "r") (ret k)) BX code
+dynResult k _ code = case k of
+  KEnd _ -> pure code
+  KPush _ (FLet _ m h _ _) _ -> bound m h
+  _ -> bound BX (syn "r")
+  where
+    bound m h = do
+      emitted k
+      x <- freshNamed h
+      n <- letNum
+      rest <- ret k (Dyn x m)
+      pure (TLets (Indirect n) [x] [m] code rest)
 
 -- | Like 'dynResult' for a primitive, bound by a direct let.
 dynPrim :: K -> Term -> M Term
-dynPrim KTail code = pure code
-dynPrim (KBind m h k) code = do
-  emitted
-  x <- freshNamed h
-  rest <- k (Dyn x m)
-  pure (TLets Direct [x] [m] code rest)
-dynPrim k code = dynPrim (KBind BX (syn "r") (ret k)) code
+dynPrim k code = case k of
+  KEnd _ -> pure code
+  KPush _ (FLet _ m h _ _) _ -> bound m h
+  _ -> bound BX (syn "r")
+  where
+    bound m h = do
+      emitted k
+      x <- freshNamed h
+      rest <- ret k (Dyn x m)
+      pure (TLets Direct [x] [m] code rest)
+
+-- | A value reaching a continuation parameter ('FParam'): a call of it with
+-- the value, the states of the handlers under it and their continuation
+-- parameters. The handlers in force there must be the ones the parameter
+-- was made for, or ones that cases installed in their place, of the same
+-- shapes. The call gives the outermost of those handles' value, and the
+-- walk goes on after that handle.
+contCall :: FrameId -> Symbol -> [(Maybe Symbol, Abs)] -> Abs -> K -> M Term
+contCall did kp takes v below = do
+  env <- gets sEnv
+  let n = length takes
+      raw = take n (segments (fst (frames below)))
+      segs = [(filter (not . isJoin) seg, d) | (seg, d) <- raw]
+      rest = dropK (sum [length seg + 1 | (seg, _) <- raw]) below
+      tmpls = map snd takes
+      conts = map (isJust . fst) takes
+      aligned = zipWithM (\t (_, d) -> case d of FDelim _ _ h _ -> alignTo t (opened env h); _ -> Nothing) tmpls segs
+  case (segs, aligned) of
+    (([], _) : _, Just lss) | length segs == n -> do
+      -- what a case left waiting between two of the handlers is the
+      -- continuation above the outer one
+      ks <- contsFor (fusedAll rest) segs tmpls conts
+      toVar below v \x -> toVars below (concat lss) \ls -> closures below ks \kxs ->
+        dynResult rest BX (TApp (FVar kp) (x : ls ++ kxs))
+    _ -> escapeTo did "a loop's continuation reached under handlers of other shapes than it was passed"
+
+-- | The continuation above each of some fused handlers, for the ones that
+-- are to have one (the flags): a continuation parameter passed on, when it
+-- is all that is above the handler and takes what is wanted, or a function
+-- made of the frames there ('contFn'). Given each handler with the frames
+-- above it, and the handlers as the continuations are to take them.
+contsFor :: [(FrameId, [Reference])] -> [([KFrame], KFrame)] -> [Abs] -> [Bool] -> M [Maybe (Either Symbol Symbol)]
+contsFor beyond segs tmpls conts =
+  for (zip3 [0 ..] segs conts) \(i, (seg, _), c) ->
+    if not c
+      then pure Nothing
+      else case seg of
+        [FParam _ _ kp takes]
+          | length takes == length segs - i,
+            map (isJust . fst) (drop 1 takes) == drop (i + 1) conts,
+            and (zipWith (\(_, t) t' -> safeEq (keyOf t) (keyOf t')) takes (drop i tmpls)) ->
+              pure (Just (Left kp))
+        _ -> Just . Right <$> contFn (const (pure ())) beyond seg (drop i ds) (drop i tmpls) (False : drop (i + 1) conts)
+  where
+    ds = map snd segs
+
+-- | A value reaching the code after an unknown match whose arms are being
+-- walked ('joined'): a placeholder for a call of the join point, if the
+-- continuation from here stands for the one at the match ('standFor').
+-- Otherwise, or once the join point is made (this frame can be part of a
+-- captured continuation, resumed later), the code after the match, once
+-- more.
+joinAt :: FrameId -> Abs -> K -> M Term
+joinAt jid a below =
+  gets (M.lookup jid . sJoins) >>= \case
+    Just (k0, recs)
+      | material a,
+        Just hs <- standFor k0 below,
+        all material hs -> do
+          ph <- freshNamed (syn "join")
+          modify' \st -> st {sJoins = M.insert jid (k0, (ph, a, hs) : recs) (sJoins st)}
+          pure (TVar ph)
+    _ -> ret below a
+
+-- | Whether the second continuation stands for the first, and if so its
+-- handlers, one per fused handler. It does if it has the same frames, but
+-- that a fused handler may be another of the same function for the same
+-- abilities: the one a case installed around a resumption.
+standFor :: K -> K -> Maybe [Abs]
+standFor a b = case (a, b) of
+  (KEnd _, KEnd _) -> Just []
+  (KPush _ (FDelim i rs h _) a', KPush _ (FDelim j rs' h' _) b')
+    | i == j || (rs == rs' && sameFn h h') -> (h' :) <$> standFor a' b'
+  (KPush _ f a', KPush _ g b')
+    | not (isDelim f), not (isDelim g), frameId f == frameId g -> standFor a' b'
+  _ -> Nothing
+  where
+    sameFn x y = case (x, y) of
+      (Clo f as, Clo g bs) -> f == g && length as == length bs
+      _ -> sameAbs x y
+
+-- | A continuation with its fused handlers replaced, in order.
+setHandlers :: K -> [Abs] -> K
+setHandlers k hs = case (k, hs) of
+  (KPush _ (FDelim i rs _ e) k', h : hs') -> push (FDelim i rs h e) (setHandlers k' hs')
+  (KPush _ f k', _) -> push f (setHandlers k' hs)
+  (end, _) -> end
 
 -- | The walk: the output code for a term, given what is known of its
 -- variables. A term whose value is known emits nothing and passes the
@@ -718,12 +778,13 @@ dynPrim k code = dynPrim (KBind BX (syn "r") (ret k)) code
 -- since @k@ walks the rest once it has the value.
 partialEval :: SpecEnv -> SpecLimits -> E -> Term -> K -> M Term
 partialEval env lim e t k =
-  tick lim >> case t of
+  tick lim k >> case t of
     TVar v -> ret k (look e v)
     TLit l -> literal l
     TBLit l -> literal l
-    TLets _ [v] [m] bn bo ->
-      partialEval env lim e bn . KBind m v $ \a -> partialEval env lim (bind v a e) bo k
+    TLets _ [v] [m] bn bo -> do
+      fid <- newId
+      partialEval env lim e bn (push (FLet fid m v e bo) k)
     TLets {} -> opaque env e t k
     TName v f as bo -> do
       let fa = case f of
@@ -745,19 +806,19 @@ partialEval env lim e t k =
     TShift r v body ->
       gets sPending >>= \case
         -- the case of a fused handler capturing its request's continuation
-        Just (kid, r') | r' == r -> do
+        Just (p, r') | r' == r -> do
           modify' \st -> st {sPending = Nothing}
-          gets (M.lookup kid . sBridgeK) >>= \case
+          case p of
+            PKont kont -> partialEval env lim (bind v (SKont kont) e) body k
             -- a bridge's case: the shift is real, and the continuation it
             -- binds is the rest of the code the bridge is around
-            Just (rid, _) -> do
+            PBridge b -> do
               v' <- freshNamed v
-              modify' \st -> st {sBridgeK = M.insert kid (rid, Just v') (sBridgeK st)}
-              TShift r v' <$> partialEval env lim (bind v (SKont kid) e) body k
-            Nothing -> partialEval env lim (bind v (SKont kid) e) body k
+              FrameId n <- newId
+              TShift r v' <$> partialEval env lim (bind v (SKont (Kont (KontId n) (bId b) False (KReal v' b))) e) body k
         _ -> do
           v' <- freshNamed v
-          body' <- withBarrier (partialEval env lim (bind v (Dyn v' BX) e) body KTail)
+          body' <- partialEval env lim (bind v (Dyn v' BX) e) body (stop k)
           dynResult k BX (TShift r v' body')
     TFrc v -> case look e v of
       Dyn {} -> opaque env e t k
@@ -802,16 +863,15 @@ knownClosure env = \case
 call :: SpecEnv -> SpecLimits -> E -> Abs -> [Abs] -> K -> M Term
 call env lim e fa as k = case fa of
   -- resuming the continuation of a request handled while specializing
-  Clo (Fn r 0) [SKont kid] | r == jumpCont, [v] <- as -> resume kid v k
+  Clo (Fn r 0) [SKont kont] | r == jumpCont, [v] <- as -> resume kont v k
   Clo fn caps -> callFn fn (caps ++ as)
   Known v _ | Just (fn, caps) <- knownClosure env v -> callFn fn (caps ++ as)
   _ -> runOr (fa : as) do
-    fs <- gets (takeWhile isFused . sFrames)
-    case fs of
+    case inReach k of
       -- under one fused handler: the call under a bridge, which hands its
       -- requests to the handler
-      [_] | slBridge lim -> toVarApp fa as \g xs -> bridgeCall env lim (TApp (FVar g) xs) k
-      _ -> guardFused ("a call of an unknown function" ++ (case fa of Dyn x _ -> ", " ++ show (Var.name x); _ -> "")) >> toVarApp fa as \g xs -> dynResult k BX (TApp (FVar g) xs)
+      [_] | slBridge lim -> toVarApp k fa as \g xs -> bridgeCall env lim (TApp (FVar g) xs) k
+      _ -> guardFused k ("a call of an unknown function" ++ (case fa of Dyn x _ -> ", " ++ show (Var.name x); _ -> "")) >> toVarApp k fa as \g xs -> dynResult k BX (TApp (FVar g) xs)
   where
     -- the call run on the interpreter if everything is known, otherwise the
     -- fallback
@@ -871,14 +931,14 @@ call env lim e fa as k = case fa of
       Nothing
         | i == 0 ->
             runOr (Clo fn [] : args) . atKnown fn args $ do
-              when (seCallsBack env r) (guardFused ("a builtin that calls back into Unison code, " ++ show r ++ " on " ++ unwords (map kind args)))
-              toVars args \xs -> dynResult k BX (TApp (FComb r) xs)
+              when (seCallsBack env r) (guardFused k ("a builtin that calls back into Unison code, " ++ show r ++ " on " ++ unwords (map kind args)))
+              toVars k args \xs -> dynResult k BX (TApp (FComb r) xs)
         | otherwise -> liftIO . throwIO $ GiveUp "a local function with no code"
       Just (lam@(Lambda _ (ABTN.TAbss vs body)), locals)
         | length args < lamArity lam -> ret k (Clo fn args)
-        | length args > lamArity lam ->
-            call env lim e (Clo fn []) (take (lamArity lam) args) . KBind BX (syn "r") $ \res ->
-              call env lim e res (drop (lamArity lam) args) k
+        | length args > lamArity lam -> do
+            fid <- newId
+            call env lim e (Clo fn []) (take (lamArity lam) args) (push (FApp fid e (drop (lamArity lam) args)) k)
         | otherwise -> runOr (Clo fn [] : args) $ do
             -- With no unknown match above, the call is unfolded: whether
             -- that ends is up to what is known, as it is when the program
@@ -893,10 +953,10 @@ call env lim e fa as k = case fa of
             -- code, it makes the residual function that is the loop.
             building <- gets sBuilding
             memo <- gets sMemo
-            behindRefs <- gets (fusedRefs . sFrames)
             let k0 = map keyOf args
-                -- a state-passing function's key has its handler after.
-                -- An argument unknown now that was known then counts too:
+                behindRefs = fusedRefs (fusedAll k)
+                -- a function made under fused handlers has them after its
+                -- arguments in its key. An argument unknown now that was known then counts too:
                 -- this call is the general one, the loop
                 grown (fn', ks) = fn' == fn && length ks >= length k0 && and (zipWith noSmaller ks k0)
                 noSmaller a b = case b of
@@ -905,7 +965,7 @@ call env lim e fa as k = case fa of
                 again =
                   any grown [(f, ks) | (f, ks, _, _) <- eStack e]
                     || any grown building
-                    || M.member (Key 0 behindRefs fn k0) memo
+                    || M.member (Key 0 [] behindRefs fn k0) memo
                 e' hk uid = newEnv (localBinds r locals ++ zip vs args) (eUnderDyn e) (eDepth e + 1) ((fn, k0, hk, uid) : eStack e)
                 -- the same call again: the same key, under fused handlers
                 -- in the same states (a loop whose first round has a
@@ -913,7 +973,7 @@ call env lim e fa as k = case fa of
                 -- same call, and its first round stays unfolded)
                 sameKey hk ks hs = same ks k0 && same hs hk
                 same xs ys = length xs == length ys && and (zipWith safeEq xs ys)
-            hk <- gets (map (keyOf . frHandler) . takeWhile isFused . sFrames)
+            let hk = [keyOf h | FDelim _ _ h _ <- inReach k]
             loops <- gets sLoops >>= liftIO . readIORef
             active <- gets sUnfolding
             if eDepth e < slDepth lim && not (eUnderDyn e && again) && not (any (\(ks, hs) -> sameKey hk ks hs) (M.findWithDefault [] fn loops))
@@ -945,434 +1005,146 @@ unfolding uid walk instead = do
       | i == uid -> put s0 {sSteps = steps, sUnfolding = S.delete uid (sUnfolding s0)} >> instead
       | otherwise -> liftIO (throwIO (Redo i steps))
 
--- | A residual function for a call, from its key: an existing one, or a new
--- one whose body is the function's, specialized on what is known of the
--- arguments, with a parameter for each unknown part. Gives the function's
--- variable and, per argument, the values its call passes for those
--- parameters (the caller puts them in variables).
---
--- The whistle: if a residual function for the same function is being built
--- further up with a key that embeds in this one (homeomorphic embedding,
--- 'embeds'), what is known is growing, as a continuation does in an
--- interpreter written in continuation-passing style. The parts of the
--- arguments where the two keys differ become unknown, passed from the call
--- as values, so that the keys stop growing.
-residualFn :: SpecEnv -> SpecLimits -> Fn -> [Abs] -> M (Symbol, [[Abs]])
-residualFn env lim fn args = (\(f, _, leaves) -> (f, leaves)) <$> residualFnWith env lim [] fn args
+-- | A residual function for a call with no fused handler in reach
+-- ('residualFnAs'): its variable and, per argument, the values its call
+-- passes for the unknown parts (the caller puts them in variables).
+residualFn :: SpecEnv -> SpecLimits -> K -> Fn -> [Abs] -> M (Symbol, [[Abs]])
+residualFn env lim k fn args = (\(f, _, leaves) -> (f, leaves)) <$> residualFnAs [] env lim (fusedAll k) [] fn args
 
--- | A call that becomes a call of a residual function. In the scope of
--- fused handlers the function is passed their states and gives them back
--- (state passing): it returns @Left@ of which handler and a value when a
--- case of that handler didn't resume, the value being its @handle@'s, or
--- @Right (result, states)@, and the caller goes on accordingly.
+-- | A call that becomes a call of a residual function.
+--
+-- With fused handlers in reach, the function is the call and everything
+-- after it down to the end of the outermost of them: it is passed the
+-- handlers' states, and gives that @handle@'s value, with which the walk
+-- goes on after the @handle@. A case that doesn't resume returns its
+-- value from the function; one that resumes goes on in it.
+--
+-- What is waiting above a handler (the rest of the body after the call,
+-- or what follows an inner @handle@) is the caller's, so the function
+-- takes it as a closure ('contFn') and calls it with its value and the
+-- states. With nothing waiting, as for a call in the last position of a
+-- handler's body, there is no closure: a loop written with a tail call is
+-- a loop.
 residualCall :: SpecEnv -> SpecLimits -> Fn -> [Abs] -> K -> M Term
-residualCall env lim fn args k = do
-  frames <- gets sFrames
-  -- the fused handlers in force, down to a kept one if there is one
-  let fs = takeWhile isFused frames
-      passing = do
-        (rf, tmpls, leaves) <- residualFnWith env lim fs fn args
-        inTail <- tailInSame tmpls
-        if inTail
-          then toVars (concat leaves) \xs -> pure (TApp (FVar rf) xs)
-          else toVars (concat leaves) \xs -> do
-            r <- freshNamed (syn "r")
-            n <- letNum
-            rest' <- resultMatch fs tmpls r k
-            pure (TLets (Indirect n) [r] [BX] (TApp (FVar rf) xs) rest')
-  valuedRef <- gets sValued
-  valued <- liftIO (readIORef valuedRef)
-  let asValued = (fn, map frRefs fs)
-      ids = map frId fs
-      -- With the function returning a handle's value: the outermost
-      -- one's, or if that doesn't work the value of one further in, the
-      -- handlers outside it left alone (a request to one of them from the
-      -- loop escapes, 'residualFnAs'). The first escape is the one that
-      -- counts if nothing works.
-      returning m first
-        | m == 0 = liftIO (throwIO first)
-        | otherwise = do
-            st0 <- get
-            liftIO (Control.Exception.try (runStateT (valueCall env lim (take m fs) fn args k) st0)) >>= \case
-              Right (code, st1) -> do
-                put st1
-                liftIO (modifyIORef' valuedRef (M.insert asValued m))
-                pure code
-              Left (Escape i _) | i `elem` ids -> put st0 >> returning (m - 1) first
-              Left other -> liftIO (throwIO other)
-  case fs of
-    -- passing the handlers' states if that works, or if not (a case
-    -- resumes twice, or goes on after resuming) with the function
-    -- returning a handle's value
-    _ : _
-      | Just m <- M.lookup asValued valued -> valueCall env lim (take m fs) fn args k
-      | otherwise -> do
-          st0 <- get
-          liftIO (Control.Exception.try (runStateT passing st0)) >>= \case
-            Right (code, st1) -> code <$ put st1
-            Left (Escape i why)
-              | i `elem` ids -> do
-                  put st0
-                  liftIO (seNote env ("a loop returning its handle's value: " ++ why))
-                  returning (length fs) (Escape i why)
-              | otherwise -> liftIO (throwIO (Escape i why))
-    [] -> do
-      (rf, _, leaves) <- residualFnWith env lim [] fn args
-      toVars (concat leaves) \xs -> dynResult k BX (TApp (FVar rf) xs)
+residualCall env lim fn args k = case segs of
+  [] -> do
+    (rf, leaves) <- residualFn env lim k fn args
+    toVars k (concat leaves) \xs -> dynResult k BX (TApp (FVar rf) xs)
+  _ -> do
+    (rf, tmpls, leaves) <- residualFnAs conts env lim beyond ds fn args
+    ks <- contsFor beyond segs tmpls conts
+    toVars k (concat leaves) \xs -> closures k ks \kxs ->
+      dynResult kout BX (TApp (FVar rf) (xs ++ kxs))
   where
-    -- a call in tail position of a state-passing function, under the
-    -- handlers it was passed or ones standing for them, of the same
-    -- shapes: what the callee returns is what this function would, so the
-    -- match is the identity and the call a tail call
-    tailInSame tmpls = case k of
-      KReturn rid -> do
-        now <- get
-        pure case M.lookup rid (sReturns now) of
-          Just entry
-            | Just _ <- standFor (entry, []) (sFrames now, map fst (sTargets now)),
-              segs <- takeWhile isFused entry,
-              length segs == length tmpls ->
-                and (zipWith (\seg t -> safeEq (keyOf t) (keyOf (frHandler seg))) segs tmpls)
-          _ -> False
-      _ -> pure False
+    (fs, _) = frames k
+    -- down to the outermost fused handler in reach
+    kd = reverse (dropWhile (not . isDelim) (reverse fs))
+    kout = dropK (length kd) k
+    beyond = fusedAll kout
+    segs = segments (filter (not . isJoin) kd)
+    ds = map snd segs
+    -- a handler outside one that has a continuation has one too: a case
+    -- of the inner one can leave work waiting between them, which that
+    -- continuation is given ('contCall')
+    conts = scanl1 (||) (map (not . null . fst) segs)
 
--- | A call under a fused handler as a call of a residual function that
--- returns the @handle@'s value: the function is passed the handler's state
--- and the rest of the body after the call, up to the @handle@, as a
--- closure. The walk goes on after the @handle@ with what it returns.
---
--- A call in the last position of such a function, under handlers standing
--- for its own, passes on the continuation it was given: a loop written
--- with a tail call makes no closure.
-valueCall :: SpecEnv -> SpecLimits -> [Frame] -> Fn -> [Abs] -> K -> M Term
-valueCall env lim fs fn args k = do
-  frames <- gets sFrames
-  targets <- gets sTargets
-  let -- the outermost: the function gives its handle's value
-      f = last fs
-      own = if frSegment f then 0 else 1
-      above = length targets - frDepth f - own
-  ends <- gets sEnds
-  now <- get
-  (lf, tmpls, leaves) <- residualFnAs True env lim fs fn args
-  let shape t = [m | Dyn _ m <- dynLeaves t]
-  cont <- case k of
-    -- the continuation this function was given takes the states the
-    -- callee's would
-    KEnd lid
-      | Just (kp, entry) <- M.lookup lid ends,
-        Just _ <- endsAs now entry,
-        map shape tmpls == map (shape . frHandler) (takeWhile isFused entry) ->
-          pure (Left kp)
-    _ -> do
-      rest <- case k of
-        KBind _ _ g -> pure g
-        KTail -> liftIO (throwIO (Escape (frId f) "a call with the end of a residual function as its continuation"))
-        _ -> pure (ret k)
-      -- its parameters for the states are the ones the function has
-      let holes = map dynHoled tmpls
-      Right . fst <$> restAsFunction env lim (map Just (init holes)) (last holes) Nothing f rest above (kMem k)
-  modify' \st -> st {sFrames = drop (length fs) frames, sTargets = drop (above + own) targets}
-  toVars (concat leaves) \xs -> case cont of
-    Left kp -> dynResult (frOuter f) BX (TApp (FVar lf) (xs ++ [kp]))
-    Right rk -> do
+-- | Frames ending in a fused handler, as each handler with the frames
+-- above it.
+segments :: [KFrame] -> [([KFrame], KFrame)]
+segments fs = case break isDelim fs of
+  (seg, d : rest) -> (seg, d) : segments rest
+  _ -> []
+
+-- | A variable for each continuation: a parameter passed on, or a closure
+-- of the function made for it.
+closures :: K -> [Maybe (Either Symbol Symbol)] -> ([Symbol] -> M Term) -> M Term
+closures k ks f = go ks []
+  where
+    go [] acc = f (reverse acc)
+    go (Nothing : more) acc = go more acc
+    go (Just (Left kp) : more) acc = go more (kp : acc)
+    go (Just (Right c) : more) acc = do
       kx <- freshNamed (syn "k")
-      emitted
-      TName kx (Right rk) [] <$> dynResult (frOuter f) BX (TApp (FVar lf) (xs ++ [kx]))
-  where
-    dynHoled = \case
-      Dyn _ m -> Dyn joinHole m
-      Con r' t' gs -> Con r' t' (map dynHoled gs)
-      Clo g as -> Clo g (map dynHoled as)
-      a -> a
+      emitted k
+      TName kx (Right c) [] <$> go more (kx : acc)
 
--- | A value with the closures known as values inside it opened into their
--- functions and what they hold, so that it compares with one built while
--- specializing.
-opened :: SpecEnv -> Abs -> Abs
-opened env = \case
-  Known v _ | Just (g, caps) <- knownClosure env v -> Clo g (map (opened env) caps)
-  Con r t fs -> Con r t (map (opened env) fs)
-  Clo g as -> Clo g (map (opened env) as)
-  a -> a
+-- | The continuation under fused handlers passed as states: a handler
+-- frame for each, with its handler as given, and above each one that has
+-- a continuation parameter, that parameter ('FParam'). Gives the
+-- continuation, the parameters, and each new handler frame's number with
+-- the number of the frame it stands for.
+underDelims :: [(FrameId, [Reference])] -> [Bool] -> [KFrame] -> [Abs] -> M (K, [Symbol], [(FrameId, FrameId)])
+underDelims beyond conts ds hs = do
+  rows <- for (zip3 conts ds hs) \(c, d, h) -> do
+    i <- newId
+    kp <- if c then Just <$> freshNamed (syn "k") else pure Nothing
+    pure (kp, i, d, h)
+  let takes = [(kp, h) | (kp, _, _, h) <- rows]
+  frs <- for (zip [0 ..] rows) \(j, (kp, i, d, h)) -> do
+    cid <- newId
+    let delim = case d of
+          FDelim _ rs _ e -> FDelim i rs h e
+          other -> other
+        mine = case drop j takes of
+          (_, t) : more -> (Nothing, t) : more
+          [] -> []
+    pure (maybe [] (\s -> [FParam cid i s mine]) kp ++ [delim])
+  pure
+    ( foldr push (KEnd beyond) (concat frs),
+      [s | (Just s, _, _, _) <- rows],
+      [(i, frameId d) | (_, i, d, _) <- rows]
+    )
 
--- | A handler as a value-returning function takes it ('valueCall'), given
--- the values for its unknown parts: with its numbers unknown too, since a
--- handler's state changes from one round of a loop to the next, and the
--- function's continuation must take whatever state the loop ends with.
--- Gives the values for the unknown parts it has then.
-widened :: SpecEnv -> Abs -> [Abs] -> (Abs, [Abs])
-widened env a0 = evalState (go a0)
-  where
-    go = \case
-      a@Dyn {} -> state \case
-        l : ls -> ((a, [l]), ls)
-        [] -> error "widened: fewer values than unknown parts"
-      a@(Known v _)
-        | memOf a == UN -> pure (Dyn (Var.named "general") UN, [a])
-        | Just (g, caps) <- knownClosure env v -> go (Clo g caps)
-      Con r t fs -> (\rs -> (Con r t (map fst rs), concatMap snd rs)) <$> traverse go fs
-      Clo g as -> (\rs -> (Clo g (map fst rs), concatMap snd rs)) <$> traverse go as
-      a -> pure (a, [])
+-- | A walk in which an escape to one of these frames is an escape to the
+-- frame it stands for.
+translating :: [(FrameId, FrameId)] -> String -> M a -> M a
+translating pairs what act = do
+  s0 <- get
+  liftIO (Control.Exception.try (runStateT act s0)) >>= \case
+    Right (a, s1) -> a <$ put s1
+    Left (Escape i why)
+      | Just j <- lookup i pairs -> liftIO (throwIO (Escape j (what ++ why)))
+      | otherwise -> liftIO (throwIO (Escape i why))
 
--- | The rest of a body, from a request or a call under the fused handler
--- of a frame, as a residual function of a value (the request's result, the
--- call's) and the handler's state: the body run on from there under the
--- handler with that state, through its pure case, so that it gives the
--- @handle@'s value. Given the handler with holes for its state, and the
--- same for each handler between the place and it that the function is to
--- be passed the state of (innermost first, Nothing for one left as it is),
--- and how many targets are between; gives the function and the handler
--- with its holes. The function's parameters are the value, then the states
--- from the innermost handler out.
+-- | What is waiting above a fused handler, as a residual function: these
+-- frames given a value, then that handler's pure case, and so on out to
+-- the end of the outermost handler, whose value it gives. Its parameters
+-- are the value, the states of the handlers from that one out (a
+-- parameter for each unknown part of the handlers given), and a
+-- continuation parameter for each handler the flags say, as for the
+-- function of a loop ('residualFnAs'). It is told its name before its body
+-- is walked.
 --
--- With templates for fused handlers outside it too, the function is
--- passed their states as well, after the others, and runs under them, in
--- one of two ways. Passing: it gives back @Right@ of the handle's value
--- and their states, or @Left@ when a case of one of them didn't resume, as
--- a state-passing function does ('residualCall'), and its caller goes on
--- accordingly. Through, for the handlers of a value-returning residual
--- function ('valueCall'): it runs under all of them to the end of that
--- function's body, where it calls that function's continuation. So it
--- gives the outermost handle's value, and a call of it must be the last
--- thing done before that handle ends ('resumeFunction').
-restAsFunction :: SpecEnv -> SpecLimits -> [Maybe Abs] -> Abs -> Maybe (Bool, [Abs]) -> Frame -> (Abs -> M Term) -> Int -> Mem -> M (Symbol, Abs)
-restAsFunction env lim innerTmpls tmpl outside f rest above vm = do
-  let j = length innerTmpls
-      through = maybe False fst outside
-      passing = maybe False (not . fst) outside
-      outerTmpls = maybe [] snd outside
-      holeMems = [m | t <- catMaybes innerTmpls ++ [tmpl] ++ outerTmpls, Dyn h m <- dynLeaves t, h == joinHole]
-  v <- freshNamed (syn "r")
-  hs <- traverse (\hm -> freshNamed (syn (if hm == UN then "n" else "s"))) holeMems
-  -- the state as it is with those names taken: the function's body must
-  -- not be given them again
-  outer <- get
-  let rid = FrameId (sNextId outer)
-      (innerFilled, hFilled, outerFilled) =
-        evalState
-          ((,,) <$> traverse (traverse fillHoles) innerTmpls <*> fillHoles tmpl <*> traverse fillHoles outerTmpls)
-          (zipWith Dyn hs holeMems)
-      -- the frames between the place and its handler counted their
-      -- targets from below the handler's, which aren't in the function;
-      -- the handler's own is, as the function's pure case, unless the
-      -- function runs on through the handlers outside
-      shiftBy
-        | through = frDepth f + (if frSegment f then 0 else 1)
-        | otherwise = frDepth f - (if frSegment f then 1 else 0)
-      rebase = \case
-        Fused i rs h o d seg -> Fused i rs h o (d - shiftBy) seg
-        g -> g
-      setState g mh = case (g, mh) of
-        (Fused i rs _ o d seg, Just h) -> Fused i rs h o d seg
-        _ -> g
-      inner = zipWith setState (map rebase (take j (sFrames outer))) innerFilled
-      -- where the handle's value goes: the function's own end, or, giving
-      -- the outside handlers' states back, the end of a state-passing
-      -- function whose frames are theirs
-      pid = frameAfter rid 1
-      end = if passing then KReturn pid else KTail
-      frameR
-        | through = Fused rid (frRefs f) hFilled (frOuter f) 0 True
-        | otherwise = Fused rid (frRefs f) hFilled end 0 False
-      asSegment i g h = case g of
-        Fused gi rs _ o _ _
-          | passing -> Fused (frameAfter pid i) rs h (KAbort pid i) 0 True
-          | otherwise -> Fused gi rs h o 0 True
-        _ -> g
-      outerSegs = zipWith3 asSegment [0 ..] (drop (j + 1) (sFrames outer)) outerFilled
-      -- the handlers outside whose states the function is passed, then
-      -- the rest behind a barrier: a request for one of those escapes
-      behind =
-        outerSegs
-          ++ case drop (j + 1 + length outerTmpls) (sFrames outer) of
-            bs@(g : _) | isFused g -> Barrier : bs
-            bs -> bs
-      pureR a = do
-        now <- gets (find (\g -> isFused g && frId g == rid) . sFrames)
-        modify' \st -> st {sFrames = filter (\g -> not (isFused g && frId g == rid)) (sFrames st)}
-        callHandler env lim (newEnv [] False 0 []) (maybe hFilled frHandler now) (SPure a) end
-  put
-    outer
-      { sNextId = sNextId outer + 1 + (if passing then length outerTmpls else 0),
-        sReturns = if passing then M.insert pid behind (sReturns outer) else sReturns outer,
-        sLetNum = 1,
-        sFrames = inner ++ [frameR] ++ behind,
-        sTargets = take above (sTargets outer) ++ [(TPure rid, pureR) | not through],
-        sKonts = M.empty,
-        sPending = Nothing
-      }
-  s1 <- get
-  body <-
-    liftIO (Control.Exception.try (runStateT (rest (Dyn v vm)) s1)) >>= \case
-      Right (b, s2) -> b <$ put s2
-      Left (Escape i why)
-        -- an escape to an outside handler's frame in the function is one
-        -- to that handler
-        | passing,
-          i >= pid,
-          g : _ <- drop (framesAfter i pid) (takeWhile isFused (drop (j + 1) (sFrames outer))) ->
-            liftIO (throwIO (Escape (frId g) ("in the rest of a body made a function, " ++ why)))
-        | i >= rid -> liftIO (throwIO (Escape (frId f) ("in the rest of a body made a function, " ++ why)))
-        | otherwise -> liftIO (throwIO (Escape i why))
+-- It uses the variables of where it is made, which the clean-up makes
+-- parameters ('freeNeeds').
+contFn :: (Symbol -> M ()) -> [(FrameId, [Reference])] -> [KFrame] -> [KFrame] -> [Abs] -> [Bool] -> M Symbol
+contFn register beyond seg ds tmpls conts = do
   rsym <- freshNamed (syn "resume")
+  register rsym
+  v <- freshNamed (syn "r")
+  let leafMems = [m | t <- tmpls, Dyn _ m <- dynLeaves t]
+      vm = case seg of
+        FLet _ m _ _ _ : _ -> m
+        _ -> BX
+  hs <- traverse (\m -> freshNamed (syn (if m == UN then "n" else "s"))) leafMems
+  let filled = evalState (traverse fillLeaves tmpls) (zipWith Dyn hs leafMems)
+  (k0, kps, pairs) <- underDelims beyond conts ds filled
+  outer <- get
+  put outer {sLetNum = 1, sPending = Nothing}
+  body <- translating pairs "in the rest of a body made a function, " (ret (foldr push k0 seg) (Dyn v vm))
   modify' \st ->
     st
       { sLetNum = sLetNum outer,
-        sFrames = sFrames outer,
-        sTargets = sTargets outer,
-        sKonts = sKonts outer,
         sPending = sPending outer,
-        sFns = (rsym, Lambda (vm : holeMems) (ABTN.TAbss (v : hs) body)) : sFns st
+        sFns = (rsym, Lambda (vm : leafMems ++ map (const BX) kps) (ABTN.TAbss (v : hs ++ kps) body)) : sFns st
       }
-  pure (rsym, tmpl)
-
--- | What a state-passing function of this many handlers returns when a
--- case of the one at this place didn't resume: @Left@ of the value under
--- as many @Right@s as its place, and under a @Left@ unless it is the
--- last. With one handler that is @Left value@.
-abortValue :: Int -> Int -> Symbol -> M Term
-abortValue n i x = go (if i == n - 1 then i else i + 1) (i /= n - 1) x
-  where
-    -- the constructors still to put around the value, the innermost first
-    go 0 False v = pure (TCon eitherRef leftTag [v])
-    go m isLeft v = do
-      v' <- freshNamed (syn "done")
-      emitted
-      TLets Direct [v'] [BX] (TCon eitherRef (if isLeft then leftTag else rightTag) [v]) <$> go (if isLeft then m - 1 else m - 1) False v'
-
--- | Whether the handlers in force in the second state stand for the ones
--- in the first, each state given as its frames and what its targets are,
--- and if so their handlers, one per fused frame of the first. A frame
--- stands for one if it is that frame, or handles the same abilities with
--- the same function and returns to the same place ('sameK'): the handler a
--- case installed as its last act. The places their bodies return to must
--- match too. The end of a resumed body (TBody) only passes its value on,
--- so it doesn't count; neither does the pure case of a frame standing for
--- a state-passing function's, which gives its value back without one
--- ('returnRight').
-standFor :: ([Frame], [Tgt]) -> ([Frame], [Tgt]) -> Maybe [Abs]
-standFor (fa, tga) (fb, tgb) = do
-  guard (length fa == length fb)
-  pairs <- zipWithM pairFrame fa fb
-  let fused = [p | Just p <- pairs]
-      ids = [(frId f, frId g) | (f, g) <- fused]
-      forSegment = [frId g | (f, g) <- fused, frSegment f, not (frSegment g)]
-      counts ts skip = filter keep ts
-        where
-          keep = \case
-            TBody _ -> False
-            TPure i -> i `notElem` skip
-            TSite -> True
-      ta = counts tga []
-      tb = counts tgb forSegment
-      same x y = case (x, y) of
-        (TPure i, TPure j) -> (i, j) `elem` ids
-        (TSite, TSite) -> True
-        _ -> False
-  guard (length ta == length tb && and (zipWith same ta tb))
-  pure [frHandler g | (_, g) <- fused]
-  where
-    pairFrame Barrier Barrier = Just Nothing
-    pairFrame f@Fused {} g@Fused {}
-      | sameFn (frHandler f) (frHandler g),
-        frId f == frId g || (frRefs f == frRefs g && sameK (frOuter f) (frOuter g)) =
-          Just (Just (f, g))
-    pairFrame _ _ = Nothing
-    sameFn x y = case (x, y) of
-      (Clo f as, Clo g bs) -> f == g && length as == length bs
-      _ -> sameAbs x y
-
--- | The caller's side of state passing: a match on what the residual
--- function returned. @Left@: a @handle@ is over, with a value; which one
--- is in how the value is wrapped ('abortValue'). @Right (result, states)@:
--- the handlers, rebuilt from the states, stay in force, and the walk goes
--- on with the result.
-resultMatch :: [Frame] -> [Abs] -> Symbol -> K -> M Term
-resultMatch fs tmpls r k = do
-  v <- freshNamed (syn "done")
-  aborts <- whichAbort 0 v
-  p <- freshNamed (syn "p")
-  rightArm <- isolated do
-    res <- freshNamed (syn "r")
-    let mems = [m | t <- tmpls, Dyn _ m <- dynLeaves t]
-    leafVars <- traverse (const (freshNamed (syn "s"))) mems
-    let hsNew = evalState (traverse fillLeaves tmpls) (zipWith Dyn leafVars mems)
-        byId = M.fromList (zip (map frId fs) hsNew)
-        setHandler = \case
-          g@Fused {} | Just h <- M.lookup (frId g) byId -> g {frHandler = h}
-          g -> g
-    modify' \st -> st {sFrames = map setHandler (sFrames st)}
-    inner <- ret k (Dyn res (kMem k))
-    c0 <- freshNamed (syn "rest")
-    chain <- decodeChain c0 (zip leafVars mems) inner
-    pure (TMatch p (MatchData pairRef (EC.mapFromList [(CTag 0, ([BX, BX], ABTN.TAbss [res, c0] chain))]) Nothing))
-  pure . TMatch r $
-    MatchData
-      eitherRef
-      (EC.mapFromList [(leftTag, ([BX], ABTN.TAbss [v] aborts)), (rightTag, ([BX], ABTN.TAbss [p] rightArm))])
-      Nothing
-  where
-    n = length fs
-    -- which handler's case didn't resume, from how the value is wrapped
-    whichAbort i v
-      | i == n - 1 = abortArm (fs !! i) v
-      | otherwise = do
-          v' <- freshNamed (syn "done")
-          p' <- freshNamed (syn "done")
-          here <- abortArm (fs !! i) v'
-          further <- whichAbort (i + 1) p'
-          pure . TMatch v $
-            MatchData
-              eitherRef
-              (EC.mapFromList [(leftTag, ([BX], ABTN.TAbss [v'] here)), (rightTag, ([BX], ABTN.TAbss [p'] further))])
-              Nothing
-    -- the handle of this frame is over with this value: on from after it,
-    -- with the frames and targets inside it gone
-    abortArm f v = isolated do
-      frames <- gets sFrames
-      targets <- gets sTargets
-      let own = if frSegment f then 0 else 1
-          above = length targets - frDepth f - own
-      modify' \st ->
-        st
-          { sFrames = drop 1 (dropWhile (\g -> not (isFused g && frId g == frId f)) frames),
-            sTargets = drop (above + own) targets
-          }
-      ret (frOuter f) (Dyn v BX)
-    decodeChain _ [] inner = pure inner
-    decodeChain c ((l, m) : ls) inner = do
-      c' <- freshNamed (syn "rest")
-      rest <- decodeChain c' ls inner
-      pure (TMatch c (MatchData pairRef (EC.mapFromList [(CTag 0, ([m, BX], ABTN.TAbss [l, c'] rest))]) Nothing))
-
--- | The unknown parts of a value replaced, in order.
-fillLeaves :: Abs -> State [Abs] Abs
-fillLeaves = \case
-  Dyn {} -> state \case
-    a : as -> (a, as)
-    [] -> error "fillLeaves: fewer values than unknown parts"
-  Con r t fs -> Con r t <$> traverse fillLeaves fs
-  Clo f as -> Clo f <$> traverse fillLeaves as
-  a -> pure a
-
--- | The values of the unknown parts of a template in a value of its shape,
--- or Nothing if the value doesn't have its shape.
-alignTo :: Abs -> Abs -> Maybe [Abs]
-alignTo t a = case (t, a) of
-  (Dyn {}, _) -> Just [a]
-  (Con r tg fs, Con r' tg' gs)
-    | r == r', tg == tg', length fs == length gs -> concat <$> zipWithM alignTo fs gs
-  (Clo f as, Clo g bs)
-    | f == g, length as == length bs -> concat <$> zipWithM alignTo as bs
-  (Known v _, _) | safeEq (KKnown v) (keyOf a) -> Just []
-  _ -> Nothing
+  pure rsym
 
 -- | A residual function for a call, from its key: an existing one, or a new
 -- one whose body is the function's, specialized on what is known of the
 -- arguments, with a parameter for each unknown part. Gives the function's
--- variable, the handler as the call passes it (for state passing), and,
--- per argument, the values its call passes for those parameters.
+-- variable, the handlers as the function takes them, and, per argument and
+-- then per handler, the values its call passes for those parameters.
 --
 -- The whistle: if a residual function for the same function is being built
 -- further up with a key that embeds in this one (homeomorphic embedding,
@@ -1381,32 +1153,21 @@ alignTo t a = case (t, a) of
 -- arguments where the two keys differ become unknown, passed from the call
 -- as values, so that the keys stop growing.
 --
--- With a fused handler's frame, the function passes the handler's state:
--- the handler is one more argument, its body is walked under a frame of its
--- own that owns no target (a segment), and it returns @Left v@ from a case
--- that doesn't resume, or @Right (result, state)@ at its end, where the
--- handler in force must have the shape it was passed in, every resumption
--- having re-installed a handler as its case's last act.
-residualFnWith :: SpecEnv -> SpecLimits -> [Frame] -> Fn -> [Abs] -> M (Symbol, [Abs], [[Abs]])
-residualFnWith env lim = residualFnAs False env lim
-
--- | 'residualFnWith', or with the flag the value-returning form for one
--- handler ('valueCall'): the function takes the rest of the body as one
--- more parameter, after the others, and gives the @handle@'s value. A case
--- that doesn't resume returns its value; the end of the body calls the
--- parameter with the body's value and the handler's state ('KEnd').
-residualFnAs :: Bool -> SpecEnv -> SpecLimits -> [Frame] -> Fn -> [Abs] -> M (Symbol, [Abs], [[Abs]])
-residualFnAs valued env lim fs fn args0 = do
-  -- with no fused handler to pass the state of, there may still be some
-  -- outside a kept one: the function's body is walked under them as this
-  -- call is, so a request to one of them escapes
-  behindRefs <- gets (fusedRefs . drop (length fs) . sFrames)
+-- Given fused handlers, the function runs under them ('residualCall'):
+-- each handler is one more argument, and the body is walked under a frame
+-- of its own for each ('underDelims'), with a continuation parameter above
+-- the ones the flags say. The fused handlers beyond are out of its reach.
+residualFnAs :: [Bool] -> SpecEnv -> SpecLimits -> [(FrameId, [Reference])] -> [KFrame] -> Fn -> [Abs] -> M (Symbol, [Abs], [[Abs]])
+residualFnAs conts env lim beyond ds fn args0 = do
   building <- gets sBuilding
-  let allArgs0 = args0 ++ map frHandler fs
+  let valued = or conts
+      allArgs0 = args0 ++ [h | FDelim _ _ h _ <- ds]
       k0 = map keyOf allArgs0
       (allArgs1, leaves1) = case find (\(fn', ks) -> fn' == fn && ks /= k0 && length ks == length k0 && and (zipWith embeds ks k0)) building of
         Just (_, ks) -> Prelude.unzip (zipWith generalize ks allArgs0)
         Nothing -> (allArgs0, map dynLeaves allArgs0)
+      -- a continuation takes whatever state the function ends with, so
+      -- the numbers in a handler it is passed are unknown too
       (allArgs, leaves)
         | valued =
             let (as, hs) = splitAt (length args0) allArgs1
@@ -1414,9 +1175,10 @@ residualFnAs valued env lim fs fn args0 = do
                 (hs', hls') = Prelude.unzip (zipWith (widened env) hs hls)
              in (as ++ hs', ls ++ hls')
         | otherwise = (allArgs1, leaves1)
-      key
-        | null fs = Key 0 behindRefs fn (map keyOf allArgs)
-        | otherwise = Key (if valued then 2 else 1) behindRefs fn (map keyOf allArgs)
+      how
+        | null ds = 0
+        | otherwise = 5 + foldl' (\n c -> 2 * n + fromEnum c) 1 conts
+      key = Key how [rs | FDelim _ rs _ _ <- ds] (fusedRefs beyond) fn (map keyOf allArgs)
       tmpls = drop (length args0) allArgs
   gets (M.lookup key . sMemo) >>= \case
     Just f -> pure (f, tmpls, leaves)
@@ -1450,66 +1212,19 @@ residualFnAs valued env lim fs fn args0 = do
               args' = take (length args0) allArgs'
               Fn r _ = fn
               e' = newEnv (localBinds r locals ++ zip vs args') False 0 []
-          kp <- freshNamed (syn "k")
           outer <- get
-          -- A continuation captured while specializing emits its code
-          -- where it is resumed, which must be in the scope of its
-          -- request, never in another lambda: the function's body knows
-          -- of none, and resuming one there makes it a function ('Reify')
-          modify' \s -> s {sLetNum = 1, sBuilding = (fn, map keyOf allArgs) : sBuilding s, sKonts = M.empty}
-          body' <- case fs of
-            [] -> partialEval env lim e' body KTail
+          put outer {sLetNum = 1, sBuilding = (fn, map keyOf allArgs) : sBuilding outer, sPending = Nothing}
+          (body', kps) <- case ds of
+            [] -> (,[]) <$> partialEval env lim e' body (KEnd beyond)
             _ -> do
-              rid <- FrameId <$> gets sNextId
-              -- a frame of its own for each handler, which owns no target:
-              -- the body returns to the function's caller
-              let hAbss = drop (length args0) allArgs'
-                  -- the function returns what the outermost handle gives
-                  toOuter j = if valued && j == length fs - 1 then KTail else KAbort rid j
-                  segs = [Fused (frameAfter rid j) (frRefs fr) h (toOuter j) 0 True | (j, fr, h) <- zip3 [0 ..] fs hAbss]
-              -- what is behind the fused handlers stays behind the
-              -- function's: a request for a handler out there escapes
-              -- (a fused handler there that the function isn't passed the
-              -- state of is left alone: behind a barrier)
-              behind <-
-                gets (drop (length fs) . sFrames) <&> \case
-                  bs@(g : _) | isFused g -> Barrier : bs
-                  bs -> bs
-              modify' \s ->
-                s
-                  { sNextId = sNextId s + length fs,
-                    sFrames = segs ++ behind,
-                    sTargets = [],
-                    sKonts = M.empty,
-                    sPending = Nothing,
-                    sReturns = if valued then sReturns s else M.insert rid (segs ++ behind) (sReturns s),
-                    sEnds = if valued then M.insert rid (kp, segs ++ behind) (sEnds s) else sEnds s
-                  }
-              s1 <- get
-              liftIO (Control.Exception.try (runStateT (partialEval env lim e' body (if valued then KEnd rid else KReturn rid)) s1)) >>= \case
-                Right (b, s2) -> b <$ put s2
-                -- an escape to a handler of the residual function's own makes
-                -- the state passing impossible: an escape to the caller's
-                -- handler it stands for, or the innermost
-                Left (Escape i why)
-                  | i >= rid ->
-                      let to = if framesAfter i rid < length fs then fs !! framesAfter i rid else head fs
-                       in liftIO (throwIO (Escape (frId to) ("in a loop, " ++ why)))
-                  | otherwise -> liftIO (throwIO (Escape i why))
+              (kb, kps, pairs) <- underDelims beyond conts ds (drop (length args0) allArgs')
+              (,kps) <$> translating pairs "in a loop, " (partialEval env lim e' body kb)
           modify' \s ->
             s
               { sLetNum = sLetNum outer,
                 sBuilding = sBuilding outer,
-                sFrames = sFrames outer,
-                sTargets = sTargets outer,
-                sKonts = sKonts outer,
                 sPending = sPending outer,
-                sFns =
-                  ( if valued
-                      then (f, Lambda (mems ++ [BX]) (ABTN.TAbss (params ++ [kp]) body'))
-                      else (f, Lambda mems (ABTN.TAbss params body'))
-                  )
-                    : sFns s
+                sFns = (f, Lambda (mems ++ map (const BX) kps) (ABTN.TAbss (params ++ kps) body')) : sFns s
               }
           pure (f, tmpls, leaves)
   where
@@ -1526,40 +1241,45 @@ residualFnAs valued env lim fs fn args0 = do
 -- (unison-runtime/src/Unison/Runtime/ANF/Specialize/design.md, "The bridge"): the
 -- code makes real requests, and there is no real handler for them. So it
 -- is called under one, the bridge, made of the fused handler's cases. The
--- bridge is passed the handler's state and gives it back with the result,
--- or says that a case didn't resume, as a state-passing function does, and
--- the walk goes on accordingly ('resultMatch').
+-- bridge is passed the handler's state and what is waiting above the
+-- handler as a closure ('contFn'), which it calls when the code is over.
+-- The real @handle@ gives the fused one's value, with which the walk goes
+-- on after it.
 bridgeCall :: SpecEnv -> SpecLimits -> Term -> K -> M Term
-bridgeCall env lim code k = do
-  fs <- gets (takeWhile isFused . sFrames)
-  (hf, tmpls, leaves) <- bridgeFn env lim False fs
-  toVars (concat leaves) \xs -> do
-    emitted
-    h <- freshNamed (syn "bridge")
-    r <- freshNamed (syn "r")
-    n <- letNum
-    rest <- resultMatch fs tmpls r k
-    pure (TName h (Right hf) xs (TLets (Indirect n) [r] [BX] (THnd (concatMap frRefs fs) h Nothing code) rest))
+bridgeCall env lim code k = case break isDelim (fst (frames k)) of
+  (seg0, d@(FDelim _ rs _ _) : _) -> do
+    let kout = dropK (length seg0 + 1) k
+        seg = filter (not . isJoin) seg0
+        beyond = fusedAll kout
+    (hf, tmpl, leaves) <- bridgeFn env lim False beyond d
+    cont <- case seg of
+      [FParam _ _ kp [(Nothing, t)]] | safeEq (keyOf t) (keyOf tmpl) -> pure (Left kp)
+      _ -> Right <$> contFn (const (pure ())) beyond seg [d] [tmpl] [False]
+    toVars k leaves \xs -> closures k [Just cont] \kxs -> do
+      emitted k
+      h <- freshNamed (syn "bridge")
+      TName h (Right hf) (xs ++ kxs) <$> dynResult kout BX (THnd rs h Nothing code)
+  _ -> giveUp "a bridge with no fused handler in reach"
 
 -- | The bridge for a fused handler: a residual function that is a real
--- handler, of the handler's state and a request. It is the handler's own
--- function walked on a request that isn't known ('match' on 'SBridge'),
--- under a frame of its own as a state-passing function's body is, so that
--- a case that doesn't resume gives @Left@ and the end of the code under it
--- gives @Right@ of the value and the state. Keyed on what is known of the
--- handler, with the numbers in it unknown: its state changes from one
--- request to the next. Gives the function, the handler as it takes it, and
--- the values a use passes for its unknown parts.
+-- handler, of the handler's state, a continuation and a request. It is the
+-- handler's own function walked on a request that isn't known ('match' on
+-- 'SBridge'). A case that doesn't resume gives its value, which is the
+-- @handle@'s; one that resumes does it under a bridge for the handler it
+-- installs ('resumeBridge'); and when the code under the bridge is over,
+-- the continuation is called with its value and the state. Keyed on what
+-- is known of the handler, with the numbers in it unknown: its state
+-- changes from one request to the next. Gives the function, the handler as
+-- it takes it, and the values a use passes for its unknown parts.
 --
 -- What is known of the handler's state stays known in the bridge if every
 -- case installs the handler with that state as it was. If one doesn't (a
 -- state that changes), the bridge is made again with all of the state
 -- unknown, which every state the handler is installed with then fits.
-bridgeFn :: SpecEnv -> SpecLimits -> Bool -> [Frame] -> M (Symbol, [Abs], [[Abs]])
-bridgeFn env lim wide fs = case fs of
-  [f]
-    | h0@(Clo hfn _) <- opened env (frHandler f) -> do
-        behindRefs <- gets (fusedRefs . drop 1 . sFrames)
+bridgeFn :: SpecEnv -> SpecLimits -> Bool -> [(FrameId, [Reference])] -> KFrame -> M (Symbol, Abs, [Abs])
+bridgeFn env lim wide beyond d = case d of
+  FDelim fid rs h00 _
+    | h0@(Clo hfn _) <- opened env h00 -> do
         let general = \case
               -- boxed or not is not kept: a state that starts as a known
               -- number and is later an operation's argument is one state
@@ -1569,15 +1289,15 @@ bridgeFn env lim wide fs = case fs of
               a@(Known v _)
                 | Just (g', caps) <- knownClosure env v -> general (Clo g' caps)
                 | otherwise -> pure (Dyn (Var.named "general") BX, [a])
-              Con r t gs -> (\rs -> (Con r t (map fst rs), concatMap snd rs)) <$> traverse general gs
-              Clo g' as -> (\rs -> (Clo g' (map fst rs), concatMap snd rs)) <$> traverse general as
+              Con r t gs -> (\rs' -> (Con r t (map fst rs'), concatMap snd rs')) <$> traverse general gs
+              Clo g' as -> (\rs' -> (Clo g' (map fst rs'), concatMap snd rs')) <$> traverse general as
               a -> pure (a, [])
             (h, ls)
               | wide = evalState (general h0) (dynLeaves h0)
               | otherwise = widened env h0 (dynLeaves h0)
-            key = Key 4 (frRefs f ++ behindRefs) hfn [keyOf h]
+            key = Key (if wide then 4 else 3) [rs] (fusedRefs beyond) hfn [keyOf h]
         gets (M.lookup key . sMemo) >>= \case
-          Just g -> pure (g, [h], [ls])
+          Just g -> pure (g, h, ls)
           Nothing -> do
             before <- get
             nfns <- gets (M.size . sMemo)
@@ -1585,89 +1305,84 @@ bridgeFn env lim wide fs = case fs of
             g <- freshNamed (syn "bridge'")
             modify' \s -> s {sMemo = M.insert key g (sMemo s)}
             params <- traverse (\case Dyn x _ -> freshNamed x; _ -> freshNamed (syn "s")) (dynLeaves h)
+            kp <- freshNamed (syn "k")
             req <- freshNamed (syn "request")
+            rid <- newId
             let mems = [m | Dyn _ m <- dynLeaves h]
                 h' = evalState (fillLeaves h) (zipWith Dyn params mems)
+                b = Bridge {bFn = g, bKp = kp, bTmpl = h', bRefs = rs, bId = rid}
             outer <- get
-            let rid = FrameId (sNextId outer)
-                seg = Fused rid (frRefs f) h' (KAbort rid 0) 0 True
-                behind = case drop 1 (sFrames outer) of
-                  bs@(b : _) | isFused b -> Barrier : bs
-                  bs -> bs
-            put
-              outer
-                { sNextId = sNextId outer + 1,
-                  sLetNum = 1,
-                  sFrames = seg : behind,
-                  sTargets = [],
-                  sKonts = M.empty,
-                  sPending = Nothing,
-                  sReturns = M.insert rid (seg : behind) (sReturns outer),
-                  sBridgeOf = M.insert rid (g, wide) (sBridgeOf outer)
-                }
+            put outer {sLetNum = 1, sPending = Nothing}
             s1 <- get
-            liftIO (Control.Exception.try (runStateT (callHandler env lim (newEnv [] False 0 []) h' (SBridge req rid) (KAbort rid 0)) s1)) >>= \case
+            liftIO (Control.Exception.try (runStateT (callHandler env lim (newEnv [] False 0 []) h' (SBridge req b) (KEnd beyond)) s1)) >>= \case
               Right (body, s2) -> do
-                put s2
-                finish outer g mems params req body
-                pure (g, [h], [ls])
+                put
+                  s2
+                    { sLetNum = sLetNum outer,
+                      sPending = sPending outer,
+                      -- not counted against the size of the code: the bridge
+                      -- is the handler's own code once, as the original has it
+                      sEmitted = sEmitted outer,
+                      sFns = (g, Lambda (mems ++ [BX, BX]) (ABTN.TAbss (params ++ [kp, req]) body)) : sFns s2
+                    }
+                pure (g, h, ls)
               Left (Escape i why)
-                | i >= rid, not wide, why == otherShape -> put before >> bridgeFn env lim True fs
-                | i >= rid -> liftIO (throwIO (Escape (frId f) ("in a bridge, " ++ why)))
+                | i == rid, not wide, why == otherShape -> put before >> bridgeFn env lim True beyond d
+                | i == rid -> liftIO (throwIO (Escape fid ("in a bridge, " ++ why)))
                 | otherwise -> liftIO (throwIO (Escape i why))
-  [f] -> liftIO (throwIO (Escape (frId f) "a bridge for a handler that isn't a known function"))
-  _ -> giveUp "a bridge under other than one fused handler"
-  where
-    finish outer g mems params req body =
-      modify' \s ->
-        s
-          { sLetNum = sLetNum outer,
-            sFrames = sFrames outer,
-            sTargets = sTargets outer,
-            sKonts = sKonts outer,
-            sPending = sPending outer,
-            -- not counted against the size of the code: the bridge
-            -- is the handler's own code once, as the original has it
-            sEmitted = sEmitted outer,
-            sFns = (g, Lambda (mems ++ [BX]) (ABTN.TAbss (params ++ [req]) body)) : sFns s
-          }
+    | otherwise -> escapeTo fid "a bridge for a handler that isn't a known function"
+  _ -> giveUp "a bridge for a frame that isn't a handler"
 
--- | The end of the body of a state-passing residual function: @Right@ of
--- its value and the states of the handlers in force, if they stand for the
--- ones the function was passed ('standFor'): every resumption re-installed
--- a handler of the same shape as its case's last act, so that the handler
--- in force returns where the function does (@KAbort@). A case that does
--- more with what the @handle@ gives back (@match handle k () with h with
--- ...@) has work waiting that state passing would drop, so it escapes.
-returnRight :: FrameId -> Abs -> M Term
-returnRight rid a = do
-  now <- get
-  case M.lookup rid (sReturns now) of
-    Nothing -> giveUp "the end of an unknown state-passing function"
-    Just entry
-      | Just hs <- standFor (entry, []) (sFrames now, map fst (sTargets now)),
-        Just vals <- concat <$> zipWithM alignTo (map frHandler (takeWhile isFused entry)) hs ->
-          toVar a \res -> toVars vals \ls -> do
-            (chain, wrap) <- tupleChain ls
-            p <- freshNamed (syn "p")
-            o <- freshNamed (syn "out")
-            pure . wrap $
-              TLets Direct [p] [BX] (TCon pairRef (CTag 0) [res, chain]) $
-                TLets Direct [o] [BX] (TCon eitherRef rightTag [p]) (TVar o)
-      | otherwise ->
-          liftIO (throwIO (Escape rid "a loop that ends with a handler not as it was passed, or not installed as a case's last act"))
+-- | A value with the closures known as values inside it opened into their
+-- functions and what they hold, so that it compares with one built while
+-- specializing.
+opened :: SpecEnv -> Abs -> Abs
+opened env = \case
+  Known v _ | Just (g, caps) <- knownClosure env v -> Clo g (map (opened env) caps)
+  Con r t fs -> Con r t (map (opened env) fs)
+  Clo g as -> Clo g (map (opened env) as)
+  a -> a
 
--- | The values in a chain of pairs ending in unit: the chain's variable,
--- and the lets that build it.
-tupleChain :: [Symbol] -> M (Symbol, Term -> Term)
-tupleChain ls = do
-  u <- freshNamed (syn "nil")
-  go (TLets Direct [u] [BX] (TCon unitRef (CTag 0) [])) u (reverse ls)
+-- | A handler as a function with a continuation parameter takes it
+-- ('residualFnAs'), given the values for its unknown parts: with its
+-- numbers unknown too, since a handler's state changes from one round of a
+-- loop to the next, and the continuation must take whatever state the loop
+-- ends with. Gives the values for the unknown parts it has then.
+widened :: SpecEnv -> Abs -> [Abs] -> (Abs, [Abs])
+widened env a0 = evalState (go a0)
   where
-    go wrap c [] = pure (c, wrap)
-    go wrap c (l : rest) = do
-      c' <- freshNamed (syn "rest")
-      go (wrap . TLets Direct [c'] [BX] (TCon pairRef (CTag 0) [l, c])) c' rest
+    go = \case
+      a@Dyn {} -> state \case
+        l : ls -> ((a, [l]), ls)
+        [] -> error "widened: fewer values than unknown parts"
+      a@(Known v _)
+        | memOf a == UN -> pure (Dyn (Var.named "general") UN, [a])
+        | Just (g, caps) <- knownClosure env v -> go (Clo g caps)
+      Con r t fs -> (\rs -> (Con r t (map fst rs), concatMap snd rs)) <$> traverse go fs
+      Clo g as -> (\rs -> (Clo g (map fst rs), concatMap snd rs)) <$> traverse go as
+      a -> pure (a, [])
+
+-- | The unknown parts of a value replaced, in order.
+fillLeaves :: Abs -> State [Abs] Abs
+fillLeaves = \case
+  Dyn {} -> state \case
+    a : as -> (a, as)
+    [] -> error "fillLeaves: fewer values than unknown parts"
+  Con r t fs -> Con r t <$> traverse fillLeaves fs
+  Clo f as -> Clo f <$> traverse fillLeaves as
+  a -> pure a
+
+-- | The values of the unknown parts of a template in a value of its shape,
+-- or Nothing if the value doesn't have its shape.
+alignTo :: Abs -> Abs -> Maybe [Abs]
+alignTo t a = case (t, a) of
+  (Dyn {}, _) -> Just [a]
+  (Con r tg fs, Con r' tg' gs)
+    | r == r', tg == tg', length fs == length gs -> concat <$> zipWithM alignTo fs gs
+  (Clo f as, Clo g bs)
+    | f == g, length as == length bs -> concat <$> zipWithM alignTo as bs
+  (Known v _, _) | safeEq (KKnown v) (keyOf a) -> Just []
+  _ -> Nothing
 
 -- | An argument generalized against an ancestor's key: the parts that
 -- differ become unknown. Gives the argument as the residual function sees
@@ -1696,24 +1411,6 @@ memOf = \case
   Known v _ | unboxedVal v -> UN
   Dyn _ m -> m
   _ -> BX
-
--- | How the value a continuation takes is held.
-kMem :: K -> Mem
-kMem (KBind m _ _) = m
-kMem (KOuter _ m) = m
-kMem _ = BX
-
--- | Whether two continuations are the same one, for those that say which
--- they are.
-sameK :: K -> K -> Bool
-sameK a b = case (a, b) of
-  (KTail, KTail) -> True
-  (KDelim i, KDelim j) -> i == j
-  (KReturn i, KReturn j) -> i == j
-  (KAbort r i, KAbort r' j) -> r == r' && i == j
-  (KOuter i _, KOuter j _) -> i == j
-  (KEnd i, KEnd j) -> i == j
-  _ -> False
 
 -- | The same value, down to its variables.
 sameAbs :: Abs -> Abs -> Bool
@@ -1914,7 +1611,7 @@ keyOf :: Abs -> KArg
 keyOf = \case
   SReq {} -> KHole BX
   SPure {} -> KHole BX
-  SKont kid -> KKont kid
+  SKont (Kont kid _ _ _) -> KKont kid
   SBridge {} -> KHole BX
   Known v _ -> KKnown v
   Con r t fs -> KCon r t (map keyOf fs)
@@ -1932,10 +1629,10 @@ dynLeaves = \case
 -- of its arguments stays a call.
 boundary :: SpecEnv -> E -> [Abs] -> K -> M Term
 boundary env _ as k =
-  guardFused "specialize.boundary" >> case as of
+  guardFused k "specialize.boundary" >> case as of
     -- a top-level function, with what it has been applied to so far: a
     -- call of the original, not of a specialization on those arguments
-    Clo (Fn r 0) caps : xs -> toVars (caps ++ xs) \vs -> dynResult k BX (TApp (FComb r) vs)
+    Clo (Fn r 0) caps : xs -> toVars k (caps ++ xs) \vs -> dynResult k BX (TApp (FComb r) vs)
     f : xs -> do
       -- a closure known entirely is called as the value it is. One of a
       -- local function with something unknown captured has no name in the
@@ -1945,7 +1642,7 @@ boundary env _ as k =
       let fn = case whole of
             Just [v] -> Known v Nothing
             _ -> f
-      toVarApp fn xs \g vs -> dynResult k BX (TApp (FVar g) vs)
+      toVarApp k fn xs \g vs -> dynResult k BX (TApp (FVar g) vs)
     [] -> liftIO . throwIO $ GiveUp "boundary of nothing"
 
 -- | A primitive: run it when its arguments are known, otherwise keep it.
@@ -1958,7 +1655,7 @@ prim env _ p as k =
         Nothing -> keep
     Nothing -> keep
   where
-    keep = toVars as \xs -> dynPrim k (TApp (FPrim p) xs)
+    keep = toVars k as \xs -> dynPrim k (TApp (FPrim p) xs)
 
 -- | A match. On something known, the arm it takes; on something unknown, a
 -- residual match whose arms are specialized, each knowing which
@@ -1967,13 +1664,13 @@ match :: SpecEnv -> SpecLimits -> E -> Symbol -> Branched Reference Term -> K ->
 match env lim e v br k = case (look e v, br) of
   -- a fused handler given a request: its case for it, with the request's
   -- continuation pending for the case's shift
-  (SReq r t args kid, MatchRequest arms _)
+  (SReq r t args kont, MatchRequest arms _)
     | Just cs <- lookup r arms,
       Just (_, ABTN.TAbss vs body) <- EC.lookup t cs,
       length vs == length args -> do
-        modify' \st -> st {sPending = Just (kid, r)}
+        modify' \st -> st {sPending = Just (PKont kont, r)}
         partialEval env lim (foldr (uncurry bind) e (zip vs args)) body k
-    | otherwise -> guardFused "a request its handler has no case for" >> giveUp "a request its handler has no case for"
+    | otherwise -> guardFused k "a request its handler has no case for" >> giveUp "a request its handler has no case for"
   -- a fused handler given its body's value: the pure case
   -- (the pure case binds the value, @{ a } -> ...@)
   -- A bridge's handler given its request, which is unknown: a real match
@@ -1981,25 +1678,17 @@ match env lim e v br k = case (look e v, br) of
   -- gone while it runs as for a request made while specializing, and a
   -- continuation that is the real one ('resumeBridge'). The pure case is
   -- not the handler's: the code under the bridge is over, not the handle,
-  -- so it gives the value and the handler's state back, as a state-passing
-  -- function does at its end.
-  (SBridge req rid, MatchRequest arms _) -> do
-    frames <- gets sFrames
+  -- so it calls the bridge's continuation with the value and the
+  -- handler's state.
+  (SBridge req b, MatchRequest arms _) -> do
     arms' <- for arms \(r, cs) ->
-      (r,) . EC.mapFromList <$> for (EC.mapToList cs) \(t, (ms, ABTN.TAbss vs body)) -> isolated do
+      (r,) . EC.mapFromList <$> for (EC.mapToList cs) \(t, (ms, ABTN.TAbss vs body)) -> do
         vs' <- traverse freshNamed vs
-        kid <- KontId <$> gets sNextId
-        modify' \st ->
-          st
-            { sNextId = sNextId st + 1,
-              sBridgeK = M.insert kid (rid, Nothing) (sBridgeK st),
-              sPending = Just (kid, r),
-              sFrames = drop 1 frames
-            }
+        modify' \st -> st {sPending = Just (PBridge b, r)}
         body' <- partialEval env lim (foldr (uncurry bind) e (zip vs (zipWith Dyn vs' ms))) body k
         pure (t, (ms, ABTN.TAbss vs' body'))
     res <- freshNamed (syn "r")
-    pureArm <- isolated (returnRight rid (Dyn res BX))
+    pureArm <- toVars k (dynLeaves (bTmpl b)) \ls -> pure (TApp (FVar (bKp b)) (res : ls))
     pure (TMatch req (MatchRequest arms' (ABTN.TAbs res pureArm)))
   (SPure a, MatchRequest _ df) -> case df of
     ABTN.TAbs u body -> partialEval env lim (bind u a e) body k
@@ -2027,79 +1716,57 @@ match env lim e v br k = case (look e v, br) of
     litArm Nothing (Just d) = partialEval env lim e d k
     litArm Nothing Nothing = dynamic
     under = e {eUnderDyn = True}
-    dynamic = do
+    dynamic
+      -- the arms end the code being made
+      | isEnd k = dynamicWith k pure
+      | slJoin lim = joined
       -- under a fused handler, the rest of the walk goes into each arm, so
-      -- that a request in an arm sees all of its continuation
-      fusedNow <- gets (any isFused . sFrames)
-      case k of
-        KTail -> dynamicWith KTail (dynResult k BX)
-        -- the end of a state-passing function is a few nodes, and a call
-        -- there must stay in its tail ('tailInSame')
-        KReturn _ | fusedNow -> dynamicWith k (\code -> pure code)
-        KAbort {} | fusedNow -> dynamicWith k (\code -> pure code)
-        KEnd _ | fusedNow -> dynamicWith k (\code -> pure code)
-        _ | slJoin lim -> joined fusedNow
-        _ | fusedNow -> dynamicWith k (\code -> pure code)
-        _ -> dynamicWith KTail (dynResult k BX)
-    -- Under a fused handler the rest of the walk can't be a let's body, as
-    -- a request in an arm must see it. It becomes a join point: a residual
-    -- function of the match's value, which each arm calls at its end. The
-    -- arms are walked first, each leaving a placeholder where it reaches
-    -- the rest; the values they give are generalized together into the
+      -- that a request in an arm has all of its continuation
+      | fusedNow = dynamicWith k pure
+      | otherwise = dynamicWith (stop k) (dynResult k BX)
+    fusedNow = not (null (inReach k))
+    -- The rest of the walk as a join point: a residual function of the
+    -- match's value, which each arm calls at its end. The arms are walked
+    -- first, each leaving a placeholder where it reaches the rest
+    -- ('joinAt'); the values they give are generalized together into the
     -- join point's parameters; then the rest is walked once.
     --
     -- The rest depends on the handlers in force, so an arm can share it
-    -- only if its handlers at its end stand for the ones at the match
-    -- ('standFor'): the same ones, or ones that cases installed as their
-    -- last act to go on under, which differ in their state. The states
-    -- are generalized together too, and passed to the join point. Any
-    -- other arm gets its own copy of the rest.
+    -- only if its continuation at its end stands for the one at the match
+    -- ('standFor'): the same frames, with handlers that cases installed as
+    -- their last act to go on under, which differ in their state. The
+    -- states are generalized together too, and passed to the join point.
+    -- Any other arm gets its own copy of the rest.
     --
     -- With no fused handler the rest could be a let's body, the match
     -- bound to a variable, and it is when the arms' values have nothing
     -- known in common. When they do (each gives a function of the same
     -- code, or the same constructor), a join point keeps that for the
     -- rest, where a variable would lose it.
-    joined fusedNow = do
-      st0 <- get
-      let jid = JoinId (sNextId st0)
-          m = kMem k
-          kJoin = KBind m (syn "r") \a -> do
-            now <- get
-            case standFor (shape st0) (shape now) of
-              -- (only while the arms are being walked: this continuation
-              -- can be kept, as what follows a handler an arm installed,
-              -- and reached again once the join point is made; then it
-              -- is the code after the match, once more)
-              Just hs
-                | material a,
-                  all material hs,
-                  M.member jid (sJoins now) -> do
-                    ph <- freshNamed (syn "join")
-                    modify' \st -> st {sJoins = M.insertWith (++) jid [(ph, a, usedKonts now, hs)] (sJoins st)}
-                    pure (TVar ph)
-              _ -> ret k a
-      put st0 {sNextId = sNextId st0 + 1, sJoins = M.insert jid [] (sJoins st0)}
-      code <- dynamicWith kJoin (\c -> pure c)
-      recs <- gets (M.findWithDefault [] jid . sJoins)
+    joined = do
+      jid <- newId
+      let m = kMem k
+      modify' \st -> st {sJoins = M.insert jid (k, []) (sJoins st)}
+      code <- dynamicWith (push (FJoin jid) k) pure
+      recs <- gets (maybe [] snd . M.lookup jid . sJoins)
       modify' \st -> st {sJoins = M.delete jid (sJoins st)}
       case recs of
         [] -> pure code
         _
           | not fusedNow,
-            all (\(_, a, _, _) -> plain a) recs -> do
+            all (\(_, a, _) -> plain a) recs -> do
               -- nothing known in any arm's value: the match bound to a variable
-              vals <- for recs \(ph, a, _, _) -> (ph,) <$> toVar a (pure . TVar)
+              vals <- for recs \(ph, a, _) -> (ph,) <$> toVar k a (pure . TVar)
               -- an arm that reached here through an inner join point left its
               -- placeholder in that function
               let patch = substVars (M.fromList vals)
               modify' \st -> st {sFns = [(f, Lambda ms (ABTN.TAbss ps (patch bd))) | (f, Lambda ms (ABTN.TAbss ps bd)) <- sFns st]}
-              dynResult k BX (returnBound (patch code))
+              dynResult k m (returnBound (patch code))
         _ -> do
           -- the arms that can share a join point, in groups: one group if
           -- they all agree on what is known ('lubAbs')
           let groups = foldr addTo [] recs
-              addTo rec@(_, a, _, hs) = \case
+              addTo rec@(_, a, hs) = \case
                 [] -> [((a, hs), [rec])]
                 g@((t, ths), rs) : gs
                   | length ths == length hs,
@@ -2107,26 +1774,13 @@ match env lim e v br k = case (look e v, br) of
                     Just ths' <- zipWithM lubAbs ths hs ->
                       ((t', ths'), rec : rs) : gs
                   | otherwise -> g : addTo rec gs
-          made <- for groups \((tmpl, htmpls), grecs) -> isolated do
+          made <- for groups \((tmpl, htmpls), grecs) -> do
             let holeMems = [hm | t <- tmpl : htmpls, Dyn h hm <- dynLeaves t, h == joinHole]
             holes <- traverse (\hm -> freshNamed (syn (if hm == UN then "n" else "r"))) holeMems
             let (res, hsNew) = evalState ((,) <$> fillHoles tmpl <*> traverse fillHoles htmpls) (zipWith Dyn holes holeMems)
-                -- the handlers the rest runs under: the ones at the match,
-                -- each with the state its parameters give
-                setHandlers fs hs = case (fs, hs) of
-                  (f@Fused {} : fs', h : hs') -> f {frHandler = h} : setHandlers fs' hs'
-                  (f : fs', _) -> f : setHandlers fs' hs
-                  ([], _) -> []
-            modify' \st -> st {sFrames = setHandlers (sFrames st) hsNew}
-            body <- ret k res
-            -- a continuation resumed in an arm and again in the rest is
-            -- resumed twice
-            after <- get
-            let fresh0 kid = kid `notElem` usedKonts st0
-                byRest = filter fresh0 (usedKonts after)
-            forM_ grecs \(_, _, used, _) -> forM_ (filter (`elem` byRest) (filter fresh0 used)) \kid ->
-              forM_ (M.lookup kid (sKonts after)) \ko ->
-                liftIO (throwIO (Escape (koFrame ko) "a continuation resumed in an arm and again after the match"))
+            -- the rest runs under the handlers at the match, each with the
+            -- state its parameters give
+            body <- ret (setHandlers k hsNew) res
             j <- freshNamed (syn "join")
             -- a function takes at least one argument
             (params, pmems, call) <- case holes of
@@ -2135,8 +1789,8 @@ match env lim e v br k = case (look e v, br) of
                 u' <- freshNamed (syn "nil")
                 pure ([u'], [BX], \_ -> TLets Direct [u] [BX] (TCon unitRef (CTag 0) []) (TApp (FVar j) [u]))
               _ -> pure (holes, holeMems, TApp (FVar j))
-            calls <- for grecs \(ph, a, _, hs) ->
-              (ph,) <$> toVars (atHoles tmpl a ++ concat (zipWith atHoles htmpls hs)) (pure . call)
+            calls <- for grecs \(ph, a, hs) ->
+              (ph,) <$> toVars k (atHoles tmpl a ++ concat (zipWith atHoles htmpls hs)) (pure . call)
             pure (calls, (j, Lambda pmems (ABTN.TAbss params body)))
           let patch = substVars (M.fromList (concatMap fst made))
           -- a placeholder is in another function when the rest was reached
@@ -2149,17 +1803,15 @@ match env lim e v br k = case (look e v, br) of
                     ++ [(f, Lambda ms (ABTN.TAbss ps (patch bd))) | (f, Lambda ms (ABTN.TAbss ps bd)) <- sFns st]
               }
           pure (patch code)
-    usedKonts st = [kid | (kid, ko) <- M.toList (sKonts st), koUsed ko]
     -- a value with nothing known that a variable wouldn't keep: unknown,
     -- or a literal
     plain = \case
       Dyn {} -> True
       Known v _ -> isNothing (knownData v) && isNothing (knownClosure env v)
       _ -> False
-    shape st = (sFrames st, map fst (sTargets st))
-    dynamicWith kk finish = toVar (look e v) \x -> do
-      emitted
-      let arm e' body = isolated (partialEval env lim e' body kk)
+    dynamicWith kk finish = toVar k (look e v) \x -> do
+      emitted k
+      let arm e' body = partialEval env lim e' body kk
       br' <- case br of
         MatchData r cs df ->
           MatchData r
@@ -2195,16 +1847,6 @@ match env lim e v br k = case (look e v, br) of
       body' <- arm e' body
       pure (t, (ms, ABTN.TAbss vs' body'))
 
--- | A walk whose changes to the handlers in force are undone afterwards:
--- the arms of a match are walked one after the other, each from the same
--- state.
-isolated :: M a -> M a
-isolated act = do
-  st <- get
-  r <- act
-  modify' \st' -> st' {sFrames = sFrames st, sTargets = sTargets st, sKonts = sKonts st, sPending = sPending st}
-  pure r
-
 giveUp :: String -> M a
 giveUp = liftIO . throwIO . GiveUp
 
@@ -2214,130 +1856,56 @@ giveUp = liftIO . throwIO . GiveUp
 -- handler kept and the count rolled back with the rest of the state; with
 -- none in force, the specialization is ('specializeLambda' then tries once
 -- more with no handler fused).
-emitted :: M ()
-emitted = do
+emitted :: K -> M ()
+emitted k = do
   n <- gets sEmitted
   lim <- gets (slOutput . sLim)
-  when (n >= lim) (guardFused tooBig >> giveUp tooBig)
+  when (n >= lim) (guardFused k tooBig >> giveUp tooBig)
   modify' \s -> s {sEmitted = n + 1}
 
 jumpCont :: Reference
 jumpCont = Builtin "jumpCont"
 
-isFused :: Frame -> Bool
-isFused Fused {} = True
-isFused Barrier = False
-
 -- | Escapes to the innermost fused handler, if there is one: the code
 -- about to be produced could perform its requests unseen.
-guardFused :: String -> M ()
-guardFused why =
-  gets (find isFused . sFrames) >>= \case
-    Just f -> liftIO (throwIO (Escape (frId f) why))
-    Nothing -> pure ()
+guardFused :: K -> String -> M ()
+guardFused k why = case innermost k of
+  Just fid -> escapeTo fid why
+  Nothing -> pure ()
 
--- | A walk with a kept handler in force. A kept handler is one left in the
--- output as a real @handle@, and it is a barrier ('Barrier') to the fused
--- handlers outside it: a request made under it for one of them would have
--- to pass through a real handler, which the walk can't follow, so that
--- request escapes instead of being fused ('request'). (Not to be confused
--- with @specialize.boundary@, which keeps a call as a call.)
--- Afterwards the handlers in force are the ones before it, whatever the
--- walk left: a continuation resumed under the kept handler put its frames
--- and its target back, and its body ended as the kept handler's does,
--- without going through them.
-withBarrier :: M a -> M a
-withBarrier act = do
-  before <- get
-  put before {sFrames = Barrier : sFrames before}
-  r <- act
-  modify' \st -> st {sFrames = sFrames before, sTargets = sTargets before}
-  pure r
+escapeTo :: FrameId -> String -> M a
+escapeTo i why = liftIO (throwIO (Escape i why))
 
--- | A request. One a fused handler handles: the handler's case for it,
--- whose value is the @handle@'s, with the rest of the walk as the
--- request's continuation. One no fused handler handles: kept.
+otherShape :: String
+otherShape = "a bridge's case resuming under a handler of another shape"
+
+-- | A request. One a fused handler in reach handles: the handler's case
+-- for it, whose value is the @handle@'s, with the frames between the
+-- request and the handler as the request's continuation. One for a fused
+-- handler out of reach (outside a kept handler, or outside the residual
+-- function being made) can't be handled from here, and escapes. Any other
+-- is kept.
 request :: SpecEnv -> SpecLimits -> E -> Reference -> CTag -> [Abs] -> K -> M Term
-request env lim e r t args k = do
-  frames <- gets sFrames
-  case route frames 0 of
-    Nothing -> toVars args \xs -> dynResult k BX (TReq r t xs)
-    Just (Left fid) -> liftIO (throwIO (Escape fid "a request under a kept handler"))
-    Just (Right j) -> do
-      -- With the rest of the walk as the continuation, if that will do. If
-      -- the continuation turns out to be resumed twice, or wanted in
-      -- another function ('Reify'), back to here, and with the rest of
-      -- the body made a residual function.
-      st0 <- get
-      let kid = KontId (sNextId st0)
-      liftIO (Control.Exception.try (runStateT (handled j kid False) st0)) >>= \case
-        Right (code, st1) -> code <$ put st1
-        Left (Reify kid')
-          | kid' == kid -> put st0 >> handled j kid True
-          | otherwise -> liftIO (throwIO (Reify kid'))
+request env lim e r t args k = go k []
   where
-    handled j kid reify = do
-      frames <- gets sFrames
-      let f = frames !! j
-      rest <- case k of
-        KBind _ _ g -> pure g
-        KTail -> liftIO (throwIO (Escape (frId f) "a request with the end of a residual function as its continuation"))
-        _ -> pure (ret k)
-      targets <- gets sTargets
-      let above = length targets - frDepth f - (if frSegment f then 0 else 1)
-          own = if frSegment f then 0 else 1
-      modify' \st -> st {sNextId = sNextId st + 1}
-      when reify (asFunction j kid f rest above)
-      modify' \st ->
-        st
-          { sFrames = drop (j + 1) frames,
-            sTargets = drop (above + own) targets,
-            sKonts = M.insert kid (Kont rest (take j frames) (take above targets) (frId f) reify) (sKonts st)
-          }
-      callHandler env lim e (frHandler f) (SReq r t args kid) (frOuter f)
-    -- The rest of the body from the request as a residual function of the
-    -- request's result and the handler's state: the body run under the
-    -- handler with that state, through its pure case, so that it gives the
-    -- handle's value. Resuming is then a call ('resume'), which a case can
-    -- make any number of times and go on after.
-    asFunction j kid f rest above = do
-      now <- get
-      let h0 = opened env (frHandler f)
-          outer = takeWhile isFused (drop (j + 1) (sFrames now))
-          outerTmpls = map (holed . opened env . frHandler) outer
-          -- In a value-returning function, under its handlers with nothing
-          -- waiting between them, a request to one that isn't the
-          -- outermost: the rest runs on through the ones outside
-          through = case frOuter f of
-            KAbort lid i
-              | i == j,
-                Just (_, entry) <- M.lookup lid (sEnds now),
-                Just (_, KTail, _, _) <- endsAs now entry ->
-                  length outer == length (takeWhile isFused entry) - i - 1
-            _ -> False
-          outside
-            | null outer = Nothing
-            | otherwise = Just (through, outerTmpls)
-      (rsym, tmpl) <- restAsFunction env lim (replicate j Nothing) (holed h0) outside f rest above (kMem k)
-      let how
-            | null outer = NoneOutside
-            | through = ThroughOutside outerTmpls [(frId g, frOuter g) | g <- outer] (frOuter f)
-            | otherwise = PassOutside outerTmpls
-      modify' \st -> st {sReified = M.insert kid (rsym, tmpl, frRefs f, frId f, how) (sReified st)}
-    -- a handler with a hole for each part of its state
-    holed = \case
-      Dyn _ m -> Dyn joinHole m
-      a@Known {} | memOf a == UN -> Dyn joinHole UN
-      Con r' t' fs -> Con r' t' (map holed fs)
-      Clo fn as -> Clo fn (map holed as)
-      a -> a
-    -- the frame handling the request: Nothing for none, Left to escape to a
-    -- fused handler behind a barrier
-    route [] _ = Nothing
-    route (Barrier : fs) _ = Left . frId <$> find (\f -> isFused f && r `elem` frRefs f) fs
-    route (f : fs) j
-      | r `elem` frRefs f = Just (Right j)
-      | otherwise = route fs (j + 1)
+    go k' above = case k' of
+      KEnd bs -> case find (elem r . snd) bs of
+        Just (fid, _) -> escapeTo fid "a request under a kept handler"
+        Nothing -> toVars k args \xs -> dynResult k BX (TReq r t xs)
+      KPush _ (FDelim fid rs h _) below | r `elem` rs -> do
+        FrameId n <- newId
+        let kid = KontId n
+            handled multi = callHandler env lim e h (SReq r t args (Kont kid fid multi (KFrames (reverse above)))) below
+        -- with the continuation's frames walked where it is resumed, if it
+        -- is resumed once; if it turns out to be resumed again ('Reify'),
+        -- back to here, and with every resumption a call
+        st0 <- get
+        liftIO (Control.Exception.try (runStateT (handled False) st0)) >>= \case
+          Right (code, st1) -> code <$ put st1
+          Left (Reify kid')
+            | kid' == kid -> put st0 >> handled True
+            | otherwise -> liftIO (throwIO (Reify kid'))
+      KPush _ f below -> go below (f : above)
 
 -- | A fused handler applied to a request or to its body's value.
 callHandler :: SpecEnv -> SpecLimits -> E -> Abs -> Abs -> K -> M Term
@@ -2347,7 +1915,7 @@ callHandler env lim e h arg k = case h of
       length caps + 1 == lamArity lam ->
         partialEval env lim (newEnv (localBinds r locals ++ zip vs (caps ++ [arg])) False (eDepth e + 1) (eStack e)) body k
   Known v _ | Just (fn, caps) <- knownClosure env v -> callHandler env lim e (Clo fn caps) arg k
-  _ -> guardFused "a handler that isn't a known function" >> giveUp "a fused handler that isn't a known function"
+  _ -> guardFused k "a handler that isn't a known function" >> giveUp "a fused handler that isn't a known function"
 
 -- | A kept handler's body as the compiler makes one: a call. A
 -- continuation captured under the handler holds the stack down to the
@@ -2388,150 +1956,74 @@ handledBody e body handle
       TCon {} -> True
       _ -> False
 
--- | Resuming a continuation captured while specializing: the walk goes on
--- from the request, with the value as its result, the frames and targets
--- between it and its handler put back, and the resumption site as where
--- the body returns. A second resumption escapes, for now.
-resume :: KontId -> Abs -> K -> M Term
-resume kid v k =
-  gets (M.lookup kid . sBridgeK) >>= \case
-    Just (rid, Just kr) -> resumeBridge rid kr v k
-    Just (rid, Nothing) -> liftIO (throwIO (Escape rid "a bridge's continuation resumed before its case's shift"))
-    Nothing ->
-      gets (M.lookup kid . sReified) >>= \case
-        Just made -> resumeFunction made v k
-        Nothing -> resumeWalk kid v k
-
-otherShape :: String
-otherShape = "a bridge's case resuming under a handler of another shape"
-
-escapeTo :: FrameId -> String -> M a
-escapeTo i why = liftIO (throwIO (Escape i why))
+-- | Resuming a continuation captured while specializing: its frames go
+-- back on the continuation here, and the walk goes on from the request
+-- with the value as its result. The handler the case installed around the
+-- resumption, if any, is the frame under them.
+--
+-- A continuation resumed more than once is a residual function instead,
+-- made once and called at each resumption ('Reify'): its frames given a
+-- value, run to the end of the outermost fused handler in reach, as the
+-- function of a loop is ('residualCall'), and passed the same things.
+resume :: Kont -> Abs -> K -> M Term
+resume (Kont kid _ multi body) v k = case body of
+  KReal kr b -> resumeBridge b kr v k
+  KFrames fs
+    -- with no fused handler in reach there is nothing to run it under
+    | null segs -> walked fs
+    | multi -> called fs
+    | otherwise -> do
+        again <- gets (S.member kid . sResumed)
+        when again (liftIO (throwIO (Reify kid)))
+        walked fs
+  where
+    walked fs = do
+      modify' \st -> st {sResumed = S.insert kid (sResumed st)}
+      ret (foldr push k fs) v
+    called fs = do
+      env <- gets sEnv
+      let (tmpls, lss) = Prelude.unzip [widened env h0 (dynLeaves h0) | FDelim _ _ h _ <- ds, let h0 = opened env h]
+          key = (kid, map keyOf tmpls, conts, fusedRefs beyond)
+      rsym <-
+        gets (M.lookup key . sKontFns) >>= \case
+          Just f -> pure f
+          Nothing -> contFn (\f -> modify' \st -> st {sKontFns = M.insert key f (sKontFns st)}) beyond fs ds tmpls conts
+      ks <- contsFor beyond segs tmpls conts
+      toVar k v \x -> toVars k (concat lss) \ls -> closures k ks \kxs ->
+        dynResult kout BX (TApp (FVar rsym) (x : ls ++ kxs))
+    kd = reverse (dropWhile (not . isDelim) (reverse (fst (frames k))))
+    kout = dropK (length kd) k
+    beyond = fusedAll kout
+    segs = segments (filter (not . isJoin) kd)
+    ds = map snd segs
+    conts = scanl1 (||) (map (not . null . fst) segs)
 
 -- | Resuming the continuation of a request a bridge's handler was given:
--- the real continuation, under a bridge for the handler the case installs
--- around the resumption. What that gives is what the bridge it is in
--- gives, so the resumption must be the last thing its case does: the
--- handler installed returns where the bridge's own did. A case that goes on
--- after resuming, or resumes twice, escapes, and its handler is kept.
-resumeBridge :: FrameId -> Symbol -> Abs -> K -> M Term
-resumeBridge rid kr v k = do
+-- the real continuation, under a bridge for the handler the case installed
+-- around the resumption, with the continuation the bridge was given. That
+-- @handle@ gives what the case's own would, so the case goes on with it.
+resumeBridge :: Bridge -> Symbol -> Abs -> K -> M Term
+resumeBridge b kr v k = do
   env <- gets sEnv
-  lim <- gets sLim
-  frames <- gets sFrames
-  targets <- gets sTargets
-  entry <- gets (M.lookup rid . sReturns)
-  mine <- gets (M.lookup rid . sBridgeOf)
-  case (k, frames, targets, entry) of
-    (KDelim fid, top@Fused {} : below, (TPure tid, _) : tbelow, Just (seg@Fused {} : _))
-      | frId top == fid,
-        tid == fid,
-        frRefs top == frRefs seg,
-        sameK (frOuter top) (frOuter seg) -> do
-          modify' \st -> st {sFrames = below, sTargets = tbelow}
-          (hf, _, leaves) <- bridgeFn env lim (maybe False snd mine) [top]
-          -- what the handler installed gives is what this bridge gives,
-          -- and its state is read as this bridge's: it must be this one
-          unless (Just hf == fmap fst mine) (escapeTo rid otherShape)
-          toVar v \x -> toVars (concat leaves) \xs -> do
-            h <- freshNamed (syn "bridge")
-            emitted
-            pure (TName h (Right hf) xs (THnd (frRefs top) h Nothing (TApp (FComb jumpCont) [kr, x])))
-    _ -> escapeTo rid "a case that goes on after resuming code under a bridge, or resumes it twice"
-
--- | Resuming a continuation that was made a residual function ('request'):
--- a call of it with the state of the handler the case installs around the
--- resumption, whose value is what that @handle@ gives.
-resumeFunction :: (Symbol, Abs, [Reference], FrameId, Outside) -> Abs -> K -> M Term
-resumeFunction (rsym, tmpl, refs, handledBy, outside) v k = do
-  frames <- gets sFrames
-  targets <- gets sTargets
-  env <- gets sEnv
-  let no why = liftIO (throwIO (Escape handledBy why))
-  case (k, frames, targets) of
-    (KDelim fid, top@Fused {} : below, (TPure tid, _) : tbelow)
-      | frId top == fid,
-        tid == fid,
-        frRefs top == refs,
-        Just ls <- matchHoles tmpl (opened env (frHandler top)) -> case outside of
-          NoneOutside -> do
-            modify' \st -> st {sFrames = below, sTargets = tbelow}
-            toVar v \x -> toVars ls \xs -> dynResult (frOuter top) BX (TApp (FVar rsym) (x : xs))
-          -- The function is passed the states of the handlers outside
-          -- and gives them back: on from its result as from a
-          -- state-passing function's
-          PassOutside outerTmpls
-            | outerNow <- take (length outerTmpls) below,
-              length outerNow == length outerTmpls,
-              all isFused outerNow,
-              Just ols <- concat <$> zipWithM matchHoles outerTmpls (map (opened env . frHandler) outerNow) -> do
-                modify' \st -> st {sFrames = below, sTargets = tbelow}
-                toVar v \x -> toVars (ls ++ ols) \xs -> do
-                  r <- freshNamed (syn "r")
-                  n <- letNum
-                  rest' <- resultMatch outerNow outerTmpls r (frOuter top)
-                  pure (TLets (Indirect n) [r] [BX] (TApp (FVar rsym) (x : xs)) rest')
-            | otherwise -> no "a continuation made a function, resumed under other handlers than it was made under"
-          -- The function gives the outermost handle's value: its call
-          -- must be the last thing before that handle ends. So the handler
-          -- installed around it returns where the request's did, the
-          -- handlers outside are the ones it was made under or ones
-          -- installed in their place as a case's last act, and nothing but
-          -- their pure cases is waiting.
-          ThroughOutside outerTmpls outerWere exitK
-            | sameK (frOuter top) exitK,
-              outerNow <- take (length outerTmpls) below,
-              length outerNow == length outerTmpls,
-              all isFused outerNow,
-              and (zipWith (\g (i, o) -> frId g == i || sameK (frOuter g) o) outerNow outerWere),
-              all (waiting (map frId outerNow) . fst) tbelow,
-              Just ols <- concat <$> zipWithM matchHoles outerTmpls (map (opened env . frHandler) outerNow) ->
-                toVar v \x -> toVars (ls ++ ols) \xs -> pure (TApp (FVar rsym) (x : xs))
-            | otherwise -> no "a continuation that runs on to the end of a loop, resumed with more to do after it"
-    _ -> no "a continuation made a function, resumed with no handler of its handler's shape installed around it"
-  where
-    waiting ids = \case
-      TBody _ -> True
-      TPure i -> i `elem` ids
-      TSite -> False
-
--- | What a value has where a template has holes, if it has the template's
--- shape.
-matchHoles :: Abs -> Abs -> Maybe [Abs]
-matchHoles t a = case (t, a) of
-  (Dyn h _, _) | h == joinHole -> Just [a]
-  (Con r tg fs, Con r' tg' gs)
-    | r == r', tg == tg', length fs == length gs -> concat <$> zipWithM matchHoles fs gs
-  (Clo f as, Clo g bs)
-    | f == g, length as == length bs -> concat <$> zipWithM matchHoles as bs
-  _ | sameAbs t a -> Just []
-  _ -> Nothing
-
-resumeWalk :: KontId -> Abs -> K -> M Term
-resumeWalk kid v k = do
-  gets (M.lookup kid . sKonts) >>= \case
-    -- from outside this residual function: it must be a function itself
-    Nothing -> liftIO (throwIO (Reify kid))
-    Just ko
-      | koUsed ko -> liftIO (throwIO (Reify kid))
-      | otherwise -> do
-          modify' \st ->
-            st
-              { sKonts = M.insert kid ko {koUsed = True} (sKonts st),
-                sFrames = koFrames ko ++ sFrames st,
-                sTargets = koTargets ko ++ ((tgtOf k, ret k) : sTargets st)
-              }
-          koRest ko v
-
-tgtOf :: K -> Tgt
-tgtOf (KDelim fid) = TBody fid
-tgtOf _ = TSite
+  case k of
+    KPush _ (FDelim _ rs h _) below
+      | rs == bRefs b -> case alignTo (bTmpl b) (opened env h) of
+          Just ls
+            | and (zipWith (\t l -> memOf t == BX || memOf l == UN) (dynLeaves (bTmpl b)) ls) ->
+                toVar k v \x -> toVars k ls \xs -> do
+                  h' <- freshNamed (syn "bridge")
+                  emitted k
+                  TName h' (Right (bFn b)) (xs ++ [bKp b])
+                    <$> dynResult below BX (THnd rs h' Nothing (TApp (FComb jumpCont) [kr, x]))
+          _ -> escapeTo (bId b) otherShape
+    _ -> escapeTo (bId b) "a case that resumes code under a bridge with no handler of its own installed around it"
 
 -- | A handler over a body. If everything the term uses is known, it runs.
 -- If the handler is a known function over abilities builtins can't
--- request, it is fused: requests the walk reaches are handled as it goes.
--- Otherwise, or if fusing escapes, the handler stays and the body under it
--- is specialized, its requests kept.
+-- request, it is fused: it becomes a frame of the continuation, and
+-- requests the walk reaches are handled as it goes. Otherwise, or if
+-- fusing escapes, the handler stays and the body under it is specialized,
+-- its requests kept.
 handler :: SpecEnv -> SpecLimits -> E -> Term -> [Reference] -> Symbol -> Term -> K -> M Term
 handler env lim e t rs h body k =
   runIfKnown env e t >>= \case
@@ -2547,52 +2039,25 @@ handler env lim e t rs h body k =
     ordinaryAbility r = case r of
       Builtin _ -> False
       _ -> r /= exceptionRef
-    kept = toVar (look e h) \h' -> do
-      body' <- withBarrier (partialEval env lim e body KTail)
+    -- A kept handler is left in the output as a real @handle@. Every fused
+    -- handler is out of reach of its body: a request made there for one of
+    -- them would have to pass through a real handler, which the walk can't
+    -- follow.
+    kept = toVar k (look e h) \h' -> do
+      body' <- partialEval env lim e body (stop k)
       code <- handledBody e body' (THnd rs h' Nothing)
       dynResult k BX code
     fused = do
-      fid <- FrameId <$> gets sNextId
-      modify' \st -> st {sNextId = sNextId st + 1}
+      fid <- newId
       s0 <- get
-      let -- what follows the handle, by a name if it has none
-          outer = case k of
-            KBind m _ _ -> KOuter fid m
-            _ -> k
-          attempt = do
-            d <- gets (length . sTargets)
-            modify' \st ->
-              st
-                { sFrames = Fused fid rs (look e h) outer d False : sFrames st,
-                  sTargets = (TPure fid, pureCase) : sTargets st,
-                  sOuters = M.insert fid k (sOuters st)
-                }
-            partialEval env lim e body (KDelim fid)
-          -- with the handler as it is in its frame by then: a loop that
-          -- passed the state back has put a new one there ('resultMatch')
-          pureCase a = do
-            now <- gets (find (\f -> isFused f && frId f == fid) . sFrames)
-            modify' \st -> st {sFrames = dropFused fid (sFrames st)}
-            callHandler env lim e (maybe (look e h) frHandler now) (SPure a) outer
-      liftIO (Control.Exception.try (Control.Exception.try (runStateT attempt s0))) >>= \case
-        Right (Right (code, s1)) -> put s1 >> pure code
-        Right (Left (Escape i why))
+      liftIO (Control.Exception.try (runStateT (partialEval env lim e body (push (FDelim fid rs (look e h) e) k)) s0)) >>= \case
+        Right (code, s1) -> put s1 >> pure code
+        Left (Escape i why)
           | i == fid -> do
               put s0
               liftIO (seNote env ("a handler kept: " ++ why))
               kept
           | otherwise -> liftIO (throwIO (Escape i why))
-        -- a continuation of a request made under this handler, wanted as a
-        -- function where its request can't be gone back to
-        Left (Reify kid)
-          | kid `madeUnder` fid -> do
-              put s0
-              liftIO (seNote env "a handler kept: a continuation needed as a function after its request's walk was over")
-              kept
-          | otherwise -> liftIO (throwIO (Reify kid))
-    dropFused fid = \case
-      (f@Fused {} : fs) | frId f == fid -> fs
-      fs -> fs
 
 -- | The constructor tag and fields of a known data value.
 knownData :: Val -> Maybe (CTag, [Val])
@@ -2627,30 +2092,27 @@ knownVal env = \case
       Nothing -> pure Nothing
   _ -> pure Nothing
 
-toVarApp :: Abs -> [Abs] -> (Symbol -> [Symbol] -> M Term) -> M Term
-toVarApp f as k = toVar f \g -> toVars as (k g)
+toVarApp :: K -> Abs -> [Abs] -> (Symbol -> [Symbol] -> M Term) -> M Term
+toVarApp k0 f as k = toVar k0 f \g -> toVars k0 as (k g)
 
-toVars :: [Abs] -> ([Symbol] -> M Term) -> M Term
-toVars [] k = k []
-toVars (a : as) k = toVar a \x -> toVars as \xs -> k (x : xs)
+toVars :: K -> [Abs] -> ([Symbol] -> M Term) -> M Term
+toVars _ [] k = k []
+toVars k0 (a : as) k = toVar k0 a \x -> toVars k0 as \xs -> k (x : xs)
 
 -- | A value in a variable of the output: an unknown one is already there;
 -- a known literal is a literal; a constructor is built; a closure is
 -- built, of a residual function when its function is a local one; any
 -- other known value is a constant, a parameter of every residual function.
-toVar :: Abs -> (Symbol -> M Term) -> M Term
-toVar a k = case a of
+-- Given the continuation at the place, for the fused handlers in force
+-- ('guardFused').
+toVar :: K -> Abs -> (Symbol -> M Term) -> M Term
+toVar k0 a k = case a of
   Dyn x _ -> k x
-  SReq {} -> guardFused "a request used as a value" >> giveUp "a request as a value"
-  SPure {} -> guardFused "a handler's pure case used as a value" >> giveUp "a handler's pure case as a value"
-  SBridge _ rid -> liftIO (throwIO (Escape rid "a bridge's request used as a value"))
-  SKont kid -> do
-    gets (M.lookup kid . sBridgeK) >>= \case
-      Just (rid, _) -> liftIO (throwIO (Escape rid "a bridge's continuation used as a value"))
-      Nothing -> pure ()
-    reified <- gets (M.member kid . sReified)
-    unless reified (liftIO (throwIO (Reify kid)))
-    guardFused "a continuation used as a value" >> giveUp "a continuation as a value"
+  SReq {} -> guardFused k0 "a request used as a value" >> giveUp "a request as a value"
+  SPure {} -> guardFused k0 "a handler's pure case used as a value" >> giveUp "a handler's pure case as a value"
+  SBridge _ b -> escapeTo (bId b) "a bridge's request used as a value"
+  SKont (Kont _ _ _ (KReal _ b)) -> escapeTo (bId b) "a bridge's continuation used as a value"
+  SKont (Kont _ fid _ _) -> escapeTo fid "a continuation used as a value"
   Known _ (Just s) -> k s
   Known v Nothing -> case v of
     NatVal n -> lit "lit" UN (TLit (N n))
@@ -2662,31 +2124,31 @@ toVar a k = case a of
       s <- freshNamed (syn "c")
       modify' \st -> st {sConsts = (s, v) : sConsts st}
       k s
-  Con r t fs -> toVars fs \xs -> lit "con" BX (TCon r t xs)
+  Con r t fs -> toVars k0 fs \xs -> lit "con" BX (TCon r t xs)
   -- an entry over unknown values only: a closure of the original code
-  Clo (Fn r 0) as | all isDyn as -> toVars as \xs -> name (Left r) xs
+  Clo (Fn r 0) as | all isDyn as -> toVars k0 as \xs -> name (Left r) xs
   -- otherwise a closure of a residual function specialized on what is
   -- known of the captured values, whose remaining parameters are holes
   Clo fn@(Fn r i) as -> do
-    guardFused "a closure of a function specialized on what it captures"
+    guardFused k0 "a closure of a function specialized on what it captures"
     env <- gets sEnv
     lim <- gets sLim
     case lambdaOf env fn of
       Nothing
-        | i == 0 -> toVars as \xs -> name (Left r) xs
+        | i == 0 -> toVars k0 as \xs -> name (Left r) xs
         | otherwise -> liftIO . throwIO $ GiveUp "a local function with no code"
       Just (Lambda ms (ABTN.TAbss vs _), _) -> do
         holes <- zipWithM (\v m -> (`Dyn` m) <$> freshNamed v) (drop (length as) vs) (drop (length as) ms)
-        (f, leaves) <- residualFn env lim fn (as ++ holes)
-        toVars (concat (take (length as) leaves)) \xs -> name (Right f) xs
+        (f, leaves) <- residualFn env lim k0 fn (as ++ holes)
+        toVars k0 (concat (take (length as) leaves)) \xs -> name (Right f) xs
   where
     lit nm m code = do
-      emitted
+      emitted k0
       x <- freshNamed (syn nm)
       rest <- k x
       pure (TLets Direct [x] [m] code rest)
     name f xs = do
-      emitted
+      emitted k0
       x <- freshNamed (syn "clo")
       rest <- k x
       pure (TName x f xs rest)
@@ -2728,9 +2190,9 @@ opaque env e t k =
 
 keepOpaque :: E -> Term -> K -> M Term
 keepOpaque e t k = do
-  guardFused "code kept as it is"
+  guardFused k "code kept as it is"
   let fvs = S.toList (ABTN.freeVars t)
-  toVars (map (look e) fvs) \xs -> do
+  toVars k (map (look e) fvs) \xs -> do
     t' <- renumber (ABTN.renames (M.fromList (zip fvs xs)) t)
     dynResult k BX t'
 
