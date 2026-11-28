@@ -196,26 +196,7 @@ partialEval env lim e t k =
 ```
 
 - **`E`** is the environment: each variable's `Abs`.
-- **`K`** is the continuation: where the partially evaluated result (of type `Abs`) goes. It is a stack of frames, each one something waiting for a value, down to the end of the code being made. `ret k a` gives a value to the innermost frame.
-
-```haskell
-data K
-  = KEnd [(FrameId, [Reference])]   -- the end of the code being made
-  | KPush [KFrame] [(FrameId, [Reference])] KFrame K
-      -- a frame on the rest, with the fused handlers in reach from it and
-      -- the ones out of reach beyond the end, kept so that neither is searched for
-
-data KFrame
-  = FLet FrameId Mem Symbol E Term
-      -- the rest of a let: bind the result to a variable (its
-      -- representation and name, and the scope), then walk the body
-  | FApp FrameId E [Abs]              -- call the result on more arguments
-  | FDelim FrameId [Reference] Abs E  -- a fused `handle`: its abilities and its handler
-  | FParam FrameId FrameId Symbol [(Maybe Symbol, Abs)]
-      -- the caller's continuation, held in a parameter of a residual function
-  | FJoin FrameId                     -- the code after an unknown match
-```
-
+- **`K`** is the continuation: where the partially evaluated result (of type `Abs`) goes. It is a stack of frames, each one something waiting for a value, such as the rest of a `let` (`FLet`). `ret k a` gives a value to the innermost frame.
 - **`M`** is a state monad over `IO`: fresh names, the functions generated so far, and budgets.
 - **The result**, the `M Term`, is not the residual code for that value: it is the residual code for this term *and everything after it*.
 
@@ -496,13 +477,11 @@ That is all there is to fusing when the block that the handler surrounds is stra
 
 ### A loop inside a fused handler
 
-Take `runSt s do count n` with `n` unknown. `count` recurses on an unknown `n`, so it can't be unfolded forever. As in [Recursion and termination](#recursion-and-termination), it has to become a residual function, `count'`, that calls itself.
+Take a `handle` block with a known handler whose cases call their continuation once, as the last thing they do, like `runSt`. The block is converted to ordinary state passing: the handler's state becomes an extra argument of each function the block calls.
 
-But `count'` makes `St.get` and `St.put` requests, and the specialized code has no handler to send them to. So what happens to these requests?
+For example, take `runSt s do count n` with `n` unknown. `count` recurses on an unknown `n`, so it can't be unfolded forever. As in [Recursion and termination](#recursion-and-termination), it becomes a residual function, `count'`, that calls itself. The handler in force is a closure, here `go s`. We call the values it closes over, here `s`, the *handler's state*, and `count'` takes it as a parameter.
 
-The handler in force is a closure, here `go s`. We call the values it closes over, here `s`, the *handler's state*. The loop changes it on every round.
-
-So the residual function takes the handler's state as an extra parameter. And it stands for more than the loop: it is the loop and everything after it, down to the end of the `handle`. It returns the value of the whole `handle`. This is `runtime.ir (specialize loop ())`, for `loop _ s n = runSt s do count n`:
+This is `runtime.ir (specialize loop ())`, for `loop _ s n = runSt s do count n`:
 
 ```
 loop.specialized#00nei7l595 _ s n =
@@ -523,71 +502,66 @@ loop.specialized#00nei7l595 _ s n =
 - **Inside it, the handler is fused** as in the straight-line case, starting from `go s1`. `St.put (St.get + n)` became `v2 = s1 + n1`, and the handler's state is then `v2`.
 - **The recursive call passes the state along:** `count' v3 v2`.
 - **At the end it returns `s1`.** The loop's result is `St.get`, which is the state. That goes to the handler's `{ a } -> a` case, and what the case gives is the value of the `handle`.
-- **The caller does nothing with the state.** It goes on after the `handle` with what the function returned. Here nothing follows, so the call is the last thing it does.
-- **A case that doesn't call `k`** ends the whole `handle` with a value. In the function that is just returning the value.
 
-#### When more follows the call
+`count'` returns the value of the whole `handle`, not the value of `count`. That is the same thing here, because the call of `count` is the last thing in the block and `runSt`'s `{ a } -> a` case returns the value as it is.
 
-That is all there is when the call is the last thing under the handler. When more follows it, as in a recursion that isn't a tail call, the function can't run that code: it belongs to the caller. So the function takes it as one more parameter, a closure, and calls it at its end with its result and the handler's state. The closure runs the rest of the block under the handler with that state, and gives the `handle`'s value.
+#### A call with more code after it
 
-Here is a handler that counts `tick`s, whose case adds one after resuming, around a recursion that adds `n` after the call:
+In `loop`, nothing follows the call of `count` in the block, and nothing follows the recursive call inside `count`. Here is a block where code follows both calls:
 
 ```unison
-ability Tick where
-  tick : ()
+sumTo : Nat ->{St Nat} Nat
+sumTo n =
+  if n == 0 then 0
+  else
+    St.put (St.get + 1)
+    sumTo (n - 1) + n
 
-runTick : '{Tick} a -> (Nat, a)
-runTick p =
-  go = cases
-    { a } -> (0, a)
-    { tick -> k } -> match handle k () with go with
-      (n, a) -> (n + 1, a)
-  handle p () with go
-
-ticks : Nat ->{Tick} Nat
-ticks n = if n == 0 then 0 else
-  tick
-  ticks (n - 1) + n
+after _ s n = runSt s do
+  x = sumTo n
+  x + St.get
 ```
 
-This is the loop's part of `runtime.ir (specialize (z n -> runTick do ticks (z + n)) 0)`:
+`x + St.get` follows the call `sumTo n`, and `+ n` follows the call `sumTo (n - 1)`. The code after a call needs two things from it: its result, and the handler's state as the call left it.
+
+The residual function doesn't return those two. It takes the code after the call as one more parameter, a closure, and calls the closure with them. This is `runtime.ir (specialize after ())`:
 
 ```
-ticks' n3 k1 =
-  lit6 = 0
-  v5 = n3 == lit6
-  match v5 with
-    false ->
-      lit7 = 1
-      v6 = n3 Nat.- lit7
-      k2 = partialApply resume1 n3 k1
-      p4 = ticks' v6 k2
-      match p4 with
-        Cons n4 p5 ->
-          match p5 with
-            Cons a1 p6 ->
-              match p6 with
-                () ->
-                  lit8 = 1
-                  v7 = n4 Nat.+ lit8
-                  (v7, a1)
-    _ ->
-      lit9 = 0
-      k1 lit9
-resume1 n3 k1 r2 =
-  r3 = r2 Nat.+ n3
-  k1 r3
+after.specialized#03n7p8vu1r _ s n =
+  resume r s1 = r Nat.+ s1
+  sumTo' n1 s2 k1 =
+    lit = 0
+    v1 = n1 == lit
+    match v1 with
+      false ->
+        lit1 = 1
+        v2 = s2 Nat.+ lit1
+        lit2 = 1
+        v3 = n1 Nat.- lit2
+        k2 = partialApply resume1 n1 k1
+        sumTo' v3 v2 k2
+      _ ->
+        lit3 = 0
+        k1 lit3 s2
+  resume1 n1 k1 r1 s3 =
+    r2 = r1 Nat.+ n1
+    k1 r2 s3
+  k = partialApply resume
+  sumTo' n s k
 ```
 
-- **`k1`** is what the caller does with the result of `ticks`, down to the end of its `handle`.
-- **The recursive call passes `k2`,** which adds `n3` and then calls `k1`. Each round allocates that closure.
-- **The match after the call** is the handler's case adding one. It is what follows the `handle` the case installed, not what follows the call under it, so it stays in the function and needs no closure.
+- **`sumTo' n1 s2 k1`** takes the state `s2` and the code after its call, `k1`.
+- **`resume r s1`** is the code after `sumTo n` in `after`: `x + St.get`, with `x` as `r` and the state as `s1`.
+- **At the end, `sumTo'` calls `k1 lit3 s2`:** its result, `0`, and the state.
+- **The recursive call passes `k2`,** which is `resume1 n1 k1`: add `n1` to the result, then go on with `k1`. Each round allocates that closure.
 
-There are still no requests and no handler.
+A closure is used, and not a returned pair of the result and the state, because it also covers a case that doesn't call `k`: such a case ends the whole `handle`, and the function returns the case's value without calling the closure.
+
+A handler whose case does more work after resuming, like one that counts requests by adding one to what the resumption gives back, is treated the same way: its state is passed as arguments, and code after a call is a closure.
 
 #### More than one handler
 
-Under several fused handlers the function is passed the state of each, and gives the value of the outermost `handle`. What is waiting above each handler is a closure of its own. A case of an inner handler that doesn't resume skips the first closure and goes on with the second.
+Under several fused handlers the function is passed the state of each, and gives the value of the outermost `handle`. The code waiting above each handler is a closure of its own. A case of an inner handler that doesn't resume skips the first closure and goes on with the second.
 
 #### A handler that never resumes
 
