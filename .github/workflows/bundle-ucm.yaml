@@ -70,10 +70,30 @@ jobs:
             targets=":unison :unisonrt minify:exe:minify"
             exe=
           fi
+          # On macOS the runtime's dynamic FFI links upstream libffi, built here from its pinned release and loaded
+          # whole: Apple's /usr/lib/libffi checks C's argument promotion from the second argument rather than from
+          # the first variadic one, so it refuses a variadic call whose fixed arguments are narrower than an int
+          # (ffi_prep_cif_var returns FFI_BAD_ARGTYPE; the runtime's ffi.dynamic "fixed prefix is not promoted" case).
+          link=
+          if [[ ${{runner.os}} = 'macOS' ]]; then
+            ffi=libffi-3.8.1
+            curl --retry 3 -fsSL -o "$ffi.tar.gz" "https://github.com/libffi/libffi/releases/download/v3.8.1/$ffi.tar.gz"
+            echo "81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40  $ffi.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$ffi.tar.gz"
+            (cd "$ffi" && ./configure --disable-shared --enable-static --disable-docs --disable-multi-os-directory \
+              --prefix="$PWD/../ffi" > /dev/null && make -j4 > /dev/null && make install > /dev/null)
+            link="-optl-Wl,-force_load,$PWD/ffi/lib/libffi.a"
+          fi
           stack build $targets \
-                --ghc-options='-O2' \
+                --ghc-options="-O2 $link" \
                 --local-bin-path ucm-bin \
                 --copy-bins
+          if [[ ${{runner.os}} = 'macOS' ]]; then
+            for bin in ucm-bin/unison ucm-bin/unisonrt; do
+              nm -m "$bin" | grep -q '(__TEXT,__text) external _ffi_prep_cif_var$' \
+                || { echo "$bin does not carry libffi 3.8.1" >&2; exit 1; }
+            done
+          fi
 
           # minify doesn't read Windows executables and isn't ready for Linux
           # x86-64: there, unisonrt ships whole. It
