@@ -467,7 +467,10 @@ lamFloater closed tm mv a vs bd =
     case find p floated of
       Just (v, _) -> pure v
       Nothing -> do
-        let v = ABT.freshIn ctxVars $ fromMaybe (typed Var.Float) mv
+        -- The variable is always a fresh Float, never the binder's name: an identical lambda later in the
+        -- group reuses it, where a local of that name would capture it. The binder's name lives in the float's
+        -- name (nameLambda), which is all it was for.
+        let v = ABT.freshIn ctxVars $ typed Var.Float
         nm <- nameLambda mv
         addVars $ Set.singleton v
         addFloated
