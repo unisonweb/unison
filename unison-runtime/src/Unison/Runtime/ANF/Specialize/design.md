@@ -180,10 +180,11 @@ type Term = ANormal Reference Symbol
 
 partialEval :: SpecEnv -> SpecLimits -> E -> Term -> K -> M Term
 partialEval env lim e t k =
-  tick lim >> case t of
+  tick lim k >> case t of
     TVar v -> ret k (look e v)
-    TLets _ [v] [m] bn bo ->
-      partialEval env lim e bn . KBind m v $ \a -> partialEval env lim (bind v a e) bo k
+    TLets _ [v] [m] bn bo -> do
+      fid <- newId
+      partialEval env lim e bn (push (FLet fid m v e bo) k)
     TMatch v br -> match env lim e v br k
     TCon r tg as -> ret k (Con r tg (map (look e) as))
     TApp (FVar f) as -> call env lim e (look e f) (map (look e) as) k
@@ -195,22 +196,25 @@ partialEval env lim e t k =
 ```
 
 - **`E`** is the environment: each variable's `Abs`.
-- **`K`** is the continuation, where the partially evaluated result (of type `Abs`) should be passed.
+- **`K`** is the continuation: where the partially evaluated result (of type `Abs`) goes. It is a stack of frames, each one something waiting for a value, down to the end of the code being made. `ret k a` gives a value to the innermost frame.
 
 ```haskell
 data K
-  = KBind Mem Symbol (Abs -> M Term)
-      -- bind the result to a variable (a name hint and its
-      -- representation), then run the rest of the walk
-  | KTail               -- nothing follows: the value is the code's result
-  | KDelim FrameId      -- the end of a fused handler's body
-  | KReturn FrameId     -- the end of a state-passing residual function
-  | KAbort FrameId Int  -- the value of a handler case that didn't resume, in such a function
-  | KEnd FrameId        -- the end of a value-returning residual function
-  | KOuter FrameId Mem  -- what follows a fused `handle`, by name
+  = KEnd [(FrameId, [Reference])]   -- the end of the code being made
+  | KPush (Maybe FrameId) KFrame K
+
+data KFrame
+  = FLet FrameId Mem Symbol E Term
+      -- the rest of a let: bind the result to a variable (its
+      -- representation and name, and the scope), then walk the body
+  | FApp FrameId E [Abs]              -- call the result on more arguments
+  | FDelim FrameId [Reference] Abs E  -- a fused `handle`: its abilities and its handler
+  | FParam FrameId FrameId Symbol [(Maybe Symbol, Abs)]
+      -- the caller's continuation, held in a parameter of a residual function
+  | FJoin FrameId                     -- the code after an unknown match
 ```
 
-- **`M`** is a state monad over `IO`: fresh names, the functions generated so far, budgets, and the handlers in force.
+- **`M`** is a state monad over `IO`: fresh names, the functions generated so far, and budgets.
 - **The result**, the `M Term`, is not the residual code for that value: it is the residual code for this term *and everything after it*.
 
 ### Matches on known values disappear; matches on unknown values refine what is known in each arm
@@ -254,6 +258,8 @@ bar v
 ```
 
 Whether the output needs a `let` here depends on what `foo x y` turns out to be. It may be that `foo x y` is fully known and can be simplified away and inlined into `bar`. Or it may be that some of the call to `foo` remains. CPS gives the partial evaluator the flexibility to do either one.
+
+The continuation is a data structure, not a Haskell function, for the sake of abilities. A request's continuation is the frames between the request and its handler. As data, those frames can be taken off the stack, put back, compared with another continuation, or made into a residual function (see [Abilities](#abilities-removing-handlers)).
 
 ## Recursion and termination
 
@@ -363,7 +369,7 @@ Running code during partial evaluation must not move, repeat or drop the program
 
 ## Abilities: removing handlers
 
-`handle` blocks and ability requests get specialized as well. How this is done is fairly involved; it’s about half of the specializer's code.
+`handle` blocks and ability requests get specialized as well. How this is done is the most involved part of the specializer.
 
 The running example for this section is a state handler, `runSt`, and a loop that uses it, `count`. `count n` adds `n`, `n - 1`, …, `1` to the state and returns the final state:
 
@@ -408,12 +414,12 @@ If the handler is a known function, the specializer tries to remove the `handle`
 
 The idea is that a request is a call to the handler, passing it the rest of the block as a continuation. When the handler is a known function, that call can be unfolded like any other call.
 
-So no `handle` is emitted. The partial evaluator records which handler is in force and evaluates the block. When it reaches a request, it does what the runtime would do, but does it while specializing:
+So no `handle` is emitted. The handler becomes a frame of the continuation (`FDelim`), and the block is evaluated above it. When the partial evaluator reaches a request, it does what the runtime would do, but does it while specializing:
 
 1. **It calls the handler on the request.** The request is a known value (`SReq`): which ability, which operation, and the arguments, each known or not.
 2. **The handler matches on the request.** This is a match on a known value, so one case is picked and the match disappears.
-3. **The case's continuation `k` stands for the rest of the block** after the request (`SKont`). The partial evaluator already has this in hand: it is its own `K` at the request. This is another reason `partialEval` is in continuation-passing style.
-4. **When the case calls `k v`,** the partial evaluator goes on with the rest of the block, with `v` as the result of the request.
+3. **The case's continuation `k` stands for the rest of the block** after the request (`SKont`). The partial evaluator already has this in hand: it is the frames of its own `K` between the request and the handler's frame. The case itself is evaluated with what is below the handler's frame as its continuation, since its value is the value of the whole `handle`.
+4. **When the case calls `k v`,** those frames are pushed back, and the partial evaluator goes on with the rest of the block, with `v` as the result of the request. A case that calls `handle k v with h'` has pushed a frame for `h'` first, so the block goes on under the new handler.
 
 Here is an example, with `s` and `n` unknown:
 
@@ -492,44 +498,37 @@ Take `runSt s do count n` with `n` unknown. `count` recurses on an unknown `n`, 
 
 But `count'` makes `St.get` and `St.put` requests, and the specialized code has no handler to send them to. So what happens to these requests?
 
-The handler in force is a closure, here `go s`. We call the values it closes over, here `s`, the *handler's state*. The loop changes it on every round, and the caller needs to know what it is after the loop, to go on handling requests.
+The handler in force is a closure, here `go s`. We call the values it closes over, here `s`, the *handler's state*. The loop changes it on every round.
 
-So the residual function takes the handler's state as an extra parameter, and returns the state along with its result. This is `runtime.ir (specialize loop ())`, for `loop _ s n = runSt s do count n`:
+So the residual function takes the handler's state as an extra parameter. And it stands for more than the loop: it is the loop and everything after it, down to the end of the `handle`. It returns the value of the whole `handle`. This is `runtime.ir (specialize loop ())`, for `loop _ s n = runSt s do count n`:
 
 ```
-loop.specialized#02n52n07r1 _ s n =
-  count' n1 s2 =
+loop.specialized#00nei7l595 _ s n =
+  count' n1 s1 =
     lit = 0
     v1 = n1 == lit
     match v1 with
       false ->
-        v2 = s2 Nat.+ n1
+        v2 = s1 Nat.+ n1
         lit1 = 1
         v3 = n1 Nat.- lit1
         count' v3 v2
-      _ ->
-        p1 = (s2, s2)
-        Right p1
-  r = count' n s
-  match r with
-    Right p ->
-      match p with
-        Cons r1 rest ->
-          match rest with
-            Cons s1 rest1 -> r1
-    Left done -> done
+      _ -> s1
+  count' n s
 ```
 
-- **`count' n1 s2`** has one more parameter than `count`: `s2`, the handler's state on entry.
-- **Inside it, the handler is fused** as in the straight-line case, starting from `go s2`. `St.put (St.get + n)` became `v2 = s2 + n1`, and the handler's state is then `v2`.
+- **`count' n1 s1`** has one more parameter than `count`: `s1`, the handler's state on entry.
+- **Inside it, the handler is fused** as in the straight-line case, starting from `go s1`. `St.put (St.get + n)` became `v2 = s1 + n1`, and the handler's state is then `v2`.
 - **The recursive call passes the state along:** `count' v3 v2`.
-- **At the end it returns `Right (result, state)`.** Here that is `(s2, s2)`, because the result is `St.get`, which is the state.
-- **The caller matches on what comes back.** On `Right (r1, s1)` it goes on with the rest of its block, fused, with `r1` as the result of the call and `go s1` as the handler in force. Here nothing is left to do, so it returns `r1`.
-- **`Left done` is for a case that doesn't call `k`.** Such a case ends the whole `handle`, not just the loop, so the loop returns the `handle`'s value as `Left`, and the caller returns it without going on. `runSt` has no such case, so `count'` never returns `Left`. Under `orElse`, a loop returns `Left` where it aborts.
+- **At the end it returns `s1`.** The loop's result is `St.get`, which is the state. That goes to the handler's `{ a } -> a` case, and what the case gives is the value of the `handle`.
+- **The caller does nothing with the state.** It goes on after the `handle` with what the function returned. Here nothing follows, so the call is the last thing it does.
+- **A case that doesn't call `k`** ends the whole `handle` with a value. In the function that is just returning the value.
 
-This only works when every case that resumes does it as `handle k v with h'`, as the last thing it does. Then "the handler's state after the loop" is a meaningful thing to return.
+#### When more follows the call
 
-A case that does more work after resuming, or resumes twice, is different: the rest of the block runs in the middle of the case. Here is a handler that counts `tick`s, whose case adds one after resuming:
+That is all there is when the call is the last thing under the handler. When more follows it, as in a recursion that isn't a tail call, the function can't run that code: it belongs to the caller. So the function takes it as one more parameter, a closure, and calls it at its end with its result and the handler's state. The closure runs the rest of the block under the handler with that state, and gives the `handle`'s value.
+
+Here is a handler that counts `tick`s, whose case adds one after resuming, around a recursion that adds `n` after the call:
 
 ```unison
 ability Tick where
@@ -549,36 +548,105 @@ ticks n = if n == 0 then 0 else
   ticks (n - 1) + n
 ```
 
-For such a handler, the loop's residual function takes the rest of its caller's block as a function parameter, and returns the value of the whole `handle`. This is the loop's part of `runtime.ir (specialize (z n -> runTick do ticks (z + n)) 0)`:
+This is the loop's part of `runtime.ir (specialize (z n -> runTick do ticks (z + n)) 0)`:
 
 ```
-ticks' n1 k1 =
-  lit1 = 0
-  v2 = n1 == lit1
-  match v2 with
+ticks' n3 k1 =
+  lit6 = 0
+  v5 = n3 == lit6
+  match v5 with
     false ->
-      lit2 = 1
-      v3 = n1 Nat.- lit2
-      k2 = partialApply resume1 n1 k1
-      r1 = ticks' v3 k2
-      match r1 with
-        Cons n2 p1 ->
-          match p1 with
-            Cons a p2 ->
-              match p2 with
+      lit7 = 1
+      v6 = n3 Nat.- lit7
+      k2 = partialApply resume1 n3 k1
+      p4 = ticks' v6 k2
+      match p4 with
+        Cons n4 p5 ->
+          match p5 with
+            Cons a1 p6 ->
+              match p6 with
                 () ->
-                  lit3 = 1
-                  v4 = n2 Nat.+ lit3
-                  (v4, a)
+                  lit8 = 1
+                  v7 = n4 Nat.+ lit8
+                  (v7, a1)
     _ ->
-      lit4 = 0
-      k1 lit4
-resume1 n1 k1 r2 =
-  r3 = r2 Nat.+ n1
+      lit9 = 0
+      k1 lit9
+resume1 n3 k1 r2 =
+  r3 = r2 Nat.+ n3
   k1 r3
 ```
 
-`k1` is what the caller does with the result of `ticks`. The recursive call passes `k2`, which adds `n1` and then calls `k1`. The `(v4, a)` after the call is the handler's case adding one. There are still no requests and no handler, but each round allocates a closure for `k2`.
+- **`k1`** is what the caller does with the result of `ticks`, down to the end of its `handle`.
+- **The recursive call passes `k2`,** which adds `n3` and then calls `k1`. Each round allocates that closure.
+- **The match after the call** is the handler's case adding one. It is what follows the `handle` the case installed, not what follows the call under it, so it stays in the function and needs no closure.
+
+There are still no requests and no handler.
+
+#### More than one handler
+
+Under several fused handlers the function is passed the state of each, and gives the value of the outermost `handle`. What is waiting above each handler is a closure of its own. A case of an inner handler that doesn't resume skips the first closure and goes on with the second.
+
+#### A handler that never resumes
+
+For a handler none of whose cases calls `k`, such as an abort, the closure exists only so that a case can skip it. A real handler does that for free: the request unwinds the stack. So such a handler is not fused around a call with more to do after it. It is kept (see [the third way](#3-otherwise-the-handler-stays)), and the loop under it is an ordinary function.
+
+#### A continuation resumed more than once
+
+Pushing a continuation's frames back walks the rest of the block again. That is fine once. A case that resumes twice would walk it twice, and with several requests in a row the work doubles at each one.
+
+So when a continuation is resumed a second time, the walk goes back to the request (`Reify`) and makes the continuation a residual function, of the request's result and the handler's state. Each resumption is then a call. Here both `flip`s are resumed with `true` and with `false`:
+
+```unison
+ability Flip where
+  flip : Boolean
+
+allOf : '{Flip} a -> [a]
+allOf p = handle p () with cases
+  { a } -> [a]
+  { flip -> k } -> allOf '(k true) List.++ allOf '(k false)
+
+flips _ n = allOf do
+  a = if flip then n else 0
+  b = if flip then 10 else 20
+  a + b
+```
+
+This is `runtime.ir (specialize flips ())`. `resume` is the block from the first `flip` on, and `resume1` is the block from the second:
+
+```
+flips.specialized#03lrg26jve _ n =
+  resume n r =
+    match r with
+      false ->
+        lit = 0
+        con2 = true
+        v3 = resume1 lit con2
+        con3 = false
+        v4 = resume1 lit con3
+        v3 List.++ v4
+      _ ->
+        con = true
+        v1 = resume1 n con
+        con1 = false
+        v2 = resume1 n con1
+        v1 List.++ v2
+  resume1 n1 r1 =
+    match r1 with
+      false ->
+        lit1 = 20
+        r2 = n1 Nat.+ lit1
+        List.empty r2
+      _ ->
+        lit2 = 10
+        r3 = n1 Nat.+ lit2
+        List.empty r3
+  con = true
+  v1 = resume n con
+  con1 = false
+  v2 = resume n con1
+  v1 List.++ v2
+```
 
 ### A match on an unknown value inside a fused handler
 
@@ -636,99 +704,91 @@ viaU _ s f = runSt s do
 
 `f` can make `St` requests when it runs. The specializer can't see them, because it doesn't have `f`'s code. And the output has no handler to catch them, because the handler was fused away.
 
-So a real handler is put around that one call, and nowhere else. It is called a *bridge*. It is made from the fused handler's own cases, and it gives back what a loop gives back: `Right (result, state)`, or `Left value` if a case didn't call `k`. So the code after the call goes on fused, the same way as after a loop.
+So a real handler is put around that one call, and nowhere else. It is called a *bridge*. It is made from the fused handler's own cases. Like a loop's function, it is passed the handler's state, and what follows the call as a closure, and the real `handle` gives the value of the fused one.
 
 This is `runtime.ir (specialize viaU ())`:
 
 ```
-viaU.specialized#001il09tv9 _ s f =
-  bridge' s2 request =
+viaU.specialized#00jh8spf7b _ s f =
+  resume r s1 = r
+  bridge' s2 k1 request =
     match request with
       {put s'} ->
         cont1 = shift {St}
         con = ()
-        bridge1 = partialApply bridge' s'
+        bridge1 = partialApply bridge' s' k1
         handle {St}
           cont1 con
         with bridge1
       {St.get} ->
         cont2 = shift {St}
-        bridge2 = partialApply bridge' s2
+        bridge2 = partialApply bridge' s2 k1
         handle {St}
           cont2 s2
         with bridge2
-      {r2} ->
-        p1 = (r2, s2)
-        Right p1
-  bridge = partialApply bridge' s
-  r =
-    handle {St}
-      f s
-    with bridge
-  match r with
-    Right p ->
-      match p with
-        Cons r1 rest ->
-          match rest with
-            Cons s1 rest1 -> r1
-    Left done -> done
+      {r1} -> k1 r1 s2
+  k = partialApply resume
+  bridge = partialApply bridge' s k
+  handle {St}
+    f s
+  with bridge
 ```
 
 - **`f s`:** the `St.get` before the call was fused, so the argument is just `s`.
 - **`handle {St} f s with bridge`** is the only handler in the output. It is in force only while `f` runs.
-- **`bridge' s2 request`** is `runSt`'s `go`, with one change: when `f` returns `r2`, it returns `Right (r2, s2)`, the result and the state `f` left behind.
-- **After the call,** `St.put r1` and the last `St.get` are fused: the block's value is `r1`.
+- **`bridge' s2 k1 request`** is `runSt`'s `go`, with one change: when `f` returns `r1`, it calls `k1 r1 s2`, the rest of the block, with the result and the state `f` left behind.
+- **`resume r s1`** is that rest of the block. `St.put r` and the last `St.get` are fused in it, so it is just `r`.
 
-A bridge can only be made for a handler whose cases resume as the last thing they do, like `runSt`. For other handlers, an unknown call in the block means the handler can't be fused, and it is kept (next section).
+A case of the bridge resumes `f`'s real continuation under a bridge for the handler it installs, and goes on with what that gives. So a case that does work after resuming, or resumes twice, has a bridge too.
+
+A bridge is made when one fused handler is in reach of the call. Under two or more, the handlers are kept (next section).
 
 ### 3. Otherwise: the handler stays
 
-When the handler isn't a known function, or fusing it doesn't work out (see [Failing safely](#failing-safely)), the `handle` stays in the output. It is an ordinary handler, installed at run time.
+When the handler isn't a known function, when fusing it doesn't work out (see [Failing safely](#failing-safely)), or when fusing it would gain nothing, the `handle` stays in the output. It is an ordinary handler, installed at run time.
 
 The code inside the handle block is still partially evaluated as usual. The only difference is that an ability request in it is emitted as a request, and the handler handles it at run time.
 
-Here is a handler like `runTick`, around a call to an unknown `f`. Its case does work after resuming, so there is no bridge, and the handler is kept:
+Here is `orElse` around a recursion that isn't a tail call. None of its cases resumes, so it is kept:
 
 ```unison
-countTicks : '{g, Tick} a ->{g} Nat
-countTicks p =
-  h = cases
-    { _ } -> 0
-    { tick -> k } -> 1 + (handle k () with h)
-  handle p () with h
+sumDivs : Nat -> Nat ->{Abort} Nat
+sumDivs a n = if n == 0 then 0 else safeDiv a (n - 1) + sumDivs a (n - 1)
 
-keptEx _ f n = countTicks do
-  x = f n
-  if x == 0 then tick else ()
+aborting _ a n = orElse 0 do sumDivs a n
 ```
 
-This is `runtime.ir (specialize keptEx ())`. `handled` is the block, `fn` is the handler `h`, and `tick` is still a request:
+This is `runtime.ir (specialize aborting ())`. `sumDivs'` is an ordinary recursive function, `fn` is the handler, and `abort` is still a request:
 
 ```
-keptEx.specialized#0059hkhcm5 _ f n =
-  handled f n =
-    x = f n
+aborting.specialized#004fsbfk4u _ a n =
+  sumDivs' a1 n1 =
     lit = 0
-    v1 = x == lit
+    v1 = n1 == lit
     match v1 with
-      false -> ()
-      _ -> tick
-  fn v2 =
-    match v2 with
-      {tick} ->
-        cont1 = shift {Tick}
-        clo1 = partialApply fn
-        v3 =
-          handle {Tick}
-            con = ()
-            cont1 con
-          with clo1
+      false ->
         lit1 = 1
-        lit1 Nat.+ v3
-      {p1} -> 0
+        v2 = n1 Nat.- lit1
+        lit2 = 0
+        v3 = v2 == lit2
+        v4 =
+          match v3 with
+            false -> a1 Nat./ v2
+            _ -> abort
+        lit3 = 1
+        v5 = n1 Nat.- lit3
+        v6 = sumDivs' a1 v5
+        v4 Nat.+ v6
+      _ -> 0
+  fn v7 =
+    match v7 with
+      {abort} ->
+        cont1 = shift {Abort}
+        0
+      {a2} -> a2
   clo = partialApply fn
-  handle {Tick}
-    handled f n
+  handle {Abort}
+    sumDivs' a n
   with clo
 ```
 
@@ -743,7 +803,7 @@ data Escape = Escape FrameId String   -- back to the fused handler with this num
 data GiveUp = GiveUp String           -- abandon this specialization
 ```
 
-- **`Escape`: keep one handler.** Something in a fused handler's scope could make its requests unseen: a closure escaping as a value, a builtin that calls back into Unison code, a case shape the bridge does not cover. The walker throws `Escape` to that handler's `handle`. The walk's state is rolled back to that point and the `handle` is redone as a kept handler (level 3 above). Everything outside it is unaffected, and other handlers stay fused.
+- **`Escape`: keep one handler.** Something in a fused handler's scope could make its requests unseen: a closure or a continuation escaping as a value, a builtin that calls back into Unison code, a call of an unknown function under two fused handlers. Running out of steps or of the size budget under a fused handler does the same. The walker throws `Escape` to that handler's `handle`. The walk's state is rolled back to that point and the `handle` is redone as a kept handler (level 3 above). Everything outside it is unaffected, and other handlers stay fused.
 - **Retry with no fusion.** If the generated code exceeds its size budget with handlers fused, the whole specialization is redone once with every handler kept. Fused handlers are what copy code.
 - **`GiveUp`: return the original.** If a budget runs out anyway, `specialize f x` returns `f x` unchanged.
 
@@ -856,8 +916,9 @@ The rule that `specialize f x` behaves as `f x` is directly testable, and the ma
 
 What the specializer does not do today, each of which falls back to correct but less specialized code:
 
-- **Handlers that keep the handler.** A case that goes on after resuming, or resumes twice, has no bridge. An unknown call under two or more fused handlers keeps them. A closure that escapes as a value under a fused handler keeps it.
-- **Loops under two fused handlers** keep the inner handler when one of its cases has work left after resuming or does not resume.
+- **Handlers that are kept.** An unknown call under two or more fused handlers keeps them. A closure that escapes as a value under a fused handler keeps it, and so does a continuation used as a value.
+- **A call that isn't a tail call, under a fused handler, allocates a closure** for what follows it, on every round of a recursion. For a handler whose cases resume once, as their last act, returning the result together with the handler's state would avoid the closure. That isn't done.
+- **Such a recursion gets its first round as a separate copy.** The first call has nothing waiting above the handler and the calls inside do, so they are two residual functions, and the first is inlined where it is called.
 - **A residual function's result is unknown to its caller.** If a loop always returns a pair, the caller still matches on it at run time. A worker/wrapper split, where the function returns only the unknown parts and the caller rebuilds the known shape, is prototyped on a branch. It was correct on all 1,200 test programs but showed no measurable gain yet, so it is not merged.
 - **The whistle's cost.** The embedding test first runs with no table for a fixed number of steps (`embedsWithin`), which decides nearly every pair. Past that it keeps its answer for each pair of subterms (`embedsTabled`), so it takes time proportional to size(a) × size(b). Known values are compared by address before they are compared by structure. If that ever matters, a tag-bag whistle compares multisets of source-location tags instead of trees (Mitchell 2010; Bolingbroke and Peyton Jones 2010). Tag-bags are cheaper but coarser, so they may generalize sooner.
 - **A loop inside a loop is walked once per loop around it.** Going back to the start of a loop discards what was generated since, including any loop finished inside it, which is then generated again. The steps taken still count against the budget.
@@ -865,24 +926,24 @@ What the specializer does not do today, each of which falls back to correct but 
 
 ## A map of the code
 
-Almost everything is in one file, `unison-runtime/src/Unison/Runtime/ANF/Specialize.hs` (about 3,000 lines). It has no dependency on the machine: everything it needs from the runtime comes in through a record of callbacks, `SpecEnv`, which makes it testable on its own. The snippets above are trimmed for reading; names match the code.
+Almost everything is in one file, `unison-runtime/src/Unison/Runtime/ANF/Specialize.hs` (about 2,600 lines). It has no dependency on the machine: everything it needs from the runtime comes in through a record of callbacks, `SpecEnv`, which makes it testable on its own. The snippets above are trimmed for reading; names match the code.
 
 | To understand | Read |
 | --- | --- |
 | The entry point and how the output group is assembled | `specializeLambda`, `specializeLambda1` |
 | What the runtime provides (code lookup, running known code, notes) | `SpecEnv`, and `specEnv` in `Machine.hs` |
 | Abstract values | `Abs`, `toVar`, `keyOf` |
-| The walk | `partialEval`, `ret`, `dynResult`, the `K` type |
+| The walk | `partialEval`, `ret`, `dynResult`, the `K` and `KFrame` types |
 | Matches, known and unknown | `match`, its local `dynamic` and `joined` |
 | Unfold or residualize | `call` (the local `callFn`), `unfolding`, `residualCall` |
 | Residual functions and the memo table | `residualFnAs`, `Key` |
 | The whistle | `embeds`, `generalize` |
 | Running known code | `runIfKnown`, `opaque`; `runTerm` in `Machine.hs` |
 | Handlers: kept or fused | `handler` (its local `kept` and `fused`) |
-| Requests and static continuations | `request`, `callHandler`, `resume`, `resumeWalk` |
-| Loops passing handler state | `residualCall`, `resultMatch`, `returnRight`, `valueCall` |
+| Requests and static continuations | `request`, `callHandler`, `resume`, `Kont` |
+| Loops under fused handlers | `residualCall`, `residualFnAs`, `contFn`, `contCall`, `neverResumes` |
 | The bridge | `bridgeCall`, `bridgeFn`, `resumeBridge` |
-| Backing out | `Escape`, `GiveUp`, `guardFused`, `withBarrier` |
+| Backing out | `Escape`, `Reify`, `GiveUp`, `guardFused`, `stop` |
 | Budgets | `SpecLimits`, `tick`, `emitted`; `specLimits` in `Machine.hs` |
 | The builtin, closure identity and serialization | `specializeClosure`, `closureKey`, `hashedGroup` in `Machine.hs` |
 
