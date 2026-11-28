@@ -310,19 +310,32 @@ data KFrame
 --
 -- The end names the fused handlers out of reach beyond it, innermost
 -- first: a request for one of them can't be handled from here, and
--- escapes. Each push keeps the innermost fused handler, in reach or not,
--- for 'guardFused'.
+-- escapes. Each push keeps the fused handlers in reach from there and
+-- the ones beyond the end, so that asking for them doesn't walk the stack.
 data K
   = KEnd [(FrameId, [Reference])]
-  | KPush !(Maybe FrameId) KFrame K
+  | KPush [KFrame] [(FrameId, [Reference])] KFrame K
 
+-- | The fused handlers in reach, innermost first.
+inReach :: K -> [KFrame]
+inReach = \case
+  KEnd _ -> []
+  KPush ds _ _ _ -> ds
+
+-- | The fused handlers out of reach, beyond the end, innermost first.
+beyondOf :: K -> [(FrameId, [Reference])]
+beyondOf = \case
+  KEnd bs -> bs
+  KPush _ bs _ _ -> bs
+
+-- | The innermost fused handler, in reach or not ('guardFused').
 innermost :: K -> Maybe FrameId
-innermost = \case
-  KEnd bs -> fst <$> listToMaybe bs
-  KPush i _ _ -> i
+innermost k = case inReach k of
+  FDelim i _ _ _ : _ -> Just i
+  _ -> fst <$> listToMaybe (beyondOf k)
 
 push :: KFrame -> K -> K
-push f k = KPush (case f of FDelim i _ _ _ -> Just i; _ -> innermost k) f k
+push f k = KPush (if isDelim f then f : inReach k else inReach k) (beyondOf k) f k
 
 frameId :: KFrame -> FrameId
 frameId = \case
@@ -350,21 +363,16 @@ isEnd = \case
   KEnd _ -> True
   _ -> False
 
--- | The frames down to the end, and the fused handlers beyond it.
-frames :: K -> ([KFrame], [(FrameId, [Reference])])
+-- | The frames down to the end, in time proportional to how many there
+-- are.
+frames :: K -> [KFrame]
 frames = \case
-  KEnd bs -> ([], bs)
-  KPush _ f k -> let (fs, bs) = frames k in (f : fs, bs)
-
--- | The fused handlers in reach, innermost first.
-inReach :: K -> [KFrame]
-inReach = filter isDelim . fst . frames
+  KEnd _ -> []
+  KPush _ _ f k -> f : frames k
 
 -- | Every fused handler, in reach or not, innermost first.
 fusedAll :: K -> [(FrameId, [Reference])]
-fusedAll k = [(i, rs) | FDelim i rs _ _ <- fs] ++ bs
-  where
-    (fs, bs) = frames k
+fusedAll k = [(i, rs) | FDelim i rs _ _ <- inReach k] ++ beyondOf k
 
 -- | The end of code made apart from what follows it (the body of a kept
 -- handler, the arms of a match bound to a variable): every fused handler
@@ -376,13 +384,13 @@ dropK :: Int -> K -> K
 dropK n k
   | n <= 0 = k
   | otherwise = case k of
-      KPush _ _ k' -> dropK (n - 1) k'
+      KPush _ _ _ k' -> dropK (n - 1) k'
       end -> end
 
 -- | How the value a continuation takes is held.
 kMem :: K -> Mem
 kMem = \case
-  KPush _ (FLet _ m _ _ _) _ -> m
+  KPush _ _ (FLet _ m _ _ _) _ -> m
   _ -> BX
 
 -- | What a handler's case is about to capture with its @shift@: the
@@ -636,7 +644,7 @@ newId = do
 ret :: K -> Abs -> M Term
 ret k a = case k of
   KEnd _ -> toVar k a (pure . TVar)
-  KPush _ f below -> do
+  KPush _ _ f below -> do
     env <- gets sEnv
     lim <- gets sLim
     case f of
@@ -651,7 +659,7 @@ ret k a = case k of
 dynResult :: K -> Mem -> Term -> M Term
 dynResult k _ code = case k of
   KEnd _ -> pure code
-  KPush _ (FLet _ m h _ _) _ -> bound m h
+  KPush _ _ (FLet _ m h _ _) _ -> bound m h
   _ -> bound BX (syn "r")
   where
     bound m h = do
@@ -665,7 +673,7 @@ dynResult k _ code = case k of
 dynPrim :: K -> Term -> M Term
 dynPrim k code = case k of
   KEnd _ -> pure code
-  KPush _ (FLet _ m h _ _) _ -> bound m h
+  KPush _ _ (FLet _ m h _ _) _ -> bound m h
   _ -> bound BX (syn "r")
   where
     bound m h = do
@@ -684,7 +692,7 @@ contCall :: FrameId -> Symbol -> [(Maybe Symbol, Abs)] -> Abs -> K -> M Term
 contCall did kp takes v below = do
   env <- gets sEnv
   let n = length takes
-      raw = take n (segments (fst (frames below)))
+      raw = take n (segments (frames below))
       segs = [(filter (not . isJoin) seg, d) | (seg, d) <- raw]
       rest = dropK (sum [length seg + 1 | (seg, _) <- raw]) below
       tmpls = map snd takes
@@ -744,9 +752,9 @@ joinAt jid a below =
 standFor :: K -> K -> Maybe [Abs]
 standFor a b = case (a, b) of
   (KEnd _, KEnd _) -> Just []
-  (KPush _ (FDelim i rs h _) a', KPush _ (FDelim j rs' h' _) b')
+  (KPush _ _ (FDelim i rs h _) a', KPush _ _ (FDelim j rs' h' _) b')
     | i == j || (rs == rs' && sameFn h h') -> (h' :) <$> standFor a' b'
-  (KPush _ f a', KPush _ g b')
+  (KPush _ _ f a', KPush _ _ g b')
     | not (isDelim f), not (isDelim g), frameId f == frameId g -> standFor a' b'
   _ -> Nothing
   where
@@ -757,8 +765,8 @@ standFor a b = case (a, b) of
 -- | A continuation with its fused handlers replaced, in order.
 setHandlers :: K -> [Abs] -> K
 setHandlers k hs = case (k, hs) of
-  (KPush _ (FDelim i rs _ e) k', h : hs') -> push (FDelim i rs h e) (setHandlers k' hs')
-  (KPush _ f k', _) -> push f (setHandlers k' hs)
+  (KPush _ _ (FDelim i rs _ e) k', h : hs') -> push (FDelim i rs h e) (setHandlers k' hs')
+  (KPush _ _ f k', _) -> push f (setHandlers k' hs)
   (end, _) -> end
 
 -- | The walk: the output code for a term, given what is known of its
@@ -1044,7 +1052,7 @@ residualCall env lim fn args k = case segs of
     toVars k (concat leaves) \xs -> closures k ks \kxs ->
       dynResult kout BX (TApp (FVar rf) (xs ++ kxs))
   where
-    (fs, _) = frames k
+    fs = frames k
     -- down to the outermost fused handler in reach
     kd = reverse (dropWhile (not . isDelim) (reverse fs))
     kout = dropK (length kd) k
@@ -1277,7 +1285,7 @@ residualFnAs conts env lim beyond ds fn args0 = do
 -- The real @handle@ gives the fused one's value, with which the walk goes
 -- on after it.
 bridgeCall :: SpecEnv -> SpecLimits -> Term -> K -> M Term
-bridgeCall env lim code k = case break isDelim (fst (frames k)) of
+bridgeCall env lim code k = case break isDelim (frames k) of
   (seg0, d@(FDelim _ rs _ _) : _) -> do
     let kout = dropK (length seg0 + 1) k
         seg = filter (not . isJoin) seg0
@@ -1923,7 +1931,7 @@ request env lim e r t args k = go k []
       KEnd bs -> case find (elem r . snd) bs of
         Just (fid, _) -> escapeTo fid "a request under a kept handler"
         Nothing -> toVars k args \xs -> dynResult k BX (TReq r t xs)
-      KPush _ (FDelim fid rs h _) below | r `elem` rs -> do
+      KPush _ _ (FDelim fid rs h _) below | r `elem` rs -> do
         FrameId n <- newId
         let kid = KontId n
             handled multi = callHandler env lim e h (SReq r t args (Kont kid fid multi (KFrames (reverse above)))) below
@@ -1936,7 +1944,7 @@ request env lim e r t args k = go k []
           Left (Reify kid')
             | kid' == kid -> put st0 >> handled True
             | otherwise -> liftIO (throwIO (Reify kid'))
-      KPush _ f below -> go below (f : above)
+      KPush _ _ f below -> go below (f : above)
 
 -- | A fused handler applied to a request or to its body's value.
 callHandler :: SpecEnv -> SpecLimits -> E -> Abs -> Abs -> K -> M Term
@@ -2001,7 +2009,7 @@ resume (Kont kid _ multi body) v k = case body of
   KReal kr b -> resumeBridge b kr v k
   KFrames fs
     -- with no fused handler in reach there is nothing to run it under
-    | null segs -> walked fs
+    | null (inReach k) -> walked fs
     | multi -> called fs
     | otherwise -> do
         again <- gets (S.member kid . sResumed)
@@ -2022,7 +2030,7 @@ resume (Kont kid _ multi body) v k = case body of
       ks <- contsFor beyond segs tmpls conts
       toVar k v \x -> toVars k (concat lss) \ls -> closures k ks \kxs ->
         dynResult kout BX (TApp (FVar rsym) (x : ls ++ kxs))
-    kd = reverse (dropWhile (not . isDelim) (reverse (fst (frames k))))
+    kd = reverse (dropWhile (not . isDelim) (reverse (frames k)))
     kout = dropK (length kd) k
     beyond = fusedAll kout
     segs = segments (filter (not . isJoin) kd)
@@ -2037,7 +2045,7 @@ resumeBridge :: Bridge -> Symbol -> Abs -> K -> M Term
 resumeBridge b kr v k = do
   env <- gets sEnv
   case k of
-    KPush _ (FDelim _ rs h _) below
+    KPush _ _ (FDelim _ rs h _) below
       | rs == bRefs b -> case alignTo (bTmpl b) (opened env h) of
           Just ls
             | and (zipWith (\t l -> memOf t == BX || memOf l == UN) (dynLeaves (bTmpl b)) ls) ->

@@ -252,3 +252,36 @@ interpreter in continuation-passing style under the JIT (234 µs), which is insi
 167 µs to 250 µs it has varied over. Two rows that involve no specialized code moved under
 the JIT: the generic tick counter is 79.0 ms where it was 211 ms, and the interpreted
 continuation-passing interpreter is 4.34 ms where it was 3.50 ms. Neither was looked into.
+
+
+## With the continuation as a stack of frames
+
+At the commits that make the walk's continuation a stack of frames with the fused handlers
+among them, give a loop under fused handlers one form (it returns the `handle`'s value, and
+takes what follows a call that isn't a tail call as a closure), and keep a handler that
+never resumes around such a call ([design.md](../../ANF/Specialize/design.md), "Abilities").
+The rows whose generated code changed, against the last table:
+
+| Row | JIT off, before | JIT off | JIT on, before | JIT on |
+| --- | --- | --- | --- | --- |
+| state handler around a loop, 10000 rounds: specialized | 396 µs | 396 µs | 3.24 µs | 3.21 µs |
+| fib 20, interpreter with an ability to bail: specialized | 3.24 ms | 3.85 ms | 112 µs | 62.5 µs |
+| tick counter around a recursion, 1000 deep: specialized | 178 µs | 179 µs | 29.0 µs | 29.4 µs |
+| coin flips in a loop, 10 flips: specialized | 280 µs | 250 µs | 52.2 µs | 26.7 µs |
+
+Every other specialized and by-hand row is within 4% of the last table, except the
+interpreter in continuation-passing style under the JIT (239 µs), which is inside the range
+it has varied over.
+
+Findings:
+
+- The interpreter with an ability to bail keeps its handler now: none of the handler's cases
+  resumes, and the recursion isn't a tail call. Under the JIT that is 1.8 times faster than
+  returning the abort as a value from every call. With the JIT off it is 19% slower.
+- Without that rule the same row was 338 µs under the JIT: each call under the fused handler
+  was passed a closure for what follows it.
+- The coin flips under the JIT now match the loop written by hand.
+- The interpreter in continuation-passing style depends on what ran before it. Its generated
+  code is the same before and after these commits. Run with no other row, it took 161 µs and
+  163 µs before and 156 µs and 163 µs after. As the last row of the suite it took 204 µs
+  before and 239 µs after.

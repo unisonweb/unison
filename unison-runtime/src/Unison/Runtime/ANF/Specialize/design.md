@@ -201,7 +201,9 @@ partialEval env lim e t k =
 ```haskell
 data K
   = KEnd [(FrameId, [Reference])]   -- the end of the code being made
-  | KPush (Maybe FrameId) KFrame K
+  | KPush [KFrame] [(FrameId, [Reference])] KFrame K
+      -- a frame on the rest, with the fused handlers in reach from it and
+      -- the ones out of reach beyond the end, kept so that neither is searched for
 
 data KFrame
   = FLet FrameId Mem Symbol E Term
