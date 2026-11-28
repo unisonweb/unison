@@ -1031,6 +1031,14 @@ residualCall env lim fn args k = case segs of
     (rf, leaves) <- residualFn env lim k fn args
     toVars k (concat leaves) \xs -> dynResult k BX (TApp (FVar rf) xs)
   _ -> do
+    -- A handler none of whose cases resumes (an abort) gains nothing from
+    -- being fused around a call that isn't in its last position: the call
+    -- would be passed what follows it as a closure, so that a case could
+    -- skip it. Kept, the handler is real, the call an ordinary one, and a
+    -- request unwinds to the handler.
+    case [d | ((_ : _, d@(FDelim _ _ h _)), True) <- zip segs conts, neverResumes env h] of
+      FDelim fid _ _ _ : _ -> escapeTo fid "a handler that never resumes, around a call with more to do after it"
+      _ -> pure ()
     (rf, tmpls, leaves) <- residualFnAs conts env lim beyond ds fn args
     ks <- contsFor beyond segs tmpls conts
     toVars k (concat leaves) \xs -> closures k ks \kxs ->
@@ -1047,6 +1055,29 @@ residualCall env lim fn args k = case segs of
     -- of the inner one can leave work waiting between them, which that
     -- continuation is given ('contCall')
     conts = scanl1 (||) (map (not . null . fst) segs)
+
+-- | Whether no case of a handler uses its request's continuation: the
+-- handler's function is a match on the request, perhaps after some lets,
+-- and each case's @shift@ binds a variable its body doesn't use. False
+-- when that can't be seen.
+neverResumes :: SpecEnv -> Abs -> Bool
+neverResumes env h = case opened env h of
+  Clo fn _ | Just (Lambda _ (ABTN.TAbss vs body), _) <- lambdaOf env fn, not (null vs) -> go (last vs) body
+  _ -> False
+  where
+    go req = \case
+      TLets _ _ _ _ bo -> go req bo
+      TName _ _ _ bo -> go req bo
+      TMatch v (MatchRequest arms _) | v == req -> and [arm b | (_, cs) <- arms, (_, (_, ABTN.TAbss _ b)) <- EC.mapToList cs]
+      _ -> False
+    arm = \case
+      TShift _ kv b -> unused kv b
+      _ -> False
+    -- the continuation is first made a function (a closure of
+    -- @jumpCont@), which is what a case would call
+    unused kv = \case
+      TName x _ as bo | kv `elem` as -> S.notMember x (ABTN.freeVars bo) && unused kv bo
+      b -> S.notMember kv (ABTN.freeVars b)
 
 -- | Frames ending in a fused handler, as each handler with the frames
 -- above it.
