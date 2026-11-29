@@ -201,7 +201,7 @@ numericBuiltins =
 -- map f dst dOff src sOff len
 mapE, mapL :: SuperNormal Reference Symbol
 mapE = lam 6 \[f, dst, d, src, s, n] -> do
-  check MutablePrimitiveArray_internal_check_map (mpa "map") [dst, d, src, s, n]
+  -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_map [f, dst, d, src, s, n]
   ifTrue done unit (tailB (loopName "map") [f, dst, d, src, s, n])
 mapL = lam 6 \[f, dst, d, src, s, n] ->
@@ -217,7 +217,7 @@ mapL = lam 6 \[f, dst, d, src, s, n] ->
 -- zipWith f dst dOff a aOff b bOff len
 zipWithE, zipWithL :: SuperNormal Reference Symbol
 zipWithE = lam 8 \[f, dst, d, a, ao, b, bo, n] -> do
-  check MutablePrimitiveArray_internal_check_zipWith (mpa "zipWith") [dst, d, a, ao, b, bo, n]
+  -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_zipWith [f, dst, d, a, ao, b, bo, n]
   ifTrue done unit (tailB (loopName "zipWith") [f, dst, d, a, ao, b, bo, n])
 zipWithL = lam 8 \[f, dst, d, a, ao, b, bo, n] ->
@@ -322,7 +322,7 @@ foldLeftL = lam 5 \[acc, f, src, s, n] ->
 -- JIT's register workers (2026-11-29, see docs/design/numerics/plan.md).
 reduceE, reduceRounds, reduceDown, reduceTree :: SuperNormal Reference Symbol
 reduceE = lam 5 \[z, f, src, s, n] -> do
-  check MutablePrimitiveArray_internal_check_slice (mpa "reduce") [src, s, n]
+  -- checks the arguments too
   r <- fop MutablePrimitiveArray_internal_kernel_reduce [z, f, src, s, n]
   v <- var
   generic <- block do
@@ -424,7 +424,7 @@ lanes f acc src k i =
 -- the running value c; the last elements serially.
 scanE, scanL, scanTail :: SuperNormal Reference Symbol
 scanE = lam 7 \[z, f, dst, d, src, s, n] -> do
-  check MutablePrimitiveArray_internal_check_map (mpa "scan") [dst, d, src, s, n]
+  -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_scan [z, f, dst, d, src, s, n]
   ifTrue done unit (tailB (loopName "scan") [z, f, dst, d, src, s, n])
 -- loop c f dst d src s n

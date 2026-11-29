@@ -1300,28 +1300,40 @@ foreignCallHelper = \case
   MutablePrimitiveArray_internal_newLike -> mkForeign $ \(a :: P.MPrimArr, n :: Word64) -> do
     k <- P.kind a
     P.new k (fromIntegral n)
+  -- Each kernel entry checks the operation's arguments (raising as the
+  -- check would), then runs a kernel if it recognizes the function: one
+  -- foreign call for the check and the kernel together.
   MutablePrimitiveArray_internal_kernel_map -> mkForeignVals \case
-    [f, dst, d, src, s, n] ->
-      fmap (Right . BoolVal) . join $
-        K.kernelMap f <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
+    [f, dst, d, src, s, n] -> do
+      (dst', src') <- (,) <$> dv dst <*> dv src
+      (d', s', n') <- (,,) <$> dv d <*> dv s <*> dv n
+      checked (Ops.checkMap "MutablePrimitiveArray.map" dst' d' src' s' n') $
+        BoolVal <$> K.kernelMap f dst' (int d') src' (int s') (int n')
     vs -> primArity "kernel.map" vs
   MutablePrimitiveArray_internal_kernel_zipWith -> mkForeignVals \case
-    [f, dst, d, a, ao, b, bo, n] ->
-      fmap (Right . BoolVal) . join $
-        K.kernelZipWith f <$> dv dst <*> dvInt d <*> dv a <*> dvInt ao <*> dv b <*> dvInt bo <*> dvInt n
+    [f, dst, d, a, ao, b, bo, n] -> do
+      (dst', a', b') <- (,,) <$> dv dst <*> dv a <*> dv b
+      (d', ao', bo', n') <- (,,,) <$> dv d <*> dv ao <*> dv bo <*> dv n
+      checked (Ops.checkZipWith "MutablePrimitiveArray.zipWith" dst' d' a' ao' b' bo' n') $
+        BoolVal <$> K.kernelZipWith f dst' (int d') a' (int ao') b' (int bo') (int n')
     vs -> primArity "kernel.zipWith" vs
   MutablePrimitiveArray_internal_kernel_reduce -> mkForeignVals \case
     [z, f, src, s, n] -> do
-      r <- join $ K.kernelReduce z f <$> dv src <*> dvInt s <*> dvInt n
-      -- the result has the type of z, so its tag
-      pure . Right $ case r of
-        Just w -> someVal (Val (fromIntegral w) (getBoxedVal z))
-        Nothing -> noneVal
+      src' <- dv src
+      (s', n') <- (,) <$> dv s <*> dv n
+      checked (Ops.checkSlice "MutablePrimitiveArray.reduce" src' s' n') $ do
+        r <- K.kernelReduce z f src' (int s') (int n')
+        -- the result has the type of z, so its tag
+        pure $ case r of
+          Just w -> someVal (Val (fromIntegral w) (getBoxedVal z))
+          Nothing -> noneVal
     vs -> primArity "kernel.reduce" vs
   MutablePrimitiveArray_internal_kernel_scan -> mkForeignVals \case
-    [z, f, dst, d, src, s, n] ->
-      fmap (Right . BoolVal) . join $
-        K.kernelScan z f <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
+    [z, f, dst, d, src, s, n] -> do
+      (dst', src') <- (,) <$> dv dst <*> dv src
+      (d', s', n') <- (,,) <$> dv d <*> dv s <*> dv n
+      checked (Ops.checkMap "MutablePrimitiveArray.scan" dst' d' src' s' n') $
+        BoolVal <$> K.kernelScan z f dst' (int d') src' (int s') (int n')
     vs -> primArity "kernel.scan" vs
   MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
     [name, dst, d, src, s, n] ->
@@ -3617,8 +3629,15 @@ mkForeignVals f args stk = do
 dv :: (ForeignConvention a) => Val -> IO a
 dv = decodeVal
 
-dvInt :: Val -> IO Int
-dvInt v = fromIntegral @Word64 @Int <$> decodeVal v
+int :: Word64 -> Int
+int = fromIntegral
+
+-- | Runs the check, then the action if it passed.
+checked :: Ops.Check () -> IO Val -> IO (Either Failure Val)
+checked c act =
+  Ops.runCheck c >>= \case
+    Left e -> pure (Left e)
+    Right () -> Right <$> act
 
 unitResult :: IO (Ops.Check ()) -> IO (Either Failure Val)
 unitResult m = fmap (const unitValue) <$> (Ops.runCheck =<< m)
