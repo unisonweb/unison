@@ -5435,6 +5435,11 @@ data ArrayOp
     Cast
   | -- | PinnedByteArray.contents
     Contents
+  | -- | size, read and write of a packed numeric array (Floats, Ints and
+    -- Nats inline; Bits and an index out of range go to the call-out)
+    NSize
+  | NRead
+  | NWrite
 
 arrayForeign :: ForeignFunc -> Maybe ArrayOp
 arrayForeign = \case
@@ -5493,6 +5498,11 @@ arrayForeign = \case
   IO_pinnedByteArrayOf -> Just (BNew True True)
   PinnedByteArray_cast -> Just Cast
   PinnedByteArray_contents -> Just Contents
+  MutablePrimitiveArray_size -> Just NSize
+  MutablePrimitiveArray_read -> Just NRead
+  MutablePrimitiveArray_internal_read -> Just NRead
+  MutablePrimitiveArray_write -> Just NWrite
+  MutablePrimitiveArray_internal_write -> Just NWrite
   _ -> Nothing
 
 -- | The foreign functions whose result is unit (they need the constant).
@@ -5507,6 +5517,7 @@ unitForeign =
   where
     givesUnit = \case
       BWrite {} -> True
+      NWrite -> True
       PCopy _ -> True
       BCopy _ -> True
       _ -> False
@@ -5700,6 +5711,35 @@ genArrayForeign fe d op srcs instr sect = do
     (BSize kind, ka :<| Empty) -> do
       Pair _ size <- byteArray fe slow ka kind
       result fe d (feTagNat fe) size
+    (NSize, ka :<| Empty) -> do
+      Pair _ h <- primArray fe slow ka
+      len <- binop "lshr" h "2"
+      result fe d (feTagNat fe) len
+    (NRead, ka :<| ki :<| Empty) -> do
+      Pair arr h <- primArray fe slow ka
+      i <- loadU ki
+      kind <- primElemCheck fe slow h i
+      p <- primElem fe arr i
+      v <- fresh "elem"
+      emit (v <> " = load i64, ptr " <> p <> ", align 8")
+      -- the type tag from the kind: 0 Floats, 1 Ints, 2 Nats
+      isF <- fresh "isf"
+      emit (isF <> " = icmp eq i64 " <> kind <> ", 0")
+      isI <- fresh "isi"
+      emit (isI <> " = icmp eq i64 " <> kind <> ", 1")
+      t1 <- fresh "tag"
+      emit (t1 <> " = select i1 " <> isI <> ", ptr " <> feTagInt fe <> ", ptr " <> feTagNat fe)
+      t <- fresh "tag"
+      emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
+      result fe d t v
+    (NWrite, ka :<| ki :<| kv :<| Empty) | Just ux <- unitIx -> do
+      Pair arr h <- primArray fe slow ka
+      i <- loadU ki
+      _ <- primElemCheck fe slow h i
+      v <- loadU kv
+      p <- primElem fe arr i
+      emit ("store i64 " <> v <> ", ptr " <> p <> ", align 8")
+      poolConstant fe d ux
     (BRead width be kind, ka :<| ki :<| Empty) -> do
       Pair arr size <- byteArray fe slow ka kind
       i <- loadU ki
@@ -5834,6 +5874,49 @@ byteArray fe slow ka kind = do
   arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
   size <- loadAt arr "bytes" "i64" (8 * rBytesCount rts)
   pure (Pair arr size)
+
+-- | A packed numeric array (Unison.Runtime.PrimArray): the address of its
+-- byte array and its header word (the kind in the low two bits, the length
+-- above), or @slow@ if the value is not one.
+primArray :: FnEnv -> Text -> Int -> Gen (Pair Text Text)
+primArray fe slow ka = do
+  let ls = envLayouts (feEnv fe)
+      rts = envRts (feEnv fe)
+  p <- loadB ka
+  raw <- fresh "raw"
+  emit (raw <> " = ptrtoint ptr " <> p <> " to i64")
+  fo <- taggedObject "foreign" raw (lForeignInfo ls) slow
+  wrapped <- loadAt fo "wrap" "i64" (lHeaderBytes ls)
+  w <- taggedObjectTag "parray" wrapped (lMutablePrimArrayWrap ls) slow
+  arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
+  h <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
+  pure (Pair arr h)
+
+-- | Index @i@ is in range and the elements are words (not Bits), else
+-- @slow@; the kind.
+primElemCheck :: FnEnv -> Text -> Text -> Text -> Gen Text
+primElemCheck _fe slow h i = do
+  len <- binop "lshr" h "2"
+  oob <- fresh "oob"
+  emit (oob <> " = icmp uge i64 " <> i <> ", " <> len)
+  branchIf "pinbounds" oob slow
+  kind <- binop "and" h "3"
+  bits <- fresh "isbits"
+  emit (bits <> " = icmp eq i64 " <> kind <> ", 3")
+  branchIf "pwords" bits slow
+  pure kind
+
+-- | A pointer to element @i@ (a word) of a packed numeric array.
+primElem :: FnEnv -> Text -> Text -> Gen Text
+primElem fe arr i = do
+  let rts = envRts (feEnv fe)
+  arrP <- fresh "parr.p"
+  emit (arrP <> " = inttoptr i64 " <> arr <> " to ptr")
+  -- the payload, then the header word, then the elements
+  off <- binop "add" i (tshow (rBytesHeader rts + 1))
+  ep <- fresh "pelem.p"
+  emit (ep <> " = getelementptr i64, ptr " <> arrP <> ", i64 " <> off)
+  pure ep
 
 -- | A pointer to byte @i@ of the array, once @width@ bytes from there are
 -- within its @size@ bytes (else @slow@). The check is the one the Haskell

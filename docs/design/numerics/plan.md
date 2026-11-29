@@ -50,6 +50,8 @@ Decisions:
   in the result (`new`, `thaw`, `unsafeThaw`) as `{}`, so an unannotated helper gets
   `MutablePrimitiveArray {} a`. Convenience functions `new.scope` and `new.io`, fixing `g` to
   a `Scope` or to `IO`, belong in the base library, not among the builtins.
+- **No chunking.** Kernels run to completion in one `unsafe` call. The delay this adds to GC and
+  preemption on large arrays is accepted: the kernels are fast enough not to matter.
 - **Name clashes are the user's to resolve.** Names such as `MutablePrimitiveArray.foldLeft`
   can capture an unqualified `foldLeft` by suffix; qualified names avoid it.
   (`transcripts-using-base/base.u` now says `List.foldLeft`.)
@@ -114,9 +116,8 @@ For later:
   use. Padding bits past the length are always zero, so `Bits.count` and equality can read
   whole words.
 - **Kernels take unpinned arrays through `unsafe` FFI calls.** No GC can happen during an
-  unsafe call, so the address is stable. The cost is that a long call blocks GC and
-  preemption. Operations therefore call kernels in chunks of at most 64K elements and yield
-  between chunks (see [Risks](#risks)).
+  unsafe call, so the address is stable. A long call delays GC and preemption; that is
+  accepted (no chunking, see Status).
 
 ## Milestones
 
@@ -414,13 +415,6 @@ hash before it is enabled.
 
 ## Risks
 
-- **Long kernel calls block GC and preemption.** An `unsafe` FFI call on a 100M-element
-  array stops the world for its duration. Mitigation: chunk at the operation level, so a
-  kernel never sees more than about 64K elements per call. The chunk size can be measured
-  later. For `reduce` and `scan`, the carried state (the 8-lane accumulator, the running
-  value) crosses chunk boundaries, so chunk lengths must be multiples of 128 elements to
-  keep the defined tree. A test checks that chunked and unchunked kernels give the same
-  bits.
 - **The C compiler could contract or reorder floating point.** `-ffp-contract=off` must be
   set for the numeric C files (in `package.yaml`'s `cc-options`) and checked by the golden
   hash. `-ffast-math` must never be set anywhere. An `#error` guard on `__FAST_MATH__` in
@@ -436,9 +430,7 @@ hash before it is enabled.
 
 ## Open questions
 
-- **The generic loop's home** (M2's spike): builtin `SuperNormal`s with self-reference, or
-  Unison source compiled into the builtin set.
-- **Chunk size,** and whether each chunk boundary should be a preemption point or only a GC
-  check.
+- **The generic loop's home** (M2's spike): settled, builtin `SuperNormal`s that call
+  themselves.
 - **Whether base wraps these** in a friendlier API (slices as values, for example). That
   belongs in a separate design. Nothing in this plan depends on it.
