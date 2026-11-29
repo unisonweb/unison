@@ -20,6 +20,23 @@ module Unison.Runtime.PrimArray.Kernels
     kernelScan,
     kernelZipWith3,
     kernelFilter,
+    kernelScatterWith,
+    -- for the compiled lambdas (Unison.Runtime.PrimArray.Lambda)
+    Binary (..),
+    binary,
+    shift,
+    unary,
+    Map1,
+    ZipC,
+    KMapC,
+    Scatter,
+    scatterOp,
+    scatterWithKernel,
+    map_copy,
+    fillU64,
+    zip3_muladd_f64,
+    kzip3_muladd_f64,
+    firstIndexAtLeast,
   )
 where
 
@@ -366,9 +383,109 @@ foreign import ccall unsafe "unison_numeric_kfilter_le_i64" kfilter_le_i64 :: KF
 
 foreign import ccall unsafe "unison_numeric_kfilter_ge_i64" kfilter_ge_i64 :: KFilterU
 
+foreign import ccall unsafe "unison_numeric_kzip3_muladd_f64"
+  kzip3_muladd_f64 ::
+    MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_fill_u64"
+  c_fill_u64 :: MutableByteArray# RealWorld -> Int64 -> Word64 -> Int64 -> IO ()
+
+-- | Fills @n@ words of an array from @off@ with @w@ (not for Bits).
+fillU64 :: MPrimArr -> Int -> Word64 -> Int -> IO ()
+fillU64 (MPrimArr (MutableByteArray a)) off w n = c_fill_u64 a (i64 off) w (i64 n)
+
+foreign import ccall unsafe "unison_numeric_first_index_at_least"
+  c_first_index_at_least :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Int64
+
+-- | The first @i < n@ with @index[off + i] >= bound@.
+firstIndexAtLeast :: MPrimArr -> Int -> Int -> Word64 -> IO (Maybe Int)
+firstIndexAtLeast (MPrimArr (MutableByteArray a)) off n bound = do
+  r <- c_first_index_at_least a (i64 off) (i64 n) bound
+  pure (if r < 0 then Nothing else Just (fromIntegral r))
+
+-- scatterWith f: dst dOff src sOff index iOff len
+type Scatter = MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_scatter_set_u64" scatter_set_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_add_f64" scatter_add_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_sub_f64" scatter_sub_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_mul_f64" scatter_mul_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_div_f64" scatter_div_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_min_f64" scatter_min_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_max_f64" scatter_max_f64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_add_u64" scatter_add_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_sub_u64" scatter_sub_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_mul_u64" scatter_mul_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_drop_u64" scatter_drop_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_and_u64" scatter_and_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_or_u64" scatter_or_u64 :: Scatter
+
+foreign import ccall unsafe "unison_numeric_scatter_xor_u64" scatter_xor_u64 :: Scatter
+
+-- | The scatter kernel of a combining builtin, and the kinds it takes
+-- (the destination's and the source's, the same).
+scatterOp :: Text -> Maybe (Scatter, [Kind])
+scatterOp = \case
+  "Float.+" -> f scatter_add_f64
+  "Float.-" -> f scatter_sub_f64
+  "Float.*" -> f scatter_mul_f64
+  "Float./" -> f scatter_div_f64
+  "Float.min" -> f scatter_min_f64
+  "Float.max" -> f scatter_max_f64
+  "Nat.+" -> n scatter_add_u64
+  "Nat.*" -> n scatter_mul_u64
+  "Nat.drop" -> n scatter_drop_u64
+  "Nat.and" -> n scatter_and_u64
+  "Nat.or" -> n scatter_or_u64
+  "Nat.xor" -> n scatter_xor_u64
+  "Int.+" -> i scatter_add_u64
+  "Int.-" -> i scatter_sub_u64
+  "Int.*" -> i scatter_mul_u64
+  "Int.and" -> i scatter_and_u64
+  "Int.or" -> i scatter_or_u64
+  "Int.xor" -> i scatter_xor_u64
+  -- plain scatter, from the lambda _ x -> x
+  "set" -> Just (scatter_set_u64, [Floats, Ints, Nats])
+  _ -> Nothing
+  where
+    f k = Just (k, [Floats])
+    n k = Just (k, [Nats])
+    i k = Just (k, [Ints])
+
+-- | scatterWith f dst dOff src sOff index iOff len, for a recognized
+-- builtin f; the indices have been checked.
+kernelScatterWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
+kernelScatterWith f dst dOff src sOff ix iOff n
+  | not kernelsOn = pure False
+  | otherwise = case recognize f of
+      Just (Fn name) | Just (k, ks) <- scatterOp name -> scatterWithKernel k ks dst dOff src sOff ix iOff n
+      _ -> pure False
+
 foreign import ccall unsafe "unison_numeric_zip3_muladd_f64"
   zip3_muladd_f64 ::
     MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+-- | Runs a scatter kernel if the destination and source have one of its
+-- kinds.
+scatterWithKernel :: Scatter -> [Kind] -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
+scatterWithKernel k ks dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff (MPrimArr (MutableByteArray x)) iOff n = do
+  dk <- P.kind dst
+  sk <- P.kind src
+  if dk == sk && dk `elem` ks
+    then True <$ k d (i64 dOff) s (i64 sOff) x (i64 iOff) (i64 n)
+    else pure False
 
 -- | A comparison builtin: the kind of its operands, and its kernels.
 data Comparison

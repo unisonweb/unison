@@ -192,6 +192,7 @@ library core
       Unison.Runtime.Optimizations
       Unison.Runtime.PrimArray
       Unison.Runtime.PrimArray.Kernels
+      Unison.Runtime.PrimArray.Lambda
       Unison.Runtime.PrimArray.Ops
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced

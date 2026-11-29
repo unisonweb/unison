@@ -613,3 +613,49 @@ void unison_numeric_gather(uint8_t *d, int64_t doff, const uint8_t *s, int64_t s
   uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(s, soff); const uint64_t *js = u64s(ix, ioff);
   for (int64_t i = 0; i < n; i++) { uint64_t j = js[i]; o[i] = j < slen ? xs[j] : def; }
 }
+
+// ---------------------------------------------------------------------------
+// scatterWith f for a recognized f, and plain scatter (f = _ x -> x): for
+// i = 0, 1, ... in order, dst[index[i]] = f dst[index[i]] src[i]. Every
+// index has been checked (< dLen), and dst is disjoint from src and the
+// indices. In order, so duplicate indices combine left to right.
+
+#define SCATTER_OPS(X) \
+  X(set_u64, uint64_t, y) \
+  X(add_f64, double, x + y) X(sub_f64, double, x - y) X(mul_f64, double, x * y) \
+  X(div_f64, double, x / y) X(min_f64, double, (x <= y) ? x : y) X(max_f64, double, (x <= y) ? y : x) \
+  X(add_u64, uint64_t, x + y) X(sub_u64, uint64_t, x - y) X(mul_u64, uint64_t, x * y) \
+  X(drop_u64, uint64_t, x > y ? x - y : 0) \
+  X(and_u64, uint64_t, x & y) X(or_u64, uint64_t, x | y) X(xor_u64, uint64_t, x ^ y)
+
+#define SCATTER_KERNEL(name, T, expr) \
+  void unison_numeric_scatter_##name(uint8_t *d, int64_t doff, const uint8_t *s, int64_t soff, \
+                                     const uint8_t *ix, int64_t ioff, int64_t n) { \
+    T *o = (T *)(d + 8) + doff; const T *ys = (const T *)(s + 8) + soff; \
+    const uint64_t *js = u64s(ix, ioff); \
+    for (int64_t i = 0; i < n; i++) { T x = o[js[i]], y = ys[i]; (void)x; o[js[i]] = (expr); } \
+  }
+
+SCATTER_OPS(SCATTER_KERNEL)
+
+// The first i with index[i] >= bound, or -1.
+int64_t unison_numeric_first_index_at_least(const uint8_t *ix, int64_t ioff, int64_t n, uint64_t bound) {
+  const uint64_t *js = u64s(ix, ioff);
+  for (int64_t i = 0; i < n; i++)
+    if (js[i] >= bound) return i;
+  return -1;
+}
+
+// fill n words with w (the broadcast operand of a compiled lambda)
+void unison_numeric_fill_u64(uint8_t *d, int64_t doff, uint64_t w, int64_t n) {
+  uint64_t *o = u64sw(d, doff);
+  for (int64_t i = 0; i < n; i++) o[i] = w;
+}
+
+// zipWith3 Float.mulAdd with the first operand a scalar: k * b + c (the
+// step of convolve (acc k x -> Float.mulAdd k x acc) is k * x + acc)
+void unison_numeric_kzip3_muladd_f64(uint8_t *d, int64_t doff, double k, const uint8_t *b, int64_t boff,
+                                     const uint8_t *c, int64_t coff, int64_t n) {
+  double *o = f64sw(d, doff); const double *ys = f64s(b, boff), *zs = f64s(c, coff);
+  for (int64_t i = 0; i < n; i++) o[i] = fma(k, ys[i], zs[i]);
+}

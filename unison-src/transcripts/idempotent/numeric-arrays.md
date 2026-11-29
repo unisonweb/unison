@@ -699,6 +699,28 @@ mix a b = a * 1000003 + b
 
 (===) : a -> a -> Boolean
 a === b = a Universal.== b
+
+-- the operations written as loops over read and write, never compiled or recognized
+handMap : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
+handMap f dst d src s n =
+  go i = if i == n then () else
+    MutablePrimitiveArray.write dst (d + i) (f (MutablePrimitiveArray.read src (s + i)))
+    go (i + 1)
+  go 0
+
+handZip : (a -> b -> c) -> MutablePrimitiveArray g c -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> Nat ->{g, Exception} ()
+handZip f dst d a ao b bo n =
+  go i = if i == n then () else
+    MutablePrimitiveArray.write dst (d + i) (f (MutablePrimitiveArray.read a (ao + i)) (MutablePrimitiveArray.read b (bo + i)))
+    go (i + 1)
+  go 0
+
+handZip3 : (a -> b -> c -> e) -> MutablePrimitiveArray g e -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g c -> Nat -> Nat ->{g, Exception} ()
+handZip3 f dst d a ao b bo c co n =
+  go i = if i == n then () else
+    MutablePrimitiveArray.write dst (d + i) (f (MutablePrimitiveArray.read a (ao + i)) (MutablePrimitiveArray.read b (bo + i)) (MutablePrimitiveArray.read c (co + i)))
+    go (i + 1)
+  go 0
 ```
 
 ``` ucm :hide
@@ -1383,7 +1405,11 @@ floatZips =
     d = Floats.new n
     zipWith f d 0 (floatsOf as) 0 (floatsOf bs) 0 n
     fbits (toList d))
-  check name f g = if run f === run g then [] else [name]
+  runH f = ok (Scope.run do try do
+    d = Floats.new n
+    handZip f d 0 (floatsOf as) 0 (floatsOf bs) 0 n
+    fbits (toList d))
+  check name f g = if run f === runH g then [] else [name]
   check "Float.+" (Float.+) (x y -> x Float.+ y)
     ++ check "Float.-" (Float.-) (x y -> x Float.- y)
     ++ check "Float.*" (Float.*) (x y -> x Float.* y)
@@ -1401,7 +1427,11 @@ natZips =
     d = Nats.new n
     zipWith f d 0 (natsOf as) 0 (natsOf bs) 0 n
     toList d)
-  check name f g = if run f === run g then [] else [name]
+  runH f = ok (Scope.run do try do
+    d = Nats.new n
+    handZip f d 0 (natsOf as) 0 (natsOf bs) 0 n
+    toList d)
+  check name f g = if run f === runH g then [] else [name]
   check "Nat.+" (Nat.+) (x y -> x Nat.+ y)
     ++ check "Nat.*" (Nat.*) (x y -> x Nat.* y)
     ++ check "Nat.drop" Nat.drop (x y -> Nat.drop x y)
@@ -1419,7 +1449,11 @@ intZips =
     d = Ints.new n
     zipWith f d 0 (intsOf as) 0 (intsOf bs) 0 n
     toList d)
-  check name f g = if run f === run g then [] else [name]
+  runH f = ok (Scope.run do try do
+    d = Ints.new n
+    handZip f d 0 (intsOf as) 0 (intsOf bs) 0 n
+    toList d)
+  check name f g = if run f === runH g then [] else [name]
   check "Int.+" (Int.+) (x y -> x Int.+ y)
     ++ check "Int.-" (Int.-) (x y -> x Int.- y)
     ++ check "Int.*" (Int.*) (x y -> x Int.* y)
@@ -1437,13 +1471,21 @@ scalarMaps =
     d = Floats.new n
     map f d 0 (floatsOf hardFloats) 0 n
     fbits (toList d))
+  runFH f = ok (Scope.run do try do
+    d = Floats.new n
+    handMap f d 0 (floatsOf hardFloats) 0 n
+    fbits (toList d))
   m = List.size hardNats
   runN f = ok (Scope.run do try do
     d = Nats.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
-  checkF name f g = if runF f === runF g then [] else [name]
-  checkN name f g = if runN f === runN g then [] else [name]
+  runNH f = ok (Scope.run do try do
+    d = Nats.new m
+    handMap f d 0 (natsOf hardNats) 0 m
+    toList d)
+  checkF name f g = if runF f === runFH g then [] else [name]
+  checkN name f g = if runN f === runNH g then [] else [name]
   forF k =
     checkF "Float.- k" ((Float.-) k) (x -> k Float.- x)
       ++ checkF "Float./ k" ((Float./) k) (x -> k Float./ x)
@@ -1463,18 +1505,31 @@ conversions =
     d = Floats.new n
     map f d 0 (natsOf hardNats) 0 n
     fbits (toList d))
+  runH f = ok (Scope.run do try do
+    d = Floats.new n
+    handMap f d 0 (natsOf hardNats) 0 n
+    fbits (toList d))
   runI f = ok (Scope.run do try do
     d = Floats.new n
     map f d 0 (intsOf hardInts) 0 n
+    fbits (toList d))
+  runIH f = ok (Scope.run do try do
+    d = Floats.new n
+    handMap f d 0 (intsOf hardInts) 0 n
     fbits (toList d))
   runS f = ok (Scope.run do try do
     m = List.size hardFloats
     d = Floats.new m
     map f d 0 (floatsOf hardFloats) 0 m
     fbits (toList d))
-  (if run Nat.toFloat === run (x -> Nat.toFloat x) then [] else ["Nat.toFloat"])
-    ++ (if runI Int.toFloat === runI (x -> Int.toFloat x) then [] else ["Int.toFloat"])
-    ++ (if runS Float.sqrt === runS (x -> Float.sqrt x) then [] else ["Float.sqrt"])
+  runSH f = ok (Scope.run do try do
+    m = List.size hardFloats
+    d = Floats.new m
+    handMap f d 0 (floatsOf hardFloats) 0 m
+    fbits (toList d))
+  (if run Nat.toFloat === runH Nat.toFloat then [] else ["Nat.toFloat"])
+    ++ (if runI Int.toFloat === runIH Int.toFloat then [] else ["Int.toFloat"])
+    ++ (if runS Float.sqrt === runSH Float.sqrt then [] else ["Float.sqrt"])
 
 > conversions
 
@@ -1525,27 +1580,27 @@ foldsAndScans =
 
   Run `update` to apply these changes to your codebase.
 
-    48 | > floatZips
+    52 | > floatZips
            ⧩
            []
 
-    66 | > natZips
+    74 | > natZips
            ⧩
            []
 
-    84 | > intZips
+    96 | > intZips
            ⧩
            []
 
-    111 | > scalarMaps
+    131 | > scalarMaps
             ⧩
             []
 
-    133 | > conversions
+    166 | > conversions
             ⧩
             []
 
-    160 | > foldsAndScans
+    193 | > foldsAndScans
             ⧩
             []
 ```
@@ -1572,19 +1627,34 @@ comparisons =
     d = Bits.new (n + 3)
     zipWith f d 3 (floatsOf fa) 0 (floatsOf fb) 0 n
     toList d)
+  runFH f = ok (Scope.run do try do
+    n = List.size fa
+    d = Bits.new (n + 3)
+    handZip f d 3 (floatsOf fa) 0 (floatsOf fb) 0 n
+    toList d)
   runN f = ok (Scope.run do try do
     n = List.size na
     d = Bits.new n
     zipWith f d 0 (natsOf na) 0 (natsOf nb) 0 n
+    toList d)
+  runNH f = ok (Scope.run do try do
+    n = List.size na
+    d = Bits.new n
+    handZip f d 0 (natsOf na) 0 (natsOf nb) 0 n
     toList d)
   runI f = ok (Scope.run do try do
     n = List.size ia
     d = Bits.new n
     zipWith f d 0 (intsOf ia) 0 (intsOf ib) 0 n
     toList d)
-  checkF name f g = if runF f === runF g then [] else [name]
-  checkN name f g = if runN f === runN g then [] else [name]
-  checkI name f g = if runI f === runI g then [] else [name]
+  runIH f = ok (Scope.run do try do
+    n = List.size ia
+    d = Bits.new n
+    handZip f d 0 (intsOf ia) 0 (intsOf ib) 0 n
+    toList d)
+  checkF name f g = if runF f === runFH g then [] else [name]
+  checkN name f g = if runN f === runNH g then [] else [name]
+  checkI name f g = if runI f === runIH g then [] else [name]
   checkF "Float.lt" Float.lt (x y -> Float.lt x y)
     ++ checkF "Float.gt" Float.gt (x y -> Float.gt x y)
     ++ checkF "Float.lteq" Float.lteq (x y -> Float.lteq x y)
@@ -1665,7 +1735,11 @@ mulAdds =
     d = Floats.new n
     zipWith3 f d 0 (floatsOf as) 0 (floatsOf bs) 0 (floatsOf cs) 0 n
     fbits (toList d))
-  run Float.mulAdd === run (x y z -> Float.mulAdd x y z)
+  runH f = ok (Scope.run do try do
+    d = Floats.new n
+    handZip3 f d 0 (floatsOf as) 0 (floatsOf bs) 0 (floatsOf cs) 0 n
+    fbits (toList d))
+  run Float.mulAdd === runH Float.mulAdd
 
 > mulAdds
 ```
@@ -1680,19 +1754,19 @@ mulAdds =
 
   Run `update` to apply these changes to your codebase.
 
-    43 | > comparisons
+    58 | > comparisons
            ⧩
            []
 
-    72 | > scalarComparisons
+    87 | > scalarComparisons
            ⧩
            []
 
-    96 | > moreReduces
-           ⧩
-           []
+    111 | > moreReduces
+            ⧩
+            []
 
-    109 | > mulAdds
+    128 | > mulAdds
             ⧩
             true
 ```
@@ -1725,84 +1799,124 @@ unaries =
     d = Floats.new n
     map f d 0 (floatsOf convFloats) 0 n
     fbits (toList d))
+  fToFH f = ok (Scope.run do try do
+    d = Floats.new n
+    handMap f d 0 (floatsOf convFloats) 0 n
+    fbits (toList d))
   fToI f = ok (Scope.run do try do
     d = Ints.new n
     map f d 0 (floatsOf convFloats) 0 n
+    toList d)
+  fToIH f = ok (Scope.run do try do
+    d = Ints.new n
+    handMap f d 0 (floatsOf convFloats) 0 n
     toList d)
   fToN f = ok (Scope.run do try do
     d = Nats.new n
     map f d 0 (floatsOf convFloats) 0 n
     toList d)
+  fToNH f = ok (Scope.run do try do
+    d = Nats.new n
+    handMap f d 0 (floatsOf convFloats) 0 n
+    toList d)
   nToF f = ok (Scope.run do try do
     d = Floats.new m
     map f d 0 (natsOf hardNats) 0 m
+    fbits (toList d))
+  nToFH f = ok (Scope.run do try do
+    d = Floats.new m
+    handMap f d 0 (natsOf hardNats) 0 m
     fbits (toList d))
   iToI f = ok (Scope.run do try do
     d = Ints.new m
     map f d 0 (intsOf hardInts) 0 m
     toList d)
+  iToIH f = ok (Scope.run do try do
+    d = Ints.new m
+    handMap f d 0 (intsOf hardInts) 0 m
+    toList d)
   iToN f = ok (Scope.run do try do
     d = Nats.new m
     map f d 0 (intsOf hardInts) 0 m
+    toList d)
+  iToNH f = ok (Scope.run do try do
+    d = Nats.new m
+    handMap f d 0 (intsOf hardInts) 0 m
     toList d)
   nToN f = ok (Scope.run do try do
     d = Nats.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
+  nToNH f = ok (Scope.run do try do
+    d = Nats.new m
+    handMap f d 0 (natsOf hardNats) 0 m
+    toList d)
   nToI f = ok (Scope.run do try do
     d = Ints.new m
     map f d 0 (natsOf hardNats) 0 m
+    toList d)
+  nToIH f = ok (Scope.run do try do
+    d = Ints.new m
+    handMap f d 0 (natsOf hardNats) 0 m
     toList d)
   iToB f = ok (Scope.run do try do
     d = Bits.new (m + 5)
     map f d 5 (intsOf hardInts) 0 m
     toList d)
+  iToBH f = ok (Scope.run do try do
+    d = Bits.new (m + 5)
+    handMap f d 5 (intsOf hardInts) 0 m
+    toList d)
   nToB f = ok (Scope.run do try do
     d = Bits.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
+  nToBH f = ok (Scope.run do try do
+    d = Bits.new m
+    handMap f d 0 (natsOf hardNats) 0 m
+    toList d)
   c name a b = if a === b then [] else [name]
-  c "Float.truncate" (fToI Float.truncate) (fToI (x -> Float.truncate x))
-    ++ c "Float.round" (fToI Float.round) (fToI (x -> Float.round x))
-    ++ c "Float.ceiling" (fToI Float.ceiling) (fToI (x -> Float.ceiling x))
-    ++ c "Float.floor" (fToI Float.floor) (fToI (x -> Float.floor x))
-    ++ c "Float.abs" (fToF Float.abs) (fToF (x -> Float.abs x))
-    ++ c "Float.exp" (fToF Float.exp) (fToF (x -> Float.exp x))
-    ++ c "Float.log" (fToF Float.log) (fToF (x -> Float.log x))
-    ++ c "Float.sin" (fToF Float.sin) (fToF (x -> Float.sin x))
-    ++ c "Float.cos" (fToF Float.cos) (fToF (x -> Float.cos x))
-    ++ c "Float.tan" (fToF Float.tan) (fToF (x -> Float.tan x))
-    ++ c "Float.asin" (fToF Float.asin) (fToF (x -> Float.asin x))
-    ++ c "Float.acos" (fToF Float.acos) (fToF (x -> Float.acos x))
-    ++ c "Float.atan" (fToF Float.atan) (fToF (x -> Float.atan x))
-    ++ c "Float.sinh" (fToF Float.sinh) (fToF (x -> Float.sinh x))
-    ++ c "Float.cosh" (fToF Float.cosh) (fToF (x -> Float.cosh x))
-    ++ c "Float.tanh" (fToF Float.tanh) (fToF (x -> Float.tanh x))
-    ++ c "Float.asinh" (fToF Float.asinh) (fToF (x -> Float.asinh x))
-    ++ c "Float.acosh" (fToF Float.acosh) (fToF (x -> Float.acosh x))
-    ++ c "Float.atanh" (fToF Float.atanh) (fToF (x -> Float.atanh x))
-    ++ c "Float.toRepresentation" (fToN Float.toRepresentation) (fToN (x -> Float.toRepresentation x))
-    ++ c "Float.fromRepresentation" (nToF Float.fromRepresentation) (nToF (x -> Float.fromRepresentation x))
-    ++ c "Int.negate" (iToI Int.negate) (iToI (x -> Int.negate x))
-    ++ c "Int.signum" (iToI Int.signum) (iToI (x -> Int.signum x))
-    ++ c "Int.increment" (iToI Int.increment) (iToI (x -> Int.increment x))
-    ++ c "Int.complement" (iToI Int.complement) (iToI (x -> Int.complement x))
-    ++ c "Int.truncate0" (iToN Int.truncate0) (iToN (x -> Int.truncate0 x))
-    ++ c "Int.popCount" (iToN Int.popCount) (iToN (x -> Int.popCount x))
-    ++ c "Int.leadingZeros" (iToN Int.leadingZeros) (iToN (x -> Int.leadingZeros x))
-    ++ c "Int.trailingZeros" (iToN Int.trailingZeros) (iToN (x -> Int.trailingZeros x))
-    ++ c "Int.toRepresentation" (iToN Int.toRepresentation) (iToN (x -> Int.toRepresentation x))
-    ++ c "Int.fromRepresentation" (nToI Int.fromRepresentation) (nToI (x -> Int.fromRepresentation x))
-    ++ c "Int.isEven" (iToB Int.isEven) (iToB (x -> Int.isEven x))
-    ++ c "Int.isOdd" (iToB Int.isOdd) (iToB (x -> Int.isOdd x))
-    ++ c "Nat.increment" (nToN Nat.increment) (nToN (x -> Nat.increment x))
-    ++ c "Nat.complement" (nToN Nat.complement) (nToN (x -> Nat.complement x))
-    ++ c "Nat.popCount" (nToN Nat.popCount) (nToN (x -> Nat.popCount x))
-    ++ c "Nat.leadingZeros" (nToN Nat.leadingZeros) (nToN (x -> Nat.leadingZeros x))
-    ++ c "Nat.trailingZeros" (nToN Nat.trailingZeros) (nToN (x -> Nat.trailingZeros x))
-    ++ c "Nat.toInt" (nToI Nat.toInt) (nToI (x -> Nat.toInt x))
-    ++ c "Nat.isEven" (nToB Nat.isEven) (nToB (x -> Nat.isEven x))
-    ++ c "Nat.isOdd" (nToB Nat.isOdd) (nToB (x -> Nat.isOdd x))
+  c "Float.truncate" (fToI Float.truncate) (fToIH Float.truncate)
+    ++ c "Float.round" (fToI Float.round) (fToIH Float.round)
+    ++ c "Float.ceiling" (fToI Float.ceiling) (fToIH Float.ceiling)
+    ++ c "Float.floor" (fToI Float.floor) (fToIH Float.floor)
+    ++ c "Float.abs" (fToF Float.abs) (fToFH Float.abs)
+    ++ c "Float.exp" (fToF Float.exp) (fToFH Float.exp)
+    ++ c "Float.log" (fToF Float.log) (fToFH Float.log)
+    ++ c "Float.sin" (fToF Float.sin) (fToFH Float.sin)
+    ++ c "Float.cos" (fToF Float.cos) (fToFH Float.cos)
+    ++ c "Float.tan" (fToF Float.tan) (fToFH Float.tan)
+    ++ c "Float.asin" (fToF Float.asin) (fToFH Float.asin)
+    ++ c "Float.acos" (fToF Float.acos) (fToFH Float.acos)
+    ++ c "Float.atan" (fToF Float.atan) (fToFH Float.atan)
+    ++ c "Float.sinh" (fToF Float.sinh) (fToFH Float.sinh)
+    ++ c "Float.cosh" (fToF Float.cosh) (fToFH Float.cosh)
+    ++ c "Float.tanh" (fToF Float.tanh) (fToFH Float.tanh)
+    ++ c "Float.asinh" (fToF Float.asinh) (fToFH Float.asinh)
+    ++ c "Float.acosh" (fToF Float.acosh) (fToFH Float.acosh)
+    ++ c "Float.atanh" (fToF Float.atanh) (fToFH Float.atanh)
+    ++ c "Float.toRepresentation" (fToN Float.toRepresentation) (fToNH Float.toRepresentation)
+    ++ c "Float.fromRepresentation" (nToF Float.fromRepresentation) (nToFH Float.fromRepresentation)
+    ++ c "Int.negate" (iToI Int.negate) (iToIH Int.negate)
+    ++ c "Int.signum" (iToI Int.signum) (iToIH Int.signum)
+    ++ c "Int.increment" (iToI Int.increment) (iToIH Int.increment)
+    ++ c "Int.complement" (iToI Int.complement) (iToIH Int.complement)
+    ++ c "Int.truncate0" (iToN Int.truncate0) (iToNH Int.truncate0)
+    ++ c "Int.popCount" (iToN Int.popCount) (iToNH Int.popCount)
+    ++ c "Int.leadingZeros" (iToN Int.leadingZeros) (iToNH Int.leadingZeros)
+    ++ c "Int.trailingZeros" (iToN Int.trailingZeros) (iToNH Int.trailingZeros)
+    ++ c "Int.toRepresentation" (iToN Int.toRepresentation) (iToNH Int.toRepresentation)
+    ++ c "Int.fromRepresentation" (nToI Int.fromRepresentation) (nToIH Int.fromRepresentation)
+    ++ c "Int.isEven" (iToB Int.isEven) (iToBH Int.isEven)
+    ++ c "Int.isOdd" (iToB Int.isOdd) (iToBH Int.isOdd)
+    ++ c "Nat.increment" (nToN Nat.increment) (nToNH Nat.increment)
+    ++ c "Nat.complement" (nToN Nat.complement) (nToNH Nat.complement)
+    ++ c "Nat.popCount" (nToN Nat.popCount) (nToNH Nat.popCount)
+    ++ c "Nat.leadingZeros" (nToN Nat.leadingZeros) (nToNH Nat.leadingZeros)
+    ++ c "Nat.trailingZeros" (nToN Nat.trailingZeros) (nToNH Nat.trailingZeros)
+    ++ c "Nat.toInt" (nToI Nat.toInt) (nToIH Nat.toInt)
+    ++ c "Nat.isEven" (nToB Nat.isEven) (nToBH Nat.isEven)
+    ++ c "Nat.isOdd" (nToB Nat.isOdd) (nToBH Nat.isOdd)
 
 > unaries
 
@@ -1823,53 +1937,88 @@ binaries =
     d = Nats.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
+  zipNH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
   zipI f xs ys = Scope.run do try do
     n = List.size xs
     d = Ints.new n
     zipWith f d 0 (intsOf xs) 0 (intsOf ys) 0 n
+    toList d
+  zipIH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    handZip f d 0 (intsOf xs) 0 (intsOf ys) 0 n
     toList d
   zipSubN f xs ys = Scope.run do try do
     n = List.size xs
     d = Ints.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
+  zipSubNH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
   shN f xs ys = Scope.run do try do
     n = List.size xs
     d = Nats.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
+  shNH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   shI f xs ys = Scope.run do try do
     n = List.size xs
     d = Ints.new n
     zipWith f d 0 (intsOf xs) 0 (natsOf ys) 0 n
     toList d
+  shIH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    handZip f d 0 (intsOf xs) 0 (natsOf ys) 0 n
+    toList d
   zipF f xs ys = Scope.run do try do
     n = List.size xs
     d = Floats.new n
     zipWith f d 0 (floatsOf xs) 0 (floatsOf ys) 0 n
+    fbits (toList d)
+  zipFH f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Floats.new n
+    handZip f d 0 (floatsOf xs) 0 (floatsOf ys) 0 n
     fbits (toList d)
   mapN f xs = Scope.run do try do
     n = List.size xs
     d = Nats.new n
     map f d 0 (natsOf xs) 0 n
     toList d
+  mapNH f xs = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    handMap f d 0 (natsOf xs) 0 n
+    toList d
   c name a b = if a === b then [] else [name]
   shiftAmts = lfoldl [] (acc _ -> acc ++ amounts) (List.take 9 hardNats)
   shiftVals = lfoldl [] (acc x -> acc ++ lmap (_ -> x) amounts) (List.take 9 hardNats)
-  c "Nat./" (zipN (Nat./) na nb) (zipN (x y -> x Nat./ y) na nb)
-    ++ c "Nat.mod" (zipN Nat.mod na nb) (zipN (x y -> Nat.mod x y) na nb)
-    ++ c "Int./" (zipI (Int./) ia ib) (zipI (x y -> x Int./ y) ia ib)
-    ++ c "Int.mod" (zipI Int.mod ia ib) (zipI (x y -> Int.mod x y) ia ib)
-    ++ c "Int.mod min" (zipI Int.mod [-9223372036854775808, -9223372036854775808] [-1, +7]) (zipI (x y -> Int.mod x y) [-9223372036854775808, -9223372036854775808] [-1, +7])
-    ++ c "Nat.sub" (zipSubN Nat.sub sa sb) (zipSubN (x y -> Nat.sub x y) sa sb)
-    ++ c "Nat.shiftLeft" (shN Nat.shiftLeft shiftVals shiftAmts) (shN (x y -> Nat.shiftLeft x y) shiftVals shiftAmts)
-    ++ c "Nat.shiftRight" (shN Nat.shiftRight shiftVals shiftAmts) (shN (x y -> Nat.shiftRight x y) shiftVals shiftAmts)
-    ++ c "Int.shiftLeft" (shI Int.shiftLeft (lmap Int.fromRepresentation shiftVals) shiftAmts) (shI (x y -> Int.shiftLeft x y) (lmap Int.fromRepresentation shiftVals) shiftAmts)
-    ++ c "Int.shiftRight" (shI Int.shiftRight (lmap Int.fromRepresentation shiftVals) shiftAmts) (shI (x y -> Int.shiftRight x y) (lmap Int.fromRepresentation shiftVals) shiftAmts)
-    ++ c "Float.pow" (zipF Float.pow fa fb) (zipF (x y -> Float.pow x y) fa fb)
-    ++ c "Float.logBase" (zipF Float.logBase fa fb) (zipF (x y -> Float.logBase x y) fa fb)
-    ++ c "Nat./ k" (mapN ((Nat./) 1000000) nz) (mapN (x -> 1000000 Nat./ x) nz)
-    ++ c "Nat.shiftLeft k" (mapN (Nat.shiftLeft 3) amounts) (mapN (x -> Nat.shiftLeft 3 x) amounts)
+  c "Nat./" (zipN (Nat./) na nb) (zipNH (Nat./) na nb)
+    ++ c "Nat.mod" (zipN Nat.mod na nb) (zipNH Nat.mod na nb)
+    ++ c "Int./" (zipI (Int./) ia ib) (zipIH (Int./) ia ib)
+    ++ c "Int.mod" (zipI Int.mod ia ib) (zipIH Int.mod ia ib)
+    ++ c "Int.mod min" (zipI Int.mod [-9223372036854775808, -9223372036854775808] [-1, +7]) (zipIH Int.mod [-9223372036854775808, -9223372036854775808] [-1, +7])
+    ++ c "Nat.sub" (zipSubN Nat.sub sa sb) (zipSubNH Nat.sub sa sb)
+    ++ c "Nat.shiftLeft" (shN Nat.shiftLeft shiftVals shiftAmts) (shNH Nat.shiftLeft shiftVals shiftAmts)
+    ++ c "Nat.shiftRight" (shN Nat.shiftRight shiftVals shiftAmts) (shNH Nat.shiftRight shiftVals shiftAmts)
+    ++ c "Int.shiftLeft" (shI Int.shiftLeft (lmap Int.fromRepresentation shiftVals) shiftAmts) (shIH Int.shiftLeft (lmap Int.fromRepresentation shiftVals) shiftAmts)
+    ++ c "Int.shiftRight" (shI Int.shiftRight (lmap Int.fromRepresentation shiftVals) shiftAmts) (shIH Int.shiftRight (lmap Int.fromRepresentation shiftVals) shiftAmts)
+    ++ c "Float.pow" (zipF Float.pow fa fb) (zipFH Float.pow fa fb)
+    ++ c "Float.logBase" (zipF Float.logBase fa fb) (zipFH Float.logBase fa fb)
+    ++ c "Nat./ k" (mapN ((Nat./) 1000000) nz) (mapNH ((Nat./) 1000000) nz)
+    ++ c "Nat.shiftLeft k" (mapN (Nat.shiftLeft 3) amounts) (mapNH (Nat.shiftLeft 3) amounts)
 
 > binaries
 
@@ -1893,15 +2042,15 @@ edgeConversions =
 
   Run `update` to apply these changes to your codebase.
 
-    98 | > unaries
-           ⧩
-           []
-
-    165 | > binaries
+    138 | > unaries
             ⧩
             []
 
-    173 | > edgeConversions
+    240 | > binaries
+            ⧩
+            []
+
+    248 | > edgeConversions
             ⧩
             [ ( +9223372036854775807
               , +9223372036854775807
@@ -1927,4 +2076,206 @@ edgeConversions =
             , (-2, -2, -2, -3)
             , (+2, +2, +3, +2)
             ]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+# Compiled lambdas
+
+A lambda whose body is a straight line of numeric builtins, over its arguments, literals and
+captured numbers, runs as passes over blocks of 1,024 elements, each pass a builtin's kernel
+(numeric.md, "Compiling lambdas"). Each is compared here with a loop written over `read` and
+`write`, which is never compiled, at lengths that cross the blocks. Lambdas outside the forms,
+such as one calling a user function, run the generic loop.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map zipWith zipWith3 convolve scatterWith read write
+
+notCompiled : Float -> Float
+notCompiled x = x Float.* 3.0
+
+lambdaMaps : [Text]
+lambdaMaps =
+  n = 2600
+  xs = randFloats 11 n ++ hardFloats
+  ns = rand 12 n ++ hardNats
+  m = List.size xs
+  mn = List.size ns
+  c = 3.25
+  a = -0.5
+  b = 7.0
+  k = 5
+  fl f h = ok (Scope.run do try do
+    d1 = Floats.new (m + 2)
+    d2 = Floats.new (m + 2)
+    map f d1 2 (floatsOf xs) 0 m
+    handMap h d2 2 (floatsOf xs) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  nn f h = ok (Scope.run do try do
+    d1 = Nats.new mn
+    d2 = Nats.new mn
+    map f d1 0 (natsOf ns) 0 mn
+    handMap h d2 0 (natsOf ns) 0 mn
+    toList d1 === toList d2)
+  nf f h = ok (Scope.run do try do
+    d1 = Floats.new mn
+    d2 = Floats.new mn
+    map f d1 0 (natsOf ns) 0 mn
+    handMap h d2 0 (natsOf ns) 0 mn
+    fbits (toList d1) === fbits (toList d2))
+  fi f h = ok (Scope.run do try do
+    d1 = Ints.new m
+    d2 = Ints.new m
+    map f d1 0 (floatsOf xs) 0 m
+    handMap h d2 0 (floatsOf xs) 0 m
+    toList d1 === toList d2)
+  -- in place: the destination is the source
+  inPlace f h = ok (Scope.run do try do
+    d1 = floatsOf xs
+    d2 = floatsOf xs
+    map f d1 0 d1 0 m
+    handMap h d2 0 d2 0 m
+    fbits (toList d1) === fbits (toList d2))
+  c1 name r = if r then [] else [name]
+  c1 "2x+c" (fl (x -> 2.0 Float.* x Float.+ c) (x -> 2.0 Float.* x Float.+ c))
+    ++ c1 "ax+b" (fl (x -> a Float.* x Float.+ b) (x -> a Float.* x Float.+ b))
+    ++ c1 "c-x" (fl (x -> c Float.- x) (x -> c Float.- x))
+    ++ c1 "x-c" (fl (x -> x Float.- c) (x -> x Float.- c))
+    ++ c1 "x/c" (fl (x -> x Float./ c) (x -> x Float./ c))
+    ++ c1 "sqrt" (fl (x -> Float.sqrt (x Float.* x Float.+ 1.0)) (x -> Float.sqrt (x Float.* x Float.+ 1.0)))
+    ++ c1 "mulAdd" (fl (x -> Float.mulAdd x x c) (x -> Float.mulAdd x x c))
+    ++ c1 "mulAdd k" (fl (x -> Float.mulAdd c x b) (x -> Float.mulAdd c x b))
+    ++ c1 "min max" (fl (x -> Float.max a (Float.min x c)) (x -> Float.max a (Float.min x c)))
+    ++ c1 "identity" (fl (x -> x) (x -> x))
+    ++ c1 "constant" (fl (_ -> c) (_ -> c))
+    ++ c1 "constant expression" (fl (_ -> c Float.* b) (_ -> c Float.* b))
+    ++ c1 "user function" (fl (x -> notCompiled x Float.+ 1.0) (x -> notCompiled x Float.+ 1.0))
+    ++ c1 "in place" (inPlace (x -> x Float.* 2.0 Float.+ 1.0) (x -> x Float.* 2.0 Float.+ 1.0))
+    ++ c1 "nat drop" (nn (x -> Nat.drop x k * 3) (x -> Nat.drop x k * 3))
+    ++ c1 "nat shifts" (nn (x -> Nat.shiftLeft x 3 Nat.+ Nat.shiftRight x k) (x -> Nat.shiftLeft x 3 Nat.+ Nat.shiftRight x k))
+    ++ c1 "nat div" (nn (x -> x Nat./ (k Nat.+ 2) Nat.+ Nat.mod x 7) (x -> x Nat./ (k Nat.+ 2) Nat.+ Nat.mod x 7))
+    ++ c1 "nat bits" (nn (x -> Nat.xor (Nat.and x 255) (Nat.popCount x)) (x -> Nat.xor (Nat.and x 255) (Nat.popCount x)))
+    ++ c1 "toFloat" (nf (x -> Nat.toFloat x Float.* c) (x -> Nat.toFloat x Float.* c))
+    ++ c1 "truncate" (fi (x -> Float.truncate x Int.+ +1) (x -> Float.truncate x Int.+ +1))
+    ++ c1 "round" (fi (x -> Float.round (x Float.* 0.5)) (x -> Float.round (x Float.* 0.5)))
+
+> lambdaMaps
+
+lambdaZips : [Text]
+lambdaZips =
+  n = 2100
+  xs = randFloats 21 n ++ hardFloats
+  ys = randFloats 22 n ++ List.drop 3 hardFloats ++ List.take 3 hardFloats
+  zs = randFloats 23 (List.size xs)
+  ns = lmap (x -> Nat.mod x 100000) (rand 24 (List.size xs))
+  m = List.size xs
+  c = 1.5
+  zf f h = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    handZip h d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  znf f h = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    zipWith f d1 0 (natsOf ns) 0 (floatsOf ys) 0 m
+    handZip h d2 0 (natsOf ns) 0 (floatsOf ys) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  z3 f h = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    zipWith3 f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 (floatsOf zs) 0 m
+    handZip3 h d2 0 (floatsOf xs) 0 (floatsOf ys) 0 (floatsOf zs) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  c1 name r = if r then [] else [name]
+  c1 "x/y-1" (zf (x y -> x Float./ y Float.- 1.0) (x y -> x Float./ y Float.- 1.0))
+    ++ c1 "second" (zf (_ y -> y) (_ y -> y))
+    ++ c1 "first" (zf (x _ -> x) (x _ -> x))
+    ++ c1 "x*x+y*c" (zf (x y -> x Float.* x Float.+ y Float.* c) (x y -> x Float.* x Float.+ y Float.* c))
+    ++ c1 "toFloat x * y + c" (znf (x y -> Nat.toFloat x Float.* y Float.+ c) (x y -> Nat.toFloat x Float.* y Float.+ c))
+    ++ c1 "x*y+z" (z3 (x y z -> x Float.* y Float.+ z) (x y z -> x Float.* y Float.+ z))
+    ++ c1 "mulAdd z y x" (z3 (x y z -> Float.mulAdd z y x) (x y z -> Float.mulAdd z y x))
+
+> lambdaZips
+
+-- convolve with a lambda step, against the list model
+lambdaConvolves : [Text]
+lambdaConvolves =
+  n = 2500
+  xs = randFloats 31 (n + 8)
+  ks = [0.25, -0.5, 1.0, 0.125, 2.0]
+  kl = List.size ks
+  model step z = convolveModel step z ks xs n
+  run step z = ok (Scope.run do try do
+    d = Floats.new n
+    convolve step z d 0 (floatsOf ks) 0 kl (floatsOf xs) 0 n
+    fbits (toList d))
+  c1 name r = if r then [] else [name]
+  c1 "mulAdd" (run (acc k x -> Float.mulAdd k x acc) 0.0 === fbits (model (acc k x -> Float.mulAdd k x acc) 0.0))
+    ++ c1 "acc + k*x" (run (acc k x -> acc Float.+ k Float.* x) -0.0 === fbits (model (acc k x -> acc Float.+ k Float.* x) -0.0))
+    ++ c1 "max" (run (acc k x -> Float.max acc (k Float.* x)) 0.0 === fbits (model (acc k x -> Float.max acc (k Float.* x)) 0.0))
+
+> lambdaConvolves
+
+-- scatterWith with plain scatter and with a combining lambda, duplicate indices included
+lambdaScatters : [Text]
+lambdaScatters =
+  n = 3000
+  dl = 50
+  idx = lmap (x -> Nat.mod x dl) (rand 41 n)
+  xs = randFloats 42 n
+  ns = rand 43 n
+  sf f = ok (Scope.run do try do
+    d = Floats.new dl
+    MutablePrimitiveArray.fill d 0 dl 0.5
+    scatterWith f d 0 dl (floatsOf xs) 0 (natsOf idx) 0 n
+    fbits (toList d))
+  sn f = ok (Scope.run do try do
+    d = Nats.new dl
+    scatterWith f d 0 dl (natsOf ns) 0 (natsOf idx) 0 n
+    toList d)
+  modelF f = fbits (scatterModel f (lmap (_ -> 0.5) (range 0 dl)) idx xs)
+  modelN f = scatterModel f (lmap (_ -> 0) (range 0 dl)) idx ns
+  c1 name r = if r then [] else [name]
+  c1 "plain" (sf (_ x -> x) === modelF (_ x -> x))
+    ++ c1 "old + x" (sf (old x -> old Float.+ x) === modelF (old x -> old Float.+ x))
+    ++ c1 "Float.+" (sf (Float.+) === modelF (Float.+))
+    ++ c1 "Float.max" (sf Float.max === modelF Float.max)
+    ++ c1 "Nat.+" (sn (Nat.+) === modelN (Nat.+))
+    ++ c1 "nat plain" (sn (_ x -> x) === modelN (_ x -> x))
+    ++ c1 "nat lambda" (sn (old x -> old Nat.* 3 Nat.+ x) === modelN (old x -> old Nat.* 3 Nat.+ x))
+
+> lambdaScatters
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + lambdaConvolves : [Text]
+  + lambdaMaps      : [Text]
+  + lambdaScatters  : [Text]
+  + lambdaZips      : [Text]
+  + notCompiled     : Float -> Float
+
+  Run `update` to apply these changes to your codebase.
+
+    72 | > lambdaMaps
+           ⧩
+           []
+
+    110 | > lambdaZips
+            ⧩
+            []
+
+    129 | > lambdaConvolves
+            ⧩
+            []
+
+    159 | > lambdaScatters
+            ⧩
+            []
 ```

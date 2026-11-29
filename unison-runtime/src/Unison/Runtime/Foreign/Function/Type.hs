@@ -559,6 +559,8 @@ data ForeignFunc
   | MutablePrimitiveArray_Bits_search_indices
   | MutablePrimitiveArray_Bits_smallest_indices
   | MutablePrimitiveArray_Bits_largest_indices
+  | MutablePrimitiveArray_internal_kernel_scatterWith
+  | MutablePrimitiveArray_internal_kernel_convolve
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1028,6 +1030,8 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_Bits_search_indices -> "MutablePrimitiveArray.Bits.search.indices"
   MutablePrimitiveArray_Bits_smallest_indices -> "MutablePrimitiveArray.Bits.smallest.indices"
   MutablePrimitiveArray_Bits_largest_indices -> "MutablePrimitiveArray.Bits.largest.indices"
+  MutablePrimitiveArray_internal_kernel_scatterWith -> "MutablePrimitiveArray.internal.kernel.scatterWith"
+  MutablePrimitiveArray_internal_kernel_convolve -> "MutablePrimitiveArray.internal.kernel.convolve"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"

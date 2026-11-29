@@ -197,6 +197,7 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels qualified as K
+import Unison.Runtime.PrimArray.Lambda qualified as L
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
@@ -1307,15 +1308,19 @@ foreignCallHelper = \case
     [f, dst, d, src, s, n] -> do
       (dst', src') <- (,) <$> dv dst <*> dv src
       (d', s', n') <- (,,) <$> dv d <*> dv s <*> dv n
-      checked (Ops.checkMap "MutablePrimitiveArray.map" dst' d' src' s' n') $
-        BoolVal <$> K.kernelMap f dst' (int d') src' (int s') (int n')
+      checked (Ops.checkMap "MutablePrimitiveArray.map" dst' d' src' s' n') $ do
+        ok <- K.kernelMap f dst' (int d') src' (int s') (int n')
+        done <- if ok then pure (int n') else L.lambdaMap f dst' (int d') src' (int s') (int n')
+        pure (NatVal (fromIntegral done))
     vs -> primArity "kernel.map" vs
   MutablePrimitiveArray_internal_kernel_zipWith -> mkForeignVals \case
     [f, dst, d, a, ao, b, bo, n] -> do
       (dst', a', b') <- (,,) <$> dv dst <*> dv a <*> dv b
       (d', ao', bo', n') <- (,,,) <$> dv d <*> dv ao <*> dv bo <*> dv n
-      checked (Ops.checkZipWith "MutablePrimitiveArray.zipWith" dst' d' a' ao' b' bo' n') $
-        BoolVal <$> K.kernelZipWith f dst' (int d') a' (int ao') b' (int bo') (int n')
+      checked (Ops.checkZipWith "MutablePrimitiveArray.zipWith" dst' d' a' ao' b' bo' n') $ do
+        ok <- K.kernelZipWith f dst' (int d') a' (int ao') b' (int bo') (int n')
+        done <- if ok then pure (int n') else L.lambdaZipWith f dst' (int d') a' (int ao') b' (int bo') (int n')
+        pure (NatVal (fromIntegral done))
     vs -> primArity "kernel.zipWith" vs
   MutablePrimitiveArray_internal_kernel_reduce -> mkForeignVals \case
     [z, f, src, s, n] -> do
@@ -1339,8 +1344,13 @@ foreignCallHelper = \case
     [f, dst, d, a, ao, b, bo, c, co, n] -> do
       (dst', a', b', c') <- (,,,) <$> dv dst <*> dv a <*> dv b <*> dv c
       (d', ao', bo', co', n') <- (,,,,) <$> dv d <*> dv ao <*> dv bo <*> dv co <*> dv n
-      checked (Ops.checkZipWith3 "MutablePrimitiveArray.zipWith3" dst' d' a' ao' b' bo' c' co' n') $
-        BoolVal <$> K.kernelZipWith3 f dst' (int d') a' (int ao') b' (int bo') c' (int co') (int n')
+      checked (Ops.checkZipWith3 "MutablePrimitiveArray.zipWith3" dst' d' a' ao' b' bo' c' co' n') $ do
+        ok <- K.kernelZipWith3 f dst' (int d') a' (int ao') b' (int bo') c' (int co') (int n')
+        done <-
+          if ok
+            then pure (int n')
+            else L.lambdaZipWith3 f dst' (int d') a' (int ao') b' (int bo') c' (int co') (int n')
+        pure (NatVal (fromIntegral done))
     vs -> primArity "kernel.zipWith3" vs
   MutablePrimitiveArray_internal_kernel_filter -> mkForeignVals \case
     [p, dst, d, src, s, n] -> do
@@ -1349,6 +1359,21 @@ foreignCallHelper = \case
       checked (Ops.checkMap "MutablePrimitiveArray.filter" dst' d' src' s' n') $
         maybe noneVal (someVal . NatVal) <$> K.kernelFilter p dst' (int d') src' (int s') (int n')
     vs -> primArity "kernel.filter" vs
+  MutablePrimitiveArray_internal_kernel_scatterWith -> mkForeignVals \case
+    [f, dst, d, dl, src, s, ix, io, n] -> do
+      (dst', src', ix') <- (,,) <$> dv dst <*> dv src <*> dv ix
+      (d', dl', s', io', n') <- (,,,,) <$> dv d <*> dv dl <*> dv s <*> dv io <*> dv n
+      checked (Ops.checkScatterWith "MutablePrimitiveArray.scatterWith" dst' d' dl' src' s' ix' io' n') $ do
+        ok <- K.kernelScatterWith f dst' (int d') src' (int s') ix' (int io') (int n')
+        BoolVal <$> if ok then pure True else L.lambdaScatterWith f dst' (int d') src' (int s') ix' (int io') (int n')
+    vs -> primArity "kernel.scatterWith" vs
+  MutablePrimitiveArray_internal_kernel_convolve -> mkForeignVals \case
+    [st, z, dst, d, k, ko, kl, x, xo, n] -> do
+      (dst', k', x') <- (,,) <$> dv dst <*> dv k <*> dv x
+      (d', ko', kl', xo', n') <- (,,,,) <$> dv d <*> dv ko <*> dv kl <*> dv xo <*> dv n
+      checked (Ops.checkConvolve "MutablePrimitiveArray.convolve" dst' d' k' ko' kl' x' xo' n') $
+        NatVal . fromIntegral <$> L.lambdaConvolve st z dst' (int d') k' (int ko') (int kl') x' (int xo') (int n')
+    vs -> primArity "kernel.convolve" vs
   MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
     [name, dst, d, src, s, n] ->
       unitResult $ Ops.checkMap <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n

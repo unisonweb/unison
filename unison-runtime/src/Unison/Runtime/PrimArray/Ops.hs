@@ -140,10 +140,14 @@ checkScatterWith name dst d dl src s ix io n = do
 
 -- every index[iOff + i] < bound, for i < len
 indicesBelow :: Text -> MPrimArr -> Word64 -> Word64 -> Word64 -> Check ()
-indicesBelow name ix io n bound =
-  forM_ (upTo n) \i -> do
-    j <- lift (P.readWord ix (fromIntegral (io + i)))
-    unless (j < bound) $ outOfBounds name j
+indicesBelow name ix@(P.MPrimArr (MutableByteArray a)) io n bound = do
+  r <- lift (c_first_index_at_least a (fromIntegral io) (fromIntegral n) bound)
+  when (r >= 0) do
+    j <- lift (P.readWord ix (fromIntegral io + fromIntegral r))
+    outOfBounds name j
+
+foreign import ccall unsafe "unison_numeric_first_index_at_least"
+  c_first_index_at_least :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Int64
 
 -- filter.indices: dst dOff src sOff len
 checkFilterIndices :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()

@@ -203,7 +203,12 @@ mapE, mapL :: SuperNormal Reference Symbol
 mapE = lam 6 \[f, dst, d, src, s, n] -> do
   -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_map [f, dst, d, src, s, n]
-  ifTrue done unit (tailB (loopName "map") [f, dst, d, src, s, n])
+  -- the generic loop does what the kernel didn't
+  rest <- prim DRPN [n, done]
+  ifZero rest unit do
+    d' <- add d done
+    s' <- add s done
+    tailB (loopName "map") [f, dst, d', src, s', rest]
 mapL = lam 6 \[f, dst, d, src, s, n] ->
   ifZero n unit do
     x <- rd src s
@@ -219,7 +224,12 @@ zipWithE, zipWithL :: SuperNormal Reference Symbol
 zipWithE = lam 8 \[f, dst, d, a, ao, b, bo, n] -> do
   -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_zipWith [f, dst, d, a, ao, b, bo, n]
-  ifTrue done unit (tailB (loopName "zipWith") [f, dst, d, a, ao, b, bo, n])
+  rest <- prim DRPN [n, done]
+  ifZero rest unit do
+    d' <- add d done
+    ao' <- add ao done
+    bo' <- add bo done
+    tailB (loopName "zipWith") [f, dst, d', a, ao', b, bo', rest]
 zipWithL = lam 8 \[f, dst, d, a, ao, b, bo, n] ->
   ifZero n unit do
     x <- rd a ao
@@ -237,7 +247,13 @@ zipWith3E, zipWith3L :: SuperNormal Reference Symbol
 zipWith3E = lam 10 \[f, dst, d, a, ao, b, bo, c, co, n] -> do
   -- checks the arguments too
   done <- fop MutablePrimitiveArray_internal_kernel_zipWith3 [f, dst, d, a, ao, b, bo, c, co, n]
-  ifTrue done unit (tailB (loopName "zipWith3") [f, dst, d, a, ao, b, bo, c, co, n])
+  rest <- prim DRPN [n, done]
+  ifZero rest unit do
+    d' <- add d done
+    ao' <- add ao done
+    bo' <- add bo done
+    co' <- add co done
+    tailB (loopName "zipWith3") [f, dst, d', a, ao', b, bo', c, co', rest]
 zipWith3L = lam 10 \[f, dst, d, a, ao, b, bo, c, co, n] ->
   ifZero n unit do
     x <- rd a ao
@@ -487,8 +503,13 @@ scanTail = lam 7 \[c, f, dst, d, src, s, n] ->
 -- convolve step z dst dOff kernel kOff kLen x xOff len
 convolveE, convolveL, convolveTaps :: SuperNormal Reference Symbol
 convolveE = lam 10 \[st, z, dst, d, kern, ko, kl, x, xo, n] -> do
-  check MutablePrimitiveArray_internal_check_convolve (mpa "convolve") [dst, d, kern, ko, kl, x, xo, n]
-  tailB (loopName "convolve") [st, z, dst, d, kern, ko, kl, x, xo, n]
+  -- checks the arguments too
+  done <- fop MutablePrimitiveArray_internal_kernel_convolve [st, z, dst, d, kern, ko, kl, x, xo, n]
+  rest <- prim DRPN [n, done]
+  ifZero rest unit do
+    d' <- add d done
+    xo' <- add xo done
+    tailB (loopName "convolve") [st, z, dst, d', kern, ko, kl, x, xo', rest]
 -- loop: dst[d] = taps z kOff xOff kLen, for each output
 convolveL = lam 10 \[st, z, dst, d, kern, ko, kl, x, xo, n] ->
   ifZero n unit do
@@ -512,8 +533,9 @@ convolveTaps = lam 7 \[st, acc, kern, kp, x, xp, t] ->
 -- scatterWith f dst dOff dLen src sOff index iOff len
 scatterWithE, scatterWithL :: SuperNormal Reference Symbol
 scatterWithE = lam 9 \[f, dst, d, dl, src, s, ix, io, n] -> do
-  check MutablePrimitiveArray_internal_check_scatterWith (mpa "scatterWith") [dst, d, dl, src, s, ix, io, n]
-  tailB (loopName "scatterWith") [f, dst, d, src, s, ix, io, n]
+  -- checks the arguments too
+  done <- fop MutablePrimitiveArray_internal_kernel_scatterWith [f, dst, d, dl, src, s, ix, io, n]
+  ifTrue done unit (tailB (loopName "scatterWith") [f, dst, d, src, s, ix, io, n])
 -- loop f dst dOff src s index i n: dst[dOff + j] = f dst[dOff + j] src[s]
 scatterWithL = lam 8 \[f, dst, d, src, s, ix, io, n] ->
   ifZero n unit do
