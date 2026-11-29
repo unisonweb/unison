@@ -2875,6 +2875,7 @@ stateBuiltin = \case
         "Scope.",
         "MutableArray.",
         "MutableByteArray.",
+        "MutablePrimitiveArray.",
         "ImmutableArray.copyTo!",
         "ImmutableByteArray.copyTo!",
         "FFI.",
