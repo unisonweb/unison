@@ -142,6 +142,7 @@ import Unison.Runtime.Machine.Primops
 import Unison.Runtime.Machine.Types
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
+import Unison.Runtime.PrimArray (PrimArr (..))
 import Unison.Runtime.Stack
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Runtime.TypeTags qualified as TT
@@ -2844,6 +2845,7 @@ containsMutable = \case
         WrapValue _ -> False
         WrapCode _ -> False
         WrapByteArray _ -> False
+        WrapPrimArray _ -> False
         WrapInteger _ -> False
         WrapNatural _ -> False
         -- any other foreign value counts as mutable
@@ -3217,6 +3219,7 @@ reflectValue0 placeholders cmbs bns rty rtm = goV0
       WrapValue v -> ANF.Quote <$> canonicalizeReferenced v
       WrapCode g -> ANF.Code <$> canonicalizeReferenced g
       WrapByteArray a -> pure (ANF.BArr a)
+      WrapPrimArray (PrimArr a) -> pure (ANF.PArr a)
       WrapArray a -> ANF.Arr <$> traverse goV a
       WrapMap m ->
         ANF.Map
@@ -3432,6 +3435,7 @@ reifyValue0Canon combs tys tms rty rtm rrLookup rfms bns = goV
     goL (ANF.Quote v) = pure $ encodeVal (WithRefs tys tms v)
     goL (ANF.Code g) = pure $ encodeVal (WithRefs tys tms g)
     goL (ANF.BArr a) = pure $ encodeVal a
+    goL (ANF.PArr a) = pure $ encodeVal (PrimArr a)
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?
@@ -3567,6 +3571,7 @@ reifyValue0 (combs, rty, rtm, rrLookup, rfms, bns) = goV
     goL (ANF.Quote v) = pure $ encodeVal (Plain v)
     goL (ANF.Code g) = pure $ encodeVal (Plain g)
     goL (ANF.BArr a) = pure $ encodeVal a
+    goL (ANF.PArr a) = pure $ encodeVal (PrimArr a)
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?

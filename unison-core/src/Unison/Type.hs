@@ -346,6 +346,11 @@ mbytearrayRef = Reference.Builtin "MutableByteArray"
 pinnedByteArrayRef :: TypeReference
 pinnedByteArrayRef = Reference.Builtin "PinnedByteArray"
 
+-- | Packed arrays of Float, Int, Nat or Boolean (docs/design/numeric.md)
+iprimarrayRef, mprimarrayRef :: TypeReference
+iprimarrayRef = Reference.Builtin "PrimitiveArray"
+mprimarrayRef = Reference.Builtin "MutablePrimitiveArray"
+
 mvarRef, tvarRef :: TypeReference
 mvarRef = Reference.Builtin "MVar"
 tvarRef = Reference.Builtin "TVar"
@@ -500,6 +505,10 @@ marrayType a = ref a marrayRef
 ibytearrayType a = ref a ibytearrayRef
 mbytearrayType a = ref a mbytearrayRef
 pinnedByteArrayType a = ref a pinnedByteArrayRef
+
+iprimarrayType, mprimarrayType :: (Ord v) => a -> Type v a
+iprimarrayType a = ref a iprimarrayRef
+mprimarrayType a = ref a mprimarrayRef
 
 socket :: (Ord v) => a -> Type v a
 socket a = ref a socketRef

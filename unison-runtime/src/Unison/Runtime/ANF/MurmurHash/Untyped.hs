@@ -204,6 +204,8 @@ hash64AddBLit rs = \case
     hash64AddInt 14 `combine` hash64AddInteger i
   BigNat n ->
     hash64AddInt 15 `combine` hash64AddNatural n
+  PArr bs ->
+    hash64AddInt 16 `combine` hash64AddByteArray bs
 
 hash64AddCode :: (Show r) => HRefs r -> Code r -> Hash64 -> Hash64
 hash64AddCode rs (CodeRep sg _) = hash64AddGroup rs sg

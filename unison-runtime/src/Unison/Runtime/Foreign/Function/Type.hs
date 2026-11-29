@@ -481,6 +481,27 @@ data ForeignFunc
     FFI_Spec_variadic
   | FFI_funcType
   | FFI_freeCallback
+  | MutablePrimitiveArray_Floats_new
+  | MutablePrimitiveArray_Ints_new
+  | MutablePrimitiveArray_Nats_new
+  | MutablePrimitiveArray_Bits_new
+  | MutablePrimitiveArray_size
+  | MutablePrimitiveArray_read
+  | MutablePrimitiveArray_write
+  | MutablePrimitiveArray_copyTo
+  | MutablePrimitiveArray_fill
+  | MutablePrimitiveArray_freeze
+  | MutablePrimitiveArray_thaw
+  | MutablePrimitiveArray_unsafeFreeze
+  | MutablePrimitiveArray_unsafeThaw
+  | MutablePrimitiveArray_Bits_count
+  | Float_mulAdd
+  | PrimitiveArray_Floats_fromList
+  | PrimitiveArray_Ints_fromList
+  | PrimitiveArray_Nats_fromList
+  | PrimitiveArray_Bits_fromList
+  | PrimitiveArray_toList
+  | PrimitiveArray_size
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -872,6 +893,27 @@ foreignFuncBuiltinName = \case
   FFI_Spec_variadic -> "FFI.Spec.variadic"
   FFI_funcType -> "FFI.functionPtr"
   FFI_freeCallback -> "FFI.freeCallback"
+  MutablePrimitiveArray_Floats_new -> "MutablePrimitiveArray.Floats.new"
+  MutablePrimitiveArray_Ints_new -> "MutablePrimitiveArray.Ints.new"
+  MutablePrimitiveArray_Nats_new -> "MutablePrimitiveArray.Nats.new"
+  MutablePrimitiveArray_Bits_new -> "MutablePrimitiveArray.Bits.new"
+  MutablePrimitiveArray_size -> "MutablePrimitiveArray.size"
+  MutablePrimitiveArray_read -> "MutablePrimitiveArray.read"
+  MutablePrimitiveArray_write -> "MutablePrimitiveArray.write"
+  MutablePrimitiveArray_copyTo -> "MutablePrimitiveArray.copyTo"
+  MutablePrimitiveArray_fill -> "MutablePrimitiveArray.fill"
+  MutablePrimitiveArray_freeze -> "MutablePrimitiveArray.freeze"
+  MutablePrimitiveArray_thaw -> "MutablePrimitiveArray.thaw"
+  MutablePrimitiveArray_unsafeFreeze -> "MutablePrimitiveArray.unsafeFreeze"
+  MutablePrimitiveArray_unsafeThaw -> "MutablePrimitiveArray.unsafeThaw"
+  MutablePrimitiveArray_Bits_count -> "MutablePrimitiveArray.Bits.count"
+  Float_mulAdd -> "Float.mulAdd"
+  PrimitiveArray_Floats_fromList -> "PrimitiveArray.Floats.fromList"
+  PrimitiveArray_Ints_fromList -> "PrimitiveArray.Ints.fromList"
+  PrimitiveArray_Nats_fromList -> "PrimitiveArray.Nats.fromList"
+  PrimitiveArray_Bits_fromList -> "PrimitiveArray.Bits.fromList"
+  PrimitiveArray_toList -> "PrimitiveArray.toList"
+  PrimitiveArray_size -> "PrimitiveArray.size"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"

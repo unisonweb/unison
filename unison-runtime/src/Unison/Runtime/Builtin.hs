@@ -1358,6 +1358,28 @@ declareForeigns = do
   declareForeign Untracked 1 Bytes_encodeNat16be
   declareForeign Untracked 1 Bytes_encodeNat16le
 
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Bits_new
+  declareForeign Untracked 1 MutablePrimitiveArray_size
+  declareForeign Untracked 2 MutablePrimitiveArray_read
+  declareForeign Untracked 3 MutablePrimitiveArray_write
+  declareForeign Untracked 5 MutablePrimitiveArray_copyTo
+  declareForeign Untracked 4 MutablePrimitiveArray_fill
+  declareForeign Untracked 1 MutablePrimitiveArray_freeze
+  declareForeign Untracked 1 MutablePrimitiveArray_thaw
+  declareForeign Untracked 1 MutablePrimitiveArray_unsafeFreeze
+  declareForeign Untracked 1 MutablePrimitiveArray_unsafeThaw
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_count
+  declareForeign Untracked 3 Float_mulAdd
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromList
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Bits_fromList
+  declareForeign Untracked 1 PrimitiveArray_toList
+  declareForeign Untracked 1 PrimitiveArray_size
+
   declareForeign Untracked 5 MutableArray_copyTo_force
 
   declareForeign Untracked 5 MutableByteArray_copyTo_force

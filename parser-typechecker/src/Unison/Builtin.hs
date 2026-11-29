@@ -255,6 +255,8 @@ builtinTypesSrc =
     B' "ListenSocket" CT.Data,
     B' "ClientSockAddr" CT.Data,
     B' "PinnedByteArray" CT.Data,
+    B' "PrimitiveArray" CT.Data,
+    B' "MutablePrimitiveArray" CT.Data,
     B' "Integer" CT.Data,
     B' "Natural" CT.Data,
     B' "FFI.Type" CT.Data,
@@ -485,6 +487,7 @@ builtinsSrc =
     -- Power Functions
     B "Float.pow" $ float --> float --> float,
     B "Float.sqrt" $ float --> float,
+    B "Float.mulAdd" $ float --> float --> float --> float,
     -- Rounding and Remainder Functions
     B "Float.ceiling" $ float --> int,
     B "Float.floor" $ float --> int,
@@ -746,6 +749,46 @@ builtinsSrc =
     B "ImmutableByteArray.fromBytes" $
       bytes --> ibytearrayt,
     B "PinnedByteArray.cast" $ forall1 "g" $ \g -> pinnedByteArrayt g --> mbytearrayt g,
+    -- Packed numeric arrays (docs/design/numeric.md)
+    B "MutablePrimitiveArray.Floats.new" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g float),
+    B "MutablePrimitiveArray.Ints.new" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g int),
+    B "MutablePrimitiveArray.Nats.new" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Bits.new" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g boolean),
+    B "MutablePrimitiveArray.size" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat,
+    B "MutablePrimitiveArray.read" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> Type.effect () [g, DD.exceptionType ()] a,
+    B "MutablePrimitiveArray.write" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> a --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.copyTo" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a
+        --> nat
+        --> mprimarrayt g a
+        --> nat
+        --> nat
+        --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.fill" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> nat --> a --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.freeze" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
+    B "MutablePrimitiveArray.thaw" . forall2 "g" "a" $ \g a ->
+      iprimarrayt a --> Type.effect1 () g (mprimarrayt g a),
+    B "MutablePrimitiveArray.unsafeFreeze" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
+    B "MutablePrimitiveArray.unsafeThaw" . forall2 "g" "a" $ \g a ->
+      iprimarrayt a --> Type.effect1 () g (mprimarrayt g a),
+    B "PrimitiveArray.Floats.fromList" $ list float --> iprimarrayt float,
+    B "PrimitiveArray.Ints.fromList" $ list int --> iprimarrayt int,
+    B "PrimitiveArray.Nats.fromList" $ list nat --> iprimarrayt nat,
+    B "PrimitiveArray.Bits.fromList" $ list boolean --> iprimarrayt boolean,
+    B "PrimitiveArray.toList" . forall1 "a" $ \a -> iprimarrayt a --> list a,
+    B "PrimitiveArray.size" . forall1 "a" $ \a -> iprimarrayt a --> nat,
+    B "MutablePrimitiveArray.Bits.count" . forall1 "g" $ \g ->
+      mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
     B "Scope.array" . forall2 "s" "a" $ \s a ->
       nat --> Type.effect1 () (scopet s) (marrayt (scopet s) a),
     B "Scope.arrayOf" . forall2 "s" "a" $ \s a ->
@@ -1385,6 +1428,12 @@ pinnedByteArrayt a = Type.pinnedByteArrayType () `app` a
 
 iarrayt :: Type -> Type
 iarrayt a = Type.iarrayType () `app` a
+
+iprimarrayt :: Type -> Type
+iprimarrayt a = Type.iprimarrayType () `app` a
+
+mprimarrayt :: Type -> Type -> Type
+mprimarrayt g a = Type.mprimarrayType () `app` g `app` a
 
 marrayt :: Type -> Type -> Type
 marrayt g a = Type.marrayType () `app` g `app` a

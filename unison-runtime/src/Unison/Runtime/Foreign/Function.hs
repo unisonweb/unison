@@ -196,6 +196,7 @@ import Unison.Runtime.Foreign.Function.Type
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.Referenced (Referenced, dereference)
+import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.Stack hiding (Failure)
 import Unison.Runtime.Stack qualified as F
@@ -1246,6 +1247,50 @@ foreignCallHelper = \case
   -- marshalling a function-pointer argument needs just the pointer.
   FFI_funcType -> mkForeign $ \(_ :: FFSpec) -> pure Fun
   FFI_freeCallback -> mkForeign $ \(cf :: CDynFunc) -> freeCallback cf
+  MutablePrimitiveArray_Floats_new -> mkForeign $ \(n :: Word64) -> P.new P.Floats (fromIntegral n)
+  MutablePrimitiveArray_Ints_new -> mkForeign $ \(n :: Word64) -> P.new P.Ints (fromIntegral n)
+  MutablePrimitiveArray_Nats_new -> mkForeign $ \(n :: Word64) -> P.new P.Nats (fromIntegral n)
+  MutablePrimitiveArray_Bits_new -> mkForeign $ \(n :: Word64) -> P.new P.Bits (fromIntegral n)
+  MutablePrimitiveArray_size -> mkForeign $ \(a :: P.MPrimArr) ->
+    fromIntegral @Int @Word64 <$> P.size a
+  MutablePrimitiveArray_read -> mkForeignExn $ \(a :: P.MPrimArr, i :: Word64) -> do
+    n <- P.size a
+    checkBounds "MutablePrimitiveArray.read" n i $
+      Right <$> primRead a (fromIntegral i)
+  MutablePrimitiveArray_write -> mkForeignExn $ \(a :: P.MPrimArr, i :: Word64, v :: Val) -> do
+    n <- P.size a
+    checkBounds "MutablePrimitiveArray.write" n i $
+      Right <$> primWrite a (fromIntegral i) v
+  MutablePrimitiveArray_copyTo -> mkForeignExn $
+    \(dst :: P.MPrimArr, doff :: Word64, src :: P.MPrimArr, soff :: Word64, l :: Word64) -> do
+      let name = "MutablePrimitiveArray.copyTo"
+      dn <- P.size dst
+      sn <- P.size src
+      checkRange name dn doff l $
+        checkRange name sn soff l $
+          Right <$> P.copy dst (fromIntegral doff) src (fromIntegral soff) (fromIntegral l)
+  MutablePrimitiveArray_fill -> mkForeignExn $
+    \(dst :: P.MPrimArr, doff :: Word64, l :: Word64, v :: Val) -> do
+      dn <- P.size dst
+      k <- P.kind dst
+      checkRange "MutablePrimitiveArray.fill" dn doff l $
+        Right <$> P.fill dst (fromIntegral doff) (fromIntegral l) (primWord k v)
+  MutablePrimitiveArray_freeze -> mkForeign P.freeze
+  MutablePrimitiveArray_thaw -> mkForeign P.thaw
+  MutablePrimitiveArray_unsafeFreeze -> mkForeign P.unsafeFreeze
+  MutablePrimitiveArray_unsafeThaw -> mkForeign P.unsafeThaw
+  MutablePrimitiveArray_Bits_count -> mkForeignExn $
+    \(m :: P.MPrimArr, off :: Word64, l :: Word64) -> do
+      n <- P.size m
+      checkRange "MutablePrimitiveArray.Bits.count" n off l $
+        Right . fromIntegral @Int @Word64 <$> P.countBits m (fromIntegral off) (fromIntegral l)
+  Float_mulAdd -> mkForeign $ \(a :: Double, b :: Double, c :: Double) -> pure (c_fma a b c)
+  PrimitiveArray_Floats_fromList -> mkForeign $ primFromList P.Floats
+  PrimitiveArray_Ints_fromList -> mkForeign $ primFromList P.Ints
+  PrimitiveArray_Nats_fromList -> mkForeign $ primFromList P.Nats
+  PrimitiveArray_Bits_fromList -> mkForeign $ primFromList P.Bits
+  PrimitiveArray_toList -> mkForeign $ \(a :: P.PrimArr) -> pure (Sq.fromList (primArrVals a))
+  PrimitiveArray_size -> mkForeign $ \(a :: P.PrimArr) -> pure (fromIntegral @Int @Word64 (P.isize a))
   FFI_getDLLSym -> mkForeignExn $ \(dll, sym, spec) ->
     let name = getDLLPath dll ++ "$" ++ sym
         n = length $ ffArgs spec
@@ -3399,3 +3444,39 @@ process (str, pos, ff) = case derivedBase32Hex str pos of
   where
     name = foreignFuncBuiltinName ff
     sname = TS.unpack name
+
+-- | Element @i@ of a packed array as a value, unchecked.
+primRead :: P.MPrimArr -> Int -> IO Val
+primRead a i =
+  P.kind a >>= \case
+    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.readWord a i
+    P.Ints -> IntVal . fromIntegral <$> P.readWord a i
+    P.Nats -> NatVal <$> P.readWord a i
+    P.Bits -> BoolVal <$> P.readBit a i
+{-# INLINE primRead #-}
+
+primFromList :: P.Kind -> USeq -> IO P.PrimArr
+primFromList k vs = do
+  a <- P.new k (length vs)
+  sequence_ [primWrite a i v | (i, v) <- zip [0 ..] (toList vs)]
+  P.unsafeFreeze a
+
+primWrite :: P.MPrimArr -> Int -> Val -> IO ()
+primWrite a i v =
+  P.kind a >>= \case
+    P.Bits -> P.writeBit a i (primWord P.Bits v /= 0)
+    k -> P.writeWord a i (primWord k v)
+{-# INLINE primWrite #-}
+
+-- | The word a value is stored as: its unboxed bits for a Float, Int or
+-- Nat (a Float's are its IEEE bits), 0 or 1 for a Boolean.
+primWord :: P.Kind -> Val -> Word64
+primWord P.Bits v = case v of
+  BoolVal b -> if b then 1 else 0
+  _ -> error "MutablePrimitiveArray: expected a Boolean"
+primWord _ v = fromIntegral (getUnboxedVal v)
+{-# INLINE primWord #-}
+
+-- | a * b + c with one rounding (C99 fma, which is correctly rounded).
+foreign import ccall unsafe "math.h fma"
+  c_fma :: Double -> Double -> Double -> Double

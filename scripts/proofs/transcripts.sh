@@ -20,8 +20,9 @@
 #                   .github/workflows/proofs/transcripts/<hash>-partial.txt. A partial
 #                   attestation satisfies the pull request check but not the
 #                   merge queue, which runs everything, and never makes a
-#                   later full run skip. A prefix that selects jit-tests.md
-#                   also runs it with the JIT on, as the full run does.
+#                   later full run skip. A prefix that selects jit-tests.md or
+#                   numeric-arrays.md also runs it with the JIT on, as the
+#                   full run does.
 #
 # ARGUMENTS:
 #   COMMIT          Optional commit SHA to hash (only valid with --hash)
@@ -133,28 +134,36 @@ set +e
             unison-src/transcripts-manual/docs.to-html.output.md \
             unison-src/transcripts-manual/docs.to-html
     }
-    # jit-tests.md is run by the transcript runner with the JIT off like any
-    # other; this runs it again with the JIT on (and a low threshold, so that
-    # the short loops compile too), so that a change that breaks native code
-    # shows up here and not in full CI. A machine without LLVM gets a warning,
-    # not a failure: the run then only repeats the interpreter's, and the CI
-    # jit job is the one that insists on native code.
-    run_jit() {
+    # The transcripts in JIT_TRANSCRIPTS are run by the transcript runner
+    # with the JIT off like any other; this runs each again with the JIT on
+    # (and a low threshold, so that the short loops compile too), so that a
+    # change that breaks native code shows up here and not in full CI. A
+    # machine without LLVM gets a warning, not a failure: the run then only
+    # repeats the interpreter's, and the CI jit job is the one that insists
+    # on native code. Each uses only builtins, so a fresh codebase does.
+    JIT_TRANSCRIPTS=(jit-tests numeric-arrays)
+    run_jit_one() {
+        local name="$1"
         echo ""
-        echo "Running jit-tests.md with the JIT on..."
+        echo "Running $name.md with the JIT on..."
         local dir
         dir=$(mktemp -d)
-        cp unison-src/transcripts/idempotent/jit-tests.md "$dir/jit-tests.md"
-        # the transcript uses only builtins, so a fresh codebase does
-        UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/jit-tests.md" 2>&1 | tee "$dir/jit.log"
+        cp "unison-src/transcripts/idempotent/$name.md" "$dir/$name.md"
+        UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" 2>&1 | tee "$dir/jit.log"
         if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
             echo "warning: the JIT did not activate (see the log above), so this only repeated the interpreter's run" >&2
         elif ! grep -q ': compiling ' "$dir/jit.log"; then
             echo "warning: the JIT was on but compiled nothing (see the log above)" >&2
         fi
         echo "Checking for JIT transcript diffs..."
-        diff --strip-trailing-cr unison-src/transcripts/idempotent/jit-tests.md "$dir/jit-tests.output.md"
+        diff --strip-trailing-cr "unison-src/transcripts/idempotent/$name.md" "$dir/$name.output.md"
         rm -rf "$dir"
+    }
+    run_jit() {
+        local name
+        for name in "${JIT_TRANSCRIPTS[@]}"; do
+            run_jit_one "$name"
+        done
     }
     run_fix5507() {
         echo ""
@@ -183,9 +192,11 @@ set +e
                     run_main "$prefix"
                     # (not a pipe into grep -q: with pipefail, grep closing the
                     # pipe early would fail the condition)
-                    if [[ "$(selected_transcripts "$prefix")" == *"/jit-tests.md"* ]]; then
-                        run_jit
-                    fi
+                    for name in "${JIT_TRANSCRIPTS[@]}"; do
+                        if [[ "$(selected_transcripts "$prefix")" == *"/$name.md"* ]]; then
+                            run_jit_one "$name"
+                        fi
+                    done
                     ;;
             esac
         done

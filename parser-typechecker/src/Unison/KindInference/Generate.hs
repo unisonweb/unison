@@ -413,6 +413,7 @@ builtinConstraintTree =
         (constrain (Type :-> Type))
         [ Type.list,
           Type.iarrayType,
+          Type.iprimarrayType,
           flip Type.ref Type.mvarRef,
           flip Type.ref Type.tvarRef,
           flip Type.ref Type.ticketRef,
@@ -437,7 +438,7 @@ builtinConstraintTree =
         [Type.mbytearrayType, Type.pinnedByteArrayType],
       traverse
         (constrain (Ability :-> Type :-> Type))
-        [Type.effectType, Type.marrayType, Type.refType]
+        [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType]
     ]
   where
     mergeTrees :: [Gen v loc [ConstraintTree v loc]] -> Gen v loc (ConstraintTree v loc)

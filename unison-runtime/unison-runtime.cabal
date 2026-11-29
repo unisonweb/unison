@@ -189,6 +189,7 @@ library core
       Unison.Runtime.MCode.Serialize
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
+      Unison.Runtime.PrimArray
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced
       Unison.Runtime.Render

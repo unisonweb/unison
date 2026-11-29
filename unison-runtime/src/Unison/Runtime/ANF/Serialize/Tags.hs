@@ -65,6 +65,7 @@ data BLTag
   | MapT
   | BigIntT
   | BigNatT
+  | PArrT
 
 data VaTag = PartialT | DataT | ContT | BLitT | RecordT
 
@@ -186,6 +187,7 @@ instance Tag BLTag where
     MapT -> 14
     BigIntT -> 15
     BigNatT -> 16
+    PArrT -> 17
   {-# INLINE tag2word #-}
 
   word2tag = \case
@@ -206,6 +208,7 @@ instance Tag BLTag where
     14 -> pure MapT
     15 -> pure BigIntT
     16 -> pure BigNatT
+    17 -> pure PArrT
     t -> unknownTag "BLTag" t
   {-# INLINE word2tag #-}
 

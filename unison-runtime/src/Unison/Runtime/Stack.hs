@@ -42,6 +42,7 @@ module Unison.Runtime.Stack
     foreignRef,
     foreignName,
     BuiltinForeign (..),
+    primArrVals,
     AffineRef (..),
     AEnv,
     DEnv,
@@ -218,7 +219,7 @@ import Control.Monad.State.Strict (StateT (..))
 -- import for `Foreign` section
 import Crypto.Hash qualified as Hash
 import Data.Atomics qualified as Atomic
-import Data.Bits (clearBit)
+import Data.Bits (clearBit, shiftR, testBit, (.&.))
 import Data.Char qualified as Char
 import Data.Functor.Classes (Eq1 (..), Ord1 (..))
 import Data.IORef (IORef)
@@ -259,6 +260,8 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
+import Unison.Runtime.PrimArray (MPrimArr, PrimArr (..))
+import Unison.Runtime.PrimArray qualified as PA
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Type qualified as Ty
@@ -2278,6 +2281,8 @@ data Foreign
   | WrapX509SignedCertificate !X509.SignedCertificate
   | WrapSignal !Signal.Signal
   | WrapSignalSubscription !Signal.Subscription
+  | WrapPrimArray !PrimArr
+  | WrapMutablePrimArray !MPrimArr
 
 -- Convenience class for (un)wrapping Haskell values automatically
 
@@ -2329,6 +2334,8 @@ foreignRef WrapUDPSocket {} = Ty.udpSocketRef
 foreignRef WrapValue {} = Ty.valueRef
 foreignRef WrapX509PrivKey {} = Ty.tlsPrivateKeyRef
 foreignRef WrapX509SignedCertificate {} = Ty.tlsSignedCertRef
+foreignRef WrapPrimArray {} = Ty.iprimarrayRef
+foreignRef WrapMutablePrimArray {} = Ty.mprimarrayRef
 
 foreignName :: Foreign -> String
 foreignName WrapArray {} = "Array"
@@ -2371,6 +2378,8 @@ foreignName WrapUDPSocket {} = "UDPSocket"
 foreignName WrapValue {} = "Value"
 foreignName WrapX509PrivKey {} = "X509.PrivKey"
 foreignName WrapX509SignedCertificate {} = "X509.SignedCertificate"
+foreignName WrapPrimArray {} = "PrimitiveArray"
+foreignName WrapMutablePrimArray {} = "MutablePrimitiveArray"
 
 -- Gets a number corresponding to the foreign constructor. Should just
 -- be used for testing whether two values have the same or distinct
@@ -2402,6 +2411,8 @@ instance Eq Foreign where
   WrapMutableArray l == WrapMutableArray r = l == r
   WrapMutableByteArray l == WrapMutableByteArray r = l == r
   WrapByteArray l == WrapByteArray r = l == r
+  WrapPrimArray l == WrapPrimArray r = primArrVals l == primArrVals r
+  WrapMutablePrimArray l == WrapMutablePrimArray r = PA.sameMPrimArr l r
   WrapCPattern l == WrapCPattern r = l == r
   WrapCharPattern l == WrapCharPattern r = l == r
   WrapCode l == WrapCode r = dereference l == dereference r
@@ -2455,6 +2466,8 @@ compareForeign _tyEq (WrapFFISpec l) (WrapFFISpec r) = compare l r
 compareForeign tyEq (WrapMap l) (WrapMap r) = mapCmp tyEq l r
 compareForeign tyEq (WrapArray l) (WrapArray r) =
   liftCompare (compareVal tyEq) l r
+compareForeign tyEq (WrapPrimArray l) (WrapPrimArray r) =
+  liftCompare (compareVal tyEq) (primArrVals l) (primArrVals r)
 compareForeign _tyEq l r
   | foreignId l == foreignId r =
       error $
@@ -2654,6 +2667,35 @@ instance BuiltinForeign (MutableByteArray RealWorld) where
     Foreign (WrapMutableByteArray v) -> Just v
     _ -> Nothing
   {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign PrimArr where
+  builtinName = Tagged "PrimitiveArray"
+  wrapBuiltin = Foreign . WrapPrimArray
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapPrimArray v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign MPrimArr where
+  builtinName = Tagged "MutablePrimitiveArray"
+  wrapBuiltin = Foreign . WrapMutablePrimArray
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapMutablePrimArray v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+-- | The elements of a packed array as values, for equality, ordering and
+-- printing: the same as reading each one.
+primArrVals :: PrimArr -> [Val]
+primArrVals a@(PrimArr arr) = case PA.ikind a of
+  PA.Floats -> [Val (word i) floatTypeTag | i <- [0 .. n - 1]]
+  PA.Ints -> [IntVal (word i) | i <- [0 .. n - 1]]
+  PA.Nats -> [NatVal (fromIntegral (word i)) | i <- [0 .. n - 1]]
+  PA.Bits -> [BoolVal (testBit (BA.indexByteArray arr (1 + (i `shiftR` 6)) :: Word64) (i .&. 63)) | i <- [0 .. n - 1]]
+  where
+    n = PA.isize a
+    word :: Int -> Int
+    word i = BA.indexByteArray arr (1 + i)
 
 instance BuiltinForeign ByteArray where
   builtinName = Tagged "ByteArray"
