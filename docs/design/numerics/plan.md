@@ -10,6 +10,9 @@ that came before it.
 
 As of 2026-11-29:
 
+- **M0 is done** (`00e0f9a1a`): numeric.md's reference kernels for `reduce` and `scan` of
+  `Float.+` in `cbits/numeric/kernels.c`, checked bit for bit against a Haskell reference
+  model (`Unison.Test.Runtime.Numeric`) at every length to 3000 and each offset.
 - **M1 is done** (`33a5d3c99`, `6c9f47355`): the types, the basic operations, `Float.mulAdd`,
   values that compare, hash, print, decompile and serialize. Representation as below, in
   `Unison.Runtime.PrimArray`.
@@ -17,12 +20,18 @@ As of 2026-11-29:
   ones are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
   (`Unison.Runtime.PrimArray.Ops`), element at a time, the sort a stable `sortBy` on the
   order's keys (not yet the radix sort).
-- **Testing so far** is `unison-src/transcripts/idempotent/numeric-arrays.md`, run with the
-  JIT off and on: known answers, and every loop against a model over lists written in Unison
-  from numeric.md's definitions, with a function that is neither associative nor commutative
-  at every length that crosses a step of `reduce` and `scan`. The Haskell reference model of
-  M0 is not written yet; it is needed first for M3's kernels.
-- **Not started:** M0's Haskell model and the C reference kernels, M3 onwards.
+- **M3 and M5 are started** (`00e0f9a1a`): a function is recognized from the closure when the
+  operation is called (M5's mechanism, which also covers M4's literal arguments): a builtin
+  alone or applied to one scalar. Kernels exist for elementwise `Float` `+ - * / min max`,
+  `Nat` and `Int` arithmetic and bit operations, `Float.sqrt`, `Int.toFloat`, `Nat.toFloat`,
+  and `reduce` and `scan` of `Float.+`, `Nat.+` and `Nat.*`. They are plain C, compiled once
+  for the build's baseline target; no dispatch by CPU yet. `UNISON_OPTIMIZATIONS=-kernels`
+  turns recognition off.
+- **Testing:** `unison-src/transcripts/idempotent/numeric-arrays.md` gives the same output
+  with the JIT off, with it on, and with kernels off. It compares every loop with a model over
+  lists written in Unison from numeric.md, and every recognized builtin with the same function
+  wrapped in a lambda, on inputs with the hard values.
+- `foldLeft`, `reduce` and `scan` take the seed before the function (`9b4f80fc9`).
 
 Additions to numeric.md's API, and deviations:
 
@@ -30,20 +39,23 @@ Additions to numeric.md's API, and deviations:
   `PrimitiveArray.size`. Decompiling a `PrimitiveArray` value needs a term that builds one,
   and tests need a way in and out.
 - Helper builtins under `MutablePrimitiveArray.internal.*` (the loops, the unchecked element
-  access, the argument checks). They have no type in parser-typechecker, so no user code can
-  name them. To make this possible, builtin code may now call builtins: the builtin
-  combinators are emitted with the numbering of builtins (`Machine.Types`, `Standalone`).
+  access, the argument checks, the kernel entries). They have no type in parser-typechecker,
+  so no user code can name them. To make this possible, builtin code may now call builtins:
+  the builtin combinators are emitted with the numbering of builtins (`Machine.Types`,
+  `Standalone`).
 
-Findings that need a decision or a fix elsewhere:
+Decisions:
 
-- **Ability inference and the `{g}` constructors.** `new`, `thaw` and `unsafeThaw` have a `g`
-  that appears only in the result (`Nat ->{g} MPA g Float`). The typechecker solves such a
-  `g` as `{}`, so `natsOf : [Nat] ->{g} MutablePrimitiveArray {g} Nat` does not check, and an
-  unannotated helper gets `MutablePrimitiveArray {} Nat`. The operations still work at
-  `g = {}`, but the scope no longer keeps an array from escaping. `MutableArray` has the same
-  shape of problem and avoids it with monomorphic constructors (`IO.array`, `Scope.array`).
-  Options: the same here (`IO.primitiveArray.Floats.new`, `Scope.primitiveArray.Floats.new`
-  or similar), or a fix in the typechecker.
+- **The constructors stay polymorphic in `g`.** The typechecker solves a `g` that appears only
+  in the result (`new`, `thaw`, `unsafeThaw`) as `{}`, so an unannotated helper gets
+  `MutablePrimitiveArray {} a`. Convenience functions `new.scope` and `new.io`, fixing `g` to
+  a `Scope` or to `IO`, belong in the base library, not among the builtins.
+- **Name clashes are the user's to resolve.** Names such as `MutablePrimitiveArray.foldLeft`
+  can capture an unqualified `foldLeft` by suffix; qualified names avoid it.
+  (`transcripts-using-base/base.u` now says `List.foldLeft`.)
+
+For later:
+
 - **A crash in the JIT's register workers.** The first `reduce` kept its eight lane
   accumulators as eight more arguments of its loops (12 and 13 arguments). Under
   `UNISON_JIT=on` (not `eager`), after the `map` and `filter` sections had compiled, the
