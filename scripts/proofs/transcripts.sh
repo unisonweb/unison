@@ -178,6 +178,22 @@ set +e
         echo "Checking for diffs with the kernels off..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
         rm -rf "$dir"
+        # On x86-64 the kernels that vectorize have a copy per instruction set
+        # (cbits/numeric/kernels.c), and UNISON_NUMERIC_ISA caps which one
+        # runs: each must give the same output. Elsewhere there is one copy.
+        if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
+            local isa
+            for isa in base avx2; do
+                echo ""
+                echo "Running numeric-arrays.md with the kernels for $isa..."
+                dir=$(mktemp -d)
+                cp unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.md"
+                UNISON_NUMERIC_ISA="$isa" "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-arrays.md"
+                echo "Checking for diffs with the kernels for $isa..."
+                diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
+                rm -rf "$dir"
+            done
+        fi
     }
     run_fix5507() {
         echo ""

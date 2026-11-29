@@ -52,6 +52,7 @@ extra-source-files:
   - cbits/jit_helpers.ll
   - cbits/jit_exit.ll
   - unisonrt/bundle-section
+  - cbits/numeric/vector.inc
 
 # The runtime is two libraries. The internal library `core` (src) is what
 # running compiled code needs: the machine, the builtins, the JIT, and the
@@ -87,8 +88,9 @@ internal-libraries:
       # where a bundle finds its program (Unison.Runtime.Bundle)
       - cbits/bundle.c
       # the vector kernels of the numeric array operations
-      # (docs/design/numerics/plan.md); each file turns float contraction
-      # off itself and refuses fast math
+      # (docs/design/numerics/plan.md); the file turns float contraction
+      # off itself and refuses fast math, and includes the kernels that
+      # vectorize (cbits/numeric/vector.inc) once per instruction set
       - cbits/numeric/kernels.c
 
     dependencies:
