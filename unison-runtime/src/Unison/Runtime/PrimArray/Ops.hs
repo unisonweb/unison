@@ -169,7 +169,11 @@ compress name dst d m mo src s n = do
   mapM_ (slice name) [(dst, d, n), (m, mo, n), (src, s, n)]
   disjoint name (dst, d, n) (m, mo, n)
   exactOrDisjoint name (dst, d, n) (src, s, n)
-  lift $ go 0 0
+  k <- lift (P.kind src)
+  lift $
+    if k /= Bits
+      then fromIntegral <$> c_compress (arr dst) (i64 d) (arr m) (i64 mo) (arr src) (i64 s) (i64 n)
+      else go 0 0
   where
     go i k
       | i == n = pure k
@@ -186,18 +190,28 @@ gather :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> MPrimArr
 gather name dst d src s sl ix io n = do
   gatherChecks name dst d src s sl ix io n
   indicesBelow name ix io n sl
-  lift $ forM_ (upTo n) \i -> do
-    j <- P.readWord ix (fromIntegral (io + i))
-    getElem src (fromIntegral (s + j)) >>= putElem dst (fromIntegral (d + i))
+  gatherWith def0 dst d src s sl ix io n
+  where
+    def0 = 0
 
 -- gatherOr def dst dOff src sOff sLen index iOff len
 gatherOr :: Text -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
 gatherOr name def dst d src s sl ix io n = do
   gatherChecks name dst d src s sl ix io n
-  lift $ forM_ (upTo n) \i -> do
-    j <- P.readWord ix (fromIntegral (io + i))
-    w <- if j < sl then getElem src (fromIntegral (s + j)) else pure def
-    putElem dst (fromIntegral (d + i)) w
+  gatherWith def dst d src s sl ix io n
+
+-- dst[i] = src[index[i]], or def for an index out of [0, sLen): in C for
+-- word elements
+gatherWith :: Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
+gatherWith def dst d src s sl ix io n = do
+  k <- lift (P.kind src)
+  lift $
+    if k /= Bits
+      then c_gather (arr dst) (i64 d) (arr src) (i64 s) sl def (arr ix) (i64 io) (i64 n)
+      else forM_ (upTo n) \i -> do
+        j <- P.readWord ix (fromIntegral (io + i))
+        w <- if j < sl then getElem src (fromIntegral (s + j)) else pure def
+        putElem dst (fromIntegral (d + i)) w
 
 -- the destination is disjoint from the source, and may be exactly the
 -- index range, since each output reads its own index first
@@ -369,6 +383,14 @@ cSort name dst d src s n k desc indices count = do
 foreign import ccall unsafe "unison_numeric_sort"
   c_sort ::
     MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_compress"
+  c_compress ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_gather"
+  c_gather ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Word64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_extreme_index"
   c_extreme_index :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64

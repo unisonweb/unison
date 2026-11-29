@@ -509,6 +509,8 @@ data ForeignFunc
   | MutablePrimitiveArray_internal_kernel_zipWith
   | MutablePrimitiveArray_internal_kernel_reduce
   | MutablePrimitiveArray_internal_kernel_scan
+  | MutablePrimitiveArray_internal_kernel_zipWith3
+  | MutablePrimitiveArray_internal_kernel_filter
   | MutablePrimitiveArray_internal_check_map
   | MutablePrimitiveArray_internal_check_zipWith
   | MutablePrimitiveArray_internal_check_zipWith3
@@ -976,6 +978,8 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_internal_kernel_zipWith -> "MutablePrimitiveArray.internal.kernel.zipWith"
   MutablePrimitiveArray_internal_kernel_reduce -> "MutablePrimitiveArray.internal.kernel.reduce"
   MutablePrimitiveArray_internal_kernel_scan -> "MutablePrimitiveArray.internal.kernel.scan"
+  MutablePrimitiveArray_internal_kernel_zipWith3 -> "MutablePrimitiveArray.internal.kernel.zipWith3"
+  MutablePrimitiveArray_internal_kernel_filter -> "MutablePrimitiveArray.internal.kernel.filter"
   MutablePrimitiveArray_internal_check_map -> "MutablePrimitiveArray.internal.check.map"
   MutablePrimitiveArray_internal_check_zipWith -> "MutablePrimitiveArray.internal.check.zipWith"
   MutablePrimitiveArray_internal_check_zipWith3 -> "MutablePrimitiveArray.internal.check.zipWith3"

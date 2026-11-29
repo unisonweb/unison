@@ -235,8 +235,9 @@ zipWithL = lam 8 \[f, dst, d, a, ao, b, bo, n] ->
 -- zipWith3 f dst dOff a aOff b bOff c cOff len
 zipWith3E, zipWith3L :: SuperNormal Reference Symbol
 zipWith3E = lam 10 \[f, dst, d, a, ao, b, bo, c, co, n] -> do
-  check MutablePrimitiveArray_internal_check_zipWith3 (mpa "zipWith3") [dst, d, a, ao, b, bo, c, co, n]
-  tailB (loopName "zipWith3") [f, dst, d, a, ao, b, bo, c, co, n]
+  -- checks the arguments too
+  done <- fop MutablePrimitiveArray_internal_kernel_zipWith3 [f, dst, d, a, ao, b, bo, c, co, n]
+  ifTrue done unit (tailB (loopName "zipWith3") [f, dst, d, a, ao, b, bo, c, co, n])
 zipWith3L = lam 10 \[f, dst, d, a, ao, b, bo, c, co, n] ->
   ifZero n unit do
     x <- rd a ao
@@ -254,9 +255,18 @@ zipWith3L = lam 10 \[f, dst, d, a, ao, b, bo, c, co, n] ->
 -- filter p dst dOff src sOff len: the count written
 filterE, filterL :: SuperNormal Reference Symbol
 filterE = lam 6 \[p, dst, d, src, s, n] -> do
-  check MutablePrimitiveArray_internal_check_map (mpa "filter") [dst, d, src, s, n]
-  k <- nat 0
-  tailB (loopName "filter") [p, dst, d, src, s, n, k]
+  -- checks the arguments too
+  r <- fop MutablePrimitiveArray_internal_kernel_filter [p, dst, d, src, s, n]
+  v <- var
+  generic <- block do
+    k <- nat 0
+    tailB (loopName "filter") [p, dst, d, src, s, n, k]
+  pure $
+    TMatch r . MatchDataCover Ty.optionalRef $
+      mapFromList
+        [ (fromIntegral Ty.someId, ([BX], TAbs v (TVar v))),
+          (fromIntegral Ty.noneId, ([], generic))
+        ]
 -- loop p dst d src s n k: k written so far, the next at d
 filterL = lam 7 \[p, dst, d, src, s, n, k] ->
   ifZero n (ret k) do

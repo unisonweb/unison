@@ -347,3 +347,119 @@ void unison_numeric_search(uint8_t *darr, int64_t doff, const uint8_t *sarr, int
     o[i] = (uint64_t)lo;
   }
 }
+
+// ---------------------------------------------------------------------------
+// reduce z f for any recognized f, in the tree order of numeric.md exactly
+// (so also for an f that is not associative, such as Float.min with NaN):
+// eight lanes, rounds of tree(16), a step-down, the lanes in a fixed tree,
+// then the last elements in order. tree(1, p) is the 8 elements at p;
+// tree(2k, p) = f(tree(k, p), tree(k, p + 8k)).
+
+#define TREE_REDUCE(name, T, OP) \
+  static void tree_##name(const T *p, int64_t k, T out[8]) { \
+    if (k == 1) { for (int j = 0; j < 8; j++) out[j] = p[j]; return; } \
+    T l[8], r[8]; \
+    tree_##name(p, k / 2, l); \
+    tree_##name(p + 4 * k, k / 2, r); \
+    for (int j = 0; j < 8; j++) { T x = l[j], y = r[j]; out[j] = (OP); } \
+  } \
+  static inline T op_##name(T x, T y) { return (OP); } \
+  T unison_numeric_reduce_##name(const uint8_t *arr, int64_t off, int64_t n, T z) { \
+    const T *xs = (const T *)(arr + 8) + off; \
+    T a[8], t[8]; \
+    for (int j = 0; j < 8; j++) a[j] = z; \
+    int64_t i = 0; \
+    for (; i + 128 <= n; i += 128) { \
+      tree_##name(xs + i, 16, t); \
+      for (int j = 0; j < 8; j++) a[j] = op_##name(a[j], t[j]); \
+    } \
+    for (int64_t k = 8; k >= 1; k /= 2) \
+      if (i + 8 * k <= n) { \
+        tree_##name(xs + i, k, t); \
+        for (int j = 0; j < 8; j++) a[j] = op_##name(a[j], t[j]); \
+        i += 8 * k; \
+      } \
+    T s = op_##name(op_##name(op_##name(a[0], a[4]), op_##name(a[2], a[6])), \
+                    op_##name(op_##name(a[1], a[5]), op_##name(a[3], a[7]))); \
+    for (; i < n; i++) s = op_##name(s, xs[i]); \
+    return s; \
+  }
+
+TREE_REDUCE(min_f64, double, (x <= y) ? x : y)
+TREE_REDUCE(max_f64, double, (x <= y) ? y : x)
+TREE_REDUCE(add_u64, uint64_t, x + y)
+TREE_REDUCE(mul_u64, uint64_t, x * y)
+TREE_REDUCE(and_u64, uint64_t, x & y)
+TREE_REDUCE(or_u64, uint64_t, x | y)
+TREE_REDUCE(xor_u64, uint64_t, x ^ y)
+
+// ---------------------------------------------------------------------------
+// Comparisons into a Bits array: dst bit dOff + i = cmp(a[i], b[i]), or
+// cmp(k, a[i]) with a scalar first operand. Float comparisons are IEEE (a
+// comparison with NaN is false, except !=), as the scalar builtins.
+
+static inline void put_bit(uint64_t *words, int64_t pos, int b) {
+  uint64_t m = 1ull << (pos & 63);
+  if (b) words[pos >> 6] |= m; else words[pos >> 6] &= ~m;
+}
+
+#define CMP_OPS(X) \
+  X(lt_f64, double, x < y) X(gt_f64, double, x > y) X(le_f64, double, x <= y) \
+  X(ge_f64, double, x >= y) X(eq_f64, double, x == y) X(ne_f64, double, x != y) \
+  X(lt_u64, uint64_t, x < y) X(gt_u64, uint64_t, x > y) X(le_u64, uint64_t, x <= y) \
+  X(ge_u64, uint64_t, x >= y) X(eq_u64, uint64_t, x == y) \
+  X(lt_i64, int64_t, x < y) X(gt_i64, int64_t, x > y) X(le_i64, int64_t, x <= y) \
+  X(ge_i64, int64_t, x >= y)
+
+#define CMP_KERNELS(name, T, expr) \
+  void unison_numeric_cmp_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, \
+                                 const uint8_t *b, int64_t boff, int64_t n) { \
+    uint64_t *o = (uint64_t *)(d + 8); const T *xs = (const T *)(a + 8) + aoff; \
+    const T *ys = (const T *)(b + 8) + boff; \
+    for (int64_t i = 0; i < n; i++) { T x = xs[i], y = ys[i]; put_bit(o, doff + i, (expr)); } \
+  } \
+  void unison_numeric_kcmp_##name(uint8_t *d, int64_t doff, T y0, const uint8_t *a, int64_t aoff, \
+                                  int64_t n) { \
+    uint64_t *o = (uint64_t *)(d + 8); const T *xs = (const T *)(a + 8) + aoff; \
+    for (int64_t i = 0; i < n; i++) { T x = y0, y = xs[i]; put_bit(o, doff + i, (expr)); } \
+  } \
+  /* filter (cmp k): the elements x with cmp(k, x), in order; the count. dst may be exactly src. */ \
+  int64_t unison_numeric_kfilter_##name(uint8_t *d, int64_t doff, T y0, const uint8_t *a, int64_t aoff, \
+                                        int64_t n) { \
+    T *o = (T *)(d + 8) + doff; const T *xs = (const T *)(a + 8) + aoff; \
+    int64_t c = 0; \
+    for (int64_t i = 0; i < n; i++) { T x = y0, y = xs[i]; if (expr) o[c++] = y; } \
+    return c; \
+  }
+
+CMP_OPS(CMP_KERNELS)
+
+// zipWith3 Float.mulAdd: a * b + c with one rounding (C99 fma, which the
+// scalar builtin calls too).
+void unison_numeric_zip3_muladd_f64(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, const uint8_t *b,
+                                    int64_t boff, const uint8_t *c, int64_t coff, int64_t n) {
+  double *o = f64sw(d, doff); const double *xs = f64s(a, aoff), *ys = f64s(b, boff), *zs = f64s(c, coff);
+  for (int64_t i = 0; i < n; i++) o[i] = fma(xs[i], ys[i], zs[i]);
+}
+
+// compress for word elements: the elements whose mask bit is set, in
+// order; the count. dst may be exactly src; the mask is disjoint from dst.
+int64_t unison_numeric_compress(uint8_t *d, int64_t doff, const uint8_t *m, int64_t moff, const uint8_t *s,
+                                int64_t soff, int64_t n) {
+  uint64_t *o = u64sw(d, doff); const uint64_t *mw = (const uint64_t *)(m + 8); const uint64_t *xs = u64s(s, soff);
+  int64_t c = 0;
+  for (int64_t i = 0; i < n; i++) {
+    int64_t pos = moff + i;
+    if ((mw[pos >> 6] >> (pos & 63)) & 1) o[c++] = xs[i];
+  }
+  return c;
+}
+
+// gather and gatherOr for word elements: dst[i] = src[index[i]], or def for
+// an index out of [0, sLen) (gather has checked every index first). dst may
+// be exactly the index range: each output reads its own index first.
+void unison_numeric_gather(uint8_t *d, int64_t doff, const uint8_t *s, int64_t soff, uint64_t slen, uint64_t def,
+                           const uint8_t *ix, int64_t ioff, int64_t n) {
+  uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(s, soff); const uint64_t *js = u64s(ix, ioff);
+  for (int64_t i = 0; i < n; i++) { uint64_t j = js[i]; o[i] = j < slen ? xs[j] : def; }
+}

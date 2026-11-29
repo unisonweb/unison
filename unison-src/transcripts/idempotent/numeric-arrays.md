@@ -1549,3 +1549,150 @@ foldsAndScans =
             ⧩
             []
 ```
+
+``` ucm :hide
+scratch/main> update
+```
+
+More recognized functions: comparisons into `Bits`, `reduce` with any recognized combining
+function (in the defined tree, which `Float.min` and `Float.max` need, since with NaN they are
+not associative), `zipWith3 Float.mulAdd`, and `filter` by a comparison with a scalar.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map zipWith zipWith3 reduce filter
+
+comparisons : [Text]
+comparisons =
+  (fa, fb) = pairs (List.take 30 hardFloats)
+  (na, nb) = pairs (List.take 30 hardNats)
+  (ia, ib) = pairs (List.take 30 hardInts)
+  runF f = ok (Scope.run do try do
+    n = List.size fa
+    d = Bits.new (n + 3)
+    zipWith f d 3 (floatsOf fa) 0 (floatsOf fb) 0 n
+    toList d)
+  runN f = ok (Scope.run do try do
+    n = List.size na
+    d = Bits.new n
+    zipWith f d 0 (natsOf na) 0 (natsOf nb) 0 n
+    toList d)
+  runI f = ok (Scope.run do try do
+    n = List.size ia
+    d = Bits.new n
+    zipWith f d 0 (intsOf ia) 0 (intsOf ib) 0 n
+    toList d)
+  checkF name f g = if runF f === runF g then [] else [name]
+  checkN name f g = if runN f === runN g then [] else [name]
+  checkI name f g = if runI f === runI g then [] else [name]
+  checkF "Float.lt" Float.lt (x y -> Float.lt x y)
+    ++ checkF "Float.gt" Float.gt (x y -> Float.gt x y)
+    ++ checkF "Float.lteq" Float.lteq (x y -> Float.lteq x y)
+    ++ checkF "Float.gteq" Float.gteq (x y -> Float.gteq x y)
+    ++ checkF "Float.eq" Float.eq (x y -> Float.eq x y)
+    ++ checkN "Nat.lt" Nat.lt (x y -> Nat.lt x y)
+    ++ checkN "Nat.gt" Nat.gt (x y -> Nat.gt x y)
+    ++ checkN "Nat.lteq" Nat.lteq (x y -> Nat.lteq x y)
+    ++ checkN "Nat.gteq" Nat.gteq (x y -> Nat.gteq x y)
+    ++ checkN "Nat.eq" Nat.eq (x y -> Nat.eq x y)
+    ++ checkI "Int.lt" Int.lt (x y -> Int.lt x y)
+    ++ checkI "Int.gt" Int.gt (x y -> Int.gt x y)
+    ++ checkI "Int.lteq" Int.lteq (x y -> Int.lteq x y)
+    ++ checkI "Int.gteq" Int.gteq (x y -> Int.gteq x y)
+    ++ checkI "Int.eq" Int.eq (x y -> Int.eq x y)
+
+> comparisons
+
+-- a comparison with a scalar: into Bits, and as filter's predicate
+scalarComparisons : [Text]
+scalarComparisons =
+  n = List.size hardFloats
+  m = List.size hardNats
+  bitsF f = ok (Scope.run do try do
+    d = Bits.new n
+    map f d 0 (floatsOf hardFloats) 0 n
+    toList d)
+  filterF f = ok (Scope.run do try do
+    d = Floats.new n
+    k = filter f d 0 (floatsOf hardFloats) 0 n
+    fbits (List.take k (toList d)))
+  filterN f = ok (Scope.run do try do
+    d = Nats.new m
+    k = filter f d 0 (natsOf hardNats) 0 m
+    List.take k (toList d))
+  forF k =
+    (if bitsF (Float.lt k) === bitsF (x -> Float.lt k x) then [] else ["map Float.lt k"])
+      ++ (if filterF (Float.lt k) === filterF (x -> Float.lt k x) then [] else ["filter Float.lt k"])
+      ++ (if filterF (Float.gteq k) === filterF (x -> Float.gteq k x) then [] else ["filter Float.gteq k"])
+  forN k =
+    (if filterN (Nat.lt k) === filterN (x -> Nat.lt k x) then [] else ["filter Nat.lt k"])
+      ++ (if filterN (Nat.eq k) === filterN (x -> Nat.eq k x) then [] else ["filter Nat.eq k"])
+  lfoldl [] (acc k -> acc ++ forF k) [0.0, -0.0, 1.5, 0.0 Float./ 0.0, 1.0 Float./ 0.0]
+    ++ lfoldl [] (acc k -> acc ++ forN k) [0, 3, 18446744073709551615]
+
+> scalarComparisons
+
+-- reduce with the other combining builtins, at the lengths that cross every step
+moreReduces : [Nat]
+moreReduces =
+  lens = range 0 140 ++ [255, 256, 1000, 1027]
+  xs = randFloats 5 1100 ++ hardFloats ++ randFloats 6 30
+  ns = rand 6 1100
+  redF n z f = ok (Scope.run do try do
+    r = reduce z f (floatsOf xs) 3 n
+    if isNaN r then 0 else Float.toRepresentation r)
+  redN n z f = ok (Scope.run do try do reduce z f (natsOf ns) 2 n)
+  redI n z f = ok (Scope.run do try do reduce z f (intsOf (lmap Int.fromRepresentation ns)) 2 n)
+  bad n =
+    ok1 = redF n 0.5 Float.min == redF n 0.5 (x y -> Float.min x y)
+    ok2 = redF n -0.0 Float.max == redF n -0.0 (x y -> Float.max x y)
+    ok3 = redN n 18446744073709551615 Nat.and == redN n 18446744073709551615 (x y -> Nat.and x y)
+    ok4 = redN n 5 Nat.or == redN n 5 (x y -> Nat.or x y)
+    ok5 = redN n 7 Nat.xor == redN n 7 (x y -> Nat.xor x y)
+    ok6 = Int.eq (redI n +3 (Int.*)) (redI n +3 (x y -> x Int.* y))
+    ok7 = Int.eq (redI n -2 (Int.+)) (redI n -2 (x y -> x Int.+ y))
+    Boolean.not (ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7)
+  lfilter bad lens
+
+> moreReduces
+
+mulAdds : Boolean
+mulAdds =
+  (as, bs) = pairs (List.take 20 hardFloats)
+  n = List.size as
+  cs = lmap (x -> x Float.* 0.375) bs
+  run f = ok (Scope.run do try do
+    d = Floats.new n
+    zipWith3 f d 0 (floatsOf as) 0 (floatsOf bs) 0 (floatsOf cs) 0 n
+    fbits (toList d))
+  run Float.mulAdd === run (x y z -> Float.mulAdd x y z)
+
+> mulAdds
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + comparisons       : [Text]
+  + moreReduces       : [Nat]
+  + mulAdds           : Boolean
+  + scalarComparisons : [Text]
+
+  Run `update` to apply these changes to your codebase.
+
+    43 | > comparisons
+           ⧩
+           []
+
+    72 | > scalarComparisons
+           ⧩
+           []
+
+    96 | > moreReduces
+           ⧩
+           []
+
+    109 | > mulAdds
+            ⧩
+            true
+```

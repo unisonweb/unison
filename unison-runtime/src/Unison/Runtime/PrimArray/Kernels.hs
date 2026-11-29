@@ -18,6 +18,8 @@ module Unison.Runtime.PrimArray.Kernels
     kernelZipWith,
     kernelReduce,
     kernelScan,
+    kernelZipWith3,
+    kernelFilter,
   )
 where
 
@@ -119,11 +121,101 @@ foreign import ccall unsafe "unison_numeric_map_sqrt_f64" map_sqrt_f64 :: Map1
 foreign import ccall unsafe "unison_numeric_map_i2f" map_i2f :: Map1
 foreign import ccall unsafe "unison_numeric_map_n2f" map_n2f :: Map1
 
-foreign import ccall unsafe "unison_numeric_sum_u64"
-  c_sum_u64 :: MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Word64
+type ReduceF = MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO Double
 
-foreign import ccall unsafe "unison_numeric_product_u64"
-  c_product_u64 :: MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Word64
+type ReduceU = MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Word64
+
+foreign import ccall unsafe "unison_numeric_reduce_min_f64" c_reduce_min_f64 :: ReduceF
+foreign import ccall unsafe "unison_numeric_reduce_max_f64" c_reduce_max_f64 :: ReduceF
+foreign import ccall unsafe "unison_numeric_reduce_add_u64" c_reduce_add_u64 :: ReduceU
+foreign import ccall unsafe "unison_numeric_reduce_mul_u64" c_reduce_mul_u64 :: ReduceU
+foreign import ccall unsafe "unison_numeric_reduce_and_u64" c_reduce_and_u64 :: ReduceU
+foreign import ccall unsafe "unison_numeric_reduce_or_u64" c_reduce_or_u64 :: ReduceU
+foreign import ccall unsafe "unison_numeric_reduce_xor_u64" c_reduce_xor_u64 :: ReduceU
+
+-- comparisons into Bits, and filter by a comparison with a scalar
+type KCmpF = MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+type KCmpU = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+type KFilterF = MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
+
+type KFilterU = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_cmp_lt_f64" cmp_lt_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_gt_f64" cmp_gt_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_le_f64" cmp_le_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_ge_f64" cmp_ge_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_eq_f64" cmp_eq_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_ne_f64" cmp_ne_f64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_lt_u64" cmp_lt_u64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_gt_u64" cmp_gt_u64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_le_u64" cmp_le_u64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_ge_u64" cmp_ge_u64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_eq_u64" cmp_eq_u64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_lt_i64" cmp_lt_i64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_gt_i64" cmp_gt_i64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_le_i64" cmp_le_i64 :: Zip
+foreign import ccall unsafe "unison_numeric_cmp_ge_i64" cmp_ge_i64 :: Zip
+foreign import ccall unsafe "unison_numeric_kcmp_lt_f64" kcmp_lt_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_gt_f64" kcmp_gt_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_le_f64" kcmp_le_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_ge_f64" kcmp_ge_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_eq_f64" kcmp_eq_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_ne_f64" kcmp_ne_f64 :: KCmpF
+foreign import ccall unsafe "unison_numeric_kcmp_lt_u64" kcmp_lt_u64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_gt_u64" kcmp_gt_u64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_le_u64" kcmp_le_u64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_ge_u64" kcmp_ge_u64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_eq_u64" kcmp_eq_u64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_lt_i64" kcmp_lt_i64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_gt_i64" kcmp_gt_i64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_le_i64" kcmp_le_i64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kcmp_ge_i64" kcmp_ge_i64 :: KCmpU
+foreign import ccall unsafe "unison_numeric_kfilter_lt_f64" kfilter_lt_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_gt_f64" kfilter_gt_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_le_f64" kfilter_le_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_ge_f64" kfilter_ge_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_eq_f64" kfilter_eq_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_ne_f64" kfilter_ne_f64 :: KFilterF
+foreign import ccall unsafe "unison_numeric_kfilter_lt_u64" kfilter_lt_u64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_gt_u64" kfilter_gt_u64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_le_u64" kfilter_le_u64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_ge_u64" kfilter_ge_u64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_eq_u64" kfilter_eq_u64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_lt_i64" kfilter_lt_i64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_gt_i64" kfilter_gt_i64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_le_i64" kfilter_le_i64 :: KFilterU
+foreign import ccall unsafe "unison_numeric_kfilter_ge_i64" kfilter_ge_i64 :: KFilterU
+
+foreign import ccall unsafe "unison_numeric_zip3_muladd_f64"
+  zip3_muladd_f64 ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+-- | A comparison builtin: the kind of its operands, and its kernels.
+data Comparison
+  = CmpF Zip KCmpF KFilterF
+  | CmpU Kind Zip KCmpU KFilterU
+
+comparison :: Text -> Maybe Comparison
+comparison = \case
+  "Float.<" -> Just (CmpF cmp_lt_f64 kcmp_lt_f64 kfilter_lt_f64)
+  "Float.>" -> Just (CmpF cmp_gt_f64 kcmp_gt_f64 kfilter_gt_f64)
+  "Float.<=" -> Just (CmpF cmp_le_f64 kcmp_le_f64 kfilter_le_f64)
+  "Float.>=" -> Just (CmpF cmp_ge_f64 kcmp_ge_f64 kfilter_ge_f64)
+  "Float.==" -> Just (CmpF cmp_eq_f64 kcmp_eq_f64 kfilter_eq_f64)
+  "Float.!=" -> Just (CmpF cmp_ne_f64 kcmp_ne_f64 kfilter_ne_f64)
+  "Nat.<" -> Just (CmpU Nats cmp_lt_u64 kcmp_lt_u64 kfilter_lt_u64)
+  "Nat.>" -> Just (CmpU Nats cmp_gt_u64 kcmp_gt_u64 kfilter_gt_u64)
+  "Nat.<=" -> Just (CmpU Nats cmp_le_u64 kcmp_le_u64 kfilter_le_u64)
+  "Nat.>=" -> Just (CmpU Nats cmp_ge_u64 kcmp_ge_u64 kfilter_ge_u64)
+  "Nat.==" -> Just (CmpU Nats cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64)
+  "Int.<" -> Just (CmpU Ints cmp_lt_i64 kcmp_lt_i64 kfilter_lt_i64)
+  "Int.>" -> Just (CmpU Ints cmp_gt_i64 kcmp_gt_i64 kfilter_gt_i64)
+  "Int.<=" -> Just (CmpU Ints cmp_le_i64 kcmp_le_i64 kfilter_le_i64)
+  "Int.>=" -> Just (CmpU Ints cmp_ge_i64 kcmp_ge_i64 kfilter_ge_i64)
+  "Int.==" -> Just (CmpU Ints cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64)
+  _ -> Nothing
 
 foreign import ccall unsafe "unison_numeric_scan_add_u64"
   c_scan_add_u64 ::
@@ -182,6 +274,12 @@ kernelMap f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteA
       Just (Fn name) | Just (k, sk, dk) <- unary name -> do
         ks <- kinds [src, dst]
         if ks == [sk, dk] then True <$ k d (i64 dOff) s (i64 sOff) (i64 n) else pure False
+      Just (FnK name w) | Just c <- comparison name -> do
+        ks <- kinds [src, dst]
+        case c of
+          CmpF _ k _ | ks == [Floats, Bits] -> True <$ k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
+          CmpU kd _ k _ | ks == [kd, Bits] -> True <$ k d (i64 dOff) w s (i64 sOff) (i64 n)
+          _ -> pure False
       Just (FnK name w) | Just b <- binary name -> do
         ks <- kinds [src, dst]
         case b of
@@ -194,15 +292,22 @@ kernelMap f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteA
 kernelZipWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
 kernelZipWith f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByteArray x)) aOff b@(MPrimArr (MutableByteArray y)) bOff n
   | not kernelsOn = pure False
-  | otherwise = case recognize f >>= named >>= binary of
-      Just op -> do
+  | otherwise = case recognize f >>= named of
+      Just name | Just c <- comparison name -> do
+        ks <- kinds [dst, a, b]
+        let run z = True <$ z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
+        case c of
+          CmpF z _ _ | ks == [Bits, Floats, Floats] -> run z
+          CmpU kd z _ _ | ks == [Bits, kd, kd] -> run z
+          _ -> pure False
+      Just name | Just op <- binary name -> do
         ks <- kinds [dst, a, b]
         let run z = True <$ z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
         case op of
           BinF z _ | all (== Floats) ks -> run z
           BinU kd z _ | all (== kd) ks -> run z
           _ -> pure False
-      Nothing -> pure False
+      _ -> pure False
   where
     named (Fn name) = Just name
     named _ = Nothing
@@ -217,13 +322,18 @@ kernelReduce (Val zu _) f src@(MPrimArr (MutableByteArray s)) off n
       case recognize f of
         Just (Fn "Float.+") | k == Floats ->
           Just . castDoubleToWord64 <$> reduceAddF64 src off n (castWord64ToDouble z)
-        -- associative and commutative: z enters once per lane, eight times
         Just (Fn name)
-          | name `elem` ["Nat.+", "Int.+"], k `elem` [Nats, Ints] ->
-              Just . (+ 8 * z) <$> c_sum_u64 s (i64 off) (i64 n)
-          | name `elem` ["Nat.*", "Int.*"], k `elem` [Nats, Ints] ->
-              Just . (* (z ^ (8 :: Int))) <$> c_product_u64 s (i64 off) (i64 n)
+          | k == Floats, Just r <- lookup name [("Float.min", c_reduce_min_f64), ("Float.max", c_reduce_max_f64)] ->
+              Just . castDoubleToWord64 <$> r s (i64 off) (i64 n) (castWord64ToDouble z)
+          | k `elem` [Nats, Ints], Just r <- lookup name integerReduces ->
+              Just <$> r s (i64 off) (i64 n) z
         _ -> pure Nothing
+  where
+    integerReduces =
+      [ (t <> op, r)
+      | t <- ["Nat.", "Int."],
+        (op, r) <- [("+", c_reduce_add_u64), ("*", c_reduce_mul_u64), ("and", c_reduce_and_u64), ("or", c_reduce_or_u64), ("xor", c_reduce_xor_u64)]
+      ]
 
 -- | scan z f dst dOff src sOff len
 kernelScan :: Val -> Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
@@ -242,3 +352,28 @@ kernelScan (Val zu _) f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (
 
 i64 :: Int -> Int64
 i64 = fromIntegral
+
+-- | zipWith3 f dst dOff a aOff b bOff c cOff len
+kernelZipWith3 :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
+kernelZipWith3 f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByteArray x)) aOff b@(MPrimArr (MutableByteArray y)) bOff c@(MPrimArr (MutableByteArray z)) cOff n
+  | not kernelsOn = pure False
+  | otherwise = case recognize f of
+      Just (Fn "Float.mulAdd") -> do
+        ks <- kinds [dst, a, b, c]
+        if all (== Floats) ks
+          then True <$ zip3_muladd_f64 d (i64 dOff) x (i64 aOff) y (i64 bOff) z (i64 cOff) (i64 n)
+          else pure False
+      _ -> pure False
+
+-- | filter p dst dOff src sOff len: the count, if a kernel ran
+kernelFilter :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
+kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
+  | not kernelsOn = pure Nothing
+  | otherwise = case recognize p of
+      Just (FnK name w) | Just c <- comparison name -> do
+        ks <- kinds [dst, src]
+        case c of
+          CmpF _ _ k | ks == [Floats, Floats] -> Just . fromIntegral <$> k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
+          CmpU kd _ _ k | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
+          _ -> pure Nothing
+      _ -> pure Nothing

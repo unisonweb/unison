@@ -1335,6 +1335,20 @@ foreignCallHelper = \case
       checked (Ops.checkMap "MutablePrimitiveArray.scan" dst' d' src' s' n') $
         BoolVal <$> K.kernelScan z f dst' (int d') src' (int s') (int n')
     vs -> primArity "kernel.scan" vs
+  MutablePrimitiveArray_internal_kernel_zipWith3 -> mkForeignVals \case
+    [f, dst, d, a, ao, b, bo, c, co, n] -> do
+      (dst', a', b', c') <- (,,,) <$> dv dst <*> dv a <*> dv b <*> dv c
+      (d', ao', bo', co', n') <- (,,,,) <$> dv d <*> dv ao <*> dv bo <*> dv co <*> dv n
+      checked (Ops.checkZipWith3 "MutablePrimitiveArray.zipWith3" dst' d' a' ao' b' bo' c' co' n') $
+        BoolVal <$> K.kernelZipWith3 f dst' (int d') a' (int ao') b' (int bo') c' (int co') (int n')
+    vs -> primArity "kernel.zipWith3" vs
+  MutablePrimitiveArray_internal_kernel_filter -> mkForeignVals \case
+    [p, dst, d, src, s, n] -> do
+      (dst', src') <- (,) <$> dv dst <*> dv src
+      (d', s', n') <- (,,) <$> dv d <*> dv s <*> dv n
+      checked (Ops.checkMap "MutablePrimitiveArray.filter" dst' d' src' s' n') $
+        maybe noneVal (someVal . NatVal) <$> K.kernelFilter p dst' (int d') src' (int s') (int n')
+    vs -> primArity "kernel.filter" vs
   MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
     [name, dst, d, src, s, n] ->
       unitResult $ Ops.checkMap <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n
