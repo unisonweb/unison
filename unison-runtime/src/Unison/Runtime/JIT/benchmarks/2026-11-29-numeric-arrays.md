@@ -48,3 +48,17 @@ What it shows:
 - **The sort is the slowest thing here by far**, 340 ns per element in both modes: it is still
   Haskell's `sortBy` over a list. The radix sort in C is the next big win.
 - **Small arrays pay the call.** 300 ns per call dominates below a few thousand elements.
+
+## The radix sort
+
+Later the same day the sorting family for Floats, Ints and Nats moved to C: a stable LSD radix
+sort over 64-bit keys, eight byte passes, a pass skipped when every key shares its byte
+(`cbits/numeric/kernels.c`). `jit=on`, same build otherwise:
+
+| Operation | Before | After |
+| --- | --- | --- |
+| sort Floats, 1,000 elements | 113 | 11.4 |
+| sort Floats, 100,000 elements | 348 | 11.6 |
+
+30 times faster. Random float keys use all eight bytes, so every pass runs; 11-bit digits
+(six passes) would be the next step.

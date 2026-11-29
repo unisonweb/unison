@@ -224,3 +224,126 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
   uint64_t c = z;
   for (int64_t i = 0; i < n; i++) { c += x[i]; o[i] = c; }
 }
+
+// ---------------------------------------------------------------------------
+// Sorting: numeric.md, "Sorting and indices". A stable LSD radix sort over
+// 64-bit keys that map each element type onto the doc's order:
+//   Floats: -0.0 before +0.0, every NaN equal to every other and after +inf
+//           (the sign bit flipped for positive numbers, every bit flipped
+//           for negative ones, every NaN the largest key)
+//   Ints:   the sign bit flipped;  Nats: the value
+// Descending sorts complement the keys, so equal elements still keep their
+// index order. A pass whose byte is the same in every key is skipped.
+
+#include <stdlib.h>
+
+enum { KIND_FLOATS = 0, KIND_INTS = 1, KIND_NATS = 2 };
+
+static inline uint64_t sort_key(uint64_t w, int64_t kind) {
+  switch (kind) {
+  case KIND_FLOATS:
+    if ((w & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (w & 0x000fffffffffffffull) != 0)
+      return UINT64_MAX;
+    return (w >> 63) ? ~w : (w ^ (1ull << 63));
+  case KIND_INTS:
+    return w ^ (1ull << 63);
+  default:
+    return w;
+  }
+}
+
+// The order of src[sOff .. sOff + n - 1]: idx[r] is the index (relative to
+// sOff) of the element of rank r. idx has room for n; returns 0, or -1 if
+// memory ran out.
+static int radix_order(const uint64_t *x, int64_t n, int64_t kind, int64_t desc, uint64_t *idx) {
+  if (n == 0) return 0;
+  uint64_t *keys = malloc(sizeof(uint64_t) * (size_t)n);
+  uint64_t *keys2 = malloc(sizeof(uint64_t) * (size_t)n);
+  uint64_t *idx2 = malloc(sizeof(uint64_t) * (size_t)n);
+  size_t (*counts)[256] = calloc(8, sizeof *counts);
+  if (!keys || !keys2 || !idx2 || !counts) {
+    free(keys); free(keys2); free(idx2); free(counts);
+    return -1;
+  }
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t k = sort_key(x[i], kind);
+    if (desc) k = ~k;
+    keys[i] = k;
+    idx[i] = (uint64_t)i;
+    for (int b = 0; b < 8; b++) counts[b][(k >> (8 * b)) & 0xff]++;
+  }
+  uint64_t *cur = idx, *alt = idx2;
+  for (int b = 0; b < 8; b++) {
+    // skip a byte every key shares
+    if (counts[b][(keys[0] >> (8 * b)) & 0xff] == (size_t)n) continue;
+    size_t pos[256], total = 0;
+    for (int v = 0; v < 256; v++) { pos[v] = total; total += counts[b][v]; }
+    for (int64_t i = 0; i < n; i++) {
+      size_t p = pos[(keys[i] >> (8 * b)) & 0xff]++;
+      keys2[p] = keys[i];
+      alt[p] = cur[i];
+    }
+    uint64_t *t = keys; keys = keys2; keys2 = t;
+    t = cur; cur = alt; alt = t;
+  }
+  if (cur != idx) memcpy(idx, cur, sizeof(uint64_t) * (size_t)n);
+  free(keys); free(keys2); free(idx2); free(counts);
+  return 0;
+}
+
+// sort, sort.descending, sort.indices and sort.descending.indices, and the
+// first `count` of them (smallest.indices, largest.indices). With indices
+// == 0 the output is the elements themselves, their bits unchanged; dst may
+// be exactly src. Returns 0, or -1 if memory ran out.
+int64_t unison_numeric_sort(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n,
+                            int64_t kind, int64_t desc, int64_t indices, int64_t count) {
+  const uint64_t *x = u64s(sarr, soff);
+  uint64_t *o = u64sw(darr, doff);
+  if (n == 0) return 0;
+  uint64_t *idx = malloc(sizeof(uint64_t) * (size_t)n);
+  if (!idx || radix_order(x, n, kind, desc, idx) != 0) { free(idx); return -1; }
+  if (indices) {
+    memcpy(o, idx, sizeof(uint64_t) * (size_t)count);
+  } else {
+    // the elements are copied first, so dst may be src
+    uint64_t *w = malloc(sizeof(uint64_t) * (size_t)n);
+    if (!w) { free(idx); return -1; }
+    memcpy(w, x, sizeof(uint64_t) * (size_t)n);
+    for (int64_t r = 0; r < count; r++) o[r] = w[idx[r]];
+    free(w);
+  }
+  free(idx);
+  return 0;
+}
+
+// min.index (max == 0) or max.index: the first index of rank 0 in the
+// ascending or descending order. n > 0.
+int64_t unison_numeric_extreme_index(const uint8_t *sarr, int64_t soff, int64_t n, int64_t kind, int64_t max) {
+  const uint64_t *x = u64s(sarr, soff);
+  int64_t best = 0;
+  uint64_t bk = sort_key(x[0], kind);
+  for (int64_t i = 1; i < n; i++) {
+    uint64_t k = sort_key(x[i], kind);
+    if (max ? k > bk : k < bk) { best = i; bk = k; }
+  }
+  return best;
+}
+
+// search.indices: for each query q, numeric.md's binary search in the
+// sort's order. dst may be exactly the queries.
+void unison_numeric_search(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t slen,
+                           const uint8_t *qarr, int64_t qoff, int64_t n, int64_t kind) {
+  const uint64_t *s = u64s(sarr, soff);
+  const uint64_t *q = u64s(qarr, qoff);
+  uint64_t *o = u64sw(darr, doff);
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t qk = sort_key(q[i], kind);
+    int64_t lo = 0, m = slen;
+    while (m > 0) {
+      int64_t h = m / 2;
+      if (sort_key(s[lo + h], kind) < qk) { lo = lo + h + 1; m = m - h - 1; }
+      else m = h;
+    }
+    o[i] = (uint64_t)lo;
+  }
+}

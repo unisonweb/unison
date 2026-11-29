@@ -14,13 +14,15 @@ import EasyTest
 import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels qualified as K
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 
 test :: Test ()
 test =
   scope "numeric" $
     tests
       [ scope "model" modelTests,
-        scope "kernels" kernelTests
+        scope "kernels" kernelTests,
+        scope "sorting" sortTests
       ]
 
 -- * The model
@@ -186,3 +188,73 @@ kernelTests =
           (castDoubleToWord64 (reduceModel (-0.0) (+) xs), castDoubleToWord64 (last (scanModel (-0.0) (+) xs)))
           (castDoubleToWord64 s, castDoubleToWord64 lastScan)
     ]
+
+-- * The radix sort against the reference
+
+-- | An array of a kind holding these words.
+wordArray :: P.Kind -> [Word64] -> IO P.MPrimArr
+wordArray k ws = do
+  a <- P.new k (length ws)
+  forM_ (zip [0 ..] ws) \(i, w) -> P.writeWord a i w
+  pure a
+
+-- | Words for a kind, with many duplicates (so stability shows) and, for
+-- Floats, the hard values.
+sortInput :: P.Kind -> Word64 -> Int -> [Word64]
+sortInput k seed n = case k of
+  P.Floats -> map castDoubleToWord64 (take n (floats seed))
+  _ -> take n (zipWith pick (lcg seed) (lcg (seed + 7)))
+  where
+    pick r s
+      | r `shiftR` 62 == 0 = s .&. 15 -- small: many equal
+      | r `shiftR` 62 == 1 = maxBound - (s .&. 3)
+      | otherwise = s
+
+sortTests :: Test ()
+sortTests =
+  scope "every operation, kind, length and offset, against the reference" $ do
+    forM_ [P.Floats, P.Ints, P.Nats] \k ->
+      forM_ [0, 1, 2, 3, 7, 8, 9, 100, 257, 1000, 4099] \n -> do
+        let off = n `mod` 5
+            ws = sortInput k (fromIntegral n + 3) (n + off)
+            run f op args = io (Ops.runCheck (f "sort" op args))
+            both op mk = do
+              -- the same arguments, each with fresh arrays, through each implementation
+              (args1, out1) <- io mk
+              (args2, out2) <- io mk
+              r1 <- run Ops.sortOp op args1
+              r2 <- run Ops.sortOpReference op args2
+              o1 <- io (mapM (P.readWord out1) [0 .. n - 1])
+              o2 <- io (mapM (P.readWord out2) [0 .. n - 1])
+              let res = either (const Nothing) Just
+              unless (res r1 == res r2 && o1 == o2) $
+                crash (show (k, n, op))
+            w = fromIntegral
+            sortArgs = do
+              src <- wordArray k ws
+              dst <- P.new P.Nats n
+              dstK <- P.new k n
+              pure (src, dst, dstK)
+        forM_ [Ops.Sort, Ops.SortDescending] \op ->
+          both op do
+            (src, _, dstK) <- sortArgs
+            pure ([Left dstK, Right 0, Left src, Right (w off), Right (w n)], dstK)
+        forM_ [Ops.SortIndices, Ops.SortDescendingIndices] \op ->
+          both op do
+            (src, dst, _) <- sortArgs
+            pure ([Left dst, Right 0, Left src, Right (w off), Right (w n)], dst)
+        forM_ [Ops.SmallestIndices, Ops.LargestIndices] \op ->
+          both op do
+            (src, dst, _) <- sortArgs
+            pure ([Right (w (n `div` 3)), Left dst, Right 0, Left src, Right (w off), Right (w n)], dst)
+        unless (n == 0) $ forM_ [Ops.MinIndex, Ops.MaxIndex] \op ->
+          both op do
+            (src, dst, _) <- sortArgs
+            pure ([Left src, Right (w off), Right (w n)], dst)
+        -- search: queries against the sorted input
+        both Ops.SearchIndices do
+          (src, dst, dstK) <- sortArgs
+          _ <- Ops.runCheck (Ops.sortOp "sort" Ops.Sort [Left dstK, Right 0, Left src, Right (w off), Right (w n)])
+          qs <- wordArray k (sortInput k 99 n)
+          pure ([Left dst, Right 0, Left dstK, Right 0, Right (w n), Left qs, Right 0, Right (w n)], dst)
+    ok

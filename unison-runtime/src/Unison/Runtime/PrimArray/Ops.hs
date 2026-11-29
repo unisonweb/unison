@@ -1,4 +1,6 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnliftedFFITypes #-}
 
 -- | The operations on packed numeric arrays that take no function, and the
 -- argument checks of those that do (docs/design/numeric.md). These are
@@ -31,6 +33,7 @@ module Unison.Runtime.PrimArray.Ops
     natsRange,
     SortOp (..),
     sortOp,
+    sortOpReference,
     getElem,
     putElem,
   )
@@ -42,7 +45,10 @@ import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
 import Data.Bits (complement, shiftL, testBit, xor, (.&.))
 import Data.List (sortBy)
 import Data.Ord (Down (..), comparing)
+import Data.Int (Int64)
+import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Word (Word64)
+import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -259,46 +265,64 @@ sortKey k w = case k of
 -- * search.indices: dst dOff sorted sOff sLen queries qOff len
 -- * smallest.indices, largest.indices: k dst dOff src sOff len
 sortOp :: Text -> SortOp -> [Either MPrimArr Word64] -> Check Word64
-sortOp name op args = case (op, args) of
+sortOp = sortOpWith True
+
+-- | The sorting family element at a time in Haskell: the definition the C
+-- kernels are tested against, and what Bits use.
+sortOpReference :: Text -> SortOp -> [Either MPrimArr Word64] -> Check Word64
+sortOpReference = sortOpWith False
+
+-- With @fast@, Floats, Ints and Nats go to the C kernels (the radix sort).
+sortOpWith :: Bool -> Text -> SortOp -> [Either MPrimArr Word64] -> Check Word64
+sortOpWith fast name op args = case (op, args) of
   (_, [Left dst, Right d, Left src, Right s, Right n])
     | op `elem` [Sort, SortDescending, SortIndices, SortDescendingIndices] -> do
         slice name (dst, d, n)
         slice name (src, s, n)
         exactOrDisjoint name (dst, d, n) (src, s, n)
-        xs <- lift (elems src s n)
         k <- lift (P.kind src)
-        let order = if op `elem` [Sort, SortIndices] then ascending k else descending k
-            sorted = sortBy order (zip [0 ..] xs)
-            out
-              | op `elem` [Sort, SortDescending] = map snd sorted
-              | otherwise = map fst sorted
-        lift $ forM_ (zip [0 ..] out) \(i, w) -> putElem dst (fromIntegral (d + i)) w
+        if fast && k /= Bits
+          then
+            cSort name dst d src s n k (op `elem` [SortDescending, SortDescendingIndices]) (op `elem` [SortIndices, SortDescendingIndices]) n
+          else do
+            xs <- lift (elems src s n)
+            let order = if op `elem` [Sort, SortIndices] then ascending k else descending k
+                sorted = sortBy order (zip [0 ..] xs)
+                out
+                  | op `elem` [Sort, SortDescending] = map snd sorted
+                  | otherwise = map fst sorted
+            lift $ forM_ (zip [0 ..] out) \(i, w) -> putElem dst (fromIntegral (d + i)) w
         pure 0
   (_, [Left src, Right s, Right n])
     | op `elem` [MinIndex, MaxIndex] -> do
         slice name (src, s, n)
         when (n == 0) $ outOfBounds name s
-        xs <- lift (elems src s n)
         k <- lift (P.kind src)
-        let order = if op == MinIndex then ascending k else descending k
-        -- the first index of the sort: the first of the extreme elements
-        pure (fst (foldl1 (\a b -> if order b a == LT then b else a) (zip [0 ..] xs)))
+        if fast && k /= Bits
+          then lift $ fromIntegral <$> c_extreme_index (arr src) (i64 s) (i64 n) (kindCode k) (if op == MaxIndex then 1 else 0)
+          else do
+            xs <- lift (elems src s n)
+            let order = if op == MinIndex then ascending k else descending k
+            -- the first index of the sort: the first of the extreme elements
+            pure (fst (foldl1 (\a b -> if order b a == LT then b else a) (zip [0 ..] xs)))
   (SearchIndices, [Left dst, Right d, Left sorted, Right s, Right sl, Left qs, Right qo, Right n]) -> do
     mapM_ (slice name) [(dst, d, n), (sorted, s, sl), (qs, qo, n)]
     disjoint name (dst, d, n) (sorted, s, sl)
     exactOrDisjoint name (dst, d, n) (qs, qo, n)
     k <- lift (P.kind sorted)
-    lift $ forM_ (upTo n) \i -> do
-      q <- getElem qs (fromIntegral (qo + i))
-      let key = sortKey k
-          go lo m
-            | m == 0 = pure lo
-            | otherwise = do
-                let h = m `div` 2
-                x <- getElem sorted (fromIntegral (s + lo + h))
-                if key x < key q then go (lo + h + 1) (m - h - 1) else go lo h
-      r <- go 0 sl
-      putElem dst (fromIntegral (d + i)) r
+    if fast && k /= Bits
+      then lift $ c_search (arr dst) (i64 d) (arr sorted) (i64 s) (i64 sl) (arr qs) (i64 qo) (i64 n) (kindCode k)
+      else lift $ forM_ (upTo n) \i -> do
+        q <- getElem qs (fromIntegral (qo + i))
+        let key = sortKey k
+            go lo m
+              | m == 0 = pure lo
+              | otherwise = do
+                  let h = m `div` 2
+                  x <- getElem sorted (fromIntegral (s + lo + h))
+                  if key x < key q then go (lo + h + 1) (m - h - 1) else go lo h
+        r <- go 0 sl
+        putElem dst (fromIntegral (d + i)) r
     pure 0
   (_, [Right kk, Left dst, Right d, Left src, Right s, Right n])
     | op `elem` [SmallestIndices, LargestIndices] -> do
@@ -306,11 +330,14 @@ sortOp name op args = case (op, args) of
         slice name (dst, d, kk)
         slice name (src, s, n)
         exactOrDisjoint name (dst, d, kk) (src, s, n)
-        xs <- lift (elems src s n)
         k <- lift (P.kind src)
-        let order = if op == SmallestIndices then ascending k else descending k
-            out = take (fromIntegral kk) (map fst (sortBy order (zip [0 ..] xs)))
-        lift $ forM_ (zip [0 ..] out) \(i, w) -> putElem dst (fromIntegral (d + i)) w
+        if fast && k /= Bits
+          then cSort name dst d src s n k (op == LargestIndices) True kk
+          else do
+            xs <- lift (elems src s n)
+            let order = if op == SmallestIndices then ascending k else descending k
+                out = take (fromIntegral kk) (map fst (sortBy order (zip [0 ..] xs)))
+            lift $ forM_ (zip [0 ..] out) \(i, w) -> putElem dst (fromIntegral (d + i)) w
         pure 0
   _ -> error ("Unison.Runtime.PrimArray.Ops.sortOp: bad arguments for " <> show op)
   where
@@ -318,6 +345,37 @@ sortOp name op args = case (op, args) of
     ascending k = comparing (sortKey k . snd)
     descending k = comparing (Down . sortKey k . snd)
     elems a s n = mapM (\i -> getElem a (fromIntegral (s + i))) (upTo n)
+
+-- * The C kernels (cbits/numeric/kernels.c)
+
+arr :: MPrimArr -> MutableByteArray# RealWorld
+arr (P.MPrimArr (MutableByteArray a)) = a
+
+i64 :: Word64 -> Int64
+i64 = fromIntegral
+
+kindCode :: Kind -> Int64
+kindCode = fromIntegral . P.kindCode
+
+-- sort, sort.descending, sort.indices and sort.descending.indices, and
+-- their first count (smallest.indices, largest.indices)
+cSort :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Kind -> Bool -> Bool -> Word64 -> Check ()
+cSort name dst d src s n k desc indices count = do
+  r <- lift $ c_sort (arr dst) (i64 d) (arr src) (i64 s) (i64 n) (kindCode k) (flag desc) (flag indices) (i64 count)
+  when (r /= 0) $ throwE (F.Failure Ty.arrayFailureRef (name <> ": out of memory") (NatVal n))
+  where
+    flag b = if b then 1 else 0
+
+foreign import ccall unsafe "unison_numeric_sort"
+  c_sort ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_extreme_index"
+  c_extreme_index :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_search"
+  c_search ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> IO ()
 
 -- | 0, 1, ..., n - 1
 upTo :: Word64 -> [Word64]
