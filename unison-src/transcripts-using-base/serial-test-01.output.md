@@ -5,9 +5,9 @@ l3 = [?a, ?b, ?c]
 
 combines = cases
   (x, y, z) ->
-    rx = foldLeft (+) 0.0 x
-    ry = foldLeft (+) +0 y
-    rz = foldLeft (t c -> t ++ Char.toText c) "" z
+    rx = List.foldLeft (+) 0.0 x
+    ry = List.foldLeft (+) +0 y
+    rz = List.foldLeft (t c -> t ++ Char.toText c) "" z
 
     "(" ++ toText rx ++ ", " ++ toText ry ++ ", \"" ++ rz ++ "\")"
 
