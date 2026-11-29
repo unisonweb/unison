@@ -10,6 +10,8 @@ that came before it.
 
 As of 2026-11-29:
 
+- **Not started:** M6 (compiling lambdas), dispatch by CPU, kernels for the float to int
+  conversions, `scatterWith` and `convolve`.
 - **M0 is done** (`00e0f9a1a`): numeric.md's reference kernels for `reduce` and `scan` of
   `Float.+` in `cbits/numeric/kernels.c`, checked bit for bit against a Haskell reference
   model (`Unison.Test.Runtime.Numeric`) at every length to 3000 and each offset.
@@ -20,15 +22,23 @@ As of 2026-11-29:
   ones are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
   (`Unison.Runtime.PrimArray.Ops`), element at a time, the sort a stable `sortBy` on the
   order's keys (not yet the radix sort).
-- **M3 and M5 are started** (`00e0f9a1a`): a function is recognized from the closure when the
-  operation is called (M5's mechanism, which also covers M4's literal arguments): a builtin
-  alone or applied to one scalar. Kernels exist for elementwise `Float` `+ - * / min max`,
-  `Nat` and `Int` arithmetic and bit operations, `Float.sqrt`, `Int.toFloat`, `Nat.toFloat`,
-  and `reduce` and `scan` of `Float.+`, `Nat.+` and `Nat.*`. They are plain C, compiled once
-  for the build's baseline target; no dispatch by CPU yet. `UNISON_OPTIMIZATIONS=-kernels`
-  turns recognition off.
+- **M3 and M5 are well along.** A function is recognized from the closure when the operation
+  is called (M5's mechanism, which also covers M4's literal arguments): a builtin alone or
+  applied to one scalar. Kernels: elementwise `Float` `+ - * / min max`, `Nat` and `Int`
+  arithmetic and bit operations, `Float.sqrt`, `Int.toFloat` and `Nat.toFloat`; comparisons
+  into `Bits`; `reduce` in the defined tree for every recognized combining builtin; `scan`
+  of `Float.+`, `Nat.+` and `Int.+`; `zipWith3 Float.mulAdd`; `filter` by a comparison with a
+  scalar; `compress`, `gather` and `gatherOr`; the sorting family as a stable radix sort. All
+  plain C, compiled once for the build's baseline target (no dispatch by CPU yet).
+  `UNISON_OPTIMIZATIONS=-kernels` turns recognition off. One foreign call per operation
+  checks the arguments and runs the kernel (about 230 ns).
+- **JIT:** packed array `size`, `read` and `write` are generated inline, so the generic loops
+  run natively (3.6 to 12 ns per element). Numbers in
+  `unison-runtime/src/Unison/Runtime/JIT/benchmarks/2026-11-29-numeric-arrays.md`.
 - **Testing:** `unison-src/transcripts/idempotent/numeric-arrays.md` gives the same output
-  with the JIT off, with it on, and with kernels off. It compares every loop with a model over
+  with the JIT off, with it on, and with kernels off (all three run by
+  `scripts/proofs/transcripts.sh`). The runtime tests check the C reduce, scan and sorting
+  kernels against Haskell references. It compares every loop with a model over
   lists written in Unison from numeric.md, and every recognized builtin with the same function
   wrapped in a lambda, on inputs with the hard values.
 - `foldLeft`, `reduce` and `scan` take the seed before the function (`9b4f80fc9`).
