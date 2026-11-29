@@ -35,9 +35,9 @@ import Unison.Runtime.PrimArray qualified as PA
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),
-    primArrVals,
     Val (..),
     foreignRef,
+    primArrVals,
     pattern BytesC,
     pattern CharVal,
     pattern DataC,

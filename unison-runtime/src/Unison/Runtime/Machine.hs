@@ -140,9 +140,9 @@ import Unison.Runtime.MCode.Explode (Batch (..), explosions, returns)
 import Unison.Runtime.MCode.Live qualified as Live
 import Unison.Runtime.Machine.Primops
 import Unison.Runtime.Machine.Types
+import Unison.Runtime.PrimArray (PrimArr (..))
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
-import Unison.Runtime.PrimArray (PrimArr (..))
 import Unison.Runtime.Stack
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Runtime.TypeTags qualified as TT

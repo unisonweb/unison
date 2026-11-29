@@ -165,6 +165,20 @@ set +e
             run_jit_one "$name"
         done
     }
+    # numeric-arrays.md again with the numeric kernels off
+    # (UNISON_OPTIMIZATIONS=-kernels): every operation then runs its generic
+    # loop, and the output must be the same as with the kernels.
+    run_no_kernels() {
+        echo ""
+        echo "Running numeric-arrays.md with the numeric kernels off..."
+        local dir
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.md"
+        UNISON_OPTIMIZATIONS=-kernels "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-arrays.md"
+        echo "Checking for diffs with the kernels off..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
+        rm -rf "$dir"
+    }
     run_fix5507() {
         echo ""
         echo "Running fix5507 regression test..."
@@ -176,6 +190,7 @@ set +e
         run_round_trip
         run_main
         run_jit
+        run_no_kernels
         run_docs
         run_fix5507
     else
@@ -197,6 +212,9 @@ set +e
                             run_jit_one "$name"
                         fi
                     done
+                    if [[ "$(selected_transcripts "$prefix")" == *"/numeric-arrays.md"* ]]; then
+                        run_no_kernels
+                    fi
                     ;;
             esac
         done

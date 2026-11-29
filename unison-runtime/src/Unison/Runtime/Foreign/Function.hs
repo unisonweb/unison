@@ -195,10 +195,10 @@ import Unison.Runtime.Foreign.Function.Type
   )
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
-import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels qualified as K
 import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.Stack hiding (Failure)
 import Unison.Runtime.Stack qualified as F
@@ -1393,7 +1393,14 @@ foreignCallHelper = \case
       k <- P.kind =<< dv dst
       unitResult $
         Ops.gatherOr "MutablePrimitiveArray.gatherOr" (primWord k def)
-          <$> dv dst <*> dv d <*> dv src <*> dv s <*> dv sl <*> dv ix <*> dv io <*> dv n
+          <$> dv dst
+          <*> dv d
+          <*> dv src
+          <*> dv s
+          <*> dv sl
+          <*> dv ix
+          <*> dv io
+          <*> dv n
     vs -> primArity "gatherOr" vs
   MutablePrimitiveArray_Bits_indices -> mkForeignVals \case
     [dst, d, m, mo, n] ->

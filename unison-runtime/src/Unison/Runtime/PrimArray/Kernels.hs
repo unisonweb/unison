@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | The vector kernels of the numeric array operations (cbits/numeric),
@@ -28,7 +28,7 @@ import Data.Primitive.ByteArray (MutableByteArray (..), indexByteArray, sizeofBy
 import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import GHC.Float (castWord64ToDouble, castDoubleToWord64)
+import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 import Unison.Reference (pattern Builtin)
 import Unison.Runtime.MCode (CombIx (..))
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
@@ -92,33 +92,61 @@ type KMapU = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray#
 type Map1 = MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_zip_add_f64" zip_add_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_sub_f64" zip_sub_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_mul_f64" zip_mul_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_div_f64" zip_div_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_min_f64" zip_min_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_max_f64" zip_max_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_add_u64" zip_add_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_sub_u64" zip_sub_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_mul_u64" zip_mul_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_drop_u64" zip_drop_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_and_u64" zip_and_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_or_u64" zip_or_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_zip_xor_u64" zip_xor_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_kmap_add_f64" kmap_add_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_sub_f64" kmap_sub_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_mul_f64" kmap_mul_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_div_f64" kmap_div_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_min_f64" kmap_min_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_max_f64" kmap_max_f64 :: KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_add_u64" kmap_add_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_sub_u64" kmap_sub_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_mul_u64" kmap_mul_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_drop_u64" kmap_drop_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_and_u64" kmap_and_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_or_u64" kmap_or_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_xor_u64" kmap_xor_u64 :: KMapU
+
 foreign import ccall unsafe "unison_numeric_map_sqrt_f64" map_sqrt_f64 :: Map1
+
 foreign import ccall unsafe "unison_numeric_map_i2f" map_i2f :: Map1
+
 foreign import ccall unsafe "unison_numeric_map_n2f" map_n2f :: Map1
 
 type ReduceF = MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO Double
@@ -126,11 +154,17 @@ type ReduceF = MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO Dou
 type ReduceU = MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Word64
 
 foreign import ccall unsafe "unison_numeric_reduce_min_f64" c_reduce_min_f64 :: ReduceF
+
 foreign import ccall unsafe "unison_numeric_reduce_max_f64" c_reduce_max_f64 :: ReduceF
+
 foreign import ccall unsafe "unison_numeric_reduce_add_u64" c_reduce_add_u64 :: ReduceU
+
 foreign import ccall unsafe "unison_numeric_reduce_mul_u64" c_reduce_mul_u64 :: ReduceU
+
 foreign import ccall unsafe "unison_numeric_reduce_and_u64" c_reduce_and_u64 :: ReduceU
+
 foreign import ccall unsafe "unison_numeric_reduce_or_u64" c_reduce_or_u64 :: ReduceU
+
 foreign import ccall unsafe "unison_numeric_reduce_xor_u64" c_reduce_xor_u64 :: ReduceU
 
 -- comparisons into Bits, and filter by a comparison with a scalar
@@ -143,49 +177,93 @@ type KFilterF = MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArr
 type KFilterU = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_cmp_lt_f64" cmp_lt_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_gt_f64" cmp_gt_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_le_f64" cmp_le_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ge_f64" cmp_ge_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_eq_f64" cmp_eq_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ne_f64" cmp_ne_f64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_lt_u64" cmp_lt_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_gt_u64" cmp_gt_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_le_u64" cmp_le_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ge_u64" cmp_ge_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_eq_u64" cmp_eq_u64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_lt_i64" cmp_lt_i64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_gt_i64" cmp_gt_i64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_le_i64" cmp_le_i64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ge_i64" cmp_ge_i64 :: Zip
+
 foreign import ccall unsafe "unison_numeric_kcmp_lt_f64" kcmp_lt_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_gt_f64" kcmp_gt_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_le_f64" kcmp_le_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_ge_f64" kcmp_ge_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_eq_f64" kcmp_eq_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_ne_f64" kcmp_ne_f64 :: KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_lt_u64" kcmp_lt_u64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_gt_u64" kcmp_gt_u64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_le_u64" kcmp_le_u64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_ge_u64" kcmp_ge_u64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_eq_u64" kcmp_eq_u64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_lt_i64" kcmp_lt_i64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_gt_i64" kcmp_gt_i64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_le_i64" kcmp_le_i64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_ge_i64" kcmp_ge_i64 :: KCmpU
+
 foreign import ccall unsafe "unison_numeric_kfilter_lt_f64" kfilter_lt_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_gt_f64" kfilter_gt_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_le_f64" kfilter_le_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_ge_f64" kfilter_ge_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_eq_f64" kfilter_eq_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_ne_f64" kfilter_ne_f64 :: KFilterF
+
 foreign import ccall unsafe "unison_numeric_kfilter_lt_u64" kfilter_lt_u64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_gt_u64" kfilter_gt_u64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_le_u64" kfilter_le_u64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_ge_u64" kfilter_ge_u64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_eq_u64" kfilter_eq_u64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_lt_i64" kfilter_lt_i64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_gt_i64" kfilter_gt_i64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_le_i64" kfilter_le_i64 :: KFilterU
+
 foreign import ccall unsafe "unison_numeric_kfilter_ge_i64" kfilter_ge_i64 :: KFilterU
 
 foreign import ccall unsafe "unison_numeric_zip3_muladd_f64"
@@ -320,12 +398,15 @@ kernelReduce (Val zu _) f src@(MPrimArr (MutableByteArray s)) off n
       k <- P.kind src
       let z = fromIntegral zu :: Word64
       case recognize f of
-        Just (Fn "Float.+") | k == Floats ->
-          Just . castDoubleToWord64 <$> reduceAddF64 src off n (castWord64ToDouble z)
+        Just (Fn "Float.+")
+          | k == Floats ->
+              Just . castDoubleToWord64 <$> reduceAddF64 src off n (castWord64ToDouble z)
         Just (Fn name)
-          | k == Floats, Just r <- lookup name [("Float.min", c_reduce_min_f64), ("Float.max", c_reduce_max_f64)] ->
+          | k == Floats,
+            Just r <- lookup name [("Float.min", c_reduce_min_f64), ("Float.max", c_reduce_max_f64)] ->
               Just . castDoubleToWord64 <$> r s (i64 off) (i64 n) (castWord64ToDouble z)
-          | k `elem` [Nats, Ints], Just r <- lookup name integerReduces ->
+          | k `elem` [Nats, Ints],
+            Just r <- lookup name integerReduces ->
               Just <$> r s (i64 off) (i64 n) z
         _ -> pure Nothing
   where
@@ -343,10 +424,12 @@ kernelScan (Val zu _) f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (
       ks <- kinds [dst, src]
       let z = fromIntegral zu :: Word64
       case recognize f of
-        Just (Fn "Float.+") | ks == [Floats, Floats] ->
-          True <$ scanAddF64 dst dOff src sOff n (castWord64ToDouble z)
+        Just (Fn "Float.+")
+          | ks == [Floats, Floats] ->
+              True <$ scanAddF64 dst dOff src sOff n (castWord64ToDouble z)
         Just (Fn name)
-          | name `elem` ["Nat.+", "Int.+"], ks `elem` [[Nats, Nats], [Ints, Ints]] ->
+          | name `elem` ["Nat.+", "Int.+"],
+            ks `elem` [[Nats, Nats], [Ints, Ints]] ->
               True <$ c_scan_add_u64 d (i64 dOff) s (i64 sOff) (i64 n) z
         _ -> pure False
 

@@ -1,6 +1,6 @@
-{-# OPTIONS_GHC -Wno-incomplete-uni-patterns -Wno-incomplete-patterns #-}
 -- (the argument lists are fixed by each lambda's arity)
 {-# LANGUAGE OverloadedStrings #-}
+{-# OPTIONS_GHC -Wno-incomplete-uni-patterns -Wno-incomplete-patterns #-}
 
 -- | The higher-order operations on packed numeric arrays
 -- (docs/design/numeric.md), as intermediate code: each checks its
@@ -27,9 +27,9 @@ import Unison.ABT.Normalized (pattern TAbs, pattern TAbss)
 import Unison.Reference (Reference, pattern Builtin)
 import Unison.Runtime.ANF
 import Unison.Runtime.Builtin.Decls qualified as Ty
-import Unison.Type qualified as Type
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (..))
 import Unison.Symbol (Symbol)
+import Unison.Type qualified as Type
 import Unison.Util.EnumContainers (mapFromList)
 import Unison.Util.Text qualified as Util.Text
 import Unison.Var qualified as Var

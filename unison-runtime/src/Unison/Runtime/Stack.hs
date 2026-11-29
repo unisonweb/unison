@@ -258,10 +258,10 @@ import Unison.Runtime.FFI.DLL
 import Unison.Runtime.Foreign.Dynamic
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
-import Unison.Runtime.Referenced (Referenced, dereference)
-import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.PrimArray (MPrimArr, PrimArr (..))
 import Unison.Runtime.PrimArray qualified as PA
+import Unison.Runtime.Referenced (Referenced, dereference)
+import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Type qualified as Ty
