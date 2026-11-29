@@ -701,6 +701,16 @@ mix a b = a * 1000003 + b
 a === b = a Universal.== b
 
 -- the operations written as loops over read and write, never compiled or recognized
+handFilter : (a -> Boolean) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} Nat
+handFilter p dst d src s n =
+  go i k = if i == n then k else
+    x = MutablePrimitiveArray.read src (s + i)
+    if p x then
+      MutablePrimitiveArray.write dst (d + k) x
+      go (i + 1) (k + 1)
+    else go (i + 1) k
+  go 0 0
+
 handMap : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
 handMap f dst d src s n =
   go i = if i == n then () else
@@ -1682,21 +1692,33 @@ scalarComparisons =
     d = Bits.new n
     map f d 0 (floatsOf hardFloats) 0 n
     toList d)
+  bitsFH f = ok (Scope.run do try do
+    d = Bits.new n
+    handMap f d 0 (floatsOf hardFloats) 0 n
+    toList d)
   filterF f = ok (Scope.run do try do
     d = Floats.new n
     k = filter f d 0 (floatsOf hardFloats) 0 n
+    fbits (List.take k (toList d)))
+  filterFH f = ok (Scope.run do try do
+    d = Floats.new n
+    k = handFilter f d 0 (floatsOf hardFloats) 0 n
     fbits (List.take k (toList d)))
   filterN f = ok (Scope.run do try do
     d = Nats.new m
     k = filter f d 0 (natsOf hardNats) 0 m
     List.take k (toList d))
+  filterNH f = ok (Scope.run do try do
+    d = Nats.new m
+    k = handFilter f d 0 (natsOf hardNats) 0 m
+    List.take k (toList d))
   forF k =
-    (if bitsF (Float.lt k) === bitsF (x -> Float.lt k x) then [] else ["map Float.lt k"])
-      ++ (if filterF (Float.lt k) === filterF (x -> Float.lt k x) then [] else ["filter Float.lt k"])
-      ++ (if filterF (Float.gteq k) === filterF (x -> Float.gteq k x) then [] else ["filter Float.gteq k"])
+    (if bitsF (Float.lt k) === bitsFH (Float.lt k) then [] else ["map Float.lt k"])
+      ++ (if filterF (Float.lt k) === filterFH (Float.lt k) then [] else ["filter Float.lt k"])
+      ++ (if filterF (Float.gteq k) === filterFH (Float.gteq k) then [] else ["filter Float.gteq k"])
   forN k =
-    (if filterN (Nat.lt k) === filterN (x -> Nat.lt k x) then [] else ["filter Nat.lt k"])
-      ++ (if filterN (Nat.eq k) === filterN (x -> Nat.eq k x) then [] else ["filter Nat.eq k"])
+    (if filterN (Nat.lt k) === filterNH (Nat.lt k) then [] else ["filter Nat.lt k"])
+      ++ (if filterN (Nat.eq k) === filterNH (Nat.eq k) then [] else ["filter Nat.eq k"])
   lfoldl [] (acc k -> acc ++ forF k) [0.0, -0.0, 1.5, 0.0 Float./ 0.0, 1.0 Float./ 0.0]
     ++ lfoldl [] (acc k -> acc ++ forN k) [0, 3, 18446744073709551615]
 
@@ -1758,15 +1780,15 @@ mulAdds =
            ⧩
            []
 
-    87 | > scalarComparisons
+    99 | > scalarComparisons
            ⧩
            []
 
-    111 | > moreReduces
+    123 | > moreReduces
             ⧩
             []
 
-    128 | > mulAdds
+    140 | > mulAdds
             ⧩
             true
 ```
@@ -2250,16 +2272,67 @@ lambdaScatters =
     ++ c1 "nat lambda" (sn (old x -> old Nat.* 3 Nat.+ x) === modelN (old x -> old Nat.* 3 Nat.+ x))
 
 > lambdaScatters
+
+-- predicates: filter, and map into Bits
+lambdaPredicates : [Text]
+lambdaPredicates =
+  n = 2300
+  xs = randFloats 51 n ++ hardFloats
+  ns = rand 52 n ++ hardNats
+  m = List.size xs
+  mn = List.size ns
+  c = 1.0e5
+  k = 3
+  ff p = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    c1 = filter p d1 0 (floatsOf xs) 0 m
+    c2 = handFilter p d2 0 (floatsOf xs) 0 m
+    (c1, fbits (List.take c1 (toList d1))) === (c2, fbits (List.take c2 (toList d2))))
+  fn p = ok (Scope.run do try do
+    d1 = Nats.new mn
+    d2 = Nats.new mn
+    c1 = filter p d1 0 (natsOf ns) 0 mn
+    c2 = handFilter p d2 0 (natsOf ns) 0 mn
+    (c1, List.take c1 (toList d1)) === (c2, List.take c2 (toList d2)))
+  inPlace p = ok (Scope.run do try do
+    a1 = natsOf ns
+    a2 = natsOf ns
+    c1 = filter p a1 0 a1 0 mn
+    c2 = handFilter p a2 0 a2 0 mn
+    (c1, List.take c1 (toList a1)) === (c2, List.take c2 (toList a2)))
+  bf p = ok (Scope.run do try do
+    d1 = Bits.new (m + 3)
+    d2 = Bits.new (m + 3)
+    map p d1 3 (floatsOf xs) 0 m
+    handMap p d2 3 (floatsOf xs) 0 m
+    toList d1 === toList d2)
+  c1 name r = if r then [] else [name]
+  c1 "x < c" (ff (x -> Float.lt x c))
+    ++ c1 "x > c" (ff (x -> Float.gt x c))
+    ++ c1 "abs x >= 1" (ff (x -> Float.gteq (Float.abs x) 1.0))
+    ++ c1 "x != c" (ff (x -> Boolean.not (Float.eq x c)))
+    ++ c1 "x * x <= c" (ff (x -> Float.lteq (x Float.* x) c))
+    ++ c1 "mod x k == 0" (fn (x -> Nat.eq (Nat.mod x k) 0))
+    ++ c1 "x > k" (fn (x -> Nat.gt x k))
+    ++ c1 "not (x <= k)" (fn (x -> Boolean.not (Nat.lteq x k)))
+    ++ c1 "int x < 0" (fn (x -> Int.lt (Int.fromRepresentation x) +0))
+    ++ c1 "in place" (inPlace (x -> Nat.eq (Nat.and x 1) 0))
+    ++ c1 "map into Bits" (bf (x -> Float.lt (Float.abs x) c))
+    ++ c1 "map into Bits, not" (bf (x -> Boolean.not (Float.lt x 0.0)))
+
+> lambdaPredicates
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + lambdaConvolves : [Text]
-  + lambdaMaps      : [Text]
-  + lambdaScatters  : [Text]
-  + lambdaZips      : [Text]
-  + notCompiled     : Float -> Float
+  + lambdaConvolves  : [Text]
+  + lambdaMaps       : [Text]
+  + lambdaPredicates : [Text]
+  + lambdaScatters   : [Text]
+  + lambdaZips       : [Text]
+  + notCompiled      : Float -> Float
 
   Run `update` to apply these changes to your codebase.
 
@@ -2276,6 +2349,10 @@ lambdaScatters =
             []
 
     159 | > lambdaScatters
+            ⧩
+            []
+
+    209 | > lambdaPredicates
             ⧩
             []
 ```

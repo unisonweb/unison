@@ -220,6 +220,16 @@ int unison_numeric_level(void) {
 
 MAP1_LIBM_OPS(MAP1_LIBM_KERNEL)
 
+// Boolean.not over Bits: dst bit dOff + i = not src bit aOff + i (the
+// result of a compiled lambda's not, in a block of its own).
+void unison_numeric_not_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = (const uint64_t *)(a + 8);
+  for (int64_t i = 0; i < n; i++) {
+    int64_t p = aoff + i;
+    put_bit(o, doff + i, !((xs[p >> 6] >> (p & 63)) & 1));
+  }
+}
+
 // Nat.toInt, the representations: a copy; dst may overlap src.
 void unison_numeric_map_copy(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
   memmove(u64sw(d, doff), u64s(a, aoff), sizeof(uint64_t) * (size_t)n);

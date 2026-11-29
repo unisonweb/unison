@@ -27,6 +27,8 @@ module Unison.Runtime.PrimArray.Kernels
     shift,
     unary,
     Map1,
+    Zip,
+    KCmpU,
     ZipC,
     KMapC,
     Scatter,
@@ -37,6 +39,9 @@ module Unison.Runtime.PrimArray.Kernels
     zip3_muladd_f64,
     kzip3_muladd_f64,
     firstIndexAtLeast,
+    comparisonKernels,
+    not_bits,
+    compressWords,
   )
 where
 
@@ -352,6 +357,33 @@ foreign import ccall unsafe "unison_numeric_kcmp_gt_i64" kcmp_gt_i64 :: KCmpU
 foreign import ccall unsafe "unison_numeric_kcmp_le_i64" kcmp_le_i64 :: KCmpU
 
 foreign import ccall unsafe "unison_numeric_kcmp_ge_i64" kcmp_ge_i64 :: KCmpU
+
+foreign import ccall unsafe "unison_numeric_cmp_ne_u64" cmp_ne_u64 :: Zip
+
+foreign import ccall unsafe "unison_numeric_kcmp_ne_u64" kcmp_ne_u64 :: KCmpU
+
+foreign import ccall unsafe "unison_numeric_not_bits" not_bits :: Map1
+
+foreign import ccall unsafe "unison_numeric_compress"
+  c_compress ::
+    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
+
+-- | compress for word elements: the elements of src whose mask bit is set,
+-- to dst from dOff; the count.
+compressWords :: MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
+compressWords (MPrimArr (MutableByteArray d)) dOff (MPrimArr (MutableByteArray m)) mOff (MPrimArr (MutableByteArray s)) sOff n =
+  fromIntegral <$> c_compress d (i64 dOff) m (i64 mOff) s (i64 sOff) (i64 n)
+
+-- | A comparison's kernels into Bits: on two arrays, and with the scalar
+-- first (its word), by the builtin's name.
+comparisonKernels :: Text -> Maybe (Zip, KCmpU)
+comparisonKernels = \case
+  "Nat.!=" -> Just (cmp_ne_u64, kcmp_ne_u64)
+  "Int.!=" -> Just (cmp_ne_u64, kcmp_ne_u64)
+  name -> case comparison name of
+    Just (CmpF z k _) -> Just (z, \d o w x xo n -> k d o (castWord64ToDouble w) x xo n)
+    Just (CmpU _ z k _) -> Just (z, k)
+    Nothing -> Nothing
 
 foreign import ccall unsafe "unison_numeric_kfilter_lt_f64" kfilter_lt_f64 :: KFilterF
 

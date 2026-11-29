@@ -1356,8 +1356,12 @@ foreignCallHelper = \case
     [p, dst, d, src, s, n] -> do
       (dst', src') <- (,) <$> dv dst <*> dv src
       (d', s', n') <- (,,) <$> dv d <*> dv s <*> dv n
-      checked (Ops.checkMap "MutablePrimitiveArray.filter" dst' d' src' s' n') $
-        maybe noneVal (someVal . NatVal) <$> K.kernelFilter p dst' (int d') src' (int s') (int n')
+      checked (Ops.checkMap "MutablePrimitiveArray.filter" dst' d' src' s' n') $ do
+        r <-
+          K.kernelFilter p dst' (int d') src' (int s') (int n') >>= \case
+            Just k -> pure (Just k)
+            Nothing -> fmap fromIntegral <$> L.lambdaFilter p dst' (int d') src' (int s') (int n')
+        pure (maybe noneVal (someVal . NatVal) r)
     vs -> primArity "kernel.filter" vs
   MutablePrimitiveArray_internal_kernel_scatterWith -> mkForeignVals \case
     [f, dst, d, dl, src, s, ix, io, n] -> do

@@ -28,6 +28,7 @@ module Unison.Runtime.PrimArray.Lambda
     lambdaZipWith3,
     lambdaConvolve,
     lambdaScatterWith,
+    lambdaFilter,
     blockSize,
   )
 where
@@ -56,13 +57,18 @@ import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels
   ( Binary (..),
+    KCmpU,
     KMapC,
     Map1,
+    Zip,
     ZipC,
     binary,
+    comparisonKernels,
+    compressWords,
     fillU64,
     kzip3_muladd_f64,
     map_copy,
+    not_bits,
     scatterOp,
     scatterWithKernel,
     shift,
@@ -84,11 +90,25 @@ data Op
     OpShift ZipC KMapC
   | -- Float.mulAdd
     OpFma
+  | -- a comparison, into Bits: on two arrays, and with the scalar first
+    OpCmp Zip KCmpU
+  | -- Boolean.not
+    OpNot
+
+-- | What a step gives: a word per element, or a bit (a Boolean).
+data Ty = TWord | TBits
+  deriving (Eq)
+
+opTy :: Op -> Ty
+opTy = \case
+  OpCmp {} -> TBits
+  OpNot -> TBits
+  _ -> TWord
 
 data Step = Step Op [Opnd]
 
--- | The steps in order, and the result.
-data Plan = Plan [Step] Opnd
+-- | The steps in order, the result, and its type.
+data Plan = Plan [Step] Opnd Ty
 
 -- | The plan of a closure taking @nargs@ arguments, if it is a lambda
 -- within the recognized forms.
@@ -104,32 +124,45 @@ plan nargs (Val _ (PAp _ (LamI arity _ sect _) seg))
 plan _ _ = Nothing
 
 -- | Walks the code with the frame, top first (slot 0, the first parameter,
--- until something is pushed), and the steps so far, last
--- first.
+-- until something is pushed), and the steps so far, last first. Each
+-- step's operands must have the types it takes: words, except for not.
 body :: [Opnd] -> [Step] -> GSection comb -> Maybe Plan
 body stk acc = \case
   Ins (Lit l) k -> lit l >>= \w -> body (OConst w : stk) acc k
+  Ins (Prim1 NOTB i) k -> do
+    a <- at i
+    typed TBits [a]
+    push (Step OpNot [a]) k
   Ins (Prim1 p i) k -> do
     m <- prim1 p
     a <- at i
+    typed TWord [a]
     push (Step (Op1 m) [a]) k
   Ins (Prim2 p i j) k -> do
     op <- prim2 p
     a <- at i
     b <- at j
+    typed TWord [a, b]
     push (Step op [a, b]) k
   Ins (ForeignCall _ Float_mulAdd (VArgN is)) k
     | [i, j, l] <- primArrayToList is -> do
         os <- traverse at [i, j, l]
+        typed TWord os
         push (Step OpFma os) k
-  Yield (VArg1 i) -> Plan (reverse acc) <$> at i
-  Yield (VArgV i) | length stk - i == 1 -> Plan (reverse acc) <$> at 0
+  Yield (VArg1 i) -> done =<< at i
+  Yield (VArgV i) | length stk - i == 1 -> done =<< at 0
   _ -> Nothing
   where
     at i = case drop i stk of
       o : _ | i >= 0 -> Just o
       _ -> Nothing
     push s = body (OStep (length acc) : stk) (s : acc)
+    steps = reverse acc
+    tyOf = \case
+      OStep k | Step op _ <- steps !! k -> opTy op
+      _ -> TWord
+    typed t os = if all ((== t) . tyOf) os then Just () else Nothing
+    done r = Just (Plan steps r (tyOf r))
 
 lit :: MLit -> Maybe Word64
 lit = \case
@@ -212,12 +245,32 @@ prim2Name = \case
   _ -> Nothing
 
 prim2 :: Prim2 -> Maybe Op
+prim2 p
+  | Just name <- cmpName p = uncurry OpCmp <$> comparisonKernels name
 prim2 p = do
   name <- prim2Name p
   case (binary name, shift name) of
     (Just b, _) -> Just (Op2 b)
     (_, Just (_, z, k)) -> Just (OpShift z k)
     _ -> Nothing
+
+-- | The comparison a primitive is (greater-than is less-than with the
+-- operands swapped, in the code).
+cmpName :: Prim2 -> Maybe Text
+cmpName = \case
+  LESF -> Just "Float.<"
+  LEQF -> Just "Float.<="
+  EQLF -> Just "Float.=="
+  NEQF -> Just "Float.!="
+  LESN -> Just "Nat.<"
+  LEQN -> Just "Nat.<="
+  EQLN -> Just "Nat.=="
+  NEQN -> Just "Nat.!="
+  LESI -> Just "Int.<"
+  LEQI -> Just "Int.<="
+  EQLI -> Just "Int.=="
+  NEQI -> Just "Int.!="
+  _ -> Nothing
 
 -- * Running a plan
 
@@ -243,19 +296,17 @@ data Scratch = Scratch
   }
 
 scratch :: Plan -> IO Scratch
-scratch (Plan ss _) =
+scratch (Plan ss _ _) =
   Scratch
-    <$> replicateM (length ss) block
-    <*> replicateM 3 block
+    <$> mapM (\(Step op _) -> P.new (if opTy op == TBits then Bits else Nats) blockSize) ss
+    <*> replicateM 3 (P.new Nats blockSize)
     <*> replicateM 3 (P.new Nats 1)
     <*> P.new Nats 1
-  where
-    block = P.new Nats blockSize
 
 -- | Runs one block of @m@ elements, writing the result to the destination
 -- slice; False if a step refused (nothing written to the destination).
 runBlock :: Scratch -> Plan -> [Bound] -> MPrimArr -> Int -> Int -> IO Bool
-runBlock sc (Plan ss res) args dst dOff m = go 0 IM.empty ss
+runBlock sc (Plan ss res rty) args dst dOff m = go 0 IM.empty ss
   where
     lastIx = length ss - 1
     resultIx = case res of
@@ -283,14 +334,18 @@ runBlock sc (Plan ss res) args dst dOff m = go 0 IM.empty ss
     finish = \case
       BVec a ao
         | sameSlice a ao -> pure ()
+        | rty == TBits -> P.copy dst dOff a ao m
         | otherwise -> raw2 map_copy dst dOff a ao m
-      BScalar w -> fillU64 dst dOff w m
+      BScalar w
+        | rty == TBits -> P.fill dst dOff m w
+        | otherwise -> fillU64 dst dOff w m
     sameSlice a ao = ao == dOff && P.sameMPrimArr a dst
     isScalar (BScalar _) = True
     isScalar _ = False
 
     -- a step on numbers: the same kernel, on one element
     scalarStep op ws = do
+      P.writeWord (oneOut sc) 0 0
       sequence_ [P.writeWord a 0 w | (a, w) <- zip (ones sc) ws]
       ok <- vecStep op (oneOut sc) 0 [BVec a 0 | (a, _) <- zip (ones sc) ws] 1
       if ok then Just <$> P.readWord (oneOut sc) 0 else pure Nothing
@@ -326,6 +381,14 @@ runBlock sc (Plan ss res) args dst dOff m = go 0 IM.empty ss
         (b, bo) <- asVec 1 y
         (c, co) <- asVec 2 z
         True <$ fma1 out oo (castWord64ToDouble w) b bo c co n
+      (OpCmp _ k, [BScalar w, y]) -> do
+        (a, ao) <- asVec 1 y
+        True <$ kcmpK k out oo w a ao n
+      (OpCmp z _, [x, y]) -> do
+        (a, ao) <- asVec 0 x
+        (c, co) <- asVec 1 y
+        True <$ zip0 z out oo a ao c co n
+      (OpNot, [BVec a ao]) -> True <$ raw2 not_bits out oo a ao n
       (OpFma, [x, y, z]) -> do
         (a, ao) <- asVec 0 x
         (b, bo) <- asVec 1 y
@@ -361,6 +424,13 @@ kmap ::
   IO Bool
 kmap k (MPrimArr (MutableByteArray d)) o w (MPrimArr (MutableByteArray a)) ao n = k d (i64 o) w a (i64 ao) (i64 n)
 
+zip0 :: Zip -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
+zip0 k (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao (MPrimArr (MutableByteArray b)) bo n =
+  k d (i64 o) a (i64 ao) b (i64 bo) (i64 n)
+
+kcmpK :: KCmpU -> MPrimArr -> Int -> Word64 -> MPrimArr -> Int -> Int -> IO ()
+kcmpK k (MPrimArr (MutableByteArray d)) o w (MPrimArr (MutableByteArray a)) ao n = k d (i64 o) w a (i64 ao) (i64 n)
+
 fma1 :: MPrimArr -> Int -> Double -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 fma1 (MPrimArr (MutableByteArray d)) o k (MPrimArr (MutableByteArray b)) bo (MPrimArr (MutableByteArray c)) co n =
   kzip3_muladd_f64 d (i64 o) k b (i64 bo) c (i64 co) (i64 n)
@@ -393,17 +463,19 @@ kernelsOn :: Bool
 kernelsOn = optimizationSetting Kernels /= Just False
 {-# NOINLINE kernelsOn #-}
 
--- | No compiled lambda for Bits, whose elements are packed.
-wordArrays :: [MPrimArr] -> IO Bool
-wordArrays as = all (/= Bits) <$> mapM P.kind as
-
--- | The plan for an operation's function and arrays, if any.
-planFor :: Int -> Val -> [MPrimArr] -> IO (Maybe Plan)
-planFor nargs f arrs
+-- | The plan for an operation's function, its input arrays and its
+-- destination, if any: the inputs not Bits, whose elements are packed, and
+-- the destination Bits exactly when the lambda gives a Boolean.
+planFor :: Int -> Val -> [MPrimArr] -> MPrimArr -> IO (Maybe Plan)
+planFor nargs f ins dst
   | not kernelsOn = pure Nothing
-  | Just p <- plan nargs f = do
-      ok <- wordArrays arrs
-      pure (if ok then Just p else Nothing)
+  | Just p@(Plan _ _ ty) <- plan nargs f = do
+      iks <- mapM P.kind ins
+      dk <- P.kind dst
+      pure $
+        if all (/= Bits) iks && (dk == Bits) == (ty == TBits)
+          then Just p
+          else Nothing
   | otherwise = pure Nothing
 
 -- * The operations
@@ -415,21 +487,21 @@ planFor nargs f arrs
 -- | map f dst dOff src sOff len
 lambdaMap :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaMap f dst d src s n =
-  planFor 1 f [dst, src] >>= \case
+  planFor 1 f [src] dst >>= \case
     Just p -> runPlan p [AVec src s] dst d n
     Nothing -> pure 0
 
 -- | zipWith f dst dOff a aOff b bOff len
 lambdaZipWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaZipWith f dst d a ao b bo n =
-  planFor 2 f [dst, a, b] >>= \case
+  planFor 2 f [a, b] dst >>= \case
     Just p -> runPlan p [AVec a ao, AVec b bo] dst d n
     Nothing -> pure 0
 
 -- | zipWith3 f dst dOff a aOff b bOff c cOff len
 lambdaZipWith3 :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaZipWith3 f dst d a ao b bo c co n =
-  planFor 3 f [dst, a, b, c] >>= \case
+  planFor 3 f [a, b, c] dst >>= \case
     Just p -> runPlan p [AVec a ao, AVec b bo, AVec c co] dst d n
     Nothing -> pure 0
 
@@ -442,7 +514,7 @@ lambdaConvolve :: Val -> Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPr
 lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
   | P.sameMPrimArr dst kern = pure 0
   | otherwise =
-      planFor 3 st [dst, kern, x] >>= \case
+      planFor 3 st [kern, x] dst >>= \case
         Nothing -> pure 0
         Just p -> do
           sc <- scratch p
@@ -471,8 +543,8 @@ lambdaScatterWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> In
 lambdaScatterWith f dst d src s ix io n
   | not kernelsOn = pure False
   | otherwise = case plan 2 f of
-      Just (Plan [] (OArg 1)) -> run "set"
-      Just (Plan [Step _ [OArg 0, OArg 1]] (OStep 0))
+      Just (Plan [] (OArg 1) _) -> run "set"
+      Just (Plan [Step _ [OArg 0, OArg 1]] (OStep 0) TWord)
         | Just name <- scatterName f -> run name
       _ -> pure False
   where
@@ -484,3 +556,18 @@ lambdaScatterWith f dst d src s ix io n
 scatterName :: Val -> Maybe Text
 scatterName (Val _ (PAp _ (LamI 2 _ (Ins (Prim2 p 0 1) (Yield _)) _) _)) = prim2Name p
 scatterName _ = Nothing
+
+-- | filter p dst dOff src sOff len, for p a lambda giving a Boolean: the
+-- mask of the whole slice first, so that a step that refuses leaves the
+-- destination untouched (Nothing, and the generic loop runs), then
+-- compress. The count written.
+lambdaFilter :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO (Maybe Int)
+lambdaFilter p dst d src s n = do
+  mask <- P.new Bits n
+  planFor 1 p [src, dst] mask >>= \case
+    Just pl -> do
+      done <- runPlan pl [AVec src s] mask 0 n
+      if done < n
+        then pure Nothing
+        else Just <$> compressWords dst d mask 0 src s n
+    Nothing -> pure Nothing

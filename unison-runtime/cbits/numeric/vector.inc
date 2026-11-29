@@ -265,7 +265,7 @@ TREE_REDUCE(xor_u64, uint64_t, x ^ y)
   X(lt_f64, double, x < y) X(gt_f64, double, x > y) X(le_f64, double, x <= y) \
   X(ge_f64, double, x >= y) X(eq_f64, double, x == y) X(ne_f64, double, x != y) \
   X(lt_u64, uint64_t, x < y) X(gt_u64, uint64_t, x > y) X(le_u64, uint64_t, x <= y) \
-  X(ge_u64, uint64_t, x >= y) X(eq_u64, uint64_t, x == y) \
+  X(ge_u64, uint64_t, x >= y) X(eq_u64, uint64_t, x == y) X(ne_u64, uint64_t, x != y) \
   X(lt_i64, int64_t, x < y) X(gt_i64, int64_t, x > y) X(le_i64, int64_t, x <= y) \
   X(ge_i64, int64_t, x >= y)
 
