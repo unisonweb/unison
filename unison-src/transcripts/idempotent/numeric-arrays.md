@@ -39,6 +39,9 @@ tabulate arr n f =
 
 toList : MutablePrimitiveArray g a ->{g} [a]
 toList arr = PrimitiveArray.toList (MutablePrimitiveArray.freeze arr)
+
+ignore : a -> ()
+ignore _ = ()
 ```
 
 ``` ucm :hide
@@ -128,21 +131,17 @@ outOfRange = do
     try '(write bs 100 true),
     try '(ignore (read (Ints.new 0) 0)) ]
 
-ignore : a -> ()
-ignore _ = ()
-
 > Scope.run outOfRange
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + ignore     : a -> ()
   + outOfRange : '[Either Text ()]
 
   Run `update` to apply these changes to your codebase.
 
-    17 | > Scope.run outOfRange
+    14 | > Scope.run outOfRange
            ⧩
            [ Left
                "MutablePrimitiveArray.read: array index out of bounds"
@@ -562,4 +561,776 @@ scratch/main> run roundTrips
     4 | > Float.toRepresentation (Float.mulAdd -0.0 1.0 0.0)
           ⧩
           0
+```
+
+# The operations
+
+Each operation runs its generic loop, which calls the function once per element (no function
+is recognized yet). The loops are compared against models over lists, written from the
+definitions in `docs/design/numeric.md`, on pseudo-random inputs of many lengths and offsets.
+
+``` unison :hide
+use Nat + - * == <
+use List ++
+
+at : Nat -> [a] -> a
+at i xs = match List.at i xs with
+  Some x -> x
+  None -> bug ("at", i)
+
+-- [a, a + 1, ..., b - 1]
+range : Nat -> Nat -> [Nat]
+range a b =
+  go acc i = if i == a then acc else go (List.cons (i - 1) acc) (i - 1)
+  if b < a then [] else go [] b
+
+lmap : (a -> b) -> [a] -> [b]
+lmap f xs =
+  go acc i = if i == List.size xs then acc else go (List.snoc acc (f (at i xs))) (i + 1)
+  go [] 0
+
+lfoldl : (b -> a -> b) -> b -> [a] -> b
+lfoldl f z xs =
+  go acc i = if i == List.size xs then acc else go (f acc (at i xs)) (i + 1)
+  go z 0
+
+lfilter : (a -> Boolean) -> [a] -> [a]
+lfilter p xs = lfoldl (acc x -> if p x then List.snoc acc x else acc) [] xs
+
+lall : (a -> Boolean) -> [a] -> Boolean
+lall p xs = lfoldl (acc x -> if acc then p x else false) true xs
+
+setAt : Nat -> a -> [a] -> [a]
+setAt i v xs = List.take i xs ++ [v] ++ List.drop (i + 1) xs
+
+-- n pseudo-random Nats below 2^31 from a seed
+rand : Nat -> Nat -> [Nat]
+rand seed n =
+  go acc s i = if i == n then acc else
+    s' = s * 6364136223846793005 + 1442695040888963407
+    go (List.snoc acc (Nat.shiftRight s' 33)) s' (i + 1)
+  go [] seed 0
+
+randFloats : Nat -> Nat -> [Float]
+randFloats seed n = lmap (x -> Nat.toFloat x Float./ 1000.0 Float.- 1000000.0) (rand seed n)
+
+natsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Nats.fromList xs)
+
+intsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Ints.fromList xs)
+
+floatsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Floats.fromList xs)
+
+bitsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Bits.fromList xs)
+
+-- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
+-- combined in a fixed tree, then the last elements in order
+reduceModel : (a -> a -> a) -> a -> [a] -> a
+reduceModel f z xs =
+  n = List.size xs
+  lanes2 as bs = lmap (j -> f (at j as) (at j bs)) (range 0 8)
+  tree k i =
+    if k == 1 then lmap (j -> at (i + j) xs) (range 0 8)
+    else lanes2 (tree (Nat.shiftRight k 1) i) (tree (Nat.shiftRight k 1) (i + 4 * k))
+  finish acc i =
+    a j = at j acc
+    s = f (f (f (a 0) (a 4)) (f (a 2) (a 6))) (f (f (a 1) (a 5)) (f (a 3) (a 7)))
+    lfoldl f s (List.drop i xs)
+  down acc i k =
+    if k == 0 then finish acc i
+    else if n - i < 8 * k then down acc i (Nat.shiftRight k 1)
+    else down (lanes2 acc (tree k i)) (i + 8 * k) (Nat.shiftRight k 1)
+  rounds acc i = if n - i < 128 then down acc i 8 else rounds (lanes2 acc (tree 16 i)) (i + 128)
+  rounds (lmap (_ -> z) (range 0 8)) 0
+
+-- scan, as numeric.md defines it: each block of 8 by a three-step tree, joined to the running
+-- value; the last elements serially
+scanModel : (a -> a -> a) -> a -> [a] -> [a]
+scanModel f z xs =
+  n = List.size xs
+  serial c i out = if i == n then out else
+    c' = f c (at i xs)
+    serial c' (i + 1) (List.snoc out c')
+  blocks c i out =
+    if n - i < 8 then serial c i out
+    else
+      p0 = lmap (j -> at (i + j) xs) (range 0 8)
+      p1 = lmap (j -> if Nat.mod j 2 == 1 then f (at (j - 1) p0) (at j p0) else at j p0) (range 0 8)
+      p2 = lmap (j ->
+             if (j == 2) || (j == 3) then f (at 1 p1) (at j p1)
+             else if (j == 6) || (j == 7) then f (at 5 p1) (at j p1)
+             else at j p1) (range 0 8)
+      p3 = lmap (j -> if 3 < j then f (at 3 p2) (at j p2) else at j p2) (range 0 8)
+      outs = lmap (x -> f c x) p3
+      blocks (at 7 outs) (i + 8) (out ++ outs)
+  blocks z 0 []
+
+convolveModel : (b -> k -> a -> b) -> b -> [k] -> [a] -> Nat -> [b]
+convolveModel step z ks xs len =
+  lmap (i -> lfoldl (acc t -> step acc (at t ks) (at (i + t) xs)) z (range 0 (List.size ks))) (range 0 len)
+
+scatterModel : (a -> b -> a) -> [a] -> [Nat] -> [b] -> [a]
+scatterModel f dst idx src =
+  lfoldl (d i -> setAt (at i idx) (f (at (at i idx) d) (at i src)) d) dst (range 0 (List.size idx))
+
+-- a stable insertion sort by a strict order
+sortModel : (a -> a -> Boolean) -> [a] -> [a]
+sortModel lt xs =
+  insert sorted x =
+    go i = if i == List.size sorted then List.snoc sorted x
+           else if lt x (at i sorted) then List.take i sorted ++ [x] ++ List.drop i sorted
+           else go (i + 1)
+    go 0
+  lfoldl insert [] xs
+
+-- numeric.md's float order: -0.0 before +0.0, every NaN equal and after +inf
+isNaN : Float -> Boolean
+isNaN x = Boolean.not (Float.eq x x)
+
+floatLt : Float -> Float -> Boolean
+floatLt a b =
+  if isNaN a then false
+  else if isNaN b then true
+  else if Float.eq a b then (Float.toRepresentation a == 9223372036854775808) && (Float.toRepresentation b == 0)
+  else Float.lt a b
+
+-- neither associative nor commutative: every grouping and order gives a different answer
+mix : Nat -> Nat -> Nat
+mix a b = a * 1000003 + b
+
+(===) : a -> a -> Boolean
+a === b = a Universal.== b
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+## map, zipWith and zipWith3
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map zipWith zipWith3
+
+maps : '{g} Either Text ([Nat], [Float], [Nat], [Int])
+maps = do try do
+  a = natsOf [1, 2, 3, 4, 5]
+  b = natsOf [0, 0, 0, 0, 0, 0]
+  map (x -> x * 10) b 1 a 0 5
+  -- a different element type out
+  fs = Floats.new 3
+  map Nat.toFloat fs 0 a 2 3
+  -- exactly in place
+  map (x -> x + 100) a 0 a 0 5
+  c = intsOf [+1, +2, +3]
+  zipWith (x y -> Int.fromRepresentation x Int.+ y) c 0 a 1 c 0 3
+  (toList b, toList fs, toList a, toList c)
+
+> Scope.run maps
+
+-- against the model, at every length up to 40 and some offsets
+mapsAgree : '{g} Either Text Boolean
+mapsAgree = do try do
+  check n =
+    xs = rand n (n + 8)
+    ys = rand (n + 100) (n + 8)
+    zs = rand (n + 200) (n + 8)
+    a = natsOf xs
+    b = natsOf ys
+    c = natsOf zs
+    d = Nats.new (n + 9)
+    map (x -> x * 3 + 1) d 2 a 3 n
+    m1 = List.take n (List.drop 2 (toList d)) === lmap (x -> x * 3 + 1) (List.take n (List.drop 3 xs))
+    zipWith (x y -> x * 7 - y) d 1 a 5 b 2 n
+    m2 = List.take n (List.drop 1 (toList d)) === lmap (i -> at (i + 5) xs * 7 - at (i + 2) ys) (range 0 n)
+    zipWith3 (x y z -> x * y + z) d 0 a 0 b 1 c 7 n
+    m3 = List.take n (toList d) === lmap (i -> at i xs * at (i + 1) ys + at (i + 7) zs) (range 0 n)
+    m1 && m2 && m3
+  lall check (range 0 41)
+
+> Scope.run mapsAgree
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + maps      : 'Either Text ([Nat], [Float], [Nat], [Int])
+  + mapsAgree : 'Either Text Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    18 | > Scope.run maps
+           ⧩
+           Right
+             ( [0, 10, 20, 30, 40, 50]
+             , [3.0, 4.0, 5.0]
+             , [101, 102, 103, 104, 105]
+             , [+103, +105, +107]
+             )
+
+    40 | > Scope.run mapsAgree
+           ⧩
+           Right true
+```
+
+## filter and filter.indices
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray filter
+
+filters : '{g} Either Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
+filters = do try do
+  a = natsOf [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5]
+  d = Nats.new 11
+  k = filter (x -> Nat.mod x 2 == 1) d 0 a 0 11
+  ix = Nats.new 11
+  j = filter.indices (x -> 4 < x) ix 0 a 0 11
+  -- exactly in place
+  k2 = filter (x -> x < 5) a 2 a 2 9
+  (k, List.take k (toList d), j, List.take j (toList ix), k2, toList a)
+
+> Scope.run filters
+
+filtersAgree : '{g} Either Text Boolean
+filtersAgree = do try do
+  check n =
+    xs = rand (n * 3) n
+    p x = Nat.mod x 3 == 0
+    d = Nats.new n
+    k = filter p d 0 (natsOf xs) 0 n
+    ix = Nats.new n
+    j = filter.indices p ix 0 (natsOf xs) 0 n
+    (List.take k (toList d) === lfilter p xs)
+      && (List.take j (toList ix) === lfilter (i -> p (at i xs)) (range 0 n))
+  lall check (range 0 70)
+
+> Scope.run filtersAgree
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + filters      : 'Either
+                     Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
+  + filtersAgree : 'Either Text Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    15 | > Scope.run filters
+           ⧩
+           Right
+             ( 8
+             , [3, 1, 1, 5, 9, 5, 3, 5]
+             , 5
+             , [4, 5, 7, 8, 10]
+             , 4
+             , [3, 1, 4, 1, 2, 3, 2, 6, 5, 3, 5]
+             )
+
+    30 | > Scope.run filtersAgree
+           ⧩
+           Right true
+```
+
+## foldLeft and reduce
+
+`foldLeft` is left to right. `reduce` combines in the tree order numeric.md defines, for any
+function: with a function that is neither associative nor commutative, every grouping and every
+order gives a different answer, so agreeing with the model at every length shows the order is
+the defined one.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray foldLeft reduce
+
+folds : '{g} Either Text (Nat, Nat, Nat)
+folds = do try do
+  a = natsOf [1, 2, 3, 4, 5]
+  (foldLeft mix 7 a 0 5, foldLeft mix 7 a 2 0, reduce (Nat.+) 0 a 1 4)
+
+> Scope.run folds
+
+-- the lengths that cross every step: the tail, each step of the step-down, the rounds
+reduceAgrees : '{g} Either Text [Nat]
+reduceAgrees = do try do
+  lens = range 0 300 ++ [383, 384, 511, 512, 1000, 1027, 2047]
+  xs = rand 42 2060
+  a = natsOf xs
+  lfilter (n ->
+    Boolean.not ((reduce mix 7 a 5 n == reduceModel mix 7 (List.take n (List.drop 5 xs)))
+                 && (foldLeft mix 7 a 5 n == lfoldl mix 7 (List.take n (List.drop 5 xs))))) lens
+
+> Scope.run reduceAgrees
+
+-- the float sum; the sum of nothing is -0.0, the identity of Float.+
+floatSums : '{g} Either Text (Boolean, Nat, Nat)
+floatSums = do try do
+  xs = randFloats 7 1000
+  a = floatsOf xs
+  ( Float.eq (reduce (Float.+) -0.0 a 0 1000) (reduceModel (Float.+) -0.0 xs),
+    Float.toRepresentation (reduce (Float.+) -0.0 a 0 0),
+    Float.toRepresentation (reduce (Float.+) -0.0 (floatsOf [-0.0, -0.0]) 0 2) )
+
+> Scope.run floatSums
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + floatSums    : 'Either Text (Boolean, Nat, Nat)
+  + folds        : 'Either Text (Nat, Nat, Nat)
+  + reduceAgrees : 'Either Text [Nat]
+
+  Run `update` to apply these changes to your codebase.
+
+    9 | > Scope.run folds
+          ⧩
+          Right (6495865109028413464, 7, 14)
+
+    21 | > Scope.run reduceAgrees
+           ⧩
+           Right []
+
+    32 | > Scope.run floatSums
+           ⧩
+           Right
+             (true, 9223372036854775808, 9223372036854775808)
+```
+
+## scan
+
+Inclusive, in the block order numeric.md defines.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray scan
+
+scans : '{g} Either Text ([Nat], [Nat])
+scans = do try do
+  a = natsOf (range 1 11)
+  d = Nats.new 10
+  scan (Nat.+) 0 d 0 a 0 10
+  -- exactly in place
+  scan (Nat.+) 100 a 0 a 0 10
+  (toList d, toList a)
+
+> Scope.run scans
+
+scanAgrees : '{g} Either Text [Nat]
+scanAgrees = do try do
+  xs = rand 9 300
+  bad n =
+    d = Nats.new n
+    scan mix 7 d 0 (natsOf xs) 3 n
+    Boolean.not (toList d === scanModel mix 7 (List.take n (List.drop 3 xs)))
+  lfilter bad (range 0 120 ++ [255, 256, 290])
+
+> Scope.run scanAgrees
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + scanAgrees : 'Either Text [Nat]
+  + scans      : 'Either Text ([Nat], [Nat])
+
+  Run `update` to apply these changes to your codebase.
+
+    13 | > Scope.run scans
+           ⧩
+           Right
+             ( [1, 3, 6, 10, 15, 21, 28, 36, 45, 55]
+             , [ 101
+               , 103
+               , 106
+               , 110
+               , 115
+               , 121
+               , 128
+               , 136
+               , 145
+               , 155
+               ]
+             )
+
+    24 | > Scope.run scanAgrees
+           ⧩
+           Right []
+```
+
+## convolve
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray convolve
+
+convolutions : '{g} Either Text ([Float], [Float], Boolean)
+convolutions = do try do
+  k = floatsOf [0.25, 0.5, 0.25]
+  x = floatsOf [0.0, 4.0, 8.0, 4.0, 0.0, 0.0]
+  d = Floats.new 4
+  convolve (acc k x -> Float.mulAdd k x acc) 0.0 d 0 k 0 3 x 0 4
+  e = Floats.new 4
+  convolve (acc k x -> acc Float.+ k Float.* x) 0.0 e 0 k 0 3 x 0 4
+  -- an order-sensitive step, against the model
+  ks = rand 1 5
+  xs = rand 2 40
+  out = Nats.new 30
+  step acc k x = mix (mix acc k) x
+  convolve step 3 out 0 (natsOf ks) 0 5 (natsOf xs) 4 30
+  (toList d, toList e, toList out === convolveModel step 3 ks (List.drop 4 xs) 30)
+
+> Scope.run convolutions
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + convolutions : 'Either Text ([Float], [Float], Boolean)
+
+  Run `update` to apply these changes to your codebase.
+
+    20 | > Scope.run convolutions
+           ⧩
+           Right
+             ([4.0, 6.0, 4.0, 1.0], [4.0, 6.0, 4.0, 1.0], true)
+```
+
+## compress, gather, gatherOr, scatterWith
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray compress gather gatherOr scatterWith
+
+gathers : '{g} Either Text (Nat, [Nat], [Float], [Float], [Nat], [Nat])
+gathers = do try do
+  src = natsOf [10, 11, 12, 13, 14, 15]
+  m = bitsOf [true, false, false, true, true, false]
+  d = Nats.new 6
+  k = compress d 0 m 0 src 0 6
+  fs = floatsOf [0.5, 1.5, 2.5, 3.5]
+  ix = natsOf [3, 0, 3, 1]
+  g1 = Floats.new 4
+  gather g1 0 fs 0 4 ix 0 4
+  -- out of range in the slice (sLen 2): the default
+  g2 = Floats.new 4
+  gatherOr -1.0 g2 0 fs 1 2 ix 0 4
+  -- scatter-add, a histogram of bins
+  hist = Nats.new 4
+  bins = natsOf [0, 2, 2, 3, 2, 0]
+  scatterWith (Nat.+) hist 0 4 (natsOf [1, 1, 1, 1, 1, 1]) 0 bins 0 6
+  -- duplicates apply in index order
+  ord = natsOf [0, 0]
+  scatterWith (acc x -> acc * 10 + x) ord 0 2 (natsOf [1, 2, 3, 4]) 0 (natsOf [1, 1, 0, 1]) 0 4
+  (k, List.take k (toList d), toList g1, toList g2, toList hist, toList ord)
+
+> Scope.run gathers
+
+scatterAgrees : '{g} Either Text Boolean
+scatterAgrees = do try do
+  check n =
+    idx = lmap (x -> Nat.mod x 7) (rand n n)
+    src = rand (n + 1) n
+    dst = rand (n + 2) 7
+    d = natsOf dst
+    scatterWith mix d 0 7 (natsOf src) 0 (natsOf idx) 0 n
+    toList d === scatterModel mix dst idx src
+  lall check (range 0 50)
+
+> Scope.run scatterAgrees
+
+indices : '{g} Either Text (Nat, [Nat], [Nat])
+indices = do try do
+  m = bitsOf (lmap (i -> Nat.mod i 5 == 0) (range 0 70))
+  ix = Nats.new 70
+  k = Bits.indices ix 0 m 3 67
+  r = Nats.new 5
+  Nats.range r 0 7 3 5
+  (k, List.take k (toList ix), toList r)
+
+> Scope.run indices
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + gathers       : 'Either
+                      Text
+                      ( Nat,
+                        [Nat],
+                        [Float],
+                        [Float],
+                        [Nat],
+                        [Nat])
+  + indices       : 'Either Text (Nat, [Nat], [Nat])
+  + scatterAgrees : 'Either Text Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    26 | > Scope.run gathers
+           ⧩
+           Right
+             ( 3
+             , [10, 13, 14]
+             , [3.5, 0.5, 3.5, 1.5]
+             , [-1.0, 1.5, -1.0, 2.5]
+             , [2, 0, 3, 1]
+             , [3, 124]
+             )
+
+    39 | > Scope.run scatterAgrees
+           ⧩
+           Right true
+
+    50 | > Scope.run indices
+           ⧩
+           Right
+             ( 13
+             , [ 2
+               , 7
+               , 12
+               , 17
+               , 22
+               , 27
+               , 32
+               , 37
+               , 42
+               , 47
+               , 52
+               , 57
+               , 62
+               ]
+             , [7, 10, 13, 16, 19]
+             )
+```
+
+## Sorting
+
+Stable, ascending or descending, in numeric.md's float order: `-0.0` before `+0.0`, every
+NaN equal to every other and after `+inf`.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray.Floats sort sort.descending sort.indices sort.descending.indices
+use MutablePrimitiveArray.Floats min.index max.index search.indices smallest.indices largest.indices
+
+nan = 0.0 Float./ 0.0
+inf = 1.0 Float./ 0.0
+
+specials = [3.0, nan, -0.0, inf, 0.0, -1.0, (-1.0 Float./ 0.0), -0.0, 3.0, nan]
+
+-- NaNs print alike, so their positions show the order
+floatSorts : '{g} Either Text ([Float], [Float], [Nat], [Nat], (Nat, Nat), Boolean)
+floatSorts = do try do
+  n = List.size specials
+  a = floatsOf specials
+  s = Floats.new n
+  sort s 0 a 0 n
+  sd = Floats.new n
+  sort.descending sd 0 a 0 n
+  i = Nats.new n
+  sort.indices i 0 a 0 n
+  j = Nats.new n
+  sort.descending.indices j 0 a 0 n
+  bits xs = lmap Float.toRepresentation xs
+  ( toList s, toList sd, toList i, toList j, (min.index a 0 n, max.index a 0 n),
+    bits (toList s) === bits (sortModel floatLt specials) )
+
+> Scope.run floatSorts
+
+-- -0.0 before +0.0, shown by their bits
+> Scope.run do try do
+    s = Floats.new 2
+    sort s 0 (floatsOf [0.0, -0.0]) 0 2
+    lmap Float.toRepresentation (toList s)
+
+searches : '{g} Either Text ([Nat], [Nat], [Nat])
+searches = do try do
+  sorted = floatsOf [1.0, 2.0, 2.0, 3.0, inf, nan]
+  qs = floatsOf [0.0, 2.0, 2.5, 3.0, 100.0, nan, (-1.0 Float./ 0.0)]
+  r = Nats.new 7
+  search.indices r 0 sorted 0 6 qs 0 7
+  sm = Nats.new 3
+  smallest.indices 3 sm 0 (floatsOf specials) 0 10
+  lg = Nats.new 3
+  largest.indices 3 lg 0 (floatsOf specials) 0 10
+  (toList r, toList sm, toList lg)
+
+> Scope.run searches
+
+-- the other element types, against the model
+otherSorts : '{g} Either Text (Boolean, Boolean, [Int], [Boolean], [Nat])
+otherSorts = do try do
+  xs = rand 5 200
+  s = Nats.new 200
+  MutablePrimitiveArray.Nats.sort s 0 (natsOf xs) 0 200
+  ok1 = toList s === sortModel (<) xs
+  -- stable by key: sort indices by the low byte only, via gather
+  keys = lmap (x -> Nat.mod x 16) xs
+  ix = Nats.new 200
+  MutablePrimitiveArray.Nats.sort.indices ix 0 (natsOf keys) 0 200
+  ok2 = toList ix === sortModel (i j -> at i keys < at j keys) (range 0 200)
+  is = intsOf [+5, -3, +0, -9223372036854775808, +9223372036854775807, -3]
+  si = Ints.new 6
+  MutablePrimitiveArray.Ints.sort.descending si 0 is 0 6
+  bs = bitsOf [true, false, true, false, false]
+  sb = Bits.new 5
+  MutablePrimitiveArray.Bits.sort sb 0 bs 0 5
+  bi = Nats.new 5
+  MutablePrimitiveArray.Bits.sort.indices bi 0 bs 0 5
+  (ok1, ok2, toList si, toList sb, toList bi)
+
+> Scope.run otherSorts
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + floatSorts : 'Either
+                   Text
+                   ( [Float],
+                     [Float],
+                     [Nat],
+                     [Nat],
+                     (Nat, Nat),
+                     Boolean)
+  + inf        : Float
+  + nan        : Float
+  + otherSorts : 'Either
+                   Text
+                   (Boolean, Boolean, [Int], [Boolean], [Nat])
+  + searches   : 'Either Text ([Nat], [Nat], [Nat])
+  + specials   : [Float]
+
+  Run `update` to apply these changes to your codebase.
+
+    27 | > Scope.run floatSorts
+           ⧩
+           Right
+             ( [ -Infinity
+               , -1.0
+               , -0.0
+               , -0.0
+               , 0.0
+               , 3.0
+               , 3.0
+               , Infinity
+               , NaN
+               , NaN
+               ]
+             , [ NaN
+               , NaN
+               , Infinity
+               , 3.0
+               , 3.0
+               , 0.0
+               , -0.0
+               , -0.0
+               , -1.0
+               , -Infinity
+               ]
+             , [6, 5, 2, 7, 4, 0, 8, 3, 1, 9]
+             , [1, 9, 3, 0, 8, 4, 2, 7, 5, 6]
+             , (6, 1)
+             , true
+             )
+
+    30 | > Scope.run do try do
+           ⧩
+           Right [9223372036854775808, 0]
+
+    47 | > Scope.run searches
+           ⧩
+           Right ([0, 1, 3, 3, 4, 5, 0], [6, 5, 2], [1, 9, 3])
+
+    71 | > Scope.run otherSorts
+           ⧩
+           Right
+             ( true
+             , true
+             , [ +9223372036854775807
+               , +5
+               , +0
+               , -3
+               , -3
+               , -9223372036854775808
+               ]
+             , [false, false, false, true, true]
+             , [1, 3, 4, 0, 2]
+             )
+```
+
+## Checks before writing
+
+Every operation checks its slices and their overlap before it writes anything.
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map scan gather scatterWith compress reduce
+
+refusals : '{g} [Either Text [Nat]]
+refusals = do
+  run : (MutablePrimitiveArray {} Nat ->{Exception} ()) -> Either Text [Nat]
+  run op =
+    a = natsOf [1, 2, 3, 4, 5, 6]
+    match try '(op a) with
+      Left e -> Left e
+      Right _ -> Right (toList a)
+  [ -- a partial overlap
+    run (a -> map (x -> x) a 1 a 0 4),
+    -- exactly in place is allowed
+    run (a -> map (x -> x * 2) a 0 a 0 6),
+    run (a -> scan (Nat.+) 0 a 2 a 0 3),
+    -- out of range
+    run (a -> map (x -> x) a 4 a 0 3),
+    run (a -> ignore (reduce (Nat.+) 0 a 2 5)),
+    -- an index out of range: nothing is written
+    run (a -> scatterWith (Nat.+) a 0 3 (natsOf [9, 9]) 0 (natsOf [0, 3]) 0 2),
+    run (a -> gather a 0 (natsOf [7, 8]) 0 2 (natsOf [1, 0, 2]) 0 3),
+    -- the destination of a scatter is disjoint from its source
+    run (a -> scatterWith (Nat.+) a 0 3 a 2 (natsOf [0, 1]) 0 2),
+    -- but may sit beside it
+    run (a -> scatterWith (Nat.+) a 0 3 a 3 (natsOf [0, 1]) 0 2),
+    -- compress may work exactly in place
+    run (a -> ignore (compress a 0 (bitsOf [true, false, true]) 0 a 0 3)),
+    run (a -> ignore (compress a 1 (bitsOf [true, false, true]) 0 a 0 3)),
+    run (a -> ignore (MutablePrimitiveArray.Nats.min.index a 3 0)),
+    run (a -> MutablePrimitiveArray.Nats.smallest.indices 4 a 0 (natsOf [1, 2]) 0 2) ]
+
+> Scope.run refusals
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + refusals : '[Either Text [Nat]]
+
+  Run `update` to apply these changes to your codebase.
+
+    33 | > Scope.run refusals
+           ⧩
+           [ Left
+               "MutablePrimitiveArray.map: the destination partly overlaps an input"
+           , Right [2, 4, 6, 8, 10, 12]
+           , Left
+               "MutablePrimitiveArray.scan: the destination partly overlaps an input"
+           , Left
+               "MutablePrimitiveArray.map: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.reduce: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.scatterWith: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.gather: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.scatterWith: the destination partly overlaps an input"
+           , Right [5, 7, 3, 4, 5, 6]
+           , Right [1, 3, 3, 4, 5, 6]
+           , Left
+               "MutablePrimitiveArray.compress: the destination partly overlaps an input"
+           , Left
+               "MutablePrimitiveArray.Nats.min.index: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.Nats.smallest.indices: array index out of bounds"
+           ]
 ```

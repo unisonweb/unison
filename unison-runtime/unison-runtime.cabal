@@ -154,6 +154,7 @@ library core
       Unison.Runtime.Array
       Unison.Runtime.Builtin
       Unison.Runtime.Builtin.Decls
+      Unison.Runtime.Builtin.Numeric
       Unison.Runtime.Builtin.Types
       Unison.Runtime.Bundle
       Unison.Runtime.Bundle.MachO
@@ -190,6 +191,7 @@ library core
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
       Unison.Runtime.PrimArray
+      Unison.Runtime.PrimArray.Ops
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced
       Unison.Runtime.Render

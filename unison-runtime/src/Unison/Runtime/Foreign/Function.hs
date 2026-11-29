@@ -197,6 +197,7 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.Stack hiding (Failure)
 import Unison.Runtime.Stack qualified as F
@@ -1291,6 +1292,103 @@ foreignCallHelper = \case
   PrimitiveArray_Bits_fromList -> mkForeign $ primFromList P.Bits
   PrimitiveArray_toList -> mkForeign $ \(a :: P.PrimArr) -> pure (Sq.fromList (primArrVals a))
   PrimitiveArray_size -> mkForeign $ \(a :: P.PrimArr) -> pure (fromIntegral @Int @Word64 (P.isize a))
+  MutablePrimitiveArray_internal_read -> mkForeign $ \(a :: P.MPrimArr, i :: Word64) ->
+    primRead a (fromIntegral i)
+  MutablePrimitiveArray_internal_write -> mkForeign $ \(a :: P.MPrimArr, i :: Word64, v :: Val) ->
+    primWrite a (fromIntegral i) v
+  MutablePrimitiveArray_internal_newLike -> mkForeign $ \(a :: P.MPrimArr, n :: Word64) -> do
+    k <- P.kind a
+    P.new k (fromIntegral n)
+  MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
+    [name, dst, d, src, s, n] ->
+      unitResult $ Ops.checkMap <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n
+    vs -> primArity "check.map" vs
+  MutablePrimitiveArray_internal_check_zipWith -> mkForeignVals \case
+    [name, dst, d, a, ao, b, bo, n] ->
+      unitResult $ Ops.checkZipWith <$> dv name <*> dv dst <*> dv d <*> dv a <*> dv ao <*> dv b <*> dv bo <*> dv n
+    vs -> primArity "check.zipWith" vs
+  MutablePrimitiveArray_internal_check_zipWith3 -> mkForeignVals \case
+    [name, dst, d, a, ao, b, bo, c, co, n] ->
+      unitResult $
+        Ops.checkZipWith3 <$> dv name <*> dv dst <*> dv d <*> dv a <*> dv ao <*> dv b <*> dv bo <*> dv c <*> dv co <*> dv n
+    vs -> primArity "check.zipWith3" vs
+  MutablePrimitiveArray_internal_check_slice -> mkForeignVals \case
+    [name, src, s, n] -> unitResult $ Ops.checkSlice <$> dv name <*> dv src <*> dv s <*> dv n
+    vs -> primArity "check.slice" vs
+  MutablePrimitiveArray_internal_check_convolve -> mkForeignVals \case
+    [name, dst, d, k, ko, kl, x, xo, n] ->
+      unitResult $
+        Ops.checkConvolve <$> dv name <*> dv dst <*> dv d <*> dv k <*> dv ko <*> dv kl <*> dv x <*> dv xo <*> dv n
+    vs -> primArity "check.convolve" vs
+  MutablePrimitiveArray_internal_check_scatterWith -> mkForeignVals \case
+    [name, dst, d, dl, src, s, ix, io, n] ->
+      unitResult $
+        Ops.checkScatterWith <$> dv name <*> dv dst <*> dv d <*> dv dl <*> dv src <*> dv s <*> dv ix <*> dv io <*> dv n
+    vs -> primArity "check.scatterWith" vs
+  MutablePrimitiveArray_internal_check_filterIndices -> mkForeignVals \case
+    [name, dst, d, src, s, n] ->
+      unitResult $ Ops.checkFilterIndices <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n
+    vs -> primArity "check.filterIndices" vs
+  MutablePrimitiveArray_compress -> mkForeignVals \case
+    [dst, d, m, mo, src, s, n] ->
+      natResult $ Ops.compress "MutablePrimitiveArray.compress" <$> dv dst <*> dv d <*> dv m <*> dv mo <*> dv src <*> dv s <*> dv n
+    vs -> primArity "compress" vs
+  MutablePrimitiveArray_gather -> mkForeignVals \case
+    [dst, d, src, s, sl, ix, io, n] ->
+      unitResult $
+        Ops.gather "MutablePrimitiveArray.gather" <$> dv dst <*> dv d <*> dv src <*> dv s <*> dv sl <*> dv ix <*> dv io <*> dv n
+    vs -> primArity "gather" vs
+  MutablePrimitiveArray_gatherOr -> mkForeignVals \case
+    [def, dst, d, src, s, sl, ix, io, n] -> do
+      k <- P.kind =<< dv dst
+      unitResult $
+        Ops.gatherOr "MutablePrimitiveArray.gatherOr" (primWord k def)
+          <$> dv dst <*> dv d <*> dv src <*> dv s <*> dv sl <*> dv ix <*> dv io <*> dv n
+    vs -> primArity "gatherOr" vs
+  MutablePrimitiveArray_Bits_indices -> mkForeignVals \case
+    [dst, d, m, mo, n] ->
+      natResult $ Ops.bitsIndices "MutablePrimitiveArray.Bits.indices" <$> dv dst <*> dv d <*> dv m <*> dv mo <*> dv n
+    vs -> primArity "Bits.indices" vs
+  MutablePrimitiveArray_Nats_range -> mkForeignVals \case
+    [dst, d, start, step, n] ->
+      unitResult $ Ops.natsRange "MutablePrimitiveArray.Nats.range" <$> dv dst <*> dv d <*> dv start <*> dv step <*> dv n
+    vs -> primArity "Nats.range" vs
+  MutablePrimitiveArray_Floats_sort -> primSortForeign "MutablePrimitiveArray.Floats.sort" Ops.Sort
+  MutablePrimitiveArray_Floats_sort_descending -> primSortForeign "MutablePrimitiveArray.Floats.sort.descending" Ops.SortDescending
+  MutablePrimitiveArray_Floats_sort_indices -> primSortForeign "MutablePrimitiveArray.Floats.sort.indices" Ops.SortIndices
+  MutablePrimitiveArray_Floats_sort_descending_indices -> primSortForeign "MutablePrimitiveArray.Floats.sort.descending.indices" Ops.SortDescendingIndices
+  MutablePrimitiveArray_Floats_min_index -> primSortForeign "MutablePrimitiveArray.Floats.min.index" Ops.MinIndex
+  MutablePrimitiveArray_Floats_max_index -> primSortForeign "MutablePrimitiveArray.Floats.max.index" Ops.MaxIndex
+  MutablePrimitiveArray_Floats_search_indices -> primSortForeign "MutablePrimitiveArray.Floats.search.indices" Ops.SearchIndices
+  MutablePrimitiveArray_Floats_smallest_indices -> primSortForeign "MutablePrimitiveArray.Floats.smallest.indices" Ops.SmallestIndices
+  MutablePrimitiveArray_Floats_largest_indices -> primSortForeign "MutablePrimitiveArray.Floats.largest.indices" Ops.LargestIndices
+  MutablePrimitiveArray_Ints_sort -> primSortForeign "MutablePrimitiveArray.Ints.sort" Ops.Sort
+  MutablePrimitiveArray_Ints_sort_descending -> primSortForeign "MutablePrimitiveArray.Ints.sort.descending" Ops.SortDescending
+  MutablePrimitiveArray_Ints_sort_indices -> primSortForeign "MutablePrimitiveArray.Ints.sort.indices" Ops.SortIndices
+  MutablePrimitiveArray_Ints_sort_descending_indices -> primSortForeign "MutablePrimitiveArray.Ints.sort.descending.indices" Ops.SortDescendingIndices
+  MutablePrimitiveArray_Ints_min_index -> primSortForeign "MutablePrimitiveArray.Ints.min.index" Ops.MinIndex
+  MutablePrimitiveArray_Ints_max_index -> primSortForeign "MutablePrimitiveArray.Ints.max.index" Ops.MaxIndex
+  MutablePrimitiveArray_Ints_search_indices -> primSortForeign "MutablePrimitiveArray.Ints.search.indices" Ops.SearchIndices
+  MutablePrimitiveArray_Ints_smallest_indices -> primSortForeign "MutablePrimitiveArray.Ints.smallest.indices" Ops.SmallestIndices
+  MutablePrimitiveArray_Ints_largest_indices -> primSortForeign "MutablePrimitiveArray.Ints.largest.indices" Ops.LargestIndices
+  MutablePrimitiveArray_Nats_sort -> primSortForeign "MutablePrimitiveArray.Nats.sort" Ops.Sort
+  MutablePrimitiveArray_Nats_sort_descending -> primSortForeign "MutablePrimitiveArray.Nats.sort.descending" Ops.SortDescending
+  MutablePrimitiveArray_Nats_sort_indices -> primSortForeign "MutablePrimitiveArray.Nats.sort.indices" Ops.SortIndices
+  MutablePrimitiveArray_Nats_sort_descending_indices -> primSortForeign "MutablePrimitiveArray.Nats.sort.descending.indices" Ops.SortDescendingIndices
+  MutablePrimitiveArray_Nats_min_index -> primSortForeign "MutablePrimitiveArray.Nats.min.index" Ops.MinIndex
+  MutablePrimitiveArray_Nats_max_index -> primSortForeign "MutablePrimitiveArray.Nats.max.index" Ops.MaxIndex
+  MutablePrimitiveArray_Nats_search_indices -> primSortForeign "MutablePrimitiveArray.Nats.search.indices" Ops.SearchIndices
+  MutablePrimitiveArray_Nats_smallest_indices -> primSortForeign "MutablePrimitiveArray.Nats.smallest.indices" Ops.SmallestIndices
+  MutablePrimitiveArray_Nats_largest_indices -> primSortForeign "MutablePrimitiveArray.Nats.largest.indices" Ops.LargestIndices
+  MutablePrimitiveArray_Bits_sort -> primSortForeign "MutablePrimitiveArray.Bits.sort" Ops.Sort
+  MutablePrimitiveArray_Bits_sort_descending -> primSortForeign "MutablePrimitiveArray.Bits.sort.descending" Ops.SortDescending
+  MutablePrimitiveArray_Bits_sort_indices -> primSortForeign "MutablePrimitiveArray.Bits.sort.indices" Ops.SortIndices
+  MutablePrimitiveArray_Bits_sort_descending_indices -> primSortForeign "MutablePrimitiveArray.Bits.sort.descending.indices" Ops.SortDescendingIndices
+  MutablePrimitiveArray_Bits_min_index -> primSortForeign "MutablePrimitiveArray.Bits.min.index" Ops.MinIndex
+  MutablePrimitiveArray_Bits_max_index -> primSortForeign "MutablePrimitiveArray.Bits.max.index" Ops.MaxIndex
+  MutablePrimitiveArray_Bits_search_indices -> primSortForeign "MutablePrimitiveArray.Bits.search.indices" Ops.SearchIndices
+  MutablePrimitiveArray_Bits_smallest_indices -> primSortForeign "MutablePrimitiveArray.Bits.smallest.indices" Ops.SmallestIndices
+  MutablePrimitiveArray_Bits_largest_indices -> primSortForeign "MutablePrimitiveArray.Bits.largest.indices" Ops.LargestIndices
   FFI_getDLLSym -> mkForeignExn $ \(dll, sym, spec) ->
     let name = getDLLPath dll ++ "$" ++ sym
         n = length $ ffArgs spec
@@ -3480,3 +3578,40 @@ primWord _ v = fromIntegral (getUnboxedVal v)
 -- | a * b + c with one rounding (C99 fma, which is correctly rounded).
 foreign import ccall unsafe "math.h fma"
   c_fma :: Double -> Double -> Double -> Double
+
+-- | A foreign function of any number of arguments, given as values; a
+-- @Left@ result raises.
+mkForeignVals :: ([Val] -> IO (Either Failure Val)) -> Args -> Stack -> IO (Bool, Stack)
+mkForeignVals f args stk = do
+  vs <- traverse (peekOff stk) (argsToLists args)
+  r <- f vs
+  stk <- bump stk
+  case r of
+    Left e -> (True, stk) <$ writeBack stk e
+    Right v -> (False, stk) <$ poke stk v
+
+dv :: (ForeignConvention a) => Val -> IO a
+dv = decodeVal
+
+unitResult :: IO (Ops.Check ()) -> IO (Either Failure Val)
+unitResult m = fmap (const unitValue) <$> (Ops.runCheck =<< m)
+
+natResult :: IO (Ops.Check Word64) -> IO (Either Failure Val)
+natResult m = fmap NatVal <$> (Ops.runCheck =<< m)
+
+primArity :: String -> [Val] -> IO a
+primArity name vs =
+  throwIO $ Panic ("MutablePrimitiveArray." <> name <> ": wrong number of arguments: " <> show (length vs)) Nothing
+
+-- | One of the sorting family: its arguments are arrays and Nats.
+primSortForeign :: Text -> Ops.SortOp -> Args -> Stack -> IO (Bool, Stack)
+primSortForeign name op = mkForeignVals \vs -> do
+  args <- traverse arg vs
+  r <- Ops.runCheck (Ops.sortOp name op args)
+  pure $ case op of
+    _ | op `elem` [Ops.MinIndex, Ops.MaxIndex] -> NatVal <$> r
+    _ -> unitValue <$ r
+  where
+    arg v = case v of
+      BoxedVal (Foreign (WrapMutablePrimArray a)) -> pure (Left a)
+      _ -> Right <$> decodeVal v

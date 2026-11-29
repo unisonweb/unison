@@ -312,7 +312,14 @@ baseCCache jit sandboxed = do
     -- No builtin record schemas yet
     frs = 1
 
-    rns = emptyRNs {dnum = refLookup "ty" builtinTypeNumbering}
+    -- builtins may call builtins: the generic loops of the numeric
+    -- array operations are builtins that call themselves
+    rns =
+      emptyRNs
+        { dnum = refLookup "ty" builtinTypeNumbering,
+          cnum = refLookup "tm" builtinTermNumbering,
+          anum = flip M.lookup builtinArities
+        }
 
     srcCombs :: EnumMap Word64 Combs
     rfm :: RecordFieldMappings

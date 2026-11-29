@@ -502,6 +502,57 @@ data ForeignFunc
   | PrimitiveArray_Bits_fromList
   | PrimitiveArray_toList
   | PrimitiveArray_size
+  | MutablePrimitiveArray_internal_read
+  | MutablePrimitiveArray_internal_write
+  | MutablePrimitiveArray_internal_newLike
+  | MutablePrimitiveArray_internal_check_map
+  | MutablePrimitiveArray_internal_check_zipWith
+  | MutablePrimitiveArray_internal_check_zipWith3
+  | MutablePrimitiveArray_internal_check_slice
+  | MutablePrimitiveArray_internal_check_convolve
+  | MutablePrimitiveArray_internal_check_scatterWith
+  | MutablePrimitiveArray_internal_check_filterIndices
+  | MutablePrimitiveArray_compress
+  | MutablePrimitiveArray_gather
+  | MutablePrimitiveArray_gatherOr
+  | MutablePrimitiveArray_Bits_indices
+  | MutablePrimitiveArray_Nats_range
+  | MutablePrimitiveArray_Floats_sort
+  | MutablePrimitiveArray_Floats_sort_descending
+  | MutablePrimitiveArray_Floats_sort_indices
+  | MutablePrimitiveArray_Floats_sort_descending_indices
+  | MutablePrimitiveArray_Floats_min_index
+  | MutablePrimitiveArray_Floats_max_index
+  | MutablePrimitiveArray_Floats_search_indices
+  | MutablePrimitiveArray_Floats_smallest_indices
+  | MutablePrimitiveArray_Floats_largest_indices
+  | MutablePrimitiveArray_Ints_sort
+  | MutablePrimitiveArray_Ints_sort_descending
+  | MutablePrimitiveArray_Ints_sort_indices
+  | MutablePrimitiveArray_Ints_sort_descending_indices
+  | MutablePrimitiveArray_Ints_min_index
+  | MutablePrimitiveArray_Ints_max_index
+  | MutablePrimitiveArray_Ints_search_indices
+  | MutablePrimitiveArray_Ints_smallest_indices
+  | MutablePrimitiveArray_Ints_largest_indices
+  | MutablePrimitiveArray_Nats_sort
+  | MutablePrimitiveArray_Nats_sort_descending
+  | MutablePrimitiveArray_Nats_sort_indices
+  | MutablePrimitiveArray_Nats_sort_descending_indices
+  | MutablePrimitiveArray_Nats_min_index
+  | MutablePrimitiveArray_Nats_max_index
+  | MutablePrimitiveArray_Nats_search_indices
+  | MutablePrimitiveArray_Nats_smallest_indices
+  | MutablePrimitiveArray_Nats_largest_indices
+  | MutablePrimitiveArray_Bits_sort
+  | MutablePrimitiveArray_Bits_sort_descending
+  | MutablePrimitiveArray_Bits_sort_indices
+  | MutablePrimitiveArray_Bits_sort_descending_indices
+  | MutablePrimitiveArray_Bits_min_index
+  | MutablePrimitiveArray_Bits_max_index
+  | MutablePrimitiveArray_Bits_search_indices
+  | MutablePrimitiveArray_Bits_smallest_indices
+  | MutablePrimitiveArray_Bits_largest_indices
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -914,6 +965,57 @@ foreignFuncBuiltinName = \case
   PrimitiveArray_Bits_fromList -> "PrimitiveArray.Bits.fromList"
   PrimitiveArray_toList -> "PrimitiveArray.toList"
   PrimitiveArray_size -> "PrimitiveArray.size"
+  MutablePrimitiveArray_internal_read -> "MutablePrimitiveArray.internal.read"
+  MutablePrimitiveArray_internal_write -> "MutablePrimitiveArray.internal.write"
+  MutablePrimitiveArray_internal_newLike -> "MutablePrimitiveArray.internal.newLike"
+  MutablePrimitiveArray_internal_check_map -> "MutablePrimitiveArray.internal.check.map"
+  MutablePrimitiveArray_internal_check_zipWith -> "MutablePrimitiveArray.internal.check.zipWith"
+  MutablePrimitiveArray_internal_check_zipWith3 -> "MutablePrimitiveArray.internal.check.zipWith3"
+  MutablePrimitiveArray_internal_check_slice -> "MutablePrimitiveArray.internal.check.slice"
+  MutablePrimitiveArray_internal_check_convolve -> "MutablePrimitiveArray.internal.check.convolve"
+  MutablePrimitiveArray_internal_check_scatterWith -> "MutablePrimitiveArray.internal.check.scatterWith"
+  MutablePrimitiveArray_internal_check_filterIndices -> "MutablePrimitiveArray.internal.check.filterIndices"
+  MutablePrimitiveArray_compress -> "MutablePrimitiveArray.compress"
+  MutablePrimitiveArray_gather -> "MutablePrimitiveArray.gather"
+  MutablePrimitiveArray_gatherOr -> "MutablePrimitiveArray.gatherOr"
+  MutablePrimitiveArray_Bits_indices -> "MutablePrimitiveArray.Bits.indices"
+  MutablePrimitiveArray_Nats_range -> "MutablePrimitiveArray.Nats.range"
+  MutablePrimitiveArray_Floats_sort -> "MutablePrimitiveArray.Floats.sort"
+  MutablePrimitiveArray_Floats_sort_descending -> "MutablePrimitiveArray.Floats.sort.descending"
+  MutablePrimitiveArray_Floats_sort_indices -> "MutablePrimitiveArray.Floats.sort.indices"
+  MutablePrimitiveArray_Floats_sort_descending_indices -> "MutablePrimitiveArray.Floats.sort.descending.indices"
+  MutablePrimitiveArray_Floats_min_index -> "MutablePrimitiveArray.Floats.min.index"
+  MutablePrimitiveArray_Floats_max_index -> "MutablePrimitiveArray.Floats.max.index"
+  MutablePrimitiveArray_Floats_search_indices -> "MutablePrimitiveArray.Floats.search.indices"
+  MutablePrimitiveArray_Floats_smallest_indices -> "MutablePrimitiveArray.Floats.smallest.indices"
+  MutablePrimitiveArray_Floats_largest_indices -> "MutablePrimitiveArray.Floats.largest.indices"
+  MutablePrimitiveArray_Ints_sort -> "MutablePrimitiveArray.Ints.sort"
+  MutablePrimitiveArray_Ints_sort_descending -> "MutablePrimitiveArray.Ints.sort.descending"
+  MutablePrimitiveArray_Ints_sort_indices -> "MutablePrimitiveArray.Ints.sort.indices"
+  MutablePrimitiveArray_Ints_sort_descending_indices -> "MutablePrimitiveArray.Ints.sort.descending.indices"
+  MutablePrimitiveArray_Ints_min_index -> "MutablePrimitiveArray.Ints.min.index"
+  MutablePrimitiveArray_Ints_max_index -> "MutablePrimitiveArray.Ints.max.index"
+  MutablePrimitiveArray_Ints_search_indices -> "MutablePrimitiveArray.Ints.search.indices"
+  MutablePrimitiveArray_Ints_smallest_indices -> "MutablePrimitiveArray.Ints.smallest.indices"
+  MutablePrimitiveArray_Ints_largest_indices -> "MutablePrimitiveArray.Ints.largest.indices"
+  MutablePrimitiveArray_Nats_sort -> "MutablePrimitiveArray.Nats.sort"
+  MutablePrimitiveArray_Nats_sort_descending -> "MutablePrimitiveArray.Nats.sort.descending"
+  MutablePrimitiveArray_Nats_sort_indices -> "MutablePrimitiveArray.Nats.sort.indices"
+  MutablePrimitiveArray_Nats_sort_descending_indices -> "MutablePrimitiveArray.Nats.sort.descending.indices"
+  MutablePrimitiveArray_Nats_min_index -> "MutablePrimitiveArray.Nats.min.index"
+  MutablePrimitiveArray_Nats_max_index -> "MutablePrimitiveArray.Nats.max.index"
+  MutablePrimitiveArray_Nats_search_indices -> "MutablePrimitiveArray.Nats.search.indices"
+  MutablePrimitiveArray_Nats_smallest_indices -> "MutablePrimitiveArray.Nats.smallest.indices"
+  MutablePrimitiveArray_Nats_largest_indices -> "MutablePrimitiveArray.Nats.largest.indices"
+  MutablePrimitiveArray_Bits_sort -> "MutablePrimitiveArray.Bits.sort"
+  MutablePrimitiveArray_Bits_sort_descending -> "MutablePrimitiveArray.Bits.sort.descending"
+  MutablePrimitiveArray_Bits_sort_indices -> "MutablePrimitiveArray.Bits.sort.indices"
+  MutablePrimitiveArray_Bits_sort_descending_indices -> "MutablePrimitiveArray.Bits.sort.descending.indices"
+  MutablePrimitiveArray_Bits_min_index -> "MutablePrimitiveArray.Bits.min.index"
+  MutablePrimitiveArray_Bits_max_index -> "MutablePrimitiveArray.Bits.max.index"
+  MutablePrimitiveArray_Bits_search_indices -> "MutablePrimitiveArray.Bits.search.indices"
+  MutablePrimitiveArray_Bits_smallest_indices -> "MutablePrimitiveArray.Bits.smallest.indices"
+  MutablePrimitiveArray_Bits_largest_indices -> "MutablePrimitiveArray.Bits.largest.indices"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"

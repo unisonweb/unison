@@ -37,6 +37,7 @@ import Unison.Reference
 import Unison.Runtime.ANF as ANF
 import Unison.Runtime.ANF.Optimize as ANF
 import Unison.Runtime.Builtin.Decls qualified as Ty
+import Unison.Runtime.Builtin.Numeric (numericBuiltins)
 import Unison.Runtime.Builtin.Types
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (..), foreignFuncBuiltinName)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), unboxedTypeTagToInt)
@@ -959,6 +960,7 @@ builtinLookup =
         ("FFI.newCallback", (Tracked, mk'callback))
       ]
       ++ foreignWrappers
+      ++ [(name, (Untracked, code)) | (name, code) <- numericBuiltins]
 
 type FDecl v = State (Map ForeignFunc (Sandbox, SuperNormal Reference v))
 
@@ -1379,6 +1381,47 @@ declareForeigns = do
   declareForeign Untracked 1 PrimitiveArray_Bits_fromList
   declareForeign Untracked 1 PrimitiveArray_toList
   declareForeign Untracked 1 PrimitiveArray_size
+  declareForeign Untracked 7 MutablePrimitiveArray_compress
+  declareForeign Untracked 8 MutablePrimitiveArray_gather
+  declareForeign Untracked 9 MutablePrimitiveArray_gatherOr
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_range
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Floats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Ints_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Nats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Bits_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_largest_indices
 
   declareForeign Untracked 5 MutableArray_copyTo_force
 
