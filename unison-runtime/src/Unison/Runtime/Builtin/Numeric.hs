@@ -23,7 +23,7 @@ import Control.Monad (foldM, replicateM)
 import Control.Monad.State.Strict (State, evalState, get, modify', put)
 import Data.Text (Text)
 import Data.Word (Word16, Word64)
-import Unison.ABT.Normalized (pattern TAbss)
+import Unison.ABT.Normalized (pattern TAbs, pattern TAbss)
 import Unison.Reference (Reference, pattern Builtin)
 import Unison.Runtime.ANF
 import Unison.Runtime.Builtin.Decls qualified as Ty
@@ -202,7 +202,8 @@ numericBuiltins =
 mapE, mapL :: SuperNormal Reference Symbol
 mapE = lam 6 \[f, dst, d, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_map (mpa "map") [dst, d, src, s, n]
-  tailB (loopName "map") [f, dst, d, src, s, n]
+  done <- fop MutablePrimitiveArray_internal_kernel_map [f, dst, d, src, s, n]
+  ifTrue done unit (tailB (loopName "map") [f, dst, d, src, s, n])
 mapL = lam 6 \[f, dst, d, src, s, n] ->
   ifZero n unit do
     x <- rd src s
@@ -217,7 +218,8 @@ mapL = lam 6 \[f, dst, d, src, s, n] ->
 zipWithE, zipWithL :: SuperNormal Reference Symbol
 zipWithE = lam 8 \[f, dst, d, a, ao, b, bo, n] -> do
   check MutablePrimitiveArray_internal_check_zipWith (mpa "zipWith") [dst, d, a, ao, b, bo, n]
-  tailB (loopName "zipWith") [f, dst, d, a, ao, b, bo, n]
+  done <- fop MutablePrimitiveArray_internal_kernel_zipWith [f, dst, d, a, ao, b, bo, n]
+  ifTrue done unit (tailB (loopName "zipWith") [f, dst, d, a, ao, b, bo, n])
 zipWithL = lam 8 \[f, dst, d, a, ao, b, bo, n] ->
   ifZero n unit do
     x <- rd a ao
@@ -321,11 +323,20 @@ foldLeftL = lam 5 \[f, acc, src, s, n] ->
 reduceE, reduceRounds, reduceDown, reduceTree :: SuperNormal Reference Symbol
 reduceE = lam 5 \[f, z, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_slice (mpa "reduce") [src, s, n]
-  eight <- nat 8
-  acc <- fop MutablePrimitiveArray_internal_newLike [src, eight]
-  zero <- nat 0
-  _ <- fop MutablePrimitiveArray_fill [acc, zero, eight, z]
-  tailB (loopName "reduce.rounds") [f, acc, src, s, n]
+  r <- fop MutablePrimitiveArray_internal_kernel_reduce [f, z, src, s, n]
+  v <- var
+  generic <- block do
+    eight <- nat 8
+    acc <- fop MutablePrimitiveArray_internal_newLike [src, eight]
+    zero <- nat 0
+    _ <- fop MutablePrimitiveArray_fill [acc, zero, eight, z]
+    tailB (loopName "reduce.rounds") [f, acc, src, s, n]
+  pure $
+    TMatch r . MatchDataCover Ty.optionalRef $
+      mapFromList
+        [ (fromIntegral Ty.someId, ([BX], TAbs v (TVar v))),
+          (fromIntegral Ty.noneId, ([], generic))
+        ]
 -- rounds f acc src i n: while 128 elements remain
 reduceRounds = lam 5 \[f, acc, src, i, n] -> do
   c <- nat 128
@@ -414,7 +425,8 @@ lanes f acc src k i =
 scanE, scanL, scanTail :: SuperNormal Reference Symbol
 scanE = lam 7 \[f, z, dst, d, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_map (mpa "scan") [dst, d, src, s, n]
-  tailB (loopName "scan") [f, z, dst, d, src, s, n]
+  done <- fop MutablePrimitiveArray_internal_kernel_scan [f, z, dst, d, src, s, n]
+  ifTrue done unit (tailB (loopName "scan") [f, z, dst, d, src, s, n])
 -- loop f c dst d src s n
 scanL = lam 7 \[f, c, dst, d, src, s, n] -> do
   eight <- nat 8

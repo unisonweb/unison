@@ -1,0 +1,226 @@
+// Vector kernels for the operations on packed numeric arrays
+// (docs/design/numeric.md, docs/design/numerics/plan.md).
+//
+// Every kernel returns the bits of the operation's definition, the generic
+// loop in Unison.Runtime.Builtin.Numeric, on every target. Two things make
+// that hold:
+//
+// - Each lane of the 8-lane vector type is one IEEE operation, the same
+//   one the scalar builtin does. The compiler may map the type onto any
+//   registers (four on NEON, two on AVX2, one on AVX-512) but may not
+//   change the operations.
+// - The compiler must not contract a multiply and an add into a fused
+//   multiply-add, nor reorder anything: contraction is off below, for
+//   clang and for gcc, and fast math is refused.
+//
+// Arrays are passed as the address of their byte array (the header word,
+// then the data, Unison.Runtime.PrimArray) and an offset in elements.
+
+#if defined(__FAST_MATH__)
+#error "the numeric kernels must not be built with fast math: their results would depend on the compiler"
+#endif
+
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
+#pragma STDC FP_CONTRACT OFF
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef double v8 __attribute__((vector_size(64))); // 8 lanes of double
+
+// the first element of an array's data
+static inline const double *f64s(const uint8_t *arr, int64_t off) {
+  return (const double *)(arr + 8) + off;
+}
+
+static inline double *f64sw(uint8_t *arr, int64_t off) {
+  return (double *)(arr + 8) + off;
+}
+
+// Load and store 8 doubles at any address.
+static inline v8 ld(const double *p) {
+  v8 v;
+  memcpy(&v, p, 64);
+  return v;
+}
+
+static inline void st(double *p, v8 v) { memcpy(p, &v, 64); }
+
+static inline v8 bc(double c) { return (v8){c, c, c, c, c, c, c, c}; }
+
+// ---------------------------------------------------------------------------
+// reduce Float.+ z: numeric.md, "The order of reduce"
+
+// Trees over 1, 2, 4, ... consecutive vectors, added lane by lane: tree(2k,
+// i) = tree(k, i) + tree(k, i + 8k). Each is the sum of its two halves, so
+// only one partial sum per level is live.
+static inline v8 tree1(const double *p) { return ld(p); }
+static inline v8 tree2(const double *p) { return tree1(p) + tree1(p + 8); }
+static inline v8 tree4(const double *p) { return tree2(p) + tree2(p + 16); }
+static inline v8 tree8(const double *p) { return tree4(p) + tree4(p + 32); }
+static inline v8 tree16(const double *p) { return tree8(p) + tree8(p + 64); }
+
+// The 8 lanes of one vector in the fixed tree.
+static inline double red8(v8 v) {
+  return ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
+}
+
+double unison_numeric_reduce_add_f64(const uint8_t *arr, int64_t off, int64_t n, double z) {
+  const double *x = f64s(arr, off);
+  v8 a = bc(z);
+  int64_t i = 0;
+
+  // full rounds: 16 vectors (128 elements) each
+  for (; i + 128 <= n; i += 128) a += tree16(x + i);
+
+  // step down: at most one round each of 8, 4, 2 and 1 vectors
+  if (i + 64 <= n) { a += tree8(x + i); i += 64; }
+  if (i + 32 <= n) { a += tree4(x + i); i += 32; }
+  if (i + 16 <= n) { a += tree2(x + i); i += 16; }
+  if (i + 8 <= n) { a += tree1(x + i); i += 8; }
+
+  // the lanes, then the last 0 to 7 elements in order
+  double s = red8(a);
+  for (; i < n; i++) s += x[i];
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// scan Float.+ z: numeric.md, "The order of scan"
+//
+// The kernel adds -0.0 in the lanes a step leaves unchanged, which is
+// exact, and adds c on the right, which gives the same bits since addition
+// is commutative. A block is loaded whole before it is stored, so dst may
+// be exactly src.
+
+void unison_numeric_scan_add_f64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n, double z) {
+  const double *x = f64s(sarr, soff);
+  double *o = f64sw(darr, doff);
+  const v8 nz = bc(-0.0);
+  double c = z; // the running value
+  int64_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    v8 p = ld(x + i);
+    // lanes 1, 3, 5, 7 add their left neighbour
+    p += __builtin_shufflevector(p, nz, 8, 0, 8, 2, 8, 4, 8, 6);
+    // lanes 2, 3 add lane 1; lanes 6, 7 add lane 5
+    p += __builtin_shufflevector(p, nz, 8, 8, 1, 1, 8, 8, 5, 5);
+    // lanes 4 to 7 add lane 3
+    p += __builtin_shufflevector(p, nz, 8, 8, 8, 8, 3, 3, 3, 3);
+    v8 out = p + bc(c);
+    st(o + i, out);
+    c = out[7];
+  }
+  for (; i < n; i++) {
+    c += x[i];
+    o[i] = c;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Elementwise operations: dst[dOff + i] = op(a[aOff + i], b[bOff + i]), or
+// with a scalar k in place of one operand. Each is the scalar builtin's
+// operation, lane by lane, so any vectorization gives its bits. dst may be
+// exactly an input (each element is read before it is written).
+//
+// The operations, by the builtin they stand for:
+//   f64: Float.+ - * / and Float.min, Float.max, which are Haskell's
+//        (min x y = if x <= y then x else y), not fmin or the hardware's
+//   u64: Nat.+ Int.+, Nat.- Nat.sub Int.- (wrapping), Nat.* Int.*,
+//        Nat.drop (saturating), Nat.and/or/xor, Int.and/or/xor
+
+#define F64_OPS(X) \
+  X(add_f64, x + y) \
+  X(sub_f64, x - y) \
+  X(mul_f64, x * y) \
+  X(div_f64, x / y) \
+  X(min_f64, (x <= y) ? x : y) \
+  X(max_f64, (x <= y) ? y : x)
+
+#define U64_OPS(X) \
+  X(add_u64, x + y) \
+  X(sub_u64, x - y) \
+  X(mul_u64, x * y) \
+  X(drop_u64, (y >= x) ? 0 : x - y) \
+  X(and_u64, x & y) \
+  X(or_u64, x | y) \
+  X(xor_u64, x ^ y)
+
+static inline uint64_t *u64sw(uint8_t *arr, int64_t off) { return (uint64_t *)(arr + 8) + off; }
+static inline const uint64_t *u64s(const uint8_t *arr, int64_t off) { return (const uint64_t *)(arr + 8) + off; }
+
+#define ZIP_F64(name, expr) \
+  void unison_numeric_zip_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, \
+                                 const uint8_t *b, int64_t boff, int64_t n) { \
+    double *o = f64sw(d, doff); const double *xs = f64s(a, aoff); const double *ys = f64s(b, boff); \
+    for (int64_t i = 0; i < n; i++) { double x = xs[i], y = ys[i]; o[i] = (expr); } \
+  } \
+  /* op(k, a[i]): the scalar is the first operand */ \
+  void unison_numeric_kmap_##name(uint8_t *d, int64_t doff, double y0, const uint8_t *a, int64_t aoff, \
+                                  int64_t n) { \
+    double *o = f64sw(d, doff); const double *xs = f64s(a, aoff); \
+    for (int64_t i = 0; i < n; i++) { double x = y0, y = xs[i]; o[i] = (expr); } \
+  }
+
+#define ZIP_U64(name, expr) \
+  void unison_numeric_zip_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, \
+                                 const uint8_t *b, int64_t boff, int64_t n) { \
+    uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(a, aoff); const uint64_t *ys = u64s(b, boff); \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = xs[i], y = ys[i]; o[i] = (expr); } \
+  } \
+  void unison_numeric_kmap_##name(uint8_t *d, int64_t doff, uint64_t y0, const uint8_t *a, int64_t aoff, \
+                                  int64_t n) { \
+    uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(a, aoff); \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = y0, y = xs[i]; o[i] = (expr); } \
+  }
+
+F64_OPS(ZIP_F64)
+U64_OPS(ZIP_U64)
+
+// Unary maps: Float.sqrt (IEEE sqrt, correctly rounded everywhere),
+// Int.toFloat and Nat.toFloat (round to nearest, ties to even).
+#include <math.h>
+
+void unison_numeric_map_sqrt_f64(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  double *o = f64sw(d, doff); const double *xs = f64s(a, aoff);
+  for (int64_t i = 0; i < n; i++) o[i] = sqrt(xs[i]);
+}
+
+void unison_numeric_map_i2f(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  double *o = f64sw(d, doff); const uint64_t *xs = u64s(a, aoff);
+  for (int64_t i = 0; i < n; i++) o[i] = (double)(int64_t)xs[i];
+}
+
+void unison_numeric_map_n2f(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  double *o = f64sw(d, doff); const uint64_t *xs = u64s(a, aoff);
+  for (int64_t i = 0; i < n; i++) o[i] = (double)xs[i];
+}
+
+// reduce and scan of the integer operations that are associative and
+// commutative: any order gives the generic loop's result. (reduce combines z
+// once per lane, eight times; scan once per output.)
+uint64_t unison_numeric_sum_u64(const uint8_t *arr, int64_t off, int64_t n) {
+  const uint64_t *x = u64s(arr, off);
+  uint64_t s = 0;
+  for (int64_t i = 0; i < n; i++) s += x[i];
+  return s;
+}
+
+uint64_t unison_numeric_product_u64(const uint8_t *arr, int64_t off, int64_t n) {
+  const uint64_t *x = u64s(arr, off);
+  uint64_t s = 1;
+  for (int64_t i = 0; i < n; i++) s *= x[i];
+  return s;
+}
+
+void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n, uint64_t z) {
+  const uint64_t *x = u64s(sarr, soff);
+  uint64_t *o = u64sw(darr, doff);
+  uint64_t c = z;
+  for (int64_t i = 0; i < n; i++) { c += x[i]; o[i] = c; }
+}

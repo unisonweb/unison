@@ -1334,3 +1334,218 @@ refusals = do
                "MutablePrimitiveArray.Nats.smallest.indices: array index out of bounds"
            ]
 ```
+
+# Recognized functions
+
+An operation given a builtin it recognizes, such as `Float.+` or `Float.* 2.0`, runs a kernel
+in place of its generic loop, with the same result. Each recognized builtin is compared here
+with the same function wrapped in a lambda, which is not recognized, on inputs that include the
+hard values: signed zeros, infinities, NaNs, subnormals, and the extremes of `Int` and `Nat`.
+(NaNs print alike, so results are compared by their bits, where any two NaNs count as equal.)
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map zipWith reduce scan
+
+ok : Either Text a -> a
+ok = cases
+  Right a -> a
+  Left e -> bug e
+
+hardFloats : [Float]
+hardFloats = specialFloats ++ randFloats 3 39
+
+specialFloats : [Float]
+specialFloats =
+  [ 0.0, -0.0, 1.0, -1.0, 0.5, 1.5, 2.5, -2.5, 3.0, 1.0e300, -1.0e300, 1.0e-300, 5.0e-324,
+    -5.0e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 1.0 Float./ 0.0, -1.0 Float./ 0.0,
+    0.0 Float./ 0.0, 9.007199254740993e15, 0.1, 0.2, 0.3, 123.456, -7.25 ]
+
+hardNats : [Nat]
+hardNats = [0, 1, 2, 3, 18446744073709551615, 18446744073709551614, 9223372036854775808, 9007199254740993, 4294967296] ++ rand 4 55
+
+hardInts : [Int]
+hardInts = lmap Int.fromRepresentation hardNats
+
+-- the bits, NaNs made equal
+fbits : [Float] -> [Nat]
+fbits xs = lmap (x -> if isNaN x then 0 else Float.toRepresentation x) xs
+
+-- every pair of the hard values, as two lists
+pairs : [a] -> ([a], [a])
+pairs xs = (lfoldl (acc x -> acc ++ lmap (_ -> x) xs) [] xs, lfoldl (acc _ -> acc ++ xs) [] xs)
+
+floatZips : [Text]
+floatZips =
+  (as, bs) = pairs hardFloats
+  n = List.size as
+  run f = ok (Scope.run do try do
+    d = Floats.new n
+    zipWith f d 0 (floatsOf as) 0 (floatsOf bs) 0 n
+    fbits (toList d))
+  check name f g = if run f === run g then [] else [name]
+  check "Float.+" (Float.+) (x y -> x Float.+ y)
+    ++ check "Float.-" (Float.-) (x y -> x Float.- y)
+    ++ check "Float.*" (Float.*) (x y -> x Float.* y)
+    ++ check "Float./" (Float./) (x y -> x Float./ y)
+    ++ check "Float.min" Float.min (x y -> Float.min x y)
+    ++ check "Float.max" Float.max (x y -> Float.max x y)
+
+> floatZips
+
+natZips : [Text]
+natZips =
+  (as, bs) = pairs hardNats
+  n = List.size as
+  run f = ok (Scope.run do try do
+    d = Nats.new n
+    zipWith f d 0 (natsOf as) 0 (natsOf bs) 0 n
+    toList d)
+  check name f g = if run f === run g then [] else [name]
+  check "Nat.+" (Nat.+) (x y -> x Nat.+ y)
+    ++ check "Nat.*" (Nat.*) (x y -> x Nat.* y)
+    ++ check "Nat.drop" Nat.drop (x y -> Nat.drop x y)
+    ++ check "Nat.and" Nat.and (x y -> Nat.and x y)
+    ++ check "Nat.or" Nat.or (x y -> Nat.or x y)
+    ++ check "Nat.xor" Nat.xor (x y -> Nat.xor x y)
+
+> natZips
+
+intZips : [Text]
+intZips =
+  (as, bs) = pairs hardInts
+  n = List.size as
+  run f = ok (Scope.run do try do
+    d = Ints.new n
+    zipWith f d 0 (intsOf as) 0 (intsOf bs) 0 n
+    toList d)
+  check name f g = if run f === run g then [] else [name]
+  check "Int.+" (Int.+) (x y -> x Int.+ y)
+    ++ check "Int.-" (Int.-) (x y -> x Int.- y)
+    ++ check "Int.*" (Int.*) (x y -> x Int.* y)
+    ++ check "Int.and" Int.and (x y -> Int.and x y)
+    ++ check "Int.or" Int.or (x y -> Int.or x y)
+    ++ check "Int.xor" Int.xor (x y -> Int.xor x y)
+
+> intZips
+
+-- a builtin applied to a scalar: the scalar is its first argument
+scalarMaps : [Text]
+scalarMaps =
+  n = List.size hardFloats
+  runF f = ok (Scope.run do try do
+    d = Floats.new n
+    map f d 0 (floatsOf hardFloats) 0 n
+    fbits (toList d))
+  m = List.size hardNats
+  runN f = ok (Scope.run do try do
+    d = Nats.new m
+    map f d 0 (natsOf hardNats) 0 m
+    toList d)
+  checkF name f g = if runF f === runF g then [] else [name]
+  checkN name f g = if runN f === runN g then [] else [name]
+  forF k =
+    checkF "Float.- k" ((Float.-) k) (x -> k Float.- x)
+      ++ checkF "Float./ k" ((Float./) k) (x -> k Float./ x)
+      ++ checkF "Float.* k" ((Float.*) k) (x -> k Float.* x)
+      ++ checkF "Float.min k" (Float.min k) (x -> Float.min k x)
+      ++ checkF "Float.max k" (Float.max k) (x -> Float.max k x)
+  forN k = checkN "Nat.drop k" (Nat.drop k) (x -> Nat.drop k x) ++ checkN "Nat.* k" ((Nat.*) k) (x -> k * x)
+  ks = [0.0, -0.0, 2.0, 0.0 Float./ 0.0, 1.0 Float./ 0.0, 5.0e-324]
+  lfoldl (acc k -> acc ++ forF k) [] ks ++ lfoldl (acc k -> acc ++ forN k) [] [0, 1, 7, 18446744073709551615]
+
+> scalarMaps
+
+conversions : [Text]
+conversions =
+  n = List.size hardNats
+  run f = ok (Scope.run do try do
+    d = Floats.new n
+    map f d 0 (natsOf hardNats) 0 n
+    fbits (toList d))
+  runI f = ok (Scope.run do try do
+    d = Floats.new n
+    map f d 0 (intsOf hardInts) 0 n
+    fbits (toList d))
+  runS f = ok (Scope.run do try do
+    m = List.size hardFloats
+    d = Floats.new m
+    map f d 0 (floatsOf hardFloats) 0 m
+    fbits (toList d))
+  (if run Nat.toFloat === run (x -> Nat.toFloat x) then [] else ["Nat.toFloat"])
+    ++ (if runI Int.toFloat === runI (x -> Int.toFloat x) then [] else ["Int.toFloat"])
+    ++ (if runS Float.sqrt === runS (x -> Float.sqrt x) then [] else ["Float.sqrt"])
+
+> conversions
+
+-- reduce and scan at the lengths that cross every step
+foldsAndScans : [Nat]
+foldsAndScans =
+  lens = range 0 140 ++ [255, 256, 1000, 1027]
+  xs = randFloats 77 1100 ++ hardFloats
+  ns = rand 78 1100
+  sumF n f = ok (Scope.run do try do Float.toRepresentation (reduce f 0.25 (floatsOf xs) 3 n))
+  sumN n f = ok (Scope.run do try do reduce f 9 (natsOf ns) 2 n)
+  scanF n f = ok (Scope.run do try do
+    d = Floats.new n
+    scan f -0.0 d 0 (floatsOf xs) 5 n
+    fbits (toList d))
+  scanN n f = ok (Scope.run do try do
+    d = Nats.new n
+    scan f 3 d 0 (natsOf ns) 1 n
+    toList d)
+  bad n =
+    ok1 = sumF n (Float.+) == sumF n (x y -> x Float.+ y)
+    ok2 = sumN n (Nat.+) == sumN n (x y -> x Nat.+ y)
+    ok3 = sumN n (Nat.*) == sumN n (x y -> x Nat.* y)
+    ok4 = scanF n (Float.+) === scanF n (x y -> x Float.+ y)
+    ok5 = scanN n (Nat.+) === scanN n (x y -> x Nat.+ y)
+    Boolean.not (ok1 && ok2 && ok3 && ok4 && ok5)
+  lfilter bad lens
+
+> foldsAndScans
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + conversions   : [Text]
+  + fbits         : [Float] -> [Nat]
+  + floatZips     : [Text]
+  + foldsAndScans : [Nat]
+  + hardFloats    : [Float]
+  + hardInts      : [Int]
+  + hardNats      : [Nat]
+  + intZips       : [Text]
+  + natZips       : [Text]
+  + ok            : Either Text a -> a
+  + pairs         : [a] -> ([a], [a])
+  + scalarMaps    : [Text]
+  + specialFloats : [Float]
+
+  Run `update` to apply these changes to your codebase.
+
+    48 | > floatZips
+           ⧩
+           []
+
+    66 | > natZips
+           ⧩
+           []
+
+    84 | > intZips
+           ⧩
+           []
+
+    111 | > scalarMaps
+            ⧩
+            []
+
+    133 | > conversions
+            ⧩
+            []
+
+    160 | > foldsAndScans
+            ⧩
+            []
+```

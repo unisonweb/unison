@@ -197,6 +197,7 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Kernels qualified as K
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.Stack hiding (Failure)
@@ -1299,6 +1300,29 @@ foreignCallHelper = \case
   MutablePrimitiveArray_internal_newLike -> mkForeign $ \(a :: P.MPrimArr, n :: Word64) -> do
     k <- P.kind a
     P.new k (fromIntegral n)
+  MutablePrimitiveArray_internal_kernel_map -> mkForeignVals \case
+    [f, dst, d, src, s, n] ->
+      fmap (Right . BoolVal) . join $
+        K.kernelMap f <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
+    vs -> primArity "kernel.map" vs
+  MutablePrimitiveArray_internal_kernel_zipWith -> mkForeignVals \case
+    [f, dst, d, a, ao, b, bo, n] ->
+      fmap (Right . BoolVal) . join $
+        K.kernelZipWith f <$> dv dst <*> dvInt d <*> dv a <*> dvInt ao <*> dv b <*> dvInt bo <*> dvInt n
+    vs -> primArity "kernel.zipWith" vs
+  MutablePrimitiveArray_internal_kernel_reduce -> mkForeignVals \case
+    [f, z, src, s, n] -> do
+      r <- join $ K.kernelReduce f z <$> dv src <*> dvInt s <*> dvInt n
+      -- the result has the type of z, so its tag
+      pure . Right $ case r of
+        Just w -> someVal (Val (fromIntegral w) (getBoxedVal z))
+        Nothing -> noneVal
+    vs -> primArity "kernel.reduce" vs
+  MutablePrimitiveArray_internal_kernel_scan -> mkForeignVals \case
+    [f, z, dst, d, src, s, n] ->
+      fmap (Right . BoolVal) . join $
+        K.kernelScan f z <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
+    vs -> primArity "kernel.scan" vs
   MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
     [name, dst, d, src, s, n] ->
       unitResult $ Ops.checkMap <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n
@@ -3592,6 +3616,9 @@ mkForeignVals f args stk = do
 
 dv :: (ForeignConvention a) => Val -> IO a
 dv = decodeVal
+
+dvInt :: Val -> IO Int
+dvInt v = fromIntegral @Word64 @Int <$> decodeVal v
 
 unitResult :: IO (Ops.Check ()) -> IO (Either Failure Val)
 unitResult m = fmap (const unitValue) <$> (Ops.runCheck =<< m)

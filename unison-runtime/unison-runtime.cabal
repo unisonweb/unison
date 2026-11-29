@@ -191,6 +191,7 @@ library core
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
       Unison.Runtime.PrimArray
+      Unison.Runtime.PrimArray.Kernels
       Unison.Runtime.PrimArray.Ops
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced
@@ -248,6 +249,7 @@ library core
       cbits/jit_llvm.c
       cbits/jit_rt.c
       cbits/bundle.c
+      cbits/numeric/kernels.c
   build-depends:
       asn1-encoding
     , asn1-types
@@ -403,6 +405,7 @@ test-suite runtime-tests
       Unison.Test.Runtime.MCode
       Unison.Test.Runtime.MCode.Serialization
       Unison.Test.Runtime.MCode.Wide
+      Unison.Test.Runtime.Numeric
       Unison.Test.Runtime.Process
       Unison.Test.Runtime.Signal
       Unison.Test.Runtime.Specialize
