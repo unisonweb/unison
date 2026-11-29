@@ -589,16 +589,16 @@ lmap f xs =
   go acc i = if i == List.size xs then acc else go (List.snoc acc (f (at i xs))) (i + 1)
   go [] 0
 
-lfoldl : (b -> a -> b) -> b -> [a] -> b
-lfoldl f z xs =
+lfoldl : b -> (b -> a -> b) -> [a] -> b
+lfoldl z f xs =
   go acc i = if i == List.size xs then acc else go (f acc (at i xs)) (i + 1)
   go z 0
 
 lfilter : (a -> Boolean) -> [a] -> [a]
-lfilter p xs = lfoldl (acc x -> if p x then List.snoc acc x else acc) [] xs
+lfilter p xs = lfoldl [] (acc x -> if p x then List.snoc acc x else acc) xs
 
 lall : (a -> Boolean) -> [a] -> Boolean
-lall p xs = lfoldl (acc x -> if acc then p x else false) true xs
+lall p xs = lfoldl true (acc x -> if acc then p x else false) xs
 
 setAt : Nat -> a -> [a] -> [a]
 setAt i v xs = List.take i xs ++ [v] ++ List.drop (i + 1) xs
@@ -624,8 +624,8 @@ bitsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Bits.fromList xs)
 
 -- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
 -- combined in a fixed tree, then the last elements in order
-reduceModel : (a -> a -> a) -> a -> [a] -> a
-reduceModel f z xs =
+reduceModel : a -> (a -> a -> a) -> [a] -> a
+reduceModel z f xs =
   n = List.size xs
   lanes2 as bs = lmap (j -> f (at j as) (at j bs)) (range 0 8)
   tree k i =
@@ -634,7 +634,7 @@ reduceModel f z xs =
   finish acc i =
     a j = at j acc
     s = f (f (f (a 0) (a 4)) (f (a 2) (a 6))) (f (f (a 1) (a 5)) (f (a 3) (a 7)))
-    lfoldl f s (List.drop i xs)
+    lfoldl s f (List.drop i xs)
   down acc i k =
     if k == 0 then finish acc i
     else if n - i < 8 * k then down acc i (Nat.shiftRight k 1)
@@ -644,8 +644,8 @@ reduceModel f z xs =
 
 -- scan, as numeric.md defines it: each block of 8 by a three-step tree, joined to the running
 -- value; the last elements serially
-scanModel : (a -> a -> a) -> a -> [a] -> [a]
-scanModel f z xs =
+scanModel : a -> (a -> a -> a) -> [a] -> [a]
+scanModel z f xs =
   n = List.size xs
   serial c i out = if i == n then out else
     c' = f c (at i xs)
@@ -666,11 +666,11 @@ scanModel f z xs =
 
 convolveModel : (b -> k -> a -> b) -> b -> [k] -> [a] -> Nat -> [b]
 convolveModel step z ks xs len =
-  lmap (i -> lfoldl (acc t -> step acc (at t ks) (at (i + t) xs)) z (range 0 (List.size ks))) (range 0 len)
+  lmap (i -> lfoldl z (acc t -> step acc (at t ks) (at (i + t) xs)) (range 0 (List.size ks))) (range 0 len)
 
 scatterModel : (a -> b -> a) -> [a] -> [Nat] -> [b] -> [a]
 scatterModel f dst idx src =
-  lfoldl (d i -> setAt (at i idx) (f (at (at i idx) d) (at i src)) d) dst (range 0 (List.size idx))
+  lfoldl dst (d i -> setAt (at i idx) (f (at (at i idx) d) (at i src)) d) (range 0 (List.size idx))
 
 -- a stable insertion sort by a strict order
 sortModel : (a -> a -> Boolean) -> [a] -> [a]
@@ -680,7 +680,7 @@ sortModel lt xs =
            else if lt x (at i sorted) then List.take i sorted ++ [x] ++ List.drop i sorted
            else go (i + 1)
     go 0
-  lfoldl insert [] xs
+  lfoldl [] insert xs
 
 -- numeric.md's float order: -0.0 before +0.0, every NaN equal and after +inf
 isNaN : Float -> Boolean
@@ -846,7 +846,7 @@ use MutablePrimitiveArray foldLeft reduce
 folds : '{g} Either Text (Nat, Nat, Nat)
 folds = do try do
   a = natsOf [1, 2, 3, 4, 5]
-  (foldLeft mix 7 a 0 5, foldLeft mix 7 a 2 0, reduce (Nat.+) 0 a 1 4)
+  (foldLeft 7 mix a 0 5, foldLeft 7 mix a 2 0, reduce 0 (Nat.+) a 1 4)
 
 > Scope.run folds
 
@@ -857,8 +857,8 @@ reduceAgrees = do try do
   xs = rand 42 2060
   a = natsOf xs
   lfilter (n ->
-    Boolean.not ((reduce mix 7 a 5 n == reduceModel mix 7 (List.take n (List.drop 5 xs)))
-                 && (foldLeft mix 7 a 5 n == lfoldl mix 7 (List.take n (List.drop 5 xs))))) lens
+    Boolean.not ((reduce 7 mix a 5 n == reduceModel 7 mix (List.take n (List.drop 5 xs)))
+                 && (foldLeft 7 mix a 5 n == lfoldl 7 mix (List.take n (List.drop 5 xs))))) lens
 
 > Scope.run reduceAgrees
 
@@ -867,9 +867,9 @@ floatSums : '{g} Either Text (Boolean, Nat, Nat)
 floatSums = do try do
   xs = randFloats 7 1000
   a = floatsOf xs
-  ( Float.eq (reduce (Float.+) -0.0 a 0 1000) (reduceModel (Float.+) -0.0 xs),
-    Float.toRepresentation (reduce (Float.+) -0.0 a 0 0),
-    Float.toRepresentation (reduce (Float.+) -0.0 (floatsOf [-0.0, -0.0]) 0 2) )
+  ( Float.eq (reduce -0.0 (Float.+) a 0 1000) (reduceModel -0.0 (Float.+) xs),
+    Float.toRepresentation (reduce -0.0 (Float.+) a 0 0),
+    Float.toRepresentation (reduce -0.0 (Float.+) (floatsOf [-0.0, -0.0]) 0 2) )
 
 > Scope.run floatSums
 ```
@@ -909,9 +909,9 @@ scans : '{g} Either Text ([Nat], [Nat])
 scans = do try do
   a = natsOf (range 1 11)
   d = Nats.new 10
-  scan (Nat.+) 0 d 0 a 0 10
+  scan 0 (Nat.+) d 0 a 0 10
   -- exactly in place
-  scan (Nat.+) 100 a 0 a 0 10
+  scan 100 (Nat.+) a 0 a 0 10
   (toList d, toList a)
 
 > Scope.run scans
@@ -921,8 +921,8 @@ scanAgrees = do try do
   xs = rand 9 300
   bad n =
     d = Nats.new n
-    scan mix 7 d 0 (natsOf xs) 3 n
-    Boolean.not (toList d === scanModel mix 7 (List.take n (List.drop 3 xs)))
+    scan 7 mix d 0 (natsOf xs) 3 n
+    Boolean.not (toList d === scanModel 7 mix (List.take n (List.drop 3 xs)))
   lfilter bad (range 0 120 ++ [255, 256, 290])
 
 > Scope.run scanAgrees
@@ -1280,10 +1280,10 @@ refusals = do
     run (a -> map (x -> x) a 1 a 0 4),
     -- exactly in place is allowed
     run (a -> map (x -> x * 2) a 0 a 0 6),
-    run (a -> scan (Nat.+) 0 a 2 a 0 3),
+    run (a -> scan 0 (Nat.+) a 2 a 0 3),
     -- out of range
     run (a -> map (x -> x) a 4 a 0 3),
-    run (a -> ignore (reduce (Nat.+) 0 a 2 5)),
+    run (a -> ignore (reduce 0 (Nat.+) a 2 5)),
     -- an index out of range: nothing is written
     run (a -> scatterWith (Nat.+) a 0 3 (natsOf [9, 9]) 0 (natsOf [0, 3]) 0 2),
     run (a -> gather a 0 (natsOf [7, 8]) 0 2 (natsOf [1, 0, 2]) 0 3),
@@ -1373,7 +1373,7 @@ fbits xs = lmap (x -> if isNaN x then 0 else Float.toRepresentation x) xs
 
 -- every pair of the hard values, as two lists
 pairs : [a] -> ([a], [a])
-pairs xs = (lfoldl (acc x -> acc ++ lmap (_ -> x) xs) [] xs, lfoldl (acc _ -> acc ++ xs) [] xs)
+pairs xs = (lfoldl [] (acc x -> acc ++ lmap (_ -> x) xs) xs, lfoldl [] (acc _ -> acc ++ xs) xs)
 
 floatZips : [Text]
 floatZips =
@@ -1452,7 +1452,7 @@ scalarMaps =
       ++ checkF "Float.max k" (Float.max k) (x -> Float.max k x)
   forN k = checkN "Nat.drop k" (Nat.drop k) (x -> Nat.drop k x) ++ checkN "Nat.* k" ((Nat.*) k) (x -> k * x)
   ks = [0.0, -0.0, 2.0, 0.0 Float./ 0.0, 1.0 Float./ 0.0, 5.0e-324]
-  lfoldl (acc k -> acc ++ forF k) [] ks ++ lfoldl (acc k -> acc ++ forN k) [] [0, 1, 7, 18446744073709551615]
+  lfoldl [] (acc k -> acc ++ forF k) ks ++ lfoldl [] (acc k -> acc ++ forN k) [0, 1, 7, 18446744073709551615]
 
 > scalarMaps
 
@@ -1484,15 +1484,15 @@ foldsAndScans =
   lens = range 0 140 ++ [255, 256, 1000, 1027]
   xs = randFloats 77 1100 ++ hardFloats
   ns = rand 78 1100
-  sumF n f = ok (Scope.run do try do Float.toRepresentation (reduce f 0.25 (floatsOf xs) 3 n))
-  sumN n f = ok (Scope.run do try do reduce f 9 (natsOf ns) 2 n)
+  sumF n f = ok (Scope.run do try do Float.toRepresentation (reduce 0.25 f (floatsOf xs) 3 n))
+  sumN n f = ok (Scope.run do try do reduce 9 f (natsOf ns) 2 n)
   scanF n f = ok (Scope.run do try do
     d = Floats.new n
-    scan f -0.0 d 0 (floatsOf xs) 5 n
+    scan -0.0 f d 0 (floatsOf xs) 5 n
     fbits (toList d))
   scanN n f = ok (Scope.run do try do
     d = Nats.new n
-    scan f 3 d 0 (natsOf ns) 1 n
+    scan 3 f d 0 (natsOf ns) 1 n
     toList d)
   bad n =
     ok1 = sumF n (Float.+) == sumF n (x y -> x Float.+ y)

@@ -41,13 +41,13 @@ foreign import ccall unsafe "unison_numeric_scan_add_f64"
   c_scan_add_f64 ::
     MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO ()
 
--- | @reduce Float.+ z@ over @src[sOff] .. src[sOff + len - 1]@, in the
+-- | @reduce z Float.+@ over @src[sOff] .. src[sOff + len - 1]@, in the
 -- tree order of numeric.md.
 reduceAddF64 :: MPrimArr -> Int -> Int -> Double -> IO Double
 reduceAddF64 (MPrimArr (MutableByteArray a)) off n z =
   c_reduce_add_f64 a (fromIntegral off) (fromIntegral n) z
 
--- | @scan Float.+ z dst dOff src sOff len@, in the block order of
+-- | @scan z Float.+ dst dOff src sOff len@, in the block order of
 -- numeric.md.
 scanAddF64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Double -> IO ()
 scanAddF64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
@@ -207,9 +207,9 @@ kernelZipWith f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByt
     named (Fn name) = Just name
     named _ = Nothing
 
--- | reduce f z src sOff len: the result's word, if a kernel ran
+-- | reduce z f src sOff len: the result's word, if a kernel ran
 kernelReduce :: Val -> Val -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
-kernelReduce f (Val zu _) src@(MPrimArr (MutableByteArray s)) off n
+kernelReduce (Val zu _) f src@(MPrimArr (MutableByteArray s)) off n
   | not kernelsOn = pure Nothing
   | otherwise = do
       k <- P.kind src
@@ -225,9 +225,9 @@ kernelReduce f (Val zu _) src@(MPrimArr (MutableByteArray s)) off n
               Just . (* (z ^ (8 :: Int))) <$> c_product_u64 s (i64 off) (i64 n)
         _ -> pure Nothing
 
--- | scan f z dst dOff src sOff len
+-- | scan z f dst dOff src sOff len
 kernelScan :: Val -> Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
-kernelScan f (Val zu _) dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
+kernelScan (Val zu _) f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
   | not kernelsOn = pure False
   | otherwise = do
       ks <- kinds [dst, src]

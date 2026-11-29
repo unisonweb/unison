@@ -298,20 +298,20 @@ filterIndicesL = lam 8 \[p, dst, d, src, s, n, i, k] ->
       )
       (tailB (loopName "filter.indices") [p, dst, d, src, s', n', i', k])
 
--- foldLeft f z src sOff len
+-- foldLeft z f src sOff len
 foldLeftE, foldLeftL :: SuperNormal Reference Symbol
-foldLeftE = lam 5 \[f, z, src, s, n] -> do
+foldLeftE = lam 5 \[z, f, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_slice (mpa "foldLeft") [src, s, n]
-  tailB (loopName "foldLeft") [f, z, src, s, n]
-foldLeftL = lam 5 \[f, acc, src, s, n] ->
+  tailB (loopName "foldLeft") [z, f, src, s, n]
+foldLeftL = lam 5 \[acc, f, src, s, n] ->
   ifZero n (ret acc) do
     x <- rd src s
     acc' <- call f [acc, x]
     s' <- inc s
     n' <- dec n
-    tailB (loopName "foldLeft") [f, acc', src, s', n']
+    tailB (loopName "foldLeft") [acc', f, src, s', n']
 
--- reduce f z src sOff len, in the order of numeric.md's "The order of
+-- reduce z f src sOff len, in the order of numeric.md's "The order of
 -- reduce": eight lane accumulators, rounds of tree(16), a step-down
 -- through tree(8) .. tree(1), the lanes combined in a fixed tree, then the
 -- last elements one at a time. Lane j of tree(k, i) only reads elements
@@ -321,9 +321,9 @@ foldLeftL = lam 5 \[f, acc, src, s, n] ->
 -- eight arguments: with eight more arguments the loops crashed under the
 -- JIT's register workers (2026-11-29, see docs/design/numerics/plan.md).
 reduceE, reduceRounds, reduceDown, reduceTree :: SuperNormal Reference Symbol
-reduceE = lam 5 \[f, z, src, s, n] -> do
+reduceE = lam 5 \[z, f, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_slice (mpa "reduce") [src, s, n]
-  r <- fop MutablePrimitiveArray_internal_kernel_reduce [f, z, src, s, n]
+  r <- fop MutablePrimitiveArray_internal_kernel_reduce [z, f, src, s, n]
   v <- var
   generic <- block do
     eight <- nat 8
@@ -371,7 +371,7 @@ reduceDown = lam 6 \[f, acc, src, i, n, k0] -> do
         l <- call f [x04, x26]
         r <- call f [x15, x37]
         sacc <- call f [l, r]
-        tailB (loopName "foldLeft") [f, sacc, src, i, n]
+        tailB (loopName "foldLeft") [sacc, f, src, i, n]
     )
     ( do
         three <- nat 3
@@ -419,21 +419,21 @@ lanes f acc src k i =
     )
     [0 :: Word64 .. 7]
 
--- scan f z dst dOff src sOff len, in the order of numeric.md's "The order
+-- scan z f dst dOff src sOff len, in the order of numeric.md's "The order
 -- of scan": each block of 8 scanned by a three-step tree, then joined to
 -- the running value c; the last elements serially.
 scanE, scanL, scanTail :: SuperNormal Reference Symbol
-scanE = lam 7 \[f, z, dst, d, src, s, n] -> do
+scanE = lam 7 \[z, f, dst, d, src, s, n] -> do
   check MutablePrimitiveArray_internal_check_map (mpa "scan") [dst, d, src, s, n]
-  done <- fop MutablePrimitiveArray_internal_kernel_scan [f, z, dst, d, src, s, n]
-  ifTrue done unit (tailB (loopName "scan") [f, z, dst, d, src, s, n])
--- loop f c dst d src s n
-scanL = lam 7 \[f, c, dst, d, src, s, n] -> do
+  done <- fop MutablePrimitiveArray_internal_kernel_scan [z, f, dst, d, src, s, n]
+  ifTrue done unit (tailB (loopName "scan") [z, f, dst, d, src, s, n])
+-- loop c f dst d src s n
+scanL = lam 7 \[c, f, dst, d, src, s, n] -> do
   eight <- nat 8
   lt <- cmp LESN [n, eight]
   ifTrue
     lt
-    (tailB (loopName "scan.tail") [f, c, dst, d, src, s, n])
+    (tailB (loopName "scan.tail") [c, f, dst, d, src, s, n])
     ( do
         -- the block, read whole before anything is written
         p0 <- mapM (\j -> (if j == 0 then pure s else addK s j) >>= rd src) [0 .. 7 :: Word64]
@@ -461,10 +461,10 @@ scanL = lam 7 \[f, c, dst, d, src, s, n] -> do
         d' <- add d eight
         s' <- add s eight
         n' <- prim SUBN [n, eight]
-        tailB (loopName "scan") [f, outs !! 7, dst, d', src, s', n']
+        tailB (loopName "scan") [outs !! 7, f, dst, d', src, s', n']
     )
--- tail f c dst d src s n: c = f(c, x[s]), written at d
-scanTail = lam 7 \[f, c, dst, d, src, s, n] ->
+-- tail c f dst d src s n: c = f(c, x[s]), written at d
+scanTail = lam 7 \[c, f, dst, d, src, s, n] ->
   ifZero n unit do
     x <- rd src s
     c' <- call f [c, x]
@@ -472,7 +472,7 @@ scanTail = lam 7 \[f, c, dst, d, src, s, n] ->
     d' <- inc d
     s' <- inc s
     n' <- dec n
-    tailB (loopName "scan.tail") [f, c', dst, d', src, s', n']
+    tailB (loopName "scan.tail") [c', f, dst, d', src, s', n']
 
 -- convolve step z dst dOff kernel kOff kLen x xOff len
 convolveE, convolveL, convolveTaps :: SuperNormal Reference Symbol

@@ -6,6 +6,55 @@ the semantics right everywhere; the later ones only make things faster. Since a 
 function must return the generic loop's bits, every speedup is checked against the slow path
 that came before it.
 
+## Status
+
+As of 2026-11-29:
+
+- **M1 is done** (`33a5d3c99`, `6c9f47355`): the types, the basic operations, `Float.mulAdd`,
+  values that compare, hash, print, decompile and serialize. Representation as below, in
+  `Unison.Runtime.PrimArray`.
+- **M2 is done** (`f5fe6264e`): every operation in numeric.md, generic only. The higher-order
+  ones are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
+  (`Unison.Runtime.PrimArray.Ops`), element at a time, the sort a stable `sortBy` on the
+  order's keys (not yet the radix sort).
+- **Testing so far** is `unison-src/transcripts/idempotent/numeric-arrays.md`, run with the
+  JIT off and on: known answers, and every loop against a model over lists written in Unison
+  from numeric.md's definitions, with a function that is neither associative nor commutative
+  at every length that crosses a step of `reduce` and `scan`. The Haskell reference model of
+  M0 is not written yet; it is needed first for M3's kernels.
+- **Not started:** M0's Haskell model and the C reference kernels, M3 onwards.
+
+Additions to numeric.md's API, and deviations:
+
+- `PrimitiveArray.Floats.fromList` (and `Ints`, `Nats`, `Bits`), `PrimitiveArray.toList` and
+  `PrimitiveArray.size`. Decompiling a `PrimitiveArray` value needs a term that builds one,
+  and tests need a way in and out.
+- Helper builtins under `MutablePrimitiveArray.internal.*` (the loops, the unchecked element
+  access, the argument checks). They have no type in parser-typechecker, so no user code can
+  name them. To make this possible, builtin code may now call builtins: the builtin
+  combinators are emitted with the numbering of builtins (`Machine.Types`, `Standalone`).
+
+Findings that need a decision or a fix elsewhere:
+
+- **Ability inference and the `{g}` constructors.** `new`, `thaw` and `unsafeThaw` have a `g`
+  that appears only in the result (`Nat ->{g} MPA g Float`). The typechecker solves such a
+  `g` as `{}`, so `natsOf : [Nat] ->{g} MutablePrimitiveArray {g} Nat` does not check, and an
+  unannotated helper gets `MutablePrimitiveArray {} Nat`. The operations still work at
+  `g = {}`, but the scope no longer keeps an array from escaping. `MutableArray` has the same
+  shape of problem and avoids it with monomorphic constructors (`IO.array`, `Scope.array`).
+  Options: the same here (`IO.primitiveArray.Floats.new`, `Scope.primitiveArray.Floats.new`
+  or similar), or a fix in the typechecker.
+- **A crash in the JIT's register workers.** The first `reduce` kept its eight lane
+  accumulators as eight more arguments of its loops (12 and 13 arguments). Under
+  `UNISON_JIT=on` (not `eager`), after the `map` and `filter` sections had compiled, the
+  transcript died with a segfault in generated code: a byte write to an address that was one
+  of the test's random Nats, as if a write barrier ran on an unboxed word.
+  `UNISON_JIT_DISABLE=worker` made it go away, and so did keeping the accumulators in a
+  scratch array (what the loops do now, at most 6 arguments). A Unison function of the same
+  shape and arity did not crash, so the trigger is not just the arity; the repro is the
+  transcript at `f5fe6264e` with `reduce` reverted to the eight-argument loops. Worth
+  finding: user code with many arguments may hit it too.
+
 ## Principles
 
 - **Semantics first, speed second.** M1 and M2 give the whole API, correct and slow. Every
@@ -223,7 +272,7 @@ the golden hash agrees everywhere.
 
 ### M4: Recognizing builtins at call sites
 
-`MPA.map Float.+`, `MPA.reduce Float.+ -0.0`, `MPA.map (Float.* 2.0)` and similar calls
+`MPA.map Float.+`, `MPA.reduce -0.0 Float.+`, `MPA.map (Float.* 2.0)` and similar calls
 are rewritten to kernel calls in the intermediate code.
 
 - **A pass in `ANF/Optimize.hs`** that rewrites an operation applied to a known builtin,
@@ -251,7 +300,7 @@ Tests:
   on.
 
 **Done when:** builtin conformance passes for the whole table on all targets, and
-`reduce Float.+ -0.0` runs within 2× of the C reference kernel under the JIT.
+`reduce -0.0 Float.+` runs within 2× of the C reference kernel under the JIT.
 
 ### M5: Recognizing closures at run time
 
@@ -319,8 +368,8 @@ Tuning, with a benchmark record for each change in
 `unison-runtime/src/Unison/Runtime/JIT/benchmarks/` (the existing convention).
 
 - **Targets from numeric.md:**
-  - `reduce Float.+` at the load limit (0.052 ns per element in cache on an M1);
-  - `scan Float.+` at about 0.22 ns per element;
+  - `reduce -0.0 Float.+` at the load limit (0.052 ns per element in cache on an M1);
+  - `scan -0.0 Float.+` at about 0.22 ns per element;
   - elementwise kernels at load and store bandwidth;
   - lambda passes 1.3 to 1.7× a fused loop in cache, and equal to it beyond cache.
 - **ISA-specific work only where measurements call for it:** AVX-512 `vcompresspd` for

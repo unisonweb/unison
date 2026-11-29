@@ -798,11 +798,11 @@ builtinsSrc =
     B "MutablePrimitiveArray.filter.indices" . forall2 "g" "a" $ \g a ->
       (a --> boolean) --> mprimarrayt g nat --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
     B "MutablePrimitiveArray.foldLeft" . forall3 "g" "a" "b" $ \g a b ->
-      (b --> a --> b) --> b --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] b,
+      b --> (b --> a --> b) --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] b,
     B "MutablePrimitiveArray.reduce" . forall2 "g" "a" $ \g a ->
-      (a --> a --> a) --> a --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] a,
+      a --> (a --> a --> a) --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] a,
     B "MutablePrimitiveArray.scan" . forall2 "g" "a" $ \g a ->
-      (a --> a --> a) --> a --> mprimarrayt g a --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+      a --> (a --> a --> a) --> mprimarrayt g a --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.convolve" . forall4 "g" "a" "b" "k" $ \g a b k ->
       (b --> k --> a --> b) --> b --> mprimarrayt g b --> nat --> mprimarrayt g k --> nat --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.scatterWith" . forall3 "g" "a" "b" $ \g a b ->

@@ -54,7 +54,7 @@ static inline void st(double *p, v8 v) { memcpy(p, &v, 64); }
 static inline v8 bc(double c) { return (v8){c, c, c, c, c, c, c, c}; }
 
 // ---------------------------------------------------------------------------
-// reduce Float.+ z: numeric.md, "The order of reduce"
+// reduce z Float.+: numeric.md, "The order of reduce"
 
 // Trees over 1, 2, 4, ... consecutive vectors, added lane by lane: tree(2k,
 // i) = tree(k, i) + tree(k, i + 8k). Each is the sum of its two halves, so
@@ -91,7 +91,7 @@ double unison_numeric_reduce_add_f64(const uint8_t *arr, int64_t off, int64_t n,
 }
 
 // ---------------------------------------------------------------------------
-// scan Float.+ z: numeric.md, "The order of scan"
+// scan z Float.+: numeric.md, "The order of scan"
 //
 // The kernel adds -0.0 in the lanes a step leaves unchanged, which is
 // exact, and adds c on the right, which gives the same bits since addition

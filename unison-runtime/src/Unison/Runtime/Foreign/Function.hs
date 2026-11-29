@@ -1311,17 +1311,17 @@ foreignCallHelper = \case
         K.kernelZipWith f <$> dv dst <*> dvInt d <*> dv a <*> dvInt ao <*> dv b <*> dvInt bo <*> dvInt n
     vs -> primArity "kernel.zipWith" vs
   MutablePrimitiveArray_internal_kernel_reduce -> mkForeignVals \case
-    [f, z, src, s, n] -> do
-      r <- join $ K.kernelReduce f z <$> dv src <*> dvInt s <*> dvInt n
+    [z, f, src, s, n] -> do
+      r <- join $ K.kernelReduce z f <$> dv src <*> dvInt s <*> dvInt n
       -- the result has the type of z, so its tag
       pure . Right $ case r of
         Just w -> someVal (Val (fromIntegral w) (getBoxedVal z))
         Nothing -> noneVal
     vs -> primArity "kernel.reduce" vs
   MutablePrimitiveArray_internal_kernel_scan -> mkForeignVals \case
-    [f, z, dst, d, src, s, n] ->
+    [z, f, dst, d, src, s, n] ->
       fmap (Right . BoolVal) . join $
-        K.kernelScan f z <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
+        K.kernelScan z f <$> dv dst <*> dvInt d <*> dv src <*> dvInt s <*> dvInt n
     vs -> primArity "kernel.scan" vs
   MutablePrimitiveArray_internal_check_map -> mkForeignVals \case
     [name, dst, d, src, s, n] ->
