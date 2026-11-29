@@ -9,6 +9,7 @@ import Data.IORef qualified as IORef
 import Data.Map.Strict qualified as M
 import Data.Set qualified as S
 import Data.Word
+import GHC.Float.RealFracMethods (double2Int)
 import Unison.Prelude hiding (Text)
 import Unison.Reference (Reference)
 import Unison.Referent (Referent, toShortHash, pattern Ref)
@@ -269,7 +270,7 @@ truncateSat d
   | isNaN d = 0
   | d >= 9.223372036854775808e18 = maxBound
   | d < -9.223372036854775808e18 = minBound
-  | otherwise = truncate d
+  | otherwise = double2Int d
 
 ceilingSat :: Double -> Int
 ceilingSat d = let n = truncateSat d in if d - fromIntegral n > 0 then n + 1 else n
