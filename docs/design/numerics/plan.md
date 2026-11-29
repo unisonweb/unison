@@ -8,40 +8,75 @@ that came before it.
 
 ## Status
 
-As of 2026-11-29:
+As of 2026-11-29, every milestone has a working version; what is left is listed at the end
+of this section.
 
-- **Not started:** M6 (compiling lambdas), dispatch by CPU, kernels for the float to int
-  conversions, `scatterWith` and `convolve`.
 - **M0 is done** (`00e0f9a1a`): numeric.md's reference kernels for `reduce` and `scan` of
-  `Float.+` in `cbits/numeric/kernels.c`, checked bit for bit against a Haskell reference
-  model (`Unison.Test.Runtime.Numeric`) at every length to 3000 and each offset.
+  `Float.+` in `cbits/numeric`, checked bit for bit against a Haskell reference model
+  (`Unison.Test.Runtime.Numeric`) at every length to 3000 and each offset.
 - **M1 is done** (`33a5d3c99`, `6c9f47355`): the types, the basic operations, `Float.mulAdd`,
   values that compare, hash, print, decompile and serialize. Representation as below, in
   `Unison.Runtime.PrimArray`.
-- **M2 is done** (`f5fe6264e`): every operation in numeric.md, generic only. The higher-order
-  ones are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
-  (`Unison.Runtime.PrimArray.Ops`), element at a time, the sort a stable `sortBy` on the
-  order's keys (not yet the radix sort).
-- **M3 and M5 are well along.** A function is recognized from the closure when the operation
-  is called (M5's mechanism, which also covers M4's literal arguments): a builtin alone or
-  applied to one scalar. Kernels: elementwise `Float` `+ - * / min max`, `Nat` and `Int`
-  arithmetic and bit operations, `Float.sqrt`, `Int.toFloat` and `Nat.toFloat`; comparisons
-  into `Bits`; `reduce` in the defined tree for every recognized combining builtin; `scan`
+- **M2 is done** (`f5fe6264e`): every operation in numeric.md, generic. The higher-order ones
+  are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
+  (`Unison.Runtime.PrimArray.Ops`).
+- **M3 is done.** Kernels (`cbits/numeric/kernels.c`, `vector.inc`) for every numeric builtin
+  that has a vector or C form: `Float` arithmetic, `min`, `max`, `abs`, `sqrt`, `pow`,
+  `logBase` and the libm functions; `Nat` and `Int` arithmetic, division and `mod`, shifts,
+  bit operations, `negate`, `signum`, `increment`, `complement`, `popCount`, leading and
+  trailing zeros, `truncate0`, `isEven`, `isOdd`; every conversion and representation;
+  comparisons into `Bits`; `reduce` in the defined tree for every combining builtin; `scan`
   of `Float.+`, `Nat.+` and `Int.+`; `zipWith3 Float.mulAdd`; `filter` by a comparison with a
-  scalar; `compress`, `gather` and `gatherOr`; the sorting family as a stable radix sort. All
-  plain C, compiled once for the build's baseline target (no dispatch by CPU yet).
-  `UNISON_OPTIMIZATIONS=-kernels` turns recognition off. One foreign call per operation
-  checks the arguments and runs the kernel (about 230 ns).
+  scalar; `scatterWith` of the combining builtins; `compress`, `gather`, `gatherOr` and the
+  index check; the sorting family as a stable radix sort with 11-bit digits. An operation
+  that can fail (a division by zero, a shift by 2^63 or more) checks its operands first and
+  leaves a failing call to the generic loop, which raises where it would have.
+- **Dispatch by CPU is done for x86-64** (`0058cce93`): the kernels that vectorize are
+  compiled for AVX-512, for AVX2 with FMA and for the baseline, and each call goes to the
+  CPU's copy; `UNISON_NUMERIC_ISA=base` or `avx2` caps it. Checked by cross-compiling (each
+  copy uses its own registers); run only in CI, since this machine is arm64.
+- **M4 and M5:** a function is recognized from the closure when the operation is called,
+  which covers literal arguments too, so there is no call-site pass: a builtin alone or
+  applied to one scalar. `UNISON_OPTIMIZATIONS=-kernels` turns all of it off. One foreign
+  call per operation checks the arguments and runs the kernel (about 230 ns).
+- **M6 is done** (`aa41c23fb`, `334b8f25f`), in `Unison.Runtime.PrimArray.Lambda`: a lambda
+  given to `map`, `zipWith`, `zipWith3`, `filter`, `convolve` or `scatterWith` whose body is
+  a straight line of numeric builtins (and comparisons and `Boolean.not`, giving a Boolean)
+  over its arguments, literals and captured numbers runs as passes over blocks of 1,024
+  elements. The plan is read from the closure's own code: a partial application carries
+  its combinator's MCode, a straight line of `Prim1`, `Prim2` and `Lit` instructions ending
+  in a `Yield`, so no runtime access to the code cache was needed. `scatterWith` takes plain
+  scatter (`_ x -> x`) and `old x -> old op x`.
 - **JIT:** packed array `size`, `read` and `write` are generated inline, so the generic loops
-  run natively (3.6 to 12 ns per element). Numbers in
+  run natively (4 to 6 ns per element for map and zipWith).
+- **Speed** (Apple M6, 100,000 elements, ns per element): kernels 0.06 (reduce) to 0.2 (scan);
+  compiled lambdas 0.24 to 0.6 for one to two steps, filter and a 5-tap convolve 1.7; sort
+  8.5. Against 130 for the generic loop interpreted. In
   `unison-runtime/src/Unison/Runtime/JIT/benchmarks/2026-11-29-numeric-arrays.md`.
+- **Float to int conversions saturate** in the interpreter too (`9632a2144`), as numeric.md
+  says and as the JIT's `fptosi.sat` already did; they went through `Integer` and kept the
+  low 64 bits, so interpreter and JIT disagreed out of range.
 - **Testing:** `unison-src/transcripts/idempotent/numeric-arrays.md` gives the same output
-  with the JIT off, with it on, and with kernels off (all three run by
-  `scripts/proofs/transcripts.sh`). The runtime tests check the C reduce, scan and sorting
-  kernels against Haskell references. It compares every loop with a model over
-  lists written in Unison from numeric.md, and every recognized builtin with the same function
-  wrapped in a lambda, on inputs with the hard values.
+  with the JIT off, with it on, with kernels off and, on x86-64, under each instruction set
+  cap (all run by `scripts/proofs/transcripts.sh`). It compares every operation with a
+  model over lists written in Unison from numeric.md, and every recognized builtin and
+  compiled lambda with a loop written over `read` and `write`, on inputs with the hard
+  values. The runtime tests check the C reduce, scan and sorting kernels against Haskell
+  references.
 - `foldLeft`, `reduce` and `scan` take the seed before the function (`9b4f80fc9`).
+
+Left to do:
+
+- **Plans are not cached.** numeric.md says a lambda's plan is made once, keyed by its code;
+  here it is made on each call from the closure (a walk over a few instructions). Liveness
+  is simpler too: each step has its own scratch block.
+- **No call-site rewriting,** so `ir.optimized` doesn't show kernel calls; recognition at run
+  time covers the same cases.
+- **Scatter is scalar on every target** (numeric.md's AVX-512 conflict detection is not used),
+  and `compress`, `gather` and the sort are plain C.
+- **No SVE or other arm64 variants;** NEON is the only arm64 copy.
+- **A Haskell entry point for each kernel,** for tests of every kernel at every length and
+  ISA level from the runtime suite, beyond what the transcript checks.
 
 Additions to numeric.md's API, and deviations:
 

@@ -89,23 +89,40 @@ handScale d a n =
     go (i + 1)
   go 0
 
+-- a function the compiler can't see through: lambdas calling it run the generic loop
+opaque : Float -> Float
+opaque x = x
+
 rows : Nat ->{IO, Exception} [(Text, Nat, Nat)]
 rows n =
-  use MutablePrimitiveArray reduce foldLeft map zipWith scan
+  use MutablePrimitiveArray reduce foldLeft map zipWith scan convolve filter scatterWith
   a = floats n
   b = floats n
   d = MutablePrimitiveArray.Floats.new n
+  is = MutablePrimitiveArray.Ints.new n
+  ks = floats 5
+  idx = MutablePrimitiveArray.Nats.new n
+  _ = map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) idx 0 a 0 n
+  c = 3.0
   [ bench "reduce Float.+, kernel" n do sink (reduce -0.0 (Float.+) a 0 n),
-    bench "reduce Float.+, generic" n do sink (reduce -0.0 (x y -> x Float.+ y) a 0 n),
+    bench "reduce Float.+, generic" n do sink (reduce -0.0 (x y -> opaque x Float.+ y) a 0 n),
     bench "foldLeft Float.+, generic" n do sink (foldLeft 0.0 (Float.+) a 0 n),
     bench "sum, by hand" n do sink (handSum a n),
     bench "map (2.0 *), kernel" n do map ((Float.*) 2.0) d 0 a 0 n,
-    bench "map (2.0 *), generic" n do map (x -> 2.0 Float.* x) d 0 a 0 n,
+    bench "map (x -> 2.0 * x), compiled" n do map (x -> 2.0 Float.* x) d 0 a 0 n,
+    bench "map (x -> 2.0 * x + c), compiled" n do map (x -> 2.0 Float.* x Float.+ c) d 0 a 0 n,
+    bench "map (2.0 *), generic" n do map (x -> 2.0 Float.* opaque x) d 0 a 0 n,
     bench "map (2.0 *), by hand" n do handScale d a n,
+    bench "map Float.truncate, kernel" n do map Float.truncate is 0 a 0 n,
     bench "zipWith Float.+, kernel" n do zipWith (Float.+) d 0 a 0 b 0 n,
-    bench "zipWith Float.+, generic" n do zipWith (x y -> x Float.+ y) d 0 a 0 b 0 n,
+    bench "zipWith (x y -> x * y + c), compiled" n do zipWith (x y -> x Float.* y Float.+ c) d 0 a 0 b 0 n,
+    bench "zipWith Float.+, generic" n do zipWith (x y -> opaque x Float.+ y) d 0 a 0 b 0 n,
     bench "scan Float.+, kernel" n do scan -0.0 (Float.+) d 0 a 0 n,
-    bench "scan Float.+, generic" n do scan -0.0 (x y -> x Float.+ y) d 0 a 0 n,
+    bench "scan Float.+, generic" n do scan -0.0 (x y -> opaque x Float.+ y) d 0 a 0 n,
+    bench "filter (x -> x < c), compiled" n do sink (filter (x -> Float.lt x c) d 0 a 0 n),
+    bench "convolve mulAdd 5 taps, compiled" n do convolve (acc k x -> Float.mulAdd k x acc) 0.0 d 0 ks 0 5 a 0 (n Nat.- 4),
+    bench "convolve mulAdd 5 taps, generic" n do convolve (acc k x -> Float.mulAdd k (opaque x) acc) 0.0 d 0 ks 0 5 a 0 (n Nat.- 4),
+    bench "scatterWith Float.+ into 64, kernel" n do scatterWith (Float.+) d 0 64 a 0 idx 0 n,
     bench "sort Floats" n do MutablePrimitiveArray.Floats.sort d 0 a 0 n ]
 
 main : '{IO, Exception} [(Text, Nat, Nat)]

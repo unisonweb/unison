@@ -62,3 +62,33 @@ sort over 64-bit keys, eight byte passes, a pass skipped when every key shares i
 
 30 times faster. Random float keys use all eight bytes, so every pass runs; 11-bit digits
 (six passes) would be the next step.
+
+## Compiled lambdas, more kernels, 11-bit digits
+
+At `334b8f25f`: compiled lambdas (M6), the conversion and scatter kernels, and the radix sort
+with 11-bit digits. Same machine and build settings, nanoseconds per element at 100,000
+elements (1,000 in brackets). "Generic" rows now pass a lambda that calls a user function, since
+a lambda like `x -> 2.0 * x` is compiled.
+
+| Operation | `jit=off` | `jit=on` |
+| --- | --- | --- |
+| map `(Float.*) 2.0`, kernel | 0.12 (0.37) | 0.12 (0.43) |
+| map `x -> 2.0 * x`, compiled | 0.24 (0.92) | 0.24 (1.0) |
+| map `x -> 2.0 * x + c`, compiled | 0.51 (1.4) | 0.50 (1.5) |
+| map, generic | 131 | 4.3 |
+| map `Float.truncate`, kernel | 0.42 (0.61) | 0.43 (0.65) |
+| zipWith `x y -> x * y + c`, compiled | 0.59 (1.5) | 0.59 (1.6) |
+| zipWith, generic | 133 | 5.7 |
+| filter `x -> x < c`, compiled | 1.7 (2.3) | 1.7 (2.6) |
+| convolve `acc k x -> Float.mulAdd k x acc`, 5 taps, compiled | 1.7 (2.6) | 1.7 (2.9) |
+| convolve, generic | 815 | 654 |
+| scatterWith `Float.+` into 64 bins, kernel | 0.44 (0.65) | 0.45 (0.71) |
+| sort Floats | 8.5 (12.0) | 8.5 (12.1) |
+
+- **A compiled lambda costs about one pass per step.** `x -> 2.0 * x + c` is two passes and
+  runs at about twice the single kernel's time; numeric.md expected 1.3 to 1.7 times in cache.
+  Planning the lambda on every call is part of the 1,000-element numbers.
+- **Against the generic loop** a compiled lambda is 500 times faster interpreted and 10 to 20
+  times faster with the JIT; convolve, whose generic loop calls the step through `call` per
+  tap, gains 400 times.
+- **11-bit digits:** six passes in place of eight, 11.6 to 8.5 ns per element.
