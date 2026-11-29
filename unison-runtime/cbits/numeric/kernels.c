@@ -201,6 +201,143 @@ void unison_numeric_map_n2f(uint8_t *d, int64_t doff, const uint8_t *a, int64_t 
   for (int64_t i = 0; i < n; i++) o[i] = (double)xs[i];
 }
 
+// ---------------------------------------------------------------------------
+// More unary maps, each computing what the scalar builtin computes
+// (Unison.Runtime.Machine.Primops). Elements are words; the expression
+// takes the word w and gives the result's word.
+
+static inline double asd(uint64_t w) { double d; memcpy(&d, &w, 8); return d; }
+static inline uint64_t asw(double d) { uint64_t w; memcpy(&w, &d, 8); return w; }
+
+// Float to Int as the scalar builtins (numeric.md, "Recognized functions"):
+// truncate saturates, NaN gives 0, on every target (as LLVM's fptosi.sat in
+// the JIT); round is rint then that; ceiling and floor are the truncation,
+// then plus or minus one, wrapping, when the remainder x - n has that sign.
+static inline int64_t d2i(double x) {
+  if (x != x) return 0;
+  if (x >= 0x1p63) return INT64_MAX;
+  if (x < -0x1p63) return INT64_MIN;
+  return (int64_t)x;
+}
+
+static inline uint64_t ceil_d2i(double x) {
+  int64_t n = d2i(x);
+  return x - (double)n > 0 ? (uint64_t)n + 1 : (uint64_t)n;
+}
+
+static inline uint64_t floor_d2i(double x) {
+  int64_t n = d2i(x);
+  return x - (double)n < 0 ? (uint64_t)n - 1 : (uint64_t)n;
+}
+
+static inline uint64_t sgn_i64(uint64_t w) {
+  int64_t v = (int64_t)w;
+  return v > 0 ? 1 : v < 0 ? UINT64_MAX : 0;
+}
+
+#define MAP1_OPS(X) \
+  X(trunc_f2i, (uint64_t)d2i(asd(w))) \
+  X(round_f2i, (uint64_t)d2i(rint(asd(w)))) \
+  X(ceil_f2i, ceil_d2i(asd(w))) \
+  X(floor_f2i, floor_d2i(asd(w))) \
+  X(abs_f64, asw(fabs(asd(w)))) \
+  X(exp_f64, asw(exp(asd(w)))) \
+  X(log_f64, asw(log(asd(w)))) \
+  X(sin_f64, asw(sin(asd(w)))) \
+  X(cos_f64, asw(cos(asd(w)))) \
+  X(tan_f64, asw(tan(asd(w)))) \
+  X(asin_f64, asw(asin(asd(w)))) \
+  X(acos_f64, asw(acos(asd(w)))) \
+  X(atan_f64, asw(atan(asd(w)))) \
+  X(sinh_f64, asw(sinh(asd(w)))) \
+  X(cosh_f64, asw(cosh(asd(w)))) \
+  X(tanh_f64, asw(tanh(asd(w)))) \
+  X(asinh_f64, asw(asinh(asd(w)))) \
+  X(acosh_f64, asw(acosh(asd(w)))) \
+  X(atanh_f64, asw(atanh(asd(w)))) \
+  X(neg_i64, 0 - w) \
+  X(sgn_i64, sgn_i64(w)) \
+  X(inc_u64, w + 1) \
+  X(compl_u64, ~w) \
+  X(trunc0_i64, (int64_t)w < 0 ? 0 : w) \
+  X(pop_u64, (uint64_t)__builtin_popcountll(w)) \
+  X(clz_u64, w == 0 ? 64 : (uint64_t)__builtin_clzll(w)) \
+  X(ctz_u64, w == 0 ? 64 : (uint64_t)__builtin_ctzll(w))
+
+#define MAP1_KERNEL(name, expr) \
+  void unison_numeric_map_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) { \
+    uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(a, aoff); \
+    for (int64_t i = 0; i < n; i++) { uint64_t w = xs[i]; o[i] = (expr); } \
+  }
+
+MAP1_OPS(MAP1_KERNEL)
+
+// The conversions that keep the bits (Nat.toInt, the representations):
+// a copy; dst may overlap src.
+void unison_numeric_map_copy(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  memmove(u64sw(d, doff), u64s(a, aoff), sizeof(uint64_t) * (size_t)n);
+}
+
+// isEven and isOdd into Bits
+void unison_numeric_map_even_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n);
+void unison_numeric_map_odd_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n);
+
+// ---------------------------------------------------------------------------
+// Binary operations that can fail (division by zero, an Int division that
+// overflows, a shift by a Nat of 2^63 or more): the kernel checks every
+// operand pair first, and returns 0 without writing anything if any would
+// fail, so the generic loop runs and raises at the right element; otherwise
+// it writes every result and returns 1. Haskell's div and mod round toward
+// negative infinity; mod by -1 is 0; shifts by 64 or more give 0, or the
+// sign for Int.shiftRight.
+
+static inline int64_t idiv_floor(int64_t x, int64_t y) {
+  int64_t q = x / y;
+  return (x % y != 0 && ((x < 0) != (y < 0))) ? q - 1 : q;
+}
+
+static inline int64_t imod_floor(int64_t x, int64_t y) {
+  if (y == -1) return 0;
+  int64_t r = x % y;
+  return (r != 0 && ((r < 0) != (y < 0))) ? r + y : r;
+}
+
+#define CHK_OPS(X) \
+  X(div_u64, y == 0, x / y) \
+  X(mod_u64, y == 0, x % y) \
+  X(div_i64, y == 0 || (x == (1ull << 63) && y == UINT64_MAX), (uint64_t)idiv_floor((int64_t)x, (int64_t)y)) \
+  X(mod_i64, y == 0, (uint64_t)imod_floor((int64_t)x, (int64_t)y)) \
+  X(shl_u64, y >> 63, y >= 64 ? 0 : x << y) \
+  X(shr_u64, y >> 63, y >= 64 ? 0 : x >> y) \
+  X(shr_i64, y >> 63, (uint64_t)((int64_t)x >> (y >= 64 ? 63 : y)))
+
+#define CHK_KERNELS(name, bad, expr) \
+  int64_t unison_numeric_zip_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, \
+                                    const uint8_t *b, int64_t boff, int64_t n) { \
+    uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(a, aoff); const uint64_t *ys = u64s(b, boff); \
+    int any = 0; \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = xs[i], y = ys[i]; (void)x; any |= (bad); } \
+    if (any) return 0; \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = xs[i], y = ys[i]; o[i] = (expr); } \
+    return 1; \
+  } \
+  int64_t unison_numeric_kmap_##name(uint8_t *d, int64_t doff, uint64_t y0, const uint8_t *a, int64_t aoff, \
+                                     int64_t n) { \
+    uint64_t *o = u64sw(d, doff); const uint64_t *xs = u64s(a, aoff); \
+    int any = 0; \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = y0, y = xs[i]; (void)x; any |= (bad); } \
+    if (any) return 0; \
+    for (int64_t i = 0; i < n; i++) { uint64_t x = y0, y = xs[i]; o[i] = (expr); } \
+    return 1; \
+  }
+
+CHK_OPS(CHK_KERNELS)
+
+// Float.pow (C's pow, which the scalar builtin calls) and Float.logBase
+// (log y / log x, as Haskell's logBase).
+ZIP_F64(pow_f64, pow(x, y))
+ZIP_F64(logbase_f64, log(y) / log(x))
+
 // reduce and scan of the integer operations that are associative and
 // commutative: any order gives the generic loop's result. (reduce combines z
 // once per lane, eight times; scan once per output.)
@@ -233,7 +370,8 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
 //           for negative ones, every NaN the largest key)
 //   Ints:   the sign bit flipped;  Nats: the value
 // Descending sorts complement the keys, so equal elements still keep their
-// index order. A pass whose byte is the same in every key is skipped.
+// index order. Digits are 11 bits, six passes; a pass whose digit is the
+// same in every key is skipped.
 
 #include <stdlib.h>
 
@@ -256,11 +394,13 @@ static inline uint64_t sort_key(uint64_t w, int64_t kind) {
 // sOff) of the element of rank r. idx has room for n; returns 0, or -1 if
 // memory ran out.
 static int radix_order(const uint64_t *x, int64_t n, int64_t kind, int64_t desc, uint64_t *idx) {
+  // 11-bit digits: six passes over a key, each histogram 16 KB (in L1)
+  enum { DIG = 11, RADIX = 1 << DIG, PASSES = (64 + DIG - 1) / DIG };
   if (n == 0) return 0;
   uint64_t *keys = malloc(sizeof(uint64_t) * (size_t)n);
   uint64_t *keys2 = malloc(sizeof(uint64_t) * (size_t)n);
   uint64_t *idx2 = malloc(sizeof(uint64_t) * (size_t)n);
-  size_t (*counts)[256] = calloc(8, sizeof *counts);
+  size_t (*counts)[RADIX] = calloc(PASSES, sizeof *counts);
   if (!keys || !keys2 || !idx2 || !counts) {
     free(keys); free(keys2); free(idx2); free(counts);
     return -1;
@@ -270,16 +410,16 @@ static int radix_order(const uint64_t *x, int64_t n, int64_t kind, int64_t desc,
     if (desc) k = ~k;
     keys[i] = k;
     idx[i] = (uint64_t)i;
-    for (int b = 0; b < 8; b++) counts[b][(k >> (8 * b)) & 0xff]++;
+    for (int b = 0; b < PASSES; b++) counts[b][(k >> (DIG * b)) & (RADIX - 1)]++;
   }
   uint64_t *cur = idx, *alt = idx2;
-  for (int b = 0; b < 8; b++) {
-    // skip a byte every key shares
-    if (counts[b][(keys[0] >> (8 * b)) & 0xff] == (size_t)n) continue;
-    size_t pos[256], total = 0;
-    for (int v = 0; v < 256; v++) { pos[v] = total; total += counts[b][v]; }
+  for (int b = 0; b < PASSES; b++) {
+    // skip a digit every key shares
+    if (counts[b][(keys[0] >> (DIG * b)) & (RADIX - 1)] == (size_t)n) continue;
+    size_t *pos = counts[b], total = 0;
+    for (int v = 0; v < RADIX; v++) { size_t c = pos[v]; pos[v] = total; total += c; }
     for (int64_t i = 0; i < n; i++) {
-      size_t p = pos[(keys[i] >> (8 * b)) & 0xff]++;
+      size_t p = pos[(keys[i] >> (DIG * b)) & (RADIX - 1)]++;
       keys2[p] = keys[i];
       alt[p] = cur[i];
     }
@@ -433,6 +573,16 @@ static inline void put_bit(uint64_t *words, int64_t pos, int b) {
   }
 
 CMP_OPS(CMP_KERNELS)
+
+void unison_numeric_map_even_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = u64s(a, aoff);
+  for (int64_t i = 0; i < n; i++) put_bit(o, doff + i, !(xs[i] & 1));
+}
+
+void unison_numeric_map_odd_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
+  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = u64s(a, aoff);
+  for (int64_t i = 0; i < n; i++) put_bit(o, doff + i, (int)(xs[i] & 1));
+}
 
 // zipWith3 Float.mulAdd: a * b + c with one rounding (C99 fma, which the
 // scalar builtin calls too).

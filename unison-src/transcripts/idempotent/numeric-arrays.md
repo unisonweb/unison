@@ -1696,3 +1696,235 @@ mulAdds =
             ⧩
             true
 ```
+
+``` ucm :hide
+scratch/main> update
+```
+
+The other unary builtins and conversions, the integer divisions and shifts, `Float.pow` and
+`Float.logBase`. A division by zero, an `Int` division that overflows, or a shift by a `Nat`
+of 2^63 or more makes the kernel refuse before writing anything, so the generic loop runs and
+fails as it would have (a failure the transcript can't catch, so it isn't shown here).
+
+``` unison
+use Nat + - * == <
+use MutablePrimitiveArray map zipWith
+
+convFloats : [Float]
+convFloats =
+  hardFloats
+    ++ [ 9.223372036854775808e18, -9.223372036854775808e18, 9.2233720368547748e18,
+         -9.2233720368547748e18, 0.49999999999999994, -0.49999999999999994, 4503599627370497.0,
+         -0.5, -1.5, 3.5, -3.5, 2.000000000000001, -2.000000000000001, 4.0e18, -4.0e18 ]
+
+unaries : [Text]
+unaries =
+  n = List.size convFloats
+  m = List.size hardNats
+  fToF f = ok (Scope.run do try do
+    d = Floats.new n
+    map f d 0 (floatsOf convFloats) 0 n
+    fbits (toList d))
+  fToI f = ok (Scope.run do try do
+    d = Ints.new n
+    map f d 0 (floatsOf convFloats) 0 n
+    toList d)
+  fToN f = ok (Scope.run do try do
+    d = Nats.new n
+    map f d 0 (floatsOf convFloats) 0 n
+    toList d)
+  nToF f = ok (Scope.run do try do
+    d = Floats.new m
+    map f d 0 (natsOf hardNats) 0 m
+    fbits (toList d))
+  iToI f = ok (Scope.run do try do
+    d = Ints.new m
+    map f d 0 (intsOf hardInts) 0 m
+    toList d)
+  iToN f = ok (Scope.run do try do
+    d = Nats.new m
+    map f d 0 (intsOf hardInts) 0 m
+    toList d)
+  nToN f = ok (Scope.run do try do
+    d = Nats.new m
+    map f d 0 (natsOf hardNats) 0 m
+    toList d)
+  nToI f = ok (Scope.run do try do
+    d = Ints.new m
+    map f d 0 (natsOf hardNats) 0 m
+    toList d)
+  iToB f = ok (Scope.run do try do
+    d = Bits.new (m + 5)
+    map f d 5 (intsOf hardInts) 0 m
+    toList d)
+  nToB f = ok (Scope.run do try do
+    d = Bits.new m
+    map f d 0 (natsOf hardNats) 0 m
+    toList d)
+  c name a b = if a === b then [] else [name]
+  c "Float.truncate" (fToI Float.truncate) (fToI (x -> Float.truncate x))
+    ++ c "Float.round" (fToI Float.round) (fToI (x -> Float.round x))
+    ++ c "Float.ceiling" (fToI Float.ceiling) (fToI (x -> Float.ceiling x))
+    ++ c "Float.floor" (fToI Float.floor) (fToI (x -> Float.floor x))
+    ++ c "Float.abs" (fToF Float.abs) (fToF (x -> Float.abs x))
+    ++ c "Float.exp" (fToF Float.exp) (fToF (x -> Float.exp x))
+    ++ c "Float.log" (fToF Float.log) (fToF (x -> Float.log x))
+    ++ c "Float.sin" (fToF Float.sin) (fToF (x -> Float.sin x))
+    ++ c "Float.cos" (fToF Float.cos) (fToF (x -> Float.cos x))
+    ++ c "Float.tan" (fToF Float.tan) (fToF (x -> Float.tan x))
+    ++ c "Float.asin" (fToF Float.asin) (fToF (x -> Float.asin x))
+    ++ c "Float.acos" (fToF Float.acos) (fToF (x -> Float.acos x))
+    ++ c "Float.atan" (fToF Float.atan) (fToF (x -> Float.atan x))
+    ++ c "Float.sinh" (fToF Float.sinh) (fToF (x -> Float.sinh x))
+    ++ c "Float.cosh" (fToF Float.cosh) (fToF (x -> Float.cosh x))
+    ++ c "Float.tanh" (fToF Float.tanh) (fToF (x -> Float.tanh x))
+    ++ c "Float.asinh" (fToF Float.asinh) (fToF (x -> Float.asinh x))
+    ++ c "Float.acosh" (fToF Float.acosh) (fToF (x -> Float.acosh x))
+    ++ c "Float.atanh" (fToF Float.atanh) (fToF (x -> Float.atanh x))
+    ++ c "Float.toRepresentation" (fToN Float.toRepresentation) (fToN (x -> Float.toRepresentation x))
+    ++ c "Float.fromRepresentation" (nToF Float.fromRepresentation) (nToF (x -> Float.fromRepresentation x))
+    ++ c "Int.negate" (iToI Int.negate) (iToI (x -> Int.negate x))
+    ++ c "Int.signum" (iToI Int.signum) (iToI (x -> Int.signum x))
+    ++ c "Int.increment" (iToI Int.increment) (iToI (x -> Int.increment x))
+    ++ c "Int.complement" (iToI Int.complement) (iToI (x -> Int.complement x))
+    ++ c "Int.truncate0" (iToN Int.truncate0) (iToN (x -> Int.truncate0 x))
+    ++ c "Int.popCount" (iToN Int.popCount) (iToN (x -> Int.popCount x))
+    ++ c "Int.leadingZeros" (iToN Int.leadingZeros) (iToN (x -> Int.leadingZeros x))
+    ++ c "Int.trailingZeros" (iToN Int.trailingZeros) (iToN (x -> Int.trailingZeros x))
+    ++ c "Int.toRepresentation" (iToN Int.toRepresentation) (iToN (x -> Int.toRepresentation x))
+    ++ c "Int.fromRepresentation" (nToI Int.fromRepresentation) (nToI (x -> Int.fromRepresentation x))
+    ++ c "Int.isEven" (iToB Int.isEven) (iToB (x -> Int.isEven x))
+    ++ c "Int.isOdd" (iToB Int.isOdd) (iToB (x -> Int.isOdd x))
+    ++ c "Nat.increment" (nToN Nat.increment) (nToN (x -> Nat.increment x))
+    ++ c "Nat.complement" (nToN Nat.complement) (nToN (x -> Nat.complement x))
+    ++ c "Nat.popCount" (nToN Nat.popCount) (nToN (x -> Nat.popCount x))
+    ++ c "Nat.leadingZeros" (nToN Nat.leadingZeros) (nToN (x -> Nat.leadingZeros x))
+    ++ c "Nat.trailingZeros" (nToN Nat.trailingZeros) (nToN (x -> Nat.trailingZeros x))
+    ++ c "Nat.toInt" (nToI Nat.toInt) (nToI (x -> Nat.toInt x))
+    ++ c "Nat.isEven" (nToB Nat.isEven) (nToB (x -> Nat.isEven x))
+    ++ c "Nat.isOdd" (nToB Nat.isOdd) (nToB (x -> Nat.isOdd x))
+
+> unaries
+
+-- the binaries that can fail, and Float.pow and Float.logBase; on two arrays, and with a
+-- scalar first
+binaries : [Text]
+binaries =
+  amounts = [0, 1, 2, 31, 63, 64, 65, 100, 9223372036854775807]
+  nz = lfilter (x -> Boolean.not (x == 0)) hardNats
+  izs = lmap Int.fromRepresentation nz
+  izsNoMin = lfilter (x -> Boolean.not (Int.eq x -9223372036854775808)) izs
+  (na, nb) = pairs (List.take 25 nz)
+  (ia, ib) = pairs (List.take 25 izsNoMin)
+  (sa, sb) = pairs (List.take 12 hardNats)
+  (fa, fb) = pairs (List.take 30 convFloats)
+  zipN f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
+  zipI f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    zipWith f d 0 (intsOf xs) 0 (intsOf ys) 0 n
+    toList d
+  zipSubN f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
+  shN f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
+    toList d
+  shI f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Ints.new n
+    zipWith f d 0 (intsOf xs) 0 (natsOf ys) 0 n
+    toList d
+  zipF f xs ys = Scope.run do try do
+    n = List.size xs
+    d = Floats.new n
+    zipWith f d 0 (floatsOf xs) 0 (floatsOf ys) 0 n
+    fbits (toList d)
+  mapN f xs = Scope.run do try do
+    n = List.size xs
+    d = Nats.new n
+    map f d 0 (natsOf xs) 0 n
+    toList d
+  c name a b = if a === b then [] else [name]
+  shiftAmts = lfoldl [] (acc _ -> acc ++ amounts) (List.take 9 hardNats)
+  shiftVals = lfoldl [] (acc x -> acc ++ lmap (_ -> x) amounts) (List.take 9 hardNats)
+  c "Nat./" (zipN (Nat./) na nb) (zipN (x y -> x Nat./ y) na nb)
+    ++ c "Nat.mod" (zipN Nat.mod na nb) (zipN (x y -> Nat.mod x y) na nb)
+    ++ c "Int./" (zipI (Int./) ia ib) (zipI (x y -> x Int./ y) ia ib)
+    ++ c "Int.mod" (zipI Int.mod ia ib) (zipI (x y -> Int.mod x y) ia ib)
+    ++ c "Int.mod min" (zipI Int.mod [-9223372036854775808, -9223372036854775808] [-1, +7]) (zipI (x y -> Int.mod x y) [-9223372036854775808, -9223372036854775808] [-1, +7])
+    ++ c "Nat.sub" (zipSubN Nat.sub sa sb) (zipSubN (x y -> Nat.sub x y) sa sb)
+    ++ c "Nat.shiftLeft" (shN Nat.shiftLeft shiftVals shiftAmts) (shN (x y -> Nat.shiftLeft x y) shiftVals shiftAmts)
+    ++ c "Nat.shiftRight" (shN Nat.shiftRight shiftVals shiftAmts) (shN (x y -> Nat.shiftRight x y) shiftVals shiftAmts)
+    ++ c "Int.shiftLeft" (shI Int.shiftLeft (lmap Int.fromRepresentation shiftVals) shiftAmts) (shI (x y -> Int.shiftLeft x y) (lmap Int.fromRepresentation shiftVals) shiftAmts)
+    ++ c "Int.shiftRight" (shI Int.shiftRight (lmap Int.fromRepresentation shiftVals) shiftAmts) (shI (x y -> Int.shiftRight x y) (lmap Int.fromRepresentation shiftVals) shiftAmts)
+    ++ c "Float.pow" (zipF Float.pow fa fb) (zipF (x y -> Float.pow x y) fa fb)
+    ++ c "Float.logBase" (zipF Float.logBase fa fb) (zipF (x y -> Float.logBase x y) fa fb)
+    ++ c "Nat./ k" (mapN ((Nat./) 1000000) nz) (mapN (x -> 1000000 Nat./ x) nz)
+    ++ c "Nat.shiftLeft k" (mapN (Nat.shiftLeft 3) amounts) (mapN (x -> Nat.shiftLeft 3 x) amounts)
+
+> binaries
+
+-- the scalar conversions saturate, NaN gives 0, and ceiling 1e300 wraps to the minimum
+edgeConversions : [(Int, Int, Int, Int)]
+edgeConversions =
+  lmap (x -> (Float.truncate x, Float.round x, Float.ceiling x, Float.floor x))
+    [1.0e300, -1.0e300, 0.0 Float./ 0.0, 1.0 Float./ 0.0, 9.223372036854775808e18, -2.5, 2.5]
+
+> edgeConversions
+
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + binaries        : [Text]
+  + convFloats      : [Float]
+  + edgeConversions : [(Int, Int, Int, Int)]
+  + unaries         : [Text]
+
+  Run `update` to apply these changes to your codebase.
+
+    98 | > unaries
+           ⧩
+           []
+
+    165 | > binaries
+            ⧩
+            []
+
+    173 | > edgeConversions
+            ⧩
+            [ ( +9223372036854775807
+              , +9223372036854775807
+              , -9223372036854775808
+              , +9223372036854775807
+              )
+            , ( -9223372036854775808
+              , -9223372036854775808
+              , -9223372036854775808
+              , +9223372036854775807
+              )
+            , (+0, +0, +0, +0)
+            , ( +9223372036854775807
+              , +9223372036854775807
+              , -9223372036854775808
+              , +9223372036854775807
+              )
+            , ( +9223372036854775807
+              , +9223372036854775807
+              , +9223372036854775807
+              , +9223372036854775807
+              )
+            , (-2, -2, -2, -3)
+            , (+2, +2, +3, +2)
+            ]
+```
