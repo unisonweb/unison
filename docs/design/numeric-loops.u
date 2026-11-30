@@ -3,146 +3,138 @@
 -- the results noted next to them. Base's mutable.Array stands in for
 -- MutablePrimitiveArray: the reads are the same.
 
--- A trie. A path is a walk from the root to a Leaf: at a Node n, an index below n.
--- Missing has no paths.
-type Tree a = Missing | Leaf a | Node Nat (Nat ->{Exception} Tree a)
+-- One level of slots: n of them, each a value or a hole (None).
+type Seg a = Seg Nat (Nat ->{Exception} Optional a)
 
--- A loop reads the arrays once, as they are when the run starts, and gives its depth (the
--- length of its paths) and a trie of slots: Leaf (Some x) holds x, Leaf None is a hole.
-type Loop g a = Loop ('{g, Exception} (Nat, Tree (Optional a)))
+-- Levels of segments, by polymorphic recursion: One is a single level; More is a nest one
+-- level shallower whose slots are the segments of the deepest level. A hole there (None)
+-- is a parent hole, with no segment under it.
+type Nest a = One (Seg a) | More (Nest (Seg a))
 
-Loop.run : Loop g a ->{g, Exception} (Nat, Tree (Optional a))
+-- Depths, in the types: a root, and a child of a space of depth d.
+type Root = Root
+type Child d = Child d
+
+-- A loop of depth d reads the arrays once, as they are when the run starts, and gives its
+-- slots.
+type Loop g d a = Loop ('{g, Exception} Nest a)
+
+Loop.run : Loop g d a ->{g, Exception} Nest a
 Loop.run = cases Loop l -> l()
 
--- The leaves, in path order.
-Tree.leaves : Tree a ->{Exception} [a]
-Tree.leaves = cases
-  Tree.Missing  -> []
-  Tree.Leaf x   -> [x]
-  Tree.Node n g -> List.flatMap (i -> Tree.leaves (g i)) (List.range 0 n)
+Seg.slots : Seg a ->{Exception} [Optional a]
+Seg.slots = cases Seg n f -> List.map f (List.range 0 n)
 
-Tree.map : (a ->{Exception} b) -> Tree a ->{Exception} Tree b
-Tree.map f = cases
-  Tree.Missing  -> Tree.Missing
-  Tree.Leaf x   -> Tree.Leaf (f x)
-  Tree.Node n g -> Tree.Node n (i -> Tree.map f (g i))
+Seg.map : (Optional a ->{Exception} Optional b) -> Seg a -> Seg b
+Seg.map f = cases Seg n g -> Seg n (i -> f (g i))
 
--- Two tries of the same shape, leaf by leaf.
-Tree.zipWith : (a ->{Exception} b ->{Exception} c) -> Tree a -> Tree b ->{Exception} Tree c
-Tree.zipWith f t u = match (t, u) with
-  (Tree.Leaf x, Tree.Leaf y)     -> Tree.Leaf (f x y)
-  (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> Tree.zipWith f (g i) (h i))
-  _                    -> Tree.Missing
+Seg.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Seg a -> Seg b -> Seg c
+Seg.zipWith f s t = match (s, t) with
+  (Seg n g, Seg _ h) -> Seg n (i -> f (g i) (h i))
 
--- The same paths: the same nodes, with leaves in the same places.
-Tree.sameShape : Tree a -> Tree b ->{Exception} Boolean
-Tree.sameShape t u = match (t, u) with
-  (Tree.Missing, Tree.Missing)   -> true
-  (Tree.Leaf _, Tree.Leaf _)     -> true
-  (Tree.Node n g, Tree.Node m h) -> Nat.eq n m && List.all (i -> Tree.sameShape (g i) (h i)) (List.range 0 n)
-  _                    -> false
+-- The slots, in path order.
+Nest.slots : Nest a ->{Exception} [Optional a]
+Nest.slots = cases
+  Nest.One s  -> Seg.slots s
+  Nest.More n ->
+    List.flatMap (cases
+      Some s -> Seg.slots s
+      None   -> []) (Nest.slots n)
 
--- Replace each subtree at the given level (0 is the root) by f of it.
-Tree.atLevel : Nat -> (Tree a ->{Exception} Tree b) -> Tree a ->{Exception} Tree b
-Tree.atLevel level f t =
-  if Nat.eq level 0 then f t
-  else match t with
-    Tree.Node n g -> Tree.Node n (i -> Tree.atLevel (level Nat.- 1) f (g i))
-    _        -> Tree.Missing
+-- f applied to every slot of the deepest level.
+Nest.map : (Optional a ->{Exception} Optional b) -> Nest a -> Nest b
+Nest.map f = cases
+  Nest.One s  -> Nest.One (Seg.map f s)
+  Nest.More n -> Nest.More (Nest.map (Optional.map (Seg.map f)) n)
 
--- A space: a loop's depth and shape. Loops of the same space line up.
-sameSpace : (Nat, Tree a) -> (Nat, Tree b) ->{Exception} Boolean
-sameSpace = cases (d, t), (e, u) -> Nat.eq d e && Tree.sameShape t u
+-- Two nests of the same shape, slot by slot.
+Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Nest a -> Nest b ->{Exception} Nest c
+Nest.zipWith f m n = match (m, n) with
+  (Nest.One s, Nest.One t)   -> Nest.One (Seg.zipWith f s t)
+  (Nest.More p, Nest.More q) -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p q)
+  _                          -> loopFailure "different depths"
 
-loopFailure : Text -> Nat ->{Exception} x
-loopFailure msg depth = Exception.raise (Generic.failure msg depth)
+-- A nest's shape, level by level from the root: the size of each segment, None for a
+-- parent hole. Holes in the deepest level are slots, so they are not part of it.
+Nest.shape : Nest a ->{Exception} [[Optional Nat]]
+Nest.shape = cases
+  Nest.One s  -> [[Some (Seg.size s)]]
+  Nest.More p -> Nest.shape p :+ List.map (Optional.map Seg.size) (Nest.slots p)
 
-Tree.range : Nat -> Tree (Optional Nat)
-Tree.range k = Tree.Node k (i -> if Nat.lt i k then Tree.Leaf (Some i) else Tree.Missing)
+Seg.size : Seg a -> Nat
+Seg.size = cases Seg n _ -> n
 
-Loop.range : Nat -> Loop g Nat
-Loop.range n = Loop do (1, Tree.range n)
+Nest.sameShape : Nest a -> Nest b ->{Exception} Boolean
+Nest.sameShape m n = Universal.eq (Nest.shape m) (Nest.shape n)
+
+loopFailure : Text ->{Exception} x
+loopFailure msg = Exception.raise (Generic.failure msg ())
+
+rangeSeg : Nat -> Seg Nat
+rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
+
+Loop.range : Nat -> Loop g Root Nat
+Loop.range n = Loop do Nest.One (rangeSeg n)
 
 -- A segment under each slot holding a length, none under a hole.
-Loop.expand : Loop g Nat -> Loop g Nat
-Loop.expand l =
-  Loop do
-    (d, t) = Loop.run l
-    graft : Tree (Optional Nat) ->{Exception} Tree (Optional Nat)
-    graft = cases
-      Tree.Leaf (Some k) -> Tree.range k
-      Tree.Leaf None     -> Tree.Missing
-      Tree.Missing       -> Tree.Missing
-      Tree.Node n g      -> Tree.Node n (i -> graft (g i))
-    (Nat.increment d, graft t)
+Loop.expand : Loop g d Nat -> Loop g (Child d) Nat
+Loop.expand l = Loop do Nest.More (Nest.map (Optional.map rangeSeg) (Loop.run l))
 
-Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
+Loop.read : mutable.Array g a -> Loop g d Nat -> Loop g d a
 Loop.read src l =
   Loop do
-    (d, t) = Loop.run l
+    n = Loop.run l
     xs = mutable.Array.freeze src
-    (d, Tree.map (Optional.map (data.Array.read xs)) t)
+    Nest.map (Optional.map (data.Array.read xs)) n
 
-Loop.map : (a -> b) -> Loop g a -> Loop g b
-Loop.map f l =
-  Loop do
-    (d, t) = Loop.run l
-    (d, Tree.map (Optional.map f) t)
+Loop.map : (a -> b) -> Loop g d a -> Loop g d b
+Loop.map f l = Loop do Nest.map (Optional.map f) (Loop.run l)
 
-Loop.filter : (a -> Boolean) -> Loop g a -> Loop g a
-Loop.filter keep l =
-  Loop do
-    (d, t) = Loop.run l
-    (d, Tree.map (Optional.filter keep) t)
+Loop.filter : (a -> Boolean) -> Loop g d a -> Loop g d a
+Loop.filter keep l = Loop do Nest.map (Optional.filter keep) (Loop.run l)
 
-Loop.zipWith : (a -> b -> c) -> Loop g a -> Loop g b -> Loop g c
+Loop.zipWith : (a -> b -> c) -> Loop g d a -> Loop g d b -> Loop g d c
 Loop.zipWith f l m =
   Loop do
-    (d, t) = Loop.run l
-    (e, u) = Loop.run m
-    if sameSpace (d, t) (e, u) then (d, Tree.zipWith (Optional.map2 f) t u)
-    else loopFailure "zipWith: different spaces" e
+    a = Loop.run l
+    b = Loop.run m
+    if Nest.sameShape a b then Nest.zipWith (Optional.map2 f) a b
+    else loopFailure "zipWith: different spaces"
 
--- The parent of a child space: each segment's node becomes one leaf, a hole where the
--- parent had one (no segment).
-parentShape : Nat -> Tree a ->{Exception} Tree ()
-parentShape d = Tree.atLevel (d Nat.- 1) cases
-  Tree.Missing -> Tree.Leaf ()
-  _       -> Tree.Leaf ()
-
-Loop.broadcast : Loop g a -> Loop g b -> Loop g a
+-- Each child slot gets its parent's slot; a hole where either has one.
+Loop.broadcast : Loop g d a -> Loop g (Child d) b -> Loop g (Child d) a
 Loop.broadcast l m =
   Loop do
-    (d, t) = Loop.run l
-    (e, u) = Loop.run m
-    spread : Tree (Optional a) -> Tree (Optional b) ->{Exception} Tree (Optional a)
-    spread t u = match (t, u) with
-      (Tree.Leaf x, sub)        -> Tree.map (y -> Optional.map2 (v _ -> v) x y) sub
-      (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> spread (g i) (h i))
-      _                    -> Tree.Missing
-    if Nat.eq e (Nat.increment d) && sameSpace (d, t) (d, parentShape e u) then (e, spread t u)
-    else loopFailure "broadcast: not a child of the first loop's space" e
+    a = Loop.run l
+    match Loop.run m with
+      Nest.More segs | Nest.sameShape a segs ->
+        spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+        Nest.More (Nest.zipWith spread a segs)
+      _ -> loopFailure "broadcast: not a child of the first loop's space"
 
-Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
+-- Each segment combined into the parent's slot: in reduce's order with z in the holes,
+-- z for an empty segment, a hole for a parent hole.
+Loop.reduceGroups : a -> (a -> a -> a) -> Loop g (Child d) a -> Loop g d a
 Loop.reduceGroups z f l =
   Loop do
-    (d, t) = Loop.run l
-    group = cases
-      Tree.Missing -> Tree.Leaf None
-      seg     -> Tree.Leaf (Some (reduceList z f (List.map (Optional.getOrElse z) (Tree.leaves seg))))
-    if Nat.lt d 2 then loopFailure "reduceGroups: not a child space" d
-    else (d Nat.- 1, Tree.atLevel (d Nat.- 1) group t)
+    match Loop.run l with
+      Nest.More segs ->
+        group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.slots s))
+        Nest.map (Optional.map group) segs
+      Nest.One _ -> loopFailure "reduceGroups: not a child space"
 
-Loop.scan : a -> (a -> a -> a) -> Loop g a -> Loop g a
+-- Within each segment, in scan's order (a root is one segment).
+Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
 Loop.scan z f l =
   Loop do
-    (d, t) = Loop.run l
-    segment = cases
-      Tree.Node k h ->
-        sums = scanList z f (List.map (Optional.getOrElse z) (Tree.leaves (Tree.Node k h)))
-        Tree.Node k (j -> Tree.map (Optional.map (_ -> List.unsafeAt j sums)) (h j))
-      other -> other
-    (d, Tree.atLevel (d Nat.- 1) segment t)
+    scanSeg : Seg a ->{Exception} Seg a
+    scanSeg s =
+      sums = scanList z f (List.map (Optional.getOrElse z) (Seg.slots s))
+      match s with
+        Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
+    match Loop.run l with
+      Nest.One s     -> Nest.One (scanSeg s)
+      Nest.More segs -> Nest.More (Nest.map (Optional.map scanSeg) segs)
 
 -- Sinks. A sink reads first and returns its writes as a second step; Sink.run does every
 -- read, then every write, so reads see the arrays as they were before the run.
@@ -165,24 +157,26 @@ Sink.map2 f a b =
         do f writeA() writeB()
 
 -- Every slot, in reduce's order, with z in the holes.
-Sink.reduce : a -> (a -> a -> a) -> Loop g a -> Sink g a
+Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Sink g a
 Sink.reduce z f l =
   Sink do
-    (_, t) = Loop.run l
-    r = reduceList z f (List.map (Optional.getOrElse z) (Tree.leaves t))
+    r = reduceList z f (List.map (Optional.getOrElse z) (Nest.slots (Loop.run l)))
     do r
 
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. From a root the bounds
 -- are checked before anything is written; from a child space, writes stop where they fail.
-Sink.write : mutable.Array g a -> Nat -> Loop g a -> Sink g Nat
+Sink.write : mutable.Array g a -> Nat -> Loop g d a -> Sink g Nat
 Sink.write dst off l =
   Sink do
-    (d, t) = Loop.run l
-    slots = Tree.leaves t
+    nest = Loop.run l
+    slots = Nest.slots nest
     n = List.size slots
+    isRoot = match nest with
+      Nest.One _ -> true
+      _          -> false
     do
-      if Nat.eq d 1 && Nat.gt (off Nat.+ n) (mutable.Array.size dst) then
-        loopFailure "write: out of bounds" n
+      if isRoot && Nat.gt (off Nat.+ n) (mutable.Array.size dst) then
+        loopFailure "write: out of bounds"
       else
         go i = cases
           [] -> ()
@@ -195,11 +189,10 @@ Sink.write dst off l =
         n
 
 -- A new array of the occupied slots, in order; new is one of the four constructors.
-Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g a -> Sink g (mutable.Array g a)
+Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Sink g (mutable.Array g a)
 Sink.collect new l =
   Sink do
-    (_, t) = Loop.run l
-    xs = List.somes (Tree.leaves t)
+    xs = List.somes (Nest.slots (Loop.run l))
     do
       arr = new (List.size xs)
       go i = cases
@@ -210,51 +203,50 @@ Sink.collect new l =
       go 0 xs
       arr
 
-Sink.collectBoxed : Loop g a -> Sink g (data.Array a)
+Sink.collectBoxed : Loop g d a -> Sink g (data.Array a)
 Sink.collectBoxed l =
   Sink do
-    (_, t) = Loop.run l
-    xs = List.somes (Tree.leaves t)
+    xs = List.somes (Nest.slots (Loop.run l))
     do data.Array.fromList xs
 
 -- Derived operations: a line or two over the basis each.
 
-Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g a
+Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g Root a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
 -- The occupied slots, renumbered from 0: one child slot under each, none under a hole.
-Loop.compact : Loop g a -> Loop g a
+Loop.compact : Loop g d a -> Loop g (Child d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- Each slot k times.
-Loop.replicate : Nat -> Loop g a -> Loop g a
+Loop.replicate : Nat -> Loop g d a -> Loop g (Child d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
 -- A segment of len x slots under each x, holding elem x j.
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop g a -> Loop g b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop g d a -> Loop g (Child d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
 -- The pair is taken apart by the next node, so a compiled loop never builds it.
-Loop.zipWith3 : (a -> b -> c -> d) -> Loop g a -> Loop g b -> Loop g c -> Loop g d
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop g d a -> Loop g d b -> Loop g d c -> Loop g d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
 -- A three-point stencil over a[0], ..., a[n + 1].
-Loop.stencil : mutable.Array g Float -> Nat -> Loop g Float
+Loop.stencil : mutable.Array g Float -> Nat -> Loop g Root Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
 -- a[idx[off]], ..., a[idx[off + n - 1]]
-Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g a
+Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g Root a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 -- Sparse matrix times vector, the matrix in compressed sparse row form: row r's nonzeros
 -- are vals[rowPtr[r]], ..., vals[rowPtr[r + 1] - 1], in columns cols[...].
 Loop.csrTimes :
-  mutable.Array g Nat -> mutable.Array g Float -> mutable.Array g Nat -> mutable.Array g Float -> Nat -> Loop g Float
+  mutable.Array g Nat -> mutable.Array g Float -> mutable.Array g Nat -> mutable.Array g Float -> Nat -> Loop g Root Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -269,7 +261,7 @@ filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> 
 filterInto keep dst src n = Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- Several results in one pass.
-mean : Loop g Float -> Sink g Float
+mean : Loop g d Float -> Sink g Float
 mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- The order of reduce (numeric.md): vectors of 8, trees of them, then the lanes, then the
@@ -324,10 +316,8 @@ scanList z f xs =
 -- Examples
 
 -- the slots of a loop, in path order
-toSlots : Loop g a ->{g, Exception} [Optional a]
-toSlots l =
-  (_, t) = Loop.run l
-  Tree.leaves t
+toSlots : Loop g d a ->{g, Exception} [Optional a]
+toSlots l = Nest.slots (Loop.run l)
 
 arrayOf : a -> [a] ->{Scope s, Exception} mutable.Array {Scope s} a
 arrayOf z xs =
@@ -340,7 +330,7 @@ arrayOf z xs =
   go 0 xs
   arr
 
-fromList : a -> [a] ->{Scope s, Exception} Loop {Scope s} a
+fromList : a -> [a] ->{Scope s, Exception} Loop {Scope s} Root a
 fromList z xs = Loop.fromArray (arrayOf z xs) 0 (List.size xs)
 
 test.expand = catch do Scope.run do toSlots (Loop.expand (fromList 0 [1, 4, 2]))
@@ -436,7 +426,7 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
 > test.scanHoles
   -- Right [Some 1, None, Some 4, Some 8]
 > test.mismatch
-  -- Left (Failure (typeLink Generic) "zipWith: different spaces" (Any 1))
+  -- Left (Failure (typeLink Generic) "zipWith: different spaces" (Any ()))
 > test.sameRoots
   -- Right [Some 0, Some 2, Some 4]
 > test.sameChildren
@@ -454,7 +444,7 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
 > test.writeHoles
   -- Right (3, [1, 9, 3])
 > test.writeBounds
-  -- Left (Failure (typeLink Generic) "write: out of bounds" (Any 3))
+  -- Left (Failure (typeLink Generic) "write: out of bounds" (Any ()))
 > test.collect
   -- Right [5, 7]
 > test.nested
