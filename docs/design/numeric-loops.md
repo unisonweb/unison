@@ -126,7 +126,10 @@ applicative of results.
   and its child, made explicit.
 - **No `Space` type.** An index loop (`range n`, `expand lengths`) is the space: every loop
   carries its space, and an untyped `Space` would only rename one argument of `broadcast`.
-  Checking spaces in the types is a library's job; see [Typed spaces](#typed-spaces).
+  (A userland library could check statically that `zipWith` takes loops of the same space,
+  with a phantom type per space introduced by `∀`, the same idea as Unison's `Scope`
+  ability. The builtins would keep their run-time checks, since nothing stops a caller
+  from bypassing the library.)
 - **Element types:** `Loop g a` takes any `a`; what is compiled depends on it (see
   [What runs fast](#what-runs-fast)). `Sink.write` and `Sink.collect` need an `MPA`, so they
   take only the four primitives: `collect` takes the constructor because nothing else in the
@@ -324,52 +327,6 @@ mean s = Sink.map2 (/) (Sink.reduce -0.0 (+) s)
 
 `zipWith3` builds a pair that the next node takes apart, so the pair is never built (see
 [Compiling](#compiling)); a library would define the arities it wants.
-
-## Typed spaces
-
-The builtins check spaces when the loop runs. A library can check them in the types
-instead, with a phantom type per space and the rank-2 pattern of
-`Scope.run : (∀ s. '{g, Scope s} r) ->{g} r`:
-
-```unison
-type TLoop g s a = TLoop (Loop g a)
-type TSegments g s c = TSegments (Loop g Nat)          -- an index loop of the child space
-
-range : Nat -> (∀ s. TLoop g s Nat -> r) -> r
-range n k = k (TLoop (Loop.range n))
-
-expand : TLoop g s Nat -> (∀ c. TSegments g s c -> r) -> r
-expand (TLoop l) k = k (TSegments (Loop.expand l))
-
-index : TSegments g s c -> TLoop g c Nat
-index (TSegments js) = TLoop js
-
-zipWith : (a -> b -> c) -> TLoop g s a -> TLoop g s b -> TLoop g s c
-zipWith f (TLoop a) (TLoop b) = TLoop (Loop.zipWith f a b)
-
-broadcast : TSegments g s c -> TLoop g s a -> TLoop g c a
-broadcast (TSegments js) (TLoop l) = TLoop (Loop.broadcast l js)
-
-reduceGroups : TSegments g s c -> a -> (a -> a -> a) -> TLoop g c a -> TLoop g s a
-reduceGroups _ z f (TLoop l) = TLoop (Loop.reduceGroups z f l)
--- map, filter, read, scan and the sinks: one line each
-```
-
-- **Mistakes become type errors:** zipping loops of different spaces, broadcasting into a
-  space that is not a child, reducing the wrong segments.
-- **The loop structure is in the code:** each `range` is a loop and each `expand` a nested
-  loop, and only `expand` and `reduceGroups` change `s`. `filter` keeps it, since it only
-  makes holes; `compact` does not:
-  ```unison
-  compact : TLoop g s a -> (∀ c. TSegments g s c -> TLoop g c a -> r) -> r
-  ```
-- **Sinks do not mention `s`,** so they leave the scope where the space was made, and
-  `Sink.run` is called outside it.
-- **The types are a convenience, not a guarantee.** Unison has no private constructors,
-  so anyone can wrap a loop with any `s`, and anyone can call the builtins. The builtins
-  keep their checks, which cost a comparison per node when `run` walks the graph.
-- **The cost** is nesting: each `range` and `expand` opens a lambda. Most programs have one
-  or two levels.
 
 ## Sharing
 
