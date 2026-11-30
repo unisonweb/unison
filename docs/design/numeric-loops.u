@@ -121,6 +121,53 @@ Loop.scan z g l =
       Some _ -> List.at (Path.last p) (scanList z g (List.map (q -> Optional.getOrElse z (f q)) (siblings p)))
     (s, slot)
 
+-- Derived operations: a line or two over the basis each.
+
+Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g a
+Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
+
+-- The occupied slots, renumbered from 0: one child slot under each, none under a hole.
+Loop.compact : Loop g a -> Loop g a
+Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- Each slot k times.
+Loop.replicate : Nat -> Loop g a -> Loop g a
+Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
+
+-- A segment of len x slots under each x, holding elem x j.
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop g a -> Loop g b
+Loop.expandWith len elem l =
+  js = Loop.expand (Loop.map len l)
+  Loop.zipWith elem (Loop.broadcast l js) js
+
+-- The pair is taken apart by the next node, so a compiled loop never builds it.
+Loop.zipWith3 : (a -> b -> c -> d) -> Loop g a -> Loop g b -> Loop g c -> Loop g d
+Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
+
+-- A three-point stencil over a[0], ..., a[n + 1].
+Loop.stencil : mutable.Array g Float -> Nat -> Loop g Float
+Loop.stencil a n =
+  i = Loop.range n
+  at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
+  Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
+
+-- a[idx[off]], ..., a[idx[off + n - 1]]
+Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g a
+Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
+
+-- Sparse matrix times vector, the matrix in compressed sparse row form: row r's nonzeros
+-- are vals[rowPtr[r]], ..., vals[rowPtr[r + 1] - 1], in columns cols[...].
+Loop.csrTimes :
+  mutable.Array g Nat -> mutable.Array g Float -> mutable.Array g Nat -> mutable.Array g Float -> Nat -> Loop g Float
+Loop.csrTimes rowPtr vals cols x nrows =
+  r = Loop.range nrows
+  starts = Loop.read rowPtr r
+  lengths = Loop.zipWith (Nat.-) (Loop.read rowPtr (Loop.map Nat.increment r)) starts
+  js = Loop.expand lengths                                  -- the inner loop
+  k = Loop.zipWith (Nat.+) (Loop.broadcast starts js) js
+  prods = Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k))
+  Loop.reduceGroups -0.0 (Float.+) prods                    -- back to rows
+
 -- The order of reduce (numeric.md): vectors of 8, trees of them, then the lanes, then the
 -- last elements one at a time.
 reduceList : a -> (a -> a -> a) -> [a] -> a
@@ -190,7 +237,7 @@ arrayOf z xs =
   arr
 
 fromList : a -> [a] ->{Scope s, Exception} Loop {Scope s} a
-fromList z xs = Loop.read (arrayOf z xs) (Loop.range (List.size xs))
+fromList z xs = Loop.fromArray (arrayOf z xs) 0 (List.size xs)
 
 test.expand = catch do Scope.run do toSlots (Loop.expand (fromList 0 [1, 4, 2]))
 test.groups = catch do Scope.run do toSlots (Loop.reduceGroups 0 (Nat.+) (Loop.expand (fromList 0 [1, 4, 2])))
@@ -198,20 +245,22 @@ test.holes = catch do Scope.run do
   lens = Loop.filter (k -> Nat.neq k 3) (fromList 0 [1, 0, 3, 2])
   toSlots (Loop.reduceGroups 0 (Nat.+) (Loop.expand lens))
 test.csr = catch do Scope.run do
+  -- [5 0 0 2; 0 0 0 0; 0 3 0 0] times [1, 2, 3, 4]
   rowPtr = arrayOf 0 [0, 2, 2, 3]
   vals = arrayOf 0.0 [5.0, 2.0, 3.0]
   cols = arrayOf 0 [0, 3, 1]
   x = arrayOf 0.0 [1.0, 2.0, 3.0, 4.0]
-  r = Loop.range 3
-  starts = Loop.read rowPtr r
-  lengths = Loop.zipWith (Nat.-) (Loop.read rowPtr (Loop.map Nat.increment r)) starts
-  js = Loop.expand lengths
-  k = Loop.zipWith (Nat.+) (Loop.broadcast starts js) js
-  prods = Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k))
-  toSlots (Loop.reduceGroups -0.0 (Float.+) prods)
+  toSlots (Loop.csrTimes rowPtr vals cols x 3)
 test.compact = catch do Scope.run do
   s = Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])
-  toSlots (Loop.broadcast s (Loop.expand (Loop.map (_ -> 1) s)))
+  toSlots (Loop.compact s)
+test.replicate = catch do Scope.run do toSlots (Loop.replicate 3 (fromList 0 [1, 2]))
+test.expandWith = catch do Scope.run do
+  toSlots (Loop.expandWith (x -> x) (x j -> x Nat.* 10 Nat.+ j) (fromList 0 [2, 1]))
+test.stencil = catch do Scope.run do toSlots (Loop.stencil (arrayOf 0.0 [1.0, 2.0, 3.0, 4.0, 5.0]) 3)
+test.gather = catch do Scope.run do toSlots (Loop.gather (arrayOf 0 [10, 20, 30]) (arrayOf 0 [2, 0, 2]) 0 3)
+test.zipWith3 = catch do Scope.run do
+  toSlots (Loop.zipWith3 (x y z -> x Nat.+ y Nat.* z) (fromList 0 [1, 2]) (fromList 0 [3, 4]) (fromList 0 [5, 6]))
 test.scan = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.expand (fromList 0 [3, 2])))
 test.scanHoles = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3, 4])))
 test.mismatch = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 4))
@@ -235,6 +284,16 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [Some 13.0, Some -0.0, Some 6.0]
 > test.compact
   -- Right [Some 5, Some 7]
+> test.replicate
+  -- Right [Some 1, Some 1, Some 1, Some 2, Some 2, Some 2]
+> test.expandWith
+  -- Right [Some 20, Some 21, Some 10]
+> test.stencil
+  -- Right [Some 8.0, Some 12.0, Some 16.0]
+> test.gather
+  -- Right [Some 30, Some 10, Some 30]
+> test.zipWith3
+  -- Right [Some 16, Some 26]
 > test.scan
   -- Right [Some 0, Some 1, Some 3, Some 0, Some 1]
 > test.scanHoles
