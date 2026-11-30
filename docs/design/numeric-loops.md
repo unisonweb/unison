@@ -1,8 +1,9 @@
 # Loops: fusing pipelines over numeric arrays
 
 A small set of combinators for describing a whole computation over arrays (maps, filters,
-gathers, nested segments, reductions, several outputs) that the runtime compiles to one loop
-nest, with no intermediate arrays. It builds on [numeric arrays](numeric.md): the same
+gathers, nested segments, reductions, several outputs) that the runtime compiles to a loop
+nest (an outer loop, with an inner loop for each level of nesting), with no intermediate
+arrays. A few graphs need more than one nest; [Compiling](#compiling) lists them. It builds on [numeric arrays](numeric.md): the same
 types, the same recognized lambdas, the same rule that every result is the same bits on
 every target.
 
