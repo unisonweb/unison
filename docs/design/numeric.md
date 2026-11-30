@@ -90,14 +90,14 @@ MPA.zipWith3 : (a -> b -> c -> d) -> MPA g d -> Nat -> MPA g a -> Nat -> MPA g b
 MPA.filter : (a -> Boolean) -> MPA g a -> Nat -> MPA g a -> Nat -> Nat ->{g, Exception} Nat
 
 -- left to right
-MPA.foldLeft : (b -> a -> b) -> b -> MPA g a -> Nat -> Nat ->{g, Exception} b
+MPA.foldLeft : b -> (b -> a -> b) -> MPA g a -> Nat -> Nat ->{g, Exception} b
 
 -- in the tree order defined below
-MPA.reduce : (a -> a -> a) -> a -> MPA g a -> Nat -> Nat ->{g, Exception} a
+MPA.reduce : a -> (a -> a -> a) -> MPA g a -> Nat -> Nat ->{g, Exception} a
 
 -- inclusive: dst[dOff + i] combines z and src[sOff], ..., src[sOff + i], in the order below
-MPA.scan : (a -> a -> a) -> a -> MPA g a -> Nat -> MPA g a -> Nat -> Nat ->{g, Exception} ()
-           -- f z dst dOff src sOff len
+MPA.scan : a -> (a -> a -> a) -> MPA g a -> Nat -> MPA g a -> Nat -> Nat ->{g, Exception} ()
+           -- z f dst dOff src sOff len
 
 -- dst[dOff + i] = step (... (step (step z k[kOff] x[xOff + i]) k[kOff + 1] x[xOff + i + 1]) ...)
 --                      k[kOff + kLen - 1] x[xOff + i + kLen - 1],  for i < len
@@ -113,10 +113,10 @@ MPA.convolve : (b -> k -> a -> b) -> b -> MPA g b -> Nat -> MPA g k -> Nat -> Na
 - **`filter`** needs room for `len` elements at the destination.
 - **`reduce`** is defined [below](#the-order-of-reduce). `z` should be an identity for `f`,
   since it enters once per lane; any other `z` gives a defined result with `z` in it several
-  times. `reduce Float.+ -0.0` is the float sum.
+  times. `reduce -0.0 Float.+` is the float sum.
 - **`scan`** is defined [below](#the-order-of-scan). It never reorders: every call of `f`
   joins two neighbouring runs, the earlier on the left, so for an associative `f` it equals
-  the left scan, and `z` enters each output once. `scan Float.+ -0.0` is the float prefix
+  the left scan, and `z` enters each output once. `scan -0.0 Float.+` is the float prefix
   sum. It may work exactly in place.
 - **`convolve`** adds each output's terms in kernel order through the user's step. It reads
   `len + kLen - 1` input elements and has no boundary mode: pad the input for one.
@@ -276,7 +276,7 @@ MPA.Nats.range : MPA g Nat -> Nat -> Nat -> Nat -> Nat ->{g, Exception} ()
 - **Specialized code returns the bits of the generic loop,** so recognizing a function is
   visible only in time. For `map`, `zipWith`, `zipWith3`, `filter` and `convolve` that holds
   for any vectorization. For the folds it is why there are two:
-  - `foldLeft Float.+ 0.0` adds left to right, so even when recognized it runs at the
+  - `foldLeft 0.0 Float.+` adds left to right, so even when recognized it runs at the
     serial add's speed (about 0.94 ns per element on an M1, against 0.05 for `reduce`).
   - `reduce` defines its order as a tree for every `f`, so its recognized kernel and its
     generic loop agree.
@@ -384,7 +384,7 @@ t3 = t2 Float.+ c       dst = s0 + c             -- c in every lane
 - `tree(1, i)` is the vector at index `i`.
 - `tree(2k, i)` is `f(tree(k, i), tree(k, i + 8k))`.
 
-`reduce f z` over `n` elements:
+`reduce z f` over `n` elements:
 
 1. An accumulator vector `a` starts with `z` in every lane, and `i` starts at 0.
 2. **Rounds.** While at least 128 elements remain: `a = f(a, tree(16, i))`, and `i` advances
@@ -405,7 +405,7 @@ Consequences:
 - With `Float.+` and `-0.0`, which is its identity (`x + -0.0` is `x` for every `x`), the sum
   of the empty array is `-0.0`.
 
-### Reference kernel: `reduce Float.+ -0.0`
+### Reference kernel: `reduce -0.0 Float.+`
 
 Checked against a scalar implementation of the definition for every length from 0 to 3,000;
 the arm64, AVX2 and SSE2 builds return identical bits.
@@ -494,7 +494,7 @@ composition of shapes. `f(l, r)` always has the earlier run on the left.
 3. **Last elements.** The remaining 0 to 7 elements continue serially: `c = f(c, x[i])`,
    and the output is `c`.
 
-### Reference kernel: `scan Float.+ -0.0`
+### Reference kernel: `scan -0.0 Float.+`
 
 Checked against a scalar implementation of the definition; the arm64, AVX2 and SSE2 builds
 return identical bits. The kernel adds `-0.0` in the lanes a step leaves unchanged, which is
