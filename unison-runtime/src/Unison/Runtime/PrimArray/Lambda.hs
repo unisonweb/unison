@@ -49,6 +49,7 @@ import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPt
 import GHC.Exts (MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64)
 import System.IO.Unsafe (unsafeDupablePerformIO)
+import System.Info (arch)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
   ( Args (..),
@@ -420,65 +421,279 @@ shapeTag = \case
   Elementwise k -> fromIntegral k
   Convolve -> 100
 
--- | The loop's IR: @sym@, and @sym_body@, one element (an internal
--- function LLVM inlines into the loop) returning the result and whether a
--- step would fail. The plan's numbers are numbered ('numbered').
+-- | The loop's IR: @sym@, the loop, written with explicit vectors of eight
+-- elements and a scalar tail, so that it vectorizes whatever LLVM's loop
+-- vectorizer would decide; @sym_vbody@, eight elements, and @sym_body@,
+-- one (internal functions LLVM inlines into the loop), each returning the
+-- result and whether a step would fail. In the vector body an operation
+-- that is one instruction (IEEE arithmetic, the integer operations,
+-- comparisons, the conversions) is that instruction on eight lanes, the
+-- same operation as its expression in cbits/numeric/ops.h; any other calls
+-- its scalar function (ops.c) lane by lane. Eight lanes is the C kernels'
+-- width too: LLVM maps them onto four NEON registers, two AVX2 or one
+-- AVX-512 register. The plan's numbers are numbered ('numbered').
 loopIR :: Shape -> Plan -> String -> Text
-loopIR shape (Plan ss res rty) sym = T.pack (unlines (body ++ main shape))
+loopIR shape (Plan ss res rty) sym = T.pack (unlines (declarations ++ body ++ vbody ++ main shape))
   where
     nconsts = length [() | Step _ os <- ss, OConst _ <- os] + case res of OConst _ -> 1; _ -> 0
     checked = any (\(Step op _) -> snd (stepOp op)) ss
-    opnd = \case
+    v8 = "<8 x i64>"
+    d8 = "<8 x double>"
+    declarations =
+      [ "declare <8 x double> @llvm.sqrt.v8f64(<8 x double>)",
+        "declare <8 x double> @llvm.fabs.v8f64(<8 x double>)",
+        "declare <8 x double> @llvm.rint.v8f64(<8 x double>)",
+        "declare <8 x double> @llvm.fma.v8f64(<8 x double>, <8 x double>, <8 x double>)",
+        "declare <8 x i64> @llvm.fptosi.sat.v8i64.v8f64(<8 x double>)",
+        "declare <8 x i64> @llvm.ctpop.v8i64(<8 x i64>)",
+        "declare <8 x i64> @llvm.ctlz.v8i64(<8 x i64>, i1)",
+        "declare <8 x i64> @llvm.cttz.v8i64(<8 x i64>, i1)",
+        "declare i1 @llvm.vector.reduce.or.v8i1(<8 x i1>)"
+      ]
+    constLoads =
+      concat
+        [ ["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"]
+        | j <- [0 .. nconsts - 1]
+        ]
+    failRet ty = if checked then ["fail:", "  ret { " ++ ty ++ ", i1 } { " ++ ty ++ " zeroinitializer, i1 true }"] else []
+    ret ty r =
+      [ "  %r0 = insertvalue { " ++ ty ++ ", i1 } poison, " ++ ty ++ " " ++ r ++ ", 0",
+        "  %r1 = insertvalue { " ++ ty ++ ", i1 } %r0, i1 false, 1",
+        "  ret { " ++ ty ++ ", i1 } %r1"
+      ]
+    -- the scalar body: each step a call of its scalar function
+    sopnd = \case
       OArg j -> "%v" ++ show j
       OConst j -> "%c" ++ show j
       OStep k -> "%s" ++ show k
-    args os = intercalate ", " ["i64 " ++ opnd o | o <- os]
+    sargs os = intercalate ", " ["i64 " ++ sopnd o | o <- os]
     body =
       ["define internal { i64, i1 } @" ++ sym ++ "_body(i64 %v0, i64 %v1, i64 %v2, ptr noalias readonly %k) alwaysinline {", "entry:"]
-        ++ concat
-          [ ["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"]
-          | j <- [0 .. nconsts - 1]
-          ]
-        ++ concat (zipWith step [0 :: Int ..] ss)
-        ++ [ "  %r0 = insertvalue { i64, i1 } poison, i64 " ++ opnd res ++ ", 0",
-             "  %r1 = insertvalue { i64, i1 } %r0, i1 false, 1",
-             "  ret { i64, i1 } %r1"
-           ]
-        ++ (if checked then ["fail:", "  ret { i64, i1 } { i64 0, i1 true }"] else [])
+        ++ constLoads
+        ++ concat (zipWith sstep [0 :: Int ..] ss)
+        ++ ret "i64" (sopnd res)
+        ++ failRet "i64"
         ++ ["}"]
-    step k (Step op os) =
+    sstep k (Step op os) =
       let (nm, chk) = stepOp op
           sk = show k
-          call = ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ args os ++ ")"]
+          call = ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ sargs os ++ ")"]
        in if chk
             then
-              [ "  %b" ++ sk ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ args os ++ ")",
+              [ "  %b" ++ sk ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ sargs os ++ ")",
                 "  %f" ++ sk ++ " = icmp ne i64 %b" ++ sk ++ ", 0",
                 "  br i1 %f" ++ sk ++ ", label %fail, label %ok" ++ sk,
                 "ok" ++ sk ++ ":"
               ]
                 ++ call
             else call
-    -- one element from the values vs: ends in block <pfx>ok, its value
-    -- %<pfx>v; to failL if a step would fail
-    element pfx vs failL =
-      [ "  %" ++ pfx ++ "r = call { i64, i1 } @" ++ sym ++ "_body(" ++ intercalate ", " ["i64 " ++ v | v <- take 3 (vs ++ repeat "0")] ++ ", ptr %k)",
-        "  %" ++ pfx ++ "f = extractvalue { i64, i1 } %" ++ pfx ++ "r, 1",
+    -- the vector body
+    vopnd = \case
+      OArg j -> "%v" ++ show j
+      OConst j -> "%c" ++ show j ++ "v"
+      OStep k -> "%s" ++ show k
+    vbody =
+      ["define internal { " ++ v8 ++ ", i1 } @" ++ sym ++ "_vbody(" ++ v8 ++ " %v0, " ++ v8 ++ " %v1, " ++ v8 ++ " %v2, ptr noalias readonly %k) alwaysinline {", "entry:"]
+        ++ constLoads
+        ++ concat
+          [ [ "  %c" ++ sj ++ "i = insertelement " ++ v8 ++ " poison, i64 %c" ++ sj ++ ", i64 0",
+              "  %c" ++ sj ++ "v = shufflevector " ++ v8 ++ " %c" ++ sj ++ "i, " ++ v8 ++ " poison, <8 x i32> zeroinitializer"
+            ]
+          | j <- [0 .. nconsts - 1],
+            let sj = show j
+          ]
+        ++ concat (zipWith vstep [0 :: Int ..] ss)
+        ++ ret v8 (vopnd res)
+        ++ failRet v8
+        ++ ["}"]
+    vstep k (Step op os) =
+      let (nm, chk) = stepOp op
+          sk = show k
+          t n = "%t" ++ sk ++ "_" ++ show (n :: Int)
+          out = "%s" ++ sk
+          xs = map vopnd os
+          x = xs !! 0
+          y = xs !! 1
+          z = xs !! 2
+          asD n r = "  " ++ t n ++ " = bitcast " ++ v8 ++ " " ++ r ++ " to " ++ d8
+          fromD r = "  " ++ out ++ " = bitcast " ++ d8 ++ " " ++ r ++ " to " ++ v8
+          fbin instr = [asD 0 x, asD 1 y, "  " ++ t 2 ++ " = " ++ instr ++ " " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 1, fromD (t 2)]
+          ibin instr = ["  " ++ out ++ " = " ++ instr ++ " " ++ v8 ++ " " ++ x ++ ", " ++ y]
+          fcmp c = [asD 0 x, asD 1 y, "  " ++ t 2 ++ " = fcmp " ++ c ++ " " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 1, zext (t 2)]
+          icmp c = ["  " ++ t 2 ++ " = icmp " ++ c ++ " " ++ v8 ++ " " ++ x ++ ", " ++ y, zext (t 2)]
+          zext r = "  " ++ out ++ " = zext <8 x i1> " ++ r ++ " to " ++ v8
+          fun1 f = [asD 0 x, "  " ++ t 1 ++ " = call " ++ d8 ++ " @" ++ f ++ "(" ++ d8 ++ " " ++ t 0 ++ ")", fromD (t 1)]
+          -- a check on eight lanes: to fail if any lane's operands fail
+          guard c =
+            [ "  %f" ++ sk ++ " = call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> " ++ c ++ ")",
+              "  br i1 %f" ++ sk ++ ", label %fail, label %ok" ++ sk,
+              "ok" ++ sk ++ ":"
+            ]
+          shiftOk instr =
+            ["  " ++ t 0 ++ " = icmp slt " ++ v8 ++ " " ++ y ++ ", zeroinitializer"]
+              ++ guard (t 0)
+              ++ [ "  " ++ t 1 ++ " = icmp uge " ++ v8 ++ " " ++ y ++ ", splat (i64 64)",
+                   "  " ++ t 2 ++ " = " ++ instr ++ " " ++ v8 ++ " " ++ x ++ ", " ++ y,
+                   "  " ++ out ++ " = select <8 x i1> " ++ t 1 ++ ", " ++ v8 ++ " zeroinitializer, " ++ v8 ++ " " ++ t 2
+                 ]
+          -- lane by lane through the scalar functions
+          lanes =
+            let ext l = ["  " ++ t (100 + 10 * l + j) ++ " = extractelement " ++ v8 ++ " " ++ (xs !! j) ++ ", i64 " ++ show l | j <- [0 .. length xs - 1]]
+                largs l = intercalate ", " ["i64 " ++ t (100 + 10 * l + j) | j <- [0 .. length xs - 1]]
+                badl l = ["  " ++ t (300 + l) ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ largs l ++ ")"]
+                orl l = ["  " ++ t (400 + l) ++ " = or i64 " ++ (if l == 0 then "0" else t (400 + l - 1)) ++ ", " ++ t (300 + l)]
+                opl l =
+                  [ "  " ++ t (500 + l) ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ largs l ++ ")",
+                    "  " ++ (if l == 7 then out else t (600 + l)) ++ " = insertelement " ++ v8 ++ " " ++ (if l == 0 then "poison" else t (600 + l - 1)) ++ ", i64 " ++ t (500 + l) ++ ", i64 " ++ show l
+                  ]
+             in concatMap ext [0 .. 7]
+                  ++ ( if chk
+                         then
+                           concatMap (\l -> badl l ++ orl l) [0 .. 7]
+                             ++ [ "  %f" ++ sk ++ " = icmp ne i64 " ++ t 407 ++ ", 0",
+                                  "  br i1 %f" ++ sk ++ ", label %fail, label %ok" ++ sk,
+                                  "ok" ++ sk ++ ":"
+                                ]
+                         else []
+                     )
+                  ++ concatMap opl [0 .. 7]
+       in case nm of
+            "add_f64" -> fbin "fadd"
+            "sub_f64" -> fbin "fsub"
+            "mul_f64" -> fbin "fmul"
+            "div_f64" -> fbin "fdiv"
+            -- Haskell's: min x y = if x <= y then x else y
+            "min_f64" -> [asD 0 x, asD 1 y, "  " ++ t 2 ++ " = fcmp ole " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 1, "  " ++ t 3 ++ " = select <8 x i1> " ++ t 2 ++ ", " ++ d8 ++ " " ++ t 0 ++ ", " ++ d8 ++ " " ++ t 1, fromD (t 3)]
+            "max_f64" -> [asD 0 x, asD 1 y, "  " ++ t 2 ++ " = fcmp ole " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 1, "  " ++ t 3 ++ " = select <8 x i1> " ++ t 2 ++ ", " ++ d8 ++ " " ++ t 1 ++ ", " ++ d8 ++ " " ++ t 0, fromD (t 3)]
+            "add_u64" -> ibin "add"
+            "sub_u64" -> ibin "sub"
+            "mul_u64" -> ibin "mul"
+            "and_u64" -> ibin "and"
+            "or_u64" -> ibin "or"
+            "xor_u64" -> ibin "xor"
+            "drop_u64" ->
+              [ "  " ++ t 0 ++ " = icmp uge " ++ v8 ++ " " ++ y ++ ", " ++ x,
+                "  " ++ t 1 ++ " = sub " ++ v8 ++ " " ++ x ++ ", " ++ y,
+                "  " ++ out ++ " = select <8 x i1> " ++ t 0 ++ ", " ++ v8 ++ " zeroinitializer, " ++ v8 ++ " " ++ t 1
+              ]
+            "lt_f64" -> fcmp "olt"
+            "gt_f64" -> fcmp "ogt"
+            "le_f64" -> fcmp "ole"
+            "ge_f64" -> fcmp "oge"
+            "eq_f64" -> fcmp "oeq"
+            "ne_f64" -> fcmp "une"
+            "lt_u64" -> icmp "ult"
+            "gt_u64" -> icmp "ugt"
+            "le_u64" -> icmp "ule"
+            "ge_u64" -> icmp "uge"
+            "eq_u64" -> icmp "eq"
+            "ne_u64" -> icmp "ne"
+            "lt_i64" -> icmp "slt"
+            "gt_i64" -> icmp "sgt"
+            "le_i64" -> icmp "sle"
+            "ge_i64" -> icmp "sge"
+            "sqrt_f64" -> fun1 "llvm.sqrt.v8f64"
+            "abs_f64" -> fun1 "llvm.fabs.v8f64"
+            "i2f" -> ["  " ++ t 0 ++ " = sitofp " ++ v8 ++ " " ++ x ++ " to " ++ d8, fromD (t 0)]
+            "n2f" -> ["  " ++ t 0 ++ " = uitofp " ++ v8 ++ " " ++ x ++ " to " ++ d8, fromD (t 0)]
+            -- d2i: NaN gives 0, out of range saturates, as fptosi.sat
+            "trunc_f2i" -> [asD 0 x, "  " ++ out ++ " = call " ++ v8 ++ " @llvm.fptosi.sat.v8i64.v8f64(" ++ d8 ++ " " ++ t 0 ++ ")"]
+            "round_f2i" ->
+              [ asD 0 x,
+                "  " ++ t 1 ++ " = call " ++ d8 ++ " @llvm.rint.v8f64(" ++ d8 ++ " " ++ t 0 ++ ")",
+                "  " ++ out ++ " = call " ++ v8 ++ " @llvm.fptosi.sat.v8i64.v8f64(" ++ d8 ++ " " ++ t 1 ++ ")"
+              ]
+            -- ceil_d2i and floor_d2i: the truncation, then plus or minus one
+            -- when x - n has that sign
+            "ceil_f2i" -> roundTo "ogt" "add"
+            "floor_f2i" -> roundTo "olt" "sub"
+            "neg_i64" -> ["  " ++ out ++ " = sub " ++ v8 ++ " zeroinitializer, " ++ x]
+            "sgn_i64" ->
+              [ "  " ++ t 0 ++ " = icmp sgt " ++ v8 ++ " " ++ x ++ ", zeroinitializer",
+                "  " ++ t 1 ++ " = icmp slt " ++ v8 ++ " " ++ x ++ ", zeroinitializer",
+                "  " ++ t 2 ++ " = select <8 x i1> " ++ t 1 ++ ", " ++ v8 ++ " splat (i64 -1), " ++ v8 ++ " zeroinitializer",
+                "  " ++ out ++ " = select <8 x i1> " ++ t 0 ++ ", " ++ v8 ++ " splat (i64 1), " ++ v8 ++ " " ++ t 2
+              ]
+            "inc_u64" -> ["  " ++ out ++ " = add " ++ v8 ++ " " ++ x ++ ", splat (i64 1)"]
+            "compl_u64" -> ["  " ++ out ++ " = xor " ++ v8 ++ " " ++ x ++ ", splat (i64 -1)"]
+            "trunc0_i64" ->
+              [ "  " ++ t 0 ++ " = icmp slt " ++ v8 ++ " " ++ x ++ ", zeroinitializer",
+                "  " ++ out ++ " = select <8 x i1> " ++ t 0 ++ ", " ++ v8 ++ " zeroinitializer, " ++ v8 ++ " " ++ x
+              ]
+            "pop_u64" -> ["  " ++ out ++ " = call " ++ v8 ++ " @llvm.ctpop.v8i64(" ++ v8 ++ " " ++ x ++ ")"]
+            -- 64 for zero, as the expressions say
+            "clz_u64" -> ["  " ++ out ++ " = call " ++ v8 ++ " @llvm.ctlz.v8i64(" ++ v8 ++ " " ++ x ++ ", i1 false)"]
+            "ctz_u64" -> ["  " ++ out ++ " = call " ++ v8 ++ " @llvm.cttz.v8i64(" ++ v8 ++ " " ++ x ++ ", i1 false)"]
+            "fma" ->
+              [ asD 0 x,
+                asD 1 y,
+                asD 2 z,
+                "  " ++ t 3 ++ " = call " ++ d8 ++ " @llvm.fma.v8f64(" ++ d8 ++ " " ++ t 0 ++ ", " ++ d8 ++ " " ++ t 1 ++ ", " ++ d8 ++ " " ++ t 2 ++ ")",
+                fromD (t 3)
+              ]
+            "not" -> ["  " ++ out ++ " = xor " ++ v8 ++ " " ++ x ++ ", splat (i64 1)"]
+            -- checked: no lane may fail, then the operation
+            "div_u64" -> ["  " ++ t 0 ++ " = icmp eq " ++ v8 ++ " " ++ y ++ ", zeroinitializer"] ++ guard (t 0) ++ ibin "udiv"
+            "mod_u64" -> ["  " ++ t 0 ++ " = icmp eq " ++ v8 ++ " " ++ y ++ ", zeroinitializer"] ++ guard (t 0) ++ ibin "urem"
+            "shl_u64" -> shiftOk "shl"
+            "shr_u64" -> shiftOk "lshr"
+            "shr_i64" ->
+              ["  " ++ t 0 ++ " = icmp slt " ++ v8 ++ " " ++ y ++ ", zeroinitializer"]
+                ++ guard (t 0)
+                ++ [ "  " ++ t 1 ++ " = icmp uge " ++ v8 ++ " " ++ y ++ ", splat (i64 64)",
+                     "  " ++ t 2 ++ " = select <8 x i1> " ++ t 1 ++ ", " ++ v8 ++ " splat (i64 63), " ++ v8 ++ " " ++ y,
+                     "  " ++ out ++ " = ashr " ++ v8 ++ " " ++ x ++ ", " ++ t 2
+                   ]
+            _ -> lanes
+      where
+        roundTo c instr =
+          let sk = show k
+              t n = "%t" ++ sk ++ "_" ++ show (n :: Int)
+              x = vopnd (head os)
+           in [ "  " ++ t 0 ++ " = bitcast " ++ v8 ++ " " ++ x ++ " to " ++ d8,
+                "  " ++ t 1 ++ " = call " ++ v8 ++ " @llvm.fptosi.sat.v8i64.v8f64(" ++ d8 ++ " " ++ t 0 ++ ")",
+                "  " ++ t 2 ++ " = sitofp " ++ v8 ++ " " ++ t 1 ++ " to " ++ d8,
+                "  " ++ t 3 ++ " = fsub " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 2,
+                "  " ++ t 4 ++ " = fcmp " ++ c ++ " " ++ d8 ++ " " ++ t 3 ++ ", zeroinitializer",
+                "  " ++ t 5 ++ " = " ++ instr ++ " " ++ v8 ++ " " ++ t 1 ++ ", splat (i64 1)",
+                "  %s" ++ sk ++ " = select <8 x i1> " ++ t 4 ++ ", " ++ v8 ++ " " ++ t 5 ++ ", " ++ v8 ++ " " ++ t 1
+              ]
+    -- one element (scalar) or eight (vector) from the values vs: ends in
+    -- block <pfx>ok with the value %<pfx>v; to failL if a step would fail
+    element pfx vs failL = call1 pfx ("i64", "_body") vs failL
+    velement pfx vs failL = call1 pfx (v8, "_vbody") vs failL
+    call1 pfx (ty, suffix) vs failL =
+      [ "  %" ++ pfx ++ "r = call { " ++ ty ++ ", i1 } @" ++ sym ++ suffix ++ "(" ++ intercalate ", " [ty ++ " " ++ v | v <- take 3 (vs ++ repeat (if ty == "i64" then "0" else "zeroinitializer"))] ++ ", ptr %k)",
+        "  %" ++ pfx ++ "f = extractvalue { " ++ ty ++ ", i1 } %" ++ pfx ++ "r, 1",
         "  br i1 %" ++ pfx ++ "f, label %" ++ failL ++ ", label %" ++ pfx ++ "ok",
         pfx ++ "ok:",
-        "  %" ++ pfx ++ "v = extractvalue { i64, i1 } %" ++ pfx ++ "r, 0"
+        "  %" ++ pfx ++ "v = extractvalue { " ++ ty ++ ", i1 } %" ++ pfx ++ "r, 0"
       ]
-    -- the arguments' elements at index ix: %<pfx>a<j>
-    loads nargs pfx ix =
+    -- the arguments' elements (ty: i64 or the vector) at index ix: %<pfx>a<j>
+    loads ty nargs pfx ix =
       concat
         [ [ "  %" ++ pfx ++ "a" ++ sj ++ "i = add i64 %o" ++ sj ++ ", " ++ ix,
             "  %" ++ pfx ++ "a" ++ sj ++ "p = getelementptr i64, ptr %p" ++ sj ++ ", i64 %" ++ pfx ++ "a" ++ sj ++ "i",
-            "  %" ++ pfx ++ "a" ++ sj ++ " = load i64, ptr %" ++ pfx ++ "a" ++ sj ++ "p"
+            "  %" ++ pfx ++ "a" ++ sj ++ " = load " ++ ty ++ ", ptr %" ++ pfx ++ "a" ++ sj ++ "p, align 8"
           ]
         | j <- [0 .. nargs - 1],
           let sj = show j
         ]
     vals nargs pfx = ["%" ++ pfx ++ "a" ++ show j | j <- [0 .. nargs - 1]]
+    -- stores eight elements at p: on arm64 as four stores of two, in
+    -- order, which the backend pairs (stp) without the instruction
+    -- scheduler the JIT turns off (jit_llvm.c); one store of eight came out
+    -- as one pair and two single stores out of order, a third slower
+    vstore r p
+      | arch == "aarch64" =
+          concat
+            [ [ "  " ++ r ++ "h" ++ show j ++ " = shufflevector " ++ v8 ++ " " ++ r ++ ", " ++ v8 ++ " poison, <2 x i32> <i32 " ++ show (2 * j) ++ ", i32 " ++ show (2 * j + 1) ++ ">",
+                "  " ++ r ++ "q" ++ show j ++ " = getelementptr i64, ptr " ++ p ++ ", i64 " ++ show (2 * j),
+                "  store <2 x i64> " ++ r ++ "h" ++ show j ++ ", ptr " ++ r ++ "q" ++ show j ++ ", align 8"
+              ]
+            | j <- [0 .. 3 :: Int]
+            ]
+      | otherwise = ["  store " ++ v8 ++ " " ++ r ++ ", ptr " ++ p ++ ", align 8"]
     -- sets bit pos of the destination to v (0 or 1)
     setBit pfx pos v =
       [ "  %" ++ pfx ++ "wi = lshr i64 " ++ pos ++ ", 6",
@@ -501,99 +716,49 @@ loopIR shape (Plan ss res rty) sym = T.pack (unlines (body ++ main shape))
           ++ ["  %p" ++ show j ++ " = getelementptr i8, ptr %a" ++ show j ++ ", i64 8" | j <- [0 .. nargs - 1]]
           ++ (if rty == TBits then bitsLoop nargs else wordLoop nargs)
           ++ ["}"]
-      Convolve ->
-        [ "define i64 @" ++ sym ++ "(ptr %dst, i64 %doff, ptr %kern, i64 %ko, i64 %kl, ptr %x, i64 %xo, ptr noalias readonly %k, i64 %z, i64 %n) {",
-          "entry:",
-          "  %acc = alloca [1024 x i64], align 64",
-          "  %d = getelementptr i8, ptr %dst, i64 8",
-          "  %kp = getelementptr i8, ptr %kern, i64 8",
-          "  %xp = getelementptr i8, ptr %x, i64 8",
-          "  br label %blk",
-          "blk:",
-          "  %b = phi i64 [ 0, %entry ], [ %b1, %copied ]",
-          "  %bend = icmp sge i64 %b, %n",
-          "  br i1 %bend, label %done, label %blk2",
-          "blk2:",
-          "  %rem = sub i64 %n, %b",
-          "  %small = icmp slt i64 %rem, 1024",
-          "  %m = select i1 %small, i64 %rem, i64 1024",
-          "  br label %init",
-          "init:",
-          "  %ii = phi i64 [ 0, %blk2 ], [ %ii1, %init ]",
-          "  %iip = getelementptr i64, ptr %acc, i64 %ii",
-          "  store i64 %z, ptr %iip",
-          "  %ii1 = add i64 %ii, 1",
-          "  %iiend = icmp sge i64 %ii1, %m",
-          "  br i1 %iiend, label %taps, label %init",
-          "taps:",
-          "  %t = phi i64 [ 0, %init ], [ %t1, %tapend ]",
-          "  %tend = icmp sge i64 %t, %kl",
-          "  br i1 %tend, label %copy, label %tap2",
-          "tap2:",
-          "  %kti = add i64 %ko, %t",
-          "  %ktp = getelementptr i64, ptr %kp, i64 %kti",
-          "  %kt = load i64, ptr %ktp",
-          "  %xb = add i64 %xo, %b",
-          "  %xbt = add i64 %xb, %t",
-          "  br label %el",
-          "el:",
-          "  %e = phi i64 [ 0, %tap2 ], [ %e1, %cok ]",
-          "  %ap = getelementptr i64, ptr %acc, i64 %e",
-          "  %av = load i64, ptr %ap",
-          "  %xi = add i64 %xbt, %e",
-          "  %xq = getelementptr i64, ptr %xp, i64 %xi",
-          "  %xv = load i64, ptr %xq"
-        ]
-          ++ element "c" ["%av", "%kt", "%xv"] "fail"
-          ++ [ "  store i64 %cv, ptr %ap",
-               "  %e1 = add i64 %e, 1",
-               "  %eend = icmp sge i64 %e1, %m",
-               "  br i1 %eend, label %tapend, label %el",
-               "tapend:",
-               "  %t1 = add i64 %t, 1",
-               "  br label %taps",
-               "copy:",
-               "  %ci = phi i64 [ 0, %taps ], [ %ci1, %copy ]",
-               "  %cap = getelementptr i64, ptr %acc, i64 %ci",
-               "  %cav = load i64, ptr %cap",
-               "  %cdi0 = add i64 %doff, %b",
-               "  %cdi = add i64 %cdi0, %ci",
-               "  %cdp = getelementptr i64, ptr %d, i64 %cdi",
-               "  store i64 %cav, ptr %cdp",
-               "  %ci1 = add i64 %ci, 1",
-               "  %ciend = icmp sge i64 %ci1, %m",
-               "  br i1 %ciend, label %copied, label %copy",
-               "copied:",
-               "  %b1 = add i64 %b, %m",
-               "  br label %blk",
-               "fail:",
-               "  ret i64 %b",
-               "done:",
-               "  ret i64 %n",
-               "}"
-             ]
+      Convolve -> convolveLoop
+    -- words: eight at a time, then one at a time; a failure returns the
+    -- start of its eight, before which everything is written
     wordLoop nargs =
-      [ "  %has = icmp sgt i64 %n, 0",
-        "  br i1 %has, label %loop, label %done",
-        "loop:",
-        "  %i = phi i64 [ 0, %entry ], [ %i1, %eok ]"
+      [ "  %nv = and i64 %n, -8",
+        "  br label %vloop",
+        "vloop:",
+        "  %i = phi i64 [ 0, %entry ], [ %i8, %vok ]",
+        "  %vend = icmp sge i64 %i, %nv",
+        "  br i1 %vend, label %stail, label %vbody",
+        "vbody:"
       ]
-        ++ loads nargs "e" "%i"
-        ++ element "e" (vals nargs "e") "fail"
-        ++ [ "  %di = add i64 %doff, %i",
+        ++ loads v8 nargs "v" "%i"
+        ++ velement "v" (vals nargs "v") "vfail"
+        ++ [ "  %vdi = add i64 %doff, %i",
+             "  %vdp = getelementptr i64, ptr %d, i64 %vdi"
+           ]
+        ++ vstore "%vv" "%vdp"
+        ++ [ "  %i8 = add i64 %i, 8",
+             "  br label %vloop",
+             "stail:",
+             "  %si = phi i64 [ %i, %vloop ], [ %si1, %eok ]",
+             "  %send = icmp sge i64 %si, %n",
+             "  br i1 %send, label %done, label %sbody",
+             "sbody:"
+           ]
+        ++ loads "i64" nargs "e" "%si"
+        ++ element "e" (vals nargs "e") "sfail"
+        ++ [ "  %di = add i64 %doff, %si",
              "  %dp = getelementptr i64, ptr %d, i64 %di",
              "  store i64 %ev, ptr %dp",
-             "  %i1 = add nuw nsw i64 %i, 1",
-             "  %more = icmp slt i64 %i1, %n",
-             "  br i1 %more, label %loop, label %done",
-             "fail:",
+             "  %si1 = add i64 %si, 1",
+             "  br label %stail",
+             "vfail:",
              "  ret i64 %i",
+             "sfail:",
+             "  ret i64 %si",
              "done:",
              "  ret i64 %n"
            ]
-    -- Bits: bit by bit up to a word boundary of the destination, then a
-    -- word of 64 elements at a time, then bit by bit; a failure in a word
-    -- returns the word's start, before which everything is written
+    -- Bits: bit by bit up to a byte boundary of the destination, then
+    -- eight elements to a byte, then bit by bit (Bits are words, and the
+    -- hosts little-endian, so byte b holds bits 8b to 8b + 7)
     bitsLoop nargs =
       [ "  br label %head",
         "head:",
@@ -602,60 +767,148 @@ loopIR shape (Plan ss res rty) sym = T.pack (unlines (body ++ main shape))
         "  br i1 %hend, label %done, label %head2",
         "head2:",
         "  %hpos = add i64 %doff, %ih",
-        "  %hal = and i64 %hpos, 63",
+        "  %hal = and i64 %hpos, 7",
         "  %haligned = icmp eq i64 %hal, 0",
-        "  br i1 %haligned, label %mid, label %headb",
+        "  br i1 %haligned, label %vloop, label %headb",
         "headb:"
       ]
-        ++ loads nargs "h" "%ih"
+        ++ loads "i64" nargs "h" "%ih"
         ++ element "h" (vals nargs "h") "failh"
         ++ setBit "h" "%hpos" "%hv"
         ++ [ "  %ih1 = add i64 %ih, 1",
              "  br label %head",
-             "mid:",
-             "  %im = phi i64 [ %ih, %head2 ], [ %im1, %wend ]",
-             "  %mend = add i64 %im, 64",
-             "  %mfits = icmp sle i64 %mend, %n",
-             "  br i1 %mfits, label %wloop, label %tail",
-             "wloop:",
-             "  %j = phi i64 [ 0, %mid ], [ %j1, %wok ]",
-             "  %w = phi i64 [ 0, %mid ], [ %w1, %wok ]",
-             "  %wi = add i64 %im, %j"
+             "vloop:",
+             "  %i = phi i64 [ %ih, %head2 ], [ %i8, %vok ]",
+             "  %i8e = add i64 %i, 8",
+             "  %vfits = icmp sle i64 %i8e, %n",
+             "  br i1 %vfits, label %vbody, label %tail",
+             "vbody:"
            ]
-        ++ loads nargs "w" "%wi"
-        ++ element "w" (vals nargs "w") "failw"
-        ++ [ "  %wsh = shl i64 %wv, %j",
-             "  %w1 = or i64 %w, %wsh",
-             "  %j1 = add i64 %j, 1",
-             "  %jend = icmp eq i64 %j1, 64",
-             "  br i1 %jend, label %wend, label %wloop",
-             "wend:",
-             "  %wpos = add i64 %doff, %im",
-             "  %wwi = lshr i64 %wpos, 6",
-             "  %wq = getelementptr i64, ptr %d, i64 %wwi",
-             "  store i64 %w1, ptr %wq",
-             "  %im1 = add i64 %im, 64",
-             "  br label %mid",
+        ++ loads v8 nargs "v" "%i"
+        ++ velement "v" (vals nargs "v") "failv"
+        ++ [ "  %vb = trunc " ++ v8 ++ " %vv to <8 x i1>",
+             "  %vbyte = bitcast <8 x i1> %vb to i8",
+             "  %vpos = add i64 %doff, %i",
+             "  %vbi = lshr i64 %vpos, 3",
+             "  %vbp = getelementptr i8, ptr %d, i64 %vbi",
+             "  store i8 %vbyte, ptr %vbp",
+             "  %i8 = add i64 %i, 8",
+             "  br label %vloop",
              "tail:",
-             "  %it = phi i64 [ %im, %mid ], [ %it1, %tok ]",
+             "  %it = phi i64 [ %i, %vloop ], [ %it1, %tok ]",
              "  %tend = icmp sge i64 %it, %n",
              "  br i1 %tend, label %done, label %tailb",
              "tailb:",
              "  %tpos = add i64 %doff, %it"
            ]
-        ++ loads nargs "t" "%it"
+        ++ loads "i64" nargs "t" "%it"
         ++ element "t" (vals nargs "t") "failt"
         ++ setBit "t" "%tpos" "%tv"
         ++ [ "  %it1 = add i64 %it, 1",
              "  br label %tail",
              "failh:",
              "  ret i64 %ih",
-             "failw:",
-             "  ret i64 %im",
+             "failv:",
+             "  ret i64 %i",
              "failt:",
              "  ret i64 %it",
              "done:",
              "  ret i64 %n"
+           ]
+    -- convolve: a block of accumulators at a time, each tap a pass over the
+    -- block, eight at a time then one at a time; the block is written to
+    -- the destination once every tap is done, and a failure returns the
+    -- block's start
+    convolveLoop =
+      [ "define i64 @" ++ sym ++ "(ptr %dst, i64 %doff, ptr %kern, i64 %ko, i64 %kl, ptr %x, i64 %xo, ptr noalias readonly %k, i64 %z, i64 %n) {",
+        "entry:",
+        "  %acc = alloca [1024 x i64], align 64",
+        "  %d = getelementptr i8, ptr %dst, i64 8",
+        "  %kp = getelementptr i8, ptr %kern, i64 8",
+        "  %xp = getelementptr i8, ptr %x, i64 8",
+        "  br label %blk",
+        "blk:",
+        "  %b = phi i64 [ 0, %entry ], [ %b1, %copied ]",
+        "  %bend = icmp sge i64 %b, %n",
+        "  br i1 %bend, label %done, label %blk2",
+        "blk2:",
+        "  %rem = sub i64 %n, %b",
+        "  %small = icmp slt i64 %rem, 1024",
+        "  %m = select i1 %small, i64 %rem, i64 1024",
+        "  %mv = and i64 %m, -8",
+        "  br label %init",
+        "init:",
+        "  %ii = phi i64 [ 0, %blk2 ], [ %ii1, %init ]",
+        "  %iip = getelementptr i64, ptr %acc, i64 %ii",
+        "  store i64 %z, ptr %iip",
+        "  %ii1 = add i64 %ii, 1",
+        "  %iiend = icmp sge i64 %ii1, %m",
+        "  br i1 %iiend, label %taps, label %init",
+        "taps:",
+        "  %t = phi i64 [ 0, %init ], [ %t1, %tapend ]",
+        "  %tend = icmp sge i64 %t, %kl",
+        "  br i1 %tend, label %copy, label %tap2",
+        "tap2:",
+        "  %kti = add i64 %ko, %t",
+        "  %ktp = getelementptr i64, ptr %kp, i64 %kti",
+        "  %kt = load i64, ptr %ktp",
+        "  %kti8 = insertelement " ++ v8 ++ " poison, i64 %kt, i64 0",
+        "  %ktv = shufflevector " ++ v8 ++ " %kti8, " ++ v8 ++ " poison, <8 x i32> zeroinitializer",
+        "  %xb = add i64 %xo, %b",
+        "  %xbt = add i64 %xb, %t",
+        "  br label %vel",
+        "vel:",
+        "  %e = phi i64 [ 0, %tap2 ], [ %e8, %qok ]",
+        "  %vend = icmp sge i64 %e, %mv",
+        "  br i1 %vend, label %sel, label %velb",
+        "velb:",
+        "  %qap = getelementptr i64, ptr %acc, i64 %e",
+        "  %qav = load " ++ v8 ++ ", ptr %qap, align 8",
+        "  %qxi = add i64 %xbt, %e",
+        "  %qxp = getelementptr i64, ptr %xp, i64 %qxi",
+        "  %qxv = load " ++ v8 ++ ", ptr %qxp, align 8"
+      ]
+        ++ velement "q" ["%qav", "%ktv", "%qxv"] "fail"
+        ++ vstore "%qv" "%qap"
+        ++ [ "  %e8 = add i64 %e, 8",
+             "  br label %vel",
+             "sel:",
+             "  %es = phi i64 [ %e, %vel ], [ %es1, %cok ]",
+             "  %sdone = icmp sge i64 %es, %m",
+             "  br i1 %sdone, label %tapend, label %selb",
+             "selb:",
+             "  %ap = getelementptr i64, ptr %acc, i64 %es",
+             "  %av = load i64, ptr %ap",
+             "  %xi = add i64 %xbt, %es",
+             "  %xq = getelementptr i64, ptr %xp, i64 %xi",
+             "  %xv = load i64, ptr %xq"
+           ]
+        ++ element "c" ["%av", "%kt", "%xv"] "fail"
+        ++ [ "  store i64 %cv, ptr %ap",
+             "  %es1 = add i64 %es, 1",
+             "  br label %sel",
+             "tapend:",
+             "  %t1 = add i64 %t, 1",
+             "  br label %taps",
+             "copy:",
+             "  %ci = phi i64 [ 0, %taps ], [ %ci1, %copy ]",
+             "  %cap = getelementptr i64, ptr %acc, i64 %ci",
+             "  %cav = load i64, ptr %cap",
+             "  %cdi0 = add i64 %doff, %b",
+             "  %cdi = add i64 %cdi0, %ci",
+             "  %cdp = getelementptr i64, ptr %d, i64 %cdi",
+             "  store i64 %cav, ptr %cdp",
+             "  %ci1 = add i64 %ci, 1",
+             "  %ciend = icmp sge i64 %ci1, %m",
+             "  br i1 %ciend, label %copied, label %copy",
+             "copied:",
+             "  %b1 = add i64 %b, %m",
+             "  br label %blk",
+             "fail:",
+             "  ret i64 %b",
+             "done:",
+             "  ret i64 %n",
+             "}"
            ]
 
 type ElemLoop =

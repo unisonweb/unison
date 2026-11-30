@@ -136,3 +136,28 @@ compiled in the background while the 1,000-element rows run. What is left at 1,0
 is the cost of a call (about 0.6 us: the plan, its loop's lookup, the arguments). The C model
 predicted 0.09 to 0.17 for the first three rows; a two-step map now costs what one kernel
 does, the store and the load being the work.
+
+## Explicit vectors in the fused loops
+
+The fused loops are now written with explicit vectors of eight elements rather than left to
+LLVM's loop vectorizer. Nanoseconds per element at 100,000 elements (1,000 in brackets),
+`jit=eager`, the same binary with the loop vectorizer's version (the vector loop skipped)
+against the explicit one:
+
+| Operation | loop vectorizer | explicit |
+| --- | --- | --- |
+| map `x -> 2.0 * x` | 0.126 (0.69) | 0.124 (0.69) |
+| map `x -> 2.0 * x + c` | 0.129 (1.14) | 0.127 (1.15) |
+| map `x -> 2.0 * x + c` in place | 0.137 (0.93) | 0.137 (0.93) |
+| map `x -> Nat.mod x 7 + 1` | 0.46 (1.37) | 0.44 (1.34) |
+| zipWith `x y -> x * y + c` | 0.180 (1.0) | 0.180 (1.0) |
+
+- **In place was never slow:** LLVM's runtime check is on the distance from the source to
+  the destination, and an exact alias passes it.
+- **The first explicit version was a third slower** (0.18 for the first two rows): with the
+  instruction scheduler off (the JIT's setting, cbits/jit_llvm.c), an eight-lane store
+  became one `stp` and two `str` out of order. Four ordered two-lane stores on arm64 pair.
+- **A checked operation** now runs eight lanes per check, but integer division has no
+  vector instruction on NEON, so `Nat.mod` stays near 0.44: eight scalar divisions per
+  vector. A divisor known when the loop compiles would become a multiplication; the loop
+  takes its numbers as arguments, so it isn't.

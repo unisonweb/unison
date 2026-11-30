@@ -35,7 +35,7 @@ import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT
 import Data.IORef
 import Data.List (sortOn, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -43,6 +43,7 @@ import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtrToPtr, nullPtr)
 import GHC.Clock (getMonotonicTimeNSec)
+import System.Directory (createDirectoryIfMissing)
 import System.IO (hFlush, stdout)
 import System.Info (os)
 import System.Timeout (timeout)
@@ -380,8 +381,13 @@ fusedOps = T.unlines [maybe l ("define internal " <>) (T.stripPrefix "define " l
 compileFused :: Config -> T.Text -> String -> IO Fused.Outcome
 compileFused config ir sym = do
   t0 <- getMonotonicTimeNSec
+  forM_ (dumpIR config) $ \dir -> unless (dir == "-") $ do
+    createDirectoryIfMissing True dir
+    writeFile (dir ++ "/" ++ sym ++ ".ll") (T.unpack ir)
   r <- runExceptT $ do
-    void (ExceptT (addModule False "default<O2>" (fusedOps <> ir)))
+    opt <- ExceptT (addModule (isJust (dumpIR config)) "default<O2>" (fusedOps <> ir))
+    forM_ ((,) <$> dumpIR config <*> opt) $ \(dir, txt) ->
+      unless (dir == "-") (liftIO (writeFile (dir ++ "/" ++ sym ++ ".opt.ll") txt))
     ExceptT (lookupSymbol sym)
   t1 <- getMonotonicTimeNSec
   case r of

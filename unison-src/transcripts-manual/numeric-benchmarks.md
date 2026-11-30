@@ -103,6 +103,8 @@ rows n =
   ks = floats 5
   idx = MutablePrimitiveArray.Nats.new n
   _ = map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) idx 0 a 0 n
+  e = floats n
+  nd = MutablePrimitiveArray.Nats.new n
   c = 3.0
   [ bench "reduce Float.+, kernel" n do sink (reduce -0.0 (Float.+) a 0 n),
     bench "reduce Float.+, generic" n do sink (reduce -0.0 (x y -> opaque x Float.+ y) a 0 n),
@@ -111,6 +113,8 @@ rows n =
     bench "map (2.0 *), kernel" n do map ((Float.*) 2.0) d 0 a 0 n,
     bench "map (x -> 2.0 * x), compiled" n do map (x -> 2.0 Float.* x) d 0 a 0 n,
     bench "map (x -> 2.0 * x + c), compiled" n do map (x -> 2.0 Float.* x Float.+ c) d 0 a 0 n,
+    bench "map (x -> 2.0 * x + c) in place, compiled" n do map (x -> 2.0 Float.* x Float.+ c) e 0 e 0 n,
+    bench "map (x -> Nat.mod x 7 + 1), compiled" n do map (x -> Nat.mod x 7 Nat.+ 1) nd 0 idx 0 n,
     bench "map (2.0 *), generic" n do map (x -> 2.0 Float.* opaque x) d 0 a 0 n,
     bench "map (2.0 *), by hand" n do handScale d a n,
     bench "map Float.truncate, kernel" n do map Float.truncate is 0 a 0 n,

@@ -89,9 +89,16 @@ Left to do:
 - **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimArray.Fused`).
   Without it, a plan runs in blocks of 1,024 in C (`cbits/numeric/plan.c`, one foreign call
   per operation). With it, the plan becomes one loop over the elements, generated as IR in
-  `Lambda.hs`: each step calls its operation's scalar function from `cbits/numeric/ops.c`,
-  made from the same expression as the kernel (`ops.h` lists each once), which LLVM inlines
-  and vectorizes for the host. A loop is keyed by the plan's shape, its numbers passed as
+  `Lambda.hs` with explicit vectors of eight elements and a scalar tail, not left to LLVM's
+  loop vectorizer (which gives up on a loop that can stop early, as one with a checked
+  operation does). In the vector body an operation that is one instruction (IEEE
+  arithmetic, integer operations, comparisons, conversions) is that instruction on eight
+  lanes; any other, and the scalar tail, calls its scalar function from `cbits/numeric/ops.c`,
+  made from the same expression as the kernel (`ops.h` lists each once). A failing lane
+  stops the loop at the start of its eight. On arm64 the eight-element store is emitted as
+  four ordered stores of two: the JIT runs without LLVM's instruction scheduler, and one
+  store of eight came out as one `stp` and two single stores, a third slower in L1.
+  `numeric-arrays.md` runs every operation in a lambda against a hand loop (`lambdaOps`). A loop is keyed by the plan's shape, its numbers passed as
   arguments, so every closure of a lambda shares it; it compiles on the compile thread under
   `on` (about 3 to 7 ms; the blocks run meanwhile) and at first use under `eager`. Bits
   results are packed a word at a time; convolve keeps a block of accumulators in the loop.

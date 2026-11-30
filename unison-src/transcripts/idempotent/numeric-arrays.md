@@ -2322,6 +2322,148 @@ lambdaPredicates =
     ++ c1 "map into Bits, not" (bf (x -> Boolean.not (Float.lt x 0.0)))
 
 > lambdaPredicates
+
+-- every operation a compiled lambda can contain, on the hard values: under
+-- the JIT each is a vector instruction or a call per lane in a fused loop
+lambdaOps : [Text]
+lambdaOps =
+  xs = randFloats 61 300 ++ hardFloats
+  ys = randFloats 62 (List.size xs)
+  is = lmap Int.fromRepresentation (rand 63 300) ++ hardInts
+  js = lmap Int.fromRepresentation (rand 64 (List.size is))
+  ns = rand 65 300 ++ hardNats
+  ms = rand 66 (List.size ns)
+  m = List.size xs
+  mi = List.size is
+  mn = List.size ns
+  c = 2.5
+  ff f = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    map f d1 0 (floatsOf xs) 0 m
+    handMap f d2 0 (floatsOf xs) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  fi f = ok (Scope.run do try do
+    d1 = Ints.new m
+    d2 = Ints.new m
+    map f d1 0 (floatsOf xs) 0 m
+    handMap f d2 0 (floatsOf xs) 0 m
+    toList d1 === toList d2)
+  fb f = ok (Scope.run do try do
+    d1 = Bits.new (m + 5)
+    d2 = Bits.new (m + 5)
+    map f d1 5 (floatsOf xs) 0 m
+    handMap f d2 5 (floatsOf xs) 0 m
+    toList d1 === toList d2)
+  ii f = ok (Scope.run do try do
+    d1 = Ints.new mi
+    d2 = Ints.new mi
+    map f d1 0 (intsOf is) 0 mi
+    handMap f d2 0 (intsOf is) 0 mi
+    toList d1 === toList d2)
+  ifl f = ok (Scope.run do try do
+    d1 = Floats.new mi
+    d2 = Floats.new mi
+    map f d1 0 (intsOf is) 0 mi
+    handMap f d2 0 (intsOf is) 0 mi
+    fbits (toList d1) === fbits (toList d2))
+  inn f = ok (Scope.run do try do
+    d1 = Nats.new mi
+    d2 = Nats.new mi
+    map f d1 0 (intsOf is) 0 mi
+    handMap f d2 0 (intsOf is) 0 mi
+    toList d1 === toList d2)
+  ib f = ok (Scope.run do try do
+    d1 = Bits.new mi
+    d2 = Bits.new mi
+    map f d1 0 (intsOf is) 0 mi
+    handMap f d2 0 (intsOf is) 0 mi
+    toList d1 === toList d2)
+  nn f = ok (Scope.run do try do
+    d1 = Nats.new mn
+    d2 = Nats.new mn
+    map f d1 0 (natsOf ns) 0 mn
+    handMap f d2 0 (natsOf ns) 0 mn
+    toList d1 === toList d2)
+  nb f = ok (Scope.run do try do
+    d1 = Bits.new mn
+    d2 = Bits.new mn
+    map f d1 0 (natsOf ns) 0 mn
+    handMap f d2 0 (natsOf ns) 0 mn
+    toList d1 === toList d2)
+  zf f = ok (Scope.run do try do
+    d1 = Floats.new m
+    d2 = Floats.new m
+    zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    handZip f d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    fbits (toList d1) === fbits (toList d2))
+  zfb f = ok (Scope.run do try do
+    d1 = Bits.new m
+    d2 = Bits.new m
+    zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    handZip f d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
+    toList d1 === toList d2)
+  zi f = ok (Scope.run do try do
+    d1 = Ints.new mi
+    d2 = Ints.new mi
+    zipWith f d1 0 (intsOf is) 0 (intsOf js) 0 mi
+    handZip f d2 0 (intsOf is) 0 (intsOf js) 0 mi
+    toList d1 === toList d2)
+  zn f = ok (Scope.run do try do
+    d1 = Nats.new mn
+    d2 = Nats.new mn
+    zipWith f d1 0 (natsOf ns) 0 (natsOf ms) 0 mn
+    handZip f d2 0 (natsOf ns) 0 (natsOf ms) 0 mn
+    toList d1 === toList d2)
+  c1 name r = if r then [] else [name]
+  c1 "+ - * /" (ff (x -> (x Float.+ c) Float.* (c Float.- x) Float./ c))
+    ++ c1 "c / x" (ff (x -> c Float./ x))
+    ++ c1 "min max" (ff (x -> Float.max (Float.min x c) (Float.min c (Float.max c x))))
+    ++ c1 "sqrt abs" (ff (x -> Float.sqrt (Float.abs x)))
+    ++ c1 "exp log" (ff (x -> Float.log (Float.abs x) Float.+ Float.exp (x Float./ 1.0e6)))
+    ++ c1 "trig" (ff (x -> Float.sin x Float.+ Float.atan x))
+    ++ c1 "pow logBase" (ff (x -> Float.pow (Float.abs x) 0.5 Float.+ Float.logBase 2.0 (Float.abs x)))
+    ++ c1 "mulAdd" (ff (x -> Float.mulAdd x c x))
+    ++ c1 "truncate" (fi (x -> Float.truncate x))
+    ++ c1 "round" (fi (x -> Float.round x))
+    ++ c1 "ceiling" (fi (x -> Float.ceiling x))
+    ++ c1 "floor" (fi (x -> Float.floor x))
+    ++ c1 "float <" (fb (x -> Float.lt x c))
+    ++ c1 "float >" (fb (x -> Float.gt x c))
+    ++ c1 "float <=" (fb (x -> Float.lteq c x))
+    ++ c1 "float >=" (fb (x -> Float.gteq x c))
+    ++ c1 "float ==" (fb (x -> Float.eq x x))
+    ++ c1 "int negate signum" (ii (x -> Int.negate x Int.+ Int.signum x))
+    ++ c1 "int increment complement" (ii (x -> Int.complement (Int.increment x)))
+    ++ c1 "int + - *" (ii (x -> (x Int.+ +3) Int.* (x Int.- -5)))
+    ++ c1 "int / mod" (ii (x -> x Int./ +7 Int.+ Int.mod x -3))
+    ++ c1 "int shifts" (ii (x -> Int.shiftRight x 5 Int.+ Int.shiftLeft x 3 Int.+ Int.shiftRight x 70))
+    ++ c1 "int and or xor" (ii (x -> Int.xor (Int.and x +255) (Int.or x +1)))
+    ++ c1 "int toFloat" (ifl (x -> Int.toFloat x))
+    ++ c1 "int truncate0" (inn (x -> Int.truncate0 x))
+    ++ c1 "int <" (ib (x -> Int.lt x +0))
+    ++ c1 "int >" (ib (x -> Int.gt x -5))
+    ++ c1 "int <=" (ib (x -> Int.lteq x +7))
+    ++ c1 "int >=" (ib (x -> Int.gteq x +7))
+    ++ c1 "int ==" (ib (x -> Int.eq x +3))
+    ++ c1 "nat bits" (nn (x -> Nat.leadingZeros x Nat.+ Nat.trailingZeros x Nat.+ Nat.popCount x))
+    ++ c1 "nat increment complement" (nn (x -> Nat.complement (Nat.increment x)))
+    ++ c1 "nat drop" (nn (x -> Nat.drop x 1000 Nat.+ Nat.drop 1000 x))
+    ++ c1 "nat / mod" (nn (x -> x Nat./ 13 Nat.+ Nat.mod x 13))
+    ++ c1 "nat shifts" (nn (x -> Nat.shiftRight x 3 Nat.+ Nat.shiftLeft x 64 Nat.+ Nat.shiftLeft 5 (Nat.and x 63)))
+    ++ c1 "nat or" (nn (x -> Nat.or x 5))
+    ++ c1 "nat <" (nb (x -> Nat.lt x 1000))
+    ++ c1 "nat >" (nb (x -> Nat.gt x 1000))
+    ++ c1 "nat <=" (nb (x -> Nat.lteq 1000 x))
+    ++ c1 "nat >=" (nb (x -> Nat.gteq x 3))
+    ++ c1 "nat ==" (nb (x -> Nat.eq x 0))
+    ++ c1 "zip float" (zf (x y -> Float.min x y Float.- x Float./ y))
+    ++ c1 "zip mulAdd" (zf (x y -> Float.mulAdd x y y))
+    ++ c1 "zip float !=" (zfb (x y -> Boolean.not (Float.eq x y)))
+    ++ c1 "zip int / mod" (zi (x y -> Int.mod x (Int.or y +1) Int.+ Int.shiftRight x (Nat.mod (Int.toRepresentation y) 80)))
+    ++ c1 "zip nat / mod" (zn (x y -> x Nat./ (Nat.or y 1) Nat.+ Nat.mod y (Nat.or x 1)))
+
+> lambdaOps
 ```
 
 ``` ucm :added-by-ucm
@@ -2329,6 +2471,7 @@ lambdaPredicates =
 
   + lambdaConvolves  : [Text]
   + lambdaMaps       : [Text]
+  + lambdaOps        : [Text]
   + lambdaPredicates : [Text]
   + lambdaScatters   : [Text]
   + lambdaZips       : [Text]
@@ -2353,6 +2496,10 @@ lambdaPredicates =
             []
 
     209 | > lambdaPredicates
+            ⧩
+            []
+
+    351 | > lambdaOps
             ⧩
             []
 ```
