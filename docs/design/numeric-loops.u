@@ -130,10 +130,14 @@ Loop.reduceNested z f l =
     Slots.map (Optional.map group) (Slots.parent (Loop.run l))
 
 -- f applied to each segment of the deepest level (a root is one segment).
-Slots.mapSegments : (Seg a ->{Exception} Seg a) -> Slots d a ->{Exception} Slots d a
+Slots.mapSegments : (Seg a ->{Exception} Seg b) -> Slots d a ->{Exception} Slots d b
 Slots.mapSegments f = cases
   Slots.One s  -> Slots.One (f s)
   Slots.More p -> Slots.More (Slots.map (Optional.map f) p)
+
+-- Each slot's index in its segment, holes included.
+Loop.index : Loop g d a -> Loop g d Nat
+Loop.index l = Loop do Slots.mapSegments (cases Seg n _ -> Seg n (i -> Some i)) (Loop.run l)
 
 -- Within each segment, in scan's order (a root is one segment).
 Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
@@ -213,6 +217,27 @@ Sink.collect new l =
       go 0 xs
       arr
 
+-- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
+-- so a later duplicate wins. Every index is checked before anything is written.
+Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Sink g ()
+Sink.scatter dst idx vals =
+  Sink do
+    is = Loop.run idx
+    vs = Loop.run vals
+    if Slots.sameShape is vs then
+      pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
+      if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
+        loopFailure "scatter: out of bounds"
+      else
+        do
+          go = cases
+            [] -> ()
+            (i, v) +: rest ->
+              mutable.Array.write dst i v
+              go rest
+          go pairs
+    else loopFailure "scatter: different spaces"
+
 Sink.collectBoxed : Loop g d a -> Sink g (data.Array a)
 Sink.collectBoxed l =
   Sink do
@@ -273,6 +298,20 @@ filterInto keep dst src n = Sink.write dst 0 (Loop.compact (Loop.filter keep (Lo
 -- Several results in one pass.
 mean : Loop g d Float -> Sink g Float
 mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+
+-- The indices of the slots that pass, one child slot under each.
+Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
+
+-- The index of the first smallest slot, or None if every slot is a hole.
+Sink.minIndex : Loop g d Nat -> Sink g (Optional Nat)
+Sink.minIndex l =
+  pick = cases
+    None, b -> b
+    a, None -> a
+    Some (x, i), Some (y, j) -> if Nat.lt y x || (Nat.eq y x && Nat.lt j i) then Some (y, j) else Some (x, i)
+  pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
+  Sink.map2 (r _ -> Optional.map at2 r) (Sink.reduce None pick pairs) (Sink.pure ())
 
 -- The order of reduce (numeric.md): vectors of 8, trees of them, then the lanes, then the
 -- last elements one at a time.
@@ -384,6 +423,17 @@ test.writeBounds = catch do Scope.run do
 test.collect = catch do Scope.run do
   arr = Sink.run (Sink.collect (n -> Scope.arrayOf 0 n) (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
   data.Array.toList (mutable.Array.freeze arr)
+test.index = catch do Scope.run do toSlots (Loop.index (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
+test.positions = catch do Scope.run do toSlots (Loop.positions (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7]))
+test.minIndex = catch do Scope.run do Sink.run (Sink.minIndex (fromList 0 [5, 2, 7, 2]))
+test.scatter = catch do Scope.run do
+  dst = arrayOf 0 [0, 0, 0]
+  Sink.run (Sink.scatter dst (fromList 0 [2, 0, 2]) (fromList 0 [10, 20, 30]))
+  data.Array.toList (mutable.Array.freeze dst)
+test.scatterBounds = catch do Scope.run do
+  dst = arrayOf 0 [0, 0, 0]
+  r = catch do Sink.run (Sink.scatter dst (fromList 0 [1, 5]) (fromList 0 [10, 20]))
+  (Either.isLeft r, data.Array.toList (mutable.Array.freeze dst))
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
 test.sameChildren = catch do Scope.run do
@@ -457,6 +507,16 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Left (Failure (typeLink Generic) "write: out of bounds" (Any ()))
 > test.collect
   -- Right [5, 7]
+> test.index
+  -- Right [Some 0, Some 1, Some 2, Some 3]
+> test.positions
+  -- Right [Some 1, Some 3]
+> test.minIndex
+  -- Right (Some 1)
+> test.scatter
+  -- Right [20, 0, 30]
+> test.scatterBounds
+  -- Right (true, [0, 0, 0])
 > test.nested
   -- Right [Some 1, Some 0]
 > test.reduceOrder

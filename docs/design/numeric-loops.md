@@ -253,7 +253,7 @@ hole a hole (a root is one segment):
 
 ```unison
 -- f applied to each segment of the deepest level (a root is one segment).
-Slots.mapSegments : (Seg a ->{Exception} Seg a) -> Slots d a ->{Exception} Slots d a
+Slots.mapSegments : (Seg a ->{Exception} Seg b) -> Slots d a ->{Exception} Slots d b
 Slots.mapSegments f = cases
   Slots.One s  -> Slots.One (f s)
   Slots.More p -> Slots.More (Slots.map (Optional.map f) p)
@@ -268,6 +268,16 @@ Loop.scan z f l =
       match s with
         Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
     Slots.mapSegments scanSeg (Loop.run l)
+```
+
+**`index`** gives each slot its index in its segment, holes included, so it does not depend
+on which slots are holes. It is what the [indexed operations](#the-array-operations) zip
+with:
+
+```unison
+-- Each slot's index in its segment, holes included.
+Loop.index : Loop g d a -> Loop g d Nat
+Loop.index l = Loop do Slots.mapSegments (cases Seg n _ -> Seg n (i -> Some i)) (Loop.run l)
 ```
 
 ### Sinks
@@ -341,6 +351,33 @@ Sink.write dst off l =
             go (Nat.increment i) rest
         go 0 slots
         n
+```
+
+**`scatter`** writes each value to the index beside it, in path order, so a later duplicate
+wins, as for `numeric.md`'s scatter. The indices are computed in the read step, so every one
+is checked before anything is written:
+
+```unison
+-- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
+-- so a later duplicate wins. Every index is checked before anything is written.
+Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Sink g ()
+Sink.scatter dst idx vals =
+  Sink do
+    is = Loop.run idx
+    vs = Loop.run vals
+    if Slots.sameShape is vs then
+      pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
+      if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
+        loopFailure "scatter: out of bounds"
+      else
+        do
+          go = cases
+            [] -> ()
+            (i, v) +: rest ->
+              mutable.Array.write dst i v
+              go rest
+          go pairs
+    else loopFailure "scatter: different spaces"
 ```
 
 **`collect` and `collectBoxed`** make a new array of the occupied slots, in order. `collect`
@@ -417,6 +454,9 @@ Loop.expand : Loop g d Nat -> Loop g (Nest d) Nat
               -- a child space: a segment of L paths under each slot holding L, none
               -- under a hole; each slot holds its index in its segment
 
+Loop.index  : Loop g d a -> Loop g d Nat
+              -- each slot's index in its segment, holes included
+
 -- Reading arrays
 Loop.read : MPA g a -> Loop g d Nat -> Loop g d a
             -- a slot holding i becomes src[i] (a gather)
@@ -443,13 +483,15 @@ Sink.write        : MPA g a -> Nat -> Loop g d a -> Sink g Nat
 Sink.collect      : (Nat ->{g} MPA g a) -> Loop g d a -> Sink g (MPA g a)
                     -- a new array of the occupied slots, in order; the argument is one of
                     -- the four constructors, e.g. MPA.Floats.new
+Sink.scatter      : MPA g a -> Loop g d Nat -> Loop g d a -> Sink g ()
+                    -- dst[i] = v at each path, in path order; indices checked first
 Sink.collectBoxed : Loop g d a -> Sink g (ImmutableArray a)
 Sink.pure         : r -> Sink g r
 Sink.map2         : (a -> b -> c) -> Sink g a -> Sink g b -> Sink g c
 Sink.run          : Sink g r ->{g, Exception} r
 ```
 
-Sixteen operations. The loop side has three that look at more than one path (`expand`,
+Eighteen operations. The loop side has three that look at more than one path (`expand`,
 `reduceNested`, `scan`) and one that connects spaces (`broadcast`); the sink side is an
 applicative of results.
 
@@ -598,6 +640,46 @@ mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (F
   `reduce`, `scan`) are each a small loop over this basis, so they could share its compiler.
   Whether to remove them is a separate decision.
 
+## The array operations
+
+`numeric.md`'s other operations relate to loops in three ways.
+
+**Derived.** The index operations are a few lines each. `positions` is the indices of the
+slots that pass, renumbered (`numeric.md`'s indices of the elements that pass, and of the
+true bits over a `Bits` loop); `minIndex` is a reduction over pairs of a value and its index,
+the smaller index winning a tie. A `Float` version uses `numeric.md`'s float order, NaNs
+included:
+
+```unison
+-- The indices of the slots that pass, one child slot under each.
+Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
+
+-- The index of the first smallest slot, or None if every slot is a hole.
+Sink.minIndex : Loop g d Nat -> Sink g (Optional Nat)
+Sink.minIndex l =
+  pick = cases
+    None, b -> b
+    a, None -> a
+    Some (x, i), Some (y, j) -> if Nat.lt y x || (Nat.eq y x && Nat.lt j i) then Some (y, j) else Some (x, i)
+  pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
+  Sink.map2 (r _ -> Optional.map at2 r) (Sink.reduce None pick pairs) (Sink.pure ())
+```
+
+`gather` is `read` with computed indices (`Loop.gather`, above).
+
+**A sink.** `scatter` cannot be derived, since `write` only writes by position, so it is
+`Sink.scatter`, in the basis.
+
+**Not fused.** `sort` and `search.indices` need all of their input before they give any
+output, so a loop cannot run through them. They stay array operations: one run collects
+into an array, the sort runs, and another run reads the result.
+
+**The pairs are never built.** In a compiled loop a tuple that a later node takes apart is
+split into one vector per field, and `minIndex` becomes two accumulator vectors and a
+compare and select per lane. That needs two things from the compiler that compiled lambdas
+do not do today (see [Compiling](#compiling)).
+
 ## Sharing
 
 A loop is a value, and sharing is a `let`:
@@ -676,8 +758,16 @@ are now.
 - **A node that only moves values within a space** (`map` after `compact`) is computed
   before the compaction, on masked lanes, since `map f . compact = compact . map f`; the
   compaction becomes the compress-store at the sink.
-- **Several reductions** keep one accumulator vector each. A tuple or record of primitives
-  that a later node takes apart is never built: each field is its own vector.
+- **Several reductions** keep one accumulator vector each.
+- **Tuples are split into their fields.** A tuple or record of primitives that a later node,
+  or a reduction's combining function, takes apart is never built: each field is its own
+  vector, and a reduction over pairs keeps one accumulator per field. The plan walker has to
+  learn tuple construction and matching, which compiled lambdas reject today. A tuple that
+  reaches a sink whole (`collectBoxed` of pairs) is built.
+- **A pure `if` is a select.** Both branches are computed and the condition picks lane by
+  lane, which is safe because lambdas are pure. A branch with a checked operation counts its
+  failures only in the lanes that take it, as for holes. Today a branch sends the whole
+  lambda to the generic loop; `minIndex`'s `pick` needs it.
 - **Nested loops** have two vector strategies, chosen per vector of eight parent slots at run
   time, by the sum of their lengths:
   - **Long segments:** parent by parent, the inner loop over vectors of the segment. A
