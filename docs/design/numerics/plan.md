@@ -8,7 +8,7 @@ that came before it.
 
 ## Status
 
-As of 2026-11-29, every milestone has a working version; what is left is listed at the end
+As of 2026-11-30, every milestone has a working version; what is left is listed at the end
 of this section.
 
 - **M0 is done** (`00e0f9a1a`): numeric.md's reference kernels for `reduce` and `scan` of
@@ -60,11 +60,31 @@ of this section.
   its combinator's MCode, a straight line of `Prim1`, `Prim2` and `Lit` instructions ending
   in a `Yield`, so no runtime access to the code cache was needed. `scatterWith` takes plain
   scatter (`_ x -> x`) and `old x -> old op x`.
+- **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimArray.Fused`).
+  (`a7e94715f`, `68ce78749`; blocks in C `8a801049f`.) Without it, a plan runs in blocks of 1,024 in C (`cbits/numeric/plan.c`, one foreign call
+  per operation). With it, the plan becomes one loop over the elements, generated as IR in
+  `Lambda.hs` with explicit vectors of eight elements and a scalar tail, not left to LLVM's
+  loop vectorizer (which gives up on a loop that can stop early, as one with a checked
+  operation does). In the vector body an operation that is one instruction (IEEE
+  arithmetic, integer operations, comparisons, conversions) is that instruction on eight
+  lanes; any other, and the scalar tail, calls its scalar function from `cbits/numeric/ops.c`,
+  made from the same expression as the kernel (`ops.h` lists each once). A failing lane
+  stops the loop at the start of its eight. On arm64 the eight-element store is emitted as
+  four ordered stores of two: the JIT runs without LLVM's instruction scheduler, and one
+  store of eight came out as one `stp` and two single stores, a third slower in L1.
+  `numeric-arrays.md` runs every operation in a lambda against a hand loop (`lambdaOps`).
+  A loop is keyed by the plan's shape, its numbers passed as arguments, so every closure of a lambda shares it; it compiles on the compile thread under
+  `on` (about 3 to 7 ms; the blocks run meanwhile) and at first use under `eager`. Bits
+  results are packed a word at a time; convolve keeps a block of accumulators in the loop.
+  At 100,000 elements a two-step map runs at the speed of a single kernel (0.27 to 0.13 ns
+  per element), zipWith 0.32 to 0.18, filter 1.5 to 0.33, convolve 1.0 to 0.61. The proof
+  runs `numeric-arrays.md` under `eager` too, so every compiled lambda goes through a loop.
 - **JIT:** packed array `size`, `read` and `write` are generated inline, so the generic loops
   run natively (4 to 6 ns per element for map and zipWith).
-- **Speed** (Apple M6, 100,000 elements, ns per element): kernels 0.06 (reduce) to 0.2 (scan);
-  compiled lambdas 0.24 to 0.6 for one to two steps, filter and a 5-tap convolve 1.7; sort
-  8.5. Against 130 for the generic loop interpreted. In
+- **Speed** (Apple M-series, 100,000 elements, ns per element): kernels 0.06 (reduce) to 0.2
+  (scan); compiled lambdas without the JIT 0.16 to 0.32 for one to two steps (blocks in C),
+  with it 0.12 to 0.18 (fused loops, a two-step map as fast as one kernel), filter 0.30, a
+  5-tap convolve 0.59; sort 8.5. Against 130 for the generic loop interpreted. In
   `unison-runtime/src/Unison/Runtime/JIT/benchmarks/2026-11-29-numeric-arrays.md`.
 - **Float to int conversions saturate** in the interpreter too (`9632a2144`), as numeric.md
   says and as the JIT's `fptosi.sat` already did; they went through `Integer` and kept the
@@ -78,38 +98,39 @@ of this section.
   references.
 - `foldLeft`, `reduce` and `scan` take the seed before the function (`9b4f80fc9`).
 
-Left to do:
+Left to do (as of 2026-11-30):
 
-- **Plans are made on every call** (a walk over a few instructions, then the shape's loop
-  looked up by its encoding); the fused loop is cached, the plan is not.
-- **No call-site rewriting,** so `ir.optimized` doesn't show kernel calls; recognition at run
-  time covers the same cases.
+- **Small arrays pay for the plan on every call.** At 1,000 elements a compiled lambda costs
+  about 0.6 us per call on top of its loop: the plan is read from the closure, encoded, and
+  its loop looked up by that encoding each time. Caching the plan by the closure's code (the
+  combinator and the shape of its captured values) would remove most of it.
+- **Checked integer operations stay scalar inside fused loops.** NEON has no vector integer
+  division, so `Nat.mod x 7` does eight scalar divisions per vector (0.44 ns per element). A
+  divisor known when the loop compiles would become a multiplication, but loops take their
+  numbers as arguments so that closures share them; specializing on a divisor would mean a
+  loop per value.
+- **SVE's vector width.** The JIT's copies (kernels and fused loops) vectorize loops with
+  scalable vectors on an SVE CPU, but the explicit 8-lane operations stay NEON unless LLVM
+  is told the width (`-aarch64-sve-vector-bits-min`, from `prctl(PR_SVE_GET_VL)` on Linux).
 - **Scatter is scalar on every target** (numeric.md's AVX-512 conflict detection is not used),
   and `compress`, `gather` and the sort are plain C.
-- **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimArray.Fused`).
-  Without it, a plan runs in blocks of 1,024 in C (`cbits/numeric/plan.c`, one foreign call
-  per operation). With it, the plan becomes one loop over the elements, generated as IR in
-  `Lambda.hs` with explicit vectors of eight elements and a scalar tail, not left to LLVM's
-  loop vectorizer (which gives up on a loop that can stop early, as one with a checked
-  operation does). In the vector body an operation that is one instruction (IEEE
-  arithmetic, integer operations, comparisons, conversions) is that instruction on eight
-  lanes; any other, and the scalar tail, calls its scalar function from `cbits/numeric/ops.c`,
-  made from the same expression as the kernel (`ops.h` lists each once). A failing lane
-  stops the loop at the start of its eight. On arm64 the eight-element store is emitted as
-  four ordered stores of two: the JIT runs without LLVM's instruction scheduler, and one
-  store of eight came out as one `stp` and two single stores, a third slower in L1.
-  `numeric-arrays.md` runs every operation in a lambda against a hand loop (`lambdaOps`). A loop is keyed by the plan's shape, its numbers passed as
-  arguments, so every closure of a lambda shares it; it compiles on the compile thread under
-  `on` (about 3 to 7 ms; the blocks run meanwhile) and at first use under `eager`. Bits
-  results are packed a word at a time; convolve keeps a block of accumulators in the loop.
-  At 100,000 elements a two-step map runs at the speed of a single kernel (0.27 to 0.13 ns
-  per element), zipWith 0.32 to 0.18, filter 1.5 to 0.33, convolve 1.0 to 0.61. The proof
-  runs `numeric-arrays.md` under `eager` too, so every compiled lambda goes through a loop.
-- **Without the JIT, NEON is the only arm64 copy;** with it, see above. The JIT's copy
-  could also learn the SVE vector width (`-aarch64-sve-vector-bits-min`, from
-  `prctl(PR_SVE_GET_VL)` on Linux) so that the explicit 8-lane operations use SVE too.
-- **A Haskell entry point for each kernel,** for tests of every kernel at every length and
-  ISA level from the runtime suite, beyond what the transcript checks.
+- **No call-site rewriting,** so `ir.optimized` doesn't show kernel calls; recognition at run
+  time covers the same cases.
+- **Lambdas over `Bits` inputs are not compiled** (their elements are packed); they run the
+  generic loop. A lambda giving a Boolean into `Bits` is compiled.
+- **A Haskell entry point for each kernel,** for tests of every kernel and fused loop at every
+  length and ISA level from the runtime suite, beyond what the transcript checks. It would
+  also cover what Unison can't observe: where a kernel or loop stops when a checked operation
+  would fail (the generic loop then raises, uncatchably).
+- **Not yet run on x86-64:** the AVX-512, AVX2 and baseline copies, the JIT's kernel copies
+  and the fused loops' vector code have only been compiled for x86 here; CI is their first
+  run. On Windows the JIT's IR calls `pow` and `log` from the process, as generated code
+  already does.
+- **Kernels look slower under `jit=on` at 1,000 elements** (map 0.42 against 0.37 ns per
+  element, reduce 0.30 against 0.25; the same at 100,000). The JIT's kernel copies compile to
+  the same vector code, so the call from native code is the likely cost; not measured.
+- **Upstream:** the branch is on the fork only. `new.scope` and `new.io` belong in the base
+  library.
 
 Additions to numeric.md's API, and deviations:
 
