@@ -37,9 +37,13 @@ the compiled loop.
   value at its parent position.
 - **Spaces form a tree,** and the compiled code follows it: one loop per tree, with a
   nested loop for each child space, and each node computed in the loop of its space.
-- **Root spaces of equal length are the same space.** Two `range n` loops zip; the lengths
-  are checked when the loop runs. A child space lines up only with itself: its positions
-  exist through its parent's lengths, so nothing else has positions that correspond.
+- **A child space remembers which parent slots were holes,** so that `reduceGroups` can give
+  a hole for a hole and `z` for an empty segment.
+- **Spaces are equal when their structure is.** Two roots of the same length are the same
+  space, so two `range n` loops zip. Two children are the same space when they have the same
+  parent and the same lengths, so two `expand`s of equal lengths line up. Anything else is a
+  different space, and combining loops from different spaces raises. The check is made when
+  the loop runs: by node identity first, comparing lengths only where the identities differ.
 
 ## The basis
 
@@ -68,7 +72,8 @@ Loop.filter  : (a -> Boolean) -> Loop g a -> Loop g a
 -- Between a parent space and its child
 Loop.broadcast    : Loop g a -> Loop g b -> Loop g a
                     -- the first loop's values (parent space), spread over the second's
-                    -- space (a child of it): each child slot gets its segment's value
+                    -- space (a child of it): each child slot gets its segment's value;
+                    -- a hole where either is a hole
 Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
                     -- child space to parent space: one slot per segment
 
@@ -99,7 +104,8 @@ applicative of results.
   only indices.
 - **Holes:**
   - `map`, `filter` and `read` leave a hole a hole; `zipWith` gives a hole where either
-    side has one; `broadcast` gives a hole in the whole segment of a parent hole.
+    side has one; `broadcast` gives a hole in the whole segment of a parent hole, and
+    wherever the child loop has one, so broadcasting into a filtered loop masks.
   - `expand` gives a hole no child slots.
   - `scan`: a hole yields a hole and passes the accumulator on unchanged.
   - `reduceGroups` and `Sink.reduce` use `z` for a hole; an empty segment gives `z`; a parent
@@ -116,7 +122,11 @@ applicative of results.
   own tree, which needs them gathered into a buffer first.
 - **`zipWith` takes one space;** `broadcast` is the only way values cross from a parent to a
   child, so replication is always visible in the code and zipping the wrong loop is an
-  error rather than a silent broadcast.
+  error rather than a silent broadcast. `broadcast` is `zipWith (x _ -> x)` across a parent
+  and its child, made explicit.
+- **No `Space` type.** An index loop (`range n`, `expand lengths`) is the space: every loop
+  carries its space, and an untyped `Space` would only rename one argument of `broadcast`.
+  Checking spaces in the types is a library's job; see [Typed spaces](#typed-spaces).
 - **Element types:** `Loop g a` takes any `a`; what is compiled depends on it (see
   [What runs fast](#what-runs-fast)). `Sink.write` and `Sink.collect` need an `MPA`, so they
   take only the four primitives: `collect` takes the constructor because nothing else in the
@@ -167,6 +177,107 @@ for (r = 0; r < nrows; r++) {
 Nesting goes deeper by `expand` of a child loop (a grandchild space) and `reduceGroups`
 twice.
 
+## Meaning
+
+What a loop denotes, as Unison code: lists stand in for the slots, `Optional` for the holes.
+A reference, not an implementation. A loop reads arrays and writes nothing, and is evaluated
+against the heap at the start of the `run`.
+
+```unison
+-- An index space. A child keeps, for each parent position, a length or a hole.
+type Space = Root Nat | Child Space [Optional Nat]
+
+-- A loop's value: its space, and one slot per position, in position order.
+type Slots a = Slots Space [Optional a]
+
+type Loop g a = Loop ('{g, Exception} Slots a)
+
+-- the orders numeric.md defines, on lists
+reduceList : a -> (a -> a -> a) -> [a] -> a       -- MPA.reduce's order
+scanList   : a -> (a -> a -> a) -> [a] -> [a]     -- MPA.scan's order
+
+-- the child's slots, cut into one list per parent position
+segments : [Optional Nat] -> [x] -> [[x]]
+segments lengths xs = match lengths with
+  []      -> []
+  l +: ls -> let k = Optional.getOrElse 0 l
+             List.take k xs +: segments ls (List.drop k xs)
+
+sameSpace : Space -> Space ->{Exception} ()
+sameSpace s t = if s === t then () else Exception.raise (Generic.failure "different spaces" (s, t))
+```
+
+```unison
+Loop.range : Nat -> Loop g Nat
+Loop.range n = Loop do Slots (Root n) (List.map Some (List.range 0 n))
+
+Loop.expand : Loop g Nat -> Loop g Nat
+Loop.expand (Loop l) = Loop do
+  (Slots s lengths) = l()
+  js = List.flatMap (l -> List.map Some (List.range 0 (Optional.getOrElse 0 l))) lengths
+  Slots (Child s lengths) js
+
+Loop.read : MPA g a -> Loop g Nat -> Loop g a
+Loop.read src (Loop l) = Loop do
+  (Slots s is) = l()
+  Slots s (List.map (Optional.map (MPA.read src)) is)
+
+Loop.map : (a -> b) -> Loop g a -> Loop g b
+Loop.map f (Loop l) = Loop do
+  (Slots s xs) = l()
+  Slots s (List.map (Optional.map f) xs)
+
+Loop.filter : (a -> Boolean) -> Loop g a -> Loop g a
+Loop.filter p (Loop l) = Loop do
+  (Slots s xs) = l()
+  Slots s (List.map (Optional.flatMap (x -> if p x then Some x else None)) xs)
+
+Loop.zipWith : (a -> b -> c) -> Loop g a -> Loop g b -> Loop g c
+Loop.zipWith f (Loop l) (Loop m) = Loop do
+  (Slots s xs) = l()
+  (Slots t ys) = m()
+  sameSpace s t
+  Slots s (List.zipWith (Optional.map2 f) xs ys)
+
+Loop.broadcast : Loop g a -> Loop g b -> Loop g a
+Loop.broadcast (Loop l) (Loop m) = Loop do
+  (Slots s xs) = l()
+  (Slots c ys) = m()
+  match c with
+    Child parent lengths ->
+      sameSpace s parent
+      spread = List.flatMap (cases (x, l) -> List.replicate (Optional.getOrElse 0 l) x)
+                            (List.zip xs lengths)
+      Slots c (List.zipWith (Optional.map2 (x _ -> x)) spread ys)
+    _ -> Exception.raise (Generic.failure "broadcast: not a child space" c)
+
+Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
+Loop.reduceGroups z f (Loop l) = Loop do
+  match l() with
+    Slots (Child parent lengths) xs ->
+      group = cases
+        (None, _)     -> None                                   -- a parent hole
+        (Some _, seg) -> Some (reduceList z f (List.map (Optional.getOrElse z) seg))
+      Slots parent (List.map group (List.zip lengths (segments lengths xs)))
+    Slots s _ -> Exception.raise (Generic.failure "reduceGroups: not a child space" s)
+
+Loop.scan : a -> (a -> a -> a) -> Loop g a -> Loop g a
+Loop.scan z f (Loop l) = Loop do
+  (Slots s xs) = l()
+  scanSeg seg = List.zipWith (x acc -> Optional.map (_ -> acc) x)
+                             seg (scanList z f (List.map (Optional.getOrElse z) seg))
+  segs = match s with
+    Root _          -> [xs]
+    Child _ lengths -> segments lengths xs
+  Slots s (List.flatMap scanSeg segs)
+```
+
+- **Sharing does not show:** a loop used twice is evaluated twice, against the same heap,
+  so it gives the same slots.
+- **Which exception** is the one gap: this model raises the first failure of the first loop
+  it evaluates, loop by loop, where the compiled loop meets failures slot by slot. See
+  [Open questions](#open-questions).
+
 ## Derived operations
 
 Most combinators one would want are a line or two over the basis, and need nothing of
@@ -214,6 +325,52 @@ mean s = Sink.map2 (/) (Sink.reduce -0.0 (+) s)
 `zipWith3` builds a pair that the next node takes apart, so the pair is never built (see
 [Compiling](#compiling)); a library would define the arities it wants.
 
+## Typed spaces
+
+The builtins check spaces when the loop runs. A library can check them in the types
+instead, with a phantom type per space and the rank-2 pattern of
+`Scope.run : (∀ s. '{g, Scope s} r) ->{g} r`:
+
+```unison
+type TLoop g s a = TLoop (Loop g a)
+type TSegments g s c = TSegments (Loop g Nat)          -- an index loop of the child space
+
+range : Nat -> (∀ s. TLoop g s Nat -> r) -> r
+range n k = k (TLoop (Loop.range n))
+
+expand : TLoop g s Nat -> (∀ c. TSegments g s c -> r) -> r
+expand (TLoop l) k = k (TSegments (Loop.expand l))
+
+index : TSegments g s c -> TLoop g c Nat
+index (TSegments js) = TLoop js
+
+zipWith : (a -> b -> c) -> TLoop g s a -> TLoop g s b -> TLoop g s c
+zipWith f (TLoop a) (TLoop b) = TLoop (Loop.zipWith f a b)
+
+broadcast : TSegments g s c -> TLoop g s a -> TLoop g c a
+broadcast (TSegments js) (TLoop l) = TLoop (Loop.broadcast l js)
+
+reduceGroups : TSegments g s c -> a -> (a -> a -> a) -> TLoop g c a -> TLoop g s a
+reduceGroups _ z f (TLoop l) = TLoop (Loop.reduceGroups z f l)
+-- map, filter, read, scan and the sinks: one line each
+```
+
+- **Mistakes become type errors:** zipping loops of different spaces, broadcasting into a
+  space that is not a child, reducing the wrong segments.
+- **The loop structure is in the code:** each `range` is a loop and each `expand` a nested
+  loop, and only `expand` and `reduceGroups` change `s`. `filter` keeps it, since it only
+  makes holes; `compact` does not:
+  ```unison
+  compact : TLoop g s a -> (∀ c. TSegments g s c -> TLoop g c a -> r) -> r
+  ```
+- **Sinks do not mention `s`,** so they leave the scope where the space was made, and
+  `Sink.run` is called outside it.
+- **The types are a convenience, not a guarantee.** Unison has no private constructors,
+  so anyone can wrap a loop with any `s`, and anyone can call the builtins. The builtins
+  keep their checks, which cost a comparison per node when `run` walks the graph.
+- **The cost** is nesting: each `range` and `expand` opens a lambda. Most programs have one
+  or two levels.
+
 ## Sharing
 
 A loop is a value, and sharing is a `let`:
@@ -236,6 +393,20 @@ Sink.run (Sink.map2 (a b -> (a, b)) (Sink.reduce -0.0 (+) d) (Sink.collect MPA.F
 - **Within a lambda,** a `let` already shares: each let is one step of its plan.
 - **A loop used by two `run`s is computed twice.** A loop describes work; only a sink holds
   a result.
+
+## Running
+
+- **Every read sees the heap as it was when `run` started,** and every write happens after.
+  A read at the position being written (an in-place map) needs nothing. Any other read of a
+  destination, such as a stencil written in place, reads the old values: the runtime copies
+  such an input first, unless it can see that every read of a position comes before its
+  write.
+- **Two `write`s in one `run` whose destinations overlap raise,** before anything is
+  written. The loop interleaves them, so no order of the two sinks would describe the
+  result. This is `numeric.md`'s rule that a partial overlap raises.
+- **`Sink` is an applicative, not a monad.** `map2` runs both sides against the same heap,
+  and no sink's result feeds a loop of the same `run`. That is what makes one pass possible,
+  and why `x - mean` is two `run`s.
 
 ## Lengths and bounds
 
@@ -291,9 +462,9 @@ are now.
 
   Both give the same bits, since every order is by slot.
 - **Where one loop is not enough:** a `Sink.reduce` or `reduceGroups` of a compacted loop
-  (the survivors' own tree) and a `zipWith` of loops whose root lengths differ only at run
-  time are computed through a buffer of survivors, in chunks. A reduction that feeds
-  elementwise work (`x - mean`) is two `run`s, since it is a real dependency.
+  (the survivors' own tree) is computed through a buffer of survivors, in chunks. A
+  reduction that feeds elementwise work (`x - mean`) is two `run`s, since it is a real
+  dependency.
 - **Per-call cost.** Walking a graph and finding its shape on every `run` is the 0.6 µs
   per call that compiled lambdas already pay, larger. The shape is cached by the identity of
   the closures' code, so a `run` in a loop only binds arguments.
@@ -322,10 +493,10 @@ are now.
 
 ## Open questions
 
-- **Aliasing.** A `Sink.write` into an array the graph also reads. A read at the same
-  position (an in-place map) is fine. For any other, such as a stencil written in place, the
-  rule should be that `run` reads as if before any write, with the runtime copying an input
-  that it finds read away from the position it is written.
+- **Which exception, when several slots fail.** The compiled loop raises at the first
+  failing slot in position order (topological order within a slot), with a `Sink.write`
+  from a child space partly done. That could be the definition, which the
+  [meaning](#meaning) would then have to model, or it could be left unspecified.
 - **`Sink.reduce` and `reduceGroups`:** at a root, `reduceGroups` would give a one-slot loop,
   and `Sink.reduce` would be writing its slot. Keeping both reads better; merging them makes
   the basis one smaller.
