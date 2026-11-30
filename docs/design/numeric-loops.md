@@ -12,7 +12,7 @@ Status: design. Nothing here is implemented.
 ## Why
 
 On arrays that fit in cache, a compiled `map` already runs at the speed of loading and
-storing its elements (0.12 ns per element on an M1). What is left is memory traffic between
+storing its elements (0.12 ns per element on an Apple M6). What is left is memory traffic between
 operations. `reduce` over `filter p (map f xs)` makes three passes and writes two
 intermediate arrays; one loop would read `xs` once and write nothing.
 
