@@ -324,6 +324,28 @@ Loop.scan z f =
   Loop.lift (Slots.mapSegments scanSeg)
 ```
 
+**`scanLeft`** gives each slot of a segment its running fold, left to right from `z`, with
+an accumulator of any type; a hole gives a hole and passes the accumulator on. It is to
+`scan` what `fold` is to `reduce`: serial within a segment, parallel across segments, for
+recurrences whose step is not associative:
+
+```unison
+-- Each segment's running fold, left to right from z, one result per slot; a hole gives a
+-- hole and passes the accumulator on. Serial within a segment, parallel across segments.
+Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+Loop.scanLeft z f =
+  scanSeg : Seg a ->{Exception} Seg b
+  scanSeg s =
+    step = cases
+      (acc, out), Some x ->
+        acc' = f acc x
+        (acc', out :+ Some acc')
+      (acc, out), None -> (acc, out :+ None)
+    (_, outs) = List.foldLeft step (z, []) (Seg.toList s)
+    Seg (Seg.size s) (j -> Optional.flatten (List.at j outs))
+  Loop.lift (Slots.mapSegments scanSeg)
+```
+
 **`index`** gives each slot its index in its segment, holes included, so it does not depend
 on which slots are holes. It is what the [indexed operations](#the-array-operations) zip
 with:
@@ -493,7 +515,9 @@ Loop.zipWith : (a -> b -> c) -> Loop g d a -> Loop g d b -> Loop g d c
 Loop.filter  : (a -> Boolean) -> Loop g d a -> Loop g d a
                -- makes holes
 Loop.scan    : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
-               -- inclusive, within each segment
+               -- inclusive, within each segment, in scan's order
+Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+               -- each segment's running fold, left to right
 
 -- Between levels
 Loop.broadcast : Loop g d a -> Loop g (Nest d) b -> Loop g (Nest d) a
@@ -517,19 +541,19 @@ Loop.collectBoxed : Loop g d a -> Loop g Scalar (ImmutableArray a)
 Loop.run          : Loop g Scalar r ->{g, Exception} r
 ```
 
-Seventeen operations, and one type. Five look at more than one path (`expand`, `reduce`,
-`fold`, `scan`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
+Eighteen operations, and one type. Six look at more than one path (`expand`, `reduce`,
+`fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
 - **What each operation means** is defined in [The operations](#the-operations), holes and
   orders included. In short, a hole stays a hole through `map`, `filter` and `read`;
   `zipWith`, `broadcast` and `spread` give a hole where either side has one; `expand` puts no
-  segment under a hole; `scan` passes its accumulator past a hole; `reduce` gives `z` for an
+  segment under a hole; `scan` and `scanLeft` pass their accumulators past a hole; `reduce` gives `z` for an
   empty segment and a hole for a parent hole; `fold` skips holes.
 - **Orders:** `reduce` and `scan` combine each segment's slots in path order, with `z` in the
   holes, in [`reduce`'s](numeric.md#the-order-of-reduce) and
   [`scan`'s](numeric.md#the-order-of-scan) orders. As for those, `z` should be an identity
-  for `f`. `fold` is left to right. The order is by path, so it is the same however the loop
+  for `f`. `fold` and `scanLeft` are left to right. The order is by path, so it is the same however the loop
   is scheduled.
 - **Lambdas are pure,** as in `numeric.md`, so nodes can be reordered and vectorized.
   Reading an array is effectful (`MPA.read` is `{g, Exception}`), which is why reading is a
@@ -720,7 +744,30 @@ centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
   starts at 0 would need a shift, which the basis does not have. Dropping at the source is
   free: `fromArray a (off + k) (n - k)`. On the occupied slots (`takeOccupied`) the position
   is a running count of them, a `scan`.
-- **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
+- **Running state** is a `scan` when its step is associative (`takeWhile` is a running
+  "and"), and a `scanLeft` otherwise (`mapAccum`, a filter with feedback, a state machine).
+- **Recurrences on a loop's own earlier slots,** such as Fibonacci, are carried state: a
+  `scan` of an associative form of the step (2×2 matrix products), or a `scanLeft` of the
+  step as written:
+
+```unison
+-- Fibonacci numbers, F(1) to F(n), two ways. A recurrence on a loop's own earlier slots is
+-- carried state. scan needs an associative step, here 2x2 matrix products ([[1, 1], [1, 0]]
+-- to the k holds F(k)); scanLeft takes the serial step as written.
+matMul : (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat)
+matMul = cases
+  (a, b, c, d), (e, f, g, h) ->
+    use Nat + *
+    (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
+
+fibsByMatrix : Nat -> Loop g (Nest Scalar) Nat
+fibsByMatrix n =
+  ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
+  Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
+
+fibs : Nat -> Loop g (Nest Scalar) Nat
+fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
+```
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
 - **Windows** are segments: one root slot per window and a segment of its taps, reduced or
   folded back (`slidingMean`), vectorized across windows as `convolve` is. That does `w`

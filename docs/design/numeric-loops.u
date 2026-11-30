@@ -184,6 +184,21 @@ Loop.scan z f =
       Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
   Loop.lift (Slots.mapSegments scanSeg)
 
+-- Each segment's running fold, left to right from z, one result per slot; a hole gives a
+-- hole and passes the accumulator on. Serial within a segment, parallel across segments.
+Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+Loop.scanLeft z f =
+  scanSeg : Seg a ->{Exception} Seg b
+  scanSeg s =
+    step = cases
+      (acc, out), Some x ->
+        acc' = f acc x
+        (acc', out :+ Some acc')
+      (acc, out), None -> (acc, out :+ None)
+    (_, outs) = List.foldLeft step (z, []) (Seg.toList s)
+    Seg (Seg.size s) (j -> Optional.flatten (List.at j outs))
+  Loop.lift (Slots.mapSegments scanSeg)
+
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. Gives the number of
 -- slots. For a scalar or a root, whose length is known before the loop, the bounds are
 -- checked before anything is written; from a nested space, writes stop where they fail.
@@ -371,6 +386,23 @@ Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
 
+-- Fibonacci numbers, F(1) to F(n), two ways. A recurrence on a loop's own earlier slots is
+-- carried state. scan needs an associative step, here 2x2 matrix products ([[1, 1], [1, 0]]
+-- to the k holds F(k)); scanLeft takes the serial step as written.
+matMul : (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat)
+matMul = cases
+  (a, b, c, d), (e, f, g, h) ->
+    use Nat + *
+    (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
+
+fibsByMatrix : Nat -> Loop g (Nest Scalar) Nat
+fibsByMatrix n =
+  ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
+  Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
+
+fibs : Nat -> Loop g (Nest Scalar) Nat
+fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
+
 -- The indices of the slots that pass, one child slot under each.
 Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
@@ -539,6 +571,10 @@ test.takeOccupied = catch do Scope.run do toSlots (Loop.takeOccupied 2 (Loop.fil
 test.takeCollected = catch do Scope.run do
   arr = Loop.run (Loop.collect (n -> Scope.arrayOf 0 n) (Loop.take 2 (fromList 0 [5, 6, 7, 8])))
   data.Array.toList (mutable.Array.freeze arr)
+test.fibs = catch do Scope.run do toSlots (fibs 12)
+test.fibsAgree = catch do Scope.run do Universal.eq (toSlots (fibs 40)) (toSlots (fibsByMatrix 40))
+test.scanLeft = catch do Scope.run do
+  toSlots (Loop.scanLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b"])))
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
 test.sameChildren = catch do Scope.run do
@@ -648,6 +684,12 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [None, Some 6, None, Some 7, None]
 > test.takeCollected
   -- Right [5, 6]
+> test.fibs
+  -- Right [Some 1, Some 1, Some 2, Some 3, Some 5, Some 8, Some 13, Some 21, Some 34, Some 55, Some 89, Some 144]
+> test.fibsAgree
+  -- Right true
+> test.scanLeft
+  -- Right [Some ">a", None, Some ">ab"]
 > test.nested
   -- Right [Some 1, Some 0]
 > test.reduceOrder

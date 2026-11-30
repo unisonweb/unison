@@ -78,25 +78,34 @@ are superseded.
 
 - **Types:** `Loop g d a`, and the phantom `Scalar` and `Nest d`, in
   `parser-typechecker/src/Unison/Builtin.hs`. `Loop` is an opaque runtime value.
-- **Nodes:** each of the 17 operations is a foreign function that allocates a node: a fresh
-  id, the operation, its arguments (closures, arrays, child nodes). Nothing runs.
+- **Nodes:** each of the 18 operations is a foreign function that allocates a node: a fresh
+  id, the operation, its arguments (closures, arrays, child nodes). Nothing runs. `range` and
+  the other derived operations are library code over these.
 - **The generic path materializes,** which is fine for a definition. `Loop.run` evaluates the
   graph node by node in topological order. Each node's slots are a boxed array of
   `Optional` values plus its shape (segment sizes, level by level); the structural work
-  (`expand`, `broadcast`'s spread, compaction, shape checks) is Haskell over those arrays.
-  The nodes that call user functions (`map`, `zipWith`, `filter`, `reduce`, `fold`,
-  `scan`) are generic loops written as intermediate code, the way `MPA.map`'s is in
-  `Builtin/Numeric.hs`: a builtin that calls the closure once per slot and calls itself.
-- **Semantics to get right here,** since every later path copies them: reads before writes
-  (copy an input that a `write` destination aliases away from its position), overlapping
-  `write`s raise, bounds checked first from a root and partial from a child, `scatter`'s
-  indices checked first, which exception is raised (decide; see Open questions).
+  (`scalar`, `expand`, `index`, `broadcast`, `spread`, shape checks) is Haskell over those
+  arrays. The nodes that call user functions (`map`, `zipWith`, `filter`, `reduce`, `fold`,
+  `scan`, `scanLeft`) are generic loops written as intermediate code, the way `MPA.map`'s is
+  in `Builtin/Numeric.hs`: a builtin that calls the closure once per slot and calls itself.
+  Materializing node by node needs no walks: a reduction spread back into its own loop is
+  just a node computed before the nodes that use it.
+- **Semantics to get right here,** since every later path copies them: every read before
+  any write (copy an input that a `write` destination aliases away from its position), a
+  `collect`'s new array readable in the same run, overlapping `write`s raise, bounds checked
+  first from a scalar or a root and partial from a nested space, `scatter`'s indices checked
+  first, `run` raising on a hole, which exception is raised (decide; see Open questions).
 - **Done when** L0's transcript gives the reference's results.
 
 ### L2: Seeing the graph
 
 - **The walk:** from the result, merge nodes by id, order them topologically, give each node
-  its space (depth and a space id: roots by length, children by their `expand` node).
+  its space (depth and a space id: the scalar space is one; roots compare by length; other
+  nested spaces by their `expand` node).
+- **The walks of a run:** a node that uses a reduction of a loop together with that loop, or
+  anything in its space (`spread` or `broadcast` of a `reduce` back down, as in
+  `centered`), cannot run in the walk that computes the reduction. Cut the graph there:
+  each walk's results are the next walk's arguments. Without such a dependency, one walk.
 - **The plans:** each lambda through the planner, as compiled lambdas do now. A node whose
   lambda does not plan, or whose element type is not a primitive (after L6, a tuple of
   primitives), sends the graph to the generic path.
@@ -111,13 +120,17 @@ are superseded.
 The runner without the JIT: the graph over blocks of 1,024 slots of one root space.
 
 - **Each node is a pass** over the block, from the kernel library: elementwise steps as
-  today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets.
+  today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets;
+  `spread` a constant, the scalar from an earlier walk or a literal.
 - **Holes** are a mask beside each value block; elementwise passes compute every lane, and
   a checked step counts failures only in live lanes.
 - **Reductions and writes:** `reduce` carries `numeric.md`'s accumulator across blocks (1,024 is a multiple
   of 128, so the rounds line up), with `z` selected into holes; `write` a masked store;
   `collect` a compress into a growing buffer, or one allocation when bounded; `scatter`
-  in order after its index check; `scan` carries its running value across blocks.
+  in order after its index check; `scan` carries its running value across blocks; `fold`
+  and `scanLeft`, serial, carry their accumulator across blocks.
+- **Walks** run in order, each over the arrays as they were before the run; writes wait for
+  the last.
 - **Done when** every root-space graph from the generator gives the generic path's results,
   and the benchmarks of today's single operations are no slower.
 
@@ -134,6 +147,10 @@ does for a plan now.
   compress-store (`vpcompressq` on AVX-512; on NEON a table lookup, or a popcount-advanced
   store); `scatter` scalar, in order.
 - **Several results** in one loop, one accumulator each.
+- **`fold` and `scanLeft` of a root** are one serial segment: a scalar loop in the fused
+  code, at the speed of today's `foldLeft` (about 0.94 ns per element); they vectorize only
+  across segments (L5).
+- **`spread`** is a register broadcast once before the loop.
 - **Walks:** a reduction spread back into its own loop (`spread`, as in `centered`) splits
   the graph into walks, in order, each reading the arrays as they were before the run. The
   split is part of the shape.
@@ -146,13 +163,13 @@ does for a plan now.
 - **In C first:** a child space is walked segment by segment under its parent's slots, the
   segment in blocks. `expand` turns lengths into segment bounds; `broadcast` holds the
   parent's value for the segment; `reduce` reduces each segment in `reduce`'s order; `fold`
-  folds each segment serially; `scan` restarts per segment.
+  folds each segment serially; `scan` and `scanLeft` restart per segment.
 - **Then the fused loop, long segments:** the parent loop scalar, the segment's loop over
   vectors; a segment's reduction in registers; output offsets a running sum of lengths.
 - **Then short segments:** eight parents at once, inner step `k` live where the length
   exceeds `k`, a prefix sum of lengths for compress-stores; chosen per vector of parents by
   the sum of their lengths. Both strategies give the same bits, since the order is by path.
-  `fold` always takes this one: serial within a segment, eight segments at once,
+  `fold` and `scanLeft` always take this one: serial within a segment, eight segments at once,
   which is how `convolve`'s kernel runs now (`Loop.convolve`'s segments all have `kLen`
   slots, so no lane idles).
 - **Child-space bounds:** `collect` bounded by the parent's length where lengths are 0 or 1;
@@ -168,8 +185,9 @@ does for a plan now.
 - **A pure `if` as a select,** both branches computed, the condition choosing per lane; a
   checked step in a branch counts failures only in the lanes that take it.
 - **`Optional` results** filtered on `isSome` as holes (optional).
-- **Done when** `minIndex`, `positions`, `zipWith3` and `convolve` (its pairs of tap and
-  input) compile with no tuple built, checked by the generator and by the IR.
+- **Done when** `minIndex`, `positions`, `zipWith3`, `convolve` (its pairs of tap and
+  input) and `fibs` (its pair of state in `scanLeft`) compile with no tuple built, checked
+  by the generator and by the IR.
 
 ### L7: Removing the higher-order builtins
 
@@ -196,7 +214,7 @@ does for a plan now.
 | Blocks in C (L3, L5) | The generic path, on generated graphs |
 | Fused loop (L4, L5) | Blocks in C, on generated graphs, at every ISA level |
 | Planner forms (L6) | The generic path, and the IR for tuples never built |
-| Existing operations (L7) | `numeric-arrays.md`, unchanged, JIT off and on |
+| The builtins' replacements (L7) | `numeric-arrays.md`, rewritten as loops with the same answers, JIT off and on |
 
 ## Risks
 
