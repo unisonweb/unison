@@ -1,11 +1,11 @@
 # Loops: fusing pipelines over numeric arrays
 
 A small set of combinators for describing a whole computation over arrays (maps, filters,
-gathers, nested segments, reductions, several outputs) that the runtime compiles to a loop
-nest (an outer loop, with an inner loop for each level of nesting), with no intermediate
-arrays. A few graphs need more than one nest; [Compiling](#compiling) lists them. It builds on [numeric arrays](numeric.md): the same
-types, the same recognized lambdas, the same rule that every result is the same bits on
-every target.
+gathers, nested segments, reductions, several outputs) that the runtime compiles to a single
+loop, or nested loops where there are nested segments, with no intermediate arrays. A few
+graphs need more than one loop; [Compiling](#compiling) lists them. It builds on
+[numeric arrays](numeric.md): the same types, the same recognized lambdas, the same rule
+that every result is the same bits on every target.
 
 Status: design. Nothing here is implemented.
 
@@ -35,8 +35,8 @@ the compiled loop.
   *segment* of `L` child positions. A child space is an inner loop inside its parent's.
 - **One operation leaves a child space.** `reduceGroups` combines each segment into one
   value at its parent position.
-- **Spaces form a tree,** and the compiled code follows it: one loop nest per tree, each
-  node computed in the loop of its space.
+- **Spaces form a tree,** and the compiled code follows it: one loop per tree, with a
+  nested loop for each child space, and each node computed in the loop of its space.
 - **Root spaces of equal length are the same space.** Two `range n` loops zip; the lengths
   are checked when the loop runs. A child space lines up only with itself: its positions
   exist through its parent's lengths, so nothing else has positions that correspond.
@@ -290,7 +290,7 @@ are now.
     this is the compress-store of `collect`.
 
   Both give the same bits, since every order is by slot.
-- **Where the single loop nest ends:** a `Sink.reduce` or `reduceGroups` of a compacted loop
+- **Where one loop is not enough:** a `Sink.reduce` or `reduceGroups` of a compacted loop
   (the survivors' own tree) and a `zipWith` of loops whose root lengths differ only at run
   time are computed through a buffer of survivors, in chunks. A reduction that feeds
   elementwise work (`x - mean`) is two `run`s, since it is a real dependency.
