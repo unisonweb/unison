@@ -266,7 +266,9 @@ Loop.range n = Loop.expand (Loop.scalar n)
 Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
--- The occupied slots, renumbered from 0: one child slot under each, none under a hole.
+-- The occupied slots, one level down: a segment of one under each, none under a hole. They
+-- are contiguous in path order, so written or collected they come out packed; each keeps
+-- its parent's path, with index 0 in its segment.
 Loop.compact : Loop g d a -> Loop g (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
@@ -352,6 +354,22 @@ Loop.slidingSum w x off n =
   leave = Loop.zipWith (t v -> if Nat.lt t w then +0 else v) k (Loop.read x (Loop.map (t -> off Nat.+ t Nat.- w) k))
   sums = Loop.scan +0 (Int.+) (Loop.zipWith (Int.-) enter leave)
   Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
+
+-- The slots before index k (take) or from k on (drop) of each segment; the others become
+-- holes, so the loop stays in its space. A dropped loop is not shifted: its first value
+-- keeps its path.
+Loop.take : Nat -> Loop g d a -> Loop g d a
+Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
+
+Loop.drop : Nat -> Loop g d a -> Loop g d a
+Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
+
+-- The first k occupied slots of each segment: a running count of the occupied slots (scan
+-- passes its accumulator over holes), kept while it is at most k.
+Loop.takeOccupied : Nat -> Loop g d a -> Loop g d a
+Loop.takeOccupied k l =
+  counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
+  Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
 
 -- The indices of the slots that pass, one child slot under each.
 Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
@@ -515,6 +533,12 @@ test.twoWrites = catch do Scope.run do
   (n, data.Array.toList (mutable.Array.freeze a), data.Array.toList (mutable.Array.freeze b))
 test.slidingMean = catch do Scope.run do toSlots (Loop.slidingMean 3 (arrayOf 0.0 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) 0 6)
 test.slidingSum = catch do Scope.run do toSlots (Loop.slidingSum 3 (arrayOf +0 [+1, +2, +3, +4, +5, +6]) 0 6)
+test.take = catch do Scope.run do toSlots (Loop.take 2 (fromList 0 [5, 6, 7, 8]))
+test.drop = catch do Scope.run do toSlots (Loop.drop 2 (fromList 0 [5, 6, 7, 8]))
+test.takeOccupied = catch do Scope.run do toSlots (Loop.takeOccupied 2 (Loop.filter (x -> Nat.gt x 5) (fromList 0 [5, 6, 2, 7, 8])))
+test.takeCollected = catch do Scope.run do
+  arr = Loop.run (Loop.collect (n -> Scope.arrayOf 0 n) (Loop.take 2 (fromList 0 [5, 6, 7, 8])))
+  data.Array.toList (mutable.Array.freeze arr)
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
 test.sameChildren = catch do Scope.run do
@@ -616,6 +640,14 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [Some 2.0, Some 3.0, Some 4.0, Some 5.0]
 > test.slidingSum
   -- Right [None, None, Some +6, Some +9, Some +12, Some +15]
+> test.take
+  -- Right [Some 5, Some 6, None, None]
+> test.drop
+  -- Right [None, None, Some 7, Some 8]
+> test.takeOccupied
+  -- Right [None, Some 6, None, Some 7, None]
+> test.takeCollected
+  -- Right [5, 6]
 > test.nested
   -- Right [Some 1, Some 0]
 > test.reduceOrder

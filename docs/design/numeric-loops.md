@@ -535,10 +535,11 @@ Seventeen operations, and one type. Five look at more than one path (`expand`, `
   Reading an array is effectful (`MPA.read` is `{g, Exception}`), which is why reading is a
   node, `read`, rather than something a lambda does, and why `scalar` and `expand` produce
   only values and indices.
-- **Two orders for a filtered reduction,** and the user picks: `reduce` of a filtered loop
-  combines over its original paths with `z` in the holes, which vectorizes with one select
-  per vector; `reduce` of its compacted loop (below) combines over the occupied slots alone,
-  which needs them gathered into a buffer first.
+- **A filtered reduction** combines over the loop's paths with `z` in the holes, which
+  vectorizes with one select per vector. There is no order over the occupied slots alone:
+  `compact` puts each in a segment of its own, so reducing it only hands each value back up
+  a level. An order over the survivors would need an operation that merges levels, which
+  the basis does not have.
 - **The depth parameter** turns depth mistakes into type errors: `reduce` of a scalar,
   `broadcast` between levels that are not parent and child, and `zipWith` of loops of
   different depths. It rules out no program that would run: each of those raises in an
@@ -616,7 +617,9 @@ Loop.range n = Loop.expand (Loop.scalar n)
 Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
--- The occupied slots, renumbered from 0: one child slot under each, none under a hole.
+-- The occupied slots, one level down: a segment of one under each, none under a hole. They
+-- are contiguous in path order, so written or collected they come out packed; each keeps
+-- its parent's path, with index 0 in its segment.
 Loop.compact : Loop g d a -> Loop g (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
@@ -644,6 +647,22 @@ Loop.stencil a n =
 -- a[idx[off]], ..., a[idx[off + n - 1]]
 Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g (Nest Scalar) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
+
+-- The slots before index k (take) or from k on (drop) of each segment; the others become
+-- holes, so the loop stays in its space. A dropped loop is not shifted: its first value
+-- keeps its path.
+Loop.take : Nat -> Loop g d a -> Loop g d a
+Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
+
+Loop.drop : Nat -> Loop g d a -> Loop g d a
+Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
+
+-- The first k occupied slots of each segment: a running count of the occupied slots (scan
+-- passes its accumulator over holes), kept while it is at most k.
+Loop.takeOccupied : Nat -> Loop g d a -> Loop g d a
+Loop.takeOccupied k l =
+  counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
+  Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
 
 -- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
 -- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
@@ -695,8 +714,12 @@ centered : Loop g (Nest Scalar) Float -> Loop g (Nest Scalar) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 ```
 
-- **take and drop** by index are a `filter` on the index; on the occupied slots, the
-  same after `compact`.
+- **take and drop** (above) make holes and keep the loop in its space, so it still zips
+  with everything aligned to it; written or collected, the holes drop out. A dropped loop
+  is not shifted: its first value keeps its path, and lining it up with something that
+  starts at 0 would need a shift, which the basis does not have. Dropping at the source is
+  free: `fromArray a (off + k) (n - k)`. On the occupied slots (`takeOccupied`) the position
+  is a running count of them, a `scan`.
 - **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
 - **Windows** are segments: one root slot per window and a segment of its taps, reduced or
@@ -713,7 +736,7 @@ centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 `numeric.md`'s other operations relate to loops in three ways.
 
 **Derived.** The index operations are a few lines each. `positions` is the indices of the
-slots that pass, renumbered (`numeric.md`'s indices of the elements that pass, and of the
+slots that pass, contiguous when collected (`numeric.md`'s indices of the elements that pass, and of the
 true bits over a `Bits` loop); `minIndex` is a reduction over pairs of a value and its index,
 the smaller index winning a tie, for each segment. A `Float` version uses `numeric.md`'s float order, NaNs
 included:
@@ -848,10 +871,9 @@ are now.
     this is the compress-store of `collect`.
 
   Both give the same bits, since every order is by slot.
-- **Where one loop is not enough:** a `reduce` of a compacted loop (the survivors' own tree)
-  is computed through a buffer of survivors, in chunks. A reduction spread back into work
-  on the same loop (`centered`) is a second walk, since it is a real dependency; the shape
-  records where the graph splits.
+- **Where one loop is not enough:** a reduction spread back into work on the same loop
+  (`centered`) is a second walk, since it is a real dependency; the shape records where the
+  graph splits.
 - **Per-call cost.** Walking a graph and finding its shape on every `run` is the 0.6 µs
   per call that compiled lambdas already pay, larger. The shape is cached by the identity of
   the closures' code, so a `run` in a loop only binds arguments.
