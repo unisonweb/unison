@@ -123,13 +123,8 @@ applicative of results.
 - **`zipWith` takes one space;** `broadcast` is the only way values cross from a parent to a
   child, so replication is always visible in the code and zipping the wrong loop is an
   error rather than a silent broadcast. `broadcast` is `zipWith (x _ -> x)` across a parent
-  and its child, made explicit.
-- **No `Space` type.** An index loop (`range n`, `expand lengths`) is the space: every loop
-  carries its space, and an untyped `Space` would only rename one argument of `broadcast`.
-  (A userland library could check statically that `zipWith` takes loops of the same space,
-  with a phantom type per space introduced by `∀`, the same idea as Unison's `Scope`
-  ability. The builtins would keep their run-time checks, since nothing stops a caller
-  from bypassing the library.)
+  and its child, made explicit. (A userland library could check spaces statically, the
+  same way the `Scope` ability does.)
 - **Element types:** `Loop g a` takes any `a`; what is compiled depends on it (see
   [What runs fast](#what-runs-fast)). `Sink.write` and `Sink.collect` need an `MPA`, so they
   take only the four primitives: `collect` takes the constructor because nothing else in the
