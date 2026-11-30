@@ -22,6 +22,19 @@ A `Loop` lets the fusion span a pipeline, in the manner of Strymonas (Kiselyov e
 is the point where the runtime sees the whole graph, compiles it once per shape and calls
 the compiled loop.
 
+The nested operations are standard too. Nested data as flat data plus segment lengths, with
+segmented reductions and scans and a *distribute* from parents to segments, is the
+flattening of nested data parallelism (Blelloch, *Vector Models for Data-Parallel
+Computing*, and NESL). Futhark's `segmented` library has `expand` as `expandWith` is here,
+with `expand_reduce`, `segmented_iota` and the rest; on GPUs the same pattern is moderngpu's
+interval expand. What this design adds:
+
+- **Holes keep alignment.** A filter does not renumber, so loops stay position-aligned
+  across it.
+- **Spaces nest by construction,** with the depth in the types: `reduceGroups` returns to
+  its parent's space, rather than a segment descriptor kept alongside the data by hand.
+- **Every order is fixed,** so a fused loop gives the same bits on every target.
+
 ## The model
 
 ### Segments and nests
