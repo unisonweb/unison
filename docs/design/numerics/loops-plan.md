@@ -39,9 +39,9 @@ are superseded.
 **Superseded:**
 
 - **The higher-order builtins are removed:** `MPA.map`, `zipWith`, `zipWith3`, `filter`,
-  `scatterWith`, `foldLeft`, `reduce`, `scan` and `convolve`. Loops express each of them.
-  `foldLeft` and `convolve` need a left fold over segments, which the basis does not have yet
-  (see Open questions).
+  `scatterWith`, `foldLeft`, `reduce`, `scan` and `convolve`. Loops express each of them;
+  `foldLeft` and `convolve` through the left folds, `Loop.Sink.foldLeft` and
+  `Loop.foldNested`.
 - **With them go** their generic loops in `Builtin/Numeric.hs`, the per-operation entry
   points (`lambdaMap`, `lambdaZipWith`, `lambdaZipWith3`, `lambdaFilter`,
   `lambdaScatterWith`, `lambdaConvolve`) and their kernel-or-lambda dispatch in
@@ -144,12 +144,15 @@ does for a plan now.
 - **In C first:** a child space is walked segment by segment under its parent's slots, the
   segment in blocks. `expand` turns lengths into segment bounds; `broadcast` holds the
   parent's value for the segment; `reduceNested` reduces each segment in `reduce`'s order;
-  `scan` restarts per segment.
+  `foldNested` folds each segment serially; `scan` restarts per segment.
 - **Then the fused loop, long segments:** the parent loop scalar, the segment's loop over
   vectors; a segment's reduction in registers; output offsets a running sum of lengths.
 - **Then short segments:** eight parents at once, inner step `k` live where the length
   exceeds `k`, a prefix sum of lengths for compress-stores; chosen per vector of parents by
   the sum of their lengths. Both strategies give the same bits, since the order is by path.
+  `foldNested` always takes this one: serial within a segment, eight segments at once,
+  which is how `convolve`'s kernel runs now (`Loop.convolve`'s segments all have `kLen`
+  slots, so no lane idles).
 - **Child-space bounds:** `collect` bounded by the parent's length where lengths are 0 or 1;
   `write` from a child partial, as specified.
 - **Done when** the generator's nested graphs (depth up to 3) agree across the runners, and
@@ -163,8 +166,8 @@ does for a plan now.
 - **A pure `if` as a select,** both branches computed, the condition choosing per lane; a
   checked step in a branch counts failures only in the lanes that take it.
 - **`Optional` results** filtered on `isSome` as holes (optional).
-- **Done when** `minIndex`, `positions` and `zipWith3` compile with no tuple built, checked
-  by the generator and by the IR.
+- **Done when** `minIndex`, `positions`, `zipWith3` and `convolve` (its pairs of tap and
+  input) compile with no tuple built, checked by the generator and by the IR.
 
 ### L7: Removing the higher-order builtins
 
@@ -172,8 +175,7 @@ does for a plan now.
   `numeric-arrays.md` and the rows of `numeric-benchmarks.md`, each as the loop that replaces
   the builtin, with the same known answers.
 - **Then delete** the builtins, their generic loops, the entry points and the `Elementwise`
-  and `Convolve` loops (the list above). `foldLeft` and `convolve` go once the left fold is
-  in (see Open questions).
+  and `Convolve` loops (the list above).
 - **Done when** the rewritten transcript gives the same answers, JIT off and on, and the
   benchmarks are no slower than the builtins were (the 2026-11-29 numbers).
 
@@ -210,10 +212,5 @@ does for a plan now.
 
 ## Open questions
 
-- **A left fold over segments,** `Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a
-  -> Loop g d b`, for `foldLeft` and `convolve`, which fold left in order with an
-  accumulator of another type. `reduceNested` combines in a tree and takes `a -> a -> a`, so
-  it cannot give their bits. A left fold is serial within a segment but parallel across
-  segments, which is how `convolve`'s kernel vectorizes now (across outputs).
 - **Which exception** when several slots fail: the first in path order, or unspecified
   (numeric-loops.md, Open questions). L1 must decide.

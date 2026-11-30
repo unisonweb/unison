@@ -129,6 +129,16 @@ Loop.reduceNested z f l =
     group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList s))
     Slots.map (Optional.map group) (Slots.parent (Loop.run l))
 
+-- Each segment folded left, in path order, from z, skipping holes; a parent hole gives a
+-- hole.
+Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+Loop.foldNested z f l =
+  Loop do
+    fold s = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None   -> acc) z (Seg.toList s)
+    Slots.map (Optional.map fold) (Slots.parent (Loop.run l))
+
 -- f applied to each segment of the deepest level (a root is one segment).
 Slots.mapSegments : (Seg a ->{Exception} Seg b) -> Slots d a ->{Exception} Slots d b
 Slots.mapSegments f = cases
@@ -175,6 +185,15 @@ Loop.Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
 Loop.Sink.reduce z f l =
   Loop.Sink.Sink do
     r = reduceList z f (List.map (Optional.getOrElse z) (Slots.toList (Loop.run l)))
+    do r
+
+-- Every slot folded left, in path order, from z, skipping holes.
+Loop.Sink.foldLeft : b -> (b -> a -> b) -> Loop g d a -> Loop.Sink g b
+Loop.Sink.foldLeft z f l =
+  Loop.Sink.Sink do
+    r = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None   -> acc) z (Slots.toList (Loop.run l))
     do r
 
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. From a root the bounds
@@ -298,6 +317,17 @@ filterInto keep dst src n = Loop.Sink.write dst 0 (Loop.compact (Loop.filter kee
 -- Several results in one pass.
 mean : Loop g d Float -> Loop.Sink g Float
 mean l = Loop.Sink.map2 (Float./) (Loop.Sink.reduce -0.0 (Float.+) l) (Loop.Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+
+-- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
+-- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
+Loop.convolve :
+  (b -> k -> a -> b) -> b -> mutable.Array g k -> Nat -> Nat -> mutable.Array g a -> Nat -> Nat -> Loop g Root b
+Loop.convolve step z kernel kOff kLen x xOff len =
+  i = Loop.range len
+  j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
+  ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
+  xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
+  Loop.foldNested z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
 -- The indices of the slots that pass, one child slot under each.
 Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
@@ -434,6 +464,14 @@ test.scatterBounds = catch do Scope.run do
   dst = arrayOf 0 [0, 0, 0]
   r = catch do Loop.Sink.run (Loop.Sink.scatter dst (fromList 0 [1, 5]) (fromList 0 [10, 20]))
   (Either.isLeft r, data.Array.toList (mutable.Array.freeze dst))
+test.convolve = catch do Scope.run do
+  toSlots (Loop.convolve (acc k v -> acc Nat.+ k Nat.* v) 0 (arrayOf 0 [1, 2]) 0 2 (arrayOf 0 [1, 2, 3, 4]) 0 3)
+-- left to right, from z, skipping holes
+test.foldNested = catch do Scope.run do
+  ts = Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b", "c"])
+  toSlots (Loop.foldNested ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
+test.foldLeft = catch do Scope.run do
+  Loop.Sink.run (Loop.Sink.foldLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b"])))
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
 test.sameChildren = catch do Scope.run do
@@ -517,6 +555,12 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [20, 0, 30]
 > test.scatterBounds
   -- Right (true, [0, 0, 0])
+> test.convolve
+  -- Right [Some 5, Some 8, Some 11]
+> test.foldNested
+  -- Right [Some ">a0a1", None, Some ">b0b1", Some ">c0c1"]
+> test.foldLeft
+  -- Right ">ab"
 > test.nested
   -- Right [Some 1, Some 0]
 > test.reduceOrder

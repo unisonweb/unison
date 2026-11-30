@@ -248,6 +248,23 @@ Loop.reduceNested z f l =
     Slots.map (Optional.map group) (Slots.parent (Loop.run l))
 ```
 
+**`foldNested`** folds each segment left, in path order, from `z`, skipping holes; a parent
+hole gives a hole. Unlike `reduceNested` its accumulator can be of another type and its
+order is serial, so it gives `convolve`'s and `foldLeft`'s bits. It is serial within a
+segment and parallel across segments:
+
+```unison
+-- Each segment folded left, in path order, from z, skipping holes; a parent hole gives a
+-- hole.
+Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+Loop.foldNested z f l =
+  Loop do
+    fold s = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None   -> acc) z (Seg.toList s)
+    Slots.map (Optional.map fold) (Slots.parent (Loop.run l))
+```
+
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 hole a hole (a root is one segment):
 
@@ -318,6 +335,19 @@ Loop.Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
 Loop.Sink.reduce z f l =
   Loop.Sink.Sink do
     r = reduceList z f (List.map (Optional.getOrElse z) (Slots.toList (Loop.run l)))
+    do r
+```
+
+**`foldLeft`** folds every slot left, in path order, from `z`, skipping holes. It is serial:
+
+```unison
+-- Every slot folded left, in path order, from z, skipping holes.
+Loop.Sink.foldLeft : b -> (b -> a -> b) -> Loop g d a -> Loop.Sink g b
+Loop.Sink.foldLeft z f l =
+  Loop.Sink.Sink do
+    r = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None   -> acc) z (Slots.toList (Loop.run l))
     do r
 ```
 
@@ -474,10 +504,13 @@ Loop.scan    : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
 Loop.broadcast    : Loop g d a -> Loop g (Nest d) b -> Loop g (Nest d) a
                     -- each child slot gets its parent's
 Loop.reduceNested : a -> (a -> a -> a) -> Loop g (Nest d) a -> Loop g d a
-                    -- each segment combined into its parent's slot
+                    -- each segment combined into its parent's slot, in reduce's order
+Loop.foldNested   : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+                    -- each segment folded left into its parent's slot
 
 -- Sinks
 Loop.Sink.reduce       : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
+Loop.Sink.foldLeft     : b -> (b -> a -> b) -> Loop g d a -> Loop.Sink g b
 Loop.Sink.write        : MPA g a -> Nat -> Loop g d a -> Loop.Sink g Nat
                          -- the slot at rank i goes to dst[dOff + i]; returns the number
                          -- of slots
@@ -492,8 +525,8 @@ Loop.Sink.map2         : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop
 Loop.Sink.run          : Loop.Sink g r ->{g, Exception} r
 ```
 
-Eighteen operations. The loop side has three that look at more than one path (`expand`,
-`reduceNested`, `scan`) and one that connects spaces (`broadcast`); the sink side is an
+Twenty operations. The loop side has four that look at more than one path (`expand`,
+`reduceNested`, `foldNested`, `scan`) and one that connects spaces (`broadcast`); the sink side is an
 applicative of results.
 
 - **What each loop operation means** is defined in [The operations](#the-operations), holes and orders
@@ -619,6 +652,17 @@ Loop.stencil a n =
 -- a[idx[off]], ..., a[idx[off + n - 1]]
 Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g Root a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
+
+-- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
+-- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
+Loop.convolve :
+  (b -> k -> a -> b) -> b -> mutable.Array g k -> Nat -> Nat -> mutable.Array g a -> Nat -> Nat -> Loop g Root b
+Loop.convolve step z kernel kOff kLen x xOff len =
+  i = Loop.range len
+  j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
+  ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
+  xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
+  Loop.foldNested z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 ```
 
 With sinks:
@@ -638,9 +682,8 @@ mean l = Loop.Sink.map2 (Float./) (Loop.Sink.reduce -0.0 (Float.+) l) (Loop.Sink
 - **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
 - **The higher-order builtins** of `numeric.md` (`MPA.map`, `zipWith`, `zipWith3`, `filter`,
-  `scatterWith`, `reduce`, `scan`) are each a small loop over this basis, and are removed in
-  favour of loops. `foldLeft` and `convolve` fold left, which needs one more operation (see
-  [Open questions](#open-questions)).
+  `scatterWith`, `foldLeft`, `reduce`, `scan`, `convolve`) are each a small loop over this
+  basis (`convolve` above, `foldLeft` a sink), and are removed in favour of loops.
 
 ## The array operations
 
@@ -812,10 +855,6 @@ are now.
 
 ## Open questions
 
-- **A left fold over segments,** `Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a
-  -> Loop g d b`, would express `numeric.md`'s `foldLeft` and `convolve`. Both fold left in
-  order, with an accumulator of another type, which `reduceNested`'s tree over `a -> a -> a`
-  cannot give. Serial within a segment, it is parallel across segments.
 - **Which exception, when several slots fail.** The compiled loop raises at the first
   failing slot in path order (topological order within a slot), with a `Loop.Sink.write`
   from a child space partly done. That could be the definition, which the
