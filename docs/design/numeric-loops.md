@@ -142,7 +142,8 @@ Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) ->
 Nest.zipWith f m n = match (m, n) with
   (Nest.One s, Nest.One t)   -> Nest.One (Seg.zipWith f s t)
   (Nest.More p, Nest.More q) -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p q)
-  _                          -> loopFailure "different depths"
+  -- unreachable: loops of one depth type have nests of one depth
+  _                          -> bug "Nest.zipWith: different depths"
 
 Seg.size : Seg a -> Nat
 Seg.size = cases Seg n _ -> n
