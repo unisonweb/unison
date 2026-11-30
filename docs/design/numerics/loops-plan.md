@@ -32,7 +32,7 @@ are superseded.
 | --- | --- |
 | The planner: a closure's MCode to a `Plan` of steps (`Lambda.plan`) | The same, per node of a graph, with tuples and selects added (L6) |
 | A plan's shape (`Elementwise n`, `Convolve`), cached in `Fused.hs` | A graph's shape: nodes, spaces, edges and each lambda's plan |
-| `loopIR`: one loop over vectors of eight, one plan | One loop per space, nested, with lane masks and sinks (L4, L5) |
+| `loopIR`: one loop over vectors of eight, one plan | One loop per space, nested, with lane masks, reductions and writes (L4, L5) |
 | `plan.c`: one plan's passes over blocks of 1,024 | A graph's passes over blocks (L3) |
 | The plan cache keyed by a lambda's code | Keyed by the graph's closures' code, so a `run` in a loop only binds arguments |
 
@@ -40,15 +40,14 @@ are superseded.
 
 - **The higher-order builtins are removed:** `MPA.map`, `zipWith`, `zipWith3`, `filter`,
   `scatterWith`, `foldLeft`, `reduce`, `scan` and `convolve`. Loops express each of them;
-  `foldLeft` and `convolve` through the left folds, `Loop.Sink.foldLeft` and
-  `Loop.foldNested`.
+  `foldLeft` and `convolve` through the left fold, `Loop.fold`.
 - **With them go** their generic loops in `Builtin/Numeric.hs`, the per-operation entry
   points (`lambdaMap`, `lambdaZipWith`, `lambdaZipWith3`, `lambdaFilter`,
   `lambdaScatterWith`, `lambdaConvolve`) and their kernel-or-lambda dispatch in
   `Foreign/Function.hs`, the `Elementwise` and `Convolve` loops in `Lambda.hs`, and the
   call-site recognition of those operations.
 - **The recognized kernels stay.** A one-stage loop whose function is a recognized builtin
-  (`Loop.Sink.reduce -0.0 Float.+`, a `map` by `Float.* 2.0`) runs that kernel; the kernels
+  (`Loop.reduce -0.0 Float.+` of a root, a `map` by `Float.* 2.0`) runs that kernel; the kernels
   become one way a node is lowered.
 
 ## Principles
@@ -77,16 +76,16 @@ are superseded.
 
 ### L1: The builtins, and the generic path
 
-- **Types:** `Loop g d a`, `Loop.Sink g r`, and the phantom `Root` and `Nest d`, in
-  `parser-typechecker/src/Unison/Builtin.hs`. `Loop` and `Loop.Sink` are opaque runtime values.
-- **Nodes:** each of the 18 operations is a foreign function that allocates a node: a fresh
+- **Types:** `Loop g d a`, and the phantom `Scalar` and `Nest d`, in
+  `parser-typechecker/src/Unison/Builtin.hs`. `Loop` is an opaque runtime value.
+- **Nodes:** each of the 17 operations is a foreign function that allocates a node: a fresh
   id, the operation, its arguments (closures, arrays, child nodes). Nothing runs.
-- **The generic path materializes,** which is fine for a definition. `Loop.Sink.run` evaluates the
+- **The generic path materializes,** which is fine for a definition. `Loop.run` evaluates the
   graph node by node in topological order. Each node's slots are a boxed array of
   `Optional` values plus its shape (segment sizes, level by level); the structural work
   (`expand`, `broadcast`'s spread, compaction, shape checks) is Haskell over those arrays.
-  The nodes that call user functions (`map`, `zipWith`, `filter`, `reduceNested`, `scan`,
-  `Loop.Sink.reduce`) are generic loops written as intermediate code, the way `MPA.map`'s is in
+  The nodes that call user functions (`map`, `zipWith`, `filter`, `reduce`, `fold`,
+  `scan`) are generic loops written as intermediate code, the way `MPA.map`'s is in
   `Builtin/Numeric.hs`: a builtin that calls the closure once per slot and calls itself.
 - **Semantics to get right here,** since every later path copies them: reads before writes
   (copy an input that a `write` destination aliases away from its position), overlapping
@@ -96,7 +95,7 @@ are superseded.
 
 ### L2: Seeing the graph
 
-- **The walk:** from the sinks, merge nodes by id, order them topologically, give each node
+- **The walk:** from the result, merge nodes by id, order them topologically, give each node
   its space (depth and a space id: roots by length, children by their `expand` node).
 - **The plans:** each lambda through the planner, as compiled lambdas do now. A node whose
   lambda does not plan, or whose element type is not a primitive (after L6, a tuple of
@@ -115,7 +114,7 @@ The runner without the JIT: the graph over blocks of 1,024 slots of one root spa
   today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets.
 - **Holes** are a mask beside each value block; elementwise passes compute every lane, and
   a checked step counts failures only in live lanes.
-- **Sinks:** `reduce` carries `numeric.md`'s accumulator across blocks (1,024 is a multiple
+- **Reductions and writes:** `reduce` carries `numeric.md`'s accumulator across blocks (1,024 is a multiple
   of 128, so the rounds line up), with `z` selected into holes; `write` a masked store;
   `collect` a compress into a growing buffer, or one allocation when bounded; `scatter`
   in order after its index check; `scan` carries its running value across blocks.
@@ -130,11 +129,14 @@ does for a plan now.
 - **A lane mask per vector,** cleared by `filter`, combined by `zipWith`.
 - **Checked operations** reduce `fail & mask`; a real failure stops at the start of its
   vector and reruns it a lane at a time, for the exact error.
-- **Sinks:** `reduce` keeps the tree registers of `numeric.md`'s order (trees of up to 16
+- **Reductions and writes:** `reduce` keeps the tree registers of `numeric.md`'s order (trees of up to 16
   vectors, then the step down, then the lanes); `write` a masked store; `collect` a
   compress-store (`vpcompressq` on AVX-512; on NEON a table lookup, or a popcount-advanced
   store); `scatter` scalar, in order.
-- **Several sinks** in one loop, one accumulator each.
+- **Several results** in one loop, one accumulator each.
+- **Walks:** a reduction spread back into its own loop (`spread`, as in `centered`) splits
+  the graph into walks, in order, each reading the arrays as they were before the run. The
+  split is part of the shape.
 - **Done when** the generator's root-space graphs agree with L3 at every ISA level, and the
   benchmarks show a three-stage pipeline (`filter`, `map`, `reduce`) at about one stage's
   cost.
@@ -143,14 +145,14 @@ does for a plan now.
 
 - **In C first:** a child space is walked segment by segment under its parent's slots, the
   segment in blocks. `expand` turns lengths into segment bounds; `broadcast` holds the
-  parent's value for the segment; `reduceNested` reduces each segment in `reduce`'s order;
-  `foldNested` folds each segment serially; `scan` restarts per segment.
+  parent's value for the segment; `reduce` reduces each segment in `reduce`'s order; `fold`
+  folds each segment serially; `scan` restarts per segment.
 - **Then the fused loop, long segments:** the parent loop scalar, the segment's loop over
   vectors; a segment's reduction in registers; output offsets a running sum of lengths.
 - **Then short segments:** eight parents at once, inner step `k` live where the length
   exceeds `k`, a prefix sum of lengths for compress-stores; chosen per vector of parents by
   the sum of their lengths. Both strategies give the same bits, since the order is by path.
-  `foldNested` always takes this one: serial within a segment, eight segments at once,
+  `fold` always takes this one: serial within a segment, eight segments at once,
   which is how `convolve`'s kernel runs now (`Loop.convolve`'s segments all have `kLen`
   slots, so no lane idles).
 - **Child-space bounds:** `collect` bounded by the parent's length where lengths are 0 or 1;
@@ -162,7 +164,7 @@ does for a plan now.
 
 - **Tuples split into fields:** a lambda that builds a tuple, and a later node or combining
   function that takes it apart, become one vector per field; a reduction over pairs keeps
-  one accumulator per field. A tuple that reaches a sink whole is built.
+  one accumulator per field. A tuple that reaches a result whole is built.
 - **A pure `if` as a select,** both branches computed, the condition choosing per lane; a
   checked step in a branch counts failures only in the lanes that take it.
 - **`Optional` results** filtered on `isSome` as holes (optional).
@@ -202,7 +204,7 @@ does for a plan now.
   intermediate code, one builtin per operation; a graph needs one per node kind, driven from
   Haskell. If that is awkward, the generic path can be the reference itself, compiled into
   the runtime, at the reference's speed.
-- **The fused loop's code size** grows with the graph; several sinks and nested spaces in one
+- **The fused loop's code size** grows with the graph; several results and nested spaces in one
   function may need splitting. Shapes are cached, so compile time is paid once per shape.
 - **Reduce's tree order inside a fused loop** needs up to 16 vector registers per
   reduction; several reductions in one loop may spill. The order is fixed, so spilling costs
