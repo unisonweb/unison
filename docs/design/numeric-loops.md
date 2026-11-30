@@ -26,16 +26,21 @@ the compiled loop.
 
 ### Spaces and paths
 
-A *space* is an ordered set of *paths*, each a list of indices.
+A *space* is an ordered set of *paths*, each a list of indices. Spaces can be nested:
 
-- **A root space** has the `n` paths `[0]`, `[1]`, ..., `[n - 1]`. `range n` makes one.
-- **A child space** is made from a parent space and, for each parent path, a length or a
-  hole. A parent path `p` with length `L` gets the `L` child paths `p :+ 0`, ...,
-  `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one.
+```unison
+type Space = Root Nat | Child Space [Optional Nat]
+```
+
+- **A root space** `Root n` has the `n` paths `[0]`, `[1]`, ..., `[n - 1]`. `range n` makes
+  one.
+- **A child space** `Child parent lengths` holds one entry per parent path, in order: a
+  length, or `None` for a parent hole. A parent path `p` with length `L` gets the `L` child
+  paths `p :+ 0`, ..., `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one.
 
 A path in a space nested `d` deep has `d + 1` indices: the root index, then the index within
 each segment. Paths are ordered parent first, so a space is a flat sequence of paths, and
-spaces form a tree. Over a root of 3 with lengths `1`, `4`, `2`:
+spaces form a tree. Under a root of 3 with lengths `1`, `4`, `2`:
 
 ```
 [0, 0] | [1, 0] [1, 1] [1, 2] [1, 3] | [2, 0] [2, 1]
@@ -49,18 +54,13 @@ A loop puts a *slot* at each path of its space. A slot is occupied by a value, o
 A `Loop g a` denotes a space and a function from its paths to slots:
 
 ```unison
-type Space = Root Nat | Child Space [Optional Nat]
 type Loop g a = Loop ('{g, Exception} (Space, [Nat] ->{Exception} Optional a))
 ```
 
-- **A child holds its parent,** and one entry per parent path, in order: the length of the
-  segment under it, or `None` for a parent hole. A parent's paths are ordered, so the list
-  needs no other key. The child's paths follow (`Space.paths` in the
-  [reference](#meaning)).
-- **The space depends on the arrays:** which paths an `expand` makes depends on the lengths
-  it reads. So a loop is a computation that reads the arrays once, as they are when the
-  `run` starts, and gives a space and a pure function. The function can still fail (an index
-  out of range).
+The space depends on the arrays: which paths an `expand` makes depends on the lengths it
+reads. So a loop is a computation that reads the arrays once, as they are when the `run`
+starts, and gives a space and a pure function. The function can still fail (an index out
+of range).
 
 Most operations are composition with that function:
 
