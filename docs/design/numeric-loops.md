@@ -24,26 +24,71 @@ the compiled loop.
 
 ## The model
 
-- **A `Loop g a` is a row of slots.** Each slot holds an `a` or a *hole*. `filter` makes
-  holes rather than removing slots, so it never moves a value to another position.
-- **Every loop belongs to an index space:** the positions its slots are numbered by, which
-  is to say the loop it runs in. Everything derived by `map`, `zipWith`, `filter`, `read` or
-  `scan` stays in its input's space, so loops in one space line up position by position, and
-  combining them is free.
-- **Two operations make a space.** `range n` makes a *root* space of `n` positions. `expand`
-  makes a *child* of its input's space: each parent position holding a length `L` owns a
-  *segment* of `L` child positions. A child space is an inner loop inside its parent's.
-- **One operation leaves a child space.** `reduceGroups` combines each segment into one
-  value at its parent position.
-- **Spaces form a tree,** and the compiled code follows it: one loop per tree, with a
-  nested loop for each child space, and each node computed in the loop of its space.
-- **A child space remembers which parent slots were holes,** so that `reduceGroups` can give
-  a hole for a hole and `z` for an empty segment.
-- **Spaces are equal when their structure is.** Two roots of the same length are the same
-  space, so two `range n` loops zip. Two children are the same space when they have the same
-  parent and the same lengths, so two `expand`s of equal lengths line up. Anything else is a
-  different space, and combining loops from different spaces raises. The check is made when
-  the loop runs: by node identity first, comparing lengths only where the identities differ.
+### Spaces and paths
+
+A *space* is an ordered set of positions, each named by a *path*: a list of indices.
+
+- **A root space** has `n` positions, with paths `[0]`, `[1]`, ..., `[n - 1]`. `range n`
+  makes one.
+- **A child space** is made from a parent space and, for each parent path, a length or a
+  hole. A parent path `p` with length `L` gets the `L` child paths `p :+ 0`, ...,
+  `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one.
+
+A path in a space nested `d` deep has `d + 1` indices: the root index, then the index within
+each segment. Paths are ordered parent first, so a space is a flat sequence of paths, and
+spaces form a tree. Over a root of 3 with lengths `1`, `4`, `2`:
+
+```
+[0, 0] | [1, 0] [1, 1] [1, 2] [1, 3] | [2, 0] [2, 1]
+```
+
+### Slots and loops
+
+A loop puts a *slot* at each path of its space. A slot is occupied by a value, or it is a
+*hole*. `filter` makes holes rather than removing slots, so a value never changes path.
+
+A `Loop g a` denotes a space and a function from its paths to slots:
+
+```unison
+type Space g = Root Nat | Child (Space g) ([Nat] ->{g, Exception} Optional Nat)
+type Loop g a = Loop (Space g) ([Nat] ->{g, Exception} Optional a)
+```
+
+The functions may read arrays, and they see the arrays as they were when the `run` started.
+
+Most operations are composition with that function:
+
+- `map f` applies `f` after it; `filter p` gives a hole where `p` fails.
+- `zipWith f` takes two loops over the same space and applies `f` to their slots at the
+  same path.
+- `read a` looks up `a` at the index in the slot.
+- `range` and `expand` make a space, with the function giving each path's last index.
+- `broadcast` gives a child path its parent loop's slot at the parent path: the path
+  without its last index.
+
+Only `reduceGroups` and `scan` look at more than one path: `reduceGroups` combines a parent
+path's segment into one slot of the parent space, and `scan` combines a segment up to each
+path.
+
+### Running
+
+Running a loop walks its space's paths in order and calls its function at each: a nested
+loop, one level for each level of the space. Nothing is materialized before that. A loop
+built from twenty operations is one function, and running it is one walk, which is the
+fusion. The compiler's work is inlining the function into the walk and running it on eight
+consecutive paths at once. Sinks consume the slots as the walk produces them: a reduction,
+a write, a new array.
+
+### Equal spaces
+
+Two roots of the same length are the same space, so two `range n` loops zip. Two children
+are the same space when their parents are and their lengths agree at every parent path, so
+two `expand`s of equal lengths line up. Combining loops from different spaces raises when
+they run. The check is by node identity first, comparing lengths only where identities
+differ.
+
+A child keeps a hole as a hole (`Optional Nat`), so `reduceGroups` gives a hole for a parent
+hole and `z` for an empty segment.
 
 ## The basis
 
@@ -177,103 +222,95 @@ twice.
 
 ## Meaning
 
-What a loop denotes, as Unison code: lists stand in for the slots, `Optional` for the holes.
-A reference, not an implementation. A loop reads arrays and writes nothing, and is evaluated
-against the heap at the start of the `run`.
+Each operation on the [model](#slots-and-loops)'s types, as Unison code: a reference, not
+an implementation.
 
 ```unison
--- An index space. A child keeps, for each parent position, a length or a hole.
-type Space = Root Nat | Child Space [Optional Nat]
+type Space g = Root Nat | Child (Space g) ([Nat] ->{g, Exception} Optional Nat)
+type Loop g a = Loop (Space g) ([Nat] ->{g, Exception} Optional a)
 
--- A loop's value: its space, and one slot per position, in position order.
-type Slots a = Slots Space [Optional a]
+last : [Nat] -> Nat
+last p = List.unsafeAt (List.size p - 1) p
 
-type Loop g a = Loop ('{g, Exception} Slots a)
+parent : [Nat] -> [Nat]
+parent p = List.dropLast p
+
+-- every path of a space, in order
+paths : Space g ->{g, Exception} [[Nat]]
+paths = cases
+  Root n        -> List.map (i -> [i]) (List.range 0 n)
+  Child s len   -> List.flatMap (p -> segment len p) (paths s)
+
+-- the child paths of parent path p
+segment : ([Nat] ->{g, Exception} Optional Nat) -> [Nat] ->{g, Exception} [[Nat]]
+segment len p = List.map (j -> p :+ j) (List.range 0 (Optional.getOrElse 0 (len p)))
+
+sameSpace : Space g -> Space g ->{g, Exception} Boolean
+sameSpace = cases
+  (Root m, Root n)       -> m == n
+  (Child s f, Child t g) -> sameSpace s t && List.all (p -> f p === g p) (paths s)
+  _                      -> false
+
+check : Space g -> Space g ->{g, Exception} ()
+check s t = if sameSpace s t then () else Exception.raise (Generic.failure "different spaces" (s, t))
 
 -- the orders numeric.md defines, on lists
 reduceList : a -> (a -> a -> a) -> [a] -> a       -- MPA.reduce's order
 scanList   : a -> (a -> a -> a) -> [a] -> [a]     -- MPA.scan's order
-
--- the child's slots, cut into one list per parent position
-segments : [Optional Nat] -> [x] -> [[x]]
-segments lengths xs = match lengths with
-  []      -> []
-  l +: ls -> let k = Optional.getOrElse 0 l
-             List.take k xs +: segments ls (List.drop k xs)
-
-sameSpace : Space -> Space ->{Exception} ()
-sameSpace s t = if s === t then () else Exception.raise (Generic.failure "different spaces" (s, t))
 ```
 
 ```unison
 Loop.range : Nat -> Loop g Nat
-Loop.range n = Loop do Slots (Root n) (List.map Some (List.range 0 n))
+Loop.range n = Loop (Root n) (p -> Some (last p))
 
 Loop.expand : Loop g Nat -> Loop g Nat
-Loop.expand (Loop l) = Loop do
-  (Slots s lengths) = l()
-  js = List.flatMap (l -> List.map Some (List.range 0 (Optional.getOrElse 0 l))) lengths
-  Slots (Child s lengths) js
+Loop.expand (Loop s len) = Loop (Child s len) (p -> Some (last p))
 
 Loop.read : MPA g a -> Loop g Nat -> Loop g a
-Loop.read src (Loop l) = Loop do
-  (Slots s is) = l()
-  Slots s (List.map (Optional.map (MPA.read src)) is)
+Loop.read src (Loop s f) = Loop s (p -> Optional.map (MPA.read src) (f p))
 
 Loop.map : (a -> b) -> Loop g a -> Loop g b
-Loop.map f (Loop l) = Loop do
-  (Slots s xs) = l()
-  Slots s (List.map (Optional.map f) xs)
+Loop.map g (Loop s f) = Loop s (p -> Optional.map g (f p))
 
 Loop.filter : (a -> Boolean) -> Loop g a -> Loop g a
-Loop.filter p (Loop l) = Loop do
-  (Slots s xs) = l()
-  Slots s (List.map (Optional.flatMap (x -> if p x then Some x else None)) xs)
+Loop.filter q (Loop s f) = Loop s (p -> Optional.flatMap (x -> if q x then Some x else None) (f p))
 
 Loop.zipWith : (a -> b -> c) -> Loop g a -> Loop g b -> Loop g c
-Loop.zipWith f (Loop l) (Loop m) = Loop do
-  (Slots s xs) = l()
-  (Slots t ys) = m()
-  sameSpace s t
-  Slots s (List.zipWith (Optional.map2 f) xs ys)
+Loop.zipWith g (Loop s f) (Loop t h) = Loop s (p ->
+  check s t
+  Optional.map2 g (f p) (h p))
 
 Loop.broadcast : Loop g a -> Loop g b -> Loop g a
-Loop.broadcast (Loop l) (Loop m) = Loop do
-  (Slots s xs) = l()
-  (Slots c ys) = m()
-  match c with
-    Child parent lengths ->
-      sameSpace s parent
-      spread = List.flatMap (cases (x, l) -> List.replicate (Optional.getOrElse 0 l) x)
-                            (List.zip xs lengths)
-      Slots c (List.zipWith (Optional.map2 (x _ -> x)) spread ys)
-    _ -> Exception.raise (Generic.failure "broadcast: not a child space" c)
+Loop.broadcast (Loop s f) (Loop c h) = Loop c (p -> match c with
+  Child s' _ ->
+    check s s'
+    Optional.map2 (x _ -> x) (f (parent p)) (h p)
+  _ -> Exception.raise (Generic.failure "broadcast: not a child space" c))
 
 Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
-Loop.reduceGroups z f (Loop l) = Loop do
-  match l() with
-    Slots (Child parent lengths) xs ->
-      group = cases
-        (None, _)     -> None                                   -- a parent hole
-        (Some _, seg) -> Some (reduceList z f (List.map (Optional.getOrElse z) seg))
-      Slots parent (List.map group (List.zip lengths (segments lengths xs)))
-    Slots s _ -> Exception.raise (Generic.failure "reduceGroups: not a child space" s)
+Loop.reduceGroups z g (Loop c f) = match c with
+  Child s len -> Loop s (p ->
+    Optional.map (_ -> reduceList z g (List.map (q -> Optional.getOrElse z (f q)) (segment len p)))
+                 (len p))
+  _ -> Loop c (_ -> Exception.raise (Generic.failure "reduceGroups: not a child space" c))
 
 Loop.scan : a -> (a -> a -> a) -> Loop g a -> Loop g a
-Loop.scan z f (Loop l) = Loop do
-  (Slots s xs) = l()
-  scanSeg seg = List.zipWith (x acc -> Optional.map (_ -> acc) x)
-                             seg (scanList z f (List.map (Optional.getOrElse z) seg))
-  segs = match s with
-    Root _          -> [xs]
-    Child _ lengths -> segments lengths xs
-  Slots s (List.flatMap scanSeg segs)
+Loop.scan z g (Loop s f) = Loop s (p ->
+  siblings = match s with
+    Root n      -> List.map (i -> [i]) (List.range 0 n)
+    Child _ len -> segment len (parent p)
+  Optional.map (_ -> List.unsafeAt (last p)
+                       (scanList z g (List.map (q -> Optional.getOrElse z (f q)) siblings)))
+               (f p))
 ```
 
-- **Sharing does not show:** a loop used twice is evaluated twice, against the same heap,
-  so it gives the same slots.
-- **Which exception** is the one gap: this model raises the first failure of the first loop
-  it evaluates, loop by loop, where the compiled loop meets failures slot by slot. See
+A sink walks `paths s` and calls the function at each path: `Sink.reduce z g (Loop s f)` is
+`reduceList z g (List.map (p -> Optional.getOrElse z (f p)) (paths s))`.
+
+- **Sharing does not show:** a loop used twice is called twice at each path, against the
+  same heap, so it gives the same slots.
+- **Which exception** is the one gap: the model raises whichever failure its calls meet
+  first, where the compiled loop meets failures slot by slot. See
   [Open questions](#open-questions).
 
 ## Derived operations
