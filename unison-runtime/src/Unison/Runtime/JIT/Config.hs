@@ -232,7 +232,9 @@ data Config = Config
     -- @irhelpers@ (the helpers compiled from IR: generated code calls the C
     -- copies instead), @requests@ (ability requests and the affine handler
     -- instructions: every request exits), @ptr@ (the FFI pointer reads and
-    -- writes), @records@ (the record instructions: every one exits)
+    -- writes), @records@ (the record instructions: every one exits),
+    -- @numeric@ (the numeric array kernels stay the runtime's own copies,
+    -- not the JIT's compilation of cbits/numeric/jit.ll for the host)
     disabled :: [String]
   }
   deriving (Show)

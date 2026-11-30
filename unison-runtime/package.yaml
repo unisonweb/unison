@@ -53,6 +53,9 @@ extra-source-files:
   - cbits/jit_exit.ll
   - unisonrt/bundle-section
   - cbits/numeric/vector.inc
+  - cbits/numeric/common.h
+  - cbits/numeric/jit.c
+  - cbits/numeric/jit.ll
 
 # The runtime is two libraries. The internal library `core` (src) is what
 # running compiled code needs: the machine, the builtins, the JIT, and the

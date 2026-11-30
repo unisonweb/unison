@@ -35,6 +35,19 @@ of this section.
   compiled for AVX-512, for AVX2 with FMA and for the baseline, and each call goes to the
   CPU's copy; `UNISON_NUMERIC_ISA=base` or `avx2` caps it. Checked by cross-compiling (each
   copy uses its own registers); run only in CI, since this machine is arm64.
+- **Under the JIT the kernels are compiled for the host CPU.** `cbits/numeric/jit.c` is
+  `vector.inc` as one translation unit; `gen-helpers.sh` makes it LLVM IR (`numeric/jit.ll`,
+  checked in and hash-checked in CI like the JIT's other IR), which the JIT compiles at
+  `default<O2>` with the host's features once LLVM is loaded: on the compile thread under
+  `on` (about 100 ms, not on the startup path), at startup under `eager`. Each exported
+  kernel then calls the JIT's copy through a slot, and the static copies stay for the
+  interpreter alone and for a JIT that failed. So any CPU LLVM knows gets its own code:
+  AVX-512 or AVX10 on x86-64, SVE on arm64 (its loops vectorize with scalable vectors;
+  the explicit 8-lane operations stay NEON unless LLVM is told the vector width, not done).
+  Nothing in the IR lets the backend contract or reorder (checked by compiling it with
+  LLVM 20, the oldest the JIT takes, for skylake-avx512, haswell, x86-64 and neoverse-v1:
+  the only FMAs are `Float.mulAdd`'s). `UNISON_JIT_DISABLE=numeric` (under
+  `UNISON_JIT_DEBUG`) keeps the static copies.
 - **M4 and M5:** a function is recognized from the closure when the operation is called,
   which covers literal arguments too, so there is no call-site pass: a builtin alone or
   applied to one scalar. `UNISON_OPTIMIZATIONS=-kernels` turns all of it off. One foreign
@@ -74,7 +87,9 @@ Left to do:
   time covers the same cases.
 - **Scatter is scalar on every target** (numeric.md's AVX-512 conflict detection is not used),
   and `compress`, `gather` and the sort are plain C.
-- **No SVE or other arm64 variants;** NEON is the only arm64 copy.
+- **Without the JIT, NEON is the only arm64 copy;** with it, see above. The JIT's copy
+  could also learn the SVE vector width (`-aarch64-sve-vector-bits-min`, from
+  `prctl(PR_SVE_GET_VL)` on Linux) so that the explicit 8-lane operations use SVE too.
 - **A Haskell entry point for each kernel,** for tests of every kernel at every length and
   ISA level from the runtime suite, beyond what the transcript checks.
 

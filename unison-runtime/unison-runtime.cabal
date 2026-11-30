@@ -28,6 +28,9 @@ extra-source-files:
     cbits/jit_exit.ll
     unisonrt/bundle-section
     cbits/numeric/vector.inc
+    cbits/numeric/common.h
+    cbits/numeric/jit.c
+    cbits/numeric/jit.ll
 
 source-repository head
   type: git

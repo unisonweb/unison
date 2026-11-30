@@ -16,92 +16,26 @@
 // Arrays are passed as the address of their byte array (the header word,
 // then the data, Unison.Runtime.PrimArray) and an offset in elements.
 //
-// The kernels that vectorize are in vector.inc. On x86-64 they are compiled
-// three times, for AVX-512, for AVX2 with FMA and for the baseline (SSE2),
-// and each exported name dispatches on the CPU, found once
+// The kernels that vectorize are in vector.inc, compiled here once per
+// instruction set and once more by the JIT for the host (see below).
+
+#include "common.h"
+
+// ---------------------------------------------------------------------------
+// The vectorizing kernels, once per instruction set (see vector.inc), and
+// the exported names that pick one.
+//
+// Each exported kernel first calls the copy the JIT compiled for the host
+// CPU, when the JIT has installed one (unison_numeric_jit_install, from
+// Unison.Runtime.JIT once LLVM is loaded): jit.c is vector.inc as LLVM IR
+// (jit.ll), compiled with the host's features, so it uses whatever the CPU
+// has (AVX-512 or AVX10 on x86-64, SVE where LLVM is told the width) with
+// no copy here. The copies return the same bits, so which one runs, and
+// when the JIT's arrive, shows only in time. Without the JIT, on x86-64,
+// the copy is the CPU's: AVX-512, AVX2 with FMA or the baseline, found once
 // (unison_numeric_level); UNISON_NUMERIC_ISA=base, avx2 or avx512 caps the
-// choice, for testing every copy on one machine. The copies return the same
-// bits, so the choice is visible only in time. On arm64 the baseline (NEON)
-// is the only copy.
-
-#if defined(__FAST_MATH__)
-#error "the numeric kernels must not be built with fast math: their results would depend on the compiler"
-#endif
-
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#elif defined(__GNUC__)
-#pragma GCC optimize("fp-contract=off")
-#else
-#pragma STDC FP_CONTRACT OFF
-#endif
-
-#include <math.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-typedef double v8 __attribute__((vector_size(64))); // 8 lanes of double
-
-// shuffle two v8 by 8 indices into their concatenation (0 to 15): clang's
-// builtin, which gcc has only from version 12, else gcc's
-#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)
-#define SHUF8(a, b, i0, i1, i2, i3, i4, i5, i6, i7) __builtin_shufflevector(a, b, i0, i1, i2, i3, i4, i5, i6, i7)
-#else
-typedef int64_t v8i __attribute__((vector_size(64)));
-#define SHUF8(a, b, i0, i1, i2, i3, i4, i5, i6, i7) __builtin_shuffle(a, b, (v8i){i0, i1, i2, i3, i4, i5, i6, i7})
-#endif
-
-// ---------------------------------------------------------------------------
-// Scalar helpers, shared by every copy (inlined into each).
-
-// the first element of an array's data
-static inline const double *f64s(const uint8_t *arr, int64_t off) { return (const double *)(arr + 8) + off; }
-static inline double *f64sw(uint8_t *arr, int64_t off) { return (double *)(arr + 8) + off; }
-static inline const uint64_t *u64s(const uint8_t *arr, int64_t off) { return (const uint64_t *)(arr + 8) + off; }
-static inline uint64_t *u64sw(uint8_t *arr, int64_t off) { return (uint64_t *)(arr + 8) + off; }
-
-static inline double asd(uint64_t w) { double d; memcpy(&d, &w, 8); return d; }
-static inline uint64_t asw(double d) { uint64_t w; memcpy(&w, &d, 8); return w; }
-
-// Float to Int as the scalar builtins (numeric.md, "Recognized functions"):
-// truncate saturates, NaN gives 0, on every target (as LLVM's fptosi.sat in
-// the JIT); round is rint then that; ceiling and floor are the truncation,
-// then plus or minus one, wrapping, when the remainder x - n has that sign.
-static inline int64_t d2i(double x) {
-  if (x != x) return 0;
-  if (x >= 0x1p63) return INT64_MAX;
-  if (x < -0x1p63) return INT64_MIN;
-  return (int64_t)x;
-}
-
-static inline uint64_t ceil_d2i(double x) {
-  int64_t n = d2i(x);
-  return x - (double)n > 0 ? (uint64_t)n + 1 : (uint64_t)n;
-}
-
-static inline uint64_t floor_d2i(double x) {
-  int64_t n = d2i(x);
-  return x - (double)n < 0 ? (uint64_t)n - 1 : (uint64_t)n;
-}
-
-static inline uint64_t sgn_i64(uint64_t w) {
-  int64_t v = (int64_t)w;
-  return v > 0 ? 1 : v < 0 ? UINT64_MAX : 0;
-}
-
-// bit pos of a Bits array's words
-static inline void put_bit(uint64_t *words, int64_t pos, int b) {
-  uint64_t m = 1ull << (pos & 63);
-  if (b) words[pos >> 6] |= m; else words[pos >> 6] &= ~m;
-}
-
-// ---------------------------------------------------------------------------
-// The vectorizing kernels, once per instruction set (see vector.inc).
-
-#define VCAT_(a, b) a##b
-#define VCAT(a, b) VCAT_(a, b)
+// choice, for testing every copy on one machine. Elsewhere the baseline
+// (NEON on arm64) is the only copy.
 
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__)) && !defined(UNISON_NUMERIC_NO_DISPATCH)
 #define UNISON_NUMERIC_DISPATCH 1
@@ -134,13 +68,11 @@ int unison_numeric_level(void) {
   return l;
 }
 
-// a copy: the names suffixed, the functions compiled for the set
-#define VFN(ret, name, params, args) VATTR ret VCAT(name, VARIANT) params
-#define VFNV(name, params, args) VATTR void VCAT(name, VARIANT) params
-#define VS(name) VCAT(name, VARIANT)
-
 #define VARIANT _avx512
 #define VATTR __attribute__((target("avx512f,avx512dq,avx512vl,avx512bw,avx2,fma")))
+#define VFN(ret, name, params, args) VATTR static ret VCAT(name, VARIANT) params
+#define VFNV(name, params, args) VATTR static void VCAT(name, VARIANT) params
+#define VS(name) VCAT(name, VARIANT)
 #include "vector.inc"
 #undef VARIANT
 #undef VATTR
@@ -150,9 +82,25 @@ int unison_numeric_level(void) {
 #include "vector.inc"
 #undef VARIANT
 #undef VATTR
+#undef VFN
+#undef VFNV
+#undef VS
+
+#define STATIC_COPY(name, args) \
+  (unison_numeric_level() == 2 ? VCAT(name, _avx512) args \
+   : unison_numeric_level() == 1 ? VCAT(name, _avx2) args : VCAT(name, _base) args)
+
+#else
+
+#define STATIC_COPY(name, args) VCAT(name, _base) args
+
+#endif
 
 #define VARIANT _base
 #define VATTR
+#define VFN(ret, name, params, args) static ret VCAT(name, VARIANT) params
+#define VFNV(name, params, args) static void VCAT(name, VARIANT) params
+#define VS(name) VCAT(name, VARIANT)
 #include "vector.inc"
 #undef VARIANT
 #undef VATTR
@@ -160,24 +108,70 @@ int unison_numeric_level(void) {
 #undef VFNV
 #undef VS
 
-// The dispatchers: each exported name calls the CPU's copy. The body that
-// follows each declaration in vector.inc becomes an unused function.
+// The JIT's copies, by name: each exported kernel's slot, null until
+// installed. Each slot registers itself before main (a constructor per
+// kernel), so that the list is vector.inc's and needs no upkeep.
+typedef struct {
+  const char *name;
+  void **slot;
+} unison_numeric_jit_entry;
+
+static unison_numeric_jit_entry unison_numeric_jit_table[256];
+static int unison_numeric_jit_count = 0;
+static int unison_numeric_jit_installed_count = 0;
+
+static void unison_numeric_jit_register(const char *name, void **slot) {
+  if (unison_numeric_jit_count < (int)(sizeof unison_numeric_jit_table / sizeof unison_numeric_jit_table[0]))
+    unison_numeric_jit_table[unison_numeric_jit_count++] = (unison_numeric_jit_entry){name, slot};
+}
+
+// Makes the exported kernel `name` call the code at `addr` (the JIT's
+// compilation of name_jit, from jit.ll). Returns 0, or -1 for a name that is
+// not a kernel. Called before any kernel runs under the JIT's copies or
+// while kernels run: the slot is one word, and either copy gives the same bits.
+int unison_numeric_jit_install(const char *name, void *addr) {
+  for (int i = 0; i < unison_numeric_jit_count; i++)
+    if (strcmp(unison_numeric_jit_table[i].name, name) == 0) {
+      if (!*unison_numeric_jit_table[i].slot) unison_numeric_jit_installed_count++;
+      __atomic_store_n(unison_numeric_jit_table[i].slot, addr, __ATOMIC_RELEASE);
+      return 0;
+    }
+  return -1;
+}
+
+// The number of kernels (the exported names of vector.inc), and how many
+// have a JIT copy installed.
+int unison_numeric_jit_kernels(void) { return unison_numeric_jit_count; }
+int unison_numeric_jit_installed(void) { return unison_numeric_jit_installed_count; }
+
+// 1 for the first caller only: the JIT's module of kernels is added once
+// per process, whichever runtime starts first.
+static int unison_numeric_jit_claimed = 0;
+int unison_numeric_jit_claim(void) { return __atomic_exchange_n(&unison_numeric_jit_claimed, 1, __ATOMIC_ACQ_REL) == 0; }
+
+// The exported names: the JIT's copy when there is one, else the static
+// copy for the CPU. The body that follows each declaration in vector.inc
+// becomes an unused function.
 #define VFN(ret, name, params, args) \
+  static void *VCAT(name, _slot) = NULL; \
+  __attribute__((constructor)) static void VCAT(name, _reg)(void) { \
+    unison_numeric_jit_register(#name, &VCAT(name, _slot)); \
+  } \
   ret name params { \
-    switch (unison_numeric_level()) { \
-    case 2: return VCAT(name, _avx512) args; \
-    case 1: return VCAT(name, _avx2) args; \
-    default: return VCAT(name, _base) args; \
-    } \
+    ret(*f) params = (ret(*) params)__atomic_load_n(&VCAT(name, _slot), __ATOMIC_ACQUIRE); \
+    if (f) return f args; \
+    return STATIC_COPY(name, args); \
   } \
   __attribute__((unused)) static ret VCAT(name, _unused) params
 #define VFNV(name, params, args) \
+  static void *VCAT(name, _slot) = NULL; \
+  __attribute__((constructor)) static void VCAT(name, _reg)(void) { \
+    unison_numeric_jit_register(#name, &VCAT(name, _slot)); \
+  } \
   void name params { \
-    switch (unison_numeric_level()) { \
-    case 2: VCAT(name, _avx512) args; return; \
-    case 1: VCAT(name, _avx2) args; return; \
-    default: VCAT(name, _base) args; return; \
-    } \
+    void(*f) params = (void(*) params)__atomic_load_n(&VCAT(name, _slot), __ATOMIC_ACQUIRE); \
+    if (f) { f args; return; } \
+    STATIC_COPY(name, args); \
   } \
   __attribute__((unused)) static void VCAT(name, _unused) params
 #define VS(name) VCAT(name, _unused)
@@ -187,20 +181,6 @@ int unison_numeric_level(void) {
 #undef VFNV
 #undef VS
 #undef VATTR
-
-#else
-
-#define VFN(ret, name, params, args) ret name params
-#define VFNV(name, params, args) void name params
-#define VS(name) name
-#define VATTR
-#include "vector.inc"
-#undef VFN
-#undef VFNV
-#undef VS
-#undef VATTR
-
-#endif
 
 // ---------------------------------------------------------------------------
 // Unary maps through libm (each element one call of the function the

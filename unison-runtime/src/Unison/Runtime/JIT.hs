@@ -33,12 +33,14 @@ import Control.Monad (foldM, forM, forM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.IORef
-import Data.List (sortOn)
+import Data.List (sortOn, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Foreign.C.String (CString, withCString)
+import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtrToPtr, nullPtr)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.IO (hFlush, stdout)
@@ -52,7 +54,7 @@ import Unison.Runtime.JIT.Config
 import Unison.Runtime.JIT.Estimate (Estimate (..), judge)
 import Unison.Runtime.JIT.Exits
 import Unison.Runtime.JIT.Frames (Frames)
-import Unison.Runtime.JIT.Helpers (exitIR, helpersIR)
+import Unison.Runtime.JIT.Helpers (exitIR, helpersIR, numericIR)
 import Unison.Runtime.JIT.LLVM
 import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEnv, probeLayouts, probeLists, probeMurmur, probeNames, probeRecords, probeTexts)
 import Unison.Runtime.JIT.Native (configureNative, ctxLayout, helperAddresses, murmurCAddress, rtsFacts, tableAddresses, ucmpCAddress)
@@ -179,7 +181,10 @@ stackSlots = fromMaybe defaultStackSlots . stressStack . jitConfig
 startJIT :: JIT -> IO ()
 startJIT jit = case mode (jitConfig jit) of
   Off -> pure ()
-  Eager -> void (initJIT jit)
+  Eager ->
+    initJIT jit >>= \case
+      Right _ -> withMVar (jitEagerLock jit) (\() -> installNumericKernels (jitConfig jit))
+      Left _ -> pure ()
   On -> do
     first <- atomicModifyIORef' (jitCompileThreadStarted jit) (\started -> (True, not started))
     -- On a capability other than this thread's, so that the compile
@@ -305,6 +310,46 @@ addHelpers config = do
   case defined of
     Left e -> pure (Left e)
     Right () -> void <$> addModule False (passes config) helpersIR
+
+foreign import ccall unsafe "unison_numeric_jit_claim" c_numericClaim :: IO CInt
+
+foreign import ccall unsafe "unison_numeric_jit_install" c_numericInstall :: CString -> Ptr () -> IO CInt
+
+foreign import ccall unsafe "unison_numeric_jit_kernels" c_numericKernels :: IO CInt
+
+-- | Compiles the vectorizing numeric kernels (cbits/numeric/jit.ll, made
+-- from cbits/numeric/vector.inc) for the host CPU and makes the runtime's
+-- kernels call these copies (unison_numeric_jit_install in
+-- cbits/numeric/kernels.c), once per process. The copies give the same
+-- bits as the runtime's own, compiled for a fixed set of instruction sets,
+-- so nothing changes but speed, and a failure leaves the runtime's copies
+-- in use. On the compile thread under @on@ (it doesn't delay startup, and
+-- the kernels switch over when it's done), on the first runtime's thread
+-- under @eager@. @UNISON_JIT_DISABLE=numeric@ keeps the runtime's copies.
+installNumericKernels :: Config -> IO ()
+installNumericKernels config
+  | "numeric" `elem` disabled config = pure ()
+  | otherwise = do
+      first <- c_numericClaim
+      when (first /= 0) $ do
+        t0 <- getMonotonicTimeNSec
+        let names = [n | l <- T.lines numericIR, Just rest <- [T.stripPrefix "define " l], let n = T.unpack (T.takeWhile (/= '(') (T.drop 1 (T.dropWhile (/= '@') rest))), "_jit" `T.isSuffixOf` T.pack n]
+        r <- runExceptT $ do
+          -- the kernels need the loop vectorizer, which the pipeline for
+          -- generated code ('passes') leaves out
+          void (ExceptT (addModule False "default<O2>" numericIR))
+          forM_ names $ \n -> do
+            p <- ExceptT (lookupSymbol n)
+            let kernel = fromMaybe n (stripSuffix "_jit" n)
+            ok <- liftIO (withCString kernel (\c -> c_numericInstall c (castFunPtrToPtr (p :: FunPtr ()))))
+            when (ok /= 0) (throwE ("the runtime has no kernel " ++ kernel))
+        t1 <- getMonotonicTimeNSec
+        total <- c_numericKernels
+        jitLog config $ case r of
+          Left e -> "numeric kernels: the runtime's copies stay in use: " ++ e
+          Right () -> "numeric kernels: " ++ show (length names) ++ " of " ++ show total ++ " compiled for the host, " ++ show (fromIntegral (t1 - t0) / 1e6 :: Double) ++ " ms"
+  where
+    stripSuffix suf s = reverse <$> stripPrefix (reverse suf) (reverse s)
 
 -- | The oldest LLVM the shim works with (why: cbits/jit_llvm.c).
 minLLVM :: Int
@@ -509,6 +554,8 @@ compileThread :: JIT -> IO ()
 compileThread jit = flip finally (atomically (writeTVar status Finished)) $ do
   initialized <- newIORef False
   callersRef <- newIORef (Callers Set.empty Map.empty)
+  -- first, before any request: the numeric kernels for the host CPU
+  void (try (compiling (withState initialized (\_ _ -> installNumericKernels config))) :: IO (Either SomeException ()))
   let -- the next request, or Nothing once 'jitShutdown' has asked the
       -- thread to stop
       next = atomically (stopping `orElse` (Just <$> readTBQueue (jitRequests jit)))
