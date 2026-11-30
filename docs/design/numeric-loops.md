@@ -34,13 +34,10 @@ type Tree a = Missing | Leaf a | Node Nat (Nat ->{Exception} Tree a)
 
 - **A path** is a walk from the root to a `Leaf`: at a `Node n g`, an index `i` below `n`,
   then on into `g i`. `Missing` has no paths.
-- **`range n`** is one node over `n` leaves, with paths `[0]`, `[1]`, ..., `[n - 1]`.
-- **`expand`** replaces each leaf holding a length `L` by a node over `L` leaves, its
-  *segment*, and each hole by `Missing`. A path under a leaf `p` becomes `p :+ j`.
-- **Paths are ordered by index,** parent first, and every path of a loop has the same
-  length, its *depth*: 1 for a `range`, one more for each `expand`.
+- **Paths are ordered by index,** so a trie's paths are a sequence. In a loop every path
+  has the same length, the loop's *depth*.
 
-Under `range 3` with lengths `1`, `4`, `2`, the paths are:
+A node over three nodes, of 1, 4 and 2 leaves, has depth 2 and these paths:
 
 ```
 [0, 0] | [1, 0] [1, 1] [1, 2] [1, 3] | [2, 0] [2, 1]
@@ -49,7 +46,7 @@ Under `range 3` with lengths `1`, `4`, `2`, the paths are:
 ### Slots and loops
 
 A loop puts a *slot* at each path: a leaf holding `Some x`, or a *hole*, a leaf holding
-`None`. `filter` makes holes rather than removing slots, so a value never changes path.
+`None`.
 
 ```unison
 type Loop g a = Loop ('{g, Exception} (Nat, Tree (Optional a)))
@@ -58,21 +55,17 @@ Loop.run : Loop g a ->{g, Exception} (Nat, Tree (Optional a))
 Loop.run = cases Loop l -> l()
 ```
 
-- **The depth is kept beside the trie.** It is the number of `expand`s, known when the
-  graph is built, and the trie alone cannot give it once its deepest level is empty:
-  `expand` of a loop with no slots is the same trie again. `reduceGroups` needs it to know
-  which level to collapse.
+- **A loop is a computation** that reads the arrays once, as they are when the run starts,
+  and gives its depth and its trie. The trie can still fail (an index out of range).
+- **The depth is kept beside the trie,** because a trie with no leaves cannot show how long
+  its paths would be.
 - **A loop's *space*** is its depth and the shape of its trie: its nodes, and where its
   leaves are, holes included. Loops in the same space line up.
-- **The trie depends on the arrays:** which paths an `expand` makes depends on the lengths
-  it reads. So a loop is a computation that reads the arrays once, as they are when the
-  `run` starts, and gives its depth and its trie. The trie can still fail (an index out of
-  range).
 
 ### The operations
 
-Each operation is defined below, as Unison code, and the sinks after them. With the orders of `reduce` and `scan`
-(`reduceList` and `scanList`) and examples, the definitions make up
+Each operation is defined below, as Unison code, and the sinks after them. With the orders
+of `reduce` and `scan` (`reduceList` and `scanList`) and examples, the definitions make up
 [numeric-loops.u](numeric-loops.u), a reference implementation that typechecks against
 `@unison/base`; the examples' results are noted in the file. Base's `mutable.Array` stands
 in for `MutablePrimitiveArray`.
@@ -87,8 +80,9 @@ Loop.range : Nat -> Loop g Nat
 Loop.range n = Loop do (1, Tree.range n)
 ```
 
-**`map`, `filter` and `read`** map over the leaves. `read` freezes the array first, so it
-reads the array as it is when the run starts:
+**`map`, `filter` and `read`** map over the leaves. `filter` makes holes rather than
+removing slots, so a value never changes path. `read` freezes the array first, so it reads
+the array as it is when the run starts:
 
 ```unison
 Tree.map : (a ->{Exception} b) -> Tree a ->{Exception} Tree b
@@ -152,7 +146,12 @@ Loop.zipWith f l m =
     else loopFailure "zipWith: different spaces" e
 ```
 
-**`expand`** grafts a segment onto each leaf holding a length, and `Missing` onto a hole:
+**`expand`** nests. It replaces each leaf holding a length `L` by a node over `L` leaves, the
+leaf's *segment*, and each hole by `Missing`, so a path `p` gains the paths `p :+ 0`, ...,
+`p :+ (L - 1)`, and the depth goes up by one. The example trie above is `expand` of a loop
+over `range 3` holding 1, 4 and 2. Which paths it makes depends on the lengths, so on what
+the loop read. And `expand` of a loop with no slots is the same trie again, one level
+deeper, which is why the depth is kept:
 
 ```unison
 -- A segment under each slot holding a length, none under a hole.
