@@ -26,10 +26,9 @@ the compiled loop.
 
 ### Spaces and paths
 
-A *space* is an ordered set of positions, each named by a *path*: a list of indices.
+A *space* is an ordered set of *paths*, each a list of indices.
 
-- **A root space** has `n` positions, with paths `[0]`, `[1]`, ..., `[n - 1]`. `range n`
-  makes one.
+- **A root space** has the `n` paths `[0]`, `[1]`, ..., `[n - 1]`. `range n` makes one.
 - **A child space** is made from a parent space and, for each parent path, a length or a
   hole. A parent path `p` with length `L` gets the `L` child paths `p :+ 0`, ...,
   `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one.
@@ -54,9 +53,9 @@ type Space = Root Nat | Child Space [Optional Nat]
 type Loop g a = Loop ('{g, Exception} (Space, [Nat] ->{Exception} Optional a))
 ```
 
-- **A child holds its parent,** and one entry per parent position, in order: the length of
-  the segment under it, or `None` for a parent hole. A parent's paths are ordered, so its
-  positions need no other name. The child's paths follow (`Space.paths` in the
+- **A child holds its parent,** and one entry per parent path, in order: the length of the
+  segment under it, or `None` for a parent hole. A parent's paths are ordered, so the list
+  needs no other key. The child's paths follow (`Space.paths` in the
   [reference](#meaning)).
 - **The space depends on the arrays:** which paths an `expand` makes depends on the lengths
   it reads. So a loop is a computation that reads the arrays once, as they are when the
@@ -405,7 +404,7 @@ mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l)
                              (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 ```
 
-- **take and drop** by position are a `filter` on the index; on the occupied slots, the
+- **take and drop** by index are a `filter` on the index; on the occupied slots, the
   same after `compact`.
 - **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.

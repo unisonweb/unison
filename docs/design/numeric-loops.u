@@ -3,8 +3,8 @@
 -- the results noted next to them. Base's mutable.Array stands in for
 -- MutablePrimitiveArray: the reads are the same.
 
--- A space: a root of n positions, or a child of a parent space, holding one entry per
--- parent position, in order: the length of the segment under it, or None for a parent hole.
+-- A space: a root of n paths, or a child of a parent space, holding one entry per parent
+-- path, in order: the length of the segment under it, or None for a parent hole.
 type Space = Root Nat | Child Space [Optional Nat]
 
 -- A loop reads the arrays once, as they are when the run starts, and gives its space and
