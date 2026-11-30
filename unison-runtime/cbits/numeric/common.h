@@ -79,6 +79,8 @@ static inline void put_bit(uint64_t *words, int64_t pos, int b) {
   if (b) words[pos >> 6] |= m; else words[pos >> 6] &= ~m;
 }
 
+#include "ops.h"
+
 #define VCAT_(a, b) a##b
 #define VCAT(a, b) VCAT_(a, b)
 

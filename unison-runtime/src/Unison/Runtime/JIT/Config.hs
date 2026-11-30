@@ -234,7 +234,8 @@ data Config = Config
     -- instructions: every request exits), @ptr@ (the FFI pointer reads and
     -- writes), @records@ (the record instructions: every one exits),
     -- @numeric@ (the numeric array kernels stay the runtime's own copies,
-    -- not the JIT's compilation of cbits/numeric/jit.ll for the host)
+    -- not the JIT's compilation of cbits/numeric/jit.ll for the host),
+    -- @fused@ (compiled lambdas run in blocks, without fused loops)
     disabled :: [String]
   }
   deriving (Show)

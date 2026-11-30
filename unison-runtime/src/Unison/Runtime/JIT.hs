@@ -54,12 +54,13 @@ import Unison.Runtime.JIT.Config
 import Unison.Runtime.JIT.Estimate (Estimate (..), judge)
 import Unison.Runtime.JIT.Exits
 import Unison.Runtime.JIT.Frames (Frames)
-import Unison.Runtime.JIT.Helpers (exitIR, helpersIR, numericIR)
+import Unison.Runtime.JIT.Helpers (exitIR, helpersIR, numericIR, numericOpsIR)
 import Unison.Runtime.JIT.LLVM
 import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEnv, probeLayouts, probeLists, probeMurmur, probeNames, probeRecords, probeTexts)
 import Unison.Runtime.JIT.Native (configureNative, ctxLayout, helperAddresses, murmurCAddress, rtsFacts, tableAddresses, ucmpCAddress)
 import Unison.Runtime.JIT.Pool (Pool)
 import Unison.Runtime.MCode (CombIx (..), GComb (..), GCombInfo (..), NativeCell, bumpNativeCount, claimNativeCell, combDeps, nativeCellRequested, noNativeCell, prettyIns, prettySection, readNativeCode, readNativeCount, releaseNativeCell, takeNativeCell, writeNativeCount)
+import Unison.Runtime.PrimArray.Fused qualified as Fused
 import Unison.Runtime.Stack (MCombs, defaultStackSlots)
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Util.EnumContainers qualified as EC
@@ -183,7 +184,9 @@ startJIT jit = case mode (jitConfig jit) of
   Off -> pure ()
   Eager ->
     initJIT jit >>= \case
-      Right _ -> withMVar (jitEagerLock jit) (\() -> installNumericKernels (jitConfig jit))
+      Right _ -> do
+        withMVar (jitEagerLock jit) (\() -> installNumericKernels (jitConfig jit))
+        registerFused jit
       Left _ -> pure ()
   On -> do
     first <- atomicModifyIORef' (jitCompileThreadStarted jit) (\started -> (True, not started))
@@ -351,6 +354,45 @@ installNumericKernels config
   where
     stripSuffix suf s = reverse <$> stripPrefix (reverse suf) (reverse s)
 
+-- | Lets compiled lambdas get fused loops (Unison.Runtime.PrimArray.Fused):
+-- under @on@ a loop is compiled on the compile thread, under @eager@ at
+-- once, under the eager lock. @UNISON_JIT_DISABLE=fused@ (under
+-- @UNISON_JIT_DEBUG@) keeps the blocks.
+registerFused :: JIT -> IO ()
+registerFused jit
+  | "fused" `elem` disabled config = pure ()
+  | otherwise = Fused.setCompiler $ \ir sym k -> case mode config of
+      Eager -> withMVar (jitEagerLock jit) (\() -> compileFused config ir sym) >>= k
+      _ -> do
+        queued <- offer jit (ReqFused ir sym k)
+        unless queued (k Fused.Dropped)
+  where
+    config = jitConfig jit
+
+-- | The operations a fused loop calls (cbits/numeric/ops.ll), private to
+-- each loop's module.
+fusedOps :: T.Text
+fusedOps = T.unlines [maybe l ("define internal " <>) (T.stripPrefix "define " l) | l <- T.lines numericOpsIR]
+{-# NOINLINE fusedOps #-}
+
+-- | Compiles a fused loop's module (the operations and the loop) at
+-- default<O2>, for the loop vectorizer, and finds the loop.
+compileFused :: Config -> T.Text -> String -> IO Fused.Outcome
+compileFused config ir sym = do
+  t0 <- getMonotonicTimeNSec
+  r <- runExceptT $ do
+    void (ExceptT (addModule False "default<O2>" (fusedOps <> ir)))
+    ExceptT (lookupSymbol sym)
+  t1 <- getMonotonicTimeNSec
+  case r of
+    Left e -> do
+      jitLog config ("fused loop " ++ sym ++ " refused: " ++ e)
+      jitLog config (T.unpack ir)
+      pure Fused.Refused
+    Right f -> do
+      jitLog config ("fused loop " ++ sym ++ ": " ++ show (fromIntegral (t1 - t0) / 1e6 :: Double) ++ " ms")
+      pure (Fused.Compiled f)
+
 -- | The oldest LLVM the shim works with (why: cbits/jit_llvm.c).
 minLLVM :: Int
 minLLVM = 20
@@ -403,6 +445,9 @@ data Request
     ReqGroup !Word64 !Bool !Word64 (IO (EC.EnumMap Word64 MCombs, EC.EnumMap Word64 Reference))
   | -- | generate a re-entry function that was left for later
     ReqUnit Unit
+  | -- | compile a fused loop for compiled lambdas: its IR, its symbol, and
+    -- what to do with the outcome (Unison.Runtime.PrimArray.Fused)
+    ReqFused T.Text String (Fused.Outcome -> IO ())
 
 -- | Queues a request if there is room; says whether there was.
 offer :: JIT -> Request -> IO Bool
@@ -555,7 +600,7 @@ compileThread jit = flip finally (atomically (writeTVar status Finished)) $ do
   initialized <- newIORef False
   callersRef <- newIORef (Callers Set.empty Map.empty)
   -- first, before any request: the numeric kernels for the host CPU
-  void (try (compiling (withState initialized (\_ _ -> installNumericKernels config))) :: IO (Either SomeException ()))
+  void (try (compiling (withState initialized (\_ _ -> installNumericKernels config >> registerFused jit))) :: IO (Either SomeException ()))
   let -- the next request, or Nothing once 'jitShutdown' has asked the
       -- thread to stop
       next = atomically (stopping `orElse` (Just <$> readTBQueue (jitRequests jit)))
@@ -642,6 +687,7 @@ compileThread jit = flip finally (atomically (writeTVar status Finished)) $ do
           ReqUnit u -> do
             guarded config (unitName u) (compileUnits c st numbers ("unison_" ++ unitName u) True [u])
             dropPending c u
+          ReqFused ir sym k -> compileFused config ir sym >>= k
     -- The definitions to compile together with one that got hot, so that
     -- calls between them are direct and LLVM can inline across them. The
     -- batch grows from the hot definition one neighbour at a time (Prim's

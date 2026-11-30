@@ -115,3 +115,24 @@ over blocks, against one fused loop, contraction off) puts the fused loop at 0.1
 0.17 for the three map and zipWith rows: the blocks still cost 1.5 to 3 times a fused loop
 on lambdas of more than one step, which is the case for compiling a loop per lambda. Block
 size hardly matters between 256 and 4,096 elements in that model; 1,024 stays.
+
+## Fused loops
+
+Under the JIT a compiled lambda's plan becomes one loop over the elements, vectorized by LLVM
+(`Unison.Runtime.PrimArray.Fused`). Nanoseconds per element at 100,000 elements (1,000 in
+brackets), blocks in C against the fused loop, both `jit=on`:
+
+| Operation | blocks | fused |
+| --- | --- | --- |
+| map `(Float.*) 2.0`, kernel | 0.12 (0.42) | 0.12 (0.42) |
+| map `x -> 2.0 * x`, compiled | 0.16 (0.73) | 0.125 (0.70) |
+| map `x -> 2.0 * x + c`, compiled | 0.28 (1.07) | 0.127 (0.96) |
+| zipWith `x y -> x * y + c`, compiled | 0.32 (1.25) | 0.18 (1.0) |
+| filter `x -> x < c`, compiled | 1.5 (2.3) | 0.33 (1.2) |
+| convolve `Float.mulAdd`, 5 taps, compiled | 1.0 (1.9) | 0.61 (1.1) |
+
+The 1,000-element numbers are under `eager` for the fused column: under `on` the loops are
+compiled in the background while the 1,000-element rows run. What is left at 1,000 elements
+is the cost of a call (about 0.6 us: the plan, its loop's lookup, the arguments). The C model
+predicted 0.09 to 0.17 for the first three rows; a two-step map now costs what one kernel
+does, the store and the load being the work.

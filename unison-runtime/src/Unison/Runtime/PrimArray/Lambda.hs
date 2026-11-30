@@ -6,7 +6,9 @@
 
 -- | Compiled lambdas (numeric.md, "Compiling lambdas"): a function given to
 -- a numeric array operation whose body is a straight line of numeric
--- builtins runs as passes over blocks, each pass a builtin's kernel.
+-- builtins runs as passes over blocks, each pass a builtin's kernel (in C,
+-- cbits/numeric/plan.c), or under the JIT as one fused loop over the
+-- elements (Unison.Runtime.PrimArray.Fused, "Fused loops" below).
 --
 -- The plan comes from the closure itself: a partial application carries
 -- its combinator's code (MCode), and a lambda whose body uses only numeric
@@ -35,14 +37,18 @@ module Unison.Runtime.PrimArray.Lambda
 where
 
 import Data.Int (Int64)
+import Data.List (intercalate, mapAccumL)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word64)
+import Foreign.C.String (CString, peekCString)
 import Foreign.Marshal.Array (withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPtr, ptrToIntPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64)
+import System.IO.Unsafe (unsafeDupablePerformIO)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
   ( Args (..),
@@ -56,6 +62,7 @@ import Unison.Runtime.MCode
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Fused (fusedLoop)
 import Unison.Runtime.PrimArray.Kernels
   ( BinForm (..),
     Binary (..),
@@ -358,6 +365,351 @@ i64 = fromIntegral
 runPlan :: Plan -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
 runPlan p args dst dOff n = withArray (encode p) $ \prog -> runEncoded prog nullPtr args dst dOff n
 
+-- * Fused loops
+
+--
+-- Under the JIT, a plan becomes one loop over the elements, each element
+-- through every step (Unison.Runtime.PrimArray.Fused): IR generated here,
+-- each step a call of its operation's scalar function (cbits/numeric/ops.c,
+-- the same C expression as the kernel's), which LLVM inlines and
+-- vectorizes. A loop returns how many elements it wrote, as 'runPlan'
+-- does: all of them, or where a checked operation would fail.
+
+foreign import ccall unsafe "unison_numeric_op_of" c_op_of :: Ptr () -> IO CString
+
+-- | The scalar function of a kernel (cbits/numeric/kernels.c,
+-- unison_numeric_op_of): its name in ops.c, or "" for none.
+opOf :: FunPtr () -> String
+opOf f = unsafeDupablePerformIO $ do
+  c <- c_op_of (castFunPtrToPtr f)
+  if c == nullPtr then pure "" else peekCString c
+{-# NOINLINE opOf #-}
+
+-- | The scalar function a step calls, and whether it can fail.
+stepOp :: Op -> (String, Bool)
+stepOp = \case
+  Op1 f -> (opOf f, False)
+  Op2 form z _ -> (opOf z, form == BinChecked)
+  OpShift z _ -> (opOf z, True)
+  OpCmp _ z _ -> (opOf z, False)
+  OpFma -> ("fma", False)
+  OpNot -> ("not", False)
+
+fusable :: Plan -> Bool
+fusable (Plan ss _ _) = all (\(Step op _) -> not (null (fst (stepOp op)))) ss
+
+-- | The plan with each number replaced by its position among the plan's
+-- numbers (steps in order, then the result), and the numbers: a loop takes
+-- its numbers as arguments, so plans that differ only in them share it.
+numbered :: Plan -> (Plan, [Word64])
+numbered (Plan ss r t) = (Plan ss' r' t, reverse ws)
+  where
+    num acc = \case
+      OConst w -> (w : acc, OConst (fromIntegral (length acc)))
+      o -> (acc, o)
+    (acc1, ss') = mapAccumL (\acc (Step op os) -> Step op <$> mapAccumL num acc os) [] ss
+    (ws, r') = num acc1 r
+
+-- | What a loop does with the plan: an elementwise operation of n arrays
+-- (map, zipWith, zipWith3; into Bits when the plan gives Booleans), or
+-- convolve.
+data Shape = Elementwise Int | Convolve
+
+shapeTag :: Shape -> Int64
+shapeTag = \case
+  Elementwise k -> fromIntegral k
+  Convolve -> 100
+
+-- | The loop's IR: @sym@, and @sym_body@, one element (an internal
+-- function LLVM inlines into the loop) returning the result and whether a
+-- step would fail. The plan's numbers are numbered ('numbered').
+loopIR :: Shape -> Plan -> String -> Text
+loopIR shape (Plan ss res rty) sym = T.pack (unlines (body ++ main shape))
+  where
+    nconsts = length [() | Step _ os <- ss, OConst _ <- os] + case res of OConst _ -> 1; _ -> 0
+    checked = any (\(Step op _) -> snd (stepOp op)) ss
+    opnd = \case
+      OArg j -> "%v" ++ show j
+      OConst j -> "%c" ++ show j
+      OStep k -> "%s" ++ show k
+    args os = intercalate ", " ["i64 " ++ opnd o | o <- os]
+    body =
+      ["define internal { i64, i1 } @" ++ sym ++ "_body(i64 %v0, i64 %v1, i64 %v2, ptr noalias readonly %k) alwaysinline {", "entry:"]
+        ++ concat
+          [ ["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"]
+          | j <- [0 .. nconsts - 1]
+          ]
+        ++ concat (zipWith step [0 :: Int ..] ss)
+        ++ [ "  %r0 = insertvalue { i64, i1 } poison, i64 " ++ opnd res ++ ", 0",
+             "  %r1 = insertvalue { i64, i1 } %r0, i1 false, 1",
+             "  ret { i64, i1 } %r1"
+           ]
+        ++ (if checked then ["fail:", "  ret { i64, i1 } { i64 0, i1 true }"] else [])
+        ++ ["}"]
+    step k (Step op os) =
+      let (nm, chk) = stepOp op
+          sk = show k
+          call = ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ args os ++ ")"]
+       in if chk
+            then
+              [ "  %b" ++ sk ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ args os ++ ")",
+                "  %f" ++ sk ++ " = icmp ne i64 %b" ++ sk ++ ", 0",
+                "  br i1 %f" ++ sk ++ ", label %fail, label %ok" ++ sk,
+                "ok" ++ sk ++ ":"
+              ]
+                ++ call
+            else call
+    -- one element from the values vs: ends in block <pfx>ok, its value
+    -- %<pfx>v; to failL if a step would fail
+    element pfx vs failL =
+      [ "  %" ++ pfx ++ "r = call { i64, i1 } @" ++ sym ++ "_body(" ++ intercalate ", " ["i64 " ++ v | v <- take 3 (vs ++ repeat "0")] ++ ", ptr %k)",
+        "  %" ++ pfx ++ "f = extractvalue { i64, i1 } %" ++ pfx ++ "r, 1",
+        "  br i1 %" ++ pfx ++ "f, label %" ++ failL ++ ", label %" ++ pfx ++ "ok",
+        pfx ++ "ok:",
+        "  %" ++ pfx ++ "v = extractvalue { i64, i1 } %" ++ pfx ++ "r, 0"
+      ]
+    -- the arguments' elements at index ix: %<pfx>a<j>
+    loads nargs pfx ix =
+      concat
+        [ [ "  %" ++ pfx ++ "a" ++ sj ++ "i = add i64 %o" ++ sj ++ ", " ++ ix,
+            "  %" ++ pfx ++ "a" ++ sj ++ "p = getelementptr i64, ptr %p" ++ sj ++ ", i64 %" ++ pfx ++ "a" ++ sj ++ "i",
+            "  %" ++ pfx ++ "a" ++ sj ++ " = load i64, ptr %" ++ pfx ++ "a" ++ sj ++ "p"
+          ]
+        | j <- [0 .. nargs - 1],
+          let sj = show j
+        ]
+    vals nargs pfx = ["%" ++ pfx ++ "a" ++ show j | j <- [0 .. nargs - 1]]
+    -- sets bit pos of the destination to v (0 or 1)
+    setBit pfx pos v =
+      [ "  %" ++ pfx ++ "wi = lshr i64 " ++ pos ++ ", 6",
+        "  %" ++ pfx ++ "bi = and i64 " ++ pos ++ ", 63",
+        "  %" ++ pfx ++ "wp = getelementptr i64, ptr %d, i64 %" ++ pfx ++ "wi",
+        "  %" ++ pfx ++ "old = load i64, ptr %" ++ pfx ++ "wp",
+        "  %" ++ pfx ++ "m = shl i64 1, %" ++ pfx ++ "bi",
+        "  %" ++ pfx ++ "nm = xor i64 %" ++ pfx ++ "m, -1",
+        "  %" ++ pfx ++ "cl = and i64 %" ++ pfx ++ "old, %" ++ pfx ++ "nm",
+        "  %" ++ pfx ++ "vb = shl i64 " ++ v ++ ", %" ++ pfx ++ "bi",
+        "  %" ++ pfx ++ "new = or i64 %" ++ pfx ++ "cl, %" ++ pfx ++ "vb",
+        "  store i64 %" ++ pfx ++ "new, ptr %" ++ pfx ++ "wp"
+      ]
+    main = \case
+      Elementwise nargs ->
+        [ "define i64 @" ++ sym ++ "(ptr %dst, i64 %doff, ptr %a0, i64 %o0, ptr %a1, i64 %o1, ptr %a2, i64 %o2, ptr noalias readonly %k, i64 %n) {",
+          "entry:",
+          "  %d = getelementptr i8, ptr %dst, i64 8"
+        ]
+          ++ ["  %p" ++ show j ++ " = getelementptr i8, ptr %a" ++ show j ++ ", i64 8" | j <- [0 .. nargs - 1]]
+          ++ (if rty == TBits then bitsLoop nargs else wordLoop nargs)
+          ++ ["}"]
+      Convolve ->
+        [ "define i64 @" ++ sym ++ "(ptr %dst, i64 %doff, ptr %kern, i64 %ko, i64 %kl, ptr %x, i64 %xo, ptr noalias readonly %k, i64 %z, i64 %n) {",
+          "entry:",
+          "  %acc = alloca [1024 x i64], align 64",
+          "  %d = getelementptr i8, ptr %dst, i64 8",
+          "  %kp = getelementptr i8, ptr %kern, i64 8",
+          "  %xp = getelementptr i8, ptr %x, i64 8",
+          "  br label %blk",
+          "blk:",
+          "  %b = phi i64 [ 0, %entry ], [ %b1, %copied ]",
+          "  %bend = icmp sge i64 %b, %n",
+          "  br i1 %bend, label %done, label %blk2",
+          "blk2:",
+          "  %rem = sub i64 %n, %b",
+          "  %small = icmp slt i64 %rem, 1024",
+          "  %m = select i1 %small, i64 %rem, i64 1024",
+          "  br label %init",
+          "init:",
+          "  %ii = phi i64 [ 0, %blk2 ], [ %ii1, %init ]",
+          "  %iip = getelementptr i64, ptr %acc, i64 %ii",
+          "  store i64 %z, ptr %iip",
+          "  %ii1 = add i64 %ii, 1",
+          "  %iiend = icmp sge i64 %ii1, %m",
+          "  br i1 %iiend, label %taps, label %init",
+          "taps:",
+          "  %t = phi i64 [ 0, %init ], [ %t1, %tapend ]",
+          "  %tend = icmp sge i64 %t, %kl",
+          "  br i1 %tend, label %copy, label %tap2",
+          "tap2:",
+          "  %kti = add i64 %ko, %t",
+          "  %ktp = getelementptr i64, ptr %kp, i64 %kti",
+          "  %kt = load i64, ptr %ktp",
+          "  %xb = add i64 %xo, %b",
+          "  %xbt = add i64 %xb, %t",
+          "  br label %el",
+          "el:",
+          "  %e = phi i64 [ 0, %tap2 ], [ %e1, %cok ]",
+          "  %ap = getelementptr i64, ptr %acc, i64 %e",
+          "  %av = load i64, ptr %ap",
+          "  %xi = add i64 %xbt, %e",
+          "  %xq = getelementptr i64, ptr %xp, i64 %xi",
+          "  %xv = load i64, ptr %xq"
+        ]
+          ++ element "c" ["%av", "%kt", "%xv"] "fail"
+          ++ [ "  store i64 %cv, ptr %ap",
+               "  %e1 = add i64 %e, 1",
+               "  %eend = icmp sge i64 %e1, %m",
+               "  br i1 %eend, label %tapend, label %el",
+               "tapend:",
+               "  %t1 = add i64 %t, 1",
+               "  br label %taps",
+               "copy:",
+               "  %ci = phi i64 [ 0, %taps ], [ %ci1, %copy ]",
+               "  %cap = getelementptr i64, ptr %acc, i64 %ci",
+               "  %cav = load i64, ptr %cap",
+               "  %cdi0 = add i64 %doff, %b",
+               "  %cdi = add i64 %cdi0, %ci",
+               "  %cdp = getelementptr i64, ptr %d, i64 %cdi",
+               "  store i64 %cav, ptr %cdp",
+               "  %ci1 = add i64 %ci, 1",
+               "  %ciend = icmp sge i64 %ci1, %m",
+               "  br i1 %ciend, label %copied, label %copy",
+               "copied:",
+               "  %b1 = add i64 %b, %m",
+               "  br label %blk",
+               "fail:",
+               "  ret i64 %b",
+               "done:",
+               "  ret i64 %n",
+               "}"
+             ]
+    wordLoop nargs =
+      [ "  %has = icmp sgt i64 %n, 0",
+        "  br i1 %has, label %loop, label %done",
+        "loop:",
+        "  %i = phi i64 [ 0, %entry ], [ %i1, %eok ]"
+      ]
+        ++ loads nargs "e" "%i"
+        ++ element "e" (vals nargs "e") "fail"
+        ++ [ "  %di = add i64 %doff, %i",
+             "  %dp = getelementptr i64, ptr %d, i64 %di",
+             "  store i64 %ev, ptr %dp",
+             "  %i1 = add nuw nsw i64 %i, 1",
+             "  %more = icmp slt i64 %i1, %n",
+             "  br i1 %more, label %loop, label %done",
+             "fail:",
+             "  ret i64 %i",
+             "done:",
+             "  ret i64 %n"
+           ]
+    -- Bits: bit by bit up to a word boundary of the destination, then a
+    -- word of 64 elements at a time, then bit by bit; a failure in a word
+    -- returns the word's start, before which everything is written
+    bitsLoop nargs =
+      [ "  br label %head",
+        "head:",
+        "  %ih = phi i64 [ 0, %entry ], [ %ih1, %hok ]",
+        "  %hend = icmp sge i64 %ih, %n",
+        "  br i1 %hend, label %done, label %head2",
+        "head2:",
+        "  %hpos = add i64 %doff, %ih",
+        "  %hal = and i64 %hpos, 63",
+        "  %haligned = icmp eq i64 %hal, 0",
+        "  br i1 %haligned, label %mid, label %headb",
+        "headb:"
+      ]
+        ++ loads nargs "h" "%ih"
+        ++ element "h" (vals nargs "h") "failh"
+        ++ setBit "h" "%hpos" "%hv"
+        ++ [ "  %ih1 = add i64 %ih, 1",
+             "  br label %head",
+             "mid:",
+             "  %im = phi i64 [ %ih, %head2 ], [ %im1, %wend ]",
+             "  %mend = add i64 %im, 64",
+             "  %mfits = icmp sle i64 %mend, %n",
+             "  br i1 %mfits, label %wloop, label %tail",
+             "wloop:",
+             "  %j = phi i64 [ 0, %mid ], [ %j1, %wok ]",
+             "  %w = phi i64 [ 0, %mid ], [ %w1, %wok ]",
+             "  %wi = add i64 %im, %j"
+           ]
+        ++ loads nargs "w" "%wi"
+        ++ element "w" (vals nargs "w") "failw"
+        ++ [ "  %wsh = shl i64 %wv, %j",
+             "  %w1 = or i64 %w, %wsh",
+             "  %j1 = add i64 %j, 1",
+             "  %jend = icmp eq i64 %j1, 64",
+             "  br i1 %jend, label %wend, label %wloop",
+             "wend:",
+             "  %wpos = add i64 %doff, %im",
+             "  %wwi = lshr i64 %wpos, 6",
+             "  %wq = getelementptr i64, ptr %d, i64 %wwi",
+             "  store i64 %w1, ptr %wq",
+             "  %im1 = add i64 %im, 64",
+             "  br label %mid",
+             "tail:",
+             "  %it = phi i64 [ %im, %mid ], [ %it1, %tok ]",
+             "  %tend = icmp sge i64 %it, %n",
+             "  br i1 %tend, label %done, label %tailb",
+             "tailb:",
+             "  %tpos = add i64 %doff, %it"
+           ]
+        ++ loads nargs "t" "%it"
+        ++ element "t" (vals nargs "t") "failt"
+        ++ setBit "t" "%tpos" "%tv"
+        ++ [ "  %it1 = add i64 %it, 1",
+             "  br label %tail",
+             "failh:",
+             "  ret i64 %ih",
+             "failw:",
+             "  ret i64 %im",
+             "failt:",
+             "  ret i64 %it",
+             "done:",
+             "  ret i64 %n"
+           ]
+
+type ElemLoop =
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  Ptr Word64 ->
+  Int64 ->
+  IO Int64
+
+foreign import ccall unsafe "dynamic" callElemLoop :: FunPtr ElemLoop -> ElemLoop
+
+type ConvLoop =
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  Int64 ->
+  MutableByteArray# RealWorld ->
+  Int64 ->
+  Ptr Word64 ->
+  Word64 ->
+  Int64 ->
+  IO Int64
+
+foreign import ccall unsafe "dynamic" callConvLoop :: FunPtr ConvLoop -> ConvLoop
+
+-- | The fused loop of a plan for a shape, if the JIT has it (asking for
+-- it otherwise), with the plan's numbers.
+loopFor :: Shape -> Plan -> IO (Maybe (FunPtr (), [Word64]))
+loopFor shape p
+  | not (fusable p) = pure Nothing
+  | otherwise = do
+      let (np, ws) = numbered p
+      fmap (,ws) <$> fusedLoop (shapeTag shape : encode np) (loopIR shape np)
+
+-- | An elementwise operation over @n@ elements of the given slices: the
+-- fused loop when there is one, else the blocks.
+runElementwise :: Plan -> [(MPrimArr, Int)] -> MPrimArr -> Int -> Int -> IO Int
+runElementwise p ins dst@(MPrimArr dm) d n =
+  loopFor (Elementwise (length ins)) p >>= \case
+    Nothing -> runPlan p [AVec a o | (a, o) <- ins] dst d n
+    Just (f, ws) -> withArray (ws ++ [0]) $ \kp ->
+      case take 3 ([(m, o) | (MPrimArr m, o) <- ins] ++ repeat (dm, 0)) of
+        [(MutableByteArray a0, o0), (MutableByteArray a1, o1), (MutableByteArray a2, o2)]
+          | MutableByteArray dd <- dm ->
+              fromIntegral <$> callElemLoop (castFunPtr f) dd (i64 d) a0 (i64 o0) a1 (i64 o1) a2 (i64 o2) kp (i64 n)
+        _ -> runPlan p [AVec a o | (a, o) <- ins] dst d n
+
 -- | Whether kernels are on (@UNISON_OPTIMIZATIONS=-kernels@ turns them off).
 kernelsOn :: Bool
 kernelsOn = optimizationSetting Kernels /= Just False
@@ -388,21 +740,21 @@ planFor nargs f ins dst
 lambdaMap :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaMap f dst d src s n =
   planFor 1 f [src] dst >>= \case
-    Just p -> runPlan p [AVec src s] dst d n
+    Just p -> runElementwise p [(src, s)] dst d n
     Nothing -> pure 0
 
 -- | zipWith f dst dOff a aOff b bOff len
 lambdaZipWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaZipWith f dst d a ao b bo n =
   planFor 2 f [a, b] dst >>= \case
-    Just p -> runPlan p [AVec a ao, AVec b bo] dst d n
+    Just p -> runElementwise p [(a, ao), (b, bo)] dst d n
     Nothing -> pure 0
 
 -- | zipWith3 f dst dOff a aOff b bOff c cOff len
 lambdaZipWith3 :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
 lambdaZipWith3 f dst d a ao b bo c co n =
   planFor 3 f [a, b, c] dst >>= \case
-    Just p -> runPlan p [AVec a ao, AVec b bo, AVec c co] dst d n
+    Just p -> runElementwise p [(a, ao), (b, bo), (c, co)] dst d n
     Nothing -> pure 0
 
 -- | convolve step z dst dOff kernel kOff kLen x xOff len: for each block
@@ -416,26 +768,36 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
   | otherwise =
       planFor 3 st [kern, x] dst >>= \case
         Nothing -> pure 0
-        Just p@(Plan ss _ _) -> withArray (encode p) $ \prog -> do
-          sc <- c_plan_scratch (fromIntegral (length ss))
-          acc <- P.new Nats blockSize
-          taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
-          let z = fromIntegral zu
-              outer i
-                | i >= n = pure n
-                | otherwise = do
-                    let m = min blockSize (n - i)
-                    fillU64 acc 0 z m
-                    ok <- tapsLoop (xo + i) m taps
-                    if ok
-                      then copyWords dst (d + i) acc 0 m >> outer (i + m)
-                      else pure i
-              tapsLoop _ _ [] = pure True
-              tapsLoop xp m (k : ks) = do
-                r <- runEncoded prog sc [AVec acc 0, AScalar k, AVec x xp] acc 0 m
-                if r == m then tapsLoop (xp + 1) m ks else pure False
-          r <- outer 0
-          r <$ c_plan_scratch_free sc
+        Just p ->
+          loopFor Convolve p >>= \case
+            Just (f, ws)
+              | MPrimArr (MutableByteArray dd) <- dst,
+                MPrimArr (MutableByteArray kk) <- kern,
+                MPrimArr (MutableByteArray xx) <- x ->
+                  withArray (ws ++ [0]) $ \kp ->
+                    fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
+            _ -> convolveBlocks p
+  where
+    convolveBlocks p@(Plan ss _ _) = withArray (encode p) $ \prog -> do
+      sc <- c_plan_scratch (fromIntegral (length ss))
+      acc <- P.new Nats blockSize
+      taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
+      let z = fromIntegral zu
+          outer i
+            | i >= n = pure n
+            | otherwise = do
+                let m = min blockSize (n - i)
+                fillU64 acc 0 z m
+                ok <- tapsLoop (xo + i) m taps
+                if ok
+                  then copyWords dst (d + i) acc 0 m >> outer (i + m)
+                  else pure i
+          tapsLoop _ _ [] = pure True
+          tapsLoop xp m (k : ks) = do
+            r <- runEncoded prog sc [AVec acc 0, AScalar k, AVec x xp] acc 0 m
+            if r == m then tapsLoop (xp + 1) m ks else pure False
+      r <- outer 0
+      r <$ c_plan_scratch_free sc
 
 copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao n = map_copy d (i64 o) a (i64 ao) (i64 n)
@@ -470,7 +832,7 @@ lambdaFilter p dst d src s n = do
   mask <- P.new Bits n
   planFor 1 p [src, dst] mask >>= \case
     Just pl -> do
-      done <- runPlan pl [AVec src s] mask 0 n
+      done <- runElementwise pl [(src, s)] mask 0 n
       if done < n
         then pure Nothing
         else Just <$> compressWords dst d mask 0 src s n

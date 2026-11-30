@@ -1,0 +1,88 @@
+-- | Fused loops for compiled lambdas: under the JIT, a compiled lambda's
+-- plan (Unison.Runtime.PrimArray.Lambda) becomes one loop over the
+-- elements, each element through every step, which LLVM vectorizes for the
+-- host CPU; without it, the plan runs in blocks (cbits/numeric/plan.c).
+--
+-- This module is the meeting point: the JIT registers how it compiles a
+-- module ('setCompiler', once LLVM is loaded), and the operations look up
+-- a plan's loop by its shape ('fusedLoop'), asking for it on first sight.
+-- A loop is shared by every plan of the same shape: the numbers in a plan
+-- (literals and captured values) are the loop's arguments, not part of it.
+-- Until a loop is ready (it compiles on the JIT's compile thread under
+-- @on@, at once under @eager@) the blocks run.
+module Unison.Runtime.PrimArray.Fused
+  ( Outcome (..),
+    Compile,
+    setCompiler,
+    fusedLoop,
+  )
+where
+
+import Data.IORef
+import Data.Int (Int64)
+import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Foreign.Ptr (FunPtr)
+import System.IO.Unsafe (unsafePerformIO)
+
+-- | What became of a request to compile a loop.
+data Outcome
+  = -- | compiled: the loop's address
+    Compiled (FunPtr ())
+  | -- | LLVM refused it: the blocks run for this shape from now on
+    Refused
+  | -- | not taken (the compile thread's queue was full): asked again next time
+    Dropped
+
+-- | How the JIT compiles a loop: its IR (the loop's function; the JIT adds
+-- the operations it calls, cbits/numeric/ops.ll), its symbol, and what to
+-- do with the outcome, which may be called later, from another thread.
+type Compile = Text -> String -> (Outcome -> IO ()) -> IO ()
+
+data Entry = Pending | Ready !(FunPtr ()) | Failed
+
+compiler :: IORef (Maybe Compile)
+compiler = unsafePerformIO (newIORef Nothing)
+{-# NOINLINE compiler #-}
+
+loops :: IORef (Map.Map [Int64] Entry)
+loops = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE loops #-}
+
+counter :: IORef Int
+counter = unsafePerformIO (newIORef 0)
+{-# NOINLINE counter #-}
+
+-- | Called by the JIT once it can compile.
+setCompiler :: Compile -> IO ()
+setCompiler c = writeIORef compiler (Just c)
+
+-- | The loop for a plan's shape, if it is compiled. On first sight of a
+-- shape, and when the JIT can compile, asks for it: @ir sym@ is the loop's
+-- IR, defining @sym@. Under @eager@ the loop is ready by the time this
+-- returns.
+fusedLoop :: [Int64] -> (String -> Text) -> IO (Maybe (FunPtr ()))
+fusedLoop key ir =
+  (Map.lookup key <$> readIORef loops) >>= \case
+    Just (Ready f) -> pure (Just f)
+    Just _ -> pure Nothing
+    Nothing ->
+      readIORef compiler >>= \case
+        Nothing -> pure Nothing
+        Just compile -> do
+          claimed <- atomicModifyIORef' loops $ \m ->
+            if Map.member key m then (m, False) else (Map.insert key Pending m, True)
+          if not claimed
+            then pure Nothing
+            else do
+              n <- atomicModifyIORef' counter (\i -> (i + 1, i))
+              let sym = "unison_fused_" ++ show n
+                  done = \case
+                    Compiled f -> set (Ready f)
+                    Refused -> set Failed
+                    Dropped -> atomicModifyIORef' loops (\m -> (Map.delete key m, ()))
+                  set e = atomicModifyIORef' loops (\m -> (Map.insert key e m, ()))
+              compile (ir sym) sym done
+              (Map.lookup key <$> readIORef loops) >>= \case
+                Just (Ready f) -> pure (Just f)
+                _ -> pure Nothing

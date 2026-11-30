@@ -80,13 +80,24 @@ of this section.
 
 Left to do:
 
-- **Plans are not cached.** numeric.md says a lambda's plan is made once, keyed by its code;
-  here it is made on each call from the closure (a walk over a few instructions). Liveness
-  is simpler too: each step has its own scratch block.
+- **Plans are made on every call** (a walk over a few instructions, then the shape's loop
+  looked up by its encoding); the fused loop is cached, the plan is not.
 - **No call-site rewriting,** so `ir.optimized` doesn't show kernel calls; recognition at run
   time covers the same cases.
 - **Scatter is scalar on every target** (numeric.md's AVX-512 conflict detection is not used),
   and `compress`, `gather` and the sort are plain C.
+- **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimArray.Fused`).
+  Without it, a plan runs in blocks of 1,024 in C (`cbits/numeric/plan.c`, one foreign call
+  per operation). With it, the plan becomes one loop over the elements, generated as IR in
+  `Lambda.hs`: each step calls its operation's scalar function from `cbits/numeric/ops.c`,
+  made from the same expression as the kernel (`ops.h` lists each once), which LLVM inlines
+  and vectorizes for the host. A loop is keyed by the plan's shape, its numbers passed as
+  arguments, so every closure of a lambda shares it; it compiles on the compile thread under
+  `on` (about 3 to 7 ms; the blocks run meanwhile) and at first use under `eager`. Bits
+  results are packed a word at a time; convolve keeps a block of accumulators in the loop.
+  At 100,000 elements a two-step map runs at the speed of a single kernel (0.27 to 0.13 ns
+  per element), zipWith 0.32 to 0.18, filter 1.5 to 0.33, convolve 1.0 to 0.61. The proof
+  runs `numeric-arrays.md` under `eager` too, so every compiled lambda goes through a loop.
 - **Without the JIT, NEON is the only arm64 copy;** with it, see above. The JIT's copy
   could also learn the SVE vector width (`-aarch64-sve-vector-bits-min`, from
   `prctl(PR_SVE_GET_VL)` on Linux) so that the explicit 8-lane operations use SVE too.

@@ -31,6 +31,9 @@ extra-source-files:
     cbits/numeric/common.h
     cbits/numeric/jit.c
     cbits/numeric/jit.ll
+    cbits/numeric/ops.h
+    cbits/numeric/ops.c
+    cbits/numeric/ops.ll
 
 source-repository head
   type: git
@@ -195,6 +198,7 @@ library core
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
       Unison.Runtime.PrimArray
+      Unison.Runtime.PrimArray.Fused
       Unison.Runtime.PrimArray.Kernels
       Unison.Runtime.PrimArray.Lambda
       Unison.Runtime.PrimArray.Ops

@@ -119,24 +119,7 @@ VFNV(unison_numeric_scan_add_u64, (uint8_t *darr, int64_t doff, const uint8_t *s
 //   u64: Nat.+ Int.+, Nat.sub Int.- (wrapping), Nat.* Int.*,
 //        Nat.drop (saturating), Nat.and/or/xor, Int.and/or/xor
 
-#define F64_OPS(X) \
-  X(add_f64, x + y) \
-  X(sub_f64, x - y) \
-  X(mul_f64, x * y) \
-  X(div_f64, x / y) \
-  X(min_f64, (x <= y) ? x : y) \
-  X(max_f64, (x <= y) ? y : x) \
-  X(pow_f64, pow(x, y)) \
-  X(logbase_f64, log(y) / log(x))
 
-#define U64_OPS(X) \
-  X(add_u64, x + y) \
-  X(sub_u64, x - y) \
-  X(mul_u64, x * y) \
-  X(drop_u64, (y >= x) ? 0 : x - y) \
-  X(and_u64, x & y) \
-  X(or_u64, x | y) \
-  X(xor_u64, x ^ y)
 
 #define ZIP_F64(name, expr) \
   VFNV(unison_numeric_zip_##name, \
@@ -169,8 +152,6 @@ U64_OPS(ZIP_U64)
 
 #undef ZIP_F64
 #undef ZIP_U64
-#undef F64_OPS
-#undef U64_OPS
 
 // ---------------------------------------------------------------------------
 // Unary maps that vectorize: Float.sqrt (IEEE sqrt, correctly rounded
@@ -178,23 +159,6 @@ U64_OPS(ZIP_U64)
 // even), the float to int conversions, and the integer operations. The
 // expression takes the element's word w and gives the result's word.
 
-#define MAP1_VEC_OPS(X) \
-  X(sqrt_f64, asw(sqrt(asd(w)))) \
-  X(i2f, asw((double)(int64_t)w)) \
-  X(n2f, asw((double)w)) \
-  X(trunc_f2i, (uint64_t)d2i(asd(w))) \
-  X(round_f2i, (uint64_t)d2i(rint(asd(w)))) \
-  X(ceil_f2i, ceil_d2i(asd(w))) \
-  X(floor_f2i, floor_d2i(asd(w))) \
-  X(abs_f64, asw(fabs(asd(w)))) \
-  X(neg_i64, 0 - w) \
-  X(sgn_i64, sgn_i64(w)) \
-  X(inc_u64, w + 1) \
-  X(compl_u64, ~w) \
-  X(trunc0_i64, (int64_t)w < 0 ? 0 : w) \
-  X(pop_u64, (uint64_t)__builtin_popcountll(w)) \
-  X(clz_u64, w == 0 ? 64 : (uint64_t)__builtin_clzll(w)) \
-  X(ctz_u64, w == 0 ? 64 : (uint64_t)__builtin_ctzll(w))
 
 #define MAP1_KERNEL(name, expr) \
   VFNV(unison_numeric_map_##name, (uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n), \
@@ -206,7 +170,6 @@ U64_OPS(ZIP_U64)
 MAP1_VEC_OPS(MAP1_KERNEL)
 
 #undef MAP1_KERNEL
-#undef MAP1_VEC_OPS
 
 // ---------------------------------------------------------------------------
 // reduce z f for any recognized f, in the tree order of numeric.md exactly
@@ -261,13 +224,6 @@ TREE_REDUCE(xor_u64, uint64_t, x ^ y)
 // a scalar. Float comparisons are IEEE (a comparison with NaN is false,
 // except !=), as the scalar builtins.
 
-#define CMP_OPS(X) \
-  X(lt_f64, double, x < y) X(gt_f64, double, x > y) X(le_f64, double, x <= y) \
-  X(ge_f64, double, x >= y) X(eq_f64, double, x == y) X(ne_f64, double, x != y) \
-  X(lt_u64, uint64_t, x < y) X(gt_u64, uint64_t, x > y) X(le_u64, uint64_t, x <= y) \
-  X(ge_u64, uint64_t, x >= y) X(eq_u64, uint64_t, x == y) X(ne_u64, uint64_t, x != y) \
-  X(lt_i64, int64_t, x < y) X(gt_i64, int64_t, x > y) X(le_i64, int64_t, x <= y) \
-  X(ge_i64, int64_t, x >= y)
 
 #define CMP_KERNELS(name, T, expr) \
   VFNV(unison_numeric_cmp_##name, \
@@ -294,7 +250,6 @@ TREE_REDUCE(xor_u64, uint64_t, x ^ y)
 CMP_OPS(CMP_KERNELS)
 
 #undef CMP_KERNELS
-#undef CMP_OPS
 
 // ---------------------------------------------------------------------------
 // zipWith3 Float.mulAdd: a * b + c with one rounding (C99 fma, which the

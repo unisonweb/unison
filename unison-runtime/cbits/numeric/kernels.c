@@ -187,10 +187,6 @@ int unison_numeric_jit_claim(void) { return __atomic_exchange_n(&unison_numeric_
 // scalar builtin calls, so no vectorization), the conversions that keep the
 // bits, and isEven and isOdd into Bits.
 
-#define MAP1_LIBM_OPS(X) \
-  X(exp_f64, exp) X(log_f64, log) X(sin_f64, sin) X(cos_f64, cos) X(tan_f64, tan) \
-  X(asin_f64, asin) X(acos_f64, acos) X(atan_f64, atan) X(sinh_f64, sinh) X(cosh_f64, cosh) \
-  X(tanh_f64, tanh) X(asinh_f64, asinh) X(acosh_f64, acosh) X(atanh_f64, atanh)
 
 #define MAP1_LIBM_KERNEL(name, fn) \
   void unison_numeric_map_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) { \
@@ -233,26 +229,6 @@ void unison_numeric_map_odd_bits(uint8_t *d, int64_t doff, const uint8_t *a, int
 // it writes every result and returns 1. Haskell's div and mod round toward
 // negative infinity; mod by -1 is 0; shifts by 64 or more give 0, or the
 // sign for Int.shiftRight.
-
-static inline int64_t idiv_floor(int64_t x, int64_t y) {
-  int64_t q = x / y;
-  return (x % y != 0 && ((x < 0) != (y < 0))) ? q - 1 : q;
-}
-
-static inline int64_t imod_floor(int64_t x, int64_t y) {
-  if (y == -1) return 0;
-  int64_t r = x % y;
-  return (r != 0 && ((r < 0) != (y < 0))) ? r + y : r;
-}
-
-#define CHK_OPS(X) \
-  X(div_u64, y == 0, x / y) \
-  X(mod_u64, y == 0, x % y) \
-  X(div_i64, y == 0 || (x == (1ull << 63) && y == UINT64_MAX), (uint64_t)idiv_floor((int64_t)x, (int64_t)y)) \
-  X(mod_i64, y == 0, (uint64_t)imod_floor((int64_t)x, (int64_t)y)) \
-  X(shl_u64, y >> 63, y >= 64 ? 0 : x << y) \
-  X(shr_u64, y >> 63, y >= 64 ? 0 : x >> y) \
-  X(shr_i64, y >> 63, (uint64_t)((int64_t)x >> (y >= 64 ? 63 : y)))
 
 #define CHK_KERNELS(name, bad, expr) \
   int64_t unison_numeric_zip_##name(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, \
@@ -460,3 +436,36 @@ void unison_numeric_fill_u64(uint8_t *d, int64_t doff, uint64_t w, int64_t n) {
   for (int64_t i = 0; i < n; i++) o[i] = w;
 }
 
+
+// ---------------------------------------------------------------------------
+// Each kernel's operation, by the kernel's address: the name of its scalar
+// function in ops.c (unison_op_<name>), for the JIT's fused loops, which
+// get a compiled lambda's plan as kernel addresses
+// (Unison.Runtime.PrimArray.Lambda). Null for an address that is no
+// elementwise kernel.
+
+typedef struct {
+  void *kernel;
+  const char *op;
+} unison_numeric_op_entry;
+
+#define OP_ZIP(name, ...) {(void *)unison_numeric_zip_##name, #name}, {(void *)unison_numeric_kmap_##name, #name},
+#define OP_MAP(name, ...) {(void *)unison_numeric_map_##name, #name},
+#define OP_CMP(name, ...) {(void *)unison_numeric_cmp_##name, #name}, {(void *)unison_numeric_kcmp_##name, #name},
+
+static const unison_numeric_op_entry unison_numeric_ops[] = {
+    F64_OPS(OP_ZIP) U64_OPS(OP_ZIP) CHK_OPS(OP_ZIP) MAP1_VEC_OPS(OP_MAP) MAP1_LIBM_OPS(OP_MAP) CMP_OPS(OP_CMP)
+    {(void *)unison_numeric_zip3_muladd_f64, "fma"},
+    {(void *)unison_numeric_kzip3_muladd_f64, "fma"},
+    {(void *)unison_numeric_not_bits, "not"},
+};
+
+#undef OP_ZIP
+#undef OP_MAP
+#undef OP_CMP
+
+const char *unison_numeric_op_of(void *kernel) {
+  for (size_t i = 0; i < sizeof unison_numeric_ops / sizeof unison_numeric_ops[0]; i++)
+    if (unison_numeric_ops[i].kernel == kernel) return unison_numeric_ops[i].op;
+  return NULL;
+}

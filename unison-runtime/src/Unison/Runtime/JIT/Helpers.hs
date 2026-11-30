@@ -6,10 +6,12 @@
 -- C (@cbits/jit_helpers.c@, as @jit_helpers.ll@) and the write-back
 -- routine every exit calls (@cbits/jit_exit.c@, as @jit_exit.ll@), and the
 -- vectorizing numeric kernels (@cbits/numeric/jit.c@, as
--- @numeric/jit.ll@), which the JIT compiles for the host CPU. The text is
+-- @numeric/jit.ll@), which the JIT compiles for the host CPU, and their
+-- elementwise operations (@cbits/numeric/ops.c@, as @numeric/ops.ll@),
+-- which fused loops call. The text is
 -- embedded in the executable at build time. This module holds nothing
 -- else, because every change to any of the files recompiles it.
-module Unison.Runtime.JIT.Helpers (helpersIR, exitIR, numericIR) where
+module Unison.Runtime.JIT.Helpers (helpersIR, exitIR, numericIR, numericOpsIR) where
 
 import Data.Text (Text)
 import Unison.Util.FileEmbed (embedProjectTextFile)
@@ -22,3 +24,6 @@ exitIR = $(embedProjectTextFile "cbits/jit_exit.ll")
 
 numericIR :: Text
 numericIR = $(embedProjectTextFile "cbits/numeric/jit.ll")
+
+numericOpsIR :: Text
+numericOpsIR = $(embedProjectTextFile "cbits/numeric/ops.ll")
