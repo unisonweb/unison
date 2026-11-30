@@ -6,20 +6,22 @@
 -- One level of slots: n of them, each a value or a hole (None).
 type Seg a = Seg Nat (Nat ->{Exception} Optional a)
 
--- Levels of segments, by polymorphic recursion: One is a single level; More is a nest one
--- level shallower whose slots are the segments of the deepest level. A hole there (None)
--- is a parent hole, with no segment under it.
-type Nest a = One (Seg a) | More (Nest (Seg a))
-
--- Depths, in the types: a root, and a child of a space of depth d.
+-- Depths: a root, and a child of a space of depth d.
 type Root = Root
 type Child d = Child d
 
+-- Levels of segments, indexed by their depth: One is a single level, a root; More is a nest
+-- one level shallower whose slots are the segments of the deepest level. A hole there
+-- (None) is a parent hole, with no segment under it.
+type Nest d a where
+  Nest.One : Seg a -> Nest Root a
+  Nest.More : Nest d (Seg a) -> Nest (Child d) a
+
 -- A loop of depth d reads the arrays once, as they are when the run starts, and gives its
 -- slots.
-type Loop g d a = Loop ('{g, Exception} Nest a)
+type Loop g d a = Loop ('{g, Exception} Nest d a)
 
-Loop.run : Loop g d a ->{g, Exception} Nest a
+Loop.run : Loop g d a ->{g, Exception} Nest d a
 Loop.run = cases Loop l -> l()
 
 Seg.slots : Seg a ->{Exception} [Optional a]
@@ -33,7 +35,7 @@ Seg.zipWith f s t = match (s, t) with
   (Seg n g, Seg _ h) -> Seg n (i -> f (g i) (h i))
 
 -- The slots, in path order.
-Nest.slots : Nest a ->{Exception} [Optional a]
+Nest.slots : Nest d a ->{Exception} [Optional a]
 Nest.slots = cases
   Nest.One s  -> Seg.slots s
   Nest.More n ->
@@ -42,22 +44,28 @@ Nest.slots = cases
       None   -> []) (Nest.slots n)
 
 -- f applied to every slot of the deepest level.
-Nest.map : (Optional a ->{Exception} Optional b) -> Nest a -> Nest b
+Nest.map : (Optional a ->{Exception} Optional b) -> Nest d a -> Nest d b
 Nest.map f = cases
   Nest.One s  -> Nest.One (Seg.map f s)
   Nest.More n -> Nest.More (Nest.map (Optional.map (Seg.map f)) n)
 
+-- A root's one segment. There is no other case: only One makes a Nest Root.
+Nest.root : Nest Root a -> Seg a
+Nest.root = cases Nest.One s -> s
+
+-- A child's parent, whose slots are the child's segments. Only More makes a Nest (Child d).
+Nest.parent : Nest (Child d) a -> Nest d (Seg a)
+Nest.parent = cases Nest.More p -> p
+
 -- Two nests of the same shape, slot by slot.
-Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Nest a -> Nest b ->{Exception} Nest c
-Nest.zipWith f m n = match (m, n) with
-  (Nest.One s, Nest.One t)   -> Nest.One (Seg.zipWith f s t)
-  (Nest.More p, Nest.More q) -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p q)
-  -- unreachable: loops of one depth type have nests of one depth
-  _                          -> bug "Nest.zipWith: different depths"
+Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Nest d a -> Nest d b -> Nest d c
+Nest.zipWith f m n = match m with
+  Nest.One s  -> Nest.One (Seg.zipWith f s (Nest.root n))
+  Nest.More p -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p (Nest.parent n))
 
 -- A nest's shape, level by level from the root: the size of each segment, None for a
 -- parent hole. Holes in the deepest level are slots, so they are not part of it.
-Nest.shape : Nest a ->{Exception} [[Optional Nat]]
+Nest.shape : Nest d a ->{Exception} [[Optional Nat]]
 Nest.shape = cases
   Nest.One s  -> [[Some (Seg.size s)]]
   Nest.More p -> Nest.shape p :+ List.map (Optional.map Seg.size) (Nest.slots p)
@@ -65,7 +73,7 @@ Nest.shape = cases
 Seg.size : Seg a -> Nat
 Seg.size = cases Seg n _ -> n
 
-Nest.sameShape : Nest a -> Nest b ->{Exception} Boolean
+Nest.sameShape : Nest d a -> Nest d b ->{Exception} Boolean
 Nest.sameShape m n = Universal.eq (Nest.shape m) (Nest.shape n)
 
 loopFailure : Text ->{Exception} x
@@ -107,22 +115,25 @@ Loop.broadcast : Loop g d a -> Loop g (Child d) b -> Loop g (Child d) a
 Loop.broadcast l m =
   Loop do
     a = Loop.run l
-    match Loop.run m with
-      Nest.More segs | Nest.sameShape a segs ->
-        spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-        Nest.More (Nest.zipWith spread a segs)
-      _ -> loopFailure "broadcast: not a child of the first loop's space"
+    segs = Nest.parent (Loop.run m)
+    if Nest.sameShape a segs then
+      spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+      Nest.More (Nest.zipWith spread a segs)
+    else loopFailure "broadcast: not a child of the first loop's space"
 
 -- Each segment combined into the parent's slot: in reduce's order with z in the holes,
 -- z for an empty segment, a hole for a parent hole.
 Loop.reduceGroups : a -> (a -> a -> a) -> Loop g (Child d) a -> Loop g d a
 Loop.reduceGroups z f l =
   Loop do
-    match Loop.run l with
-      Nest.More segs ->
-        group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.slots s))
-        Nest.map (Optional.map group) segs
-      Nest.One _ -> loopFailure "reduceGroups: not a child space"
+    group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.slots s))
+    Nest.map (Optional.map group) (Nest.parent (Loop.run l))
+
+-- f applied to each segment of the deepest level (a root is one segment).
+Nest.mapSegments : (Seg a ->{Exception} Seg a) -> Nest d a ->{Exception} Nest d a
+Nest.mapSegments f = cases
+  Nest.One s  -> Nest.One (f s)
+  Nest.More p -> Nest.More (Nest.map (Optional.map f) p)
 
 -- Within each segment, in scan's order (a root is one segment).
 Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
@@ -133,9 +144,7 @@ Loop.scan z f l =
       sums = scanList z f (List.map (Optional.getOrElse z) (Seg.slots s))
       match s with
         Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
-    match Loop.run l with
-      Nest.One s     -> Nest.One (scanSeg s)
-      Nest.More segs -> Nest.More (Nest.map (Optional.map scanSeg) segs)
+    Nest.mapSegments scanSeg (Loop.run l)
 
 -- Sinks. A sink reads first and returns its writes as a second step; Sink.run does every
 -- read, then every write, so reads see the arrays as they were before the run.

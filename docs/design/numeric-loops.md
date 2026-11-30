@@ -34,14 +34,21 @@ or a *hole*.
 type Seg a = Seg Nat (Nat ->{Exception} Optional a)
 ```
 
-Levels nest, by polymorphic recursion: a nest is a single segment, or a nest one level
-shallower whose slots are segments.
+Levels nest: a nest is a single segment, a root, or a nest one level shallower whose slots
+are segments, a child. It is indexed by its depth (a GADT), so `One` makes only a root and
+`More` only a child:
 
 ```unison
--- Levels of segments, by polymorphic recursion: One is a single level; More is a nest one
--- level shallower whose slots are the segments of the deepest level. A hole there (None)
--- is a parent hole, with no segment under it.
-type Nest a = One (Seg a) | More (Nest (Seg a))
+-- Depths: a root, and a child of a space of depth d.
+type Root = Root
+type Child d = Child d
+
+-- Levels of segments, indexed by their depth: One is a single level, a root; More is a nest
+-- one level shallower whose slots are the segments of the deepest level. A hole there
+-- (None) is a parent hole, with no segment under it.
+type Nest d a where
+  Nest.One : Seg a -> Nest Root a
+  Nest.More : Nest d (Seg a) -> Nest (Child d) a
 ```
 
 - **A path** names a slot: its index in the root segment, then its index in each segment
@@ -60,18 +67,14 @@ paths:
 
 ### Slots and loops
 
-A loop is a nest of slots, with its depth in its type:
+A loop is a nest of slots:
 
 ```unison
--- Depths, in the types: a root, and a child of a space of depth d.
-type Root = Root
-type Child d = Child d
-
 -- A loop of depth d reads the arrays once, as they are when the run starts, and gives its
 -- slots.
-type Loop g d a = Loop ('{g, Exception} Nest a)
+type Loop g d a = Loop ('{g, Exception} Nest d a)
 
-Loop.run : Loop g d a ->{g, Exception} Nest a
+Loop.run : Loop g d a ->{g, Exception} Nest d a
 Loop.run = cases Loop l -> l()
 ```
 
@@ -79,7 +82,7 @@ Loop.run = cases Loop l -> l()
   and gives its slots. A slot can still fail (an index out of range).
 - **Its depth is in its type:** `Loop g Root a` for a root, `Loop g (Child d) a` for a child
   of a space of depth `d`. Operations that cross levels say which, so using one at the wrong
-  depth is a type error.
+  depth is a type error, and a function on a child's nest needs no case for a root.
 - **A loop's *space*** is its shape: the size of each segment, level by level, and where the
   parent holes are. Loops in the same space line up.
 
@@ -110,7 +113,7 @@ Seg.map : (Optional a ->{Exception} Optional b) -> Seg a -> Seg b
 Seg.map f = cases Seg n g -> Seg n (i -> f (g i))
 
 -- f applied to every slot of the deepest level.
-Nest.map : (Optional a ->{Exception} Optional b) -> Nest a -> Nest b
+Nest.map : (Optional a ->{Exception} Optional b) -> Nest d a -> Nest d b
 Nest.map f = cases
   Nest.One s  -> Nest.One (Seg.map f s)
   Nest.More n -> Nest.More (Nest.map (Optional.map (Seg.map f)) n)
@@ -130,20 +133,27 @@ Loop.read src l =
 ```
 
 **`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a hole
-where either has one:
+where either has one. Matching one nest fixes the depth of both, so `Nest.root` and
+`Nest.parent` take the other apart with no case for a mismatch:
 
 ```unison
 Seg.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Seg a -> Seg b -> Seg c
 Seg.zipWith f s t = match (s, t) with
   (Seg n g, Seg _ h) -> Seg n (i -> f (g i) (h i))
 
+-- A root's one segment. There is no other case: only One makes a Nest Root.
+Nest.root : Nest Root a -> Seg a
+Nest.root = cases Nest.One s -> s
+
+-- A child's parent, whose slots are the child's segments. Only More makes a Nest (Child d).
+Nest.parent : Nest (Child d) a -> Nest d (Seg a)
+Nest.parent = cases Nest.More p -> p
+
 -- Two nests of the same shape, slot by slot.
-Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Nest a -> Nest b ->{Exception} Nest c
-Nest.zipWith f m n = match (m, n) with
-  (Nest.One s, Nest.One t)   -> Nest.One (Seg.zipWith f s t)
-  (Nest.More p, Nest.More q) -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p q)
-  -- unreachable: loops of one depth type have nests of one depth
-  _                          -> bug "Nest.zipWith: different depths"
+Nest.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> Nest d a -> Nest d b -> Nest d c
+Nest.zipWith f m n = match m with
+  Nest.One s  -> Nest.One (Seg.zipWith f s (Nest.root n))
+  Nest.More p -> Nest.More (Nest.zipWith (Optional.map2 (Seg.zipWith f)) p (Nest.parent n))
 
 Seg.size : Seg a -> Nat
 Seg.size = cases Seg n _ -> n
@@ -152,7 +162,7 @@ Seg.slots : Seg a ->{Exception} [Optional a]
 Seg.slots = cases Seg n f -> List.map f (List.range 0 n)
 
 -- The slots, in path order.
-Nest.slots : Nest a ->{Exception} [Optional a]
+Nest.slots : Nest d a ->{Exception} [Optional a]
 Nest.slots = cases
   Nest.One s  -> Seg.slots s
   Nest.More n ->
@@ -162,12 +172,12 @@ Nest.slots = cases
 
 -- A nest's shape, level by level from the root: the size of each segment, None for a
 -- parent hole. Holes in the deepest level are slots, so they are not part of it.
-Nest.shape : Nest a ->{Exception} [[Optional Nat]]
+Nest.shape : Nest d a ->{Exception} [[Optional Nat]]
 Nest.shape = cases
   Nest.One s  -> [[Some (Seg.size s)]]
   Nest.More p -> Nest.shape p :+ List.map (Optional.map Seg.size) (Nest.slots p)
 
-Nest.sameShape : Nest a -> Nest b ->{Exception} Boolean
+Nest.sameShape : Nest d a -> Nest d b ->{Exception} Boolean
 Nest.sameShape m n = Universal.eq (Nest.shape m) (Nest.shape n)
 
 loopFailure : Text ->{Exception} x
@@ -204,11 +214,11 @@ Loop.broadcast : Loop g d a -> Loop g (Child d) b -> Loop g (Child d) a
 Loop.broadcast l m =
   Loop do
     a = Loop.run l
-    match Loop.run m with
-      Nest.More segs | Nest.sameShape a segs ->
-        spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-        Nest.More (Nest.zipWith spread a segs)
-      _ -> loopFailure "broadcast: not a child of the first loop's space"
+    segs = Nest.parent (Loop.run m)
+    if Nest.sameShape a segs then
+      spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+      Nest.More (Nest.zipWith spread a segs)
+    else loopFailure "broadcast: not a child of the first loop's space"
 ```
 
 **`reduceGroups`** combines each segment of the deepest level into its parent's slot: in
@@ -221,17 +231,20 @@ hole:
 Loop.reduceGroups : a -> (a -> a -> a) -> Loop g (Child d) a -> Loop g d a
 Loop.reduceGroups z f l =
   Loop do
-    match Loop.run l with
-      Nest.More segs ->
-        group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.slots s))
-        Nest.map (Optional.map group) segs
-      Nest.One _ -> loopFailure "reduceGroups: not a child space"
+    group s = reduceList z f (List.map (Optional.getOrElse z) (Seg.slots s))
+    Nest.map (Optional.map group) (Nest.parent (Loop.run l))
 ```
 
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 hole a hole (a root is one segment):
 
 ```unison
+-- f applied to each segment of the deepest level (a root is one segment).
+Nest.mapSegments : (Seg a ->{Exception} Seg a) -> Nest d a ->{Exception} Nest d a
+Nest.mapSegments f = cases
+  Nest.One s  -> Nest.One (f s)
+  Nest.More p -> Nest.More (Nest.map (Optional.map f) p)
+
 -- Within each segment, in scan's order (a root is one segment).
 Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
 Loop.scan z f l =
@@ -241,9 +254,7 @@ Loop.scan z f l =
       sums = scanList z f (List.map (Optional.getOrElse z) (Seg.slots s))
       match s with
         Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
-    match Loop.run l with
-      Nest.One s     -> Nest.One (scanSeg s)
-      Nest.More segs -> Nest.More (Nest.map (Optional.map scanSeg) segs)
+    Nest.mapSegments scanSeg (Loop.run l)
 ```
 
 ### Sinks
