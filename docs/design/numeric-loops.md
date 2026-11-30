@@ -26,17 +26,17 @@ the compiled loop.
 
 ### Spaces and paths
 
-A *space* is an ordered set of *paths*, each a list of indices. Spaces can be nested:
+A *space* is an ordered set of *paths*, each a list of indices. Spaces can be nested, and this nesting is tracked in the structure. Here is a reference implementation we'll use to show the denotational semantics:
 
 ```unison
-type Space = Root Nat | Child Space [Optional Nat]
+type Space = Root Nat | Child Space ([Nat] ->{Exception} Optional Nat)
 ```
 
-- **A root space** `Root n` has the `n` paths `[0]`, `[1]`, ..., `[n - 1]`. `range n` makes
-  one.
-- **A child space** `Child parent lengths` holds one entry per parent path, in order: a
-  length, or `None` for a parent hole. A parent path `p` with length `L` gets the `L` child
-  paths `p :+ 0`, ..., `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one.
+`Root k` denotes the set of paths `[0]`, `[1]`, ... `[k - 1]`. `range k` makes this.
+- **A child space** `Child parent len` gives each parent path `p` a length `len p`, or
+  `None` for a parent hole. A parent path with length `L` gets the `L` child paths
+  `p :+ 0`, ..., `p :+ (L - 1)`, its *segment*; a hole gets none. `expand` makes one: `len`
+  is the slot function of the loop it expands.
 
 A path in a space nested `d` deep has `d + 1` indices: the root index, then the index within
 each segment. Paths are ordered parent first, so a space is a flat sequence of paths, and
@@ -87,10 +87,14 @@ a write, a new array.
 
 ### Equal spaces
 
-Two roots of the same length are the same space, so two `range n` loops zip. Two children
-are the same space when their parents are and their lengths are equal, so two `expand`s of
-equal lengths line up. Combining loops from different spaces raises when they run. The
-implementation checks node identity first, comparing lengths only where identities differ.
+Spaces are compared with `===`. Two roots of the same length are the same space, so two
+`range n` loops zip. Two children are the same space when their parents are and their
+length functions are `===`: the same code, with equal captured values. So two `expand`s of
+one lengths loop line up, and so do two `expand`s of loops built the same way from arrays
+with equal contents; `expand (map (x -> x) lengths)` is a different space from
+`expand lengths`. Combining loops from different spaces raises when they run. The
+implementation compares the subgraphs that compute the lengths, their shapes and their
+arguments, which is cheap and needs nothing from the loop itself.
 
 Because a child keeps a parent hole apart from an empty segment, `reduceGroups` gives a hole
 for a parent hole and `z` for an empty segment.
@@ -236,28 +240,22 @@ Loop.run : Loop g a ->{g, Exception} (Space, [Nat] ->{Exception} Optional a)
 Loop.run = cases Loop l -> l()
 
 -- Every path of a space, in order.
-Space.paths : Space -> [[Nat]]
+Space.paths : Space ->{Exception} [[Nat]]
 Space.paths = cases
   Root n -> List.map (i -> [i]) (List.range 0 n)
-  Child parent lengths ->
-    List.zipWith (p l -> segment p (Optional.getOrElse 0 l)) (Space.paths parent) lengths
-      |> List.join
+  Child parent len -> List.flatMap (p -> segment p (Optional.getOrElse 0 (len p))) (Space.paths parent)
 
 -- The child paths under parent path p, whose segment has length k.
 segment : [Nat] -> Nat -> [[Nat]]
 segment p k = List.map (j -> p :+ j) (List.range 0 k)
 
 -- A path's place in its space's order.
-Space.rank : Space -> [Nat] -> Nat
+Space.rank : Space -> [Nat] ->{Exception} Nat
 Space.rank s p = match s with
   Root _ -> Path.last p
-  Child parent lengths ->
-    before = List.take (Space.rank parent (Path.parent p)) lengths
-    List.foldLeft (n l -> n Nat.+ Optional.getOrElse 0 l) 0 before Nat.+ Path.last p
-
--- The length (or hole) under parent path p.
-lengthUnder : Space -> [Optional Nat] -> [Nat] -> Optional Nat
-lengthUnder parent lengths p = Optional.flatten (List.at (Space.rank parent p) lengths)
+  Child parent len ->
+    before = List.take (Space.rank parent (Path.parent p)) (Space.paths parent)
+    List.foldLeft (n q -> n Nat.+ Optional.getOrElse 0 (len q)) 0 before Nat.+ Path.last p
 
 Path.last : [Nat] -> Nat
 Path.last p = Optional.getOrBug "empty path" (List.last p)
@@ -277,8 +275,7 @@ Loop.expand : Loop g Nat -> Loop g Nat
 Loop.expand l =
   Loop do
     (s, f) = Loop.run l
-    lengths = List.map f (Space.paths s)
-    (Child s lengths, p -> Some (Path.last p))
+    (Child s f, p -> Some (Path.last p))
 
 Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
 Loop.read src l =
@@ -304,7 +301,7 @@ Loop.zipWith g l m =
   Loop do
     (s, f) = Loop.run l
     (t, h) = Loop.run m
-    if Universal.eq s t then (s, p -> Optional.map2 g (f p) (h p))
+    if s === t then (s, p -> Optional.map2 g (f p) (h p))
     else loopFailure "zipWith: different spaces" t
 
 Loop.broadcast : Loop g a -> Loop g b -> Loop g a
@@ -313,7 +310,7 @@ Loop.broadcast l m =
     (s, f) = Loop.run l
     (c, h) = Loop.run m
     match c with
-      Child parent _ | Universal.eq parent s ->
+      Child parent _ | parent === s ->
         (c, p -> Optional.map2 (x _ -> x) (f (Path.parent p)) (h p))
       _ -> loopFailure "broadcast: not a child of the first loop's space" c
 
@@ -322,9 +319,9 @@ Loop.reduceGroups z g l =
   Loop do
     (c, f) = Loop.run l
     match c with
-      Child s lengths ->
+      Child s len ->
         group p =
-          match lengthUnder s lengths p with
+          match len p with
             None   -> None
             Some k -> Some (reduceList z g (List.map (q -> Optional.getOrElse z (f q)) (segment p k)))
         (s, group)
@@ -336,9 +333,9 @@ Loop.scan z g l =
     (s, f) = Loop.run l
     siblings p = match s with
       Root n -> List.map (i -> [i]) (List.range 0 n)
-      Child parent lengths ->
+      Child _ len ->
         q = Path.parent p
-        segment q (Optional.getOrElse 0 (lengthUnder parent lengths q))
+        segment q (Optional.getOrElse 0 (len q))
     slot p = match f p with
       None   -> None
       Some _ -> List.at (Path.last p) (scanList z g (List.map (q -> Optional.getOrElse z (f q)) (siblings p)))
