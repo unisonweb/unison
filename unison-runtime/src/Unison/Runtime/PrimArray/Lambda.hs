@@ -2,6 +2,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE UnliftedFFITypes #-}
 
 -- | Compiled lambdas (numeric.md, "Compiling lambdas"): a function given to
 -- a numeric array operation whose body is a straight line of numeric
@@ -33,15 +34,15 @@ module Unison.Runtime.PrimArray.Lambda
   )
 where
 
-import Control.Monad (replicateM)
 import Data.Int (Int64)
-import Data.IntMap.Strict qualified as IM
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
 import Data.Word (Word64)
+import Foreign.Marshal.Array (withArray)
+import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPtr, ptrToIntPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import GHC.Float (castDoubleToWord64, castWord64ToDouble)
+import GHC.Float (castDoubleToWord64)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
   ( Args (..),
@@ -56,24 +57,20 @@ import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels
-  ( Binary (..),
-    KCmpU,
-    KMapC,
-    Map1,
-    Zip,
-    ZipC,
+  ( BinForm (..),
+    Binary (..),
     binary,
     comparisonKernels,
     compressWords,
     fillU64,
-    kzip3_muladd_f64,
     map_copy,
-    not_bits,
+    p_kzip3_muladd_f64,
+    p_not_bits,
+    p_zip3_muladd_f64,
     scatterOp,
     scatterWithKernel,
     shift,
     unary,
-    zip3_muladd_f64,
   )
 import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
 
@@ -83,15 +80,19 @@ import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTy
 -- or a captured value), or the result of an earlier step.
 data Opnd = OArg !Int | OConst !Word64 | OStep !Int
 
+-- Each operation is a C kernel (its address), run by the plan runner in
+-- cbits/numeric/plan.c.
 data Op
-  = Op1 Map1
-  | Op2 Binary
-  | -- the value, then the amount (a Nat)
-    OpShift ZipC KMapC
+  = Op1 (FunPtr ())
+  | -- on two arrays, and with the scalar first
+    Op2 BinForm (FunPtr ()) (FunPtr ())
+  | -- the value, then the amount (a Nat); checked
+    OpShift (FunPtr ()) (FunPtr ())
   | -- Float.mulAdd
     OpFma
-  | -- a comparison, into Bits: on two arrays, and with the scalar first
-    OpCmp Zip KCmpU
+  | -- a comparison, into Bits: whether on Floats, on two arrays, and with
+    -- the scalar first
+    OpCmp Bool (FunPtr ()) (FunPtr ())
   | -- Boolean.not
     OpNot
 
@@ -172,8 +173,8 @@ lit = \case
   _ -> Nothing
 
 -- | The kernel of a one-argument primitive, by the builtin it implements.
-prim1 :: Prim1 -> Maybe Map1
-prim1 p = (\(m, _, _) -> m) <$> (name >>= unary)
+prim1 :: Prim1 -> Maybe (FunPtr ())
+prim1 p = (\(_, _, _, k) -> castFunPtr k) <$> (name >>= unary)
   where
     name = case p of
       SQRT -> Just "Float.sqrt"
@@ -246,12 +247,12 @@ prim2Name = \case
 
 prim2 :: Prim2 -> Maybe Op
 prim2 p
-  | Just name <- cmpName p = uncurry OpCmp <$> comparisonKernels name
+  | Just name <- cmpName p = (\(f, z, k) -> OpCmp f (castFunPtr z) k) <$> comparisonKernels name
 prim2 p = do
   name <- prim2Name p
   case (binary name, shift name) of
-    (Just b, _) -> Just (Op2 b)
-    (_, Just (_, z, k)) -> Just (OpShift z k)
+    (Just b, _) -> Just (Op2 (binForm b) (binZipP b) (binKMapP b))
+    (_, Just (_, _, _, z, k)) -> Just (OpShift (castFunPtr z) (castFunPtr k))
     _ -> Nothing
 
 -- | The comparison a primitive is (greater-than is less-than with the
@@ -275,169 +276,79 @@ cmpName = \case
 -- * Running a plan
 
 -- | Elements per block: the intermediates of a block stay in the first
--- level cache.
+-- level cache. (cbits/numeric/plan.c's BLOCK.)
 blockSize :: Int
 blockSize = 1024
-
--- | An operand bound for one block: a slice of an array, or a number.
-data Bound = BVec !MPrimArr !Int | BScalar !Word64
 
 -- | An argument of the lambda for the whole operation: an array from an
 -- offset, advancing with the blocks, or a number.
 data Arg = AVec !MPrimArr !Int | AScalar !Word64
 
--- | Scratch arrays: one block per step, three for broadcast operands, and
--- one-element arrays for steps on numbers.
-data Scratch = Scratch
-  { steps :: [MPrimArr],
-    bcast :: [MPrimArr],
-    ones :: [MPrimArr],
-    oneOut :: MPrimArr
-  }
-
-scratch :: Plan -> IO Scratch
-scratch (Plan ss _ _) =
-  Scratch
-    <$> mapM (\(Step op _) -> P.new (if opTy op == TBits then Bits else Nats) blockSize) ss
-    <*> replicateM 3 (P.new Nats blockSize)
-    <*> replicateM 3 (P.new Nats 1)
-    <*> P.new Nats 1
-
--- | Runs one block of @m@ elements, writing the result to the destination
--- slice; False if a step refused (nothing written to the destination).
-runBlock :: Scratch -> Plan -> [Bound] -> MPrimArr -> Int -> Int -> IO Bool
-runBlock sc (Plan ss res rty) args dst dOff m = go 0 IM.empty ss
+-- | The plan as the words plan.c reads: the number of steps, the result
+-- (an operand) and whether it is Bits, then each step: its operation, the
+-- kernel on arrays, the kernel with the scalar first, whether it gives
+-- Bits, and its up to three operands.
+encode :: Plan -> [Int64]
+encode (Plan ss res rty) =
+  [fromIntegral (length ss)] ++ opnd res ++ [bit rty] ++ concatMap step ss
   where
-    lastIx = length ss - 1
-    resultIx = case res of
-      OStep k -> k
-      _ -> -1
-    resolve env = \case
-      OArg j -> args !! j
-      OConst w -> BScalar w
-      OStep k -> env IM.! k
-    go _ env [] = True <$ finish (resolve env res)
-    go k env (Step op os : rest) = do
-      let bs = map (resolve env) os
-      r <-
-        if all isScalar bs
-          then fmap BScalar <$> scalarStep op [w | BScalar w <- bs]
-          else do
-            let (out, oo)
-                  | k == lastIx && k == resultIx = (dst, dOff)
-                  | otherwise = (steps sc !! k, 0)
-            ok <- vecStep op out oo bs m
-            pure (if ok then Just (BVec out oo) else Nothing)
-      case r of
-        Nothing -> pure False
-        Just b -> go (k + 1) (IM.insert k b env) rest
-    finish = \case
-      BVec a ao
-        | sameSlice a ao -> pure ()
-        | rty == TBits -> P.copy dst dOff a ao m
-        | otherwise -> raw2 map_copy dst dOff a ao m
-      BScalar w
-        | rty == TBits -> P.fill dst dOff m w
-        | otherwise -> fillU64 dst dOff w m
-    sameSlice a ao = ao == dOff && P.sameMPrimArr a dst
-    isScalar (BScalar _) = True
-    isScalar _ = False
+    bit t = if t == TBits then 1 else 0
+    opnd = \case
+      OArg j -> [0, fromIntegral j]
+      OConst w -> [1, fromIntegral w]
+      OStep k -> [2, fromIntegral k]
+    step (Step op os) =
+      let (code, v, k) = case op of
+            Op1 f -> (1, f, nullFunPtr)
+            Op2 BinFloat z q -> (2, z, q)
+            Op2 BinWord z q -> (3, z, q)
+            Op2 BinChecked z q -> (4, z, q)
+            OpShift z q -> (4, z, q)
+            OpCmp True z q -> (5, z, q)
+            OpCmp False z q -> (6, z, q)
+            OpFma -> (7, castFunPtr p_zip3_muladd_f64, castFunPtr p_kzip3_muladd_f64)
+            OpNot -> (8, castFunPtr p_not_bits, nullFunPtr)
+       in [code, addr v, addr k, bit (opTy op), fromIntegral (length os)]
+            ++ take 6 (concatMap opnd os ++ repeat 0)
+    addr f = fromIntegral (ptrToIntPtr (castFunPtrToPtr f))
 
-    -- a step on numbers: the same kernel, on one element
-    scalarStep op ws = do
-      P.writeWord (oneOut sc) 0 0
-      sequence_ [P.writeWord a 0 w | (a, w) <- zip (ones sc) ws]
-      ok <- vecStep op (oneOut sc) 0 [BVec a 0 | (a, _) <- zip (ones sc) ws] 1
-      if ok then Just <$> P.readWord (oneOut sc) 0 else pure Nothing
+foreign import ccall unsafe "unison_numeric_run_plan"
+  c_run_plan ::
+    Ptr Int64 ->
+    Ptr () ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    Word64 ->
+    Word64 ->
+    Word64 ->
+    Int64 ->
+    Int64 ->
+    IO Int64
 
-    -- an operand as a slice, broadcasting a number into scratch block i
-    asVec i = \case
-      BVec a ao -> pure (a, ao)
-      BScalar w -> do
-        let b = bcast sc !! i
-        fillU64 b 0 w m
-        pure (b, 0)
+foreign import ccall unsafe "unison_numeric_plan_scratch" c_plan_scratch :: Int64 -> IO (Ptr ())
 
-    vecStep :: Op -> MPrimArr -> Int -> [Bound] -> Int -> IO Bool
-    vecStep op out oo bs n = case (op, bs) of
-      (Op1 k, [x]) -> do
-        (a, ao) <- asVec 0 x
-        True <$ raw2 k out oo a ao n
-      (Op2 b, [BScalar w, y]) -> do
-        (a, ao) <- asVec 1 y
-        kmap (binKMap b) out oo w a ao n
-      (Op2 b, [x, y]) -> do
-        (a, ao) <- asVec 0 x
-        (c, co) <- asVec 1 y
-        zipK (binZip b) out oo a ao c co n
-      (OpShift _ k, [BScalar w, y]) -> do
-        (a, ao) <- asVec 1 y
-        kmap (\d o w' x xo l -> (/= 0) <$> k d o w' x xo l) out oo w a ao n
-      (OpShift z _, [x, y]) -> do
-        (a, ao) <- asVec 0 x
-        (c, co) <- asVec 1 y
-        zipK (\d o p po q qo l -> (/= 0) <$> z d o p po q qo l) out oo a ao c co n
-      (OpFma, [BScalar w, y, z]) -> do
-        (b, bo) <- asVec 1 y
-        (c, co) <- asVec 2 z
-        True <$ fma1 out oo (castWord64ToDouble w) b bo c co n
-      (OpCmp _ k, [BScalar w, y]) -> do
-        (a, ao) <- asVec 1 y
-        True <$ kcmpK k out oo w a ao n
-      (OpCmp z _, [x, y]) -> do
-        (a, ao) <- asVec 0 x
-        (c, co) <- asVec 1 y
-        True <$ zip0 z out oo a ao c co n
-      (OpNot, [BVec a ao]) -> True <$ raw2 not_bits out oo a ao n
-      (OpFma, [x, y, z]) -> do
-        (a, ao) <- asVec 0 x
-        (b, bo) <- asVec 1 y
-        (c, co) <- asVec 2 z
-        True <$ fma3 out oo a ao b bo c co n
-      _ -> pure False
+foreign import ccall unsafe "unison_numeric_plan_scratch_free" c_plan_scratch_free :: Ptr () -> IO ()
 
--- raw calls: arrays and offsets to the kernels' arguments
-raw2 :: Map1 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
-raw2 k (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao n = k d (i64 o) a (i64 ao) (i64 n)
-
-zipK ::
-  (MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool) ->
-  MPrimArr ->
-  Int ->
-  MPrimArr ->
-  Int ->
-  MPrimArr ->
-  Int ->
-  Int ->
-  IO Bool
-zipK k (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao (MPrimArr (MutableByteArray b)) bo n =
-  k d (i64 o) a (i64 ao) b (i64 bo) (i64 n)
-
-kmap ::
-  (MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool) ->
-  MPrimArr ->
-  Int ->
-  Word64 ->
-  MPrimArr ->
-  Int ->
-  Int ->
-  IO Bool
-kmap k (MPrimArr (MutableByteArray d)) o w (MPrimArr (MutableByteArray a)) ao n = k d (i64 o) w a (i64 ao) (i64 n)
-
-zip0 :: Zip -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
-zip0 k (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao (MPrimArr (MutableByteArray b)) bo n =
-  k d (i64 o) a (i64 ao) b (i64 bo) (i64 n)
-
-kcmpK :: KCmpU -> MPrimArr -> Int -> Word64 -> MPrimArr -> Int -> Int -> IO ()
-kcmpK k (MPrimArr (MutableByteArray d)) o w (MPrimArr (MutableByteArray a)) ao n = k d (i64 o) w a (i64 ao) (i64 n)
-
-fma1 :: MPrimArr -> Int -> Double -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
-fma1 (MPrimArr (MutableByteArray d)) o k (MPrimArr (MutableByteArray b)) bo (MPrimArr (MutableByteArray c)) co n =
-  kzip3_muladd_f64 d (i64 o) k b (i64 bo) c (i64 co) (i64 n)
-
-fma3 :: MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
-fma3 (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao (MPrimArr (MutableByteArray b)) bo (MPrimArr (MutableByteArray c)) co n =
-  zip3_muladd_f64 d (i64 o) a (i64 ao) b (i64 bo) c (i64 co) (i64 n)
+-- | Runs an encoded plan over @n@ elements (one foreign call: plan.c runs
+-- the blocks), with the given scratch or null for its own; how many
+-- elements were written (@n@, or the start of the block a step refused).
+runEncoded :: Ptr Int64 -> Ptr () -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
+runEncoded prog sc args (MPrimArr dm@(MutableByteArray d)) dOff n =
+  case take 3 (map slot args ++ repeat (dm, 0, 0, 0)) of
+    [(MutableByteArray a0, o0, w0, v0), (MutableByteArray a1, o1, w1, v1), (MutableByteArray a2, o2, w2, v2)] ->
+      fromIntegral
+        <$> c_run_plan prog sc d (i64 dOff) a0 (i64 o0) a1 (i64 o1) a2 (i64 o2) w0 w1 w2 (v0 + 2 * v1 + 4 * v2) (i64 n)
+    _ -> pure 0
+  where
+    slot = \case
+      AVec (MPrimArr a) o -> (a, o, 0, 1)
+      AScalar w -> (dm, 0, w, 0)
 
 i64 :: Int -> Int64
 i64 = fromIntegral
@@ -445,18 +356,7 @@ i64 = fromIntegral
 -- | Runs a plan over @n@ elements, block by block; how many elements were
 -- written (@n@, or the start of the block a step refused).
 runPlan :: Plan -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
-runPlan p args dst dOff n = do
-  sc <- scratch p
-  let loop i
-        | i >= n = pure n
-        | otherwise = do
-            let m = min blockSize (n - i)
-                at = \case
-                  AVec a o -> BVec a (o + i)
-                  AScalar w -> BScalar w
-            ok <- runBlock sc p (map at args) dst (dOff + i) m
-            if ok then loop (i + m) else pure i
-  loop 0
+runPlan p args dst dOff n = withArray (encode p) $ \prog -> runEncoded prog nullPtr args dst dOff n
 
 -- | Whether kernels are on (@UNISON_OPTIMIZATIONS=-kernels@ turns them off).
 kernelsOn :: Bool
@@ -516,8 +416,8 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
   | otherwise =
       planFor 3 st [kern, x] dst >>= \case
         Nothing -> pure 0
-        Just p -> do
-          sc <- scratch p
+        Just p@(Plan ss _ _) -> withArray (encode p) $ \prog -> do
+          sc <- c_plan_scratch (fromIntegral (length ss))
           acc <- P.new Nats blockSize
           taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
           let z = fromIntegral zu
@@ -528,13 +428,17 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
                     fillU64 acc 0 z m
                     ok <- tapsLoop (xo + i) m taps
                     if ok
-                      then raw2 map_copy dst (d + i) acc 0 m >> outer (i + m)
+                      then copyWords dst (d + i) acc 0 m >> outer (i + m)
                       else pure i
               tapsLoop _ _ [] = pure True
               tapsLoop xp m (k : ks) = do
-                ok <- runBlock sc p [BVec acc 0, BScalar k, BVec x xp] acc 0 m
-                if ok then tapsLoop (xp + 1) m ks else pure False
-          outer 0
+                r <- runEncoded prog sc [AVec acc 0, AScalar k, AVec x xp] acc 0 m
+                if r == m then tapsLoop (xp + 1) m ks else pure False
+          r <- outer 0
+          r <$ c_plan_scratch_free sc
+
+copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
+copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao n = map_copy d (i64 o) a (i64 ao) (i64 n)
 
 -- | scatterWith f dst dOff src sOff index iOff len, for f the lambda
 -- @_ x -> x@ (plain scatter) or @old x -> old op x@ with op a combining

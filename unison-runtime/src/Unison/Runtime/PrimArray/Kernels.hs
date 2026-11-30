@@ -23,6 +23,7 @@ module Unison.Runtime.PrimArray.Kernels
     kernelScatterWith,
     -- for the compiled lambdas (Unison.Runtime.PrimArray.Lambda)
     Binary (..),
+    BinForm (..),
     binary,
     shift,
     unary,
@@ -41,6 +42,9 @@ module Unison.Runtime.PrimArray.Kernels
     firstIndexAtLeast,
     comparisonKernels,
     not_bits,
+    p_not_bits,
+    p_zip3_muladd_f64,
+    p_kzip3_muladd_f64,
     compressWords,
   )
 where
@@ -49,6 +53,7 @@ import Data.Int (Int64)
 import Data.Primitive.ByteArray (MutableByteArray (..), indexByteArray, sizeofByteArray)
 import Data.Text (Text)
 import Data.Word (Word64)
+import Foreign.Ptr (FunPtr, castFunPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 import Unison.Reference (pattern Builtin)
@@ -115,121 +120,239 @@ type Map1 = MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld 
 
 foreign import ccall unsafe "unison_numeric_zip_add_f64" zip_add_f64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_add_f64" p_zip_add_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_sub_f64" zip_sub_f64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_sub_f64" p_zip_sub_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_mul_f64" zip_mul_f64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_mul_f64" p_zip_mul_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_div_f64" zip_div_f64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_div_f64" p_zip_div_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_min_f64" zip_min_f64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_min_f64" p_zip_min_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_max_f64" zip_max_f64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_max_f64" p_zip_max_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_add_u64" zip_add_u64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_add_u64" p_zip_add_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_sub_u64" zip_sub_u64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_sub_u64" p_zip_sub_u64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_mul_u64" zip_mul_u64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_mul_u64" p_zip_mul_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_drop_u64" zip_drop_u64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_drop_u64" p_zip_drop_u64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_and_u64" zip_and_u64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_and_u64" p_zip_and_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_zip_or_u64" zip_or_u64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_or_u64" p_zip_or_u64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_zip_xor_u64" zip_xor_u64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_xor_u64" p_zip_xor_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_kmap_add_f64" kmap_add_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_add_f64" p_kmap_add_f64 :: FunPtr KMapF
 
 foreign import ccall unsafe "unison_numeric_kmap_sub_f64" kmap_sub_f64 :: KMapF
 
+foreign import ccall "&unison_numeric_kmap_sub_f64" p_kmap_sub_f64 :: FunPtr KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_mul_f64" kmap_mul_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_mul_f64" p_kmap_mul_f64 :: FunPtr KMapF
 
 foreign import ccall unsafe "unison_numeric_kmap_div_f64" kmap_div_f64 :: KMapF
 
+foreign import ccall "&unison_numeric_kmap_div_f64" p_kmap_div_f64 :: FunPtr KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_min_f64" kmap_min_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_min_f64" p_kmap_min_f64 :: FunPtr KMapF
 
 foreign import ccall unsafe "unison_numeric_kmap_max_f64" kmap_max_f64 :: KMapF
 
+foreign import ccall "&unison_numeric_kmap_max_f64" p_kmap_max_f64 :: FunPtr KMapF
+
 foreign import ccall unsafe "unison_numeric_kmap_add_u64" kmap_add_u64 :: KMapU
+
+foreign import ccall "&unison_numeric_kmap_add_u64" p_kmap_add_u64 :: FunPtr KMapU
 
 foreign import ccall unsafe "unison_numeric_kmap_sub_u64" kmap_sub_u64 :: KMapU
 
+foreign import ccall "&unison_numeric_kmap_sub_u64" p_kmap_sub_u64 :: FunPtr KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_mul_u64" kmap_mul_u64 :: KMapU
+
+foreign import ccall "&unison_numeric_kmap_mul_u64" p_kmap_mul_u64 :: FunPtr KMapU
 
 foreign import ccall unsafe "unison_numeric_kmap_drop_u64" kmap_drop_u64 :: KMapU
 
+foreign import ccall "&unison_numeric_kmap_drop_u64" p_kmap_drop_u64 :: FunPtr KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_and_u64" kmap_and_u64 :: KMapU
+
+foreign import ccall "&unison_numeric_kmap_and_u64" p_kmap_and_u64 :: FunPtr KMapU
 
 foreign import ccall unsafe "unison_numeric_kmap_or_u64" kmap_or_u64 :: KMapU
 
+foreign import ccall "&unison_numeric_kmap_or_u64" p_kmap_or_u64 :: FunPtr KMapU
+
 foreign import ccall unsafe "unison_numeric_kmap_xor_u64" kmap_xor_u64 :: KMapU
+
+foreign import ccall "&unison_numeric_kmap_xor_u64" p_kmap_xor_u64 :: FunPtr KMapU
 
 foreign import ccall unsafe "unison_numeric_map_sqrt_f64" map_sqrt_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_sqrt_f64" p_map_sqrt_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_i2f" map_i2f :: Map1
+
+foreign import ccall "&unison_numeric_map_i2f" p_map_i2f :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_n2f" map_n2f :: Map1
 
+foreign import ccall "&unison_numeric_map_n2f" p_map_n2f :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_trunc_f2i" map_trunc_f2i :: Map1
+
+foreign import ccall "&unison_numeric_map_trunc_f2i" p_map_trunc_f2i :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_round_f2i" map_round_f2i :: Map1
 
+foreign import ccall "&unison_numeric_map_round_f2i" p_map_round_f2i :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_ceil_f2i" map_ceil_f2i :: Map1
+
+foreign import ccall "&unison_numeric_map_ceil_f2i" p_map_ceil_f2i :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_floor_f2i" map_floor_f2i :: Map1
 
+foreign import ccall "&unison_numeric_map_floor_f2i" p_map_floor_f2i :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_abs_f64" map_abs_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_abs_f64" p_map_abs_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_exp_f64" map_exp_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_exp_f64" p_map_exp_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_log_f64" map_log_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_log_f64" p_map_log_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_sin_f64" map_sin_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_sin_f64" p_map_sin_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_cos_f64" map_cos_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_cos_f64" p_map_cos_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_tan_f64" map_tan_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_tan_f64" p_map_tan_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_asin_f64" map_asin_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_asin_f64" p_map_asin_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_acos_f64" map_acos_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_acos_f64" p_map_acos_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_atan_f64" map_atan_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_atan_f64" p_map_atan_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_sinh_f64" map_sinh_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_sinh_f64" p_map_sinh_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_cosh_f64" map_cosh_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_cosh_f64" p_map_cosh_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_tanh_f64" map_tanh_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_tanh_f64" p_map_tanh_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_asinh_f64" map_asinh_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_asinh_f64" p_map_asinh_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_acosh_f64" map_acosh_f64 :: Map1
 
+foreign import ccall "&unison_numeric_map_acosh_f64" p_map_acosh_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_atanh_f64" map_atanh_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_atanh_f64" p_map_atanh_f64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_neg_i64" map_neg_i64 :: Map1
 
+foreign import ccall "&unison_numeric_map_neg_i64" p_map_neg_i64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_sgn_i64" map_sgn_i64 :: Map1
+
+foreign import ccall "&unison_numeric_map_sgn_i64" p_map_sgn_i64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_inc_u64" map_inc_u64 :: Map1
 
+foreign import ccall "&unison_numeric_map_inc_u64" p_map_inc_u64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_compl_u64" map_compl_u64 :: Map1
+
+foreign import ccall "&unison_numeric_map_compl_u64" p_map_compl_u64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_trunc0_i64" map_trunc0_i64 :: Map1
 
+foreign import ccall "&unison_numeric_map_trunc0_i64" p_map_trunc0_i64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_pop_u64" map_pop_u64 :: Map1
+
+foreign import ccall "&unison_numeric_map_pop_u64" p_map_pop_u64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_clz_u64" map_clz_u64 :: Map1
 
+foreign import ccall "&unison_numeric_map_clz_u64" p_map_clz_u64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_ctz_u64" map_ctz_u64 :: Map1
+
+foreign import ccall "&unison_numeric_map_ctz_u64" p_map_ctz_u64 :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_map_copy" map_copy :: Map1
 
+foreign import ccall "&unison_numeric_map_copy" p_map_copy :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_even_bits" map_even_bits :: Map1
 
+foreign import ccall "&unison_numeric_map_even_bits" p_map_even_bits :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_odd_bits" map_odd_bits :: Map1
+
+foreign import ccall "&unison_numeric_map_odd_bits" p_map_odd_bits :: FunPtr Map1
 
 type ZipC = MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
 
@@ -237,39 +360,75 @@ type KMapC = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray#
 
 foreign import ccall unsafe "unison_numeric_zip_div_u64" zip_div_u64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_div_u64" p_zip_div_u64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_div_u64" kmap_div_u64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_div_u64" p_kmap_div_u64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_mod_u64" zip_mod_u64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_mod_u64" p_zip_mod_u64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_mod_u64" kmap_mod_u64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_mod_u64" p_kmap_mod_u64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_div_i64" zip_div_i64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_div_i64" p_zip_div_i64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_div_i64" kmap_div_i64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_div_i64" p_kmap_div_i64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_mod_i64" zip_mod_i64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_mod_i64" p_zip_mod_i64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_mod_i64" kmap_mod_i64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_mod_i64" p_kmap_mod_i64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_shl_u64" zip_shl_u64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_shl_u64" p_zip_shl_u64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_shl_u64" kmap_shl_u64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_shl_u64" p_kmap_shl_u64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_shr_u64" zip_shr_u64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_shr_u64" p_zip_shr_u64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_shr_u64" kmap_shr_u64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_shr_u64" p_kmap_shr_u64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_shr_i64" zip_shr_i64 :: ZipC
 
+foreign import ccall "&unison_numeric_zip_shr_i64" p_zip_shr_i64 :: FunPtr ZipC
+
 foreign import ccall unsafe "unison_numeric_kmap_shr_i64" kmap_shr_i64 :: KMapC
+
+foreign import ccall "&unison_numeric_kmap_shr_i64" p_kmap_shr_i64 :: FunPtr KMapC
 
 foreign import ccall unsafe "unison_numeric_zip_pow_f64" zip_pow_f64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_pow_f64" p_zip_pow_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_kmap_pow_f64" kmap_pow_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_pow_f64" p_kmap_pow_f64 :: FunPtr KMapF
 
 foreign import ccall unsafe "unison_numeric_zip_logbase_f64" zip_logbase_f64 :: Zip
 
+foreign import ccall "&unison_numeric_zip_logbase_f64" p_zip_logbase_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_kmap_logbase_f64" kmap_logbase_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_logbase_f64" p_kmap_logbase_f64 :: FunPtr KMapF
 
 type ReduceF = MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO Double
 
@@ -300,69 +459,131 @@ type KFilterU = MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArr
 
 foreign import ccall unsafe "unison_numeric_cmp_lt_f64" cmp_lt_f64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_lt_f64" p_cmp_lt_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_gt_f64" cmp_gt_f64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_gt_f64" p_cmp_gt_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_le_f64" cmp_le_f64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_le_f64" p_cmp_le_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ge_f64" cmp_ge_f64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_ge_f64" p_cmp_ge_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_eq_f64" cmp_eq_f64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_eq_f64" p_cmp_eq_f64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ne_f64" cmp_ne_f64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_ne_f64" p_cmp_ne_f64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_lt_u64" cmp_lt_u64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_lt_u64" p_cmp_lt_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_gt_u64" cmp_gt_u64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_gt_u64" p_cmp_gt_u64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_le_u64" cmp_le_u64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_le_u64" p_cmp_le_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_ge_u64" cmp_ge_u64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_ge_u64" p_cmp_ge_u64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_eq_u64" cmp_eq_u64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_eq_u64" p_cmp_eq_u64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_lt_i64" cmp_lt_i64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_lt_i64" p_cmp_lt_i64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_gt_i64" cmp_gt_i64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_gt_i64" p_cmp_gt_i64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_cmp_le_i64" cmp_le_i64 :: Zip
+
+foreign import ccall "&unison_numeric_cmp_le_i64" p_cmp_le_i64 :: FunPtr Zip
 
 foreign import ccall unsafe "unison_numeric_cmp_ge_i64" cmp_ge_i64 :: Zip
 
+foreign import ccall "&unison_numeric_cmp_ge_i64" p_cmp_ge_i64 :: FunPtr Zip
+
 foreign import ccall unsafe "unison_numeric_kcmp_lt_f64" kcmp_lt_f64 :: KCmpF
+
+foreign import ccall "&unison_numeric_kcmp_lt_f64" p_kcmp_lt_f64 :: FunPtr KCmpF
 
 foreign import ccall unsafe "unison_numeric_kcmp_gt_f64" kcmp_gt_f64 :: KCmpF
 
+foreign import ccall "&unison_numeric_kcmp_gt_f64" p_kcmp_gt_f64 :: FunPtr KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_le_f64" kcmp_le_f64 :: KCmpF
+
+foreign import ccall "&unison_numeric_kcmp_le_f64" p_kcmp_le_f64 :: FunPtr KCmpF
 
 foreign import ccall unsafe "unison_numeric_kcmp_ge_f64" kcmp_ge_f64 :: KCmpF
 
+foreign import ccall "&unison_numeric_kcmp_ge_f64" p_kcmp_ge_f64 :: FunPtr KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_eq_f64" kcmp_eq_f64 :: KCmpF
+
+foreign import ccall "&unison_numeric_kcmp_eq_f64" p_kcmp_eq_f64 :: FunPtr KCmpF
 
 foreign import ccall unsafe "unison_numeric_kcmp_ne_f64" kcmp_ne_f64 :: KCmpF
 
+foreign import ccall "&unison_numeric_kcmp_ne_f64" p_kcmp_ne_f64 :: FunPtr KCmpF
+
 foreign import ccall unsafe "unison_numeric_kcmp_lt_u64" kcmp_lt_u64 :: KCmpU
+
+foreign import ccall "&unison_numeric_kcmp_lt_u64" p_kcmp_lt_u64 :: FunPtr KCmpU
 
 foreign import ccall unsafe "unison_numeric_kcmp_gt_u64" kcmp_gt_u64 :: KCmpU
 
+foreign import ccall "&unison_numeric_kcmp_gt_u64" p_kcmp_gt_u64 :: FunPtr KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_le_u64" kcmp_le_u64 :: KCmpU
+
+foreign import ccall "&unison_numeric_kcmp_le_u64" p_kcmp_le_u64 :: FunPtr KCmpU
 
 foreign import ccall unsafe "unison_numeric_kcmp_ge_u64" kcmp_ge_u64 :: KCmpU
 
+foreign import ccall "&unison_numeric_kcmp_ge_u64" p_kcmp_ge_u64 :: FunPtr KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_eq_u64" kcmp_eq_u64 :: KCmpU
+
+foreign import ccall "&unison_numeric_kcmp_eq_u64" p_kcmp_eq_u64 :: FunPtr KCmpU
 
 foreign import ccall unsafe "unison_numeric_kcmp_lt_i64" kcmp_lt_i64 :: KCmpU
 
+foreign import ccall "&unison_numeric_kcmp_lt_i64" p_kcmp_lt_i64 :: FunPtr KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_gt_i64" kcmp_gt_i64 :: KCmpU
+
+foreign import ccall "&unison_numeric_kcmp_gt_i64" p_kcmp_gt_i64 :: FunPtr KCmpU
 
 foreign import ccall unsafe "unison_numeric_kcmp_le_i64" kcmp_le_i64 :: KCmpU
 
+foreign import ccall "&unison_numeric_kcmp_le_i64" p_kcmp_le_i64 :: FunPtr KCmpU
+
 foreign import ccall unsafe "unison_numeric_kcmp_ge_i64" kcmp_ge_i64 :: KCmpU
 
-foreign import ccall unsafe "unison_numeric_cmp_ne_u64" cmp_ne_u64 :: Zip
+foreign import ccall "&unison_numeric_kcmp_ge_i64" p_kcmp_ge_i64 :: FunPtr KCmpU
 
-foreign import ccall unsafe "unison_numeric_kcmp_ne_u64" kcmp_ne_u64 :: KCmpU
+foreign import ccall "&unison_numeric_cmp_ne_u64" p_cmp_ne_u64 :: FunPtr Zip
+
+foreign import ccall "&unison_numeric_kcmp_ne_u64" p_kcmp_ne_u64 :: FunPtr KCmpU
 
 foreign import ccall unsafe "unison_numeric_not_bits" not_bits :: Map1
+
+foreign import ccall "&unison_numeric_not_bits" p_not_bits :: FunPtr Map1
 
 foreign import ccall unsafe "unison_numeric_compress"
   c_compress ::
@@ -376,13 +597,13 @@ compressWords (MPrimArr (MutableByteArray d)) dOff (MPrimArr (MutableByteArray m
 
 -- | A comparison's kernels into Bits: on two arrays, and with the scalar
 -- first (its word), by the builtin's name.
-comparisonKernels :: Text -> Maybe (Zip, KCmpU)
+comparisonKernels :: Text -> Maybe (Bool, FunPtr Zip, FunPtr ())
 comparisonKernels = \case
-  "Nat.!=" -> Just (cmp_ne_u64, kcmp_ne_u64)
-  "Int.!=" -> Just (cmp_ne_u64, kcmp_ne_u64)
+  "Nat.!=" -> Just (False, p_cmp_ne_u64, castFunPtr p_kcmp_ne_u64)
+  "Int.!=" -> Just (False, p_cmp_ne_u64, castFunPtr p_kcmp_ne_u64)
   name -> case comparison name of
-    Just (CmpF z k _) -> Just (z, \d o w x xo n -> k d o (castWord64ToDouble w) x xo n)
-    Just (CmpU _ z k _) -> Just (z, k)
+    Just (CmpF _ _ _ z k) -> Just (True, z, castFunPtr k)
+    Just (CmpU _ _ _ _ z k) -> Just (False, z, castFunPtr k)
     Nothing -> Nothing
 
 foreign import ccall unsafe "unison_numeric_kfilter_lt_f64" kfilter_lt_f64 :: KFilterF
@@ -418,6 +639,10 @@ foreign import ccall unsafe "unison_numeric_kfilter_ge_i64" kfilter_ge_i64 :: KF
 foreign import ccall unsafe "unison_numeric_kzip3_muladd_f64"
   kzip3_muladd_f64 ::
     MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
+
+foreign import ccall "&unison_numeric_kzip3_muladd_f64"
+  p_kzip3_muladd_f64 ::
+    FunPtr (MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ())
 
 foreign import ccall unsafe "unison_numeric_fill_u64"
   c_fill_u64 :: MutableByteArray# RealWorld -> Int64 -> Word64 -> Int64 -> IO ()
@@ -509,6 +734,10 @@ foreign import ccall unsafe "unison_numeric_zip3_muladd_f64"
   zip3_muladd_f64 ::
     MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
 
+foreign import ccall "&unison_numeric_zip3_muladd_f64"
+  p_zip3_muladd_f64 ::
+    FunPtr (MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ())
+
 -- | Runs a scatter kernel if the destination and source have one of its
 -- kinds.
 scatterWithKernel :: Scatter -> [Kind] -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
@@ -521,27 +750,27 @@ scatterWithKernel k ks dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (M
 
 -- | A comparison builtin: the kind of its operands, and its kernels.
 data Comparison
-  = CmpF Zip KCmpF KFilterF
-  | CmpU Kind Zip KCmpU KFilterU
+  = CmpF Zip KCmpF KFilterF (FunPtr Zip) (FunPtr KCmpF)
+  | CmpU Kind Zip KCmpU KFilterU (FunPtr Zip) (FunPtr KCmpU)
 
 comparison :: Text -> Maybe Comparison
 comparison = \case
-  "Float.<" -> Just (CmpF cmp_lt_f64 kcmp_lt_f64 kfilter_lt_f64)
-  "Float.>" -> Just (CmpF cmp_gt_f64 kcmp_gt_f64 kfilter_gt_f64)
-  "Float.<=" -> Just (CmpF cmp_le_f64 kcmp_le_f64 kfilter_le_f64)
-  "Float.>=" -> Just (CmpF cmp_ge_f64 kcmp_ge_f64 kfilter_ge_f64)
-  "Float.==" -> Just (CmpF cmp_eq_f64 kcmp_eq_f64 kfilter_eq_f64)
-  "Float.!=" -> Just (CmpF cmp_ne_f64 kcmp_ne_f64 kfilter_ne_f64)
-  "Nat.<" -> Just (CmpU Nats cmp_lt_u64 kcmp_lt_u64 kfilter_lt_u64)
-  "Nat.>" -> Just (CmpU Nats cmp_gt_u64 kcmp_gt_u64 kfilter_gt_u64)
-  "Nat.<=" -> Just (CmpU Nats cmp_le_u64 kcmp_le_u64 kfilter_le_u64)
-  "Nat.>=" -> Just (CmpU Nats cmp_ge_u64 kcmp_ge_u64 kfilter_ge_u64)
-  "Nat.==" -> Just (CmpU Nats cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64)
-  "Int.<" -> Just (CmpU Ints cmp_lt_i64 kcmp_lt_i64 kfilter_lt_i64)
-  "Int.>" -> Just (CmpU Ints cmp_gt_i64 kcmp_gt_i64 kfilter_gt_i64)
-  "Int.<=" -> Just (CmpU Ints cmp_le_i64 kcmp_le_i64 kfilter_le_i64)
-  "Int.>=" -> Just (CmpU Ints cmp_ge_i64 kcmp_ge_i64 kfilter_ge_i64)
-  "Int.==" -> Just (CmpU Ints cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64)
+  "Float.<" -> Just (CmpF cmp_lt_f64 kcmp_lt_f64 kfilter_lt_f64 p_cmp_lt_f64 p_kcmp_lt_f64)
+  "Float.>" -> Just (CmpF cmp_gt_f64 kcmp_gt_f64 kfilter_gt_f64 p_cmp_gt_f64 p_kcmp_gt_f64)
+  "Float.<=" -> Just (CmpF cmp_le_f64 kcmp_le_f64 kfilter_le_f64 p_cmp_le_f64 p_kcmp_le_f64)
+  "Float.>=" -> Just (CmpF cmp_ge_f64 kcmp_ge_f64 kfilter_ge_f64 p_cmp_ge_f64 p_kcmp_ge_f64)
+  "Float.==" -> Just (CmpF cmp_eq_f64 kcmp_eq_f64 kfilter_eq_f64 p_cmp_eq_f64 p_kcmp_eq_f64)
+  "Float.!=" -> Just (CmpF cmp_ne_f64 kcmp_ne_f64 kfilter_ne_f64 p_cmp_ne_f64 p_kcmp_ne_f64)
+  "Nat.<" -> Just (CmpU Nats cmp_lt_u64 kcmp_lt_u64 kfilter_lt_u64 p_cmp_lt_u64 p_kcmp_lt_u64)
+  "Nat.>" -> Just (CmpU Nats cmp_gt_u64 kcmp_gt_u64 kfilter_gt_u64 p_cmp_gt_u64 p_kcmp_gt_u64)
+  "Nat.<=" -> Just (CmpU Nats cmp_le_u64 kcmp_le_u64 kfilter_le_u64 p_cmp_le_u64 p_kcmp_le_u64)
+  "Nat.>=" -> Just (CmpU Nats cmp_ge_u64 kcmp_ge_u64 kfilter_ge_u64 p_cmp_ge_u64 p_kcmp_ge_u64)
+  "Nat.==" -> Just (CmpU Nats cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64 p_cmp_eq_u64 p_kcmp_eq_u64)
+  "Int.<" -> Just (CmpU Ints cmp_lt_i64 kcmp_lt_i64 kfilter_lt_i64 p_cmp_lt_i64 p_kcmp_lt_i64)
+  "Int.>" -> Just (CmpU Ints cmp_gt_i64 kcmp_gt_i64 kfilter_gt_i64 p_cmp_gt_i64 p_kcmp_gt_i64)
+  "Int.<=" -> Just (CmpU Ints cmp_le_i64 kcmp_le_i64 kfilter_le_i64 p_cmp_le_i64 p_kcmp_le_i64)
+  "Int.>=" -> Just (CmpU Ints cmp_ge_i64 kcmp_ge_i64 kfilter_ge_i64 p_cmp_ge_i64 p_kcmp_ge_i64)
+  "Int.==" -> Just (CmpU Ints cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64 p_cmp_eq_u64 p_kcmp_eq_u64)
   _ -> Nothing
 
 foreign import ccall unsafe "unison_numeric_scan_add_u64"
@@ -556,106 +785,116 @@ data Binary = Binary
   { binSrc :: Kind,
     binDst :: Kind,
     binZip :: MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool,
-    binKMap :: MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool
+    binKMap :: MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool,
+    -- | the C kernels, for plans run in C (Unison.Runtime.PrimArray.Lambda):
+    -- the form of the scalar-first kernel's scalar and result, and the two
+    binForm :: BinForm,
+    binZipP :: FunPtr (),
+    binKMapP :: FunPtr ()
   }
 
-binF :: Zip -> KMapF -> Binary
-binF z k =
-  Binary Floats Floats (\d o x xo y yo n -> True <$ z d o x xo y yo n) (\d o w x xo n -> True <$ k d o (castWord64ToDouble w) x xo n)
+-- | A binary kernel's form: the scalar a Double, a word, or a word with
+-- the result whether the kernel ran (a checked operation).
+data BinForm = BinFloat | BinWord | BinChecked
+  deriving (Eq)
 
-binU :: Kind -> Kind -> Zip -> KMapU -> Binary
-binU sk dk z k = Binary sk dk (\d o x xo y yo n -> True <$ z d o x xo y yo n) (\d o w x xo n -> True <$ k d o w x xo n)
+binF :: (Zip, FunPtr Zip) -> (KMapF, FunPtr KMapF) -> Binary
+binF (z, zp) (k, kp) =
+  Binary Floats Floats (\d o x xo y yo n -> True <$ z d o x xo y yo n) (\d o w x xo n -> True <$ k d o (castWord64ToDouble w) x xo n) BinFloat (castFunPtr zp) (castFunPtr kp)
 
-binC :: Kind -> ZipC -> KMapC -> Binary
-binC kd z k = Binary kd kd (\d o x xo y yo n -> (/= 0) <$> z d o x xo y yo n) (\d o w x xo n -> (/= 0) <$> k d o w x xo n)
+binU :: Kind -> Kind -> (Zip, FunPtr Zip) -> (KMapU, FunPtr KMapU) -> Binary
+binU sk dk (z, zp) (k, kp) = Binary sk dk (\d o x xo y yo n -> True <$ z d o x xo y yo n) (\d o w x xo n -> True <$ k d o w x xo n) BinWord (castFunPtr zp) (castFunPtr kp)
+
+binC :: Kind -> (ZipC, FunPtr ZipC) -> (KMapC, FunPtr KMapC) -> Binary
+binC kd (z, zp) (k, kp) = Binary kd kd (\d o x xo y yo n -> (/= 0) <$> z d o x xo y yo n) (\d o w x xo n -> (/= 0) <$> k d o w x xo n) BinChecked (castFunPtr zp) (castFunPtr kp)
 
 binary :: Text -> Maybe Binary
 binary = \case
-  "Float.+" -> Just (binF zip_add_f64 kmap_add_f64)
-  "Float.-" -> Just (binF zip_sub_f64 kmap_sub_f64)
-  "Float.*" -> Just (binF zip_mul_f64 kmap_mul_f64)
-  "Float./" -> Just (binF zip_div_f64 kmap_div_f64)
-  "Float.min" -> Just (binF zip_min_f64 kmap_min_f64)
-  "Float.max" -> Just (binF zip_max_f64 kmap_max_f64)
-  "Float.pow" -> Just (binF zip_pow_f64 kmap_pow_f64)
-  "Float.logBase" -> Just (binF zip_logbase_f64 kmap_logbase_f64)
-  "Nat.+" -> Just (binU Nats Nats zip_add_u64 kmap_add_u64)
-  "Nat.*" -> Just (binU Nats Nats zip_mul_u64 kmap_mul_u64)
-  "Nat.-" -> Just (binU Nats Ints zip_sub_u64 kmap_sub_u64)
-  "Nat.sub" -> Just (binU Nats Ints zip_sub_u64 kmap_sub_u64)
-  "Nat.drop" -> Just (binU Nats Nats zip_drop_u64 kmap_drop_u64)
-  "Nat.and" -> Just (binU Nats Nats zip_and_u64 kmap_and_u64)
-  "Nat.or" -> Just (binU Nats Nats zip_or_u64 kmap_or_u64)
-  "Nat.xor" -> Just (binU Nats Nats zip_xor_u64 kmap_xor_u64)
-  "Nat./" -> Just (binC Nats zip_div_u64 kmap_div_u64)
-  "Nat.mod" -> Just (binC Nats zip_mod_u64 kmap_mod_u64)
-  "Int.+" -> Just (binU Ints Ints zip_add_u64 kmap_add_u64)
-  "Int.-" -> Just (binU Ints Ints zip_sub_u64 kmap_sub_u64)
-  "Int.*" -> Just (binU Ints Ints zip_mul_u64 kmap_mul_u64)
-  "Int.and" -> Just (binU Ints Ints zip_and_u64 kmap_and_u64)
-  "Int.or" -> Just (binU Ints Ints zip_or_u64 kmap_or_u64)
-  "Int.xor" -> Just (binU Ints Ints zip_xor_u64 kmap_xor_u64)
-  "Int./" -> Just (binC Ints zip_div_i64 kmap_div_i64)
-  "Int.mod" -> Just (binC Ints zip_mod_i64 kmap_mod_i64)
+  "Float.+" -> Just (binF (zip_add_f64, p_zip_add_f64) (kmap_add_f64, p_kmap_add_f64))
+  "Float.-" -> Just (binF (zip_sub_f64, p_zip_sub_f64) (kmap_sub_f64, p_kmap_sub_f64))
+  "Float.*" -> Just (binF (zip_mul_f64, p_zip_mul_f64) (kmap_mul_f64, p_kmap_mul_f64))
+  "Float./" -> Just (binF (zip_div_f64, p_zip_div_f64) (kmap_div_f64, p_kmap_div_f64))
+  "Float.min" -> Just (binF (zip_min_f64, p_zip_min_f64) (kmap_min_f64, p_kmap_min_f64))
+  "Float.max" -> Just (binF (zip_max_f64, p_zip_max_f64) (kmap_max_f64, p_kmap_max_f64))
+  "Float.pow" -> Just (binF (zip_pow_f64, p_zip_pow_f64) (kmap_pow_f64, p_kmap_pow_f64))
+  "Float.logBase" -> Just (binF (zip_logbase_f64, p_zip_logbase_f64) (kmap_logbase_f64, p_kmap_logbase_f64))
+  "Nat.+" -> Just (binU Nats Nats (zip_add_u64, p_zip_add_u64) (kmap_add_u64, p_kmap_add_u64))
+  "Nat.*" -> Just (binU Nats Nats (zip_mul_u64, p_zip_mul_u64) (kmap_mul_u64, p_kmap_mul_u64))
+  "Nat.-" -> Just (binU Nats Ints (zip_sub_u64, p_zip_sub_u64) (kmap_sub_u64, p_kmap_sub_u64))
+  "Nat.sub" -> Just (binU Nats Ints (zip_sub_u64, p_zip_sub_u64) (kmap_sub_u64, p_kmap_sub_u64))
+  "Nat.drop" -> Just (binU Nats Nats (zip_drop_u64, p_zip_drop_u64) (kmap_drop_u64, p_kmap_drop_u64))
+  "Nat.and" -> Just (binU Nats Nats (zip_and_u64, p_zip_and_u64) (kmap_and_u64, p_kmap_and_u64))
+  "Nat.or" -> Just (binU Nats Nats (zip_or_u64, p_zip_or_u64) (kmap_or_u64, p_kmap_or_u64))
+  "Nat.xor" -> Just (binU Nats Nats (zip_xor_u64, p_zip_xor_u64) (kmap_xor_u64, p_kmap_xor_u64))
+  "Nat./" -> Just (binC Nats (zip_div_u64, p_zip_div_u64) (kmap_div_u64, p_kmap_div_u64))
+  "Nat.mod" -> Just (binC Nats (zip_mod_u64, p_zip_mod_u64) (kmap_mod_u64, p_kmap_mod_u64))
+  "Int.+" -> Just (binU Ints Ints (zip_add_u64, p_zip_add_u64) (kmap_add_u64, p_kmap_add_u64))
+  "Int.-" -> Just (binU Ints Ints (zip_sub_u64, p_zip_sub_u64) (kmap_sub_u64, p_kmap_sub_u64))
+  "Int.*" -> Just (binU Ints Ints (zip_mul_u64, p_zip_mul_u64) (kmap_mul_u64, p_kmap_mul_u64))
+  "Int.and" -> Just (binU Ints Ints (zip_and_u64, p_zip_and_u64) (kmap_and_u64, p_kmap_and_u64))
+  "Int.or" -> Just (binU Ints Ints (zip_or_u64, p_zip_or_u64) (kmap_or_u64, p_kmap_or_u64))
+  "Int.xor" -> Just (binU Ints Ints (zip_xor_u64, p_zip_xor_u64) (kmap_xor_u64, p_kmap_xor_u64))
+  "Int./" -> Just (binC Ints (zip_div_i64, p_zip_div_i64) (kmap_div_i64, p_kmap_div_i64))
+  "Int.mod" -> Just (binC Ints (zip_mod_i64, p_zip_mod_i64) (kmap_mod_i64, p_kmap_mod_i64))
   _ -> Nothing
 
 -- | The shifts: the value's kind, the amounts are Nats.
-shift :: Text -> Maybe (Kind, ZipC, KMapC)
+shift :: Text -> Maybe (Kind, ZipC, KMapC, FunPtr ZipC, FunPtr KMapC)
 shift = \case
-  "Nat.shiftLeft" -> Just (Nats, zip_shl_u64, kmap_shl_u64)
-  "Nat.shiftRight" -> Just (Nats, zip_shr_u64, kmap_shr_u64)
-  "Int.shiftLeft" -> Just (Ints, zip_shl_u64, kmap_shl_u64)
-  "Int.shiftRight" -> Just (Ints, zip_shr_i64, kmap_shr_i64)
+  "Nat.shiftLeft" -> Just (Nats, zip_shl_u64, kmap_shl_u64, p_zip_shl_u64, p_kmap_shl_u64)
+  "Nat.shiftRight" -> Just (Nats, zip_shr_u64, kmap_shr_u64, p_zip_shr_u64, p_kmap_shr_u64)
+  "Int.shiftLeft" -> Just (Ints, zip_shl_u64, kmap_shl_u64, p_zip_shl_u64, p_kmap_shl_u64)
+  "Int.shiftRight" -> Just (Ints, zip_shr_i64, kmap_shr_i64, p_zip_shr_i64, p_kmap_shr_i64)
   _ -> Nothing
 
 -- | A unary builtin with a kernel: the kernel, the source kind, the
--- destination kind.
-unary :: Text -> Maybe (Map1, Kind, Kind)
+-- destination kind, and the kernel's address.
+unary :: Text -> Maybe (Map1, Kind, Kind, FunPtr Map1)
 unary = \case
-  "Float.sqrt" -> Just (map_sqrt_f64, Floats, Floats)
-  "Int.toFloat" -> Just (map_i2f, Ints, Floats)
-  "Nat.toFloat" -> Just (map_n2f, Nats, Floats)
-  "Float.truncate" -> Just (map_trunc_f2i, Floats, Ints)
-  "Float.round" -> Just (map_round_f2i, Floats, Ints)
-  "Float.ceiling" -> Just (map_ceil_f2i, Floats, Ints)
-  "Float.floor" -> Just (map_floor_f2i, Floats, Ints)
-  "Float.abs" -> Just (map_abs_f64, Floats, Floats)
-  "Float.exp" -> Just (map_exp_f64, Floats, Floats)
-  "Float.log" -> Just (map_log_f64, Floats, Floats)
-  "Float.sin" -> Just (map_sin_f64, Floats, Floats)
-  "Float.cos" -> Just (map_cos_f64, Floats, Floats)
-  "Float.tan" -> Just (map_tan_f64, Floats, Floats)
-  "Float.asin" -> Just (map_asin_f64, Floats, Floats)
-  "Float.acos" -> Just (map_acos_f64, Floats, Floats)
-  "Float.atan" -> Just (map_atan_f64, Floats, Floats)
-  "Float.sinh" -> Just (map_sinh_f64, Floats, Floats)
-  "Float.cosh" -> Just (map_cosh_f64, Floats, Floats)
-  "Float.tanh" -> Just (map_tanh_f64, Floats, Floats)
-  "Float.asinh" -> Just (map_asinh_f64, Floats, Floats)
-  "Float.acosh" -> Just (map_acosh_f64, Floats, Floats)
-  "Float.atanh" -> Just (map_atanh_f64, Floats, Floats)
-  "Float.toRepresentation" -> Just (map_copy, Floats, Nats)
-  "Float.fromRepresentation" -> Just (map_copy, Nats, Floats)
-  "Int.negate" -> Just (map_neg_i64, Ints, Ints)
-  "Int.signum" -> Just (map_sgn_i64, Ints, Ints)
-  "Int.increment" -> Just (map_inc_u64, Ints, Ints)
-  "Int.complement" -> Just (map_compl_u64, Ints, Ints)
-  "Int.truncate0" -> Just (map_trunc0_i64, Ints, Nats)
-  "Int.popCount" -> Just (map_pop_u64, Ints, Nats)
-  "Int.leadingZeros" -> Just (map_clz_u64, Ints, Nats)
-  "Int.trailingZeros" -> Just (map_ctz_u64, Ints, Nats)
-  "Int.toRepresentation" -> Just (map_copy, Ints, Nats)
-  "Int.fromRepresentation" -> Just (map_copy, Nats, Ints)
-  "Int.isEven" -> Just (map_even_bits, Ints, Bits)
-  "Int.isOdd" -> Just (map_odd_bits, Ints, Bits)
-  "Nat.increment" -> Just (map_inc_u64, Nats, Nats)
-  "Nat.complement" -> Just (map_compl_u64, Nats, Nats)
-  "Nat.popCount" -> Just (map_pop_u64, Nats, Nats)
-  "Nat.leadingZeros" -> Just (map_clz_u64, Nats, Nats)
-  "Nat.trailingZeros" -> Just (map_ctz_u64, Nats, Nats)
-  "Nat.toInt" -> Just (map_copy, Nats, Ints)
-  "Nat.isEven" -> Just (map_even_bits, Nats, Bits)
-  "Nat.isOdd" -> Just (map_odd_bits, Nats, Bits)
+  "Float.sqrt" -> Just (map_sqrt_f64, Floats, Floats, p_map_sqrt_f64)
+  "Int.toFloat" -> Just (map_i2f, Ints, Floats, p_map_i2f)
+  "Nat.toFloat" -> Just (map_n2f, Nats, Floats, p_map_n2f)
+  "Float.truncate" -> Just (map_trunc_f2i, Floats, Ints, p_map_trunc_f2i)
+  "Float.round" -> Just (map_round_f2i, Floats, Ints, p_map_round_f2i)
+  "Float.ceiling" -> Just (map_ceil_f2i, Floats, Ints, p_map_ceil_f2i)
+  "Float.floor" -> Just (map_floor_f2i, Floats, Ints, p_map_floor_f2i)
+  "Float.abs" -> Just (map_abs_f64, Floats, Floats, p_map_abs_f64)
+  "Float.exp" -> Just (map_exp_f64, Floats, Floats, p_map_exp_f64)
+  "Float.log" -> Just (map_log_f64, Floats, Floats, p_map_log_f64)
+  "Float.sin" -> Just (map_sin_f64, Floats, Floats, p_map_sin_f64)
+  "Float.cos" -> Just (map_cos_f64, Floats, Floats, p_map_cos_f64)
+  "Float.tan" -> Just (map_tan_f64, Floats, Floats, p_map_tan_f64)
+  "Float.asin" -> Just (map_asin_f64, Floats, Floats, p_map_asin_f64)
+  "Float.acos" -> Just (map_acos_f64, Floats, Floats, p_map_acos_f64)
+  "Float.atan" -> Just (map_atan_f64, Floats, Floats, p_map_atan_f64)
+  "Float.sinh" -> Just (map_sinh_f64, Floats, Floats, p_map_sinh_f64)
+  "Float.cosh" -> Just (map_cosh_f64, Floats, Floats, p_map_cosh_f64)
+  "Float.tanh" -> Just (map_tanh_f64, Floats, Floats, p_map_tanh_f64)
+  "Float.asinh" -> Just (map_asinh_f64, Floats, Floats, p_map_asinh_f64)
+  "Float.acosh" -> Just (map_acosh_f64, Floats, Floats, p_map_acosh_f64)
+  "Float.atanh" -> Just (map_atanh_f64, Floats, Floats, p_map_atanh_f64)
+  "Float.toRepresentation" -> Just (map_copy, Floats, Nats, p_map_copy)
+  "Float.fromRepresentation" -> Just (map_copy, Nats, Floats, p_map_copy)
+  "Int.negate" -> Just (map_neg_i64, Ints, Ints, p_map_neg_i64)
+  "Int.signum" -> Just (map_sgn_i64, Ints, Ints, p_map_sgn_i64)
+  "Int.increment" -> Just (map_inc_u64, Ints, Ints, p_map_inc_u64)
+  "Int.complement" -> Just (map_compl_u64, Ints, Ints, p_map_compl_u64)
+  "Int.truncate0" -> Just (map_trunc0_i64, Ints, Nats, p_map_trunc0_i64)
+  "Int.popCount" -> Just (map_pop_u64, Ints, Nats, p_map_pop_u64)
+  "Int.leadingZeros" -> Just (map_clz_u64, Ints, Nats, p_map_clz_u64)
+  "Int.trailingZeros" -> Just (map_ctz_u64, Ints, Nats, p_map_ctz_u64)
+  "Int.toRepresentation" -> Just (map_copy, Ints, Nats, p_map_copy)
+  "Int.fromRepresentation" -> Just (map_copy, Nats, Ints, p_map_copy)
+  "Int.isEven" -> Just (map_even_bits, Ints, Bits, p_map_even_bits)
+  "Int.isOdd" -> Just (map_odd_bits, Ints, Bits, p_map_odd_bits)
+  "Nat.increment" -> Just (map_inc_u64, Nats, Nats, p_map_inc_u64)
+  "Nat.complement" -> Just (map_compl_u64, Nats, Nats, p_map_compl_u64)
+  "Nat.popCount" -> Just (map_pop_u64, Nats, Nats, p_map_pop_u64)
+  "Nat.leadingZeros" -> Just (map_clz_u64, Nats, Nats, p_map_clz_u64)
+  "Nat.trailingZeros" -> Just (map_ctz_u64, Nats, Nats, p_map_ctz_u64)
+  "Nat.toInt" -> Just (map_copy, Nats, Ints, p_map_copy)
+  "Nat.isEven" -> Just (map_even_bits, Nats, Bits, p_map_even_bits)
+  "Nat.isOdd" -> Just (map_odd_bits, Nats, Bits, p_map_odd_bits)
   _ -> Nothing
 
 -- Each kernel entry runs the kernel and returns True when it recognizes
@@ -671,21 +910,21 @@ kernelMap :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
 kernelMap f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
   | not kernelsOn = pure False
   | otherwise = case recognize f of
-      Just (Fn name) | Just (k, sk, dk) <- unary name -> do
+      Just (Fn name) | Just (k, sk, dk, _) <- unary name -> do
         ks <- kinds [src, dst]
         if ks == [sk, dk] then True <$ k d (i64 dOff) s (i64 sOff) (i64 n) else pure False
       Just (FnK name w) | Just c <- comparison name -> do
         ks <- kinds [src, dst]
         case c of
-          CmpF _ k _ | ks == [Floats, Bits] -> True <$ k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
-          CmpU kd _ k _ | ks == [kd, Bits] -> True <$ k d (i64 dOff) w s (i64 sOff) (i64 n)
+          CmpF _ k _ _ _ | ks == [Floats, Bits] -> True <$ k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
+          CmpU kd _ k _ _ _ | ks == [kd, Bits] -> True <$ k d (i64 dOff) w s (i64 sOff) (i64 n)
           _ -> pure False
       Just (FnK name w) | Just b <- binary name -> do
         ks <- kinds [src, dst]
         if ks == [binSrc b, binDst b]
           then binKMap b d (i64 dOff) w s (i64 sOff) (i64 n)
           else pure False
-      Just (FnK name w) | Just (vk, _, k) <- shift name -> do
+      Just (FnK name w) | Just (vk, _, k, _, _) <- shift name -> do
         ks <- kinds [src, dst]
         if ks == [Nats, vk] then (/= 0) <$> k d (i64 dOff) w s (i64 sOff) (i64 n) else pure False
       _ -> pure False
@@ -699,15 +938,15 @@ kernelZipWith f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByt
         ks <- kinds [dst, a, b]
         let run z = True <$ z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
         case c of
-          CmpF z _ _ | ks == [Bits, Floats, Floats] -> run z
-          CmpU kd z _ _ | ks == [Bits, kd, kd] -> run z
+          CmpF z _ _ _ _ | ks == [Bits, Floats, Floats] -> run z
+          CmpU kd z _ _ _ _ | ks == [Bits, kd, kd] -> run z
           _ -> pure False
       Just name | Just op <- binary name -> do
         ks <- kinds [dst, a, b]
         if ks == [binDst op, binSrc op, binSrc op]
           then binZip op d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
           else pure False
-      Just name | Just (vk, z, _) <- shift name -> do
+      Just name | Just (vk, z, _, _, _) <- shift name -> do
         ks <- kinds [dst, a, b]
         if ks == [vk, vk, Nats]
           then (/= 0) <$> z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
@@ -783,7 +1022,7 @@ kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableBy
       Just (FnK name w) | Just c <- comparison name -> do
         ks <- kinds [dst, src]
         case c of
-          CmpF _ _ k | ks == [Floats, Floats] -> Just . fromIntegral <$> k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
-          CmpU kd _ _ k | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
+          CmpF _ _ k _ _ | ks == [Floats, Floats] -> Just . fromIntegral <$> k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
+          CmpU kd _ _ k _ _ | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
           _ -> pure Nothing
       _ -> pure Nothing

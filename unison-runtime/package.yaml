@@ -95,6 +95,8 @@ internal-libraries:
       # off itself and refuses fast math, and includes the kernels that
       # vectorize (cbits/numeric/vector.inc) once per instruction set
       - cbits/numeric/kernels.c
+      # the runner of compiled lambdas' plans (Unison.Runtime.PrimArray.Lambda)
+      - cbits/numeric/plan.c
 
     dependencies:
     - asn1-encoding

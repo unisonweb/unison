@@ -92,3 +92,26 @@ a lambda like `x -> 2.0 * x` is compiled.
   times faster with the JIT; convolve, whose generic loop calls the step through `call` per
   tap, gains 400 times.
 - **11-bit digits:** six passes in place of eight, 11.6 to 8.5 ns per element.
+
+## Plans run in C; the vector kernels compiled by the JIT
+
+Two changes. The JIT compiles the vector kernels for the host CPU (`1f298e59c`; on this
+machine NEON either way, so only convolve's `Float.mulAdd` changes). And a compiled lambda's
+blocks run in C (`cbits/numeric/plan.c`): one foreign call per operation where Haskell made
+one per step per block, and a number broadcast into a block once per operation where it was
+filled for every block. Nanoseconds per element at 100,000 elements (1,000 in brackets),
+`jit=off`, before and after; `jit=on` matches except where noted.
+
+| Operation | before | after |
+| --- | --- | --- |
+| map `x -> 2.0 * x`, compiled | 0.24 (0.93) | 0.16 (0.75) |
+| map `x -> 2.0 * x + c`, compiled | 0.51 (1.4) | 0.27 (1.05) |
+| zipWith `x y -> x * y + c`, compiled | 0.61 (1.5) | 0.32 (1.1) |
+| filter `x -> x < c`, compiled | 1.7 (2.3) | 1.5 (2.1) |
+| convolve `Float.mulAdd`, 5 taps, compiled | 1.7 (2.6) | 1.6 (2.4); `jit=on` 1.0 (1.9) |
+
+A standalone C model of the same work (scratchpad `fusebench`: the kernels as separate passes
+over blocks, against one fused loop, contraction off) puts the fused loop at 0.11, 0.09 and
+0.17 for the three map and zipWith rows: the blocks still cost 1.5 to 3 times a fused loop
+on lambdas of more than one step, which is the case for compiling a loop per lambda. Block
+size hardly matters between 256 and 4,096 elements in that model; 1,024 stays.

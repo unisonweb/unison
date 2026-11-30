@@ -255,6 +255,7 @@ library core
       cbits/jit_rt.c
       cbits/bundle.c
       cbits/numeric/kernels.c
+      cbits/numeric/plan.c
   build-depends:
       asn1-encoding
     , asn1-types
