@@ -53,6 +53,9 @@ A loop puts a *slot* at each path: a leaf holding `Some x`, or a *hole*, a leaf 
 
 ```unison
 type Loop g a = Loop ('{g, Exception} (Nat, Tree (Optional a)))
+
+Loop.run : Loop g a ->{g, Exception} (Nat, Tree (Optional a))
+Loop.run = cases Loop l -> l()
 ```
 
 - **The depth is kept beside the trie.** It is the number of `expand`s, known when the
@@ -66,16 +69,283 @@ type Loop g a = Loop ('{g, Exception} (Nat, Tree (Optional a)))
   `run` starts, and gives its depth and its trie. The trie can still fail (an index out of
   range).
 
-The operations:
+### The operations
 
-- **`map`, `filter` and `read`** map over the leaves.
-- **`zipWith`** takes two tries of the same shape, leaf by leaf.
-- **`range` and `expand`** build tries.
-- **`broadcast`** walks a parent trie and a child's together: under each parent leaf, its
-  slot goes to every leaf of the segment.
-- **`reduceGroups` and `scan`** act on the nodes one level above the leaves, the segments:
-  `reduceGroups` turns each segment into one leaf of the parent (a hole where `expand` found
-  one), and `scan` gives each leaf of a segment its running value.
+Each operation is defined below, as Unison code, and the sinks after them. With the orders of `reduce` and `scan`
+(`reduceList` and `scanList`) and examples, the definitions make up
+[numeric-loops.u](numeric-loops.u), a reference implementation that typechecks against
+`@unison/base`; the examples' results are noted in the file. Base's `mutable.Array` stands
+in for `MutablePrimitiveArray`.
+
+**`range n`** is one node over `n` leaves, the slot at `[i]` holding `i`:
+
+```unison
+Tree.range : Nat -> Tree (Optional Nat)
+Tree.range k = Tree.Node k (i -> if Nat.lt i k then Tree.Leaf (Some i) else Tree.Missing)
+
+Loop.range : Nat -> Loop g Nat
+Loop.range n = Loop do (1, Tree.range n)
+```
+
+**`map`, `filter` and `read`** map over the leaves. `read` freezes the array first, so it
+reads the array as it is when the run starts:
+
+```unison
+Tree.map : (a ->{Exception} b) -> Tree a ->{Exception} Tree b
+Tree.map f = cases
+  Tree.Missing  -> Tree.Missing
+  Tree.Leaf x   -> Tree.Leaf (f x)
+  Tree.Node n g -> Tree.Node n (i -> Tree.map f (g i))
+
+Loop.map : (a -> b) -> Loop g a -> Loop g b
+Loop.map f l =
+  Loop do
+    (d, t) = Loop.run l
+    (d, Tree.map (Optional.map f) t)
+
+Loop.filter : (a -> Boolean) -> Loop g a -> Loop g a
+Loop.filter keep l =
+  Loop do
+    (d, t) = Loop.run l
+    (d, Tree.map (Optional.filter keep) t)
+
+Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
+Loop.read src l =
+  Loop do
+    (d, t) = Loop.run l
+    xs = mutable.Array.freeze src
+    (d, Tree.map (Optional.map (data.Array.read xs)) t)
+```
+
+**`zipWith`** takes two loops in the same [space](#equal-spaces), leaf by leaf, with a hole
+where either has one:
+
+```unison
+-- Two tries of the same shape, leaf by leaf.
+Tree.zipWith : (a ->{Exception} b ->{Exception} c) -> Tree a -> Tree b ->{Exception} Tree c
+Tree.zipWith f t u = match (t, u) with
+  (Tree.Leaf x, Tree.Leaf y)     -> Tree.Leaf (f x y)
+  (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> Tree.zipWith f (g i) (h i))
+  _                    -> Tree.Missing
+
+-- The same paths: the same nodes, with leaves in the same places.
+Tree.sameShape : Tree a -> Tree b ->{Exception} Boolean
+Tree.sameShape t u = match (t, u) with
+  (Tree.Missing, Tree.Missing)   -> true
+  (Tree.Leaf _, Tree.Leaf _)     -> true
+  (Tree.Node n g, Tree.Node m h) -> Nat.eq n m && List.all (i -> Tree.sameShape (g i) (h i)) (List.range 0 n)
+  _                    -> false
+
+-- A space: a loop's depth and shape. Loops of the same space line up.
+sameSpace : (Nat, Tree a) -> (Nat, Tree b) ->{Exception} Boolean
+sameSpace = cases (d, t), (e, u) -> Nat.eq d e && Tree.sameShape t u
+
+loopFailure : Text -> Nat ->{Exception} x
+loopFailure msg depth = Exception.raise (Generic.failure msg depth)
+
+Loop.zipWith : (a -> b -> c) -> Loop g a -> Loop g b -> Loop g c
+Loop.zipWith f l m =
+  Loop do
+    (d, t) = Loop.run l
+    (e, u) = Loop.run m
+    if sameSpace (d, t) (e, u) then (d, Tree.zipWith (Optional.map2 f) t u)
+    else loopFailure "zipWith: different spaces" e
+```
+
+**`expand`** grafts a segment onto each leaf holding a length, and `Missing` onto a hole:
+
+```unison
+-- A segment under each slot holding a length, none under a hole.
+Loop.expand : Loop g Nat -> Loop g Nat
+Loop.expand l =
+  Loop do
+    (d, t) = Loop.run l
+    graft : Tree (Optional Nat) ->{Exception} Tree (Optional Nat)
+    graft = cases
+      Tree.Leaf (Some k) -> Tree.range k
+      Tree.Leaf None     -> Tree.Missing
+      Tree.Missing       -> Tree.Missing
+      Tree.Node n g      -> Tree.Node n (i -> graft (g i))
+    (Nat.increment d, graft t)
+```
+
+**`broadcast`** walks a parent trie and a child's together: under each parent leaf, its
+slot goes to every leaf of the segment, with a hole where the child has one. The child's
+parent shape is its trie with each segment cut back to a leaf:
+
+```unison
+-- Replace each subtree at the given level (0 is the root) by f of it.
+Tree.atLevel : Nat -> (Tree a ->{Exception} Tree b) -> Tree a ->{Exception} Tree b
+Tree.atLevel level f t =
+  if Nat.eq level 0 then f t
+  else match t with
+    Tree.Node n g -> Tree.Node n (i -> Tree.atLevel (level Nat.- 1) f (g i))
+    _        -> Tree.Missing
+
+-- The parent of a child space: each segment's node becomes one leaf, a hole where the
+-- parent had one (no segment).
+parentShape : Nat -> Tree a ->{Exception} Tree ()
+parentShape d = Tree.atLevel (d Nat.- 1) cases
+  Tree.Missing -> Tree.Leaf ()
+  _       -> Tree.Leaf ()
+
+Loop.broadcast : Loop g a -> Loop g b -> Loop g a
+Loop.broadcast l m =
+  Loop do
+    (d, t) = Loop.run l
+    (e, u) = Loop.run m
+    spread : Tree (Optional a) -> Tree (Optional b) ->{Exception} Tree (Optional a)
+    spread t u = match (t, u) with
+      (Tree.Leaf x, sub)        -> Tree.map (y -> Optional.map2 (v _ -> v) x y) sub
+      (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> spread (g i) (h i))
+      _                    -> Tree.Missing
+    if Nat.eq e (Nat.increment d) && sameSpace (d, t) (d, parentShape e u) then (e, spread t u)
+    else loopFailure "broadcast: not a child of the first loop's space" e
+```
+
+**`reduceGroups`** turns each segment, the nodes one level above the leaves, into one leaf
+of the parent: the segment's slots combined in `reduce`'s order with `z` in the holes, `z`
+for an empty segment, and a hole where `expand` found one:
+
+```unison
+-- The leaves, in path order.
+Tree.leaves : Tree a ->{Exception} [a]
+Tree.leaves = cases
+  Tree.Missing  -> []
+  Tree.Leaf x   -> [x]
+  Tree.Node n g -> List.flatMap (i -> Tree.leaves (g i)) (List.range 0 n)
+
+Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
+Loop.reduceGroups z f l =
+  Loop do
+    (d, t) = Loop.run l
+    group = cases
+      Tree.Missing -> Tree.Leaf None
+      seg     -> Tree.Leaf (Some (reduceList z f (List.map (Optional.getOrElse z) (Tree.leaves seg))))
+    if Nat.lt d 2 then loopFailure "reduceGroups: not a child space" d
+    else (d Nat.- 1, Tree.atLevel (d Nat.- 1) group t)
+```
+
+**`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
+hole a hole (a root is one segment):
+
+```unison
+Loop.scan : a -> (a -> a -> a) -> Loop g a -> Loop g a
+Loop.scan z f l =
+  Loop do
+    (d, t) = Loop.run l
+    segment = cases
+      Tree.Node k h ->
+        sums = scanList z f (List.map (Optional.getOrElse z) (Tree.leaves (Tree.Node k h)))
+        Tree.Node k (j -> Tree.map (Optional.map (_ -> List.unsafeAt j sums)) (h j))
+      other -> other
+    (d, Tree.atLevel (d Nat.- 1) segment t)
+```
+
+### Sinks
+
+A sink reads first, and returns its writes as a second step. `Sink.run` does every read,
+then every write, which is how every read sees the arrays as they were before the run:
+
+```unison
+type Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
+
+Sink.run : Sink g r ->{g, Exception} r
+Sink.run = cases Sink s -> s() ()
+```
+
+**`pure` and `map2`** make `Sink` an applicative. `map2` runs both sides' reads before either
+side's writes, and no sink's result feeds a loop of the same run:
+
+```unison
+Sink.pure : r -> Sink g r
+Sink.pure r = Sink do do r
+
+-- Both sides read before either writes.
+Sink.map2 : (a -> b -> c) -> Sink g a -> Sink g b -> Sink g c
+Sink.map2 f a b =
+  match (a, b) with
+    (Sink readA, Sink readB) ->
+      Sink do
+        writeA = readA()
+        writeB = readB()
+        do f writeA() writeB()
+```
+
+**`reduce`** combines every slot in `reduce`'s order, with `z` in the holes:
+
+```unison
+-- Every slot, in reduce's order, with z in the holes.
+Sink.reduce : a -> (a -> a -> a) -> Loop g a -> Sink g a
+Sink.reduce z f l =
+  Sink do
+    (_, t) = Loop.run l
+    r = reduceList z f (List.map (Optional.getOrElse z) (Tree.leaves t))
+    do r
+```
+
+**`write`** puts the slot at rank `i` in `dst[off + i]`, leaves the destination alone at a
+hole, and returns the number of slots. From a root space, whose length is known before the
+loop, the bounds are checked before anything is written; from a child space, writes stop
+where they fail (see [Lengths and bounds](#lengths-and-bounds)):
+
+```unison
+-- The slot at rank i goes to dst[off + i]; a hole leaves it alone. From a root the bounds
+-- are checked before anything is written; from a child space, writes stop where they fail.
+Sink.write : mutable.Array g a -> Nat -> Loop g a -> Sink g Nat
+Sink.write dst off l =
+  Sink do
+    (d, t) = Loop.run l
+    slots = Tree.leaves t
+    n = List.size slots
+    do
+      if Nat.eq d 1 && Nat.gt (off Nat.+ n) (mutable.Array.size dst) then
+        loopFailure "write: out of bounds" n
+      else
+        go i = cases
+          [] -> ()
+          s +: rest ->
+            match s with
+              Some x -> mutable.Array.write dst (off Nat.+ i) x
+              None   -> ()
+            go (Nat.increment i) rest
+        go 0 slots
+        n
+```
+
+**`collect` and `collectBoxed`** make a new array of the occupied slots, in order. `collect`
+takes one of the four constructors, since nothing else in its type could say which arrays
+it can make:
+
+```unison
+-- A new array of the occupied slots, in order; new is one of the four constructors.
+Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g a -> Sink g (mutable.Array g a)
+Sink.collect new l =
+  Sink do
+    (_, t) = Loop.run l
+    xs = List.somes (Tree.leaves t)
+    do
+      arr = new (List.size xs)
+      go i = cases
+        [] -> ()
+        x +: rest ->
+          mutable.Array.write arr i x
+          go (Nat.increment i) rest
+      go 0 xs
+      arr
+
+Sink.collectBoxed : Loop g a -> Sink g (data.Array a)
+Sink.collectBoxed l =
+  Sink do
+    (_, t) = Loop.run l
+    xs = List.somes (Tree.leaves t)
+    do data.Array.fromList xs
+```
+
+Two things the definitions leave out: two `write`s in one run whose destinations overlap
+raise (see [Reads and writes](#reads-and-writes)), and a failure in the slots raises here
+before anything is written, where the compiled loop may have written some of them (see
+[Open questions](#open-questions)).
 
 ### Running
 
@@ -83,17 +353,23 @@ Running a loop walks its trie in path order: a nested loop, one level for each l
 the trie. Nothing is materialized before that. A node holds a function, so a loop built
 from twenty operations is one trie whose functions compose, and running it is one walk,
 which is the fusion. The compiler's work is inlining those functions into the walk and
-running it on eight consecutive paths at once. Sinks consume the slots as the walk produces
-them: a reduction, a write, a new array.
+running it on eight consecutive paths at once.
+
+- **Sinks consume the slots as the walk produces them:** a reduction, a write, a new array.
+- **Sharing does not show** in these definitions: a loop used twice is run twice against
+  the same arrays, so it gives the same slots.
+- **Which exception** is the one gap: the definitions raise whichever failure they meet
+  first, where the compiled loop meets failures slot by slot. See
+  [Open questions](#open-questions).
 
 ### Equal spaces
 
 Two loops are in the same space when their depths are equal and their tries have the same
-shape, compared by walking them. So equality is by shape, however the tries were computed:
-two `range n` loops zip, and `expand (map (x -> x) lengths)` lines up with
-`expand lengths`. A parent hole (`Missing`) and an empty segment (`Node 0`) are different
-shapes, which is how `reduceGroups` gives a hole for one and `z` for the other. Combining
-loops from different spaces raises when they run. The implementation compares the
+shape (`sameSpace`, above), compared by walking them. So equality is by shape, however the
+tries were computed: two `range n` loops zip, and `expand (map (x -> x) lengths)` lines up
+with `expand lengths`. A parent hole (`Missing`) and an empty segment (`Node 0`) are
+different shapes, which is how `reduceGroups` gives a hole for one and `z` for the other.
+Combining loops from different spaces raises when they run. The implementation compares the
 subgraphs that compute the lengths first (their shapes and arguments), and compares the
 lengths themselves, during the loop, only where those differ.
 
@@ -147,7 +423,7 @@ Sixteen operations. The loop side has three that look at more than one path (`ex
 `reduceGroups`, `scan`) and one that connects spaces (`broadcast`); the sink side is an
 applicative of results.
 
-- **What each loop operation means** is defined in [Meaning](#meaning), holes and orders
+- **What each loop operation means** is defined in [The operations](#the-operations), holes and orders
   included. In short, a hole stays a hole through `map`, `filter` and `read`; `zipWith` and
   `broadcast` give a hole where either side has one; `expand` puts no segment under a hole;
   `scan` passes its accumulator past a hole; `reduceGroups` gives `z` for an empty segment
@@ -225,160 +501,6 @@ for (r = 0; r < nrows; r++) {
 Nesting goes deeper by `expand` of a child loop (a grandchild space) and `reduceGroups`
 twice.
 
-## Meaning
-
-Each operation, as Unison code on the [model](#tries-and-paths)'s types. This is a reference
-implementation: [numeric-loops.u](numeric-loops.u) typechecks against `@unison/base`, with the
-orders of `reduce` and `scan` (`reduceList`, `scanList`) and examples whose results are noted
-in the file, among them the [CSR example](#expand-and-reducegroups). Base's `mutable.Array`
-stands in for `MutablePrimitiveArray`.
-
-```unison
-Loop.run : Loop g a ->{g, Exception} (Nat, Tree (Optional a))
-Loop.run = cases Loop l -> l()
-
--- The leaves, in path order.
-Tree.leaves : Tree a ->{Exception} [a]
-Tree.leaves = cases
-  Tree.Missing  -> []
-  Tree.Leaf x   -> [x]
-  Tree.Node n g -> List.flatMap (i -> Tree.leaves (g i)) (List.range 0 n)
-
-Tree.map : (a ->{Exception} b) -> Tree a ->{Exception} Tree b
-Tree.map f = cases
-  Tree.Missing  -> Tree.Missing
-  Tree.Leaf x   -> Tree.Leaf (f x)
-  Tree.Node n g -> Tree.Node n (i -> Tree.map f (g i))
-
--- Two tries of the same shape, leaf by leaf.
-Tree.zipWith : (a ->{Exception} b ->{Exception} c) -> Tree a -> Tree b ->{Exception} Tree c
-Tree.zipWith f t u = match (t, u) with
-  (Tree.Leaf x, Tree.Leaf y)     -> Tree.Leaf (f x y)
-  (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> Tree.zipWith f (g i) (h i))
-  _                    -> Tree.Missing
-
--- The same paths: the same nodes, with leaves in the same places.
-Tree.sameShape : Tree a -> Tree b ->{Exception} Boolean
-Tree.sameShape t u = match (t, u) with
-  (Tree.Missing, Tree.Missing)   -> true
-  (Tree.Leaf _, Tree.Leaf _)     -> true
-  (Tree.Node n g, Tree.Node m h) -> Nat.eq n m && List.all (i -> Tree.sameShape (g i) (h i)) (List.range 0 n)
-  _                    -> false
-
--- Replace each subtree at the given level (0 is the root) by f of it.
-Tree.atLevel : Nat -> (Tree a ->{Exception} Tree b) -> Tree a ->{Exception} Tree b
-Tree.atLevel level f t =
-  if Nat.eq level 0 then f t
-  else match t with
-    Tree.Node n g -> Tree.Node n (i -> Tree.atLevel (level Nat.- 1) f (g i))
-    _        -> Tree.Missing
-
--- A space: a loop's depth and shape. Loops of the same space line up.
-sameSpace : (Nat, Tree a) -> (Nat, Tree b) ->{Exception} Boolean
-sameSpace = cases (d, t), (e, u) -> Nat.eq d e && Tree.sameShape t u
-
-loopFailure : Text -> Nat ->{Exception} x
-loopFailure msg depth = Exception.raise (Generic.failure msg depth)
-```
-
-```unison
-Tree.range : Nat -> Tree (Optional Nat)
-Tree.range k = Tree.Node k (i -> if Nat.lt i k then Tree.Leaf (Some i) else Tree.Missing)
-
-Loop.range : Nat -> Loop g Nat
-Loop.range n = Loop do (1, Tree.range n)
-
--- A segment under each slot holding a length, none under a hole.
-Loop.expand : Loop g Nat -> Loop g Nat
-Loop.expand l =
-  Loop do
-    (d, t) = Loop.run l
-    graft : Tree (Optional Nat) ->{Exception} Tree (Optional Nat)
-    graft = cases
-      Tree.Leaf (Some k) -> Tree.range k
-      Tree.Leaf None     -> Tree.Missing
-      Tree.Missing       -> Tree.Missing
-      Tree.Node n g      -> Tree.Node n (i -> graft (g i))
-    (Nat.increment d, graft t)
-
-Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
-Loop.read src l =
-  Loop do
-    (d, t) = Loop.run l
-    xs = mutable.Array.freeze src
-    (d, Tree.map (Optional.map (data.Array.read xs)) t)
-
-Loop.map : (a -> b) -> Loop g a -> Loop g b
-Loop.map f l =
-  Loop do
-    (d, t) = Loop.run l
-    (d, Tree.map (Optional.map f) t)
-
-Loop.filter : (a -> Boolean) -> Loop g a -> Loop g a
-Loop.filter keep l =
-  Loop do
-    (d, t) = Loop.run l
-    (d, Tree.map (Optional.filter keep) t)
-
-Loop.zipWith : (a -> b -> c) -> Loop g a -> Loop g b -> Loop g c
-Loop.zipWith f l m =
-  Loop do
-    (d, t) = Loop.run l
-    (e, u) = Loop.run m
-    if sameSpace (d, t) (e, u) then (d, Tree.zipWith (Optional.map2 f) t u)
-    else loopFailure "zipWith: different spaces" e
-
--- The parent of a child space: each segment's node becomes one leaf, a hole where the
--- parent had one (no segment).
-parentShape : Nat -> Tree a ->{Exception} Tree ()
-parentShape d = Tree.atLevel (d Nat.- 1) cases
-  Tree.Missing -> Tree.Leaf ()
-  _       -> Tree.Leaf ()
-
-Loop.broadcast : Loop g a -> Loop g b -> Loop g a
-Loop.broadcast l m =
-  Loop do
-    (d, t) = Loop.run l
-    (e, u) = Loop.run m
-    spread : Tree (Optional a) -> Tree (Optional b) ->{Exception} Tree (Optional a)
-    spread t u = match (t, u) with
-      (Tree.Leaf x, sub)        -> Tree.map (y -> Optional.map2 (v _ -> v) x y) sub
-      (Tree.Node n g, Tree.Node _ h) -> Tree.Node n (i -> spread (g i) (h i))
-      _                    -> Tree.Missing
-    if Nat.eq e (Nat.increment d) && sameSpace (d, t) (d, parentShape e u) then (e, spread t u)
-    else loopFailure "broadcast: not a child of the first loop's space" e
-
-Loop.reduceGroups : a -> (a -> a -> a) -> Loop g a -> Loop g a
-Loop.reduceGroups z f l =
-  Loop do
-    (d, t) = Loop.run l
-    group = cases
-      Tree.Missing -> Tree.Leaf None
-      seg     -> Tree.Leaf (Some (reduceList z f (List.map (Optional.getOrElse z) (Tree.leaves seg))))
-    if Nat.lt d 2 then loopFailure "reduceGroups: not a child space" d
-    else (d Nat.- 1, Tree.atLevel (d Nat.- 1) group t)
-
-Loop.scan : a -> (a -> a -> a) -> Loop g a -> Loop g a
-Loop.scan z f l =
-  Loop do
-    (d, t) = Loop.run l
-    segment = cases
-      Tree.Node k h ->
-        sums = scanList z f (List.map (Optional.getOrElse z) (Tree.leaves (Tree.Node k h)))
-        Tree.Node k (j -> Tree.map (Optional.map (_ -> List.unsafeAt j sums)) (h j))
-      other -> other
-    (d, Tree.atLevel (d Nat.- 1) segment t)
-```
-
-- **A sink takes the leaves in path order.** `Sink.reduce z g l` is
-  `reduceList z g (List.map (Optional.getOrElse z) (Tree.leaves t))`, where
-  `(_, t) = Loop.run l`.
-- **Sharing does not show:** a loop used twice is run twice against the same arrays, so it
-  gives the same slots.
-- **Which exception** is the one gap: the reference raises whichever failure its calls meet
-  first, where the compiled loop meets failures slot by slot. See
-  [Open questions](#open-questions).
-
 ## Derived operations
 
 Most combinators one would want are a line or two over the basis, and need nothing of
@@ -418,15 +540,16 @@ Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 ```
 
-With sinks, which the reference does not model:
+With sinks:
 
 ```unison
--- filter into an array
-Sink.write dst 0 (Loop.compact (Loop.filter p (Loop.fromArray src 0 n)))
+-- Filter into an array; returns how many were written.
+filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Sink g Nat
+filterInto keep dst src n = Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
--- several results in one pass
-mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l)
-                             (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+-- Several results in one pass.
+mean : Loop g Float -> Sink g Float
+mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 ```
 
 - **take and drop** by index are a `filter` on the index; on the occupied slots, the
@@ -562,7 +685,7 @@ are now.
 - **Which exception, when several slots fail.** The compiled loop raises at the first
   failing slot in path order (topological order within a slot), with a `Sink.write`
   from a child space partly done. That could be the definition, which the
-  [meaning](#meaning) would then have to model, or it could be left unspecified.
+  [meaning](#the-operations) would then have to model, or it could be left unspecified.
 - **Names.** `Sink` may collide with an existing type, as `Stream` did.
 - **A dedicated scalar source** for the unfold case, and whether a per-node fallback is
   worth its boundaries.
