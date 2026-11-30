@@ -73,6 +73,10 @@ MPA.Bits.count : MPA g Boolean -> Nat -> Nat ->{g, Exception} Nat
 
 ## Higher-order operations
 
+These are superseded by [loops](numeric-loops.md), which fuse across operations, and are to
+be removed ([loops-plan.md](numerics/loops-plan.md), L7). The orders of `reduce` and `scan`
+below stay: loops use them.
+
 ```unison
 -- dst[dOff + i] = f src[sOff + i]
 MPA.map : (a -> b) -> MPA g b -> Nat -> MPA g a -> Nat -> Nat ->{g, Exception} ()

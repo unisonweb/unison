@@ -150,38 +150,38 @@ Loop.scan z f l =
         Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
     Slots.mapSegments scanSeg (Loop.run l)
 
--- Sinks. A sink reads first and returns its writes as a second step; Sink.run does every
+-- Sinks. A sink reads first and returns its writes as a second step; Loop.Sink.run does every
 -- read, then every write, so reads see the arrays as they were before the run.
-type Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
+type Loop.Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
 
-Sink.run : Sink g r ->{g, Exception} r
-Sink.run = cases Sink s -> s() ()
+Loop.Sink.run : Loop.Sink g r ->{g, Exception} r
+Loop.Sink.run = cases Loop.Sink.Sink s -> s() ()
 
-Sink.pure : r -> Sink g r
-Sink.pure r = Sink do do r
+Loop.Sink.pure : r -> Loop.Sink g r
+Loop.Sink.pure r = Loop.Sink.Sink do do r
 
 -- Both sides read before either writes.
-Sink.map2 : (a -> b -> c) -> Sink g a -> Sink g b -> Sink g c
-Sink.map2 f a b =
+Loop.Sink.map2 : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map2 f a b =
   match (a, b) with
-    (Sink readA, Sink readB) ->
-      Sink do
+    (Loop.Sink.Sink readA, Loop.Sink.Sink readB) ->
+      Loop.Sink.Sink do
         writeA = readA()
         writeB = readB()
         do f writeA() writeB()
 
 -- Every slot, in reduce's order, with z in the holes.
-Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Sink g a
-Sink.reduce z f l =
-  Sink do
+Loop.Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
+Loop.Sink.reduce z f l =
+  Loop.Sink.Sink do
     r = reduceList z f (List.map (Optional.getOrElse z) (Slots.toList (Loop.run l)))
     do r
 
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. From a root the bounds
 -- are checked before anything is written; from a child space, writes stop where they fail.
-Sink.write : mutable.Array g a -> Nat -> Loop g d a -> Sink g Nat
-Sink.write dst off l =
-  Sink do
+Loop.Sink.write : mutable.Array g a -> Nat -> Loop g d a -> Loop.Sink g Nat
+Loop.Sink.write dst off l =
+  Loop.Sink.Sink do
     nest = Loop.run l
     slots = Slots.toList nest
     n = List.size slots
@@ -203,9 +203,9 @@ Sink.write dst off l =
         n
 
 -- A new array of the occupied slots, in order; new is one of the four constructors.
-Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Sink g (mutable.Array g a)
-Sink.collect new l =
-  Sink do
+Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Loop.Sink g (mutable.Array g a)
+Loop.Sink.collect new l =
+  Loop.Sink.Sink do
     xs = List.somes (Slots.toList (Loop.run l))
     do
       arr = new (List.size xs)
@@ -219,9 +219,9 @@ Sink.collect new l =
 
 -- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
 -- so a later duplicate wins. Every index is checked before anything is written.
-Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Sink g ()
-Sink.scatter dst idx vals =
-  Sink do
+Loop.Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop.Sink g ()
+Loop.Sink.scatter dst idx vals =
+  Loop.Sink.Sink do
     is = Loop.run idx
     vs = Loop.run vals
     if Slots.sameShape is vs then
@@ -238,9 +238,9 @@ Sink.scatter dst idx vals =
           go pairs
     else loopFailure "scatter: different spaces"
 
-Sink.collectBoxed : Loop g d a -> Sink g (data.Array a)
-Sink.collectBoxed l =
-  Sink do
+Loop.Sink.collectBoxed : Loop g d a -> Loop.Sink g (data.Array a)
+Loop.Sink.collectBoxed l =
+  Loop.Sink.Sink do
     xs = List.somes (Slots.toList (Loop.run l))
     do data.Array.fromList xs
 
@@ -292,26 +292,26 @@ Loop.csrTimes rowPtr vals cols x nrows =
   Loop.reduceNested -0.0 (Float.+) prods                    -- back to rows
 
 -- Filter into an array; returns how many were written.
-filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Sink g Nat
-filterInto keep dst src n = Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
+filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Loop.Sink g Nat
+filterInto keep dst src n = Loop.Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- Several results in one pass.
-mean : Loop g d Float -> Sink g Float
-mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+mean : Loop g d Float -> Loop.Sink g Float
+mean l = Loop.Sink.map2 (Float./) (Loop.Sink.reduce -0.0 (Float.+) l) (Loop.Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- The indices of the slots that pass, one child slot under each.
 Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 -- The index of the first smallest slot, or None if every slot is a hole.
-Sink.minIndex : Loop g d Nat -> Sink g (Optional Nat)
-Sink.minIndex l =
+Loop.Sink.minIndex : Loop g d Nat -> Loop.Sink g (Optional Nat)
+Loop.Sink.minIndex l =
   pick = cases
     None, b -> b
     a, None -> a
     Some (x, i), Some (y, j) -> if Nat.lt y x || (Nat.eq y x && Nat.lt j i) then Some (y, j) else Some (x, i)
   pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
-  Sink.map2 (r _ -> Optional.map at2 r) (Sink.reduce None pick pairs) (Sink.pure ())
+  Loop.Sink.map2 (r _ -> Optional.map at2 r) (Loop.Sink.reduce None pick pairs) (Loop.Sink.pure ())
 
 -- The order of reduce (numeric.md): vectors of 8, trees of them, then the lanes, then the
 -- last elements one at a time.
@@ -408,31 +408,31 @@ test.scan = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.expand (fro
 test.scanHoles = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3, 4])))
 test.mismatch = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 4))
 test.sameRoots = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 3))
-test.mean = catch do Scope.run do Sink.run (mean (fromList 0.0 [1.0, 2.0, 6.0]))
+test.mean = catch do Scope.run do Loop.Sink.run (mean (fromList 0.0 [1.0, 2.0, 6.0]))
 test.filterInto = catch do Scope.run do
   dst = Scope.arrayOf 0 4
-  n = Sink.run (filterInto (x -> Nat.gt x 2) dst (arrayOf 0 [1, 5, 2, 7]) 4)
+  n = Loop.Sink.run (filterInto (x -> Nat.gt x 2) dst (arrayOf 0 [1, 5, 2, 7]) 4)
   (n, data.Array.toList (mutable.Array.freeze dst))
 test.writeHoles = catch do Scope.run do
   dst = arrayOf 9 [9, 9, 9]
-  n = Sink.run (Sink.write dst 0 (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3])))
+  n = Loop.Sink.run (Loop.Sink.write dst 0 (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3])))
   (n, data.Array.toList (mutable.Array.freeze dst))
 test.writeBounds = catch do Scope.run do
   dst = arrayOf 9 [9, 9]
-  Sink.run (Sink.write dst 0 (fromList 0 [1, 2, 3]))
+  Loop.Sink.run (Loop.Sink.write dst 0 (fromList 0 [1, 2, 3]))
 test.collect = catch do Scope.run do
-  arr = Sink.run (Sink.collect (n -> Scope.arrayOf 0 n) (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
+  arr = Loop.Sink.run (Loop.Sink.collect (n -> Scope.arrayOf 0 n) (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
   data.Array.toList (mutable.Array.freeze arr)
 test.index = catch do Scope.run do toSlots (Loop.index (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
 test.positions = catch do Scope.run do toSlots (Loop.positions (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7]))
-test.minIndex = catch do Scope.run do Sink.run (Sink.minIndex (fromList 0 [5, 2, 7, 2]))
+test.minIndex = catch do Scope.run do Loop.Sink.run (Loop.Sink.minIndex (fromList 0 [5, 2, 7, 2]))
 test.scatter = catch do Scope.run do
   dst = arrayOf 0 [0, 0, 0]
-  Sink.run (Sink.scatter dst (fromList 0 [2, 0, 2]) (fromList 0 [10, 20, 30]))
+  Loop.Sink.run (Loop.Sink.scatter dst (fromList 0 [2, 0, 2]) (fromList 0 [10, 20, 30]))
   data.Array.toList (mutable.Array.freeze dst)
 test.scatterBounds = catch do Scope.run do
   dst = arrayOf 0 [0, 0, 0]
-  r = catch do Sink.run (Sink.scatter dst (fromList 0 [1, 5]) (fromList 0 [10, 20]))
+  r = catch do Loop.Sink.run (Loop.Sink.scatter dst (fromList 0 [1, 5]) (fromList 0 [10, 20]))
   (Either.isLeft r, data.Array.toList (mutable.Array.freeze dst))
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space

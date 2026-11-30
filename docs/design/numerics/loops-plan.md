@@ -38,15 +38,18 @@ are superseded.
 
 **Superseded:**
 
-- **The per-operation entry points** `lambdaMap`, `lambdaZipWith`, `lambdaZipWith3`,
-  `lambdaFilter` and `lambdaScatterWith`, and their kernel-or-lambda dispatch in
-  `Foreign/Function.hs`. Each of `MPA.map`, `zipWith`, `zipWith3`, `filter` and `scatterWith`
-  becomes a one-stage graph, run through the same runner (L7).
-- **The `Elementwise` loops** in `Lambda.hs` and their IR. The `Convolve` loop stays until
-  `convolve` is decided (see Open questions).
-
-`MPA.reduce` and `MPA.scan` keep their recognized kernels: a one-stage graph with a builtin
-combining function is that kernel.
+- **The higher-order builtins are removed:** `MPA.map`, `zipWith`, `zipWith3`, `filter`,
+  `scatterWith`, `foldLeft`, `reduce`, `scan` and `convolve`. Loops express each of them.
+  `foldLeft` and `convolve` need a left fold over segments, which the basis does not have yet
+  (see Open questions).
+- **With them go** their generic loops in `Builtin/Numeric.hs`, the per-operation entry
+  points (`lambdaMap`, `lambdaZipWith`, `lambdaZipWith3`, `lambdaFilter`,
+  `lambdaScatterWith`, `lambdaConvolve`) and their kernel-or-lambda dispatch in
+  `Foreign/Function.hs`, the `Elementwise` and `Convolve` loops in `Lambda.hs`, and the
+  call-site recognition of those operations.
+- **The recognized kernels stay.** A one-stage loop whose function is a recognized builtin
+  (`Loop.Sink.reduce -0.0 Float.+`, a `map` by `Float.* 2.0`) runs that kernel; the kernels
+  become one way a node is lowered.
 
 ## Principles
 
@@ -74,16 +77,16 @@ combining function is that kernel.
 
 ### L1: The builtins, and the generic path
 
-- **Types:** `Loop g d a`, `Sink g r`, and the phantom `Root` and `Nest d`, in
-  `parser-typechecker/src/Unison/Builtin.hs`. `Loop` and `Sink` are opaque runtime values.
+- **Types:** `Loop g d a`, `Loop.Sink g r`, and the phantom `Root` and `Nest d`, in
+  `parser-typechecker/src/Unison/Builtin.hs`. `Loop` and `Loop.Sink` are opaque runtime values.
 - **Nodes:** each of the 18 operations is a foreign function that allocates a node: a fresh
   id, the operation, its arguments (closures, arrays, child nodes). Nothing runs.
-- **The generic path materializes,** which is fine for a definition. `Sink.run` evaluates the
+- **The generic path materializes,** which is fine for a definition. `Loop.Sink.run` evaluates the
   graph node by node in topological order. Each node's slots are a boxed array of
   `Optional` values plus its shape (segment sizes, level by level); the structural work
   (`expand`, `broadcast`'s spread, compaction, shape checks) is Haskell over those arrays.
   The nodes that call user functions (`map`, `zipWith`, `filter`, `reduceNested`, `scan`,
-  `Sink.reduce`) are generic loops written as intermediate code, the way `MPA.map`'s is in
+  `Loop.Sink.reduce`) are generic loops written as intermediate code, the way `MPA.map`'s is in
   `Builtin/Numeric.hs`: a builtin that calls the closure once per slot and calls itself.
 - **Semantics to get right here,** since every later path copies them: reads before writes
   (copy an input that a `write` destination aliases away from its position), overlapping
@@ -163,12 +166,16 @@ does for a plan now.
 - **Done when** `minIndex`, `positions` and `zipWith3` compile with no tuple built, checked
   by the generator and by the IR.
 
-### L7: The existing operations as loops
+### L7: Removing the higher-order builtins
 
-- `MPA.map`, `zipWith`, `zipWith3`, `filter`, `scatterWith`, `compress` and `gather` become
-  one-stage graphs. The superseded entry points and the `Elementwise` loops are deleted.
-- **Done when** `numeric-arrays.md` passes unchanged and its benchmarks are no slower than
-  today's (2026-11-29 numbers).
+- **Rewrite their tests and benchmarks as loops:** the higher-order sections of
+  `numeric-arrays.md` and the rows of `numeric-benchmarks.md`, each as the loop that replaces
+  the builtin, with the same known answers.
+- **Then delete** the builtins, their generic loops, the entry points and the `Elementwise`
+  and `Convolve` loops (the list above). `foldLeft` and `convolve` go once the left fold is
+  in (see Open questions).
+- **Done when** the rewritten transcript gives the same answers, JIT off and on, and the
+  benchmarks are no slower than the builtins were (the 2026-11-29 numbers).
 
 ### L8: Speed and the rest
 
@@ -203,11 +210,10 @@ does for a plan now.
 
 ## Open questions
 
-- **`convolve`** folds left in kernel order (`b -> k -> a -> b`), which `reduceNested` (an
-  associative tree) does not express. Keep `MPA.convolve` as it is, or add a left fold over
-  segments to the basis.
+- **A left fold over segments,** `Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a
+  -> Loop g d b`, for `foldLeft` and `convolve`, which fold left in order with an
+  accumulator of another type. `reduceNested` combines in a tree and takes `a -> a -> a`, so
+  it cannot give their bits. A left fold is serial within a segment but parallel across
+  segments, which is how `convolve`'s kernel vectorizes now (across outputs).
 - **Which exception** when several slots fail: the first in path order, or unspecified
   (numeric-loops.md, Open questions). L1 must decide.
-- **Whether to remove** `MPA.map` and the other higher-order operations once they are one-stage
-  graphs, or keep them as conveniences.
-- **`Sink`'s name** may collide with an existing type.

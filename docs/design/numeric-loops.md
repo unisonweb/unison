@@ -282,29 +282,29 @@ Loop.index l = Loop do Slots.mapSegments (cases Seg n _ -> Seg n (i -> Some i)) 
 
 ### Sinks
 
-A sink reads first, and returns its writes as a second step. `Sink.run` does every read,
+A sink reads first, and returns its writes as a second step. `Loop.Sink.run` does every read,
 then every write, which is how every read sees the arrays as they were before the run:
 
 ```unison
-type Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
+type Loop.Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
 
-Sink.run : Sink g r ->{g, Exception} r
-Sink.run = cases Sink s -> s() ()
+Loop.Sink.run : Loop.Sink g r ->{g, Exception} r
+Loop.Sink.run = cases Loop.Sink.Sink s -> s() ()
 ```
 
-**`pure` and `map2`** make `Sink` an applicative. `map2` runs both sides' reads before either
+**`pure` and `map2`** make `Loop.Sink` an applicative. `map2` runs both sides' reads before either
 side's writes, and no sink's result feeds a loop of the same run:
 
 ```unison
-Sink.pure : r -> Sink g r
-Sink.pure r = Sink do do r
+Loop.Sink.pure : r -> Loop.Sink g r
+Loop.Sink.pure r = Loop.Sink.Sink do do r
 
 -- Both sides read before either writes.
-Sink.map2 : (a -> b -> c) -> Sink g a -> Sink g b -> Sink g c
-Sink.map2 f a b =
+Loop.Sink.map2 : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map2 f a b =
   match (a, b) with
-    (Sink readA, Sink readB) ->
-      Sink do
+    (Loop.Sink.Sink readA, Loop.Sink.Sink readB) ->
+      Loop.Sink.Sink do
         writeA = readA()
         writeB = readB()
         do f writeA() writeB()
@@ -314,9 +314,9 @@ Sink.map2 f a b =
 
 ```unison
 -- Every slot, in reduce's order, with z in the holes.
-Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Sink g a
-Sink.reduce z f l =
-  Sink do
+Loop.Sink.reduce : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
+Loop.Sink.reduce z f l =
+  Loop.Sink.Sink do
     r = reduceList z f (List.map (Optional.getOrElse z) (Slots.toList (Loop.run l)))
     do r
 ```
@@ -329,9 +329,9 @@ where they fail (see [Lengths and bounds](#lengths-and-bounds)):
 ```unison
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. From a root the bounds
 -- are checked before anything is written; from a child space, writes stop where they fail.
-Sink.write : mutable.Array g a -> Nat -> Loop g d a -> Sink g Nat
-Sink.write dst off l =
-  Sink do
+Loop.Sink.write : mutable.Array g a -> Nat -> Loop g d a -> Loop.Sink g Nat
+Loop.Sink.write dst off l =
+  Loop.Sink.Sink do
     nest = Loop.run l
     slots = Slots.toList nest
     n = List.size slots
@@ -360,9 +360,9 @@ is checked before anything is written:
 ```unison
 -- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
 -- so a later duplicate wins. Every index is checked before anything is written.
-Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Sink g ()
-Sink.scatter dst idx vals =
-  Sink do
+Loop.Sink.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop.Sink g ()
+Loop.Sink.scatter dst idx vals =
+  Loop.Sink.Sink do
     is = Loop.run idx
     vs = Loop.run vals
     if Slots.sameShape is vs then
@@ -386,9 +386,9 @@ it can make:
 
 ```unison
 -- A new array of the occupied slots, in order; new is one of the four constructors.
-Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Sink g (mutable.Array g a)
-Sink.collect new l =
-  Sink do
+Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Loop.Sink g (mutable.Array g a)
+Loop.Sink.collect new l =
+  Loop.Sink.Sink do
     xs = List.somes (Slots.toList (Loop.run l))
     do
       arr = new (List.size xs)
@@ -400,9 +400,9 @@ Sink.collect new l =
       go 0 xs
       arr
 
-Sink.collectBoxed : Loop g d a -> Sink g (data.Array a)
-Sink.collectBoxed l =
-  Sink do
+Loop.Sink.collectBoxed : Loop g d a -> Loop.Sink g (data.Array a)
+Loop.Sink.collectBoxed l =
+  Loop.Sink.Sink do
     xs = List.somes (Slots.toList (Loop.run l))
     do data.Array.fromList xs
 ```
@@ -443,7 +443,7 @@ differ.
 
 ```unison
 builtin type Loop g d a     -- a slot at each path of a space of depth d: an `a`, or a hole
-builtin type Sink g r       -- a result of running loops
+builtin type Loop.Sink g r  -- a result of running loops
 builtin type Root           -- the depth of a root space (a phantom type)
 builtin type Nest d         -- one level below a space of depth d
 
@@ -477,18 +477,19 @@ Loop.reduceNested : a -> (a -> a -> a) -> Loop g (Nest d) a -> Loop g d a
                     -- each segment combined into its parent's slot
 
 -- Sinks
-Sink.reduce       : a -> (a -> a -> a) -> Loop g d a -> Sink g a
-Sink.write        : MPA g a -> Nat -> Loop g d a -> Sink g Nat
-                    -- the slot at rank i goes to dst[dOff + i]; returns the number of slots
-Sink.collect      : (Nat ->{g} MPA g a) -> Loop g d a -> Sink g (MPA g a)
-                    -- a new array of the occupied slots, in order; the argument is one of
-                    -- the four constructors, e.g. MPA.Floats.new
-Sink.scatter      : MPA g a -> Loop g d Nat -> Loop g d a -> Sink g ()
-                    -- dst[i] = v at each path, in path order; indices checked first
-Sink.collectBoxed : Loop g d a -> Sink g (ImmutableArray a)
-Sink.pure         : r -> Sink g r
-Sink.map2         : (a -> b -> c) -> Sink g a -> Sink g b -> Sink g c
-Sink.run          : Sink g r ->{g, Exception} r
+Loop.Sink.reduce       : a -> (a -> a -> a) -> Loop g d a -> Loop.Sink g a
+Loop.Sink.write        : MPA g a -> Nat -> Loop g d a -> Loop.Sink g Nat
+                         -- the slot at rank i goes to dst[dOff + i]; returns the number
+                         -- of slots
+Loop.Sink.collect      : (Nat ->{g} MPA g a) -> Loop g d a -> Loop.Sink g (MPA g a)
+                         -- a new array of the occupied slots, in order; the argument is
+                         -- one of the four constructors, e.g. MPA.Floats.new
+Loop.Sink.scatter      : MPA g a -> Loop g d Nat -> Loop g d a -> Loop.Sink g ()
+                         -- dst[i] = v at each path, in path order; indices checked first
+Loop.Sink.collectBoxed : Loop g d a -> Loop.Sink g (ImmutableArray a)
+Loop.Sink.pure         : r -> Loop.Sink g r
+Loop.Sink.map2         : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.run          : Loop.Sink g r ->{g, Exception} r
 ```
 
 Eighteen operations. The loop side has three that look at more than one path (`expand`,
@@ -504,16 +505,16 @@ applicative of results.
   in the holes, in [`reduce`'s](numeric.md#the-order-of-reduce) and
   [`scan`'s](numeric.md#the-order-of-scan) orders. As for those, `z` should be an identity
   for `f`. The order is by path, so it is the same however the loop is scheduled.
-- **Sinks** walk the paths in order. `Sink.reduce` combines every slot in `reduce`'s order,
-  with `z` in the holes. `Sink.write` leaves the destination untouched at a hole;
-  `Sink.collect` skips holes.
+- **Sinks** walk the paths in order. `Loop.Sink.reduce` combines every slot in `reduce`'s order,
+  with `z` in the holes. `Loop.Sink.write` leaves the destination untouched at a hole;
+  `Loop.Sink.collect` skips holes.
 - **Lambdas are pure,** as in `numeric.md`, so nodes can be reordered and vectorized.
   Reading an array is effectful (`MPA.read` is `{g, Exception}`), which is why reading is a
   node, `read`, rather than something a lambda does, and why `range` and `expand` produce
   only indices.
-- **Two orders for a filtered reduction,** and the user picks: `Sink.reduce` of a filtered
+- **Two orders for a filtered reduction,** and the user picks: `Loop.Sink.reduce` of a filtered
   loop combines over its original paths with `z` in the holes, which vectorizes with one
-  select per vector; `Sink.reduce` of its compacted loop (below) combines over the occupied
+  select per vector; `Loop.Sink.reduce` of its compacted loop (below) combines over the occupied
   slots alone, which needs them gathered into a buffer first.
 - **The depth parameter** turns depth mistakes into type errors: `reduceNested` of a root,
   `broadcast` between levels that are not parent and child, and `zipWith` of loops of
@@ -529,7 +530,7 @@ applicative of results.
   and its child, made explicit. (A userland library could check spaces statically, the
   same way the `Scope` ability does.)
 - **Element types:** `Loop g a` takes any `a`; what is compiled depends on it (see
-  [What runs fast](#what-runs-fast)). `Sink.write` and `Sink.collect` need an `MPA`, so they
+  [What runs fast](#what-runs-fast)). `Loop.Sink.write` and `Loop.Sink.collect` need an `MPA`, so they
   take only the four primitives: `collect` takes the constructor because nothing else in the
   type could say so. Other types go to `collectBoxed`.
 
@@ -564,7 +565,7 @@ Loop.csrTimes rowPtr vals cols x nrows =
   prods = Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k))
   Loop.reduceNested -0.0 (Float.+) prods                    -- back to rows
 
-Sink.run (Sink.write out 0 (Loop.csrTimes rowPtr vals cols x nrows))
+Loop.Sink.run (Loop.Sink.write out 0 (Loop.csrTimes rowPtr vals cols x nrows))
 ```
 
 which compiles to the loop one would write by hand, with nothing materialized:
@@ -624,21 +625,22 @@ With sinks:
 
 ```unison
 -- Filter into an array; returns how many were written.
-filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Sink g Nat
-filterInto keep dst src n = Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
+filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Loop.Sink g Nat
+filterInto keep dst src n = Loop.Sink.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- Several results in one pass.
-mean : Loop g d Float -> Sink g Float
-mean l = Sink.map2 (Float./) (Sink.reduce -0.0 (Float.+) l) (Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+mean : Loop g d Float -> Loop.Sink g Float
+mean l = Loop.Sink.map2 (Float./) (Loop.Sink.reduce -0.0 (Float.+) l) (Loop.Sink.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 ```
 
 - **take and drop** by index are a `filter` on the index; on the occupied slots, the
   same after `compact`.
 - **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
-- **The existing operations** (`MPA.map`, `zipWith`, `zipWith3`, `filter`, `convolve`,
-  `reduce`, `scan`) are each a small loop over this basis, so they could share its compiler.
-  Whether to remove them is a separate decision.
+- **The higher-order builtins** of `numeric.md` (`MPA.map`, `zipWith`, `zipWith3`, `filter`,
+  `scatterWith`, `reduce`, `scan`) are each a small loop over this basis, and are removed in
+  favour of loops. `foldLeft` and `convolve` fold left, which needs one more operation (see
+  [Open questions](#open-questions)).
 
 ## The array operations
 
@@ -656,20 +658,20 @@ Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 -- The index of the first smallest slot, or None if every slot is a hole.
-Sink.minIndex : Loop g d Nat -> Sink g (Optional Nat)
-Sink.minIndex l =
+Loop.Sink.minIndex : Loop g d Nat -> Loop.Sink g (Optional Nat)
+Loop.Sink.minIndex l =
   pick = cases
     None, b -> b
     a, None -> a
     Some (x, i), Some (y, j) -> if Nat.lt y x || (Nat.eq y x && Nat.lt j i) then Some (y, j) else Some (x, i)
   pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
-  Sink.map2 (r _ -> Optional.map at2 r) (Sink.reduce None pick pairs) (Sink.pure ())
+  Loop.Sink.map2 (r _ -> Optional.map at2 r) (Loop.Sink.reduce None pick pairs) (Loop.Sink.pure ())
 ```
 
 `gather` is `read` with computed indices (`Loop.gather`, above).
 
 **A sink.** `scatter` cannot be derived, since `write` only writes by position, so it is
-`Sink.scatter`, in the basis.
+`Loop.Sink.scatter`, in the basis.
 
 **Not fused.** `sort` and `search.indices` need all of their input before they give any
 output, so a loop cannot run through them. They stay array operations: one run collects
@@ -688,10 +690,10 @@ A loop is a value, and sharing is a `let`:
 y   = Loop.map (x -> x Float.* 2.0) xs                      -- used three times
 pos = Loop.filter (v -> v Float.> 0.0) y
 d   = Loop.zipWith (Float.-) y (Loop.map Float.sqrt pos)
-Sink.run (Sink.map2 Tuple.pair (Sink.reduce -0.0 (Float.+) d) (Sink.collect MPA.Floats.new pos))
+Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.reduce -0.0 (Float.+) d) (Loop.Sink.collect MPA.Floats.new pos))
 ```
 
-- **Every combinator allocates a node with an identity.** `Sink.run` walks the graph back
+- **Every combinator allocates a node with an identity.** `Loop.Sink.run` walks the graph back
   from its sinks, merges nodes it reaches more than once, and orders them topologically.
   Each node is computed once per path.
 - **Fan-out** is a node used more than once, including by several sinks in one `run`: the
@@ -713,7 +715,7 @@ Sink.run (Sink.map2 Tuple.pair (Sink.reduce -0.0 (Float.+) d) (Sink.collect MPA.
 - **Two `write`s in one `run` whose destinations overlap raise,** before anything is
   written. The loop interleaves them, so no order of the two sinks would describe the
   result. This is `numeric.md`'s rule that a partial overlap raises.
-- **`Sink` is an applicative, not a monad.** `map2` runs both sides against the same heap,
+- **`Loop.Sink` is an applicative, not a monad.** `map2` runs both sides against the same heap,
   and no sink's result feeds a loop of the same `run`. That is what makes one pass possible,
   and why `x - mean` is two `run`s.
 
@@ -727,10 +729,10 @@ depends on what is known before it runs:
 - **A child space's length is the sum of its lengths,** known only by running the part of
   the graph that computes them, which may be most of it (the lengths of a `compact` are the
   survivors of its `filter`). So nothing runs it twice:
-  - **`Sink.collect`** owns its destination, so there is nothing to check. Where a bound is
+  - **`Loop.Sink.collect`** owns its destination, so there is nothing to check. Where a bound is
     known (a compaction, or any `expand` whose lengths are 0 or 1, is at most its parent's
     length) it allocates once; otherwise it grows by doubling.
-  - **`Sink.write` from a known-length space** checks the destination before the loop.
+  - **`Loop.Sink.write` from a known-length space** checks the destination before the loop.
     **From a child space** it writes until the destination is full, then raises, leaving
     what it wrote, as a loop of `MPA.write` would.
 - **Reads:** an index that is affine in a `range` (`off + i`, `i + d`) is checked once,
@@ -741,7 +743,7 @@ depends on what is known before it runs:
 
 ## Compiling
 
-`Sink.run` turns the graph into a *shape*: the nodes, their spaces, their edges, and each
+`Loop.Sink.run` turns the graph into a *shape*: the nodes, their spaces, their edges, and each
 lambda's plan (as for compiled lambdas today), with the literals and captured values taken
 out as arguments. Shapes are cached, so a loop is compiled once and shared by every graph of
 the same shape; under the JIT it is LLVM IR, compiled for the host CPU, as the fused loops
@@ -778,7 +780,7 @@ are now.
     this is the compress-store of `collect`.
 
   Both give the same bits, since every order is by slot.
-- **Where one loop is not enough:** a `Sink.reduce` or `reduceNested` of a compacted loop
+- **Where one loop is not enough:** a `Loop.Sink.reduce` or `reduceNested` of a compacted loop
   (the survivors' own tree) is computed through a buffer of survivors, in chunks. A
   reduction that feeds elementwise work (`x - mean`) is two `run`s, since it is a real
   dependency.
@@ -810,10 +812,13 @@ are now.
 
 ## Open questions
 
+- **A left fold over segments,** `Loop.foldNested : b -> (b -> a -> b) -> Loop g (Nest d) a
+  -> Loop g d b`, would express `numeric.md`'s `foldLeft` and `convolve`. Both fold left in
+  order, with an accumulator of another type, which `reduceNested`'s tree over `a -> a -> a`
+  cannot give. Serial within a segment, it is parallel across segments.
 - **Which exception, when several slots fail.** The compiled loop raises at the first
-  failing slot in path order (topological order within a slot), with a `Sink.write`
+  failing slot in path order (topological order within a slot), with a `Loop.Sink.write`
   from a child space partly done. That could be the definition, which the
   [meaning](#the-operations) would then have to model, or it could be left unspecified.
-- **Names.** `Sink` may collide with an existing type, as `Stream` did.
 - **A dedicated scalar source** for the unfold case, and whether a per-node fallback is
   worth its boundaries.
