@@ -332,6 +332,27 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
+-- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
+-- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
+Loop.slidingMean : Nat -> mutable.Array g Float -> Nat -> Nat -> Loop g (Nest Scalar) Float
+Loop.slidingMean w x off n =
+  i = Loop.range (n Nat.- w Nat.+ 1)                          -- the windows
+  j = Loop.expand (Loop.map (_ -> w) i)                       -- the taps of each
+  vs = Loop.read x (Loop.zipWith (s t -> off Nat.+ s Nat.+ t) (Loop.broadcast i j) j)
+  Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
+
+-- The sum of the window of w ending at each element, in one pass of O(n) work: a running
+-- sum of x[k] - x[k - w], with a hole for the first w - 1. For integers it equals the direct
+-- sums; for floats it does not, since it adds in another order and cancels.
+Loop.slidingSum : Nat -> mutable.Array g Int -> Nat -> Nat -> Loop g (Nest Scalar) Int
+Loop.slidingSum w x off n =
+  k = Loop.range n
+  enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
+  -- x[k - w], or 0 before the first window is full (the index read there is discarded)
+  leave = Loop.zipWith (t v -> if Nat.lt t w then +0 else v) k (Loop.read x (Loop.map (t -> off Nat.+ t Nat.- w) k))
+  sums = Loop.scan +0 (Int.+) (Loop.zipWith (Int.-) enter leave)
+  Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
+
 -- The indices of the slots that pass, one child slot under each.
 Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
@@ -492,6 +513,8 @@ test.twoWrites = catch do Scope.run do
   b = arrayOf 0 [0, 0]
   n = Loop.run (Loop.zipWith (Nat.+) (Loop.write a 0 (fromList 0 [1, 2])) (Loop.write b 0 (fromList 0 [3, 4])))
   (n, data.Array.toList (mutable.Array.freeze a), data.Array.toList (mutable.Array.freeze b))
+test.slidingMean = catch do Scope.run do toSlots (Loop.slidingMean 3 (arrayOf 0.0 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) 0 6)
+test.slidingSum = catch do Scope.run do toSlots (Loop.slidingSum 3 (arrayOf +0 [+1, +2, +3, +4, +5, +6]) 0 6)
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
 test.sameChildren = catch do Scope.run do
@@ -589,6 +612,10 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [1, 1, 2]
 > test.twoWrites
   -- Right (4, [1, 2], [3, 4])
+> test.slidingMean
+  -- Right [Some 2.0, Some 3.0, Some 4.0, Some 5.0]
+> test.slidingSum
+  -- Right [None, None, Some +6, Some +9, Some +12, Some +15]
 > test.nested
   -- Right [Some 1, Some 0]
 > test.reduceOrder

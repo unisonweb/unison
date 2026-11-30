@@ -655,6 +655,27 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
+
+-- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
+-- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
+Loop.slidingMean : Nat -> mutable.Array g Float -> Nat -> Nat -> Loop g (Nest Scalar) Float
+Loop.slidingMean w x off n =
+  i = Loop.range (n Nat.- w Nat.+ 1)                          -- the windows
+  j = Loop.expand (Loop.map (_ -> w) i)                       -- the taps of each
+  vs = Loop.read x (Loop.zipWith (s t -> off Nat.+ s Nat.+ t) (Loop.broadcast i j) j)
+  Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
+
+-- The sum of the window of w ending at each element, in one pass of O(n) work: a running
+-- sum of x[k] - x[k - w], with a hole for the first w - 1. For integers it equals the direct
+-- sums; for floats it does not, since it adds in another order and cancels.
+Loop.slidingSum : Nat -> mutable.Array g Int -> Nat -> Nat -> Loop g (Nest Scalar) Int
+Loop.slidingSum w x off n =
+  k = Loop.range n
+  enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
+  -- x[k - w], or 0 before the first window is full (the index read there is discarded)
+  leave = Loop.zipWith (t v -> if Nat.lt t w then +0 else v) k (Loop.read x (Loop.map (t -> off Nat.+ t Nat.- w) k))
+  sums = Loop.scan +0 (Int.+) (Loop.zipWith (Int.-) enter leave)
+  Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
 ```
 
 With writes and results. `mean` reduces any level; `centered` spreads a root's mean back over it, in one run of two walks:
@@ -678,6 +699,11 @@ centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
   same after `compact`.
 - **takeWhile, mapAccum, running state** are a `scan`, then a `map` or `filter`.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
+- **Windows** are segments: one root slot per window and a segment of its taps, reduced or
+  folded back (`slidingMean`), vectorized across windows as `convolve` is. That does `w`
+  steps per window, from cache. The running-sum form (`slidingSum`) does O(n) work in one
+  scan, and gives the same results for integers, but not for floats, where it adds in
+  another order and cancels.
 - **The higher-order builtins** of `numeric.md` (`MPA.map`, `zipWith`, `zipWith3`, `filter`,
   `scatterWith`, `foldLeft`, `reduce`, `scan`, `convolve`) are each a small loop over this
   basis (`convolve` above, `foldLeft` a `fold` of a root), and are removed in favour of loops.
