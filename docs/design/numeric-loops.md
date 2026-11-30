@@ -50,13 +50,14 @@ A loop puts a *slot* at each path of its space. A slot is occupied by a value, o
 A `Loop g a` denotes a space and a function from its paths to slots:
 
 ```unison
-type Space = Root Nat | Child Space (Map [Nat] Nat)
+type Space = Root Nat | Child Space [Optional Nat]
 type Loop g a = Loop ('{g, Exception} (Space, [Nat] ->{Exception} Optional a))
 ```
 
-- **A child holds its parent,** and the length of the segment under each parent path that
-  is not a hole. A parent hole is absent from the map; an empty segment maps to 0. Its set of
-  paths follows (`Space.paths` in the [reference](#meaning)).
+- **A child holds its parent,** and one entry per parent position, in order: the length of
+  the segment under it, or `None` for a parent hole. A parent's paths are ordered, so its
+  positions need no other name. The child's paths follow (`Space.paths` in the
+  [reference](#meaning)).
 - **The space depends on the arrays:** which paths an `expand` makes depends on the lengths
   it reads. So a loop is a computation that reads the arrays once, as they are when the
   `run` starts, and gives a space and a pure function. The function can still fail (an index
@@ -88,7 +89,7 @@ a write, a new array.
 ### Equal spaces
 
 Two roots of the same length are the same space, so two `range n` loops zip. Two children
-are the same space when their parents are and their maps are equal, so two `expand`s of
+are the same space when their parents are and their lengths are equal, so two `expand`s of
 equal lengths line up. Combining loops from different spaces raises when they run. The
 implementation checks node identity first, comparing lengths only where identities differ.
 
@@ -234,13 +235,6 @@ in the file, among them the [CSR example](#expand-and-reducegroups). Base's `mut
 stands in for `MutablePrimitiveArray`.
 
 ```unison
--- Equal spaces have the same paths and the same parents.
-Space.equals : Space -> Space -> Boolean
-Space.equals = cases
-  Root m, Root n -> Nat.eq m n
-  Child s a, Child t b -> Space.equals s t && Universal.eq (Map.toList a) (Map.toList b)
-  _, _ -> false
-
 Loop.run : Loop g a ->{g, Exception} (Space, [Nat] ->{Exception} Optional a)
 Loop.run = cases Loop l -> l()
 
@@ -248,11 +242,25 @@ Loop.run = cases Loop l -> l()
 Space.paths : Space -> [[Nat]]
 Space.paths = cases
   Root n -> List.map (i -> [i]) (List.range 0 n)
-  Child _ lengths -> List.flatMap (cases (p, k) -> segment p k) (Map.toList lengths)
+  Child parent lengths ->
+    List.zipWith (p l -> segment p (Optional.getOrElse 0 l)) (Space.paths parent) lengths
+      |> List.join
 
 -- The child paths under parent path p, whose segment has length k.
 segment : [Nat] -> Nat -> [[Nat]]
 segment p k = List.map (j -> p :+ j) (List.range 0 k)
+
+-- A path's place in its space's order.
+Space.rank : Space -> [Nat] -> Nat
+Space.rank s p = match s with
+  Root _ -> Path.last p
+  Child parent lengths ->
+    before = List.take (Space.rank parent (Path.parent p)) lengths
+    List.foldLeft (n l -> n Nat.+ Optional.getOrElse 0 l) 0 before Nat.+ Path.last p
+
+-- The length (or hole) under parent path p.
+lengthUnder : Space -> [Optional Nat] -> [Nat] -> Optional Nat
+lengthUnder parent lengths p = Optional.flatten (List.at (Space.rank parent p) lengths)
 
 Path.last : [Nat] -> Nat
 Path.last p = Optional.getOrBug "empty path" (List.last p)
@@ -272,12 +280,7 @@ Loop.expand : Loop g Nat -> Loop g Nat
 Loop.expand l =
   Loop do
     (s, f) = Loop.run l
-    lengths =
-      Space.paths s
-        |> List.flatMap (p -> match f p with
-          Some k -> [(p, k)]
-          None   -> [])
-        |> Map.fromList
+    lengths = List.map f (Space.paths s)
     (Child s lengths, p -> Some (Path.last p))
 
 Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
@@ -304,7 +307,7 @@ Loop.zipWith g l m =
   Loop do
     (s, f) = Loop.run l
     (t, h) = Loop.run m
-    if Space.equals s t then (s, p -> Optional.map2 g (f p) (h p))
+    if Universal.eq s t then (s, p -> Optional.map2 g (f p) (h p))
     else loopFailure "zipWith: different spaces" t
 
 Loop.broadcast : Loop g a -> Loop g b -> Loop g a
@@ -313,7 +316,7 @@ Loop.broadcast l m =
     (s, f) = Loop.run l
     (c, h) = Loop.run m
     match c with
-      Child parent _ | Space.equals parent s ->
+      Child parent _ | Universal.eq parent s ->
         (c, p -> Optional.map2 (x _ -> x) (f (Path.parent p)) (h p))
       _ -> loopFailure "broadcast: not a child of the first loop's space" c
 
@@ -324,7 +327,7 @@ Loop.reduceGroups z g l =
     match c with
       Child s lengths ->
         group p =
-          match Map.get p lengths with
+          match lengthUnder s lengths p with
             None   -> None
             Some k -> Some (reduceList z g (List.map (q -> Optional.getOrElse z (f q)) (segment p k)))
         (s, group)
@@ -336,9 +339,9 @@ Loop.scan z g l =
     (s, f) = Loop.run l
     siblings p = match s with
       Root n -> List.map (i -> [i]) (List.range 0 n)
-      Child _ lengths ->
+      Child parent lengths ->
         q = Path.parent p
-        segment q (Map.getOrElse 0 q lengths)
+        segment q (Optional.getOrElse 0 (lengthUnder parent lengths q))
     slot p = match f p with
       None   -> None
       Some _ -> List.at (Path.last p) (scanList z g (List.map (q -> Optional.getOrElse z (f q)) (siblings p)))

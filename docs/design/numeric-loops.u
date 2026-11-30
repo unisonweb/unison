@@ -3,21 +3,13 @@
 -- the results noted next to them. Base's mutable.Array stands in for
 -- MutablePrimitiveArray: the reads are the same.
 
--- A space: a root of n positions, or a child of a parent space, holding the length of the
--- segment under each parent path that is not a hole. A parent hole is absent; an empty
--- segment maps to 0.
-type Space = Root Nat | Child Space (Map [Nat] Nat)
+-- A space: a root of n positions, or a child of a parent space, holding one entry per
+-- parent position, in order: the length of the segment under it, or None for a parent hole.
+type Space = Root Nat | Child Space [Optional Nat]
 
 -- A loop reads the arrays once, as they are when the run starts, and gives its space and
 -- the slot at each path: a value, or a hole (None).
 type Loop g a = Loop ('{g, Exception} (Space, [Nat] ->{Exception} Optional a))
-
--- Equal spaces have the same paths and the same parents.
-Space.equals : Space -> Space -> Boolean
-Space.equals = cases
-  Root m, Root n -> Nat.eq m n
-  Child s a, Child t b -> Space.equals s t && Universal.eq (Map.toList a) (Map.toList b)
-  _, _ -> false
 
 Loop.run : Loop g a ->{g, Exception} (Space, [Nat] ->{Exception} Optional a)
 Loop.run = cases Loop l -> l()
@@ -26,11 +18,25 @@ Loop.run = cases Loop l -> l()
 Space.paths : Space -> [[Nat]]
 Space.paths = cases
   Root n -> List.map (i -> [i]) (List.range 0 n)
-  Child _ lengths -> List.flatMap (cases (p, k) -> segment p k) (Map.toList lengths)
+  Child parent lengths ->
+    List.zipWith (p l -> segment p (Optional.getOrElse 0 l)) (Space.paths parent) lengths
+      |> List.join
 
 -- The child paths under parent path p, whose segment has length k.
 segment : [Nat] -> Nat -> [[Nat]]
 segment p k = List.map (j -> p :+ j) (List.range 0 k)
+
+-- A path's place in its space's order.
+Space.rank : Space -> [Nat] -> Nat
+Space.rank s p = match s with
+  Root _ -> Path.last p
+  Child parent lengths ->
+    before = List.take (Space.rank parent (Path.parent p)) lengths
+    List.foldLeft (n l -> n Nat.+ Optional.getOrElse 0 l) 0 before Nat.+ Path.last p
+
+-- The length (or hole) under parent path p.
+lengthUnder : Space -> [Optional Nat] -> [Nat] -> Optional Nat
+lengthUnder parent lengths p = Optional.flatten (List.at (Space.rank parent p) lengths)
 
 Path.last : [Nat] -> Nat
 Path.last p = Optional.getOrBug "empty path" (List.last p)
@@ -48,12 +54,7 @@ Loop.expand : Loop g Nat -> Loop g Nat
 Loop.expand l =
   Loop do
     (s, f) = Loop.run l
-    lengths =
-      Space.paths s
-        |> List.flatMap (p -> match f p with
-          Some k -> [(p, k)]
-          None   -> [])
-        |> Map.fromList
+    lengths = List.map f (Space.paths s)
     (Child s lengths, p -> Some (Path.last p))
 
 Loop.read : mutable.Array g a -> Loop g Nat -> Loop g a
@@ -80,7 +81,7 @@ Loop.zipWith g l m =
   Loop do
     (s, f) = Loop.run l
     (t, h) = Loop.run m
-    if Space.equals s t then (s, p -> Optional.map2 g (f p) (h p))
+    if Universal.eq s t then (s, p -> Optional.map2 g (f p) (h p))
     else loopFailure "zipWith: different spaces" t
 
 Loop.broadcast : Loop g a -> Loop g b -> Loop g a
@@ -89,7 +90,7 @@ Loop.broadcast l m =
     (s, f) = Loop.run l
     (c, h) = Loop.run m
     match c with
-      Child parent _ | Space.equals parent s ->
+      Child parent _ | Universal.eq parent s ->
         (c, p -> Optional.map2 (x _ -> x) (f (Path.parent p)) (h p))
       _ -> loopFailure "broadcast: not a child of the first loop's space" c
 
@@ -100,7 +101,7 @@ Loop.reduceGroups z g l =
     match c with
       Child s lengths ->
         group p =
-          match Map.get p lengths with
+          match lengthUnder s lengths p with
             None   -> None
             Some k -> Some (reduceList z g (List.map (q -> Optional.getOrElse z (f q)) (segment p k)))
         (s, group)
@@ -112,9 +113,9 @@ Loop.scan z g l =
     (s, f) = Loop.run l
     siblings p = match s with
       Root n -> List.map (i -> [i]) (List.range 0 n)
-      Child _ lengths ->
+      Child parent lengths ->
         q = Path.parent p
-        segment q (Map.getOrElse 0 q lengths)
+        segment q (Optional.getOrElse 0 (lengthUnder parent lengths q))
     slot p = match f p with
       None   -> None
       Some _ -> List.at (Path.last p) (scanList z g (List.map (q -> Optional.getOrElse z (f q)) (siblings p)))
@@ -215,6 +216,11 @@ test.scan = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.expand (fro
 test.scanHoles = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3, 4])))
 test.mismatch = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 4))
 test.sameRoots = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 3))
+-- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
+test.nested = catch do Scope.run do
+  js = Loop.expand (fromList 0 [2, 1])
+  ks = Loop.expand (Loop.map Nat.increment js)
+  toSlots (Loop.reduceGroups 0 (Nat.+) (Loop.reduceGroups 0 (Nat.+) ks))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -237,6 +243,8 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Left (Failure (typeLink Generic) "zipWith: different spaces" (Any (Root 4)))
 > test.sameRoots
   -- Right [Some 0, Some 2, Some 4]
+> test.nested
+  -- Right [Some 1, Some 0]
 > test.reduceOrder
   -- true
 > test.scanOrder
