@@ -1,0 +1,213 @@
+# Loops: implementation plan
+
+How to build [numeric-loops.md](../numeric-loops.md) on top of what the numeric arrays work
+([plan.md](plan.md)) already built. The reference implementation,
+[numeric-loops.u](../numeric-loops.u), is the specification throughout: every path below is
+checked against it.
+
+## What happens to the existing work
+
+Loops generalize the compiled lambdas: a lambda fused inside one operation becomes a graph
+fused across operations. Most of the machinery carries over; the per-operation entry points
+are superseded.
+
+**Kept as it is:**
+
+- **The types and the basic operations** (`MPA`, `read`, `write`, `copyTo`, `freeze`, ...),
+  and the operations that take no function: `compress`, `gather`, sort, the index
+  operations, `Bits.count`.
+- **The kernel library** (`cbits/numeric/kernels.c`, its static copies per ISA level and the
+  JIT's copies). The interpreter's recognized builtins call it, and the C runner below
+  builds its passes from it.
+- **One list of expressions** (`ops.h`) for the kernels, `ops.c` and the vector templates, so
+  every path computes the same bits.
+- **The orders of `reduce` and `scan`** and their reference kernels.
+- **The JIT's plumbing:** asking for a loop on first sight of a shape, compiling it on the
+  compile thread under `on` and at once under `eager`, `Refused` and `Dropped`,
+  `UNISON_JIT_DISABLE`, and dumping the IR.
+
+**Generalized:**
+
+| Today | Becomes |
+| --- | --- |
+| The planner: a closure's MCode to a `Plan` of steps (`Lambda.plan`) | The same, per node of a graph, with tuples and selects added (L6) |
+| A plan's shape (`Elementwise n`, `Convolve`), cached in `Fused.hs` | A graph's shape: nodes, spaces, edges and each lambda's plan |
+| `loopIR`: one loop over vectors of eight, one plan | One loop per space, nested, with lane masks and sinks (L4, L5) |
+| `plan.c`: one plan's passes over blocks of 1,024 | A graph's passes over blocks (L3) |
+| The plan cache keyed by a lambda's code | Keyed by the graph's closures' code, so a `run` in a loop only binds arguments |
+
+**Superseded:**
+
+- **The per-operation entry points** `lambdaMap`, `lambdaZipWith`, `lambdaZipWith3`,
+  `lambdaFilter` and `lambdaScatterWith`, and their kernel-or-lambda dispatch in
+  `Foreign/Function.hs`. Each of `MPA.map`, `zipWith`, `zipWith3`, `filter` and `scatterWith`
+  becomes a one-stage graph, run through the same runner (L7).
+- **The `Elementwise` loops** in `Lambda.hs` and their IR. The `Convolve` loop stays until
+  `convolve` is decided (see Open questions).
+
+`MPA.reduce` and `MPA.scan` keep their recognized kernels: a one-stage graph with a builtin
+combining function is that kernel.
+
+## Principles
+
+- **The reference is the specification.** Each milestone adds a path that must give the
+  reference's slots, bit for bit, on its examples and on generated graphs.
+- **Every graph runs.** A graph the compiler cannot take (an unrecognized lambda, a boxed
+  element type, a shape not yet supported) runs the generic path. Speed comes in milestones;
+  meaning does not change.
+- **One graph, three runners:** generic (always), blocks in C (no JIT), one fused loop (JIT).
+  The last two are the same graph walk and the same shape, lowered differently.
+- **Root spaces first, nesting after.** Most of the speed is in flat pipelines; nesting is
+  where the design is newest.
+
+## Milestones
+
+### L0: Tests from the reference
+
+- **A transcript, `numeric-loops.md`,** with the reference's examples written against the
+  builtins, run with the JIT off and on, the outputs required to be the same and to equal
+  the reference's (in `scripts/proofs/transcripts.sh`, as for `numeric-arrays.md`).
+- **A graph generator** in the Haskell tests: random graphs over the basis (depths up to 3,
+  holes, empty segments, duplicate indices, checked operations that fail), run through every
+  available runner and compared slot by slot, and by the exception raised.
+- **Done when** the transcript and the generator run against the generic path (L1).
+
+### L1: The builtins, and the generic path
+
+- **Types:** `Loop g d a`, `Sink g r`, and the phantom `Root` and `Nest d`, in
+  `parser-typechecker/src/Unison/Builtin.hs`. `Loop` and `Sink` are opaque runtime values.
+- **Nodes:** each of the 18 operations is a foreign function that allocates a node: a fresh
+  id, the operation, its arguments (closures, arrays, child nodes). Nothing runs.
+- **The generic path materializes,** which is fine for a definition. `Sink.run` evaluates the
+  graph node by node in topological order. Each node's slots are a boxed array of
+  `Optional` values plus its shape (segment sizes, level by level); the structural work
+  (`expand`, `broadcast`'s spread, compaction, shape checks) is Haskell over those arrays.
+  The nodes that call user functions (`map`, `zipWith`, `filter`, `reduceNested`, `scan`,
+  `Sink.reduce`) are generic loops written as intermediate code, the way `MPA.map`'s is in
+  `Builtin/Numeric.hs`: a builtin that calls the closure once per slot and calls itself.
+- **Semantics to get right here,** since every later path copies them: reads before writes
+  (copy an input that a `write` destination aliases away from its position), overlapping
+  `write`s raise, bounds checked first from a root and partial from a child, `scatter`'s
+  indices checked first, which exception is raised (decide; see Open questions).
+- **Done when** L0's transcript gives the reference's results.
+
+### L2: Seeing the graph
+
+- **The walk:** from the sinks, merge nodes by id, order them topologically, give each node
+  its space (depth and a space id: roots by length, children by their `expand` node).
+- **The plans:** each lambda through the planner, as compiled lambdas do now. A node whose
+  lambda does not plan, or whose element type is not a primitive (after L6, a tuple of
+  primitives), sends the graph to the generic path.
+- **The shape:** the graph's structure and plans, with literals and captured values
+  numbered out as arguments, encoded as words (as `encode` does for a plan). Cached by the
+  identity of the closures' code, so a `run` in a loop skips the walk after the first time.
+  This removes most of today's 0.6 µs per call.
+- **Space checks:** equal ids pass at once; otherwise lengths are compared while running.
+
+### L3: Blocks in C, root spaces
+
+The runner without the JIT: the graph over blocks of 1,024 slots of one root space.
+
+- **Each node is a pass** over the block, from the kernel library: elementwise steps as
+  today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets.
+- **Holes** are a mask beside each value block; elementwise passes compute every lane, and
+  a checked step counts failures only in live lanes.
+- **Sinks:** `reduce` carries `numeric.md`'s accumulator across blocks (1,024 is a multiple
+  of 128, so the rounds line up), with `z` selected into holes; `write` a masked store;
+  `collect` a compress into a growing buffer, or one allocation when bounded; `scatter`
+  in order after its index check; `scan` carries its running value across blocks.
+- **Done when** every root-space graph from the generator gives the generic path's results,
+  and the benchmarks of today's single operations are no slower.
+
+### L4: The fused loop, root spaces
+
+The JIT's runner: one loop over vectors of eight, generated from the shape, as `loopIR`
+does for a plan now.
+
+- **A lane mask per vector,** cleared by `filter`, combined by `zipWith`.
+- **Checked operations** reduce `fail & mask`; a real failure stops at the start of its
+  vector and reruns it a lane at a time, for the exact error.
+- **Sinks:** `reduce` keeps the tree registers of `numeric.md`'s order (trees of up to 16
+  vectors, then the step down, then the lanes); `write` a masked store; `collect` a
+  compress-store (`vpcompressq` on AVX-512; on NEON a table lookup, or a popcount-advanced
+  store); `scatter` scalar, in order.
+- **Several sinks** in one loop, one accumulator each.
+- **Done when** the generator's root-space graphs agree with L3 at every ISA level, and the
+  benchmarks show a three-stage pipeline (`filter`, `map`, `reduce`) at about one stage's
+  cost.
+
+### L5: Nested spaces
+
+- **In C first:** a child space is walked segment by segment under its parent's slots, the
+  segment in blocks. `expand` turns lengths into segment bounds; `broadcast` holds the
+  parent's value for the segment; `reduceNested` reduces each segment in `reduce`'s order;
+  `scan` restarts per segment.
+- **Then the fused loop, long segments:** the parent loop scalar, the segment's loop over
+  vectors; a segment's reduction in registers; output offsets a running sum of lengths.
+- **Then short segments:** eight parents at once, inner step `k` live where the length
+  exceeds `k`, a prefix sum of lengths for compress-stores; chosen per vector of parents by
+  the sum of their lengths. Both strategies give the same bits, since the order is by path.
+- **Child-space bounds:** `collect` bounded by the parent's length where lengths are 0 or 1;
+  `write` from a child partial, as specified.
+- **Done when** the generator's nested graphs (depth up to 3) agree across the runners, and
+  the CSR example runs at about the speed of a hand-written C loop.
+
+### L6: The planner's new forms
+
+- **Tuples split into fields:** a lambda that builds a tuple, and a later node or combining
+  function that takes it apart, become one vector per field; a reduction over pairs keeps
+  one accumulator per field. A tuple that reaches a sink whole is built.
+- **A pure `if` as a select,** both branches computed, the condition choosing per lane; a
+  checked step in a branch counts failures only in the lanes that take it.
+- **`Optional` results** filtered on `isSome` as holes (optional).
+- **Done when** `minIndex`, `positions` and `zipWith3` compile with no tuple built, checked
+  by the generator and by the IR.
+
+### L7: The existing operations as loops
+
+- `MPA.map`, `zipWith`, `zipWith3`, `filter`, `scatterWith`, `compress` and `gather` become
+  one-stage graphs. The superseded entry points and the `Elementwise` loops are deleted.
+- **Done when** `numeric-arrays.md` passes unchanged and its benchmarks are no slower than
+  today's (2026-11-29 numbers).
+
+### L8: Speed and the rest
+
+- Per-call overhead on small arrays, measured against the shape cache.
+- The aliasing copy, done only where a `write` destination is read away from its position.
+- x86-64 runs (CI), SVE vector width, and the remaining items in [plan.md](plan.md)'s list
+  that loops make easier (call-site recognition becomes recognizing graphs).
+
+## Testing summary
+
+| Path | Checked against |
+| --- | --- |
+| Generic (L1) | The reference's examples, in `numeric-loops.md` |
+| Blocks in C (L3, L5) | The generic path, on generated graphs |
+| Fused loop (L4, L5) | Blocks in C, on generated graphs, at every ISA level |
+| Planner forms (L6) | The generic path, and the IR for tuples never built |
+| Existing operations (L7) | `numeric-arrays.md`, unchanged, JIT off and on |
+
+## Risks
+
+- **The generic path calls closures from a graph walk.** The existing generic loops are
+  intermediate code, one builtin per operation; a graph needs one per node kind, driven from
+  Haskell. If that is awkward, the generic path can be the reference itself, compiled into
+  the runtime, at the reference's speed.
+- **The fused loop's code size** grows with the graph; several sinks and nested spaces in one
+  function may need splitting. Shapes are cached, so compile time is paid once per shape.
+- **Reduce's tree order inside a fused loop** needs up to 16 vector registers per
+  reduction; several reductions in one loop may spill. The order is fixed, so spilling costs
+  speed, not bits.
+- **Short-segment vectorization** is new code with no counterpart today; it can be left for
+  last without blocking anything.
+
+## Open questions
+
+- **`convolve`** folds left in kernel order (`b -> k -> a -> b`), which `reduceNested` (an
+  associative tree) does not express. Keep `MPA.convolve` as it is, or add a left fold over
+  segments to the basis.
+- **Which exception** when several slots fail: the first in path order, or unspecified
+  (numeric-loops.md, Open questions). L1 must decide.
+- **Whether to remove** `MPA.map` and the other higher-order operations once they are one-stage
+  graphs, or keep them as conveniences.
+- **`Sink`'s name** may collide with an existing type.
