@@ -586,6 +586,18 @@ void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t 
 // hole, which has no segment); the segments are consecutive in the child
 // slots, in parent order.
 
+// The number of child slots under m parents, or -1 if more than cap.
+int64_t unison_numeric_loop_seg_total(const uint8_t *lens, int64_t m, int64_t cap) {
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  uint64_t t = 0;
+  for (int64_t i = 0; i < m; i++) {
+    if (l[i] > (uint64_t)cap) return -1;
+    t += l[i];
+    if (t > (uint64_t)cap) return -1;
+  }
+  return (int64_t)t;
+}
+
 // Each child slot's index in its segment; the number of child slots.
 int64_t unison_numeric_loop_seg_iota(uint8_t *dst, const uint8_t *lens, int64_t m) {
   uint64_t *o = (uint64_t *)(dst + 8);
@@ -604,6 +616,13 @@ void unison_numeric_loop_seg_broadcast(uint8_t *dst, const uint8_t *vals, int64_
   int64_t t = 0;
   for (int64_t i = 0; i < m; i++)
     for (uint64_t j = 0; j < l[i]; j++) o[t++] = v[i];
+}
+
+// t bits of src into dst from bit pos (a block's mask onto the end of a
+// longer one).
+void unison_numeric_loop_mask_put(uint8_t *dst, int64_t pos, const uint8_t *src, int64_t t) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  for (int64_t i = 0; i < t; i++) put_bit(o, pos + i, live(src, i));
 }
 
 // The child slots' mask: the child's own (cmask) where the parent's value

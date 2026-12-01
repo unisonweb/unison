@@ -167,6 +167,16 @@ are superseded.
   at 100,000, the same as a multiplication. A checked step in a branch that isn't taken
   still stops the compiled loop, and the blocks, which count failures only in the lanes
   that take the branch, carry on.
+- **Writes and collects from a child space, and `positions`** (2026-12-01): a `write`,
+  `collect` or `collectBoxed` whose values are in the child space under a root ran on
+  the generic path. Two things now. A result that reads a root node packed (the
+  reference's `compact`, which `positions` ends in: a child slot under each slot that
+  isn't a hole) reads the root node itself and leaves out its holes, so there is no
+  child space and the walk is a flat one, fused under the JIT: `positions` collected is
+  464 ps an element at 100,000, where a plain filter collected is 354. Any other child
+  space is taken by the walk in blocks (C): each block's child slots onto the end of a
+  stage that grows. A write from a child space that runs past its array's end is still
+  the generic path's, which writes what fits and raises.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -214,7 +224,7 @@ L0, L1 and L3 are done. By layer:
   908 ps against the builtin's 617 when last measured, which was before the benchmark's
   longer warm-up, so it is to measure again.
 - **Not in the walks at all** (generic path only): a `scatterWith` whose function has no
-  kernel; `positions` and any collect from a child space.
+  kernel; results from a space deeper than a root's child.
 - **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
   rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
   here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
@@ -251,9 +261,9 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-A suggested order: `positions` and collects from a child space; the rest of L6
-(tuple accumulators, `minIndex`); then the cache by shape for folds, collects and
-scatters. The nodes' cost is left as it is (decided 2026-12-01: not worth making
+The order (the user's, 2026-12-01): tuple accumulators in folds and scans (`fibs`); the
+cache by shape for folds, collects and scatters; the benchmark file's rows as loops; then
+deleting the builtins the loops replace. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
 `convolve`, first in this list before, were taken up on 2026-12-01.)
 

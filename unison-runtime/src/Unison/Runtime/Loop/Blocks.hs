@@ -218,7 +218,7 @@ forWrite depthOf scalar sink = prepare True Direct depthOf scalar [sink]
 -- fail once started, and staged otherwise. The number of slots, whether
 -- it is in the mode given, and the walk.
 prepare :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe (Word64, Bool, Prepared))
-prepare ifSafe mode0 depthOf scalar sinks = do
+prepare ifSafe mode0 depthOf scalar sinks0 = do
   frees <- newIORef []
   let release = readIORef frees >>= sequence_
   r <- try (go frees)
@@ -233,6 +233,17 @@ prepare ifSafe mode0 depthOf scalar sinks = do
        in pure (Just (n, asAsked, Prepared go' release recipe))
   where
     go frees = do
+      -- a result that reads a root node packed (the reference's @compact@:
+      -- a child slot under each slot that isn't a hole) reads the root
+      -- node, leaving out its holes: no child space
+      unpacked <- forM sinks0 \sk -> case nodeOp sk of
+        Write dst off x -> packedOf x <&> maybe (sk, False) (\l -> (Node (nodeId sk) (Write dst off l), True))
+        Collect new x -> packedOf x <&> maybe (sk, False) (\l -> (Node (nodeId sk) (Collect new l), False))
+        CollectBoxed x -> packedOf x <&> maybe (sk, False) (\l -> (Node (nodeId sk) (CollectBoxed l), False))
+        _ -> pure (sk, False)
+      let sinks = map fst unpacked
+          packed = IS.fromList [key sk | (sk, True) <- unpacked]
+          isPacked sk = IS.member (key sk) packed
       -- the nodes of the root space, each once, in topological order
       let roots = topo depthOf (concatMap (children . nodeOp) sinks)
       -- one root space, and the scalars it reads; at most one child space,
@@ -286,7 +297,7 @@ prepare ifSafe mode0 depthOf scalar sinks = do
             Fold _ _ x -> depthOf x == 2
             _ -> False
       info <- foldM compileNode IM.empty (zip [0 ..] roots)
-      let asAsked = not ifSafe || all (isafe . (info IM.!) . key) roots
+      let asAsked = (not ifSafe || all (isafe . (info IM.!) . key) roots) && IS.null packed
           mode = if asAsked then mode0 else Staged
       noDeps <- readIORef (fNoDeps flds)
       -- only the passes whose values something reads: a read at an offset
@@ -304,7 +315,8 @@ prepare ifSafe mode0 depthOf scalar sinks = do
           sinkUses = IM.fromListWith (+) [(key c, 1 :: Int) | sk <- sinks, c <- children (nodeOp sk)]
           retargeted sk = case (mode, nodeOp sk) of
             (Direct, Write _ _ c)
-              | inf <- info IM.! key c,
+              | not (isPacked sk),
+                inf <- info IM.! key c,
                 isJust (itarget inf),
                 not (iholes inf),
                 IM.findWithDefault 0 (key c) uses == 0,
@@ -370,7 +382,7 @@ prepare ifSafe mode0 depthOf scalar sinks = do
               unless (o >= 0 && o <= size && n <= size - o) refuse
             _ -> refuse
           pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
-        _ -> consumer flds mode (retargeted sk) encode scratch n parentHole info sk
+        _ -> consumer flds mode (retargeted sk) (isPacked sk) encode scratch n parentHole info (\nd -> depthOf nd == 2) (readIORef (ctxT ctx)) sk
       -- the slots of the block it did: all, but for a fused loop over
       -- long segments, which stops at a multiple of 128
       let run' vs' base m = case fused of
@@ -396,7 +408,7 @@ prepare ifSafe mode0 depthOf scalar sinks = do
       let lenIds = [nodeId s | Node _ (Expand s) <- roots, depthOf s == 0]
           recipe = case (fused, sinks) of
             (Just (_, outs, (fp, arrs, srcs)), [sk@(Node _ (Write _ _ c))])
-              | null views ->
+              | null views, IS.null packed ->
                   let rc direct mask = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct mask False lenIds [(i, wSrc w) | (i, w) <- slices])
                    in case outs of
                         [] | inPlace -> rc True False
@@ -759,8 +771,8 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
           m <- readIORef (ctxM ctx)
           BV la lo lm <- at vs x
           c_select (arrOf (ctxLens ctx)) (arrOf la) (i64 lo) (maskOf lm) 0 (i64 m)
-          t <- sum <$> mapM (\i -> fromIntegral <$> P.readWord (ctxLens ctx) i) [0 .. m - 1]
-          when (t > childCap) refuse
+          t <- fromIntegral <$> c_seg_total (arrOf (ctxLens ctx)) (i64 m) (i64 childCap)
+          when (t < 0) refuse
           _ <- c_seg_iota (arrOf out) (arrOf (ctxLens ctx)) (i64 m)
           writeIORef (ctxT ctx) t
           writeIORef (ctxMask ctx) lm
@@ -972,8 +984,71 @@ recognizeConvolve iota x f = case nodeOp x of
   _ -> pure Nothing
 
 -- | The consumer of a result.
-consumer :: Fields -> Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
-consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case op of
+consumer :: Fields -> Mode -> Bool -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> (Node Val -> Bool) -> IO Int -> Node Val -> IO Consumer
+consumer flds mode retarget packed encode scratch n parentHole info childOf childCount (Node _ op) = case op of
+  -- the slots that aren't holes, packed from the offset
+  Write dst off x | packed -> do
+    k <- P.kind dst
+    when (k == Bits) refuse
+    size <- P.size dst
+    let o = fromIntegral off
+    stage <- P.newUninit Nats n
+    count <- newIORef 0
+    let step vs _ m = do
+          BV xa xo xm <- at vs x
+          c <- readIORef count
+          j <- case xm of
+            Nothing -> m <$ copyWords stage c xa xo m
+            Just mk -> compressWords stage c mk 0 xa xo m
+          writeIORef count (c + j)
+    pure . Consumer step $ do
+      c <- readIORef count
+      -- (past the end, the generic path writes what fits and raises)
+      unless (o >= 0 && o <= size && c <= size - o) refuse
+      pure (RWrite (fromIntegral c) (copyWords dst o stage 0 c))
+  -- from the child space: every child slot in path order, a block's as
+  -- many as its parents' segments hold, so the stage grows. A write past
+  -- the destination's end is the generic path's, which writes what fits
+  -- and raises.
+  Write dst off x | childOf x -> do
+    k <- P.kind dst
+    when (k == Bits) refuse
+    size <- P.size dst
+    let o = fromIntegral off
+    stage <- newGrow Nats (max 64 n)
+    smask <- newGrow Bits (max 64 n)
+    total <- newIORef 0
+    let step vs _ _ = do
+          t <- childCount
+          BV xa xo xm <- at vs x
+          p' <- readIORef total
+          sv <- room stage p' (p' + t)
+          copyWords sv p' xa xo t
+          sm <- room smask p' (p' + t)
+          c_mask_put (arrOf sm) (i64 p') (maskOf xm) (i64 t)
+          writeIORef total (p' + t)
+    pure . Consumer step $ do
+      c <- readIORef total
+      unless (o >= 0 && o <= size && c <= size - o) refuse
+      sv <- room stage c c
+      sm <- room smask c c
+      pure (RWrite (fromIntegral c) (c_masked_copy (arrOf dst) (i64 o) (arrOf sv) 0 (arrOf sm) (i64 c)))
+  Collect _ x | childOf x -> do
+    buf <- newGrow Nats (max 64 n)
+    count <- newIORef 0
+    let step vs _ _ = do
+          t <- childCount
+          BV xa xo xm <- at vs x
+          c <- readIORef count
+          b <- room buf c (c + t)
+          k <- case xm of
+            Nothing -> t <$ copyWords b c xa xo t
+            Just mk -> compressWords b c mk 0 xa xo t
+          writeIORef count (c + k)
+    pure . Consumer step $ do
+      c <- readIORef count
+      b <- room buf c c
+      pure (RCollect b c)
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     e <- planned f
@@ -1080,7 +1155,8 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
   CollectBoxed x -> do
     tag <- maybe refuse pure (itag (get x))
     out <- newIORef []
-    let step vs _ m = do
+    let step vs _ m0 = do
+          m <- if childOf x then childCount else pure m0
           BV xa xo xm <- at vs x
           forM_ [0 .. m - 1] \i -> do
             ok <- case xm of
@@ -1143,6 +1219,40 @@ reduceOver f zw blk =
       let ok act = either (\Refused -> Nothing) Just <$> try act
       pure (Just (\v mk m -> maybe False (const True) <$> ok (step (BV v 0 mk) m), ok end, freeEncoded e))
     _ -> pure Nothing
+
+-- | @l@, when the node is @l@ packed: @broadcast l (expand (map (_ -> 1)
+-- l))@, a child slot under each slot of @l@ that isn't a hole.
+packedOf :: Node Val -> IO (Maybe (Node Val))
+packedOf nd = case nodeOp nd of
+  Broadcast l (Node _ (Expand (Node _ (Map one l'))))
+    | nodeId l == nodeId l' ->
+        lambda 1 one <&> \case
+          Just k | lamConst k == Just 1 -> Just l
+          _ -> Nothing
+  _ -> pure Nothing
+
+-- | An array that grows: its kind, the array, and its room.
+data Grow = Grow Kind (IORef MPrimArr) (IORef Int)
+
+newGrow :: Kind -> Int -> IO Grow
+newGrow k cap = Grow k <$> (newIORef =<< P.new k cap) <*> newIORef cap
+
+-- | The array with room for so many slots, the first @used@ kept.
+room :: Grow -> Int -> Int -> IO MPrimArr
+room (Grow k ref cap) used need = do
+  c <- readIORef cap
+  a <- readIORef ref
+  if need <= c
+    then pure a
+    else do
+      let c' = max need (2 * c)
+      b <- P.new k c'
+      if k == Bits
+        then forM_ [0 .. (used + 63) `div` 64 - 1] \w -> P.writeWord b w =<< P.readWord a w
+        else copyWords b 0 a 0 used
+      writeIORef ref b
+      writeIORef cap c'
+      pure b
 
 -- | Under the JIT, a fold's fused loop (Unison.Runtime.Loop.Fuse), for
 -- elements of so many fields (one or two).
@@ -1282,11 +1392,17 @@ foreign import ccall unsafe "unison_numeric_loop_gather"
 foreign import ccall unsafe "unison_numeric_loop_masked_copy"
   c_masked_copy :: Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> IO ()
 
+foreign import ccall unsafe "unison_numeric_loop_mask_put"
+  c_mask_put :: Arr -> Int64 -> Arr -> Int64 -> IO ()
+
 foreign import ccall unsafe "unison_numeric_loop_select"
   c_select :: Arr -> Arr -> Int64 -> Arr -> Word64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_loop_mask_and"
   c_mask_and :: Arr -> Arr -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_seg_total"
+  c_seg_total :: Arr -> Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_seg_iota"
   c_seg_iota :: Arr -> Arr -> Int64 -> IO Int64

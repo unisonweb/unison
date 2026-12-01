@@ -152,9 +152,10 @@ startGeneral root = do
       sinkOf nd = case nodeOp nd of
         Reduce _ _ x -> depthOf' x == 1
         Fold _ _ x -> depthOf' x == 1
-        Write _ _ x -> depthOf' x == 1
-        Collect _ x -> depthOf' x == 1
-        CollectBoxed x -> depthOf' x == 1
+        -- (from a root space, or the child space under one)
+        Write _ _ x -> depthOf' x `elem` [1, 2]
+        Collect _ x -> depthOf' x `elem` [1, 2]
+        CollectBoxed x -> depthOf' x `elem` [1, 2]
         Scatter _ _ i x -> depthOf' i == 1 && depthOf' x == 1
         _ -> False
   -- a write staged by a walk is not checked against the run's other

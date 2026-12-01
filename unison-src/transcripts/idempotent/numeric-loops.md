@@ -1594,6 +1594,77 @@ scratch/main> update
             )
 ```
 
+## Writes and collects from a child space
+
+A result can take its values from the child space under a root: every child slot in path
+order. `positions` (the indices of the elements that pass, each in a segment of one),
+segments of several slots with some filtered out, written into an array (a slot that is a
+hole keeps what the array had) and collected, and the elements that pass packed into an
+array, against their models at lengths on both sides of the blocks. Then a write that runs past the end of its array, which writes what
+fits and raises.
+
+``` unison :hide
+fromChild : Nat -> Boolean
+fromChild n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  arr = nats xs
+  keep x = Nat.lt (Nat.mod x 7) 3
+  src = Loop.fromArray arr 0 n
+  -- positions
+  ps = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.run (Loop.collect MutablePrimitiveArray.Nats.new (Loop.positions keep src))))
+  mp = List.foldLeft (acc i -> if keep (List.at! i xs) then acc :+ i else acc) [] (List.range 0 n)
+  -- segments of x mod 4 slots, each x + its index in the segment, the odd ones left out
+  j = Loop.expand (Loop.map (x -> Nat.mod x 4) src)
+  vs = Loop.filter (v -> Nat.eq (Nat.mod v 2) 0) (Loop.zipWith (Nat.+) (Loop.broadcast src j) j)
+  slots = List.foldLeft (acc x -> acc List.++ List.map (t -> x + t) (List.range 0 (Nat.mod x 4))) [] xs
+  boxed = ImmutableArray.toList (Loop.run (Loop.collectBoxed vs))
+  old = List.map (i -> i + 5000) (List.range 0 (List.size slots + 3))
+  d = nats old
+  c = Loop.run (Loop.write d 2 vs)
+  md = List.take 2 old List.++ List.map (i -> if Nat.eq (Nat.mod (List.at! i slots) 2) 0 then List.at! i slots else List.at! (i + 2) old) (List.range 0 (List.size slots)) List.++ List.drop (List.size slots + 2) old
+  -- the elements that pass, packed into an array from an offset
+  old2 = List.map (i -> i + 7000) (List.range 0 (n + 3))
+  d2 = nats old2
+  c2 = Loop.run (Loop.write d2 1 (Loop.compact (Loop.filter keep (Loop.map (x -> x + 1) src))))
+  passed = List.foldLeft (acc x -> if keep (x + 1) then acc :+ (x + 1) else acc) [] xs
+  m2 = List.take 1 old2 List.++ passed List.++ List.drop (1 + List.size passed) old2
+  (ps Universal.== mp)
+    && (MutablePrimitiveArray.toList d2 Universal.== m2) && Nat.eq c2 (List.size passed)
+    && (boxed Universal.== List.foldLeft (acc v -> if Nat.eq (Nat.mod v 2) 0 then acc :+ v else acc) [] slots)
+    && (MutablePrimitiveArray.toList d Universal.== md)
+    && Nat.eq c (List.size slots)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if fromChild n then bad else bad :+ n) [] [0, 1, 7, 64, 1023, 1024, 1025, 3000, 9000]
+> try do Scope.run do
+    d = nats [0, 0, 0, 0, 0]
+    r = try do Loop.run (Loop.write d 1 (Loop.replicate 2 (Loop.range 4)))
+    (r, MutablePrimitiveArray.toList d)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if fromChild n then bad else bad :+ n) [] [0, 1, 7, 64, 1023, 1024, 1025, 3000, 9000]
+          ⧩
+          Right []
+
+    2 | > try do Scope.run do
+          ⧩
+          Right
+            ( Left "Loop.write: array index out of bounds"
+            , [0, 0, 0, 1, 1]
+            )
+```
+
 ## The short way
 
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a
