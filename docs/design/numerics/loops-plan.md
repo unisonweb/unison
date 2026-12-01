@@ -69,6 +69,8 @@ are superseded.
 - **L0 and L1 are done** (2026-11-30). `numeric-loops.md` runs every example of the
   reference against the builtins, with the reference's results, JIT off and on. The graph
   generator is moved to L3, where there is a second runner to compare with.
+- **L3 is mostly done** (2026-11-30); see its section for what is left. L2's walk and walks
+  of a run are built into it; L2's shape cache is not yet (see L3, "Per-run cost").
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -152,6 +154,50 @@ The runner without the JIT: the graph over blocks of 1,024 slots of one root spa
   the last.
 - **Done when** every root-space graph from the generator gives the generic path's results,
   and the benchmarks of today's single operations are no slower.
+
+**As built** (`Unison.Runtime.Loop.Blocks`, the loop passes in `cbits/numeric/plan.c`):
+
+- **The runner is Haskell over C passes**, inside the generic path's coroutine, so a result
+  it can't take (a lambda that doesn't plan, values that aren't words, a deeper space, a
+  step that would fail, an index out of bounds) is computed by the generic path instead, and
+  the run still gives the reference's answer. Blocks are 4,096 slots.
+- **A walk** computes the results over one root space whose scalars are known: reduce, fold,
+  write, collect, collectBoxed. A reduction spread back into its own loop is an earlier walk.
+  Only the passes whose values something reads run: a read at `i + c` is a view of the array,
+  checked once, and reads no index.
+- **reduce** runs `numeric.md`'s order for any planned function (the tree by levels, each a
+  plan run on the even and odd vectors), with its own loop for `Float.+`, `Nat.+` and
+  `Int.+`. **scan** uses the kernels of `Float.+`, `Nat.+` and `Int.+`; any other function
+  goes to the generic path. **fold** and **scanLeft** are serial, one plan run per slot.
+- **Writes** are done in place when the walk can't fail once started (every read a slice, no
+  checked step) and the run doesn't read the array: that walk is deferred to the end of the
+  run, and a hole-free `map`, `zipWith` or `scan` that only it reads writes straight into the
+  destination. Other writes are staged and done with the run's other writes. Walks are off
+  when an array is written twice, so the generic path checks overlaps.
+- **Tests:** `numeric-loops.md` has random pipelines over a root space, checked against list
+  models at lengths around the blocks; it is run with the kernels off (every loop generic)
+  and with the JIT on, with the same output. The generator therefore lives in the transcript,
+  not in Haskell.
+
+**Benchmarks** (picoseconds per element, M6, JIT off, `numeric-benchmarks.md`'s method; the
+builtin, then the loop):
+
+| | 1,000 | 100,000 | 10,000,000 |
+| --- | --- | --- | --- |
+| reduce Float.+ | 251 / 1,677 | 64 / 90 | 81 / 84 |
+| map (x -> 2.0 * x + c) into an array | 1,195 / 3,103 | 264 / 312 | 278 / 388 |
+| zipWith (x y -> x * y + c) | 1,249 / 4,004 | 309 / 375 | 347 / 399 |
+| scan Float.+ | 404 / 1,915 | 191 / 224 | 189 / 214 |
+| filter (x -> x < c), collected | 2,319 / 3,272 | 1,494 / 1,554 | 1,671 / 1,579 |
+| filter, map, reduce | 3,214 / 4,871 | 1,491 / 1,725 | 1,554 / 1,748 |
+
+**Left:**
+
+- **Per-run cost:** about 1.5 to 2.5 µs per run (seeing the graph, planning each lambda,
+  allocating scratch), which dominates at 1,000 elements. L2's shape cache, keyed by the
+  closures' code, is the fix.
+- **The gap at large sizes,** 5 to 40% on `map` and `zipWith` into an array: to measure.
+- **scan by a planned function** that isn't a recognized builtin, and Boolean values.
 
 ### L4: The fused loop, root spaces
 

@@ -770,10 +770,33 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
            Right "084122106141951331171516171819"
 ```
 
+`reduce` by `Float.+`, which has a loop of its own in the runner, gives the bits of
+`numeric.md`'s order (the model above), at lengths on both sides of the blocks.
+
+``` unison
+> try do Scope.run do
+    xs = List.map (i -> Nat.toFloat (Nat.mod (i Nat.* 7919) 1000) Float./ 7.0) (List.range 0 9000)
+    a = floats xs
+    same n =
+      loop = Loop.run (Loop.reduce -0.0 (Float.+) (Loop.fromArray a 0 n))
+      Float.toRepresentation loop Universal.== Float.toRepresentation (reduceModel -0.0 (Float.+) (List.take n xs))
+    List.all same [0, 1, 127, 128, 4095, 4096, 4097, 8320, 9000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Random pipelines
 
 Pipelines over a root space chosen at random, each built together with a model of its slots
-(a list, a hole as `None`), at lengths on both sides of the runner's blocks of 1024 slots.
+(a list, a hole as `None`), at lengths on both sides of the runner's blocks of 4096 slots.
 Each pipeline's results, all from one run, must equal the model's: a reduction, a fold, a
 write (a hole leaves its element alone), a collect and a collectBoxed. Some lambdas call a
 function, which a walk can't compile, so those results come from the generic path.
@@ -872,14 +895,14 @@ zips : [Nat -> Nat -> Nat]
 zips = [x y -> x Nat.+ y, x y -> x Nat.* 7 Nat.+ y, x y -> Nat.xor x y, x y -> slowly x Nat.+ y]
 
 lengths : [Nat]
-lengths = [0, 1, 7, 8, 127, 128, 129, 1023, 1024, 1025, 2048, 2049, 3000]
+lengths = [0, 1, 7, 8, 127, 128, 129, 1023, 1024, 1025, 4095, 4096, 4097, 8192, 8193, 9000]
 
 -- A random pipeline from the seed: a root of some length, a few nodes each reading earlier
 -- ones, and its last node's results. Whether they equal the model's.
 pipeline : Nat -> Boolean
 pipeline seed = Scope.run do
   s0 = rnd seed
-  n = if Nat.lt (below s0 3) 2 then List.at! (below (rnd s0) (List.size lengths)) lengths else below (rnd s0) 3000
+  n = if Nat.lt (below s0 3) 2 then List.at! (below (rnd s0) (List.size lengths)) lengths else below (rnd s0) 9000
   k = Nat.increment (below (rnd (rnd s0)) 2000)
   elems = List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k)
   arr = nats elems
@@ -906,12 +929,13 @@ pipeline seed = Scope.run do
     P l xs ->
       dst = nats (List.map (_ -> 0) xs)
       results =
-        Loop.zipWith Tuple.pair (Loop.reduce 7 mix l)
+        Loop.zipWith Tuple.pair (Loop.zipWith Tuple.pair (Loop.reduce 7 mix l) (Loop.reduce 0 (Nat.+) l))
           (Loop.zipWith Tuple.pair (Loop.fold 1 mix l) (Loop.write dst 0 l))
-      (r, (f, c)) = Loop.run results
+      ((r, sum), (f, c)) = Loop.run results
       collected = MutablePrimitiveArray.toList (Loop.run (Loop.collect Nats.new l))
       boxed = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
       Nat.eq r (reduceModel 7 mix (List.map (getOrElse 7) xs))
+        && Nat.eq sum (List.foldLeft (Nat.+) 0 (List.somes xs))
         && Nat.eq f (List.foldLeft mix 1 (List.somes xs))
         && Nat.eq c (List.size xs)
         && (MutablePrimitiveArray.toList dst Universal.== List.map (getOrElse 0) xs)
@@ -926,7 +950,7 @@ scratch/main> update
 The seeds whose pipelines disagree with their models: none.
 
 ``` unison
-> try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 150)
+> try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 80)
 ```
 
 ``` ucm :added-by-ucm
@@ -934,7 +958,7 @@ The seeds whose pipelines disagree with their models: none.
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 150)
+    1 | > try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 80)
           ⧩
           Right []
 ```

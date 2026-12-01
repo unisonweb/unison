@@ -307,6 +307,8 @@ static int apply1(const int64_t *plan, void *sc, uint64_t x, uint64_t y, uint64_
   return 1;
 }
 
+#define TREE_WORDS 8192
+
 // Groups of g consecutive vectors of 8 (g a power of two) from src, each
 // combined by numeric.md's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
 // out gets nvec / g vectors. Each level pairs neighbouring vectors, so the
@@ -317,7 +319,12 @@ static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff
     memmove(out + 8, src + 8 + soff * 8, (size_t)nvec * 64);
     return 1;
   }
-  uint8_t *l = new_arr(nvec * 4), *r = new_arr(nvec * 4), *w = new_arr(nvec * 4);
+  // the first level's halves and result: thread-local for a walk's block,
+  // else allocated
+  static __thread uint64_t tl[3][TREE_WORDS + 1];
+  int big = nvec * 4 > TREE_WORDS;
+  uint8_t *l = big ? new_arr(nvec * 4) : (uint8_t *)tl[0], *r = big ? new_arr(nvec * 4) : (uint8_t *)tl[1],
+          *w = big ? new_arr(nvec * 4) : (uint8_t *)tl[2];
   int ok = l && r && w;
   const uint8_t *cur = src;
   int64_t coff = soff, v = nvec;
@@ -331,11 +338,50 @@ static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff
     g /= 2;
   }
   if (ok) memcpy(out + 8, w + 8, (size_t)v * 64);
-  free(l);
-  free(r);
-  free(w);
+  if (big) {
+    free(l);
+    free(r);
+    free(w);
+  }
   return ok;
 }
+
+// Whether the plan is x y -> x + y: 1 for Float.+, 2 for Nat.+ or Int.+,
+// else 0. Their rounds have loops of their own, the same order on 8 lanes.
+const char *unison_numeric_op_of(void *kernel);
+
+static int sum_plan(const int64_t *plan) {
+  if (plan[0] != 1 || plan[1] != STEP || plan[2] != 0) return 0;
+  const int64_t *st = plan + HDR_WORDS;
+  if (st[4] != 2 || st[5] != ARG || st[6] != 0 || st[7] != ARG || st[8] != 1) return 0;
+  const char *op = unison_numeric_op_of((void *)(intptr_t)st[1]);
+  if (!op) return 0;
+  if (strcmp(op, "add_f64") == 0) return 1;
+  if (strcmp(op, "add_u64") == 0) return 2;
+  return 0;
+}
+
+// 8 lanes, the same expression on each, in the order of the scalar loop
+typedef double f64x8 __attribute__((vector_size(64)));
+typedef uint64_t u64x8 __attribute__((vector_size(64)));
+
+#define SUM_ROUNDS(name, T, V) \
+  static inline V ld_##name(const T *p) { V v; memcpy(&v, p, 64); return v; } \
+  static void rounds_##name(T *acc, const T *x, int64_t rounds) { \
+    V a = ld_##name(acc); \
+    for (int64_t k = 0; k < rounds; k++) { \
+      const T *p = x + 128 * k; \
+      /* tree(2k, i) = tree(k, i) + tree(k, i + 8k), from pairs of vectors up */ \
+      V t2[8], t4[4], t8[2]; \
+      for (int j = 0; j < 8; j++) t2[j] = ld_##name(p + 16 * j) + ld_##name(p + 16 * j + 8); \
+      for (int j = 0; j < 4; j++) t4[j] = t2[2 * j] + t2[2 * j + 1]; \
+      for (int j = 0; j < 2; j++) t8[j] = t4[2 * j] + t4[2 * j + 1]; \
+      a = a + (t8[0] + t8[1]); \
+    } \
+    memcpy(acc, &a, 64); \
+  }
+SUM_ROUNDS(add_f64, double, f64x8)
+SUM_ROUNDS(add_u64, uint64_t, u64x8)
 
 // reduce's rounds over n elements of src (n a multiple of 128), into the
 // eight accumulators acc (an array of 8): acc = acc f tree(16) for each
@@ -344,6 +390,11 @@ int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, uint8_t
                                           int64_t soff, int64_t n) {
   int64_t rounds = n / 128;
   if (rounds == 0) return 1;
+  switch (sum_plan(plan)) {
+  case 1: rounds_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, rounds); return 1;
+  case 2: rounds_add_u64((uint64_t *)(acc + 8), (const uint64_t *)(src + 8) + soff, rounds); return 1;
+  default: break;
+  }
   uint8_t *t = new_arr(rounds * 8);
   if (!t) return 0;
   int ok = trees(plan, sc, src, soff, rounds * 16, 16, t);
