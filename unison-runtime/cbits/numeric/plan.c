@@ -383,6 +383,28 @@ typedef uint64_t u64x8 __attribute__((vector_size(64)));
 SUM_ROUNDS(add_f64, double, f64x8)
 SUM_ROUNDS(add_u64, uint64_t, u64x8)
 
+// The end of a sum: the step down, the lanes in their fixed tree, the rest
+// in order (as unison_numeric_loop_reduce_finish).
+#define SUM_FINISH(name, T, V) \
+  static void tree_##name(const T *p, int64_t k, V *out) { \
+    if (k == 1) { *out = ld_##name(p); return; } \
+    V l, r; \
+    tree_##name(p, k / 2, &l); \
+    tree_##name(p + 8 * (k / 2), k / 2, &r); \
+    *out = l + r; \
+  } \
+  static T finish_##name(T *acc, const T *x, int64_t n) { \
+    V a = ld_##name(acc), t; \
+    int64_t i = 0; \
+    for (int64_t k = 8; k >= 1; k /= 2) \
+      if (i + 8 * k <= n) { tree_##name(x + i, k, &t); a = a + t; i += 8 * k; } \
+    T s = ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7])); \
+    for (; i < n; i++) s = s + x[i]; \
+    return s; \
+  }
+SUM_FINISH(add_f64, double, f64x8)
+SUM_FINISH(add_u64, uint64_t, u64x8)
+
 // reduce's rounds over n elements of src (n a multiple of 128), into the
 // eight accumulators acc (an array of 8): acc = acc f tree(16) for each
 // round. 1, or 0 if a step refused.
@@ -409,6 +431,15 @@ int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, uint8_t
 // in *res; 1, or 0 if a step refused.
 int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t *acc, const uint8_t *src,
                                           int64_t soff, int64_t n, uint64_t *res) {
+  switch (sum_plan(plan)) {
+  case 1: {
+    double d = finish_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, n);
+    memcpy(res, &d, 8);
+    return 1;
+  }
+  case 2: *res = finish_add_u64((uint64_t *)(acc + 8), (const uint64_t *)(src + 8) + soff, n); return 1;
+  default: break;
+  }
   int64_t i = 0;
   uint8_t *t = new_arr(8);
   if (!t) return 0;

@@ -25,6 +25,8 @@ module Unison.Runtime.Loop.Blocks
     Mode (..),
     walk,
     directLength,
+    Prepared,
+    runPrepared,
     enabled,
     copyInto,
   )
@@ -120,7 +122,17 @@ data Consumer = Consumer (Vals -> Int -> Int -> IO ()) (IO Result)
 -- given by @scalar@ (a value or a hole; Nothing if not known); Nothing if
 -- it refuses.
 walk :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walk mode depthOf scalar sinks = walkWith False mode depthOf scalar sinks
+walk mode depthOf scalar sinks =
+  prepare False mode depthOf scalar sinks >>= \case
+    Nothing -> pure Nothing
+    Just (_, p) -> runPrepared p
+
+-- | A walk compiled and ready to run, holding its scratch until it has.
+newtype Prepared = Prepared (IO (Maybe [Result]))
+
+-- | Runs a prepared walk (once), then gives back its scratch.
+runPrepared :: Prepared -> IO (Maybe [Result])
+runPrepared (Prepared r) = r
 
 -- | How results write: 'Staged', to be done after every node, or
 -- 'Direct', into the destination as the walk goes. A direct write is for
@@ -131,19 +143,25 @@ data Mode = Staged | Direct
 -- | The number of slots a write writes, if a walk of it alone, writing
 -- directly, can't fail once its blocks start: every read of the space is
 -- a slice, checked before the first block, and no step is checked.
-directLength :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> Node Val -> IO (Maybe Word64)
-directLength depthOf scalar sink =
-  walkWith True Direct depthOf scalar [sink] <&> \case
-    Just [RWrite n _] -> Just n
-    _ -> Nothing
+-- The walk comes ready to run, at the end of the run.
+directLength :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> Node Val -> IO (Maybe (Word64, Prepared))
+directLength depthOf scalar sink = prepare True Direct depthOf scalar [sink]
 
-walkWith :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walkWith dry mode depthOf scalar sinks = do
+-- | Compiles a walk; with @safe@, only one that can't fail once started.
+-- The number of slots, and the walk.
+prepare :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe (Word64, Prepared))
+prepare safe mode depthOf scalar sinks = do
   frees <- newIORef []
-  r <- try (go frees) `finally` (readIORef frees >>= sequence_)
-  pure case r of
-    Left Refused -> Nothing
-    Right x -> Just x
+  let release = readIORef frees >>= sequence_
+  r <- try (go frees)
+  case r of
+    Left Refused -> Nothing <$ release
+    Right (n, blocks) ->
+      pure . Just . (n,) . Prepared $ do
+        res <- try blocks `finally` release
+        pure case res of
+          Left Refused -> Nothing
+          Right x -> Just x
   where
     go frees = do
       -- the nodes of the root space, each once, in topological order
@@ -170,8 +188,8 @@ walkWith dry mode depthOf scalar sinks = do
             modifyIORef' frees (freeEncoded e :)
             pure e
           blk = max 1 (min walkBlock n)
-          scratch k = P.new k blk
-      dead <- scratch Bits
+          scratch k = P.newUninit k blk
+      dead <- P.new Bits blk
       info <- foldM (\m (i, nd) -> (\inf -> IM.insert (key nd) inf m) <$> compile scalar encode scratch dead n m i nd) IM.empty (zip [0 ..] roots)
       -- only the passes whose values something reads: a read at an offset
       -- reads no index
@@ -204,14 +222,9 @@ walkWith dry mode depthOf scalar sinks = do
           passes = [(iidx inf, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
       vs <- newArray (max 1 (length roots)) (BV dead 0 Nothing)
       consumers <- forM sinks \sk -> consumer mode (retargeted sk) encode scratch n parentHole info sk
-      when dry $ do
+      when safe $
         unless (all (isafe . (info IM.!) . key) roots) refuse
-        unless (length sinks == 1) refuse
-      if dry
-        then case sinks of
-          [Node _ Write {}] -> pure [RWrite (fromIntegral n) (pure ())]
-          _ -> refuse
-        else do
+      pure . (fromIntegral n,) $ do
           let block base
                 | base >= n = pure ()
                 | otherwise = do
@@ -535,8 +548,8 @@ fold e c xa xo xm m outs = do
   pure c'
 
 run :: Encoded -> [Arg] -> MPrimArr -> Int -> Int -> IO ()
-run (Encoded prog sc) args out o m = do
-  r <- runEncoded prog sc args out o m
+run e args out o m = do
+  r <- runEncoded (encProg e) (encScratch e) args out o m
   when (r < m) refuse
 
 andMasks :: MPrimArr -> Maybe MPrimArr -> Maybe MPrimArr -> Int -> IO (Maybe MPrimArr)

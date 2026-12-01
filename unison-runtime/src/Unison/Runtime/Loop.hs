@@ -273,10 +273,10 @@ walkFor run sink = do
       if readHere then pure Nothing else io (Blocks.directLength depthOf0 lookup0 sink)
     _ -> pure Nothing
   case direct of
-    Just count -> do
+    Just (count, prepared) -> do
       io (modifyIORef' (memo run) (IM.insert (key sink) (scalarSlots (Just (NatVal count)))))
       let final =
-            io (Blocks.walk Blocks.Direct depthOf0 lookup0 [sink]) >>= \case
+            io (Blocks.runPrepared prepared) >>= \case
               Just _ -> pure ()
               -- not expected; the generic path's write joins the others
               Nothing -> () <$ evalOp run (nodeOp sink)

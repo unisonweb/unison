@@ -54,12 +54,15 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
-import Foreign.Marshal.Array (newArray, withArray)
-import Foreign.Marshal.Alloc (free)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IntMap.Strict qualified as IM
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
+import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
+import Foreign.Marshal.Array (pokeArray, withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPtr, ptrToIntPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64)
-import System.IO.Unsafe (unsafeDupablePerformIO)
+import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 import System.Info (arch)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
@@ -315,15 +318,52 @@ planAddConst (Plan [Step (Op2 _ z _) os] (OStep 0) TWord)
 planAddConst (Plan [] (OArg 0) TWord) = Just 0
 planAddConst _ = Nothing
 
--- | A plan as plan.c reads it, and a scratch for running it, which live
--- until 'freeEncoded'.
-data Encoded = Encoded {encProg :: !(Ptr Int64), encScratch :: !(Ptr ())}
+-- | A plan as plan.c reads it, and a scratch for running it, which are
+-- used until 'freeEncoded'. Scratch comes from a pool, back to which
+-- 'freeEncoded' gives it; one never given back is freed by the garbage
+-- collector, as is the plan.
+data Encoded = Encoded
+  { encProg :: !(Ptr Int64),
+    encScratch :: !(Ptr ()),
+    encProgFP :: !(ForeignPtr Int64),
+    encScratchFP :: !(ForeignPtr ()),
+    encSteps :: !Int
+  }
 
 newEncoded :: Plan -> IO Encoded
-newEncoded p@(Plan ss _ _) = Encoded <$> newArray (encode p) <*> c_plan_scratch (fromIntegral (length ss))
+newEncoded p@(Plan ss _ _) = do
+  let ws = encode p
+      k = length ss
+  prog <- mallocForeignPtrArray (length ws)
+  withForeignPtr prog \q -> pokeArray q ws
+  sc <- takeScratch k
+  pure (Encoded (unsafeForeignPtrToPtr prog) (unsafeForeignPtrToPtr sc) prog sc k)
 
 freeEncoded :: Encoded -> IO ()
-freeEncoded (Encoded prog sc) = free prog >> c_plan_scratch_free sc
+freeEncoded e = do
+  putScratch (encSteps e) (encScratchFP e)
+  touchForeignPtr (encProgFP e)
+
+-- | Plan scratch not in use, by number of steps.
+scratchPool :: IORef (IM.IntMap [ForeignPtr ()])
+scratchPool = unsafePerformIO (newIORef IM.empty)
+{-# NOINLINE scratchPool #-}
+
+takeScratch :: Int -> IO (ForeignPtr ())
+takeScratch k =
+  atomicModifyIORef' scratchPool (\m -> case IM.lookup k m of
+    Just (s : rest) -> (IM.insert k rest m, Just s)
+    _ -> (m, Nothing)) >>= \case
+    Just s -> pure s
+    Nothing -> newForeignPtr p_plan_scratch_free =<< c_plan_scratch (fromIntegral k)
+
+putScratch :: Int -> ForeignPtr () -> IO ()
+putScratch k s = atomicModifyIORef' scratchPool \m ->
+  let have = IM.findWithDefault [] k m
+   in (if length have < 16 then IM.insert k (s : have) m else m, ())
+
+foreign import ccall unsafe "&unison_numeric_plan_scratch_free"
+  p_plan_scratch_free :: FunPtr (Ptr () -> IO ())
 
 -- | Elements per block: the intermediates of a block stay in the first
 -- level cache. (cbits/numeric/plan.c's BLOCK.)

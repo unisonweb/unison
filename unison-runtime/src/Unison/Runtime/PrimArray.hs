@@ -25,6 +25,7 @@ module Unison.Runtime.PrimArray
     kindFromCode,
     sizeInWords,
     new,
+    newUninit,
     kind,
     size,
     ikind,
@@ -85,6 +86,14 @@ new k n = do
   let bytes = 8 * (1 + sizeInWords k n)
   arr <- newByteArray bytes
   setByteArray arr 0 (1 + sizeInWords k n) (0 :: Word64)
+  writeByteArray arr 0 (header k n)
+  pure (MPrimArr arr)
+
+-- | An array whose elements are not set: scratch that is written before
+-- it is read.
+newUninit :: Kind -> Int -> IO MPrimArr
+newUninit k n = do
+  arr <- newByteArray (8 * (1 + sizeInWords k n))
   writeByteArray arr 0 (header k n)
   pure (MPrimArr arr)
 

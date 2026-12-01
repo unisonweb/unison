@@ -184,18 +184,19 @@ builtin, then the loop):
 
 | | 1,000 | 100,000 | 10,000,000 |
 | --- | --- | --- | --- |
-| reduce Float.+ | 251 / 1,677 | 64 / 90 | 81 / 84 |
-| map (x -> 2.0 * x + c) into an array | 1,195 / 3,103 | 264 / 312 | 278 / 388 |
-| zipWith (x y -> x * y + c) | 1,249 / 4,004 | 309 / 375 | 347 / 399 |
-| scan Float.+ | 404 / 1,915 | 191 / 224 | 189 / 214 |
-| filter (x -> x < c), collected | 2,319 / 3,272 | 1,494 / 1,554 | 1,671 / 1,579 |
-| filter, map, reduce | 3,214 / 4,871 | 1,491 / 1,725 | 1,554 / 1,748 |
+| reduce Float.+ | 254 / 1,127 | 64 / 83 | 81 / 84 |
+| map (x -> 2.0 * x + c) into an array | 1,215 / 1,632 | 259 / 289 | 278 / 388 |
+| zipWith (x y -> x * y + c) | 1,284 / 2,135 | 316 / 348 | 347 / 399 |
+| scan Float.+ | 390 / 1,222 | 191 / 210 | 189 / 214 |
+| filter (x -> x < c), collected | 2,320 / 2,934 | 1,471 / 1,549 | 1,671 / 1,579 |
+| filter, map, reduce | 3,208 / 3,781 | 1,488 / 1,732 | 1,554 / 1,748 |
 
 **Left:**
 
-- **Per-run cost:** about 1.5 to 2.5 µs per run (seeing the graph, planning each lambda,
-  allocating scratch), which dominates at 1,000 elements. L2's shape cache, keyed by the
-  closures' code, is the fix.
+- **Per-run cost:** about 0.4 to 0.9 µs per run, after pooling plan scratch, not zeroing
+  block scratch, compiling a write in place once, and a C loop for the end of a sum. What is
+  left is spread over seeing the graph and the run's bookkeeping; L2's shape cache, keyed by
+  the closures' code, would skip most of it.
 - **The gap at large sizes,** 5 to 40% on `map` and `zipWith` into an array: to measure.
 - **scan by a planned function** that isn't a recognized builtin, and Boolean values.
 
