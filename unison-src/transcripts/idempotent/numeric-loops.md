@@ -1490,6 +1490,79 @@ run and writing nothing; then the destination as the array read, which is anothe
            Right true
 ```
 
+## Scatters of computed indices and values
+
+A `scatterWith` whose indices and values are computed (a histogram of bins worked out from
+the elements) against its model, at lengths on both sides of the blocks: by `Nat.+`, and
+plain `scatter` (the last value at an index stays), with some pairs filtered out. Then the
+destination as the array the bins are read from, and an index out of bounds, which raises
+and writes nothing.
+
+``` unison :hide
+scattered : Nat -> Boolean
+scattered n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  arr = nats xs
+  old = List.map (i -> i * 3) (List.range 0 16)
+  bin x = Nat.mod x 16
+  keep x = Nat.neq (Nat.mod x 5) 0
+  put f acc p = match p with
+    (i, v) -> List.take i acc List.++ [f (List.at! i acc) v] List.++ List.drop (i + 1) acc
+  -- a histogram
+  h1 = nats old
+  src = Loop.fromArray arr 0 n
+  _ = Loop.run (Loop.scatterWith (Nat.+) h1 (Loop.map bin src) (Loop.map (x -> x * 2) src))
+  m1 = List.foldLeft (put (Nat.+)) old (List.map (x -> (bin x, x * 2)) xs)
+  -- some pairs left out
+  h2 = nats old
+  kept = Loop.filter keep src
+  _ = Loop.run (Loop.scatterWith (Nat.+) h2 (Loop.map bin kept) (Loop.map (x -> x + 1) src))
+  m2 = List.foldLeft (acc x -> if keep x then put (Nat.+) acc (bin x, x + 1) else acc) old xs
+  -- plain scatter: the last value at an index stays
+  h3 = nats old
+  _ = Loop.run (Loop.scatter h3 (Loop.map bin src) (Loop.map (x -> x + 7) src))
+  m3 = List.foldLeft (put (_ v -> v)) old (List.map (x -> (bin x, x + 7)) xs)
+  (MutablePrimitiveArray.toList h1 Universal.== m1)
+    && (MutablePrimitiveArray.toList h2 Universal.== m2)
+    && (MutablePrimitiveArray.toList h3 Universal.== m3)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if scattered n then bad else bad :+ n) [] [0, 1, 7, 64, 127, 128, 1000, 4095, 4096, 4100, 9000]
+> try do Scope.run do
+    use Nat + *
+    -- the bins are read from the array the counts go into: every read comes first
+    a = nats [3, 1, 3, 0, 2, 3]
+    _ = Loop.run (Loop.scatterWith (Nat.+) a (Loop.map (x -> Nat.mod x 4) (Loop.fromArray a 0 6)) (Loop.map (_ -> 10) (Loop.range 6)))
+    -- an index past the end: nothing is written
+    b = nats [1, 2, 3, 4]
+    r = try do Loop.run (Loop.scatterWith (Nat.+) b (Loop.map (x -> x * 2) (Loop.fromArray b 0 4)) (Loop.map (_ -> 1) (Loop.range 4)))
+    (MutablePrimitiveArray.toList a, r, MutablePrimitiveArray.toList b)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if scattered n then bad else bad :+ n) [] [0, 1, 7, 64, 127, 128, 1000, 4095, 4096, 4100, 9000]
+          ⧩
+          Right []
+
+    2 | > try do Scope.run do
+          ⧩
+          Right
+            ( [13, 11, 13, 30, 2, 3]
+            , Left "Loop.scatterWith: array index out of bounds"
+            , [1, 2, 3, 4]
+            )
+```
+
 ## The short way
 
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a

@@ -155,6 +155,7 @@ startGeneral root = do
         Write _ _ x -> depthOf' x == 1
         Collect _ x -> depthOf' x == 1
         CollectBoxed x -> depthOf' x == 1
+        Scatter _ _ i x -> depthOf' i == 1 && depthOf' x == 1
         _ -> False
   -- a write staged by a walk is not checked against the run's other
   -- writes, so walks are off when an array is written twice
@@ -319,7 +320,7 @@ batchFor run sink = do
   let ready s = not (IM.member (key s) done) && all (\i -> IM.member (key i) done) (scalarInputs run s)
       lengthOf s = [scalarOf (done IM.! key e) | Node _ (Expand e) <- concatMap (graph . id) (children (nodeOp s)), IM.member (key e) done, depths run IM.! key e == 0]
       ours = lengthOf sink
-      isWrite s = case nodeOp s of Write {} -> True; _ -> False
+      isWrite s = case nodeOp s of Write {} -> True; Scatter {} -> True; _ -> False
   pure (sink : [s | s <- sinks run, key s /= key sink, not (isWrite s), ready s, lengthOf s == ours])
 
 walkStaged :: Run -> Node Val -> M Bool
@@ -352,6 +353,9 @@ record run nd r = do
     (Write dst _ _, Blocks.RWrite count w) -> do
       addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just (NatVal count)))
+    (Scatter _ dst _ _, Blocks.RWrite _ w) -> do
+      addWrite run dst IS.empty (io w)
+      pure (scalarSlots (Just unitVal))
     (Collect new _, Blocks.RCollect buf count) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of

@@ -67,7 +67,8 @@ import Unison.Runtime.Loop.Nest (fuseNested, nestedParts, runNested)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, map_copy, recognize, scanAddF64, scanAddU64)
+import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, kernelScatterWith, map_copy, recognize, scanAddF64, scanAddU64)
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.PrimArray.Lambda
   ( Arg (..),
     Encoded (..),
@@ -77,6 +78,7 @@ import Unison.Runtime.PrimArray.Lambda
     kernelsOn,
     lambda,
     lambdaShaped,
+    lambdaScatterWith,
     ArgShape (..),
     lamPassthrough,
     lamConst,
@@ -1040,6 +1042,41 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
             Just mk -> compressWords buf c mk 0 xa xo m
           writeIORef count (c + k)
     pure . Consumer step $ RCollect buf <$> readIORef count
+  -- the live pairs of index and value, packed and their indices checked
+  -- block by block, then the builtin scatterWith's kernel over them all,
+  -- with the run's other writes: values at one index combine in order
+  Scatter f dst ix xs -> do
+    dk <- P.kind dst
+    when (dk == Bits) refuse
+    size <- P.size dst
+    -- whether there is a kernel for the function on this kind: asked with
+    -- no elements
+    none <- P.new dk 0
+    noIx <- P.new Nats 0
+    let kernel src idx k =
+          kernelScatterWith f dst 0 src 0 idx 0 k >>= \case
+            True -> pure True
+            False -> lambdaScatterWith f dst 0 src 0 idx 0 k
+    ready <- kernel none noIx 0
+    unless ready refuse
+    si <- P.newUninit Nats n
+    sv <- P.newUninit dk n
+    mk <- scratch Bits
+    count <- newIORef 0
+    let step vs _ m = do
+          BV ia io im <- at vs ix
+          BV va vo vm <- at vs xs
+          c <- readIORef count
+          k <-
+            andMasks mk im vm m >>= \case
+              Nothing -> m <$ (copyWords si c ia io m >> copyWords sv c va vo m)
+              Just b -> compressWords si c b 0 ia io m >>= \k -> k <$ compressWords sv c b 0 va vo m
+          inside <- Ops.runCheck (Ops.indicesBelow "Loop.scatterWith" si (fromIntegral c) (fromIntegral k) (fromIntegral size))
+          either (const refuse) pure inside
+          writeIORef count (c + k)
+    pure . Consumer step $ do
+      c <- readIORef count
+      pure (RWrite 0 (() <$ kernel sv si c))
   CollectBoxed x -> do
     tag <- maybe refuse pure (itag (get x))
     out <- newIORef []

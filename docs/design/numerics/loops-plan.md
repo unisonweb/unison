@@ -151,6 +151,15 @@ are superseded.
   outputs: 2.1 µs, was 4.9; CSR of 100 rows: 3.8 µs, was 8.5. A run whose result is a
   reduction of one fused loop's values is kept the same way: a dot product of 1,000
   floats is 1.6 µs a run, was 3.4, and of 100, 1.4, was 3.0.
+- **`scatterWith` of computed indices and values, in the walks** (2026-12-01): a scatter
+  whose indices or values are computed (a histogram of bins worked out from the elements)
+  ran on the generic path, a call of the function per element. Now it is a result of a
+  walk: each block's live pairs are packed and their indices checked, and the builtin
+  `scatterWith`'s kernel runs over them all with the run's other writes, so values at one
+  index combine in order and nothing is written if an index is outside. It takes the
+  functions the kernels do (the arithmetic ones, and `scatter`'s "keep the value");
+  others stay on the generic path. A histogram of 16 bins computed from 100,000 elements:
+  1.1 ns an element, was about 450; the builtin on arrays already filled is 0.45.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -198,9 +207,8 @@ L0, L1 and L3 are done. By layer:
   accumulators in folds (`fibs`), `minIndex`, Boolean-valued loops; and `convolve`, at
   908 ps against the builtin's 617 when last measured, which was before the benchmark's
   longer warm-up, so it is to measure again.
-- **Not in the walks at all** (generic path only): a `scatterWith` whose indices or values
-  are computed, or whose function has no kernel (slices by a kernel go the short way);
-  `positions` and any collect from a child space.
+- **Not in the walks at all** (generic path only): a `scatterWith` whose function has no
+  kernel; `positions` and any collect from a child space.
 - **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
   rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
   here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
@@ -237,9 +245,10 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-A suggested order: the rest of L6 (tuple accumulators, `minIndex`) and the generic-only
-operations (`scatterWith` with computed indices, `positions`), then the cache by shape
-for folds and collects. The nodes' cost is left as it is (decided 2026-12-01: not worth making
+A suggested order: a select (`if`) inside a fused loop, which lambdas with a branch need
+to stay off the blocks; `positions` and collects from a child space; the rest of L6
+(tuple accumulators, `minIndex`); then the cache by shape for folds, collects and
+scatters. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
 `convolve`, first in this list before, were taken up on 2026-12-01.)
 
