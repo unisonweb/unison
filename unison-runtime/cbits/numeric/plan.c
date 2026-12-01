@@ -558,3 +558,106 @@ void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t 
     o[i] = x & y;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Nested spaces (L5): the child slots under a block of parents, segment
+// after segment. lens holds each parent's segment size (0 for a parent
+// hole, which has no segment); the segments are consecutive in the child
+// slots, in parent order.
+
+// Each child slot's index in its segment; the number of child slots.
+int64_t unison_numeric_loop_seg_iota(uint8_t *dst, const uint8_t *lens, int64_t m) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++)
+    for (uint64_t j = 0; j < l[i]; j++) o[t++] = j;
+  return t;
+}
+
+// Each child slot gets its parent's value.
+void unison_numeric_loop_seg_broadcast(uint8_t *dst, const uint8_t *vals, int64_t voff, const uint8_t *lens,
+                                       int64_t m) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *v = (const uint64_t *)(vals + 8) + voff, *l = (const uint64_t *)(lens + 8);
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++)
+    for (uint64_t j = 0; j < l[i]; j++) o[t++] = v[i];
+}
+
+// The child slots' mask: the child's own (cmask) where the parent's value
+// (pmask) is live, a hole where it is a hole.
+void unison_numeric_loop_seg_mask(uint8_t *dst, const uint8_t *pmask, const uint8_t *cmask, const uint8_t *lens,
+                                  int64_t m) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++) {
+    int p = live(pmask, i);
+    for (uint64_t j = 0; j < l[i]; j++, t++) put_bit(o, t, p && live(cmask, t));
+  }
+}
+
+// Each segment of src (holes already z) reduced in reduce's order into
+// out[i]. 1, or 0 if a step refused.
+int64_t unison_numeric_loop_seg_reduce(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
+                                       const uint8_t *src, const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out) {
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  uint64_t *o = (uint64_t *)(out + 8);
+  uint64_t acc[9];
+  int64_t s = 0;
+  for (int64_t i = 0; i < m; i++) {
+    int64_t n = (int64_t)l[i], full = (n / 128) * 128;
+    acc[0] = 0;
+    for (int j = 1; j < 9; j++) acc[j] = z;
+    if (!unison_numeric_loop_reduce_rounds(plan, sc, caps, ncaps, (uint8_t *)acc, src, s, full)) return 0;
+    if (!unison_numeric_loop_reduce_finish(plan, sc, caps, ncaps, (uint8_t *)acc, src, s + full, n - full, &o[i]))
+      return 0;
+    s += n;
+  }
+  return 1;
+}
+
+// Each segment folded left from z, skipping holes, into out[i]; with
+// souts, scanLeft: each slot's accumulator. 1, or 0 if a step refused.
+int64_t unison_numeric_loop_seg_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
+                                     const uint8_t *src, const uint8_t *mask, const uint8_t *lens, int64_t m,
+                                     uint64_t z, uint8_t *out, int64_t with_outs, uint8_t *souts) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
+  const uint64_t *l = (const uint64_t *)(lens + 8), *x = (const uint64_t *)(src + 8);
+  uint64_t *o = (uint64_t *)(out + 8), *so = (uint64_t *)(souts + 8);
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++) {
+    uint64_t c = z;
+    for (uint64_t j = 0; j < l[i]; j++, t++) {
+      if (!live(mask, t)) continue;
+      if (!apply1(L, c, x[t], &c)) return 0;
+      if (with_outs) so[t] = c;
+    }
+    o[i] = c;
+  }
+  return 1;
+}
+
+void unison_numeric_scan_add_f64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n, double z);
+void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n,
+                                 uint64_t z);
+
+// Each segment of src (holes already z) scanned by Float.+ (f64) or Nat.+
+// / Int.+, from z, into dst.
+void unison_numeric_loop_seg_scan_add(int64_t f64, uint8_t *dst, const uint8_t *src, const uint8_t *lens, int64_t m,
+                                      uint64_t z) {
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  int64_t s = 0;
+  for (int64_t i = 0; i < m; i++) {
+    int64_t n = (int64_t)l[i];
+    if (f64) {
+      double d;
+      memcpy(&d, &z, 8);
+      unison_numeric_scan_add_f64(dst, s, src, s, n, d);
+    } else {
+      unison_numeric_scan_add_u64(dst, s, src, s, n, z);
+    }
+    s += n;
+  }
+}

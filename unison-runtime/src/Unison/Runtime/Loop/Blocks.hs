@@ -167,17 +167,19 @@ prepare safe mode depthOf scalar sinks = do
   where
     go frees = do
       -- the nodes of the root space, each once, in topological order
-      let roots = topo (concatMap (children . nodeOp) sinks)
-      -- one root space, and the scalars it reads
+      let roots = topo depthOf (concatMap (children . nodeOp) sinks)
+      -- one root space, and the scalars it reads; at most one child space,
+      -- below it, from one expand
       forM_ roots \nd -> do
-        when (depthOf nd /= 1) refuse
+        unless (depthOf nd `elem` [1, 2]) refuse
         case nodeOp nd of
-          Expand s -> when (depthOf s /= 0) refuse
           Spread s _ -> when (depthOf s /= 0) refuse
-          Broadcast s _ -> when (depthOf s /= 0) refuse
           _ -> pure ()
+      let childExpands = [nd | nd@(Node _ (Expand _)) <- roots, depthOf nd == 2]
+          nested = not (null childExpands)
+      when (length childExpands > 1) refuse
       -- the space's length: every expand's, which must agree
-      lens <- forM [s | Node _ (Expand s) <- roots] \s -> case scalar s of
+      lens <- forM [s | Node _ (Expand s) <- roots, depthOf s == 0] \s -> case scalar s of
         Just (Just (Val u (UnboxedTypeTag _))) -> pure (Just (fromIntegral u :: Int))
         Just Nothing -> pure Nothing
         _ -> refuse
@@ -189,17 +191,31 @@ prepare safe mode depthOf scalar sinks = do
             e <- encodeLam l
             modifyIORef' frees (freeEncoded e :)
             pure e
-          blk = max 1 (min walkBlock n)
+          wb = if nested then nestedBlock else walkBlock
+          blk = max 1 (min wb n)
           scratch k = P.newUninit k blk
+          scratchC k = P.newUninit k childCap
       dead <- P.new Bits blk
-      info <- foldM (\m (i, nd) -> (\inf -> IM.insert (key nd) inf m) <$> compile scalar encode scratch dead n m i nd) IM.empty (zip [0 ..] roots)
+      ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> P.newUninit Nats blk <*> newIORef Nothing
+      let compileNode m (i, nd)
+            | depthOf nd == 2 || isNestedReduce nd = do
+                inf <- compileNested scalar encode scratch scratchC ctx m i nd >>= \case
+                  Just inf -> pure inf
+                  Nothing -> compile scalar encode scratchC dead n m i nd
+                pure (IM.insert (key nd) inf {idesc = Nothing, itarget = Nothing, iiota = False} m)
+            | otherwise = (\inf -> IM.insert (key nd) inf m) <$> compile scalar encode scratch dead n m i nd
+          isNestedReduce nd = case nodeOp nd of
+            Reduce _ _ x -> depthOf x == 2
+            Fold _ _ x -> depthOf x == 2
+            _ -> False
+      info <- foldM compileNode IM.empty (zip [0 ..] roots)
       -- only the passes whose values something reads: a read at an offset
       -- reads no index
       let deps nd = case nodeOp nd of
             Read _ _ | islice (info IM.! key nd) -> []
-            Expand _ -> []
+            Expand s | depthOf s == 0 -> []
             Spread _ t -> [t]
-            Broadcast _ t -> [t]
+            Broadcast p t | depthOf p == 0 -> [t]
             op -> children op
           -- a write in place that is the only reader of a pass with no
           -- holes has the pass write into the destination
@@ -221,7 +237,7 @@ prepare safe mode depthOf scalar sinks = do
           need nd seen
             | IS.member (key nd) seen = seen
             | otherwise = foldr need (IS.insert (key nd) seen) (deps nd)
-          passes = [(iidx inf, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
+          passes = [(iidx inf, depthOf nd == 2, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
       vs <- newArray (max 1 (length roots)) (BV dead 0 Nothing)
       when safe $
         unless (all (isafe . (info IM.!) . key) roots) refuse
@@ -258,7 +274,10 @@ prepare safe mode depthOf scalar sinks = do
         Just _ | retargeted sk -> pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
         _ -> consumer mode (retargeted sk) encode scratch n parentHole info sk
       let run' vs' base m = case fused of
-            Nothing -> forM_ passes \(i, p) -> writeArray vs' i =<< p vs' base m
+            Nothing -> forM_ passes \(i, child, p) -> do
+              -- a pass of the child space runs over its slots under the block
+              m' <- if child then readIORef (ctxT ctx) else pure m
+              writeArray vs' i =<< p vs' base m'
             Just (f, outs) -> do
               ok <- runFused f base m
               unless ok refuse
@@ -268,10 +287,11 @@ prepare safe mode depthOf scalar sinks = do
           let block base
                 | base >= n = pure ()
                 | otherwise = do
-                    let m = min walkBlock (n - base)
+                    let m = min wb (n - base)
+                    writeIORef (ctxM ctx) m
                     run' vs base m
                     forM_ consumers \(Consumer step _) -> step vs base m
-                    block (base + walkBlock)
+                    block (base + wb)
           block 0
           forM consumers \(Consumer _ fin) -> fin
 
@@ -299,8 +319,8 @@ sliceOffset info x
 
 -- | The nodes below the given ones that are in the root space (not the
 -- scalars they read), each once, children first.
-topo :: [Node Val] -> [Node Val]
-topo = reverse . snd . foldl visit (IM.empty, [])
+topo :: (Node Val -> Int) -> [Node Val] -> [Node Val]
+topo depthOf = reverse . snd . foldl visit (IM.empty, [])
   where
     visit (seen, acc) nd
       | IM.member (key nd) seen = (seen, acc)
@@ -308,9 +328,9 @@ topo = reverse . snd . foldl visit (IM.empty, [])
           let (seen', acc') = foldl visit (IM.insert (key nd) () seen, acc) (rootChildren (nodeOp nd))
            in (seen', nd : acc')
     rootChildren = \case
-      Expand _ -> []
+      Expand s | depthOf s == 0 -> []
       Spread _ t -> [t]
-      Broadcast _ t -> [t]
+      Broadcast p t | depthOf p == 0 -> [t]
       op -> children op
 
 -- | What a node of the root space is: its pass, whether it can have holes,
@@ -472,6 +492,149 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           P.fill out 0 (max 1 (min walkBlock n)) w
           pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False (Just \pos -> DSpread (Just w) (pos t)))
         _ -> refuse
+
+-- | The child space under the current block (L5): its number of slots,
+-- the number of parents in the block, each parent's segment size (0 for a
+-- parent hole), and the parents' holes.
+data Ctx = Ctx
+  { ctxT :: IORef Int,
+    ctxM :: IORef Int,
+    ctxLens :: MPrimArr,
+    ctxMask :: IORef (Maybe MPrimArr)
+  }
+
+-- | Parents per block of a walk with a child space, and the most child
+-- slots under one block (more, and the walk refuses).
+nestedBlock, childCap :: Int
+nestedBlock = 1024
+childCap = 65536
+
+-- | The nodes a walk with a child space computes differently: the child
+-- space's own nodes that look at segments, and the parents' reductions of
+-- it. Nothing for the others, which 'compile' takes (elementwise on the
+-- child slots).
+compileNested ::
+  (Node Val -> Maybe (Maybe Val)) ->
+  (Lam -> IO Encoded) ->
+  (Kind -> IO MPrimArr) ->
+  (Kind -> IO MPrimArr) ->
+  Ctx ->
+  IM.IntMap Info ->
+  Int ->
+  Node Val ->
+  IO (Maybe Info)
+compileNested scalar encode scratch scratchC ctx info idx (Node _ op) = case op of
+  -- the child space: a segment under each parent holding a length
+  Expand x -> do
+    out <- scratchC Nats
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          BV la lo lm <- at vs x
+          c_select (arrOf (ctxLens ctx)) (arrOf la) (i64 lo) (maskOf lm) 0 (i64 m)
+          t <- sum <$> mapM (\i -> fromIntegral <$> P.readWord (ctxLens ctx) i) [0 .. m - 1]
+          when (t > childCap) refuse
+          _ <- c_seg_iota (arrOf out) (arrOf (ctxLens ctx)) (i64 m)
+          writeIORef (ctxT ctx) t
+          writeIORef (ctxMask ctx) lm
+          pure (BV out 0 Nothing)
+    pure (Just (info0 pass False (Just natTypeTag) True))
+  Index _ -> do
+    out <- scratchC Nats
+    let pass _ _ _ = do
+          m <- readIORef (ctxM ctx)
+          _ <- c_seg_iota (arrOf out) (arrOf (ctxLens ctx)) (i64 m)
+          pure (BV out 0 Nothing)
+    pure (Just (info0 pass False (Just natTypeTag) True))
+  -- each child slot gets its parent's value
+  -- from the scalar space, as a spread
+  Broadcast p c | not (IM.member (key p) info) -> compileNested scalar encode scratch scratchC ctx info idx (Node 0 (Spread p c))
+  Broadcast p c -> do
+    out <- scratchC Nats
+    mk <- scratchC Bits
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          BV pa po pm <- at vs p
+          BV _ _ cm <- at vs c
+          c_seg_broadcast (arrOf out) (arrOf pa) (i64 po) (arrOf (ctxLens ctx)) (i64 m)
+          mask <- case (pm, cm) of
+            (Nothing, Nothing) -> pure Nothing
+            _ -> Just mk <$ c_seg_mask (arrOf mk) (maskOf pm) (maskOf cm) (arrOf (ctxLens ctx)) (i64 m)
+          pure (BV out 0 mask)
+    pure (Just (info0 pass (iholes (get p) || iholes (get c)) (itag (get p)) True))
+  Spread s t -> case scalar s of
+    Just Nothing -> do
+      dead <- P.new Bits childCap
+      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing True))
+    Just (Just v) | Just (w, tag) <- unboxed v -> do
+      out <- scratchC Nats
+      P.fill out 0 childCap w
+      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes (get t)) (Just tag) True))
+    _ -> refuse
+  Scan z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    f64 <- case recognize f of
+      Just (Fn name)
+        | name == "Float.+", ztag `sameTag` floatTypeTag -> pure 1
+        | name `elem` ["Nat.+", "Int.+"] -> pure 0
+      _ -> refuse
+    out <- scratchC Nats
+    let pass vs _ t = do
+          m <- readIORef (ctxM ctx)
+          BV xa xo xm <- at vs x
+          c_select (arrOf out) (arrOf xa) (i64 xo) (maskOf xm) zw (i64 t)
+          c_seg_scan_add f64 (arrOf out) (arrOf out) (arrOf (ctxLens ctx)) (i64 m) zw
+          pure (BV out 0 xm)
+    pure (Just (info0 pass (iholes (get x)) (Just ztag) True))
+  ScanLeft z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    (e, ok) <- planned f
+    out <- scratchC Nats
+    parents <- scratch Nats
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          BV xa xo xm <- at vs x
+          when (xo /= 0) refuse
+          r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf parents) 1 (arrOf out)
+          when (r == 0) refuse
+          pure (BV out 0 xm)
+    pure (Just (info0 pass (iholes (get x)) (Just ztag) ok))
+  -- each segment back into its parent's slot
+  Reduce z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    (e, ok) <- planned f
+    sel <- scratchC Nats
+    out <- scratch Nats
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          t <- readIORef (ctxT ctx)
+          BV xa xo xm <- at vs x
+          c_select (arrOf sel) (arrOf xa) (i64 xo) (maskOf xm) zw (i64 t)
+          r <- c_seg_reduce (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf sel) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out)
+          when (r == 0) refuse
+          BV out 0 <$> readIORef (ctxMask ctx)
+    pure (Just (info0 pass True (Just ztag) ok))
+  Fold z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    (e, ok) <- planned f
+    out <- scratch Nats
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          BV xa xo xm <- at vs x
+          when (xo /= 0) refuse
+          r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+          when (r == 0) refuse
+          BV out 0 <$> readIORef (ctxMask ctx)
+    pure (Just (info0 pass True (Just ztag) ok))
+  _ -> pure Nothing
+  where
+    get nd = info IM.! key nd
+    at vs nd = readArray vs (iidx (get nd))
+    info0 pass holes tag safe = Info pass holes tag False safe idx Nothing False Nothing
+    planned f = do
+      l <- maybe refuse pure =<< lambda 2 f
+      when (planBits (lamPlan l)) refuse
+      e <- encode l
+      pure (e, not (planChecked (lamPlan l)))
 
 -- | The consumer of a result.
 consumer :: Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
@@ -643,8 +806,8 @@ maskOf m = arrOf (fromMaybe allLive m)
 
 allLive :: MPrimArr
 allLive = unsafePerformIO do
-  a <- P.new Bits walkBlock
-  forM_ [0 .. walkBlock `div` 64 - 1] \w -> P.writeWord a w maxBound
+  a <- P.new Bits childCap
+  forM_ [0 .. childCap `div` 64 - 1] \w -> P.writeWord a w maxBound
   pure a
 {-# NOINLINE allLive #-}
 
@@ -681,3 +844,21 @@ foreign import ccall unsafe "unison_numeric_loop_select"
 
 foreign import ccall unsafe "unison_numeric_loop_mask_and"
   c_mask_and :: Arr -> Arr -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_seg_iota"
+  c_seg_iota :: Arr -> Arr -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_broadcast"
+  c_seg_broadcast :: Arr -> Arr -> Int64 -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_seg_mask"
+  c_seg_mask :: Arr -> Arr -> Arr -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_seg_reduce"
+  c_seg_reduce :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Word64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_fold"
+  c_seg_fold :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> Arr -> Int64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_scan_add"
+  c_seg_scan_add :: Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> IO ()

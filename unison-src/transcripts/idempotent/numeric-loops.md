@@ -970,3 +970,141 @@ The seeds whose pipelines disagree with their models: none.
           ⧩
           Right []
 ```
+
+## Random nested pipelines
+
+The same, one level down: a random root pipeline, a child space under it (`expand` of
+lengths taken from a root node), random nodes of the child space (elementwise, a `broadcast`
+of a root node, segment by segment `scan` and `scanLeft`, a gather), and the child space
+reduced and folded back up, each segment in its order. The model of a child node is, for
+each parent, its segment (a list of slots) or nothing for a parent hole.
+
+``` unison :hide
+-- a loop of a child space, and the model of its slots: a segment per parent, or None
+type C g = C (Loop g (Nest (Nest Scalar)) Nat) [Optional [Optional Nat]]
+
+segMap : ([Optional Nat] -> [Optional Nat]) -> [Optional [Optional Nat]] -> [Optional [Optional Nat]]
+segMap f = List.map (Optional.map f)
+
+cExpand : P g -> C g
+cExpand = cases
+  P l xs ->
+    C (Loop.expand (Loop.map (i -> Nat.mod i 9) l))
+      (List.map (Optional.map (v -> List.map Some (List.range 0 (Nat.mod v 9)))) xs)
+
+cMap : (Nat -> Nat) -> C g -> C g
+cMap f = cases C l ss -> C (Loop.map f l) (segMap (List.map (Optional.map f)) ss)
+
+cFilter : (Nat -> Boolean) -> C g -> C g
+cFilter p = cases
+  C l ss ->
+    keep = cases
+      Some x | p x -> Some x
+      _ -> None
+    C (Loop.filter p l) (segMap (List.map keep) ss)
+
+cZip : (Nat -> Nat -> Nat) -> C g -> C g -> C g
+cZip f a b = match (a, b) with
+  (C l ss, C m ts) ->
+    both = cases
+      Some x, Some y -> Some (f x y)
+      _, _ -> None
+    seg = cases
+      Some s, Some t -> Some (List.zipWith both s t)
+      _, _ -> None
+    C (Loop.zipWith f l m) (List.zipWith seg ss ts)
+
+cBroadcast : P g -> C g -> C g
+cBroadcast p c = match (p, c) with
+  (P l xs, C m ss) ->
+    seg = cases
+      x, Some s -> Some (List.map (o -> match (x, o) with
+        (Some v, Some _) -> Some v
+        _ -> None) s)
+      _, None -> None
+    C (Loop.broadcast l m) (List.zipWith seg xs ss)
+
+cScan : C g -> C g
+cScan = cases
+  C l ss ->
+    scanSeg s =
+      sums = runningModel 0 (Nat.+) (List.map (o -> Some (getOrElse 0 o)) s)
+      List.zipWith (o t -> Optional.map (_ -> getOrElse 0 t) o) s sums
+    C (Loop.scan 0 (Nat.+) l) (segMap scanSeg ss)
+
+cScanLeft : (Nat -> Nat -> Nat) -> C g -> C g
+cScanLeft f = cases C l ss -> C (Loop.scanLeft 1 f l) (segMap (runningModel 1 f) ss)
+
+cGather : Nat -> MutablePrimitiveArray g Nat -> [Nat] -> C g -> C g
+cGather k arr elems c = match cMap (i -> Nat.mod i k) c with
+  C l ss -> C (Loop.read arr l) (segMap (List.map (Optional.map (i -> List.at! i elems))) ss)
+
+-- A random pipeline with a child space: whether its results equal the model's.
+nested : Nat -> Boolean
+nested seed = Scope.run do
+  s0 = rnd (seed Nat.+ 1000)
+  n = if Nat.lt (below s0 3) 2 then List.at! (below (rnd s0) (List.size lengths)) lengths else below (rnd s0) 9000
+  k = Nat.increment (below (rnd (rnd s0)) 2000)
+  elems = List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k)
+  arr = nats elems
+  -- the root: a range, maybe filtered or mapped
+  r0 = pRange n
+  r1 = match below (rnd s0) 3 with
+    0 -> r0
+    1 -> pFilter (x -> Nat.lt (Nat.mod x 5) 3) r0
+    _ -> pMap (x -> x Nat.* 3 Nat.+ 1) r0
+  grow s steps cs =
+    if steps Nat.== 0 then cs
+    else
+      s1 = rnd s
+      s2 = rnd s1
+      s3 = rnd s2
+      c1 = below s2 1000
+      any s = List.at! (below s (List.size cs)) cs
+      at xs s = List.at! (below s (List.size xs)) xs
+      c = match below s1 8 with
+        0 -> cMap (at maps s2) (any s3)
+        1 -> cFilter (at filters s2) (any s3)
+        2 -> cZip (at zips s2) (any s3) (any (rnd s3))
+        3 -> cBroadcast r1 (any s3)
+        4 -> cScan (any s3)
+        5 -> cScanLeft (at zips s2) (any s3)
+        6 -> cGather k arr elems (any s3)
+        _ -> cMap (x -> x Nat.+ c1) (any s3)
+      grow s3 (steps Nat.- 1) (cs :+ c)
+  cs = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 5)) [cExpand r1]
+  match List.at! (List.size cs Nat.- 1) cs with
+    C l ss ->
+      sums = Loop.reduce 7 mix l
+      folds = Loop.fold 1 mix l
+      plus = Loop.reduce 0 (Nat.+) l
+      rs = ImmutableArray.toList (Loop.run (Loop.collectBoxed sums))
+      fs = ImmutableArray.toList (Loop.run (Loop.collectBoxed folds))
+      ps = ImmutableArray.toList (Loop.run (Loop.collectBoxed plus))
+      total = Loop.run (Loop.reduce 0 (Nat.+) plus)
+      present = List.somes ss
+      (rs Universal.== List.map (seg -> reduceModel 7 mix (List.map (getOrElse 7) seg)) present)
+        && (fs Universal.== List.map (seg -> List.foldLeft mix 1 (List.somes seg)) present)
+        && (ps Universal.== List.map (seg -> List.foldLeft (Nat.+) 0 (List.somes seg)) present)
+        && Nat.eq total (List.foldLeft (Nat.+) 0 (List.map (seg -> List.foldLeft (Nat.+) 0 (List.somes seg)) present))
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+The seeds whose nested pipelines disagree with their models: none.
+
+``` unison
+> try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 25)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 25)
+          ⧩
+          Right []
+```
