@@ -537,11 +537,11 @@ scratch/main> delete a b c
   still in use.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in delete-main-07667436.u.
+  definitions to fix are in delete-main-220b1324.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load delete-main-07667436.u
+      scratch/update-main> load delete-main-220b1324.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -556,7 +556,7 @@ scratch/main> delete a b c
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm delete-main-07667436.u
+``` unison :added-by-ucm delete-main-220b1324.u
 -- The definitions below depend on the deleted definitions.
 -- Please fix the errors and run `update`.
 
@@ -751,11 +751,11 @@ scratch/main> delete ping
   still in use.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in delete-main-9dcbe59a.u.
+  definitions to fix are in delete-main-ef90f0c4.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load delete-main-9dcbe59a.u
+      scratch/update-main> load delete-main-ef90f0c4.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -770,7 +770,7 @@ scratch/main> delete ping
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm delete-main-9dcbe59a.u
+``` unison :added-by-ucm delete-main-ef90f0c4.u
 -- The definitions below depend on the deleted definitions.
 -- Please fix the errors and run `update`.
 

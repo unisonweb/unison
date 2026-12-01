@@ -38,7 +38,7 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #109mg1isc9
+  ⊙ 1. #l6vncl141a
 
     + Adds / updates:
     
@@ -49,13 +49,13 @@ scratch/main> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #ajg301aabh
+  ⊙ 2. #j5218ievgm
 
     + Adds / updates:
     
       x
 
-  □ 3. #ibr9uaghl0 (start of history)
+  □ 3. #n7u3vp2u7l (start of history)
 
 scratch/main> undo
 
@@ -76,13 +76,13 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #ajg301aabh
+  ⊙ 1. #j5218ievgm
 
     + Adds / updates:
     
       x
 
-  □ 2. #ibr9uaghl0 (start of history)
+  □ 2. #n7u3vp2u7l (start of history)
 ```
 
 -----
@@ -125,7 +125,7 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #109mg1isc9
+  ⊙ 1. #l6vncl141a
 
     + Adds / updates:
     
@@ -136,13 +136,13 @@ scratch/branch1> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #ajg301aabh
+  ⊙ 2. #j5218ievgm
 
     + Adds / updates:
     
       x
 
-  □ 3. #ibr9uaghl0 (start of history)
+  □ 3. #n7u3vp2u7l (start of history)
 
 -- Make some changes on an unrelated branch
 
@@ -173,13 +173,13 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #ajg301aabh
+  ⊙ 1. #j5218ievgm
 
     + Adds / updates:
     
       x
 
-  □ 2. #ibr9uaghl0 (start of history)
+  □ 2. #n7u3vp2u7l (start of history)
 ```
 
 -----
