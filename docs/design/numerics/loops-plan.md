@@ -127,6 +127,16 @@ are superseded.
   into a new array 0.4 µs behind (the constructor's call through the coroutine, and the
   copy into the new array, where the builtin writes into an array it is given); each node
   costs about 55 ns to build; a graph the short way doesn't know costs 1 to 2 µs.
+- **`scatterWith` and `convolve` the short way** (2026-12-01): a scatter of one array's
+  slice at the indices in another's, by a function the builtin `scatterWith` has a kernel
+  for (the arithmetic ones, and `scatter`'s "keep the value"), runs that kernel once every
+  index is known to be inside; the reference's `convolve` under a write runs the builtin's
+  loop. A lambda that captures functions which capture nothing (`convolve`'s fold over its
+  step) keeps its plan by both codes, where it was planned on every run. Picoseconds per
+  element, builtin / loop (was): a histogram of 16 bins by `scatterWith (Nat.+)`, 673 / 931
+  at 1,000 and 451 / 451 at a million (446,474, on the generic path); `convolve` of five
+  taps, 1,069 / 2,091 at 1,000 (8,125) and 578 / 584 at a million (805). What is left at
+  1,000 is the nodes: `convolve` builds twelve on each call, the histogram seven.
 - **A write out of bounds, found on the way** (2026-12-01): a write that a fused loop made
   straight into its destination was not checked against the destination's bounds (the
   check was in the consumer the fused loop replaces), so under the JIT a mapped loop
@@ -156,15 +166,16 @@ L0, L1 and L3 are done. By layer:
   accumulators in folds (`fibs`), `minIndex`, Boolean-valued loops; and `convolve`, at
   908 ps against the builtin's 617 when last measured, which was before the benchmark's
   longer warm-up, so it is to measure again.
-- **Not in the walks at all** (generic path only): `scatterWith` (and so `scatter`), and
+- **Not in the walks at all** (generic path only): a `scatterWith` whose indices or values
+  are computed, or whose function has no kernel (slices by a kernel go the short way);
   `positions` and any collect from a child space.
 - **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
   rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
   here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
   than the builtins, holds at 100,000 and 10 million elements, and at 1,000 for map,
-  zipWith and filter-map-reduce, with reduce 10% short, scan 35% and filter into a new
-  array 40%; `convolve` and `scatterWith` have no fast loop yet, so deleting those two now
-  would lose speed.
+  zipWith and filter-map-reduce, with reduce 10% short, scan 35%, `scatterWith` 40%,
+  filter into a new array 40% and `convolve` twice the builtin, each a fixed cost a run
+  (mostly the nodes built).
 - **L8.** The aliasing copy only where needed (a write whose destination the run reads is
   staged whole, so `map` in place goes the long way); speed on x86-64 (CI checks answers
   there, nothing measures); SVE; the rest of [plan.md](plan.md)'s list.
@@ -174,9 +185,10 @@ L0, L1 and L3 are done. By layer:
   it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
   dependency it brought are still in, from the hunt for the JIT crash.
 
-A suggested order: `scatterWith` and `convolve` in the walks (they hold up the deletion);
-then the fused nested loop, the largest piece. (The fixed cost of a run, first in this
-list before, was taken up on 2026-12-01.)
+A suggested order: the cost of building a node (55 ns each through the general foreign
+call, and what is left of every gap at 1,000 elements); then the fused nested loop, the
+largest piece. (The fixed cost of a run, and `scatterWith` and `convolve`, first in this
+list before, were taken up on 2026-12-01.)
 
 ### L0: Tests from the reference
 

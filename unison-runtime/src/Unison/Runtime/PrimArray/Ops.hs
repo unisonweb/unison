@@ -25,6 +25,7 @@ module Unison.Runtime.PrimArray.Ops
     checkSlice,
     checkConvolve,
     checkScatterWith,
+    indicesBelow,
     checkFilterIndices,
     compress,
     gather,

@@ -31,9 +31,10 @@ import Unison.Runtime.Loop.Graph
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Kernels (kernelFilter, kernelReduce, kernelScan)
-import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, lamConst, lambda, lambdaFilter, lambdaMap, lambdaShaped, planBits, planChecked)
-import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
+import Unison.Runtime.PrimArray.Kernels (kernelFilter, kernelReduce, kernelScan, kernelScatterWith)
+import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, convolveRunner, lamConst, lambda, lambdaFilter, lambdaMap, lambdaScatterWith, lambdaShaped, planBits, planChecked)
+import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), unitClosure, pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
 
 -- | The run's result, if the graph is one of the shapes this handles
 -- without a step and its loop is ready.
@@ -42,8 +43,35 @@ fastDone (Node _ op)
   | Blocks.enabled = case op of
       Write dst off x -> runMaybeT (writeOf dst off x)
       Reduce z f x -> runMaybeT (reduceOf z f x)
+      Scatter f dst ix vs -> runMaybeT (scatterOf f dst ix vs)
       _ -> pure Nothing
 fastDone _ = pure Nothing
+
+-- | A scatter of one array's slice at the indices in another's, by a
+-- function the builtin @scatterWith@ has a kernel for: that kernel, once
+-- every index is known to be in the destination.
+scatterOf :: Val -> MPrimArr -> Node Val -> Node Val -> MaybeT IO Val
+scatterOf f dst (Node _ (Read ixs ii)) (Node _ (Read src si)) = do
+  st <- lift (newIORef (St [] [] 0 Nothing []))
+  (io, n) <- slice st ixs ii
+  (s, _) <- slice st src si
+  ik <- lift (P.kind ixs)
+  unless (ik == Nats) give
+  dk <- lift (P.kind dst)
+  when (dk == Bits) give
+  -- the builtin's kernels read the destination as they write it, which
+  -- is the loop's order only when it isn't one of the inputs
+  when (P.sameMPrimArr dst ixs || P.sameMPrimArr dst src) give
+  size <- lift (P.size dst)
+  inside <- lift (Ops.runCheck (Ops.indicesBelow "Loop.scatterWith" ixs (fromIntegral io) (fromIntegral n) (fromIntegral size)))
+  either (const give) pure inside
+  ok <-
+    lift (kernelScatterWith f dst 0 src s ixs io n) >>= \case
+      True -> pure True
+      False -> lift (lambdaScatterWith f dst 0 src s ixs io n)
+  unless ok give
+  pure (BoxedVal unitClosure)
+scatterOf _ _ _ _ = give
 
 -- | The step that gets the run's result, for the shapes that need one (a
 -- collect calls its constructor). 'fastDone' has been tried. @general@ is
@@ -170,6 +198,41 @@ writeOf dst off (Node _ (Broadcast l (Node _ (Expand (Node _ (Map one l'))))))
       o <- destination dst off n
       when (P.sameMPrimArr dst arr) give
       NatVal . fromIntegral <$> filterTo p dst o arr c n
+-- the reference's @convolve@ (a fold over pairs of tap and input, in a
+-- child space): the builtin @convolve@'s loop, with no child slots
+writeOf dst off (Node _ (Fold z@(Val _ (UnboxedTypeTag _)) f x))
+  | Just len <- convolveLength x = do
+      n <- case len of
+        Val u (UnboxedTypeTag _) | u >= 0 -> pure u
+        _ -> give
+      (l, kern, kOff, kLen, xarr, xOff, xsize) <- MaybeT (Blocks.recognizeConvolve (rootIndices n) x f)
+      when (planChecked (lamPlan l)) give
+      -- every output's inputs in bounds, else the general path raises
+      unless (n == 0 || (xOff >= 0 && kLen >= 0 && xOff + n - 1 + kLen <= xsize)) give
+      o <- destination dst off n
+      when (P.sameMPrimArr dst kern || P.sameMPrimArr dst xarr) give
+      let Val zu _ = z
+      (conv, release) <- lift (convolveRunner l)
+      r <- lift (conv (fromIntegral zu) dst o kern kOff kLen xarr xOff n)
+      lift release
+      unless (r == n) give
+      pure (NatVal (fromIntegral n))
+  where
+    -- the length of the space of outputs, from where 'recognizeConvolve'
+    -- finds it: under the kernel's read
+    convolveLength nd
+      | ZipWith _ a _ <- nodeOp nd,
+        Read _ ka <- nodeOp a,
+        Map _ j <- nodeOp ka,
+        Expand lnode <- nodeOp j,
+        Map _ r <- nodeOp lnode,
+        Expand (Node _ (Scalar v)) <- nodeOp r =
+          Just v
+      | otherwise = Nothing
+    -- the indices of a root space of the outputs' length
+    rootIndices n nd = case nodeOp nd of
+      Expand (Node _ (Scalar (Val u (UnboxedTypeTag _)))) -> u == n
+      _ -> False
 writeOf dst off x = do
   -- a write of an array as it is has nothing to fuse
   unless (computes x) give

@@ -402,6 +402,12 @@ lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe [(Plan, ForeignPtr Int64,
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
+-- | The same for lambdas whose captured values are functions that capture
+-- nothing: by the lambda's code and theirs.
+funCache :: IORef (Map.Map (CombIx, [ArgShape], [CombIx]) (Maybe [(Plan, ForeignPtr Int64, PlanInfo)]))
+funCache = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE funCache #-}
+
 lambda :: Int -> Val -> IO (Maybe Lam)
 lambda nargs f =
   lambdaShaped (replicate nargs AWord) f <&> \case
@@ -428,11 +434,24 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
   | arity == ncaps + length shapes,
     Nothing <- traverse number caps,
     Just cs <- traverse capture caps =
-      -- a captured function: planned into the plan where it is called,
-      -- each time (the plan depends on the function)
-      case planShaped cs sect of
-        Nothing -> pure Nothing
-        Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog [] (planInfo p)) <$> encodeProg p) ps
+      -- a captured function: planned into the plan where it is called.
+      -- The plan depends on the function, so it is kept by both codes when
+      -- every captured value is a function that captures nothing itself,
+      -- and planned each time otherwise.
+      let fresh = case planShaped cs sect of
+            Nothing -> pure Nothing
+            Just ps -> Just <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
+          lams = fmap (map (\(p, prog, inf) -> Lam p prog [] inf))
+       in case traverse bare caps of
+            Nothing -> lams <$> fresh
+            Just fs -> do
+              cache <- readIORef funCache
+              lams <$> case Map.lookup (cix, shapes, fs) cache of
+                Just e -> pure e
+                Nothing -> do
+                  e <- fresh
+                  atomicModifyIORef' funCache \m -> (Map.insert (cix, shapes, fs) e m, ())
+                  pure e
   | arity == ncaps + length shapes,
     Just ws <- traverse number caps =
       if ncaps + sum (map shapeWidth shapes) > 3
@@ -457,6 +476,10 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
     number :: Val -> Maybe Word64
     number (Val u (UnboxedTypeTag _)) = Just (fromIntegral u)
     number _ = Nothing
+    -- the code of a function that captures nothing
+    bare = \case
+      Val _ (PAp c (LamI {}) sg) | null (segToList sg) -> Just c
+      _ -> Nothing
     capture v = case number v of
       Just w -> Just (SW (OConst w))
       Nothing -> case v of
@@ -1365,6 +1388,14 @@ loopFor shape p
       let (np, ws) = numbered p
       fmap (,ws) <$> fusedLoop (shapeTag shape : encode np) (loopIR shape np)
 
+-- | 'loopFor' for a lambda's plan: the same loop, by the same key, from
+-- what is worked out once for the lambda's code.
+loopForInfo :: Shape -> PlanInfo -> IO (Maybe (FunPtr (), [Word64]))
+loopForInfo shape info
+  | not (piFusable info) = pure Nothing
+  | otherwise =
+      fmap (,piNums info) <$> fusedLoop (shapeTag shape : drop 1 (piKey info)) (loopIR shape (piPlan info))
+
 -- | An elementwise operation over @n@ elements of the given slices: the
 -- fused loop when there is one, else the blocks.
 runElementwise :: Plan -> [(MPrimArr, Int)] -> MPrimArr -> Int -> Int -> IO Int
@@ -1477,9 +1508,9 @@ convolveWith p zu dst d kern ko kl x xo n =
 -- | 'convolveWith' for one plan, run many times (a walk's blocks): the
 -- fused loop looked up, or the plan encoded with its scratch, once; and
 -- what gives the scratch back.
-convolveRunner :: Plan -> IO (Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int, IO ())
-convolveRunner p@(Plan ss _ _) =
-  loopFor Convolve p >>= \case
+convolveRunner :: Lam -> IO (Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int, IO ())
+convolveRunner (Lam p@(Plan ss _ _) _ _ info) =
+  loopForInfo Convolve info >>= \case
     Just (f, ws) -> do
       kfp <- mallocForeignPtrArray (length ws + 1)
       withForeignPtr kfp \q -> pokeArray q (ws ++ [0])

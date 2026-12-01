@@ -30,6 +30,7 @@ module Unison.Runtime.Loop.Blocks
     enabled,
     copyInto,
     inPlaceBlock,
+    recognizeConvolve,
   )
 where
 
@@ -736,13 +737,13 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
     pure (Just (info0 pass True (Just ztag) ok))
   Fold z f x
     | Just (zw, ztag) <- unboxed z ->
-        recognizeConvolve info x f >>= \case
+        recognizeConvolve (\nd -> maybe False iiota (IM.lookup (key nd) info)) x f >>= \case
           Just (lf, kern, kOff, kLen, xarr, xOff, xsize) -> do
             -- convolve: the taps as passes over the outputs (or its fused
             -- loop), with no child slots
             out <- scratch Nats
             modifyIORef' (fNoDeps flds) (IS.insert (key nd0))
-            (conv, release) <- convolveRunner (lamPlan lf)
+            (conv, release) <- convolveRunner lf
             modifyIORef' (fFrees flds) (release :)
             let pass _ base m = do
                   -- the block's inputs in bounds, else the general walk
@@ -788,8 +789,9 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
 -- the accumulator, a tap and an input), the kernel and its offset and
 -- length, and the input and its offset. Its arrays must be in bounds for
 -- every output (else the general walk runs, and raises where it should).
-recognizeConvolve :: IM.IntMap Info -> Node Val -> Val -> IO (Maybe (Lam, MPrimArr, Int, Int, MPrimArr, Int, Int))
-recognizeConvolve info x f = case nodeOp x of
+-- @iota@ says whether a node holds its space's indices.
+recognizeConvolve :: (Node Val -> Bool) -> Node Val -> Val -> IO (Maybe (Lam, MPrimArr, Int, Int, MPrimArr, Int, Int))
+recognizeConvolve iota x f = case nodeOp x of
   ZipWith pf a b
     | Read kern ka <- nodeOp a,
       Map kf j <- nodeOp ka,
@@ -823,8 +825,6 @@ recognizeConvolve info x f = case nodeOp x of
                 Just (l, kern, fromIntegral kOff, fromIntegral kLen, xarr, fromIntegral xOff, xsize)
           _ -> Nothing
   _ -> pure Nothing
-  where
-    iota nd = maybe False iiota (IM.lookup (key nd) info)
 
 -- | The consumer of a result.
 consumer :: Fields -> Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
