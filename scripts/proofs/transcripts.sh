@@ -141,7 +141,7 @@ set +e
     # machine without LLVM gets a warning, not a failure: the run then only
     # repeats the interpreter's, and the CI jit job is the one that insists
     # on native code. Each uses only builtins, so a fresh codebase does.
-    JIT_TRANSCRIPTS=(jit-tests numeric-arrays)
+    JIT_TRANSCRIPTS=(jit-tests numeric-arrays numeric-loops)
     run_jit_one() {
         local name="$1"
         echo ""

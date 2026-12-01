@@ -35,7 +35,7 @@ myproject/main> lib.install.local scratch
 
 myproject/main> ls lib
 
-  1. scratch_main. (762 terms, 101 types)
+  1. scratch_main. (780 terms, 104 types)
 
 -- Can also specify a custom destination location
 
@@ -45,8 +45,8 @@ myproject/main> lib.install.local scratch/main coolerscratch
 
 myproject/main> ls lib
 
-  1. coolerscratch. (762 terms, 101 types)
-  2. scratch_main.  (762 terms, 101 types)
+  1. coolerscratch. (780 terms, 104 types)
+  2. scratch_main.  (780 terms, 104 types)
 
 -- Installed libs should be squashed.
 
