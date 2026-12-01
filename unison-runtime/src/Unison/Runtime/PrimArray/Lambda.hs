@@ -36,6 +36,7 @@ module Unison.Runtime.PrimArray.Lambda
     -- for loops (Unison.Runtime.Loop.Blocks)
     Arg (..),
     planBits,
+    planChecked,
     planAddConst,
     Encoded (..),
     newEncoded,
@@ -296,6 +297,10 @@ cmpName = \case
 -- | Whether the plan gives Booleans (Bits).
 planBits :: Plan -> Bool
 planBits (Plan _ _ t) = t == TBits
+
+-- | Whether a step of the plan can fail (refuse its block).
+planChecked :: Plan -> Bool
+planChecked (Plan ss _ _) = any (\(Step op _) -> snd (stepOp op)) ss
 
 -- | @c@, if the plan is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
 -- offset into an array).

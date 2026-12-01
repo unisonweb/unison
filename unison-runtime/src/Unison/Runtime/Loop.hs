@@ -103,7 +103,12 @@ data Run = Run
     depths :: IM.IntMap Int,
     -- | the results a walk could compute (Unison.Runtime.Loop.Blocks): in
     -- the scalar space, reading a root space; none when walks are off
-    sinks :: [Node Val]
+    sinks :: [Node Val],
+    -- | the arrays the graph reads
+    readArrays :: [MPrimArr],
+    -- | the walks of writes done in place, after every node and before
+    -- the other writes
+    finals :: IORef [M ()]
   }
 
 type M = ContT (Step Val) IO
@@ -143,7 +148,8 @@ start root = pure . Start $ do
   dsts <- concat <$> mapM written nodes
   twice <- or <$> sequence [(P.sameMPrimArr a b &&) <$> pure True | (i, a) <- zip [0 :: Int ..] dsts, (j, b) <- zip [0 ..] dsts, i < j]
   let ss = if Blocks.enabled && not twice then filter sinkOf nodes else []
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss
+  let rs = [a | Node _ (Read a _) <- nodes]
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> pure rs <*> newIORef []
   runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
@@ -203,7 +209,11 @@ runLoop run root = do
   s <- eval run root
   ws <- io (reverse <$> readIORef (writes run))
   checkOverlaps ws
-  io (sequence_ [w | (_, _, w) <- ws])
+  -- the writes in place first: they read the arrays as they were
+  io (writeIORef (writes run) [])
+  sequence_ . reverse =<< io (readIORef (finals run))
+  ws' <- io (reverse <$> readIORef (writes run))
+  io (sequence_ [w | (_, _, w) <- ws ++ ws'])
   case V.toList (vals s) of
     [Just r] -> pure r
     _ -> failWith "Loop.run: the result is a hole"
@@ -254,16 +264,39 @@ scalarInputs run sink = go IS.empty (children (nodeOp sink))
 walkFor :: Run -> Node Val -> M Bool
 walkFor run sink = do
   mapM_ (eval run) (scalarInputs run sink)
+  done0 <- io (readIORef (memo run))
+  let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
+      depthOf0 nd = depths run IM.! key nd
+  direct <- case nodeOp sink of
+    Write dst _ _ -> do
+      readHere <- io (or <$> mapM (pure . P.sameMPrimArr dst) (readArrays run))
+      if readHere then pure Nothing else io (Blocks.directLength depthOf0 lookup0 sink)
+    _ -> pure Nothing
+  case direct of
+    Just count -> do
+      io (modifyIORef' (memo run) (IM.insert (key sink) (scalarSlots (Just (NatVal count)))))
+      let final =
+            io (Blocks.walk Blocks.Direct depthOf0 lookup0 [sink]) >>= \case
+              Just _ -> pure ()
+              -- not expected; the generic path's write joins the others
+              Nothing -> () <$ evalOp run (nodeOp sink)
+      io (modifyIORef' (finals run) (final :))
+      pure True
+    Nothing -> walkStaged run sink
+
+walkStaged :: Run -> Node Val -> M Bool
+walkStaged run sink = do
   done <- io (readIORef (memo run))
   let ready s = not (IM.member (key s) done) && all (\i -> IM.member (key i) done) (scalarInputs run s)
       lengthOf s = [scalarOf (done IM.! key e) | Node _ (Expand e) <- concatMap (graph . id) (children (nodeOp s)), IM.member (key e) done, depths run IM.! key e == 0]
       ours = lengthOf sink
-      batch = sink : [s | s <- sinks run, key s /= key sink, ready s, lengthOf s == ours]
+      isWrite s = case nodeOp s of Write {} -> True; _ -> False
+      batch = sink : [s | s <- sinks run, key s /= key sink, not (isWrite s), ready s, lengthOf s == ours]
       lookupScalar nd = scalarOf <$> IM.lookup (key nd) done
       depthOf nd = depths run IM.! key nd
-  r <- io (Blocks.walk depthOf lookupScalar batch)
+  r <- io (Blocks.walk Blocks.Staged depthOf lookupScalar batch)
   r' <- case r of
-    Nothing | length batch > 1 -> fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk depthOf lookupScalar [sink]) >>= \case
+    Nothing | length batch > 1 -> fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk Blocks.Staged depthOf lookupScalar [sink]) >>= \case
       Just x -> pure (Just [x])
       Nothing -> pure Nothing
     Nothing -> pure Nothing

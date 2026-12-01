@@ -22,7 +22,9 @@
 -- other writes, after every node.
 module Unison.Runtime.Loop.Blocks
   ( Result (..),
+    Mode (..),
     walk,
+    directLength,
     enabled,
     copyInto,
   )
@@ -30,6 +32,7 @@ where
 
 import Control.Exception (Exception, finally, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
+import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
@@ -57,6 +60,7 @@ import Unison.Runtime.PrimArray.Lambda
     plan,
     planAddConst,
     planBits,
+    planChecked,
     runEncoded,
   )
 import Unison.Runtime.Stack
@@ -110,8 +114,26 @@ data Consumer = Consumer (IM.IntMap BV -> Int -> Int -> IO ()) (IO Result)
 -- scalar space reading a node of a root space), the scalars they read
 -- given by @scalar@ (a value or a hole; Nothing if not known); Nothing if
 -- it refuses.
-walk :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walk depthOf scalar sinks = do
+walk :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walk mode depthOf scalar sinks = walkWith False mode depthOf scalar sinks
+
+-- | How results write: 'Staged', to be done after every node, or
+-- 'Direct', into the destination as the walk goes. A direct write is for
+-- a walk that can't fail once started (see 'directLength').
+data Mode = Staged | Direct
+  deriving (Eq)
+
+-- | The number of slots a write writes, if a walk of it alone, writing
+-- directly, can't fail once its blocks start: every read of the space is
+-- a slice, checked before the first block, and no step is checked.
+directLength :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> Node Val -> IO (Maybe Word64)
+directLength depthOf scalar sink =
+  walkWith True Direct depthOf scalar [sink] <&> \case
+    Just [RWrite n _] -> Just n
+    _ -> Nothing
+
+walkWith :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walkWith dry mode depthOf scalar sinks = do
   frees <- newIORef []
   r <- try (go frees) `finally` (readIORef frees >>= sequence_)
   pure case r of
@@ -146,16 +168,24 @@ walk depthOf scalar sinks = do
       dead <- scratch Bits
       info <- foldM (\m nd -> (\i -> IM.insert (key nd) i m) <$> compile scalar encode scratch dead n m nd) IM.empty roots
       let passes = [(key nd, ipass (info IM.! key nd)) | nd <- roots]
-      consumers <- forM sinks (consumer encode scratch n parentHole info)
-      let block base
-            | base >= n = pure ()
-            | otherwise = do
-                let m = min blockSize (n - base)
-                vs <- foldM (\acc (k, p) -> (\v -> IM.insert k v acc) <$> p acc base m) IM.empty passes
-                forM_ consumers \(Consumer step _) -> step vs base m
-                block (base + blockSize)
-      block 0
-      forM consumers \(Consumer _ fin) -> fin
+      consumers <- forM sinks (consumer mode encode scratch n parentHole info)
+      when dry $ do
+        unless (all (isafe . (info IM.!) . key) roots) refuse
+        unless (length sinks == 1) refuse
+      if dry
+        then case sinks of
+          [Node _ Write {}] -> pure [RWrite (fromIntegral n) (pure ())]
+          _ -> refuse
+        else do
+          let block base
+                | base >= n = pure ()
+                | otherwise = do
+                    let m = min blockSize (n - base)
+                    vs <- foldM (\acc (k, p) -> (\v -> IM.insert k v acc) <$> p acc base m) IM.empty passes
+                    forM_ consumers \(Consumer step _) -> step vs base m
+                    block (base + blockSize)
+          block 0
+          forM consumers \(Consumer _ fin) -> fin
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
@@ -178,7 +208,7 @@ topo = reverse . snd . foldl visit (IM.empty, [])
 
 -- | What a node of the root space is: its pass, whether it can have holes,
 -- and the tag of its values when known (for collectBoxed).
-data Info = Info {ipass :: Pass, iholes :: Bool, itag :: Maybe Closure, iiota :: Bool}
+data Info = Info {ipass :: Pass, iholes :: Bool, itag :: Maybe Closure, iiota :: Bool, isafe :: Bool}
 
 kindTag :: Kind -> Maybe Closure
 kindTag = \case
@@ -212,7 +242,7 @@ compile scalar encode scratch dead n info (Node _ op) = case op of
         slice c = do
           -- checked once: a loop's offsets into an array are all in bounds
           unless (n == 0 || c + n <= size) refuse
-          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False)
+          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True)
     case (iiota xi, nodeOp x) of
       (True, _) -> slice 0
       (_, Map f y)
@@ -227,17 +257,17 @@ compile scalar encode scratch dead n info (Node _ op) = case op of
               r <- c_gather (arrOf out) (arrOf arr) (fromIntegral size) (arrOf xa) (i64 xo) (maskOf xm) (i64 m)
               when (r >= 0) refuse
               pure (BV out 0 xm)
-        pure (Info pass (iholes xi) (kindTag k) False)
+        pure (Info pass (iholes xi) (kindTag k) False False)
   Map f x -> do
-    e <- planned 1 f
+    (e, ok) <- planned 1 f
     out <- scratch Nats
     let pass vs _ m = do
           let BV xa xo xm = vs IM.! key x
           run e [AVec xa xo] out m
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) Nothing False)
+    pure (Info pass (iholes (get x)) Nothing False ok)
   ZipWith f a b -> do
-    e <- planned 2 f
+    (e, ok) <- planned 2 f
     out <- scratch Nats
     mk <- scratch Bits
     let pass vs _ m = do
@@ -245,18 +275,19 @@ compile scalar encode scratch dead n info (Node _ op) = case op of
               BV ba bo bm = vs IM.! key b
           run e [AVec aa ao, AVec ba bo] out m
           BV out 0 <$> andMasks mk am bm m
-    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False)
+    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok)
   Filter p x -> do
     pl <- maybe refuse pure (plan 1 p)
     unless (planBits pl) refuse
     e <- encode pl
+    let ok = not (planChecked pl)
     bits <- scratch Bits
     mk <- scratch Bits
     let pass vs _ m = do
           let BV xa xo xm = vs IM.! key x
           run e [AVec xa xo] bits m
           BV xa xo <$> andMasks mk xm (Just bits) m
-    pure (Info pass True (itag (get x)) False)
+    pure (Info pass True (itag (get x)) False ok)
   Spread s t -> spread s t
   Broadcast s t -> spread s t
   Scan z f x -> do
@@ -278,10 +309,10 @@ compile scalar encode scratch dead n info (Node _ op) = case op of
               scanK out out 0 m c
           when (m > 0) $ writeIORef carry =<< P.readWord out (m - 1)
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False)
+    pure (Info pass (iholes (get x)) (Just ztag) False True)
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    e <- planned 2 f
+    (e, ok) <- planned 2 f
     out <- scratch Nats
     acc <- newIORef zw
     let pass vs _ m = do
@@ -290,31 +321,31 @@ compile scalar encode scratch dead n info (Node _ op) = case op of
           c' <- fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False)
+    pure (Info pass (iholes (get x)) (Just ztag) False ok)
   _ -> refuse
   where
     get nd = info IM.! key nd
     iota = do
       out <- scratch Nats
-      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True)
+      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True)
     planned k f = do
       pl <- maybe refuse pure (plan k f)
       when (planBits pl) refuse
-      encode pl
+      (,not (planChecked pl)) <$> encode pl
     spread s t = do
       let ti = get t
       case scalar s of
         Just Nothing ->
-          pure (Info (\vs _ _ -> let BV ta to _ = vs IM.! key t in pure (BV ta to (Just dead))) True Nothing False)
+          pure (Info (\vs _ _ -> let BV ta to _ = vs IM.! key t in pure (BV ta to (Just dead))) True Nothing False True)
         Just (Just v) | Just (w, tag) <- unboxed v -> do
           out <- scratch Nats
           P.fill out 0 blockSize w
-          pure (Info (\vs _ _ -> let BV _ _ tm = vs IM.! key t in pure (BV out 0 tm)) (iholes ti) (Just tag) False)
+          pure (Info (\vs _ _ -> let BV _ _ tm = vs IM.! key t in pure (BV out 0 tm)) (iholes ti) (Just tag) False True)
         _ -> refuse
 
 -- | The consumer of a result.
-consumer :: (Plan -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
-consumer encode scratch n parentHole info (Node _ op) = case op of
+consumer :: Mode -> (Plan -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
+consumer mode encode scratch n parentHole info (Node _ op) = case op of
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     e <- planned f
@@ -361,15 +392,24 @@ consumer encode scratch n parentHole info (Node _ op) = case op of
     size <- P.size dst
     let o = fromIntegral off
     unless (o <= size && n <= size - o) refuse
-    stage <- P.new Nats n
-    smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
-    let step vs base m = do
-          let BV xa xo xm = vs IM.! key x
-          copyWords stage base xa xo m
-          forM_ smask \sm -> copyMask sm base xm m
-    pure . Consumer step . pure . RWrite (fromIntegral n) $ case smask of
-      Nothing -> copyWords dst o stage 0 n
-      Just sm -> c_masked_copy (arrOf dst) (i64 o) (arrOf stage) 0 (maskOf (Just sm)) (i64 n)
+    case mode of
+      Direct -> do
+        let step vs base m = do
+              let BV xa xo xm = vs IM.! key x
+              case xm of
+                Nothing -> copyWords dst (o + base) xa xo m
+                Just mk -> c_masked_copy (arrOf dst) (i64 (o + base)) (arrOf xa) (i64 xo) (arrOf mk) (i64 m)
+        pure (Consumer step (pure (RWrite (fromIntegral n) (pure ()))))
+      Staged -> do
+        stage <- P.new Nats n
+        smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
+        let step vs base m = do
+              let BV xa xo xm = vs IM.! key x
+              copyWords stage base xa xo m
+              forM_ smask \sm -> copyMask sm base xm m
+        pure . Consumer step . pure . RWrite (fromIntegral n) $ case smask of
+          Nothing -> copyWords dst o stage 0 n
+          Just sm -> c_masked_copy (arrOf dst) (i64 o) (arrOf stage) 0 (maskOf (Just sm)) (i64 n)
   Collect _ x -> do
     buf <- P.new Nats n
     count <- newIORef 0
