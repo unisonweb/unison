@@ -1,5 +1,14 @@
 # Numeric arrays
 
+> **The higher-order operations here are loops now** (2026-12-01). `map`, `zipWith`,
+> `zipWith3`, `filter`, `filter.indices`, `foldLeft`, `reduce`, `scan`, `convolve` and
+> `scatterWith` were builtins of `MutablePrimitiveArray` as this document describes them;
+> they are deleted, and each is a few lines over `Loop` ([numeric-loops.md](numeric-loops.md),
+> and `unison-src/transcripts/idempotent/numeric-arrays.md` for the definitions). What
+> this document says of their results still holds of the loops: `reduce`'s and `scan`'s
+> orders, the same bits on every target. The arrays themselves, and the sorts, searches,
+> gathers and `compress`, are builtins as described.
+
 Packed arrays of `Float`, `Int`, `Nat` and `Boolean`, with a few higher-order operations
 that take ordinary pure Unison functions. There is no builtin per operation: the runtime
 recognizes common functions, such as `Float.+` or `x -> x * 2.0`, and runs a vector kernel in

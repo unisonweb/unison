@@ -15,11 +15,8 @@ module Unison.Runtime.PrimArray.Kernels
     scanAddU64,
     Fn (..),
     recognize,
-    kernelMap,
-    kernelZipWith,
     kernelReduce,
     kernelScan,
-    kernelZipWith3,
     kernelFilter,
     kernelScatterWith,
     -- for the compiled lambdas (Unison.Runtime.PrimArray.Lambda)
@@ -910,57 +907,6 @@ unary = \case
 kinds :: [MPrimArr] -> IO [Kind]
 kinds = mapM P.kind
 
--- | map f dst dOff src sOff len
-kernelMap :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
-kernelMap f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
-  | not kernelsOn = pure False
-  | otherwise = case recognize f of
-      Just (Fn name) | Just (k, sk, dk, _) <- unary name -> do
-        ks <- kinds [src, dst]
-        if ks == [sk, dk] then True <$ k d (i64 dOff) s (i64 sOff) (i64 n) else pure False
-      Just (FnK name w) | Just c <- comparison name -> do
-        ks <- kinds [src, dst]
-        case c of
-          CmpF _ k _ _ _ | ks == [Floats, Bits] -> True <$ k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
-          CmpU kd _ k _ _ _ | ks == [kd, Bits] -> True <$ k d (i64 dOff) w s (i64 sOff) (i64 n)
-          _ -> pure False
-      Just (FnK name w) | Just b <- binary name -> do
-        ks <- kinds [src, dst]
-        if ks == [binSrc b, binDst b]
-          then binKMap b d (i64 dOff) w s (i64 sOff) (i64 n)
-          else pure False
-      Just (FnK name w) | Just (vk, _, k, _, _) <- shift name -> do
-        ks <- kinds [src, dst]
-        if ks == [Nats, vk] then (/= 0) <$> k d (i64 dOff) w s (i64 sOff) (i64 n) else pure False
-      _ -> pure False
-
--- | zipWith f dst dOff a aOff b bOff len
-kernelZipWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
-kernelZipWith f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByteArray x)) aOff b@(MPrimArr (MutableByteArray y)) bOff n
-  | not kernelsOn = pure False
-  | otherwise = case recognize f >>= named of
-      Just name | Just c <- comparison name -> do
-        ks <- kinds [dst, a, b]
-        let run z = True <$ z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
-        case c of
-          CmpF z _ _ _ _ | ks == [Bits, Floats, Floats] -> run z
-          CmpU kd z _ _ _ _ | ks == [Bits, kd, kd] -> run z
-          _ -> pure False
-      Just name | Just op <- binary name -> do
-        ks <- kinds [dst, a, b]
-        if ks == [binDst op, binSrc op, binSrc op]
-          then binZip op d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
-          else pure False
-      Just name | Just (vk, z, _, _, _) <- shift name -> do
-        ks <- kinds [dst, a, b]
-        if ks == [vk, vk, Nats]
-          then (/= 0) <$> z d (i64 dOff) x (i64 aOff) y (i64 bOff) (i64 n)
-          else pure False
-      _ -> pure False
-  where
-    named (Fn name) = Just name
-    named _ = Nothing
-
 -- | reduce z f src sOff len: the result's word, if a kernel ran
 kernelReduce :: Val -> Val -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
 kernelReduce (Val zu _) f src@(MPrimArr (MutableByteArray s)) off n
@@ -1007,18 +953,6 @@ kernelScan (Val zu _) f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (
 i64 :: Int -> Int64
 i64 = fromIntegral
 
--- | zipWith3 f dst dOff a aOff b bOff c cOff len
-kernelZipWith3 :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
-kernelZipWith3 f dst@(MPrimArr (MutableByteArray d)) dOff a@(MPrimArr (MutableByteArray x)) aOff b@(MPrimArr (MutableByteArray y)) bOff c@(MPrimArr (MutableByteArray z)) cOff n
-  | not kernelsOn = pure False
-  | otherwise = case recognize f of
-      Just (Fn "Float.mulAdd") -> do
-        ks <- kinds [dst, a, b, c]
-        if all (== Floats) ks
-          then True <$ zip3_muladd_f64 d (i64 dOff) x (i64 aOff) y (i64 bOff) z (i64 cOff) (i64 n)
-          else pure False
-      _ -> pure False
-
 -- | filter p dst dOff src sOff len: the count, if a kernel ran
 kernelFilter :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
 kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
@@ -1031,3 +965,4 @@ kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableBy
           CmpU kd _ _ k _ _ | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
           _ -> pure Nothing
       _ -> pure Nothing
+

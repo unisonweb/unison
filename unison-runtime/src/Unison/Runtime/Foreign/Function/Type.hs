@@ -505,19 +505,6 @@ data ForeignFunc
   | MutablePrimitiveArray_internal_read
   | MutablePrimitiveArray_internal_write
   | MutablePrimitiveArray_internal_newLike
-  | MutablePrimitiveArray_internal_kernel_map
-  | MutablePrimitiveArray_internal_kernel_zipWith
-  | MutablePrimitiveArray_internal_kernel_reduce
-  | MutablePrimitiveArray_internal_kernel_scan
-  | MutablePrimitiveArray_internal_kernel_zipWith3
-  | MutablePrimitiveArray_internal_kernel_filter
-  | MutablePrimitiveArray_internal_check_map
-  | MutablePrimitiveArray_internal_check_zipWith
-  | MutablePrimitiveArray_internal_check_zipWith3
-  | MutablePrimitiveArray_internal_check_slice
-  | MutablePrimitiveArray_internal_check_convolve
-  | MutablePrimitiveArray_internal_check_scatterWith
-  | MutablePrimitiveArray_internal_check_filterIndices
   | MutablePrimitiveArray_compress
   | MutablePrimitiveArray_gather
   | MutablePrimitiveArray_gatherOr
@@ -559,8 +546,6 @@ data ForeignFunc
   | MutablePrimitiveArray_Bits_search_indices
   | MutablePrimitiveArray_Bits_smallest_indices
   | MutablePrimitiveArray_Bits_largest_indices
-  | MutablePrimitiveArray_internal_kernel_scatterWith
-  | MutablePrimitiveArray_internal_kernel_convolve
   | Loop_scalar
   | Loop_expand
   | Loop_index
@@ -998,19 +983,6 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_internal_read -> "MutablePrimitiveArray.internal.read"
   MutablePrimitiveArray_internal_write -> "MutablePrimitiveArray.internal.write"
   MutablePrimitiveArray_internal_newLike -> "MutablePrimitiveArray.internal.newLike"
-  MutablePrimitiveArray_internal_kernel_map -> "MutablePrimitiveArray.internal.kernel.map"
-  MutablePrimitiveArray_internal_kernel_zipWith -> "MutablePrimitiveArray.internal.kernel.zipWith"
-  MutablePrimitiveArray_internal_kernel_reduce -> "MutablePrimitiveArray.internal.kernel.reduce"
-  MutablePrimitiveArray_internal_kernel_scan -> "MutablePrimitiveArray.internal.kernel.scan"
-  MutablePrimitiveArray_internal_kernel_zipWith3 -> "MutablePrimitiveArray.internal.kernel.zipWith3"
-  MutablePrimitiveArray_internal_kernel_filter -> "MutablePrimitiveArray.internal.kernel.filter"
-  MutablePrimitiveArray_internal_check_map -> "MutablePrimitiveArray.internal.check.map"
-  MutablePrimitiveArray_internal_check_zipWith -> "MutablePrimitiveArray.internal.check.zipWith"
-  MutablePrimitiveArray_internal_check_zipWith3 -> "MutablePrimitiveArray.internal.check.zipWith3"
-  MutablePrimitiveArray_internal_check_slice -> "MutablePrimitiveArray.internal.check.slice"
-  MutablePrimitiveArray_internal_check_convolve -> "MutablePrimitiveArray.internal.check.convolve"
-  MutablePrimitiveArray_internal_check_scatterWith -> "MutablePrimitiveArray.internal.check.scatterWith"
-  MutablePrimitiveArray_internal_check_filterIndices -> "MutablePrimitiveArray.internal.check.filterIndices"
   MutablePrimitiveArray_compress -> "MutablePrimitiveArray.compress"
   MutablePrimitiveArray_gather -> "MutablePrimitiveArray.gather"
   MutablePrimitiveArray_gatherOr -> "MutablePrimitiveArray.gatherOr"
@@ -1052,8 +1024,6 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_Bits_search_indices -> "MutablePrimitiveArray.Bits.search.indices"
   MutablePrimitiveArray_Bits_smallest_indices -> "MutablePrimitiveArray.Bits.smallest.indices"
   MutablePrimitiveArray_Bits_largest_indices -> "MutablePrimitiveArray.Bits.largest.indices"
-  MutablePrimitiveArray_internal_kernel_scatterWith -> "MutablePrimitiveArray.internal.kernel.scatterWith"
-  MutablePrimitiveArray_internal_kernel_convolve -> "MutablePrimitiveArray.internal.kernel.convolve"
   Loop_scalar -> "Loop.scalar"
   Loop_expand -> "Loop.expand"
   Loop_index -> "Loop.index"

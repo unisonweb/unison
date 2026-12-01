@@ -27,9 +27,6 @@ module Unison.Runtime.PrimArray.Lambda
   ( Plan,
     plan,
     lambdaMap,
-    lambdaZipWith,
-    lambdaZipWith3,
-    lambdaConvolve,
     lambdaScatterWith,
     lambdaFilter,
     blockSize,
@@ -334,7 +331,6 @@ planBits (Plan _ _ t) = t == TBits
 -- | Whether a step of the plan can fail (refuse its block).
 planChecked :: Plan -> Bool
 planChecked (Plan ss _ _) = any (\(Step op _) -> snd (stepOp op)) ss
-
 
 -- | A plan as plan.c reads it, and a scratch for running it, which are
 -- used until 'freeEncoded'. Scratch comes from a pool, back to which
@@ -1477,33 +1473,6 @@ lambdaMap f dst d src s n =
     Just p -> runElementwise p [(src, s)] dst d n
     Nothing -> pure 0
 
--- | zipWith f dst dOff a aOff b bOff len
-lambdaZipWith :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
-lambdaZipWith f dst d a ao b bo n =
-  planFor 2 f [a, b] dst >>= \case
-    Just p -> runElementwise p [(a, ao), (b, bo)] dst d n
-    Nothing -> pure 0
-
--- | zipWith3 f dst dOff a aOff b bOff c cOff len
-lambdaZipWith3 :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
-lambdaZipWith3 f dst d a ao b bo c co n =
-  planFor 3 f [a, b, c] dst >>= \case
-    Just p -> runElementwise p [(a, ao), (b, bo), (c, co)] dst d n
-    Nothing -> pure 0
-
--- | convolve step z dst dOff kernel kOff kLen x xOff len: for each block
--- of outputs, the accumulators start at z, and each tap runs the step's
--- passes with acc the block, k the tap and x the input shifted by the tap.
--- Not when the destination is the kernel's array: the serial loop
--- overwrites taps that later outputs read.
-lambdaConvolve :: Val -> Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int
-lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
-  | P.sameMPrimArr dst kern = pure 0
-  | otherwise =
-      planFor 3 st [kern, x] dst >>= \case
-        Nothing -> pure 0
-        Just p -> convolveWith p (fromIntegral zu) dst d kern ko kl x xo n
-
 -- | convolve by a plan of three arguments (the accumulator, a tap, an
 -- input) from z: the fused loop when the JIT has it, else the taps as
 -- passes over blocks of outputs. How many outputs were written.
@@ -1614,3 +1583,4 @@ lambdaFilter p dst d src s n = do
         then pure Nothing
         else Just <$> compressWords dst d mask 0 src s n
     Nothing -> pure Nothing
+

@@ -19,14 +19,7 @@ module Unison.Runtime.PrimArray.Ops
     slice,
     exactOrDisjoint,
     disjoint,
-    checkMap,
-    checkZipWith,
-    checkZipWith3,
-    checkSlice,
-    checkConvolve,
-    checkScatterWith,
     indicesBelow,
-    checkFilterIndices,
     compress,
     gather,
     gatherOr,
@@ -96,49 +89,6 @@ disjoint :: Text -> Slice -> Slice -> Check ()
 disjoint name dst@(_, dOff, _) src =
   when (overlaps dst src) $ overlapping name dOff
 
--- map, scan, filter: dst dOff src sOff len
-checkMap :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkMap name dst d src s n = do
-  slice name (dst, d, n)
-  slice name (src, s, n)
-  exactOrDisjoint name (dst, d, n) (src, s, n)
-
-checkZipWith :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkZipWith name dst d a ao b bo n = do
-  mapM_ (slice name) [(dst, d, n), (a, ao, n), (b, bo, n)]
-  exactOrDisjoint name (dst, d, n) (a, ao, n)
-  exactOrDisjoint name (dst, d, n) (b, bo, n)
-
-checkZipWith3 ::
-  Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkZipWith3 name dst d a ao b bo c co n = do
-  mapM_ (slice name) [(dst, d, n), (a, ao, n), (b, bo, n), (c, co, n)]
-  mapM_ (exactOrDisjoint name (dst, d, n)) [(a, ao, n), (b, bo, n), (c, co, n)]
-
--- foldLeft, reduce: src sOff len
-checkSlice :: Text -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkSlice name src s n = slice name (src, s, n)
-
--- convolve: dst dOff kernel kOff kLen x xOff len; reads len + kLen - 1
--- elements of x
-checkConvolve :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkConvolve name dst d k ko kl x xo n = do
-  let xl = if n == 0 then 0 else n + kl - 1
-  -- n + kl - 1 could wrap: then it is certainly out of range
-  when (n /= 0 && xl < n) $ outOfBounds name xo
-  mapM_ (slice name) [(dst, d, n), (k, ko, kl), (x, xo, xl)]
-  exactOrDisjoint name (dst, d, n) (k, ko, kl)
-  exactOrDisjoint name (dst, d, n) (x, xo, xl)
-
--- scatterWith: dst dOff dLen src sOff index iOff len; every index < dLen,
--- and the destination is disjoint from the source and the indices
-checkScatterWith :: Text -> MPrimArr -> Word64 -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkScatterWith name dst d dl src s ix io n = do
-  mapM_ (slice name) [(dst, d, dl), (src, s, n), (ix, io, n)]
-  disjoint name (dst, d, dl) (src, s, n)
-  disjoint name (dst, d, dl) (ix, io, n)
-  indicesBelow name ix io n dl
-
 -- every index[iOff + i] < bound, for i < len
 indicesBelow :: Text -> MPrimArr -> Word64 -> Word64 -> Word64 -> Check ()
 indicesBelow name ix@(P.MPrimArr (MutableByteArray a)) io n bound = do
@@ -149,10 +99,6 @@ indicesBelow name ix@(P.MPrimArr (MutableByteArray a)) io n bound = do
 
 foreign import ccall unsafe "unison_numeric_first_index_at_least"
   c_first_index_at_least :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Int64
-
--- filter.indices: dst dOff src sOff len
-checkFilterIndices :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
-checkFilterIndices = checkMap
 
 -- | An element as a word: its bits for Floats, Ints and Nats, 0 or 1 for
 -- Bits.
@@ -407,3 +353,4 @@ foreign import ccall unsafe "unison_numeric_search"
 -- | 0, 1, ..., n - 1
 upTo :: Word64 -> [Word64]
 upTo n = if n == 0 then [] else [0 .. n - 1]
+

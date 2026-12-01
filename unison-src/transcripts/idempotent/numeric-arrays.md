@@ -1,8 +1,14 @@
 # Numeric arrays
 
-Packed arrays of `Float`, `Int`, `Nat` and `Boolean` (`docs/design/numeric.md`). Each
-section has a known answer. The transcript is run with the JIT off and on, and the output
-must be the same (`scripts/proofs/transcripts.sh`).
+Packed numeric arrays (`docs/design/numeric.md`): their constructors, reads and writes,
+copies, sorts, searches and gathers, which are builtins, and the higher-order operations
+(`map`, `zipWith`, `zipWith3`, `filter`, `filter.indices`, `foldLeft`, `reduce`, `scan`,
+`convolve` and `scatterWith`), which were builtins and are each defined here as the loop
+that replaced it (`L.map` and the rest, below; `docs/design/numeric-loops.md`). The answers
+are the ones the builtins gave, except in "Checks before writing", where a loop's rules
+differ: a destination that partly overlaps an input is not an error (a run reads
+everything before it writes anything), and a failure names `Loop.read`, `Loop.write` or
+`Loop.scatterWith`.
 
 This transcript uses only builtins, so it runs in an empty codebase.
 
@@ -42,6 +48,73 @@ toList arr = PrimitiveArray.toList (MutablePrimitiveArray.freeze arr)
 
 ignore : a -> ()
 ignore _ = ()
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+The higher-order builtins as loops (the derived operations are the reference's,
+`docs/design/numeric-loops.u`).
+
+``` unison :hide
+Loop.range : Nat -> Loop g (Nest Scalar) Nat
+Loop.range n = Loop.expand (Loop.scalar n)
+
+Loop.fromArray : MutablePrimitiveArray g a -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
+
+Loop.compact : Loop g d a -> Loop g (Nest d) a
+Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
+
+Loop.convolve :
+  (b -> k -> a -> b) -> b -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> Loop g (Nest Scalar) b
+Loop.convolve step z kernel kOff kLen x xOff len =
+  i = Loop.range len
+  j = Loop.expand (Loop.map (_ -> kLen) i)
+  ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
+  xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
+  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (x y -> (x, y)) ks xs)
+
+L.map : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
+L.map f d dOff a aOff n = ignore (Loop.run (Loop.write d dOff (Loop.map f (Loop.fromArray a aOff n))))
+
+L.zipWith : (a -> b -> c) -> MutablePrimitiveArray g c -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> Nat ->{g, Exception} ()
+L.zipWith f d dOff a aOff b bOff n =
+  ignore (Loop.run (Loop.write d dOff (Loop.zipWith f (Loop.fromArray a aOff n) (Loop.fromArray b bOff n))))
+
+L.zipWith3 : (a -> b -> c -> e) -> MutablePrimitiveArray g e -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g c -> Nat -> Nat ->{g, Exception} ()
+L.zipWith3 f d dOff a aOff b bOff c cOff n =
+  ab = Loop.zipWith (x y -> (x, y)) (Loop.fromArray a aOff n) (Loop.fromArray b bOff n)
+  ignore (Loop.run (Loop.write d dOff (Loop.zipWith (cases (x, y) -> z -> f x y z) ab (Loop.fromArray c cOff n))))
+
+L.filter : (a -> Boolean) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} Nat
+L.filter p d dOff a aOff n = Loop.run (Loop.write d dOff (Loop.compact (Loop.filter p (Loop.fromArray a aOff n))))
+
+L.filter.indices : (a -> Boolean) -> MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} Nat
+L.filter.indices p d dOff a aOff n = Loop.run (Loop.write d dOff (Loop.positions p (Loop.fromArray a aOff n)))
+
+L.foldLeft : b -> (b -> a -> b) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} b
+L.foldLeft z f a off n = Loop.run (Loop.fold z f (Loop.fromArray a off n))
+
+L.reduce : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} a
+L.reduce z f a off n = Loop.run (Loop.reduce z f (Loop.fromArray a off n))
+
+L.scan : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
+L.scan z f d dOff a aOff n = ignore (Loop.run (Loop.write d dOff (Loop.scan z f (Loop.fromArray a aOff n))))
+
+-- the builtin checks each index against the window's length
+L.scatterWith : (a -> b -> a) -> MutablePrimitiveArray g a -> Nat -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g Nat -> Nat -> Nat ->{g, Exception} ()
+L.scatterWith f dst dOff dLen src sOff idx iOff n =
+  at i = if Nat.lt i dLen then dOff Nat.+ i else MutablePrimitiveArray.size dst
+  Loop.run (Loop.scatterWith f dst (Loop.map at (Loop.fromArray idx iOff n)) (Loop.fromArray src sOff n))
+
+L.convolve : (b -> k -> a -> b) -> b -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
+L.convolve step z d dOff kernel kOff kLen x xOff len =
+  ignore (Loop.run (Loop.write d dOff (Loop.convolve step z kernel kOff kLen x xOff len)))
 ```
 
 ``` ucm :hide
@@ -741,7 +814,7 @@ scratch/main> update
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map zipWith zipWith3
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 maps : '{g} Either Text ([Nat], [Float], [Nat], [Int])
 maps = do try do
@@ -804,11 +877,11 @@ mapsAgree = do try do
            Right true
 ```
 
-## filter and filter.indices
+## filter and L.filter.indices
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray filter
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 filters : '{g} Either Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
 filters = do try do
@@ -816,7 +889,7 @@ filters = do try do
   d = Nats.new 11
   k = filter (x -> Nat.mod x 2 == 1) d 0 a 0 11
   ix = Nats.new 11
-  j = filter.indices (x -> 4 < x) ix 0 a 0 11
+  j = L.filter.indices (x -> 4 < x) ix 0 a 0 11
   -- exactly in place
   k2 = filter (x -> x < 5) a 2 a 2 9
   (k, List.take k (toList d), j, List.take j (toList ix), k2, toList a)
@@ -831,7 +904,7 @@ filtersAgree = do try do
     d = Nats.new n
     k = filter p d 0 (natsOf xs) 0 n
     ix = Nats.new n
-    j = filter.indices p ix 0 (natsOf xs) 0 n
+    j = L.filter.indices p ix 0 (natsOf xs) 0 n
     (List.take k (toList d) === lfilter p xs)
       && (List.take j (toList ix) === lfilter (i -> p (at i xs)) (range 0 n))
   lall check (range 0 70)
@@ -873,7 +946,7 @@ the defined one.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray foldLeft reduce
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 folds : '{g} Either Text (Nat, Nat, Nat)
 folds = do try do
@@ -935,7 +1008,7 @@ Inclusive, in the block order numeric.md defines.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray scan
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 scans : '{g} Either Text ([Nat], [Nat])
 scans = do try do
@@ -994,7 +1067,7 @@ scanAgrees = do try do
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 convolutions : '{g} Either Text ([Float], [Float], Boolean)
 convolutions = do try do
@@ -1032,7 +1105,8 @@ convolutions = do try do
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray compress gather gatherOr scatterWith
+use MutablePrimitiveArray compress gather gatherOr
+use L scatterWith
 
 gathers : '{g} Either Text (Nat, [Nat], [Float], [Float], [Nat], [Nat])
 gathers = do try do
@@ -1099,7 +1173,7 @@ indices = do try do
 
   Run `update` to apply these changes to your codebase.
 
-    26 | > Scope.run gathers
+    27 | > Scope.run gathers
            ⧩
            Right
              ( 3
@@ -1110,11 +1184,11 @@ indices = do try do
              , [3, 124]
              )
 
-    39 | > Scope.run scatterAgrees
+    40 | > Scope.run scatterAgrees
            ⧩
            Right true
 
-    50 | > Scope.run indices
+    51 | > Scope.run indices
            ⧩
            Right
              ( 13
@@ -1294,11 +1368,13 @@ otherSorts = do try do
 
 ## Checks before writing
 
-Every operation checks its slices and their overlap before it writes anything.
+Every operation checks its slices before it writes anything, and a loop reads everything
+before it writes anything, so its destination may overlap its inputs.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map scan gather scatterWith compress reduce
+use MutablePrimitiveArray gather compress
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 refusals : '{g} [Either Text [Nat]]
 refusals = do
@@ -1339,23 +1415,17 @@ refusals = do
 
   Run `update` to apply these changes to your codebase.
 
-    33 | > Scope.run refusals
+    34 | > Scope.run refusals
            ⧩
-           [ Left
-               "MutablePrimitiveArray.map: the destination partly overlaps an input"
+           [ Right [1, 1, 2, 3, 4, 6]
            , Right [2, 4, 6, 8, 10, 12]
-           , Left
-               "MutablePrimitiveArray.scan: the destination partly overlaps an input"
-           , Left
-               "MutablePrimitiveArray.map: array index out of bounds"
-           , Left
-               "MutablePrimitiveArray.reduce: array index out of bounds"
-           , Left
-               "MutablePrimitiveArray.scatterWith: array index out of bounds"
+           , Right [1, 2, 1, 3, 6, 6]
+           , Left "Loop.write: array index out of bounds"
+           , Left "Loop.read: array index out of bounds"
+           , Left "Loop.scatterWith: array index out of bounds"
            , Left
                "MutablePrimitiveArray.gather: array index out of bounds"
-           , Left
-               "MutablePrimitiveArray.scatterWith: the destination partly overlaps an input"
+           , Right [4, 6, 3, 4, 5, 6]
            , Right [5, 7, 3, 4, 5, 6]
            , Right [1, 3, 3, 4, 5, 6]
            , Left
@@ -1377,7 +1447,7 @@ hard values: signed zeros, infinities, NaNs, subnormals, and the extremes of `In
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map zipWith reduce scan
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 ok : Either Text a -> a
 ok = cases
@@ -1625,7 +1695,7 @@ not associative), `zipWith3 Float.mulAdd`, and `filter` by a comparison with a s
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map zipWith zipWith3 reduce filter
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 comparisons : [Text]
 comparisons =
@@ -1804,7 +1874,7 @@ fails as it would have (a failure the transcript can't catch, so it isn't shown 
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map zipWith
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 convFloats : [Float]
 convFloats =
@@ -2114,7 +2184,8 @@ such as one calling a user function, run the generic loop.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray map zipWith zipWith3 convolve scatterWith read write
+use MutablePrimitiveArray read write
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 notCompiled : Float -> Float
 notCompiled x = x Float.* 3.0
@@ -2479,27 +2550,27 @@ lambdaOps =
 
   Run `update` to apply these changes to your codebase.
 
-    72 | > lambdaMaps
+    73 | > lambdaMaps
            ⧩
            []
 
-    110 | > lambdaZips
+    111 | > lambdaZips
             ⧩
             []
 
-    129 | > lambdaConvolves
+    130 | > lambdaConvolves
             ⧩
             []
 
-    159 | > lambdaScatters
+    160 | > lambdaScatters
             ⧩
             []
 
-    209 | > lambdaPredicates
+    210 | > lambdaPredicates
             ⧩
             []
 
-    351 | > lambdaOps
+    352 | > lambdaOps
             ⧩
             []
 ```

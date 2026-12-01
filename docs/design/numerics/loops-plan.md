@@ -235,9 +235,8 @@ are superseded.
 
 ### What is left (2026-12-01)
 
-L0 to L6 are built as far as the sections below say. What is in progress is L7: the
-benchmark file's rows as loops, then deleting the builtins the loops replace (the user's
-order, 2026-12-01).
+L0 to L7 are built as far as the sections below say: the builtins the loops replace are
+deleted (2026-12-01).
 
 **Known gaps** (2026-12-01), none of them in that order; each is correct today and slow,
 on the path named:
@@ -270,6 +269,10 @@ on the path named:
   (decided 2026-12-01).
 - **`map (x -> Nat.mod x 7 + 1)`** is 630 ps an element where the builtin's loop was 433;
   the other maps are level.
+- **`Bits` arrays in loops.** A walk refuses a read of a `Bits` array or a write into
+  one, so a comparison mapped into a mask, which the builtin `map` had kernels for, runs
+  on the generic path as a loop. (`compress`, `Bits.indices`, `Bits.count` and the sorts
+  are builtins still.)
 - **A destination the run reads** is staged whole unless it is read at the slots it is
   written at by a flat map or zip (which the short way runs in place).
 - **x86-64:** CI checks the answers; nothing has measured the speed. SVE, and the rest of
@@ -626,7 +629,7 @@ tuple (`fibs`).
 
 **As built so far (2026-12-01):**
 
-- **The tests, as loops:** `numeric-arrays-loops.md` is `numeric-arrays.md` with `map`,
+- **The tests, as loops:** `numeric-arrays.md` has `map`,
   `zipWith`, `zipWith3`, `filter`, `filter.indices`, `foldLeft`, `reduce`, `scan` and
   `convolve` each defined as its loop (nine one-line definitions over the reference's
   `fromArray`, `compact`, `positions` and `convolve`). Every answer is the same, in all four
@@ -640,9 +643,21 @@ tuple (`fibs`).
   `Loop.scatterWith f dst idx vals` is the operation (`dst[i] = f dst[i] v`, in path order,
   the elements read as the writes happen) and `Loop.scatter` is not a builtin any more: it
   is `scatterWith (_ v -> v)`, defined in the transcript as the reference defines it. The
-  basis still has 18 operations. `numeric-arrays-loops.md` runs `scatterWith` through it
-  with the same answers; it runs on the generic path only, so far.
-- **Not deleted:** the builtins stay for now (decided 2026-12-01). See "What is left".
+  basis still has 18 operations. `numeric-arrays.md` runs `scatterWith` through it
+  with the same answers.
+- **The benchmarks, as loops:** `numeric-benchmarks.md`; see Status for what it showed.
+- **Deleted** (2026-12-01): `MutablePrimitiveArray.map`, `zipWith`, `zipWith3`, `filter`,
+  `filter.indices`, `foldLeft`, `reduce`, `scan`, `convolve` and `scatterWith`: their types
+  (`parser-typechecker/src/Unison/Builtin.hs`), their generic loops in intermediate code
+  (`Unison.Runtime.Builtin.Numeric`, which keeps `Loop.run`), the foreign functions that
+  checked their arguments and ran their kernels, and the Haskell entry points nothing
+  else called (`kernelMap`, `kernelZipWith`, `kernelZipWith3`, `lambdaZipWith`,
+  `lambdaZipWith3`, `lambdaConvolve`, the argument checks). What the loops' short way
+  runs stays: the kernels of reduce, scan, filter and scatterWith, `lambdaMap`,
+  `lambdaFilter`, the convolve runner, and the C kernels the plans call. The transcript
+  of the builtins is gone and the one through loops has its name, `numeric-arrays.md`.
+  What a loop doesn't do that a builtin did: write into a `Bits` array or read one (a map
+  of a comparison into a mask, `filter.indices`' mask): those run on the generic path.
 
 ### L8: Speed and the rest
 
