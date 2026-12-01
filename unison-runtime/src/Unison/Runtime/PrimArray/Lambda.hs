@@ -43,6 +43,10 @@ module Unison.Runtime.PrimArray.Lambda
     lambdaShaped,
     ArgShape (..),
     lamPassthrough,
+    lamConst,
+    lamSum2,
+    convolveWith,
+    convolveRunner,
     lamAddConst,
     encodeLam,
     planIR,
@@ -574,6 +578,38 @@ lamPassthrough :: Lam -> Maybe Int
 lamPassthrough (Lam p _ ws) = case p of
   Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
   _ -> Nothing
+
+-- | @c@, if the lambda gives @c@ whatever its argument.
+lamConst :: Lam -> Maybe Word64
+lamConst (Lam p _ ws) = case p of
+  Plan [] (OConst c) TWord -> Just c
+  Plan [] (OArg i) TWord | i < length ws -> Just (ws !! i)
+  _ -> Nothing
+
+-- | @c@, if the lambda of two arguments gives their sum plus @c@ (by
+-- @Nat.+@, in any grouping).
+lamSum2 :: Lam -> Maybe Word64
+lamSum2 (Lam (Plan ss r TWord) _ ws) = do
+  add <- binZipP <$> binary "Nat.+"
+  let k = length ws
+      -- each step's (count of the first argument, of the second, the number)
+      value done = \case
+        OArg i
+          | i == k -> Just (1, 0, 0)
+          | i == k + 1 -> Just (0, 1, 0)
+          | i < k -> Just (0, 0, ws !! i)
+        OConst c -> Just (0 :: Int, 0 :: Int, c)
+        OStep j | j < length done -> Just (done !! j)
+        _ -> Nothing
+      step done (Step (Op2 _ z _) [a, b]) | z == add = do
+        (a1, a2, ac) <- value done a
+        (b1, b2, bc) <- value done b
+        Just (done ++ [(a1 + b1, a2 + b2, ac + bc)])
+      step _ _ = Nothing
+  done <- foldM step [] ss
+  (1, 1, c) <- value done r
+  Just c
+lamSum2 _ = Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded
@@ -1364,7 +1400,13 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
   | otherwise =
       planFor 3 st [kern, x] dst >>= \case
         Nothing -> pure 0
-        Just p ->
+        Just p -> convolveWith p (fromIntegral zu) dst d kern ko kl x xo n
+
+-- | convolve by a plan of three arguments (the accumulator, a tap, an
+-- input) from z: the fused loop when the JIT has it, else the taps as
+-- passes over blocks of outputs. How many outputs were written.
+convolveWith :: Plan -> Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int
+convolveWith p zu dst d kern ko kl x xo n =
           loopFor Convolve p >>= \case
             Just (f, ws)
               | MPrimArr (MutableByteArray dd) <- dst,
@@ -1372,9 +1414,10 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
                 MPrimArr (MutableByteArray xx) <- x ->
                   withArray (ws ++ [0]) $ \kp ->
                     fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
-            _ -> convolveBlocks p
+            _ -> convolveBlocks
   where
-    convolveBlocks p@(Plan ss _ _) = withArray (encode p) $ \prog -> do
+    convolveBlocks = withArray (encode p) $ \prog -> do
+      let Plan ss _ _ = p
       sc <- c_plan_scratch (fromIntegral (length ss))
       acc <- P.new Nats blockSize
       taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
@@ -1394,6 +1437,42 @@ lambdaConvolve st (Val zu _) dst d kern ko kl x xo n
             if r == m then tapsLoop (xp + 1) m ks else pure False
       r <- outer 0
       r <$ c_plan_scratch_free sc
+
+-- | 'convolveWith' for one plan, run many times (a walk's blocks): the
+-- fused loop looked up, or the plan encoded with its scratch, once; and
+-- what gives the scratch back.
+convolveRunner :: Plan -> IO (Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int, IO ())
+convolveRunner p@(Plan ss _ _) =
+  loopFor Convolve p >>= \case
+    Just (f, ws) -> do
+      kfp <- mallocForeignPtrArray (length ws + 1)
+      withForeignPtr kfp \q -> pokeArray q (ws ++ [0])
+      let run zu (MPrimArr (MutableByteArray dd)) d (MPrimArr (MutableByteArray kk)) ko kl (MPrimArr (MutableByteArray xx)) xo n =
+            withForeignPtr kfp \kp ->
+              fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
+      pure (run, pure ())
+    Nothing -> do
+      prog <- encodeProg p
+      let k = length ss
+      sc <- takeScratch k
+      acc <- P.new Nats blockSize
+      let run zu dst d kern ko kl x xo n = withForeignPtr prog \pp -> withForeignPtr sc \scp -> do
+            taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
+            let outer i
+                  | i >= n = pure n
+                  | otherwise = do
+                      let m = min blockSize (n - i)
+                      fillU64 acc 0 zu m
+                      ok <- tapsLoop (xo + i) m taps
+                      if ok
+                        then copyWords dst (d + i) acc 0 m >> outer (i + m)
+                        else pure i
+                tapsLoop _ _ [] = pure True
+                tapsLoop xp m (t : ts) = do
+                  r <- runEncoded pp scp [AVec acc 0, AScalar t, AVec x xp] acc 0 m
+                  if r == m then tapsLoop (xp + 1) m ts else pure False
+            outer 0
+      pure (run, putScratch k sc)
 
 copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao n = map_copy d (i64 o) a (i64 ao) (i64 n)

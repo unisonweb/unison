@@ -47,7 +47,7 @@ import Data.Word (Word64)
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek, poke)
-import System.IO.Unsafe (unsafePerformIO)
+import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, runFused)
 import Unison.Runtime.Loop.Graph
@@ -66,6 +66,9 @@ import Unison.Runtime.PrimArray.Lambda
     lambdaShaped,
     ArgShape (..),
     lamPassthrough,
+    lamConst,
+    lamSum2,
+    convolveRunner,
     lamAddConst,
     planBits,
     planChecked,
@@ -196,11 +199,13 @@ prepare safe mode depthOf scalar sinks = do
             pure e
           wb = if nested then nestedBlock else walkBlock
           blk = max 1 (min wb n)
-          scratch k = P.newUninit k blk
-          scratchC k = P.newUninit k childCap
+          -- scratch is made when a pass first uses it: a walk compiles
+          -- every node, and runs only those something reads
+          scratch k = unsafeInterleaveIO (P.newUninit k blk)
+          scratchC k = unsafeInterleaveIO (P.newUninit k childCap)
       dead <- P.new Bits blk
       ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> P.newUninit Nats blk <*> newIORef Nothing
-      flds <- Fields <$> newIORef IM.empty <*> newIORef (length roots)
+      flds <- Fields <$> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
                 inf <- compileNested flds scalar encode scratch scratchC ctx m i nd >>= \case
@@ -213,9 +218,11 @@ prepare safe mode depthOf scalar sinks = do
             Fold _ _ x -> depthOf x == 2
             _ -> False
       info <- foldM compileNode IM.empty (zip [0 ..] roots)
+      noDeps <- readIORef (fNoDeps flds)
       -- only the passes whose values something reads: a read at an offset
       -- reads no index
-      let deps nd = case nodeOp nd of
+      let deps nd | IS.member (key nd) noDeps = []
+          deps nd = case nodeOp nd of
             Read _ _ | islice (info IM.! key nd) -> []
             Expand s | depthOf s == 0 -> []
             Spread _ t -> [t]
@@ -556,7 +563,15 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
 -- | The fields of tuple values (L6): a node whose values are tuples has a
 -- block per field, the first at its own position in the walk, the others
 -- at positions past the nodes'; a node of words has one.
-data Fields = Fields {fMap :: IORef (IM.IntMap [Int]), fNext :: IORef Int}
+data Fields = Fields
+  { fMap :: IORef (IM.IntMap [Int]),
+    fNext :: IORef Int,
+    -- | nodes computed without their inputs' blocks (a recognized
+    -- convolve)
+    fNoDeps :: IORef IS.IntSet,
+    -- | what to give back when the walk ends
+    fFrees :: IORef [IO ()]
+  }
 
 fieldsOf :: Fields -> Info -> Node Val -> IO [Int]
 fieldsOf fs inf nd = IM.findWithDefault [iidx inf] (key nd) <$> readIORef (fMap fs)
@@ -604,7 +619,7 @@ compileNested ::
   Int ->
   Node Val ->
   IO (Maybe Info)
-compileNested flds scalar encode scratch scratchC ctx info idx (Node _ op) = case op of
+compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) = case op of
   -- the child space: a segment under each parent holding a length
   Expand x -> do
     out <- scratchC Nats
@@ -694,37 +709,97 @@ compileNested flds scalar encode scratch scratchC ctx info idx (Node _ op) = cas
           when (r == 0) refuse
           BV out 0 <$> readIORef (ctxMask ctx)
     pure (Just (info0 pass True (Just ztag) ok))
-  Fold z f x -> do
-    (zw, ztag) <- maybe refuse pure (unboxed z)
-    xf <- fieldsOf flds (get x) x
-    l <- maybe refuse pure =<< (lambdaShaped [AWord, shapeOfFields xf] f <&> \case Just [l] -> Just l; _ -> Nothing)
-    when (planBits (lamPlan l)) refuse
-    e <- encode l
-    let ok = not (planChecked (lamPlan l))
-    out <- scratch Nats
-    let pass vs _ _ = do
-          m <- readIORef (ctxM ctx)
-          bvs <- mapM (readArray vs) xf
-          when (any (\(BV _ o _) -> o /= 0) bvs) refuse
-          r <- case bvs of
-            [BV xa _ xm] ->
-              c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
-            [BV a1 _ xm, BV a2 _ _] ->
-              c_seg_fold_n (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf a1) (arrOf a2) 2 (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
-            _ -> refuse
-          when (r == 0) refuse
-          BV out 0 <$> readIORef (ctxMask ctx)
-    pure (Just (info0 pass True (Just ztag) ok))
+  Fold z f x
+    | Just (zw, ztag) <- unboxed z ->
+        recognizeConvolve info x f >>= \case
+          Just (lf, kern, kOff, kLen, xarr, xOff, xsize) -> do
+            -- convolve: the taps as passes over the outputs (or its fused
+            -- loop), with no child slots
+            out <- scratch Nats
+            modifyIORef' (fNoDeps flds) (IS.insert (key nd0))
+            (conv, release) <- convolveRunner (lamPlan lf)
+            modifyIORef' (fFrees flds) (release :)
+            let pass _ base m = do
+                  -- the block's inputs in bounds, else the general walk
+                  when (m > 0 && xOff + base + m - 1 + kLen > xsize) refuse
+                  r <- conv zw out 0 kern kOff kLen xarr (xOff + base) m
+                  when (r < m) refuse
+                  pure (BV out 0 Nothing)
+            pure (Just (info0 pass False (Just ztag) (not (planChecked (lamPlan lf)))))
+          Nothing -> Just <$> nestedFold zw ztag f x
+  Fold {} -> refuse
   _ -> pure Nothing
   where
     get nd = info IM.! key nd
     at vs nd = readArray vs (iidx (get nd))
+    nestedFold zw ztag f x = do
+      xf <- fieldsOf flds (get x) x
+      l <- maybe refuse pure =<< (lambdaShaped [AWord, shapeOfFields xf] f <&> \case Just [l] -> Just l; _ -> Nothing)
+      when (planBits (lamPlan l)) refuse
+      e <- encode l
+      let ok = not (planChecked (lamPlan l))
+      out <- scratch Nats
+      let pass vs _ _ = do
+            m <- readIORef (ctxM ctx)
+            bvs <- mapM (readArray vs) xf
+            when (any (\(BV _ o _) -> o /= 0) bvs) refuse
+            r <- case bvs of
+              [BV xa _ xm] ->
+                c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+              [BV a1 _ xm, BV a2 _ _] ->
+                c_seg_fold_n (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf a1) (arrOf a2) 2 (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+              _ -> refuse
+            when (r == 0) refuse
+            BV out 0 <$> readIORef (ctxMask ctx)
+      pure (info0 pass True (Just ztag) ok)
     info0 pass holes tag safe = Info pass holes tag False safe idx Nothing False Nothing
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f
       when (planBits (lamPlan l)) refuse
       e <- encode l
       pure (e, not (planChecked (lamPlan l)))
+
+-- | The walk Loop.convolve builds, below a fold: the fold's plan (of
+-- the accumulator, a tap and an input), the kernel and its offset and
+-- length, and the input and its offset. Its arrays must be in bounds for
+-- every output (else the general walk runs, and raises where it should).
+recognizeConvolve :: IM.IntMap Info -> Node Val -> Val -> IO (Maybe (Lam, MPrimArr, Int, Int, MPrimArr, Int, Int))
+recognizeConvolve info x f = case nodeOp x of
+  ZipWith pf a b
+    | Read kern ka <- nodeOp a,
+      Map kf j <- nodeOp ka,
+      Expand lnode <- nodeOp j,
+      Map cf r2 <- nodeOp lnode,
+      iota r2,
+      Read xarr xb <- nodeOp b,
+      ZipWith af p q <- nodeOp xb,
+      Broadcast r j' <- nodeOp p,
+      key j' == key j,
+      key q == key j,
+      iota r -> do
+        pair <- lambdaShaped [AWord, AWord] pf
+        lk <- lambda 1 kf
+        lc <- lambda 1 cf
+        la <- lambda 2 af
+        lf <- lambdaShaped [AWord, AFields 2] f
+        kk <- P.kind kern
+        xk <- P.kind xarr
+        ksize <- P.size kern
+        xsize <- P.size xarr
+        pure $ case (pair, lk >>= lamAddConst, lc >>= lamConst, la >>= lamSum2, lf) of
+          (Just [l0, l1], Just kOff, Just kLen, Just xOff, Just [l])
+            | lamPassthrough l0 == Just 0,
+              lamPassthrough l1 == Just 1,
+              null (lamCaps l),
+              not (planBits (lamPlan l)),
+              kk /= Bits,
+              xk /= Bits,
+              fromIntegral kOff + fromIntegral kLen <= ksize ->
+                Just (l, kern, fromIntegral kOff, fromIntegral kLen, xarr, fromIntegral xOff, xsize)
+          _ -> Nothing
+  _ -> pure Nothing
+  where
+    iota nd = maybe False iiota (IM.lookup (key nd) info)
 
 -- | The consumer of a result.
 consumer :: Fields -> Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
@@ -964,7 +1039,7 @@ foreign import ccall unsafe "unison_numeric_loop_seg_mask"
 foreign import ccall unsafe "unison_numeric_loop_seg_reduce"
   c_seg_reduce :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Word64 -> Arr -> IO Int64
 
-foreign import ccall unsafe "unison_numeric_loop_seg_fold"
+foreign import ccall unsafe "unison_numeric_loop_seg_fold1"
   c_seg_fold :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> Arr -> Int64 -> Arr -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_seg_scan_add"

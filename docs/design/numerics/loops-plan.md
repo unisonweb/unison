@@ -80,6 +80,8 @@ are superseded.
   holding a heap pointer across a call-out that collects is the guess), and loops are what
   make it show. Until it is fixed, `numeric-loops.md`'s run with the JIT on can fail.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
+- **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
+  section.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -290,6 +292,32 @@ them); segments longer than the cap.
 - **Done when** `minIndex`, `positions`, `zipWith3`, `convolve` (its pairs of tap and
   input) and `fibs` (its pair of state in `scanLeft`) compile with no tuple built, checked
   by the generator and by the IR.
+
+**As built so far:** the planner (`Lambda.lambdaShaped`) takes arguments that are words or
+tuples of words and gives a plan per field of the result: a pair or unit `Pack` builds a
+tuple, a one-armed match takes it apart, a two-armed match of a Boolean is a select of both
+branches (run in blocks; not yet fused), and a tail call of a captured function plans that
+function's body in place. In the walks a tuple-valued node is a block per field under one
+mask: `map`, `zipWith`, `filter` and `fold` (root and per segment) take and give tuples. A
+segmented fold runs step t of every segment at once (one plan run over the gathered values),
+so short segments cost a plan run per step, not per slot. The walk `Loop.convolve` builds is
+recognized and lowered to the convolve runner (`Lambda.convolveRunner`: the fused loop under
+the JIT, the taps as passes over blocks without), with no child slots. Scratch is made when
+a pass first uses it.
+
+Picoseconds per output (the builtin `MPA.convolve`, then `Loop.convolve`; 5 taps, `mulAdd`):
+
+| | 1,000 | 100,000 | 1,000,000 |
+| --- | --- | --- | --- |
+| JIT off | 2,368 / 9,886 | 1,584 / 1,916 | 1,772 / 2,602 |
+| JIT on | 1,403 / ~9,000 | 613 / 1,383 | 617 / 908 |
+
+A sliding mean of 5 (`Loop.slidingMean`, a nested reduce, not recognized) is 14 ns an output
+at large sizes: each child slot goes through several passes. A nested walk costs 7 to 9 µs a
+run more than a flat one. Fused nested walks (L5) are what close both.
+
+**Left:** `minIndex` (a reduce over `Optional` pairs), folds and scans whose accumulator is a
+tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
 
 ### L7: Removing the higher-order builtins
 

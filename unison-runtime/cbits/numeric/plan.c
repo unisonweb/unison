@@ -627,6 +627,28 @@ int64_t unison_numeric_loop_seg_reduce(const int64_t *plan, void *sc, const uint
   uint64_t *o = (uint64_t *)(out + 8);
   uint64_t acc[9];
   int64_t s = 0;
+  // a sum has loops of its own; the check, once
+  int sum = sum_plan(plan, (int)ncaps);
+  if (sum) {
+    for (int64_t i = 0; i < m; i++) {
+      int64_t n = (int64_t)l[i], full = (n / 128) * 128;
+      for (int j = 1; j < 9; j++) acc[j] = z;
+      if (sum == 1) {
+        double *a = (double *)(acc + 1);
+        const double *x = (const double *)(src + 8) + s;
+        rounds_add_f64(a, x, full / 128);
+        double d = finish_add_f64(a, x + full, n - full);
+        memcpy(&o[i], &d, 8);
+      } else {
+        uint64_t *a = acc + 1;
+        const uint64_t *x = (const uint64_t *)(src + 8) + s;
+        rounds_add_u64(a, x, full / 128);
+        o[i] = finish_add_u64(a, x + full, n - full);
+      }
+      s += n;
+    }
+    return 1;
+  }
   for (int64_t i = 0; i < m; i++) {
     int64_t n = (int64_t)l[i], full = (n / 128) * 128;
     acc[0] = 0;
@@ -723,7 +745,11 @@ int64_t unison_numeric_loop_fold_n(const int64_t *plan, void *sc, const uint64_t
   return 1;
 }
 
-// As unison_numeric_loop_seg_fold, the elements' fields from src1 and src2.
+// As unison_numeric_loop_seg_fold, the elements' fields from src1 and src2
+// (nx of them, 1 or 2). Step t of every segment that has one runs at once,
+// as one plan run over the gathered values, so that short segments cost a
+// plan run per step rather than per slot; each segment is still folded
+// left to right. One long segment goes serially.
 int64_t unison_numeric_loop_seg_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
                                        const uint8_t *src1, const uint8_t *src2, int64_t nx, const uint8_t *mask,
                                        const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out, int64_t with_outs,
@@ -732,17 +758,72 @@ int64_t unison_numeric_loop_seg_fold_n(const int64_t *plan, void *sc, const uint
   const uint64_t *l = (const uint64_t *)(lens + 8), *x1 = (const uint64_t *)(src1 + 8),
                  *x2 = (const uint64_t *)(src2 + 8);
   uint64_t *o = (uint64_t *)(out + 8), *so = (uint64_t *)(souts + 8), xs[2];
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++) {
-    uint64_t c = z;
-    for (uint64_t j = 0; j < l[i]; j++, t++) {
-      if (!live(mask, t)) continue;
-      xs[0] = x1[t];
-      xs[1] = x2[t];
-      if (!applyv(L, c, xs, (int)nx, &c)) return 0;
-      if (with_outs) so[t] = c;
+  uint64_t maxlen = 0, total = 0;
+  for (int64_t i = 0; i < m; i++) { if (l[i] > maxlen) maxlen = l[i]; total += l[i]; }
+  if (m < 8 || maxlen > 64 * (total / (uint64_t)(m ? m : 1) + 1)) {
+    int64_t t = 0;
+    for (int64_t i = 0; i < m; i++) {
+      uint64_t c = z;
+      for (uint64_t j = 0; j < l[i]; j++, t++) {
+        if (!live(mask, t)) continue;
+        xs[0] = x1[t];
+        xs[1] = x2[t];
+        if (!applyv(L, c, xs, (int)nx, &c)) return 0;
+        if (with_outs) so[t] = c;
+      }
+      o[i] = c;
     }
-    o[i] = c;
+    return 1;
   }
-  return 1;
+  int64_t *start = malloc((size_t)m * sizeof(int64_t)), *act = malloc((size_t)m * sizeof(int64_t));
+  uint8_t *accA = new_arr(m), *aA = new_arr(m), *bA = new_arr(m), *cA = new_arr(m), *rA = new_arr(m);
+  int ok = start && act && accA && aA && bA && cA && rA;
+  if (ok) {
+    int64_t s0 = 0;
+    for (int64_t i = 0; i < m; i++) { start[i] = s0; s0 += (int64_t)l[i]; o[i] = z; }
+    uint64_t *ga = (uint64_t *)(aA + 8), *gb = (uint64_t *)(bA + 8), *gc = (uint64_t *)(cA + 8),
+             *gr = (uint64_t *)(rA + 8);
+    for (uint64_t t = 0; ok && t < maxlen; t++) {
+      int64_t k = 0;
+      for (int64_t i = 0; i < m; i++) {
+        if (t >= l[i] || !live(mask, start[i] + (int64_t)t)) continue;
+        int64_t p = start[i] + (int64_t)t;
+        act[k] = i;
+        ga[k] = o[i];
+        gb[k] = x1[p];
+        gc[k] = nx > 1 ? x2[p] : 0;
+        k++;
+      }
+      if (k == 0) continue;
+      // the plan's arguments: the captured values, the accumulators, the fields
+      uint8_t *arr[3] = {aA, aA, aA};
+      uint64_t w[3] = {0, 0, 0};
+      int64_t vm = 0;
+      int j = 0;
+      for (; j < L->ncaps && j < 3; j++) w[j] = L->caps[j];
+      if (j < 3) { arr[j] = aA; vm |= 1 << j; j++; }
+      if (j < 3) { arr[j] = bA; vm |= 1 << j; j++; }
+      if (nx > 1 && j < 3) { arr[j] = cA; vm |= 1 << j; j++; }
+      ok = unison_numeric_run_plan(L->plan, L->sc, rA, 0, arr[0], 0, arr[1], 0, arr[2], 0, w[0], w[1], w[2], vm, k) == k;
+      for (int64_t q = 0; ok && q < k; q++) {
+        o[act[q]] = gr[q];
+        if (with_outs) so[start[act[q]] + (int64_t)t] = gr[q];
+      }
+    }
+  }
+  free(start);
+  free(act);
+  free(accA);
+  free(aA);
+  free(bA);
+  free(cA);
+  free(rA);
+  return ok;
+}
+
+// unison_numeric_loop_seg_fold, one field per element.
+int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
+                                      const uint8_t *src, const uint8_t *mask, const uint8_t *lens, int64_t m,
+                                      uint64_t z, uint8_t *out, int64_t with_outs, uint8_t *souts) {
+  return unison_numeric_loop_seg_fold_n(plan, sc, caps, ncaps, src, src, 1, mask, lens, m, z, out, with_outs, souts);
 }
