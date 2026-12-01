@@ -1090,8 +1090,9 @@ pairs of tap and input, in a child space.
 ## Ifs in compiled loops
 
 A lambda with an `if` computes both branches and chooses: in a loop the JIT compiles, as in
-the blocks. A branch that would fail where it isn't taken (a division by an element that is
-zero only where the other branch is chosen) must not fail the run.
+the blocks, whether the `if` is the lambda's result or a value it goes on to use. A branch
+that would fail where it isn't taken (a division by an element that is zero only where the
+other branch is chosen) must not fail the run.
 
 ``` unison
 > try do Scope.run do
@@ -1101,7 +1102,7 @@ zero only where the other branch is chosen) must not fail the run.
       a = nats xs
       d = MutablePrimitiveArray.Nats.new n
       f x = if Nat.eq x 0 then 5 else Nat.mod 1000 x
-      g x = if Nat.lt x 6 then x * 3 else x + 100
+      g x = (if Nat.lt x 6 then x * 3 else x + 100) + 1
       c = Loop.run (Loop.write d 0 (Loop.map f (Loop.fromArray a 0 n)))
       s = Loop.run (Loop.reduce 0 (Nat.+) (Loop.map g (Loop.fromArray a 0 n)))
       (MutablePrimitiveArray.toList d Universal.== List.map f xs) && Nat.eq c n && Nat.eq s (List.foldLeft (Nat.+) 0 (List.map g xs))
@@ -1116,6 +1117,61 @@ zero only where the other branch is chosen) must not fail the run.
     1 | > try do Scope.run do
           ⧩
           Right true
+```
+
+## Folds and scans whose accumulator is a pair
+
+A `fold` or `scanLeft` whose accumulator is a pair of numbers keeps a word for each field,
+with no tuple built: `fibs` (its state the last two numbers), the least and greatest of a
+loop in one pass, and a running pair over a filtered loop, against their models at lengths
+on both sides of the blocks.
+
+``` unison :hide
+paired : Nat -> Boolean
+paired n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  arr = nats xs
+  src = Loop.fromArray arr 0 n
+  keep x = Nat.neq (Nat.mod x 3) 0
+  -- fibs, wrapping past 2^64
+  fs = ImmutableArray.toList (Loop.run (Loop.collectBoxed (fibs n)))
+  d = MutablePrimitiveArray.Nats.new n
+  c = Loop.run (Loop.write d 0 (fibs n))
+  mf = at2 (List.foldLeft (acc _ -> match acc with ((a, b), out) -> ((b, a + b), out :+ b)) ((0, 1), []) (List.range 0 n))
+  -- the least and the greatest
+  lohi = Loop.run (Loop.fold (1000, 0) (cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)) src)
+  mlohi = List.foldLeft (cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)) (1000, 0) xs
+  -- a running count and mixed sum of the elements that pass
+  step = cases (k, s), x -> (k + 1, mix s x)
+  run = Loop.run (Loop.fold (0, 7) step (Loop.filter keep src))
+  mrun = List.foldLeft (acc x -> if keep x then step acc x else acc) (0, 7) xs
+  seconds = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map at2 (Loop.scanLeft (0, 7) step (Loop.filter keep src)))))
+  mseconds = at2 (List.foldLeft (acc x -> match acc with (st, out) -> if keep x then (step st x, out :+ at2 (step st x)) else (st, out)) ((0, 7), []) xs)
+  (fs Universal.== mf)
+    && (MutablePrimitiveArray.toList d Universal.== mf)
+    && Nat.eq c n
+    && (lohi Universal.== mlohi)
+    && (run Universal.== mrun)
+    && (seconds Universal.== mseconds)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if paired n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if paired n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
+          ⧩
+          Right []
 ```
 
 ## Random nested pipelines

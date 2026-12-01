@@ -26,6 +26,9 @@ module Unison.Runtime.Loop.Fuse
     FoldLoop,
     foldLoop,
     runFoldLoop,
+    PairLoop,
+    pairLoop,
+    runPairLoop,
     maxArrays,
     dummy,
   )
@@ -582,3 +585,114 @@ runFoldLoop (FoldLoop f tbl) acc (MPrimArr (MutableByteArray a1), o1) (MPrimArr 
 type FoldFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> IO Int64
 
 foreign import ccall unsafe "dynamic" callFold :: FunPtr FoldFn -> FoldFn
+
+-- * Fused folds whose accumulator is a pair
+
+-- | A fold's loop when its accumulator is a pair of words (L6): each live
+-- slot through the two plans (the new first field, the new second), each
+-- a function of the two fields and the element; with outs, each slot's
+-- accumulator (scanLeft), a field to an array.
+data PairLoop = PairLoop (FunPtr ()) (ForeignPtr Word64)
+
+-- | The fused loop of a fold by the two plans (which take no captured
+-- values), if the JIT has it.
+pairLoop :: Plan -> Plan -> IO (Maybe PairLoop)
+pairLoop p0 p1
+  | not (fusable p0 && fusable p1) = pure Nothing
+  | otherwise = do
+      let (np0, ws0) = numbered p0
+          (np1, ws1) = numbered p1
+          k0 = encode np0
+          key = [901, fromIntegral (length k0)] ++ k0 ++ encode np1
+          ir sym =
+            let (ds0, fs0) = planIR np0 (sym ++ "_p0")
+                (ds1, fs1) = planIR np1 (sym ++ "_p1")
+                call j = "  %r" ++ j ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ j ++ "_body(i64 %a, i64 %b, i64 %x, ptr %k" ++ j ++ ")"
+             in T.pack . unlines $
+                  foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (ds0 ++ ds1)
+                    ++ fs0
+                    ++ fs1
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %src, i64 %off, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k0, i64 %hasouts, ptr %out0, ptr %out1) {",
+                         "entry:",
+                         "  %k1 = getelementptr i64, ptr %k0, i64 " ++ show (length ws0),
+                         "  %ds = getelementptr i8, ptr %src, i64 8",
+                         "  %dm = getelementptr i8, ptr %mask, i64 8",
+                         "  %d0 = getelementptr i8, ptr %out0, i64 8",
+                         "  %d1 = getelementptr i8, ptr %out1, i64 8",
+                         "  %a0 = load i64, ptr %accp",
+                         "  %bp = getelementptr i64, ptr %accp, i64 1",
+                         "  %b0 = load i64, ptr %bp",
+                         "  br label %loop",
+                         "loop:",
+                         "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]",
+                         "  %a = phi i64 [ %a0, %entry ], [ %a2, %next ]",
+                         "  %b = phi i64 [ %b0, %entry ], [ %b2, %next ]",
+                         "  %end = icmp sge i64 %i, %n",
+                         "  br i1 %end, label %done, label %body",
+                         "body:",
+                         "  %nomask = icmp eq i64 %hasmask, 0",
+                         "  br i1 %nomask, label %step, label %chk",
+                         "chk:",
+                         "  %wi = lshr i64 %i, 6",
+                         "  %wp = getelementptr i64, ptr %dm, i64 %wi",
+                         "  %w = load i64, ptr %wp",
+                         "  %bi = and i64 %i, 63",
+                         "  %bit0 = lshr i64 %w, %bi",
+                         "  %bit = and i64 %bit0, 1",
+                         "  %isl = icmp ne i64 %bit, 0",
+                         "  br i1 %isl, label %step, label %next",
+                         "step:",
+                         "  %ix = add i64 %i, %off",
+                         "  %xp = getelementptr i64, ptr %ds, i64 %ix",
+                         "  %x = load i64, ptr %xp",
+                         call "0",
+                         "  %f0 = extractvalue { i64, i1 } %r0, 1",
+                         "  br i1 %f0, label %fail, label %ok0",
+                         "ok0:",
+                         call "1",
+                         "  %f1 = extractvalue { i64, i1 } %r1, 1",
+                         "  br i1 %f1, label %fail, label %ok1",
+                         "ok1:",
+                         "  %v0 = extractvalue { i64, i1 } %r0, 0",
+                         "  %v1 = extractvalue { i64, i1 } %r1, 0",
+                         "  %wantout = icmp ne i64 %hasouts, 0",
+                         "  br i1 %wantout, label %store, label %next",
+                         "store:",
+                         "  %q0 = getelementptr i64, ptr %d0, i64 %i",
+                         "  store i64 %v0, ptr %q0",
+                         "  %q1 = getelementptr i64, ptr %d1, i64 %i",
+                         "  store i64 %v1, ptr %q1",
+                         "  br label %next",
+                         "next:",
+                         "  %a2 = phi i64 [ %a, %chk ], [ %v0, %ok1 ], [ %v0, %store ]",
+                         "  %b2 = phi i64 [ %b, %chk ], [ %v1, %ok1 ], [ %v1, %store ]",
+                         "  %i1 = add i64 %i, 1",
+                         "  br label %loop",
+                         "fail:",
+                         "  ret i64 1",
+                         "done:",
+                         "  store i64 %a, ptr %accp",
+                         "  store i64 %b, ptr %bp",
+                         "  ret i64 0",
+                         "}"
+                       ]
+      fusedLoop key ir >>= \case
+        Nothing -> pure Nothing
+        Just f -> do
+          tbl <- mallocForeignPtrArray (max 1 (length ws0 + length ws1))
+          withForeignPtr tbl \q -> pokeArray q (ws0 ++ ws1)
+          pure (Just (PairLoop f tbl))
+
+-- | Runs a fused pair fold over a block: the accumulator's two words in
+-- and out at acc; the elements and their offset; the mask (or none); the
+-- outs for scanLeft. False if a step would fail.
+runPairLoop :: PairLoop -> Ptr Word64 -> MPrimArr -> Int -> Maybe MPrimArr -> Int -> Maybe (MPrimArr, MPrimArr) -> IO Bool
+runPairLoop (PairLoop f tbl) acc (MPrimArr (MutableByteArray src)) off mask n outs =
+  withForeignPtr tbl \k -> case (fromMaybe dummy mask, maybe (dummy, dummy) id outs) of
+    (MPrimArr (MutableByteArray mm), (MPrimArr (MutableByteArray o0), MPrimArr (MutableByteArray o1))) ->
+      (== 0)
+        <$> callPair (castFunPtr f) acc src (fromIntegral off) mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) o0 o1
+
+type PairFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> Arr -> IO Int64
+
+foreign import ccall unsafe "dynamic" callPair :: FunPtr PairFn -> PairFn

@@ -745,6 +745,43 @@ static int applyv(const lam *L, uint64_t acc, const uint64_t *xs, int nx, uint64
   return 1;
 }
 
+// A plan of three words (a, b, x) on one element: the result in *r. A
+// plan that is one of its arguments (pass >= 0) gives that argument.
+static int apply3(const int64_t *plan, void *sc, int64_t pass, uint64_t a, uint64_t b, uint64_t x, uint64_t *r) {
+  if (pass >= 0) { *r = pass == 0 ? a : pass == 1 ? b : x; return 1; }
+  uint64_t av[2] = {0, a}, bv[2] = {0, b}, xv[2] = {0, x}, o[2] = {0, 0};
+  if (unison_numeric_run_plan(plan, sc, (uint8_t *)o, 0, (uint8_t *)av, 0, (uint8_t *)bv, 0, (uint8_t *)xv, 0, 0, 0, 0,
+                              7, 1) != 1)
+    return 0;
+  *r = o[1];
+  return 1;
+}
+
+// A left fold whose accumulator is a pair of words (acc[0], acc[1]), by
+// two plans of (first, second, element): the new first field and the new
+// second. Skips holes; with outs, scanLeft: each slot's accumulator, a
+// field to an array. 1, or 0 if a step refused.
+int64_t unison_numeric_loop_fold_pair(const int64_t *plan0, void *sc0, int64_t pass0, const int64_t *plan1, void *sc1,
+                                      int64_t pass1, uint64_t *acc, const uint8_t *src, int64_t soff,
+                                      const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs0,
+                                      uint8_t *outs1) {
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  uint64_t a = acc[0], b = acc[1], na, nb;
+  for (int64_t i = 0; i < n; i++) {
+    if (!live(mask, i)) continue;
+    if (!apply3(plan0, sc0, pass0, a, b, x[i], &na) || !apply3(plan1, sc1, pass1, a, b, x[i], &nb)) return 0;
+    a = na;
+    b = nb;
+    if (with_outs) {
+      ((uint64_t *)(outs0 + 8))[i] = a;
+      ((uint64_t *)(outs1 + 8))[i] = b;
+    }
+  }
+  acc[0] = a;
+  acc[1] = b;
+  return 1;
+}
+
 // As unison_numeric_loop_fold, the elements' fields from src1 and src2
 // (nx of them, 1 or 2).
 int64_t unison_numeric_loop_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc,

@@ -101,6 +101,7 @@ import Unison.Runtime.MCode
     Prim2 (..),
   )
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
+import Unison.Runtime.Wide (wideWidth)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
@@ -505,13 +506,14 @@ lambdaShaped _ _ = pure Nothing
 
 -- | An operand during planning: a word, a tuple (its fields), or a
 -- captured function.
-data SO = SW Opnd | SP [SO] | SC Val
+data SO = SW Opnd | SP [SO] | SC Val | SJ
 
 leaves :: SO -> [Opnd]
 leaves = \case
   SW o -> [o]
   SP fs -> concatMap leaves fs
   SC _ -> [OArg (-1)]
+  SJ -> [OArg (-1)]
 
 tyIn :: [Step] -> Opnd -> Ty
 tyIn steps = \case
@@ -561,6 +563,16 @@ bodyS stk acc = \case
         (accT, rT) <- bodyS stk acc yes
         (accF, rF) <- bodyS stk accT no
         joinSel c rT rF accF
+  -- a binding that plans (an @if@ whose result is used further on): its
+  -- result is the next value
+  -- (Under the wide convention, Unison.Runtime.MCode.Wide, such a
+  -- binding's one variable has slots below its value, which hold nothing
+  -- a plan reads.)
+  Let b _ _ k _ -> do
+    (acc', r) <- bodyS stk acc b
+    bodyS (r : replicate (wideWidth - 1) SJ ++ stk) acc' k
+  -- a wide variable boxed where it escapes: the same value
+  Ins (Box _) k -> bodyS stk acc k
   -- a tail call of a captured function: its body, with its captured
   -- numbers and these arguments
   App _ (Stk i) args
@@ -570,10 +582,12 @@ bodyS stk acc = \case
       arity == length fcaps + length as ->
         bodyS (map (SW . OConst) fcaps ++ as) acc code
   Yield (VArg1 i) -> (acc,) <$> at i
+  Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
   Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
   _ -> Nothing
   where
     atM i = case drop i stk of
+      SJ : _ -> Nothing
       o : _ | i >= 0 -> Just o
       _ -> Nothing
     at = atM

@@ -177,6 +177,16 @@ are superseded.
   space is taken by the walk in blocks (C): each block's child slots onto the end of a
   stage that grows. A write from a child space that runs past its array's end is still
   the generic path's, which writes what fits and raises.
+- **Pair accumulators, and an `if` that isn't the result** (2026-12-01): a `fold` or
+  `scanLeft` whose accumulator is a pair of numbers and whose elements are numbers keeps
+  a word a field, by two plans of (first, second, element): a loop of its own under the
+  JIT (`Fuse.pairLoop`), a plan run a field per element without it. `fibs` written
+  into an array: 0.65 ns an element; a count and a sum in one fold 0.46, a single sum's
+  fold 0.45. Plans take three arguments, so a pair and one element is what fits; a
+  function that captures numbers has them in its plan. And the planner now takes a let
+  whose binding plans (an `if` whose value is used further on, as in a pair of two
+  ifs), which under the JIT's wide convention it refused: `x -> (if ... ) + 1` mapped
+  was 295 ns an element on the generic path, and is 128 ps.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -219,8 +229,9 @@ L0, L1 and L3 are done. By layer:
   blocks in C without it. Left: `scan` and tuples in the fused loop; more than one child
   space or a deeper one in a walk (the generic path today); short segments eight parents
   at once, last.
-- **L6, the planner.** Tuples, ifs, captured functions and `convolve` are in. Left: tuple
-  accumulators in folds (`fibs`), `minIndex`, Boolean-valued loops; and `convolve`, at
+- **L6, the planner.** Tuples, ifs, captured functions, `convolve` and pair accumulators
+  are in. Left: accumulators of more than a pair or with tuple elements (plans take three
+  arguments), pair accumulators within segments, `minIndex`, Boolean-valued loops; and `convolve`, at
   908 ps against the builtin's 617 when last measured, which was before the benchmark's
   longer warm-up, so it is to measure again.
 - **Not in the walks at all** (generic path only): a `scatterWith` whose function has no
@@ -261,8 +272,7 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-The order (the user's, 2026-12-01): tuple accumulators in folds and scans (`fibs`); the
-cache by shape for folds, collects and scatters; the benchmark file's rows as loops; then
+The order (the user's, 2026-12-01): the cache by shape for folds, collects and scatters; the benchmark file's rows as loops; then
 deleting the builtins the loops replace. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
 `convolve`, first in this list before, were taken up on 2026-12-01.)

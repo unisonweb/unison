@@ -61,7 +61,7 @@ import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, Src (..), W (..), foldLoop, fuse, fusedParts, runFoldLoop, runFused)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, Src (..), W (..), foldLoop, fuse, fusedParts, pairLoop, runFoldLoop, runFused, runPairLoop)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.Nest (fuseNested, nestedParts, runNested)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
@@ -97,8 +97,13 @@ import Unison.Runtime.Stack
     floatTypeTag,
     intTypeTag,
     natTypeTag,
+    unitClosure,
+    pattern BoxedVal,
+    pattern Data2,
     pattern UnboxedTypeTag,
   )
+import Unison.Runtime.TypeTags qualified as TT
+import Foreign.Marshal.Array (allocaArray, peekArray, pokeArray)
 import GHC.Float (castWord64ToDouble)
 
 
@@ -279,7 +284,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           scratchC k = unsafeInterleaveIO (P.newUninit k childCap)
       dead <- P.new Bits blk
       ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> unsafeInterleaveIO (P.newUninit Nats blk) <*> newIORef Nothing
-      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees
+      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees <*> newIORef IM.empty
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
                 inf <- compileNested flds depthOf scalar encode scratch scratchC ctx m i nd >>= \case
@@ -642,6 +647,24 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
     pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False Nothing)
+  -- the accumulator a pair of words: a block per field
+  ScanLeft z f x | Just (za, zb) <- pairOf z -> do
+    xi <- fieldsOf flds (get x) x >>= \case
+      [i] -> pure i
+      _ -> refuse
+    (step, ok) <- pairFolder encode f
+    out0 <- scratch Nats
+    out1 <- scratch Nats
+    slots <- newFields flds nd0 idx 2
+    modifyIORef' (fTags flds) (IM.union (IM.fromList (zip slots [snd za, snd zb])))
+    acc <- newIORef (fst za, fst zb)
+    let pass vs _ m = do
+          bv@(BV _ _ xm) <- readArray vs xi
+          c <- readIORef acc
+          writeIORef acc =<< step c bv m (Just (out0, out1))
+          forM_ (drop 1 slots) \sl -> writeArray vs sl (BV out1 0 xm)
+          pure (BV out0 0 xm)
+    pure (Info pass (iholes (get x)) Nothing False ok idx Nothing False Nothing)
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (e, ok, l) <- planned 2 f
@@ -672,6 +695,10 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
           o <- scratch Nats
           pure (Right (e, o), not (planChecked (lamPlan l)))
       slots <- newFields flds nd0 idx (length ls)
+      -- one field of a tuple as it is keeps the field's tag
+      tag <- case map fst outs of
+        [Left j] -> IM.lookup (ins !! j) <$> readIORef (fTags flds)
+        _ -> pure Nothing
       let pass vs _ m = do
             bvsIn <- mapM (readArray vs) ins
             mm <- mask vs m
@@ -680,7 +707,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
               Right (e, o) -> BV o 0 mm <$ run e [AVec a ao | BV a ao _ <- bvsIn] o 0 m
             forM_ (zip (drop 1 slots) (drop 1 bvs)) \(sl, bv) -> writeArray vs sl bv
             pure (head bvs)
-      pure (Info pass holes Nothing False (all snd outs) idx Nothing False Nothing)
+      pure (Info pass holes tag False (all snd outs) idx Nothing False Nothing)
     iota = do
       out <- scratch Nats
       pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing False (Just (const DIota)))
@@ -713,7 +740,10 @@ data Fields = Fields
     -- convolve)
     fNoDeps :: IORef IS.IntSet,
     -- | what to give back when the walk ends
-    fFrees :: IORef [IO ()]
+    fFrees :: IORef [IO ()],
+    -- | the tags of the values in the fields of tuples, by their
+    -- positions, where known
+    fTags :: IORef (IM.IntMap Closure)
   }
 
 fieldsOf :: Fields -> Info -> Node Val -> IO [Int]
@@ -1059,6 +1089,21 @@ consumer flds mode retarget packed encode scratch n parentHole info childOf chil
       if parentHole
         then pure (RScalar Nothing)
         else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> finish
+  -- the accumulator a pair of words
+  Fold z f x | Just (za, zb) <- pairOf z -> do
+    xi <- fieldsOf flds (get x) x >>= \case
+      [i] -> pure i
+      _ -> refuse
+    (stepP, _) <- pairFolder encode f
+    acc <- newIORef (fst za, fst zb)
+    let step vs _ m = do
+          bv <- readArray vs xi
+          c <- readIORef acc
+          writeIORef acc =<< stepP c bv m Nothing
+    pure . Consumer step $
+      if parentHole
+        then pure (RScalar Nothing)
+        else (\(a, b) -> RScalar (Just (pairVal (a, snd za) (b, snd zb)))) <$> readIORef acc
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     xf <- fieldsOf flds (get x) x
@@ -1230,6 +1275,54 @@ packedOf nd = case nodeOp nd of
           Just k | lamConst k == Just 1 -> Just l
           _ -> Nothing
   _ -> pure Nothing
+
+-- | The words and tags of a pair of unboxed values.
+pairOf :: Val -> Maybe ((Word64, Closure), (Word64, Closure))
+pairOf = \case
+  BoxedVal (Data2 t a (BoxedVal (Data2 t' b _)))
+    | t == TT.pairTag,
+      t' == TT.pairTag,
+      Just x <- unboxed a,
+      Just y <- unboxed b ->
+        Just (x, y)
+  _ -> Nothing
+
+pairVal :: (Word64, Closure) -> (Word64, Closure) -> Val
+pairVal (a, ta) (b, tb) =
+  BoxedVal (Data2 TT.pairTag (Val (fromIntegral a) ta) (BoxedVal (Data2 TT.pairTag (Val (fromIntegral b) tb) (BoxedVal unitClosure))))
+
+-- | A fold whose accumulator is a pair of words and whose elements are
+-- words (L6), by a function planned as two plans of (first, second,
+-- element): the step over a block from an accumulator, giving the next
+-- (with outs, scanLeft: each slot's accumulator, a field to an array),
+-- and whether no step is checked. Refuses a function that doesn't plan so.
+pairFolder :: (Lam -> IO Encoded) -> Val -> IO ((Word64, Word64) -> BV -> Int -> Maybe (MPrimArr, MPrimArr) -> IO (Word64, Word64), Bool)
+pairFolder encode f =
+  lambdaShaped [AFields 2, AWord] f >>= \case
+    Just [l0, l1]
+      | null (lamCaps l0),
+        null (lamCaps l1),
+        not (planBits (lamPlan l0)),
+        not (planBits (lamPlan l1)) -> do
+          e0 <- encode l0
+          e1 <- encode l1
+          jit <- fusedAvailable
+          fl <- if jit then pairLoop (lamPlan l0) (lamPlan l1) else pure Nothing
+          let pass l = maybe (-1) fromIntegral (lamPassthrough l)
+              step (a, b) (BV xa xo xm) m outs =
+                allocaArray 2 \p -> do
+                  pokeArray p [a, b]
+                  ok <- case fl of
+                    Just loop -> runPairLoop loop p xa xo xm m outs
+                    Nothing ->
+                      (/= 0)
+                        <$> c_fold_pair (encProg e0) (encScratch e0) (pass l0) (encProg e1) (encScratch e1) (pass l1) p (arrOf xa) (i64 xo) (maskOf xm) (i64 m) (maybe 0 (const 1) outs) (arrOf (maybe xa fst outs)) (arrOf (maybe xa snd outs))
+                  unless ok refuse
+                  peekArray 2 p >>= \case
+                    [a', b'] -> pure (a', b')
+                    _ -> refuse
+          pure (step, not (planChecked (lamPlan l0) || planChecked (lamPlan l1)))
+    _ -> refuse
 
 -- | An array that grows: its kind, the array, and its room.
 data Grow = Grow Kind (IORef MPrimArr) (IORef Int)
@@ -1421,6 +1514,9 @@ foreign import ccall unsafe "unison_numeric_loop_seg_fold1"
 
 foreign import ccall unsafe "unison_numeric_loop_seg_scan_add"
   c_seg_scan_add :: Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_fold_pair"
+  c_fold_pair :: Ptr Int64 -> Ptr () -> Int64 -> Ptr Int64 -> Ptr () -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Arr -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_n"
   c_fold_n :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64
