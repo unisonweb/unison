@@ -1354,10 +1354,11 @@ there does, and writes nothing.
 ## Loops kept by shape
 
 Under the JIT a write computed by one compiled loop is kept by the shape of its graph, and
-a later run of a graph of the same shape skips the analysis. Three shapes, each run many
-times with other arrays, lengths, offsets and captured numbers, against their models: a
-gather, mapped; a filter, whose write leaves the slots that didn't pass as they were; and
-windows of an array summed (a child space).
+a later run of a graph of the same shape skips the analysis; so is a reduction of one.
+Six shapes, each run many times with other arrays, lengths, offsets and captured numbers,
+against their models: a gather, mapped; a filter, whose write leaves the slots that didn't
+pass as they were; windows of an array summed (a child space); and reductions of two
+arrays zipped, of those filtered, and of the windows' sums.
 
 ``` unison :hide
 shaped : Nat -> Boolean
@@ -1389,10 +1390,19 @@ shaped seed = Scope.run do
   j = Loop.expand (Loop.map (_ -> w) i)
   c3 = Loop.run (Loop.write d3 off (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
   m3 = placed (List.map (p -> List.foldLeft (Nat.+) 0 (List.take w (List.drop (p + off) xs))) (List.range 0 n))
+  -- reductions: of two arrays zipped, of those filtered, and of the windows' sums
+  zipped = Loop.zipWith (a b -> a * k + b) (Loop.fromArray arr off n) (Loop.fromArray ixs 0 n)
+  vals4 = List.map (p -> List.at! (off + p) xs * k + List.at! p is) (List.range 0 n)
+  r4 = Loop.run (Loop.reduce 7 mix zipped)
+  r5 = Loop.run (Loop.reduce 7 mix (Loop.filter keep zipped))
+  r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
   (MutablePrimitiveArray.toList d1 Universal.== m1)
     && (MutablePrimitiveArray.toList d2 Universal.== m2)
     && (MutablePrimitiveArray.toList d3 Universal.== m3)
     && ((c1, c2, c3) Universal.== (n, n, n))
+    && Nat.eq r4 (reduceModel 7 mix vals4)
+    && Nat.eq r5 (reduceModel 7 mix (List.map (x -> if keep x then x else 7) vals4))
+    && Nat.eq r6 (List.foldLeft (Nat.+) 0 (List.drop off (List.take (off + n) m3)))
 ```
 
 ``` ucm :hide

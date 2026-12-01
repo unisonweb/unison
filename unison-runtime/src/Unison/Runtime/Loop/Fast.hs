@@ -44,7 +44,7 @@ fastDone root@(Node _ op)
   | Blocks.enabled = case op of
       -- (then a loop kept for the graph's shape, if there is one)
       Write dst off x -> runMaybeT (writeOf dst off x) >>= maybe (Shape.hit root) (pure . Just)
-      Reduce z f x -> runMaybeT (reduceOf z f x)
+      Reduce z f x -> runMaybeT (reduceOf z f x) >>= maybe (Shape.hit root) (pure . Just)
       Scatter f dst ix vs -> runMaybeT (scatterOf f dst ix vs)
       _ -> pure Nothing
 fastDone _ = pure Nothing

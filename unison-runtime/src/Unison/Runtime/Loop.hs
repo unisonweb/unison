@@ -328,7 +328,12 @@ walkStaged run sink = do
   batch <- batchFor run sink
   let lookupScalar nd = scalarOf <$> IM.lookup (key nd) done
       depthOf nd = depths run IM.! key nd
-  r <- io (Blocks.walk Blocks.Staged depthOf lookupScalar batch)
+  r0 <- io (Blocks.walkWith Blocks.Staged depthOf lookupScalar batch)
+  -- the run's one result, by one walk: kept for the graph's shape
+  case (r0, batch) of
+    (Just (_, rc), [s]) | key s == rootKey run -> io (writeIORef (recipe run) rc)
+    _ -> pure ()
+  let r = fst <$> r0
   r' <- case r of
     Nothing | length batch > 1 -> fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk Blocks.Staged depthOf lookupScalar [sink]) >>= \case
       Just x -> pure (Just [x])

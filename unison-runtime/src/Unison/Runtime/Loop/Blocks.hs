@@ -24,6 +24,8 @@ module Unison.Runtime.Loop.Blocks
   ( Result (..),
     Mode (..),
     walk,
+    walkWith,
+    reduceOver,
     forWrite,
     Prepared,
     runPrepared,
@@ -144,10 +146,15 @@ data Consumer = Consumer (Vals -> Int -> Int -> IO ()) (IO Result)
 -- given by @scalar@ (a value or a hole; Nothing if not known); Nothing if
 -- it refuses.
 walk :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walk mode depthOf scalar sinks =
+walk mode depthOf scalar sinks = fmap fst <$> walkWith mode depthOf scalar sinks
+
+-- | 'walk', and how the walk can be run again for a graph of the same
+-- shape, if it can ('Recipe').
+walkWith :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe ([Result], Maybe Recipe))
+walkWith mode depthOf scalar sinks =
   prepare False mode depthOf scalar sinks >>= \case
     Nothing -> pure Nothing
-    Just (_, _, p) -> runPrepared p
+    Just (_, _, p) -> fmap (,preparedRecipe p) <$> runPrepared p
 
 -- | A walk compiled and ready to run, holding its scratch until it has
 -- run or is dropped.
@@ -179,8 +186,10 @@ data Recipe = Recipe
     -- | the loop writes the destination itself; otherwise it stores the
     -- written node's block in scratch (its only export), to be staged
     rcDirect :: Bool,
-    -- | staged, and the written node has holes
+    -- | the stored node has holes
     rcMask :: Bool,
+    -- | the result is a reduction of the stored node, not a write of it
+    rcReduce :: Bool,
     -- | the scalars (their nodes' ids) that give the space's length, which
     -- agree
     rcLens :: [Word64],
@@ -386,11 +395,16 @@ prepare ifSafe mode0 depthOf scalar sinks = do
           recipe = case (fused, sinks) of
             (Just (_, outs, (fp, arrs, srcs)), [sk@(Node _ (Write _ _ c))])
               | null views ->
-                  let rc direct mask = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct mask lenIds [(i, wSrc w) | (i, w) <- slices])
+                  let rc direct mask = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct mask False lenIds [(i, wSrc w) | (i, w) <- slices])
                    in case outs of
                         [] | inPlace -> rc True False
                         [(c', _, mm)] | key c' == key c, mode == Staged, not (retargeted sk) -> rc False (isJust mm)
                         _ -> Nothing
+            (Just (_, [(c', _, mm)], (fp, arrs, srcs)), [Node _ (Reduce _ _ x)])
+              | null views,
+                key c' == key x,
+                not parentHole ->
+                  Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) False (isJust mm) True lenIds [(i, wSrc w) | (i, w) <- slices])
             _ -> Nothing
       pure . (fromIntegral n,asAsked,recipe,) $ do
           let block base
@@ -961,32 +975,13 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     e <- planned f
-    acc <- P.new Nats 8
-    P.fill acc 0 8 zw
     sel <- scratch Nats
-    result <- newIORef Nothing
-    let finish a o k = do
-          (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
-          when (ok == 0) refuse
-          writeIORef result (Just w)
-        step vs _ m = do
-          xv <- at vs x
-          (a, o) <- selected sel zw xv m
-          let full = (m `div` 128) * 128
-          ok <- c_reduce_rounds (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 full)
-          when (ok == 0) refuse
-          -- only the last block has a part round: the end of the space
-          when (full < m) $ finish a (o + full) (m - full)
+    (stepB, finish) <- reduceBlocks e zw sel
+    let step vs _ m = at vs x >>= \xv -> stepB xv m
     pure . Consumer step $
       if parentHole
         then pure (RScalar Nothing)
-        else do
-          w <-
-            readIORef result >>= \case
-              Just w -> pure w
-              -- the space ended with a full round
-              Nothing -> finish acc 0 0 >> (maybe refuse pure =<< readIORef result)
-          pure (RScalar (Just (Val (fromIntegral w) ztag)))
+        else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> finish
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     xf <- fieldsOf flds (get x) x
@@ -1070,6 +1065,47 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
       l <- maybe refuse pure =<< (lambdaShaped shapes f <&> \case Just [l] -> Just l; _ -> Nothing)
       when (planBits (lamPlan l)) refuse
       (,l) <$> encode l
+
+-- | A reduction over a walk's blocks, in reduce's order, from z: a step
+-- for each block's values (every block but the last a multiple of 128
+-- slots), then the result. With scratch a block long, for the holes.
+reduceBlocks :: Encoded -> Word64 -> MPrimArr -> IO (BV -> Int -> IO (), IO Word64)
+reduceBlocks e zw sel = do
+  acc <- P.new Nats 8
+  P.fill acc 0 8 zw
+  result <- newIORef Nothing
+  let finish a o k = do
+        (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
+        when (ok == 0) refuse
+        writeIORef result (Just w)
+      step xv m = do
+        (a, o) <- selected sel zw xv m
+        let full = (m `div` 128) * 128
+        ok <- c_reduce_rounds (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 full)
+        when (ok == 0) refuse
+        -- only the last block has a part round: the end of the space
+        when (full < m) $ finish a (o + full) (m - full)
+      end =
+        readIORef result >>= \case
+          Just w -> pure w
+          -- the space ended with a full round
+          Nothing -> finish acc 0 0 >> (maybe refuse pure =<< readIORef result)
+  pure (step, end)
+
+-- | A reduction by the function from z over blocks of at most so many
+-- slots, for a loop kept by shape ("Unison.Runtime.Loop.Shape"): a step
+-- for a block's values and mask (False if it refuses), the result, and
+-- what gives back its scratch. Nothing if the function doesn't plan.
+reduceOver :: Val -> Word64 -> Int -> IO (Maybe (MPrimArr -> Maybe MPrimArr -> Int -> IO Bool, IO (Maybe Word64), IO ()))
+reduceOver f zw blk =
+  lambda 2 f >>= \case
+    Just l | not (planBits (lamPlan l)) -> do
+      e <- encodeLam l
+      sel <- unsafeInterleaveIO (P.newUninit Nats blk)
+      (step, end) <- reduceBlocks e zw sel
+      let ok act = either (\Refused -> Nothing) Just <$> try act
+      pure (Just (\v mk m -> maybe False (const True) <$> ok (step (BV v 0 mk) m), ok end, freeEncoded e))
+    _ -> pure Nothing
 
 -- | Under the JIT, a fold's fused loop (Unison.Runtime.Loop.Fuse), for
 -- elements of so many fields (one or two).

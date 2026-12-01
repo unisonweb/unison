@@ -72,6 +72,7 @@ data Entry = Entry
     eTable :: [Src],
     eDirect :: Bool,
     eMask :: Bool,
+    eReduce :: Bool,
     eLens :: [Int],
     eSlices :: [(Int, Src)]
   }
@@ -106,6 +107,11 @@ give = MaybeT (pure Nothing)
 -- Nothing for any other graph.
 survey :: Node Val -> IO (Maybe Survey)
 survey root = runMaybeT do
+  -- the root's own space is the scalar's
+  case nodeOp root of
+    Write {} -> pure ()
+    Reduce {} -> pure ()
+    _ -> give
   st <- lift (newIORef (St IM.empty IM.empty [] 0 [] [] []))
   let emit ws = lift (modifyIORef' st \s -> s {stKey = foldl (flip (:)) (stKey s) ws})
       code c = lift (modifyIORef' st \s -> s {stCodes = c : stCodes s})
@@ -161,6 +167,7 @@ survey root = runMaybeT do
               Filter f x -> emit [7] >> lam 1 f >> visit False x
               Broadcast q c -> emit [8] >> visit False q >> visit False c
               Spread q t -> emit [9] >> visit False q >> visit False t
+              Reduce z f x | isRoot -> emit [13] >> tagOf z >> lam 2 f >> (0 <$ visit False x)
               Reduce z f x -> emit [10] >> tagOf z >> lam 2 f >> (subtract 1 <$> visit False x)
               Fold z f x -> emit [11] >> tagOf z >> lam 2 f >> (subtract 1 <$> visit False x)
               Write a _ x | isRoot -> emit [12] >> array a >> (0 <$ visit False x)
@@ -168,7 +175,7 @@ survey root = runMaybeT do
             -- every scalar is a number given outright, but the write
             case nodeOp nd of
               Scalar _ -> pure ()
-              Write {} -> pure ()
+              _ | isRoot -> pure ()
               _ -> when (d <= 0) give
             lift (modifyIORef' st \t -> t {stDepth = IM.insert (key nd) d (stDepth t)})
             pure d
@@ -188,7 +195,7 @@ key :: Node v -> Int
 key = fromIntegral . nodeId
 
 -- | A number of the table, from the graph's nodes.
-value :: V.Vector (Node Val) -> Word64 -> Src -> MaybeT IO Word64
+value :: V.Vector (Node Val) -> Maybe Word64 -> Src -> MaybeT IO Word64
 value nodes off = go
   where
     go = \case
@@ -206,7 +213,7 @@ value nodes off = go
         Reduce (Val u (UnboxedTypeTag _)) _ _ -> pure (fromIntegral u)
         Fold (Val u (UnboxedTypeTag _)) _ _ -> pure (fromIntegral u)
         _ -> give
-      SWriteOff -> pure off
+      SWriteOff -> maybe give pure off
       SSum ss -> sum <$> mapM go ss
       -- the run's scratch: filled in by the run
       SScratch {} -> pure 0
@@ -225,8 +232,11 @@ data Bound = Bound Int [MPrimArr] [Word64]
 
 -- | The entry's loop bound to this graph, if what the analysis checked
 -- holds here.
-bind :: Entry -> V.Vector (Node Val) -> MPrimArr -> Word64 -> MaybeT IO Bound
-bind e nodes dst off = do
+bind :: Entry -> V.Vector (Node Val) -> Node Val -> MaybeT IO Bound
+bind e nodes root = do
+  let off = case nodeOp root of
+        Write _ o _ -> Just o
+        _ -> Nothing
   lens <- mapM (\p -> value nodes off (SScalar (fromIntegral p))) (eLens e)
   n <- case lens of
     w : ws | all (== w) ws -> pure (fromIntegral w :: Int)
@@ -243,9 +253,12 @@ bind e nodes dst off = do
     )
     (eSlices e)
   -- the write inside the destination
-  size <- lift (P.size dst)
-  let o = fromIntegral off :: Int
-  unless (o >= 0 && o <= size && n <= size - o) give
+  case nodeOp root of
+    Write dst o' _ -> do
+      size <- lift (P.size dst)
+      let o = fromIntegral o' :: Int
+      unless (o >= 0 && o <= size && n <= size - o) give
+    _ -> pure ()
   arrays <- forM (eArrays e) \p -> case nodeOp (nodes V.! p) of
     Read a _ -> pure a
     Write a _ _ -> pure a
@@ -263,7 +276,7 @@ pending = unsafePerformIO (newIORef NoEntry)
 -- | The run's result by a loop kept for the graph's shape, if there is
 -- one and it takes this run.
 hit :: Node Val -> IO (Maybe Val)
-hit root@(Node _ (Write dst off _))
+hit root
   | setting /= Off = do
       when (setting == Verify) (writeIORef pending NoEntry)
       m <- readIORef entries
@@ -275,16 +288,15 @@ hit root@(Node _ (Write dst off _))
             Just (Survey k nodes _) -> case Map.lookup k m of
               Nothing -> pure Nothing
               Just e -> do
-                b <- runMaybeT (bind e nodes dst off)
+                b <- runMaybeT (bind e nodes root)
                 if setting == Verify
                   then Nothing <$ writeIORef pending (maybe Refused (Would e) b)
-                  else maybe (pure Nothing) (run e dst off) b
+                  else maybe (pure Nothing) (run e root) b
 hit _ = pure Nothing
 
-run :: Entry -> MPrimArr -> Word64 -> Bound -> IO (Maybe Val)
-run e dst off (Bound n arrays table) = do
-  let o = fromIntegral off :: Int
-      wb = if eNested e then Blocks.nestedBlock else Blocks.walkBlock
+run :: Entry -> Node Val -> Bound -> IO (Maybe Val)
+run e root (Bound n arrays table) = do
+  let wb = if eNested e then Blocks.nestedBlock else Blocks.walkBlock
       blk = max 1 (min wb n)
       stride = if eDirect e then Blocks.inPlaceBlock else wb
   -- the scratch the loop stores into, when it doesn't write the
@@ -295,8 +307,9 @@ run e dst off (Bound n arrays table) = do
       else do
         v <- P.newPinnedUninit Nats blk
         mk <- if eMask e then Just <$> P.newPinnedUninit Bits blk else pure Nothing
-        stage <- P.newUninit Nats n
-        smask <- if eMask e then Just <$> P.new Bits n else pure Nothing
+        -- a write is staged whole; a reduction takes each block
+        stage <- if eReduce e then pure v else P.newUninit Nats n
+        smask <- if eMask e && not (eReduce e) then Just <$> P.new Bits n else pure Nothing
         pure (Just (v, mk, stage, smask))
   let fill = \case
         (SScratch _ False, _) | Just (v, _, _, _) <- scratch -> addr v
@@ -307,35 +320,51 @@ run e dst off (Bound n arrays table) = do
     if eNested e
       then runNested <$> bindNested (eFun e) arrays table'
       else (\f base m -> (\ok -> if ok then m else -1) <$> runFused f base m) <$> bindFused (eFun e) arrays table'
-  let blocks base
+  let blocks each base
         | base >= n = pure True
         | otherwise = do
             done <- loop base (min stride (n - base))
             if done <= 0
               then pure False
               else do
-                case scratch of
-                  Just (v, mk, stage, smask) -> do
-                    Blocks.copyWords stage base v 0 done
-                    mapM_ (\sm -> Blocks.copyMask sm base mk done) smask
-                  Nothing -> pure ()
-                blocks (base + done)
-  ok <- blocks 0
-  if not ok
-    then pure Nothing
-    else do
-      case scratch of
-        Just (_, _, stage, Nothing) -> Blocks.copyWords dst o stage 0 n
-        Just (_, _, stage, Just sm) -> Blocks.maskedCopy dst o stage sm n
-        Nothing -> pure ()
-      pure (Just (NatVal (fromIntegral n)))
+                more <- each base done
+                if more then blocks each (base + done) else pure False
+  case nodeOp root of
+    Write dst off _ -> do
+      let o = fromIntegral off :: Int
+          each base done = do
+            case scratch of
+              Just (v, mk, stage, smask) -> do
+                Blocks.copyWords stage base v 0 done
+                mapM_ (\sm -> Blocks.copyMask sm base mk done) smask
+              Nothing -> pure ()
+            pure True
+      ok <- blocks each 0
+      if not ok
+        then pure Nothing
+        else do
+          case scratch of
+            Just (_, _, stage, Nothing) -> Blocks.copyWords dst o stage 0 n
+            Just (_, _, stage, Just sm) -> Blocks.maskedCopy dst o stage sm n
+            Nothing -> pure ()
+          pure (Just (NatVal (fromIntegral n)))
+    Reduce (Val zu ztag@(UnboxedTypeTag _)) f _
+      | Just (v, mk, _, _) <- scratch ->
+          Blocks.reduceOver f (fromIntegral zu) blk >>= \case
+            Nothing -> pure Nothing
+            Just (step, end, release) -> do
+              ok <- blocks (\_ done -> step v mk done) 0
+              w <- if ok then end else pure Nothing
+              release
+              pure ((\x -> Val (fromIntegral x) ztag) <$> w)
+    _ -> pure Nothing
   where
     addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
 
 -- | Keeps what a run's analysis found, for the graph's shape. The run was
 -- the one write, computed by the recipe's loop, and it succeeded.
 store :: Node Val -> Recipe -> IO ()
-store root@(Node _ (Write dst off _)) rc
+store root rc
   | setting /= Off,
     SUnknown `notElem` concatMap flat (rcTable rc ++ map snd (rcSlices rc)) =
       survey root >>= \case
@@ -363,6 +392,7 @@ store root@(Node _ (Write dst off _)) rc
                   <*> traverse src (rcTable rc)
                   <*> pure (rcDirect rc)
                   <*> pure (rcMask rc)
+                  <*> pure (rcReduce rc)
                   <*> traverse at (rcLens rc)
                   <*> traverse (\(i, s) -> (,) <$> at i <*> src s) (rcSlices rc)
           case entry of
@@ -376,12 +406,13 @@ store root@(Node _ (Write dst off _)) rc
                   Refused -> mismatch "the cache refused a run the analysis took"
                   Would e0 (Bound _ arrays table) -> do
                     -- what the entry would have run, against what ran
-                    again <- runMaybeT (bind e nodes dst off)
+                    again <- runMaybeT (bind e nodes root)
                     let same = case again of
                           Just (Bound _ arrays' table') ->
                             eFun e0 == rcFun rc
                               && eDirect e0 == rcDirect rc
                               && eMask e0 == rcMask rc
+                              && eReduce e0 == rcReduce rc
                               && length arrays == length (rcArrays rc)
                               && and (zipWith P.sameMPrimArr arrays (rcArrays rc))
                               && and (zipWith P.sameMPrimArr arrays' (rcArrays rc))
