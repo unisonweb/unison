@@ -160,6 +160,13 @@ are superseded.
   functions the kernels do (the arithmetic ones, and `scatter`'s "keep the value");
   others stay on the generic path. A histogram of 16 bins computed from 100,000 elements:
   1.1 ns an element, was about 450; the builtin on arrays already filled is 0.45.
+- **An `if` in a fused loop** (2026-12-01): a plan with a select (a lambda with a pure
+  `if`) had no form in the loops' IR, so its walk ran in blocks. It has one now (both
+  branches computed, an LLVM select), in the builtins' loops too. A clamp
+  (`x -> if Float.gt x 70.0 then 70.0 else x`) mapped into an array: 123 ps an element
+  at 100,000, the same as a multiplication. A checked step in a branch that isn't taken
+  still stops the compiled loop, and the blocks, which count failures only in the lanes
+  that take the branch, carry on.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -196,9 +203,8 @@ L0, L1 and L3 are done. By layer:
   fold or a collect, and for scalars that are computed (all still pay the analysis, 1 to
   2 µs, and 5 to 9 when nested); a hit's own cost (L2's section); and about 55 ns for each
   node built.
-- **L4, fused loops.** Flat walks and folds are fused. Left: a select (`if`) inside a fused
-  loop (a plan with one runs in blocks), and scan by a planned function that isn't a
-  recognized builtin.
+- **L4, fused loops.** Flat walks and folds are fused, selects included. Left: scan by a
+  planned function that isn't a recognized builtin.
 - **L5, nested spaces.** One child space a walk, fused under the JIT (2026-12-01) and in
   blocks in C without it. Left: `scan` and tuples in the fused loop; more than one child
   space or a deeper one in a walk (the generic path today); short segments eight parents
@@ -245,8 +251,7 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-A suggested order: a select (`if`) inside a fused loop, which lambdas with a branch need
-to stay off the blocks; `positions` and collects from a child space; the rest of L6
+A suggested order: `positions` and collects from a child space; the rest of L6
 (tuple accumulators, `minIndex`); then the cache by shape for folds, collects and
 scatters. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
@@ -539,7 +544,7 @@ for CSR. Kept, 2.1 and 3.8, so CSR of 100 rows is 3.8 ns a nonzero and of 1,000 
 **As built so far:** the planner (`Lambda.lambdaShaped`) takes arguments that are words or
 tuples of words and gives a plan per field of the result: a pair or unit `Pack` builds a
 tuple, a one-armed match takes it apart, a two-armed match of a Boolean is a select of both
-branches (run in blocks; not yet fused), and a tail call of a captured function plans that
+branches, and a tail call of a captured function plans that
 function's body in place. In the walks a tuple-valued node is a block per field under one
 mask: `map`, `zipWith`, `filter` and `fold` (root and per segment) take and give tuples. A
 segmented fold runs step t of every segment at once (one plan run over the gathered values),
@@ -560,7 +565,7 @@ output at large sizes, each child slot going through several passes; the fused n
 (L5) makes it 2.0. A nested walk's analysis still costs 5 to 9 µs a run.
 
 **Left:** `minIndex` (a reduce over `Optional` pairs), folds and scans whose accumulator is a
-tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
+tuple (`fibs`).
 
 ### L7: Removing the higher-order builtins
 

@@ -831,8 +831,8 @@ stepOp = \case
   OpCmp _ z _ -> (opOf z, False)
   OpFma -> ("fma", False)
   OpNot -> ("not", False)
-  -- no fused form yet: a plan with a select runs in blocks
-  OpSelect -> ("", False)
+  -- (not a function: the loops' IR has a select of its own)
+  OpSelect -> ("select", False)
 
 fusable :: Plan -> Bool
 fusable (Plan ss _ _) = all (\(Step op _) -> not (null (fst (stepOp op)))) ss
@@ -927,7 +927,12 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
     sstep k (Step op os) =
       let (nm, chk) = stepOp op
           sk = show k
-          call = ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ sargs os ++ ")"]
+          call = case (nm, map sopnd os) of
+            ("select", [c, a, b]) ->
+              [ "  %q" ++ sk ++ " = trunc i64 " ++ c ++ " to i1",
+                "  %s" ++ sk ++ " = select i1 %q" ++ sk ++ ", i64 " ++ a ++ ", i64 " ++ b
+              ]
+            _ -> ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ sargs os ++ ")"]
        in if chk
             then
               [ "  %b" ++ sk ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ sargs os ++ ")",
@@ -1008,6 +1013,10 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
                      )
                   ++ concatMap opl [0 .. 7]
        in case nm of
+            "select" ->
+              [ "  " ++ t 0 ++ " = trunc " ++ v8 ++ " " ++ x ++ " to <8 x i1>",
+                "  " ++ out ++ " = select <8 x i1> " ++ t 0 ++ ", " ++ v8 ++ " " ++ y ++ ", " ++ v8 ++ " " ++ z
+              ]
             "add_f64" -> fbin "fadd"
             "sub_f64" -> fbin "fsub"
             "mul_f64" -> fbin "fmul"

@@ -1087,6 +1087,37 @@ pairs of tap and input, in a child space.
            Right true
 ```
 
+## Ifs in compiled loops
+
+A lambda with an `if` computes both branches and chooses: in a loop the JIT compiles, as in
+the blocks. A branch that would fail where it isn't taken (a division by an element that is
+zero only where the other branch is chosen) must not fail the run.
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
+      a = nats xs
+      d = MutablePrimitiveArray.Nats.new n
+      f x = if Nat.eq x 0 then 5 else Nat.mod 1000 x
+      g x = if Nat.lt x 6 then x * 3 else x + 100
+      c = Loop.run (Loop.write d 0 (Loop.map f (Loop.fromArray a 0 n)))
+      s = Loop.run (Loop.reduce 0 (Nat.+) (Loop.map g (Loop.fromArray a 0 n)))
+      (MutablePrimitiveArray.toList d Universal.== List.map f xs) && Nat.eq c n && Nat.eq s (List.foldLeft (Nat.+) 0 (List.map g xs))
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of
