@@ -73,14 +73,12 @@ are superseded.
   of a run are built into it; L2's shape cache is not yet (see L3, "Per-run cost").
 - **L4 has begun** (2026-11-30): a walk's passes become one fused loop under the JIT
   (`Unison.Runtime.Loop.Fuse`); see L4's section.
-- **Open: a crash under `UNISON_JIT=on`.** `numeric-loops.md`'s random pipelines crash about
-  three runs in five under `on` with `UNISON_JIT_THRESHOLD=5` (a segfault in generated code,
-  or a corrupted value), never with the JIT off or `eager`. It happens on the generic path
-  alone (`UNISON_OPTIMIZATIONS=-kernels`, so no walks and no fused loops) and with every
-  JIT feature disabled (`UNISON_JIT_DEBUG=1`); it does not happen under `UNISON_JIT_STRESS=gc=1`
-  or `install=5` at threshold 1, nor in a smaller program that runs the same graph 300
-  times. Reproduced by seed 7 of the pipelines after seeds 0 to 4. Not yet found; the next
-  step is the debug RTS under `on`.
+- **Open: a crash under `UNISON_JIT=on`,** in generated code, reproduced three runs in three
+  by `unison-src/transcripts-manual/jit-loops-crash.md`, which says what it needs: a function
+  compiled to native code that calls the builtins that build loops, then allocation. It
+  needs no loop to run, no walks and no fused loops; it looks like the JIT's (a native frame
+  holding a heap pointer across a call-out that collects is the guess), and loops are what
+  make it show. Until it is fixed, `numeric-loops.md`'s run with the JIT on can fail.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
