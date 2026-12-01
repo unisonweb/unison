@@ -557,10 +557,21 @@ scatterWithL = lam 8 \[f, dst, d, src, s, ix, io, n] ->
 -- applies it and resumes the run with the result.
 loopRunE, loopDrive :: SuperNormal Reference Symbol
 loopRunE = lam 1 \[l] -> do
-  r <- fop Loop_internal_start [l]
-  -- the first step's argument is not used
-  u <- bind \v -> TLetD v BX (TCon Ty.unitRef 0 [])
-  tailB "Loop.internal.drive" [r, u]
+  -- the commonest graphs are done in this one call
+  -- (Unison.Runtime.Loop.Fast); the rest start a run and step it
+  done <- fop Loop_internal_fast [l]
+  v <- var
+  steps <- block do
+    r <- fop Loop_internal_start [l]
+    -- the first step's argument is not used
+    u <- bind \w -> TLetD w BX (TCon Ty.unitRef 0 [])
+    tailB "Loop.internal.drive" [r, u]
+  pure $
+    TMatch done . MatchDataCover Ty.optionalRef $
+      mapFromList
+        [ (fromIntegral Ty.someId, ([BX], TAbs v (TVar v))),
+          (fromIntegral Ty.noneId, ([], steps))
+        ]
 -- drive r v: steps the run with v, the last function's result
 loopDrive = lam 2 \[r, v] -> do
   k <- fop Loop_internal_step [r, v]

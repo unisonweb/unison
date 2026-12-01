@@ -18,7 +18,7 @@
 -- It gives up, and the general path runs, on anything else, including
 -- everything that fails (the general path raises the failure), a
 -- destination the run reads, and a loop the JIT hasn't compiled yet.
-module Unison.Runtime.Loop.Fast (fastRun) where
+module Unison.Runtime.Loop.Fast (fastDone, fastStep) where
 
 import Control.Monad (forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
@@ -35,17 +35,26 @@ import Unison.Runtime.PrimArray.Kernels (kernelFilter, kernelReduce, kernelScan)
 import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, lamConst, lambda, lambdaFilter, lambdaMap, lambdaShaped, planBits, planChecked)
 import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
 
--- | The run's result (or the step that gets it), if the graph is one of
--- the shapes this handles and its loop is ready. @general@ is the general
--- path, for a result that turns out not to be as expected after a step.
-fastRun :: IO (Step Val) -> Node Val -> IO (Maybe (Step Val))
-fastRun general (Node _ op)
+-- | The run's result, if the graph is one of the shapes this handles
+-- without a step and its loop is ready.
+fastDone :: Node Val -> IO (Maybe Val)
+fastDone (Node _ op)
   | Blocks.enabled = case op of
-      Write dst off x -> fmap Done <$> runMaybeT (writeOf dst off x)
-      Reduce z f x -> fmap Done <$> runMaybeT (reduceOf z f x)
+      Write dst off x -> runMaybeT (writeOf dst off x)
+      Reduce z f x -> runMaybeT (reduceOf z f x)
+      _ -> pure Nothing
+fastDone _ = pure Nothing
+
+-- | The step that gets the run's result, for the shapes that need one (a
+-- collect calls its constructor). 'fastDone' has been tried. @general@ is
+-- the general path, for a result that turns out not to be as expected
+-- after the step.
+fastStep :: IO (Step Val) -> Node Val -> IO (Maybe (Step Val))
+fastStep general (Node _ op)
+  | Blocks.enabled = case op of
       Collect new x -> runMaybeT (collectOf general new x)
       _ -> pure Nothing
-fastRun _ _ = pure Nothing
+fastStep _ _ = pure Nothing
 
 -- | A collect of a filtered slice: the builtin @filter@'s kernel or loop
 -- into a buffer, then the new array, made by the constructor (a step).

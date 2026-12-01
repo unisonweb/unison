@@ -105,15 +105,28 @@ are superseded.
 
   | | 1,000 | 100,000 | 10 million |
   | --- | --- | --- | --- |
-  | reduce `Float.+` | 257 / 351 | 57 / 56 | 81 / 80 |
-  | map | 922 / 1,019 | 125 / 122 | 129 / 130 |
-  | zipWith | 980 / 1,208 | 180 / 182 | 179 / 180 |
-  | scan `Float.+` | 394 / 601 | 193 / 199 | 195 / 195 |
-  | filter (the loop collects a new array) | 974 / 1,339 | 300 / 321 | 533 / 394 |
-  | filter, map, reduce | 1,778 / 1,730 | 313 / 326 | 555 / 509 |
+  | reduce `Float.+` | 255 / 283 | 57 / 57 | 88 / 88 |
+  | map | 922 / 753 | 129 / 127 | 131 / 133 |
+  | zipWith | 950 / 899 | 186 / 185 | 181 / 183 |
+  | scan `Float.+` | 384 / 522 | 199 / 201 | 198 / 198 |
+  | filter (the loop collects a new array) | 975 / 1,368 | 304 / 325 | 547 / 397 |
+  | filter, map, reduce | 1,791 / 1,629 | 315 / 327 | 544 / 517 |
 
-  What is left at 1,000 elements is fixed per run: `Loop.run` itself (0.3 µs) and building
-  each node (0.1 µs).
+  (These are after the next entry's changes. The inputs' slices are built once, outside
+  the timed call; building them each time adds about 130 ns.)
+- **One call for a run the short way does** (2026-12-01): `Loop.run` was three foreign
+  calls and a mutable reference whatever the run (start, step, fetch the result: the
+  coroutine that lets a run stop for a function to be applied), about 0.3 µs. Now it asks
+  the short way first, in one call (`Loop.internal.fast`), and starts the coroutine only
+  when that declines; a collect still goes through it, to call its constructor. And a
+  walk's key for the fused loop's cache holds a number for each plan (equal plans, equal
+  numbers) where it held the plan's words, which were long to build and compare on every
+  run. A run of map into an array, with its two nodes built: 0.64 µs, was 0.87; the
+  builtin 0.82. A run of reduce: 0.25 µs, was 0.32; the builtin 0.21.
+- **Left per run:** scan is 0.14 µs behind (two nodes built and the same kernel); filter
+  into a new array 0.4 µs behind (the constructor's call through the coroutine, and the
+  copy into the new array, where the builtin writes into an array it is given); each node
+  costs about 55 ns to build; a graph the short way doesn't know costs 1 to 2 µs.
 - **A write out of bounds, found on the way** (2026-12-01): a write that a fused loop made
   straight into its destination was not checked against the destination's bounds (the
   check was in the consumer the fused loop replaces), so under the JIT a mapped loop
@@ -132,8 +145,7 @@ L0, L1 and L3 are done. By layer:
 - **L2, the cache.** Plans are cached by a lambda's code, and the commonest flat graphs
   have the short way (`Unison.Runtime.Loop.Fast`). Left: the cache by shape for every other
   graph (nested spaces, tuples, gathers, reduce by a lambda), which still pay the analysis
-  on each run, 1 to 2 µs and more when nested; and the fixed cost of any run, about 0.3 µs
-  in `Loop.run` and 0.1 µs for each node built.
+  on each run, 1 to 2 µs and more when nested; and about 55 ns for each node built.
 - **L4, fused loops.** Flat walks and folds are fused. Left: a select (`if`) inside a fused
   loop (a plan with one runs in blocks), and scan by a planned function that isn't a
   recognized builtin.
@@ -149,8 +161,9 @@ L0, L1 and L3 are done. By layer:
 - **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
   rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
   here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
-  than the builtins, holds at 100,000 and 10 million elements and is 0 to 50% short at
-  1,000; `convolve` and `scatterWith` have no fast loop yet, so deleting those two now
+  than the builtins, holds at 100,000 and 10 million elements, and at 1,000 for map,
+  zipWith and filter-map-reduce, with reduce 10% short, scan 35% and filter into a new
+  array 40%; `convolve` and `scatterWith` have no fast loop yet, so deleting those two now
   would lose speed.
 - **L8.** The aliasing copy only where needed (a write whose destination the run reads is
   staged whole, so `map` in place goes the long way); speed on x86-64 (CI checks answers
@@ -161,8 +174,9 @@ L0, L1 and L3 are done. By layer:
   it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
   dependency it brought are still in, from the hunt for the JIT crash.
 
-A suggested order: the fixed cost of a run; `scatterWith` and `convolve` in the walks (they
-hold up the deletion); then the fused nested loop, the largest piece.
+A suggested order: `scatterWith` and `convolve` in the walks (they hold up the deletion);
+then the fused nested loop, the largest piece. (The fixed cost of a run, first in this
+list before, was taken up on 2026-12-01.)
 
 ### L0: Tests from the reference
 

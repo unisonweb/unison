@@ -133,7 +133,7 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root = pure . Start $ Fast.fastRun (startGeneral root) root >>= \case
+start root = pure . Start $ Fast.fastStep (startGeneral root) root >>= \case
   Just r -> pure r
   Nothing -> startGeneral root
 

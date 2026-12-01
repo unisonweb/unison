@@ -77,9 +77,8 @@ fuse :: [Desc] -> [Export] -> IO (Maybe Fused)
 fuse descs exports
   | not (all planOk descs) = pure Nothing
   | length arrays > maxArrays = pure Nothing
-  | otherwise = do
-      let key = shapeKey
-      fusedLoop key ir >>= \case
+  | otherwise =
+      fusedLoop shapeKey ir >>= \case
         Nothing -> pure Nothing
         Just f -> do
           tbl <- mallocForeignPtrArray (max 1 (length table))
@@ -109,14 +108,14 @@ fuse descs exports
     -- the table: each node's numbers, then each export's
     (slots, table) = layout
     layout =
-      let go (k, acc) d = case d of
-            DIota -> (k, acc ++ [[]])
-            DSlice _ c -> (k + 1, acc ++ [[c]])
-            DGather _ size _ -> (k + 1, acc ++ [[size]])
-            DPlan p caps _ -> let ws = piNums p in (k + length caps + length ws, acc ++ [caps ++ ws])
-            DFilter p caps _ -> let ws = piNums p in (k + length caps + length ws, acc ++ [caps ++ ws])
-            DSpread v _ -> (k + 1, acc ++ [[fromMaybe 0 v]])
-          (_, perNode) = foldl go (0 :: Int, []) descs
+      let nodeWords = \case
+            DIota -> []
+            DSlice _ c -> [c]
+            DGather _ size _ -> [size]
+            DPlan p caps _ -> caps ++ piNums p
+            DFilter p caps _ -> caps ++ piNums p
+            DSpread v _ -> [fromMaybe 0 v]
+          perNode = map nodeWords descs
           perExport = map exportWords exports
           exportWords = \case
             ToScratch _ v m -> [addr v, maybe 0 addr m]
@@ -127,10 +126,11 @@ fuse descs exports
     nodeSlot i = slots !! i
     exportSlot j = slots !! (length descs + j)
     -- what the IR depends on
+    -- (1000: a walk's key, apart from the keys of the builtins' loops)
     shapeKey =
-      [fromIntegral (length descs), fromIntegral (length arrays)]
+      [1000, fromIntegral (length descs), fromIntegral (length arrays)]
+        -- (which nodes have holes follows from these)
         ++ concat (zipWith descKey [0 ..] descs)
-        ++ map (\h -> if h then 1 else 0) holes
         ++ concatMap exportKey exports
     descKey (_ :: Int) = \case
       DIota -> [1]
@@ -139,7 +139,7 @@ fuse descs exports
       DPlan p caps xs -> [4, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ planKey p
       DFilter p caps x -> [5, fromIntegral (length caps), fromIntegral x] ++ planKey p
       DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
-    planKey = piKey
+    planKey p = [piId p]
     exportKey = \case
       ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, fromIntegral n, fromIntegral (argOf a)]

@@ -578,6 +578,7 @@ data ForeignFunc
   | Loop_scatterWith
   | Loop_collect
   | Loop_collectBoxed
+  | Loop_internal_fast
   | Loop_internal_start
   | Loop_internal_step
   | Loop_internal_function
@@ -1070,6 +1071,7 @@ foreignFuncBuiltinName = \case
   Loop_scatterWith -> "Loop.scatterWith"
   Loop_collect -> "Loop.collect"
   Loop_collectBoxed -> "Loop.collectBoxed"
+  Loop_internal_fast -> "Loop.internal.fast"
   Loop_internal_start -> "Loop.internal.start"
   Loop_internal_step -> "Loop.internal.step"
   Loop_internal_function -> "Loop.internal.function"

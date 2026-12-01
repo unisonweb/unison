@@ -372,14 +372,29 @@ data PlanInfo = PlanInfo
   { piPlan :: Plan,
     piNums :: [Word64],
     piKey :: [Int64],
-    piFusable :: Bool
+    piFusable :: Bool,
+    -- | a number for the numbered plan, the same for equal plans: what a
+    -- walk's key holds in place of 'piKey', which is long to build and to
+    -- compare on every run
+    piId :: Int64
   }
+
+-- | The numbers given to plans' keys so far.
+planIds :: IORef (Map.Map [Int64] Int64)
+planIds = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE planIds #-}
+
+planId :: [Int64] -> Int64
+planId k = unsafePerformIO . atomicModifyIORef' planIds $ \m -> case Map.lookup k m of
+  Just i -> (m, i)
+  Nothing -> let i = fromIntegral (Map.size m) in (Map.insert k i m, i)
+{-# NOINLINE planId #-}
 
 planInfo :: Plan -> PlanInfo
 planInfo p =
   let (np, ws) = numbered p
       k = encode np
-   in PlanInfo np ws (fromIntegral (length k) : k) (fusable p)
+   in PlanInfo np ws (fromIntegral (length k) : k) (fusable p) (planId k)
 
 -- | The plans of lambdas by their code and number of arguments, or
 -- Nothing for code that doesn't plan.

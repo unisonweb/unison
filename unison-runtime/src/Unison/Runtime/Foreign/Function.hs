@@ -179,6 +179,7 @@ import Unison.Referent (Referent, pattern Ref)
 import Unison.Runtime.ANF qualified as ANF
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Unison.Runtime.Loop qualified as Loop
+import Unison.Runtime.Loop.Fast qualified as LoopFast
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.Verify qualified as V
 import System.Mem (performMajorGC)
@@ -1469,6 +1470,10 @@ foreignCallHelper = \case
   -- start a run; step it with the last function's result, giving 0 when it
   -- has finished and otherwise the number of arguments of the function to
   -- apply next; the function and its arguments.
+  -- the run's result, when the short way gets it without a step
+  Loop_internal_fast -> mkForeignVals \case
+    [n] -> Right . maybe noneVal someVal <$> (LoopFast.fastDone =<< dv n)
+    vs -> loopArity "internal.fast" vs
   Loop_internal_start -> mkForeignVals \case
     [n] -> do
       ph <- Loop.start =<< dv n
