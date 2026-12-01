@@ -178,6 +178,17 @@ set +e
         echo "Checking for diffs with the kernels off..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
         rm -rf "$dir"
+        # numeric-loops.md with the kernels off runs every loop on the
+        # generic path (Unison.Runtime.Loop), with them on walks blocks
+        # (Unison.Runtime.Loop.Blocks): the output must be the same.
+        echo ""
+        echo "Running numeric-loops.md with the numeric kernels off..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
+        UNISON_OPTIMIZATIONS=-kernels "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md"
+        echo "Checking for diffs with the kernels off..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        rm -rf "$dir"
         # With the JIT eager, each compiled lambda gets its fused loop at its
         # first use (Unison.Runtime.PrimArray.Fused) and runs it, where under
         # `on` loops arrive in the background: every lambda through a loop.

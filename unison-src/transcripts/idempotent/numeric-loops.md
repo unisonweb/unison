@@ -769,3 +769,172 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
            ⧩
            Right "084122106141951331171516171819"
 ```
+
+## Random pipelines
+
+Pipelines over a root space chosen at random, each built together with a model of its slots
+(a list, a hole as `None`), at lengths on both sides of the runner's blocks of 1024 slots.
+Each pipeline's results, all from one run, must equal the model's: a reduction, a fold, a
+write (a hole leaves its element alone), a collect and a collectBoxed. Some lambdas call a
+function, which a walk can't compile, so those results come from the generic path.
+
+``` unison :hide
+-- a loop of a root space, and the model of its slots
+type P g = P (Loop g (Nest Scalar) Nat) [Optional Nat]
+
+List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
+List.zipWith f xs ys =
+  go acc i = match (List.at i xs, List.at i ys) with
+    (Some x, Some y) -> go (acc :+ f x y) (i Nat.+ 1)
+    _ -> acc
+  go [] 0
+
+List.somes : [Optional a] -> [a]
+List.somes = List.foldLeft (acc -> cases
+  Some x -> acc :+ x
+  None -> acc) []
+
+getOrElse : a -> Optional a -> a
+getOrElse z = cases
+  Some x -> x
+  None -> z
+
+-- a running fold over the slots, the hole's slot a hole
+runningModel : b -> (b -> a -> b) -> [Optional a] -> [Optional b]
+runningModel z f xs =
+  step = cases
+    (acc, out), Some x ->
+      acc' = f acc x
+      (acc', out :+ Some acc')
+    (acc, out), None -> (acc, out :+ None)
+  at2 (List.foldLeft step (z, []) xs)
+
+-- a function a walk can't compile: a call
+slowly : Nat -> Nat
+slowly x = x Nat.* 5
+
+pRange : Nat -> P g
+pRange n = P (Loop.range n) (List.map Some (List.range 0 n))
+
+pMap : (Nat -> Nat) -> P g -> P g
+pMap f = cases P l xs -> P (Loop.map f l) (List.map (Optional.map f) xs)
+
+pFilter : (Nat -> Boolean) -> P g -> P g
+pFilter p = cases
+  P l xs ->
+    keep = cases
+      Some x | p x -> Some x
+      _ -> None
+    P (Loop.filter p l) (List.map keep xs)
+
+pZip : (Nat -> Nat -> Nat) -> P g -> P g -> P g
+pZip f a b = match (a, b) with
+  (P l xs, P m ys) ->
+    both = cases
+      Some x, Some y -> Some (f x y)
+      _, _ -> None
+    P (Loop.zipWith f l m) (List.zipWith both xs ys)
+
+pIndex : P g -> P g
+pIndex = cases P l xs -> P (Loop.index l) (List.map Some (List.range 0 (List.size xs)))
+
+pScan : P g -> P g
+pScan = cases
+  P l xs ->
+    sums = runningModel 0 (Nat.+) (List.map (o -> Some (getOrElse 0 o)) xs)
+    P (Loop.scan 0 (Nat.+) l) (List.zipWith (o s -> Optional.map (_ -> getOrElse 0 s) o) xs sums)
+
+pScanLeft : (Nat -> Nat -> Nat) -> P g -> P g
+pScanLeft f = cases P l xs -> P (Loop.scanLeft 1 f l) (runningModel 1 f xs)
+
+pSpread : Nat -> P g -> P g
+pSpread c = cases P l xs -> P (Loop.spread (Loop.scalar c) l) (List.map (Optional.map (_ -> c)) xs)
+
+-- a gather from an array of k elements, each index taken mod k
+pGather : Nat -> MutablePrimitiveArray g Nat -> [Nat] -> P g -> P g
+pGather k arr elems p = match pMap (i -> Nat.mod i k) p with
+  P l xs -> P (Loop.read arr l) (List.map (Optional.map (i -> List.at! i elems)) xs)
+
+-- the next random number, and a random number below k
+rnd : Nat -> Nat
+rnd s = s Nat.* 6364136223846793005 Nat.+ 1442695040888963407
+
+below : Nat -> Nat -> Nat
+below s k = Nat.mod (Nat.shiftRight s 33) k
+
+maps : [Nat -> Nat]
+maps = [x -> x Nat.* 3 Nat.+ 1, x -> Nat.xor x 21845, x -> Nat.shiftRight x 1, x -> Nat.drop x 7, x -> slowly x]
+
+filters : [Nat -> Boolean]
+filters = [x -> Nat.lt (Nat.mod x 5) 3, x -> Nat.lt x 1500, x -> Nat.eq (Nat.mod x 2) 0, x -> Nat.lt (slowly x) 4000]
+
+zips : [Nat -> Nat -> Nat]
+zips = [x y -> x Nat.+ y, x y -> x Nat.* 7 Nat.+ y, x y -> Nat.xor x y, x y -> slowly x Nat.+ y]
+
+lengths : [Nat]
+lengths = [0, 1, 7, 8, 127, 128, 129, 1023, 1024, 1025, 2048, 2049, 3000]
+
+-- A random pipeline from the seed: a root of some length, a few nodes each reading earlier
+-- ones, and its last node's results. Whether they equal the model's.
+pipeline : Nat -> Boolean
+pipeline seed = Scope.run do
+  s0 = rnd seed
+  n = if Nat.lt (below s0 3) 2 then List.at! (below (rnd s0) (List.size lengths)) lengths else below (rnd s0) 3000
+  k = Nat.increment (below (rnd (rnd s0)) 2000)
+  elems = List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k)
+  arr = nats elems
+  grow s steps ps =
+    if steps Nat.== 0 then ps
+    else
+      s1 = rnd s
+      s2 = rnd s1
+      s3 = rnd s2
+      any s = List.at! (below s (List.size ps)) ps
+      at xs s = List.at! (below s (List.size xs)) xs
+      p = match below s1 8 with
+        0 -> pMap (at maps s2) (any s3)
+        1 -> pFilter (at filters s2) (any s3)
+        2 -> pZip (at zips s2) (any s3) (any (rnd s3))
+        3 -> pIndex (any s3)
+        4 -> pScan (any s3)
+        5 -> pScanLeft (at zips s2) (any s3)
+        6 -> pSpread (below s2 100) (any s3)
+        _ -> pGather k arr elems (any s3)
+      grow s3 (steps Nat.- 1) (ps :+ p)
+  ps = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 6)) [pRange n]
+  match List.at! (List.size ps Nat.- 1) ps with
+    P l xs ->
+      dst = nats (List.map (_ -> 0) xs)
+      results =
+        Loop.zipWith Tuple.pair (Loop.reduce 7 mix l)
+          (Loop.zipWith Tuple.pair (Loop.fold 1 mix l) (Loop.write dst 0 l))
+      (r, (f, c)) = Loop.run results
+      collected = MutablePrimitiveArray.toList (Loop.run (Loop.collect Nats.new l))
+      boxed = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+      Nat.eq r (reduceModel 7 mix (List.map (getOrElse 7) xs))
+        && Nat.eq f (List.foldLeft mix 1 (List.somes xs))
+        && Nat.eq c (List.size xs)
+        && (MutablePrimitiveArray.toList dst Universal.== List.map (getOrElse 0) xs)
+        && (collected Universal.== List.somes xs)
+        && (boxed Universal.== List.somes xs)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+The seeds whose pipelines disagree with their models: none.
+
+``` unison
+> try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 150)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 150)
+          ⧩
+          Right []
+```

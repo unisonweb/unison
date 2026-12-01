@@ -278,3 +278,175 @@ out:
   unison_numeric_plan_scratch_free(own);
   return done;
 }
+
+// ---------------------------------------------------------------------------
+// Loops over blocks (docs/design/numerics/loops-plan.md, L3). The runner
+// (Unison.Runtime.Loop.Blocks) walks a root space block by block; these are
+// its passes that are not a plan over a block: reductions in numeric.md's
+// orders for any planned function, the serial folds, and the masks of
+// holes. A mask is a Bits array, bit i for the block's slot i, set where the
+// slot holds a value; a null mask has no holes.
+
+static inline int live(const uint8_t *mask, int64_t i) {
+  return !mask || get_bit((const uint64_t *)(mask + 8), i);
+}
+
+static uint8_t *new_arr(int64_t n) {
+  uint8_t *a = malloc((size_t)(n + 1) * 8);
+  if (a) memset(a, 0, 8);
+  return a;
+}
+
+// f x y on one element each, through the plan; 0 if it refused.
+static int apply1(const int64_t *plan, void *sc, uint64_t x, uint64_t y, uint64_t *r) {
+  uint64_t a[2] = {0, x}, b[2] = {0, y}, o[2] = {0, 0};
+  if (unison_numeric_run_plan(plan, sc, (uint8_t *)o, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, (uint8_t *)a, 0, 0, 0, 0,
+                              3, 1) != 1)
+    return 0;
+  *r = o[1];
+  return 1;
+}
+
+// Groups of g consecutive vectors of 8 (g a power of two) from src, each
+// combined by numeric.md's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
+// out gets nvec / g vectors. Each level pairs neighbouring vectors, so the
+// even and odd vectors are copied apart and combined in one plan run.
+static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
+                 uint8_t *out) {
+  if (g == 1) {
+    memmove(out + 8, src + 8 + soff * 8, (size_t)nvec * 64);
+    return 1;
+  }
+  uint8_t *l = new_arr(nvec * 4), *r = new_arr(nvec * 4), *w = new_arr(nvec * 4);
+  int ok = l && r && w;
+  const uint8_t *cur = src;
+  int64_t coff = soff, v = nvec;
+  // each level into w, which has room for the first level's nvec / 2
+  while (ok && g > 1) {
+    for (int64_t k = 0; k < v; k++) memcpy(((k & 1) ? r : l) + 8 + (k >> 1) * 64, cur + 8 + (coff + k * 8) * 8, 64);
+    v /= 2;
+    ok = unison_numeric_run_plan(plan, sc, w, 0, l, 0, r, 0, l, 0, 0, 0, 0, 3, v * 8) == v * 8;
+    cur = w;
+    coff = 0;
+    g /= 2;
+  }
+  if (ok) memcpy(out + 8, w + 8, (size_t)v * 64);
+  free(l);
+  free(r);
+  free(w);
+  return ok;
+}
+
+// reduce's rounds over n elements of src (n a multiple of 128), into the
+// eight accumulators acc (an array of 8): acc = acc f tree(16) for each
+// round. 1, or 0 if a step refused.
+int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, uint8_t *acc, const uint8_t *src,
+                                          int64_t soff, int64_t n) {
+  int64_t rounds = n / 128;
+  if (rounds == 0) return 1;
+  uint8_t *t = new_arr(rounds * 8);
+  if (!t) return 0;
+  int ok = trees(plan, sc, src, soff, rounds * 16, 16, t);
+  for (int64_t k = 0; ok && k < rounds; k++)
+    ok = unison_numeric_run_plan(plan, sc, acc, 0, acc, 0, t, k * 8, acc, 0, 0, 0, 0, 3, 8) == 8;
+  free(t);
+  return ok;
+}
+
+// The end of reduce, over the last n elements (fewer than 128): the step
+// down, the lanes in their fixed tree, then the rest in order. The result
+// in *res; 1, or 0 if a step refused.
+int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t *acc, const uint8_t *src,
+                                          int64_t soff, int64_t n, uint64_t *res) {
+  int64_t i = 0;
+  uint8_t *t = new_arr(8);
+  if (!t) return 0;
+  int ok = 1;
+  for (int64_t k = 8; ok && k >= 1; k /= 2) {
+    if (i + 8 * k <= n) {
+      ok = trees(plan, sc, src, soff + i, k, k, t) &&
+           unison_numeric_run_plan(plan, sc, acc, 0, acc, 0, t, 0, acc, 0, 0, 0, 0, 3, 8) == 8;
+      i += 8 * k;
+    }
+  }
+  free(t);
+  if (!ok) return 0;
+  const uint64_t *a = (const uint64_t *)(acc + 8);
+  uint64_t p04, p26, p15, p37, p0, p1, s;
+  if (!(apply1(plan, sc, a[0], a[4], &p04) && apply1(plan, sc, a[2], a[6], &p26) &&
+        apply1(plan, sc, a[1], a[5], &p15) && apply1(plan, sc, a[3], a[7], &p37) &&
+        apply1(plan, sc, p04, p26, &p0) && apply1(plan, sc, p15, p37, &p1) && apply1(plan, sc, p0, p1, &s)))
+    return 0;
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  for (; i < n; i++)
+    if (!apply1(plan, sc, s, x[i], &s)) return 0;
+  *res = s;
+  return 1;
+}
+
+// A left fold over n elements of src from *acc, skipping holes; with outs,
+// scanLeft: each slot's accumulator to outs[ooff + i]. 1, or 0 if a step
+// refused.
+int64_t unison_numeric_loop_fold(const int64_t *plan, void *sc, uint64_t *acc, const uint8_t *src, int64_t soff,
+                                 const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs) {
+  int64_t ooff = 0;
+  if (!with_outs) outs = NULL;
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  uint64_t c = *acc;
+  for (int64_t i = 0; i < n; i++) {
+    if (!live(mask, i)) continue;
+    if (!apply1(plan, sc, c, x[i], &c)) return 0;
+    if (outs) ((uint64_t *)(outs + 8))[ooff + i] = c;
+  }
+  *acc = c;
+  return 1;
+}
+
+// dst[i] = base + i
+void unison_numeric_loop_iota(uint8_t *dst, int64_t base, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  for (int64_t i = 0; i < n; i++) o[i] = (uint64_t)(base + i);
+}
+
+// dst[i] = arr[idx[ioff + i]] where slot i holds a value, 0 in a hole.
+// -1, or the first slot whose index is out of bounds.
+int64_t unison_numeric_loop_gather(uint8_t *dst, const uint8_t *arr, int64_t asize, const uint8_t *idx, int64_t ioff,
+                                   const uint8_t *mask, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *a = (const uint64_t *)(arr + 8), *ix = (const uint64_t *)(idx + 8) + ioff;
+  for (int64_t i = 0; i < n; i++) {
+    if (!live(mask, i)) { o[i] = 0; continue; }
+    if (ix[i] >= (uint64_t)asize) return i;
+    o[i] = a[ix[i]];
+  }
+  return -1;
+}
+
+// dst[doff + i] = src[soff + i] where slot i holds a value.
+void unison_numeric_loop_masked_copy(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff,
+                                     const uint8_t *mask, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8) + doff;
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  for (int64_t i = 0; i < n; i++)
+    if (live(mask, i)) o[i] = x[i];
+}
+
+// dst[i] = src[soff + i] where slot i holds a value, z in a hole.
+void unison_numeric_loop_select(uint8_t *dst, const uint8_t *src, int64_t soff, const uint8_t *mask, uint64_t z,
+                                int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  for (int64_t i = 0; i < n; i++) o[i] = live(mask, i) ? x[i] : z;
+}
+
+// The words of mask a and b, n bits of each (either null: no holes), into
+// dst.
+void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  int64_t w = (n + 63) / 64;
+  for (int64_t i = 0; i < w; i++) {
+    uint64_t x = a ? ((const uint64_t *)(a + 8))[i] : ~0ull;
+    uint64_t y = b ? ((const uint64_t *)(b + 8))[i] : ~0ull;
+    o[i] = x & y;
+  }
+}

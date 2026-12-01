@@ -12,6 +12,7 @@
 module Unison.Runtime.PrimArray.Kernels
   ( reduceAddF64,
     scanAddF64,
+    scanAddU64,
     Fn (..),
     recognize,
     kernelMap,
@@ -81,6 +82,10 @@ reduceAddF64 (MPrimArr (MutableByteArray a)) off n z =
 scanAddF64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Double -> IO ()
 scanAddF64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
   c_scan_add_f64 d (fromIntegral doff) s (fromIntegral soff) (fromIntegral n) z
+
+scanAddU64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Word64 -> IO ()
+scanAddU64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
+  c_scan_add_u64 d (fromIntegral doff) s (fromIntegral soff) (fromIntegral n) z
 
 -- * Recognizing a function
 

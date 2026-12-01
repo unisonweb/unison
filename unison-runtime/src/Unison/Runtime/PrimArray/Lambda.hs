@@ -33,6 +33,15 @@ module Unison.Runtime.PrimArray.Lambda
     lambdaScatterWith,
     lambdaFilter,
     blockSize,
+    -- for loops (Unison.Runtime.Loop.Blocks)
+    Arg (..),
+    planBits,
+    planAddConst,
+    Encoded (..),
+    newEncoded,
+    freeEncoded,
+    runEncoded,
+    kernelsOn,
   )
 where
 
@@ -44,7 +53,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
-import Foreign.Marshal.Array (withArray)
+import Foreign.Marshal.Array (newArray, withArray)
+import Foreign.Marshal.Alloc (free)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPtr, ptrToIntPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64)
@@ -282,6 +292,33 @@ cmpName = \case
   _ -> Nothing
 
 -- * Running a plan
+
+-- | Whether the plan gives Booleans (Bits).
+planBits :: Plan -> Bool
+planBits (Plan _ _ t) = t == TBits
+
+-- | @c@, if the plan is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
+-- offset into an array).
+planAddConst :: Plan -> Maybe Word64
+planAddConst (Plan [Step (Op2 _ z _) os] (OStep 0) TWord)
+  | Just b <- binary "Nat.+",
+    z == binZipP b =
+      case os of
+        [OArg 0, OConst c] -> Just c
+        [OConst c, OArg 0] -> Just c
+        _ -> Nothing
+planAddConst (Plan [] (OArg 0) TWord) = Just 0
+planAddConst _ = Nothing
+
+-- | A plan as plan.c reads it, and a scratch for running it, which live
+-- until 'freeEncoded'.
+data Encoded = Encoded {encProg :: !(Ptr Int64), encScratch :: !(Ptr ())}
+
+newEncoded :: Plan -> IO Encoded
+newEncoded p@(Plan ss _ _) = Encoded <$> newArray (encode p) <*> c_plan_scratch (fromIntegral (length ss))
+
+freeEncoded :: Encoded -> IO ()
+freeEncoded (Encoded prog sc) = free prog >> c_plan_scratch_free sc
 
 -- | Elements per block: the intermediates of a block stay in the first
 -- level cache. (cbits/numeric/plan.c's BLOCK.)

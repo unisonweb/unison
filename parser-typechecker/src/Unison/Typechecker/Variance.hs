@@ -42,7 +42,10 @@ defaultVariances :: Map Reference [Variance]
 defaultVariances =
   Map.fromList
     [ (listRef, [Pos]),
-      (iarrayRef, [Pos])
+      (iarrayRef, [Pos]),
+      -- Loop g d a: covariant in its values, invariant in its abilities and depth
+      (loopRef, [Inv, Inv, Pos]),
+      (loopNestRef, [Inv])
     ]
 
 lookupVariance :: Map Reference [Variance] -> Type v a -> Maybe [Variance]

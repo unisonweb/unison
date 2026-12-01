@@ -1,0 +1,501 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnliftedFFITypes #-}
+
+-- | Loops over blocks (docs/design/numerics/loops-plan.md, L3): the
+-- results that read a root space (a reduction, a fold, a write, a collect)
+-- computed by walking the space in blocks of 'blockSize' slots, each node a
+-- pass over the block, so that nothing the size of the space is
+-- materialized between nodes.
+--
+-- A walk takes the results that can be computed together, all over one
+-- root space, with the values of the scalars they read already known (the
+-- caller, "Unison.Runtime.Loop", computes those first; a reduction spread
+-- back into its own loop is computed by an earlier walk). A node's value in
+-- a block is a slice of words, its own scratch or a view of an array, and a
+-- mask of its holes (none when it has none).
+--
+-- A walk refuses ('Nothing') what it cannot do, and the caller computes it
+-- on the generic path, which gives the same result or raises: a lambda that
+-- does not plan, values that are not words (Booleans, boxed values), a
+-- deeper space, a step that would fail, an index out of bounds. So a walk
+-- never raises, and its writes are staged: they are done with the run's
+-- other writes, after every node.
+module Unison.Runtime.Loop.Blocks
+  ( Result (..),
+    walk,
+    enabled,
+    copyInto,
+  )
+where
+
+import Control.Exception (Exception, finally, throwIO, try)
+import Control.Monad (foldM, forM, forM_, unless, when)
+import Data.IORef
+import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IM
+import Data.List (nub)
+import Data.Maybe (fromMaybe, isJust)
+import Data.Primitive.ByteArray (MutableByteArray (..))
+import Data.Word (Word64)
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (peek, poke)
+import System.IO.Unsafe (unsafePerformIO)
+import GHC.Exts (MutableByteArray#, RealWorld)
+import Unison.Runtime.Loop.Graph
+import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, map_copy, recognize, scanAddF64, scanAddU64)
+import Unison.Runtime.PrimArray.Lambda
+  ( Arg (..),
+    Encoded (..),
+    blockSize,
+    freeEncoded,
+    kernelsOn,
+    newEncoded,
+    Plan,
+    plan,
+    planAddConst,
+    planBits,
+    runEncoded,
+  )
+import Unison.Runtime.Stack
+  ( Closure,
+    Val (..),
+    floatTypeTag,
+    intTypeTag,
+    natTypeTag,
+    pattern UnboxedTypeTag,
+  )
+import GHC.Float (castWord64ToDouble)
+
+-- | Whether walks are tried (@UNISON_OPTIMIZATIONS=-kernels@ turns them
+-- off, with the kernels, so that everything runs on the generic path).
+enabled :: Bool
+enabled = kernelsOn
+
+-- | A result of a walk, for each result asked for, in order.
+data Result
+  = -- | a reduction or fold: the scalar's slot
+    RScalar (Maybe Val)
+  | -- | a write: the number of slots, and the write itself, to do after
+    -- every node
+    RWrite Word64 (IO ())
+  | -- | a collect: the values, in the first so many words of an array
+    RCollect MPrimArr Int
+  | -- | a collectBoxed: the values
+    RBoxed [Val]
+
+data Refused = Refused
+  deriving (Show)
+
+instance Exception Refused
+
+refuse :: IO a
+refuse = throwIO Refused
+
+-- | A node's value in a block: m words of an array from an offset, and
+-- the mask of its holes (a Bits array from bit 0; none when there are no
+-- holes).
+data BV = BV !MPrimArr !Int !(Maybe MPrimArr)
+
+-- | A pass: the node's value in the block from base, m slots, given the
+-- values of the nodes before it.
+type Pass = IM.IntMap BV -> Int -> Int -> IO BV
+
+-- | A result: a step for each block, then the finish.
+data Consumer = Consumer (IM.IntMap BV -> Int -> Int -> IO ()) (IO Result)
+
+-- | The walk of a root space for the given results (each a node of the
+-- scalar space reading a node of a root space), the scalars they read
+-- given by @scalar@ (a value or a hole; Nothing if not known); Nothing if
+-- it refuses.
+walk :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walk depthOf scalar sinks = do
+  frees <- newIORef []
+  r <- try (go frees) `finally` (readIORef frees >>= sequence_)
+  pure case r of
+    Left Refused -> Nothing
+    Right x -> Just x
+  where
+    go frees = do
+      -- the nodes of the root space, each once, in topological order
+      let roots = topo (concatMap (children . nodeOp) sinks)
+      -- one root space, and the scalars it reads
+      forM_ roots \nd -> do
+        when (depthOf nd /= 1) refuse
+        case nodeOp nd of
+          Expand s -> when (depthOf s /= 0) refuse
+          Spread s _ -> when (depthOf s /= 0) refuse
+          Broadcast s _ -> when (depthOf s /= 0) refuse
+          _ -> pure ()
+      -- the space's length: every expand's, which must agree
+      lens <- forM [s | Node _ (Expand s) <- roots] \s -> case scalar s of
+        Just (Just (Val u (UnboxedTypeTag _))) -> pure (Just (fromIntegral u :: Int))
+        Just Nothing -> pure Nothing
+        _ -> refuse
+      (n, parentHole) <- case nub lens of
+        [Just k] -> pure (k, False)
+        [Nothing] -> pure (0, True)
+        _ -> refuse
+      let encode p = do
+            e <- newEncoded p
+            modifyIORef' frees (freeEncoded e :)
+            pure e
+          scratch k = P.new k blockSize
+      dead <- scratch Bits
+      info <- foldM (\m nd -> (\i -> IM.insert (key nd) i m) <$> compile scalar encode scratch dead n m nd) IM.empty roots
+      let passes = [(key nd, ipass (info IM.! key nd)) | nd <- roots]
+      consumers <- forM sinks (consumer encode scratch n parentHole info)
+      let block base
+            | base >= n = pure ()
+            | otherwise = do
+                let m = min blockSize (n - base)
+                vs <- foldM (\acc (k, p) -> (\v -> IM.insert k v acc) <$> p acc base m) IM.empty passes
+                forM_ consumers \(Consumer step _) -> step vs base m
+                block (base + blockSize)
+      block 0
+      forM consumers \(Consumer _ fin) -> fin
+
+key :: Node v -> Int
+key = fromIntegral . nodeId
+
+-- | The nodes below the given ones that are in the root space (not the
+-- scalars they read), each once, children first.
+topo :: [Node Val] -> [Node Val]
+topo = reverse . snd . foldl visit (IM.empty, [])
+  where
+    visit (seen, acc) nd
+      | IM.member (key nd) seen = (seen, acc)
+      | otherwise =
+          let (seen', acc') = foldl visit (IM.insert (key nd) () seen, acc) (rootChildren (nodeOp nd))
+           in (seen', nd : acc')
+    rootChildren = \case
+      Expand _ -> []
+      Spread _ t -> [t]
+      Broadcast _ t -> [t]
+      op -> children op
+
+-- | What a node of the root space is: its pass, whether it can have holes,
+-- and the tag of its values when known (for collectBoxed).
+data Info = Info {ipass :: Pass, iholes :: Bool, itag :: Maybe Closure, iiota :: Bool}
+
+kindTag :: Kind -> Maybe Closure
+kindTag = \case
+  Floats -> Just floatTypeTag
+  Ints -> Just intTypeTag
+  Nats -> Just natTypeTag
+  Bits -> Nothing
+
+-- | The word and tag of an unboxed value.
+unboxed :: Val -> Maybe (Word64, Closure)
+unboxed v@(Val u (UnboxedTypeTag _)) = Just (fromIntegral u, getBoxedVal v)
+unboxed _ = Nothing
+
+compile ::
+  (Node Val -> Maybe (Maybe Val)) ->
+  (Plan -> IO Encoded) ->
+  (Kind -> IO MPrimArr) ->
+  MPrimArr ->
+  Int ->
+  IM.IntMap Info ->
+  Node Val ->
+  IO Info
+compile scalar encode scratch dead n info (Node _ op) = case op of
+  Expand _ -> iota
+  Index _ -> iota
+  Read arr x -> do
+    k <- P.kind arr
+    when (k == Bits) refuse
+    size <- P.size arr
+    let xi = get x
+        slice c = do
+          -- checked once: a loop's offsets into an array are all in bounds
+          unless (n == 0 || c + n <= size) refuse
+          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False)
+    case (iiota xi, nodeOp x) of
+      (True, _) -> slice 0
+      (_, Map f y)
+        | iiota (get y),
+          Just p <- plan 1 f,
+          Just c <- planAddConst p ->
+            slice (fromIntegral c)
+      _ -> do
+        out <- scratch Nats
+        let pass vs _ m = do
+              let BV xa xo xm = vs IM.! key x
+              r <- c_gather (arrOf out) (arrOf arr) (fromIntegral size) (arrOf xa) (i64 xo) (maskOf xm) (i64 m)
+              when (r >= 0) refuse
+              pure (BV out 0 xm)
+        pure (Info pass (iholes xi) (kindTag k) False)
+  Map f x -> do
+    e <- planned 1 f
+    out <- scratch Nats
+    let pass vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          run e [AVec xa xo] out m
+          pure (BV out 0 xm)
+    pure (Info pass (iholes (get x)) Nothing False)
+  ZipWith f a b -> do
+    e <- planned 2 f
+    out <- scratch Nats
+    mk <- scratch Bits
+    let pass vs _ m = do
+          let BV aa ao am = vs IM.! key a
+              BV ba bo bm = vs IM.! key b
+          run e [AVec aa ao, AVec ba bo] out m
+          BV out 0 <$> andMasks mk am bm m
+    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False)
+  Filter p x -> do
+    pl <- maybe refuse pure (plan 1 p)
+    unless (planBits pl) refuse
+    e <- encode pl
+    bits <- scratch Bits
+    mk <- scratch Bits
+    let pass vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          run e [AVec xa xo] bits m
+          BV xa xo <$> andMasks mk xm (Just bits) m
+    pure (Info pass True (itag (get x)) False)
+  Spread s t -> spread s t
+  Broadcast s t -> spread s t
+  Scan z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    scanK <- case recognize f of
+      Just (Fn name)
+        | name == "Float.+", ztag `sameTag` floatTypeTag -> pure \d s so m c -> scanAddF64 d 0 s so m (castWord64ToDouble c)
+        | name `elem` ["Nat.+", "Int.+"] -> pure \d s so m c -> scanAddU64 d 0 s so m c
+      _ -> refuse
+    out <- scratch Nats
+    carry <- newIORef zw
+    let pass vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          c <- readIORef carry
+          case xm of
+            Nothing -> scanK out xa xo m c
+            Just mk -> do
+              c_select (arrOf out) (arrOf xa) (i64 xo) (maskOf (Just mk)) zw (i64 m)
+              scanK out out 0 m c
+          when (m > 0) $ writeIORef carry =<< P.readWord out (m - 1)
+          pure (BV out 0 xm)
+    pure (Info pass (iholes (get x)) (Just ztag) False)
+  ScanLeft z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    e <- planned 2 f
+    out <- scratch Nats
+    acc <- newIORef zw
+    let pass vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          c <- readIORef acc
+          c' <- fold e c xa xo xm m (Just out)
+          writeIORef acc c'
+          pure (BV out 0 xm)
+    pure (Info pass (iholes (get x)) (Just ztag) False)
+  _ -> refuse
+  where
+    get nd = info IM.! key nd
+    iota = do
+      out <- scratch Nats
+      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True)
+    planned k f = do
+      pl <- maybe refuse pure (plan k f)
+      when (planBits pl) refuse
+      encode pl
+    spread s t = do
+      let ti = get t
+      case scalar s of
+        Just Nothing ->
+          pure (Info (\vs _ _ -> let BV ta to _ = vs IM.! key t in pure (BV ta to (Just dead))) True Nothing False)
+        Just (Just v) | Just (w, tag) <- unboxed v -> do
+          out <- scratch Nats
+          P.fill out 0 blockSize w
+          pure (Info (\vs _ _ -> let BV _ _ tm = vs IM.! key t in pure (BV out 0 tm)) (iholes ti) (Just tag) False)
+        _ -> refuse
+
+-- | The consumer of a result.
+consumer :: (Plan -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
+consumer encode scratch n parentHole info (Node _ op) = case op of
+  Reduce z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    e <- planned f
+    acc <- P.new Nats 8
+    P.fill acc 0 8 zw
+    sel <- scratch Nats
+    result <- newIORef Nothing
+    let finish a o k = do
+          (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
+          when (ok == 0) refuse
+          writeIORef result (Just w)
+        step vs _ m = do
+          (a, o) <- selected sel zw (vs IM.! key x) m
+          let full = (m `div` 128) * 128
+          ok <- c_reduce_rounds (encProg e) (encScratch e) (arrOf acc) (arrOf a) (i64 o) (i64 full)
+          when (ok == 0) refuse
+          -- only the last block has a part round: the end of the space
+          when (full < m) $ finish a (o + full) (m - full)
+    pure . Consumer step $
+      if parentHole
+        then pure (RScalar Nothing)
+        else do
+          w <-
+            readIORef result >>= \case
+              Just w -> pure w
+              -- the space ended with a full round
+              Nothing -> finish acc 0 0 >> (maybe refuse pure =<< readIORef result)
+          pure (RScalar (Just (Val (fromIntegral w) ztag)))
+  Fold z f x -> do
+    (zw, ztag) <- maybe refuse pure (unboxed z)
+    e <- planned f
+    acc <- newIORef zw
+    let step vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          c <- readIORef acc
+          writeIORef acc =<< fold e c xa xo xm m Nothing
+    pure . Consumer step $
+      if parentHole
+        then pure (RScalar Nothing)
+        else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> readIORef acc
+  Write dst off x -> do
+    k <- P.kind dst
+    when (k == Bits) refuse
+    size <- P.size dst
+    let o = fromIntegral off
+    unless (o <= size && n <= size - o) refuse
+    stage <- P.new Nats n
+    smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
+    let step vs base m = do
+          let BV xa xo xm = vs IM.! key x
+          copyWords stage base xa xo m
+          forM_ smask \sm -> copyMask sm base xm m
+    pure . Consumer step . pure . RWrite (fromIntegral n) $ case smask of
+      Nothing -> copyWords dst o stage 0 n
+      Just sm -> c_masked_copy (arrOf dst) (i64 o) (arrOf stage) 0 (maskOf (Just sm)) (i64 n)
+  Collect _ x -> do
+    buf <- P.new Nats n
+    count <- newIORef 0
+    let step vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          c <- readIORef count
+          k <- case xm of
+            Nothing -> m <$ copyWords buf c xa xo m
+            Just mk -> compressWords buf c mk 0 xa xo m
+          writeIORef count (c + k)
+    pure . Consumer step $ RCollect buf <$> readIORef count
+  CollectBoxed x -> do
+    tag <- maybe refuse pure (itag (get x))
+    out <- newIORef []
+    let step vs _ m = do
+          let BV xa xo xm = vs IM.! key x
+          forM_ [0 .. m - 1] \i -> do
+            ok <- case xm of
+              Nothing -> pure True
+              Just mk -> P.readBit mk i
+            when ok $ do
+              w <- P.readWord xa (xo + i)
+              modifyIORef' out (Val (fromIntegral w) tag :)
+    pure . Consumer step $ RBoxed . reverse <$> readIORef out
+  _ -> refuse
+  where
+    get nd = info IM.! key nd
+    planned f = do
+      pl <- maybe refuse pure (plan 2 f)
+      when (planBits pl) refuse
+      encode pl
+
+-- | The block's values with z in the holes: the values themselves when
+-- there are none.
+selected :: MPrimArr -> Word64 -> BV -> Int -> IO (MPrimArr, Int)
+selected _ _ (BV xa xo Nothing) _ = pure (xa, xo)
+selected sel z (BV xa xo mk) m = (sel, 0) <$ c_select (arrOf sel) (arrOf xa) (i64 xo) (maskOf mk) z (i64 m)
+
+-- | A left fold over a block from c, skipping holes; with outs, each slot's
+-- accumulator.
+fold :: Encoded -> Word64 -> MPrimArr -> Int -> Maybe MPrimArr -> Int -> Maybe MPrimArr -> IO Word64
+fold e c xa xo xm m outs = do
+  (ok, c') <- withWord c \p ->
+    c_fold (encProg e) (encScratch e) p (arrOf xa) (i64 xo) (maskOf xm) (i64 m) (maybe 0 (const 1) outs) (arrOf (maybe xa id outs))
+  when (ok == 0) refuse
+  pure c'
+
+run :: Encoded -> [Arg] -> MPrimArr -> Int -> IO ()
+run (Encoded prog sc) args out m = do
+  r <- runEncoded prog sc args out 0 m
+  when (r < m) refuse
+
+andMasks :: MPrimArr -> Maybe MPrimArr -> Maybe MPrimArr -> Int -> IO (Maybe MPrimArr)
+andMasks _ Nothing b _ = pure b
+andMasks _ a Nothing _ = pure a
+andMasks out a b m = Just out <$ c_mask_and (arrOf out) (maskOf a) (maskOf b) (i64 m)
+
+-- | The first n words of src into dst.
+copyInto :: MPrimArr -> MPrimArr -> Int -> IO ()
+copyInto dst src n = copyWords dst 0 src 0 n
+
+copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
+copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao k = map_copy d (i64 o) a (i64 ao) (i64 k)
+
+-- | The block's mask into a space-long mask at base (a multiple of 64).
+copyMask :: MPrimArr -> Int -> Maybe MPrimArr -> Int -> IO ()
+copyMask sm base mk m = forM_ [0 .. (m - 1) `div` 64] \w -> do
+  x <- maybe (pure maxBound) (\a -> P.readWord a w) mk
+  P.writeWord sm (base `div` 64 + w) x
+
+sameTag :: Closure -> Closure -> Bool
+sameTag a b = isJust (unboxedTag a) && unboxedTag a == unboxedTag b
+  where
+    unboxedTag c = case Val 0 c of
+      Val _ (UnboxedTypeTag t) -> Just (show t)
+      _ -> Nothing
+
+i64 :: Int -> Int64
+i64 = fromIntegral
+
+-- * The C passes (cbits/numeric/plan.c)
+
+arrOf :: MPrimArr -> MutableByteArray# RealWorld
+arrOf (MPrimArr (MutableByteArray a)) = a
+
+-- | A mask's array: every slot live when there are no holes.
+maskOf :: Maybe MPrimArr -> MutableByteArray# RealWorld
+maskOf m = arrOf (fromMaybe allLive m)
+
+allLive :: MPrimArr
+allLive = unsafePerformIO do
+  a <- P.new Bits blockSize
+  forM_ [0 .. blockSize `div` 64 - 1] \w -> P.writeWord a w maxBound
+  pure a
+{-# NOINLINE allLive #-}
+
+-- | Runs the action with a word in memory, then gives its result and the
+-- word.
+withWord :: Word64 -> (Ptr Word64 -> IO a) -> IO (a, Word64)
+withWord w k = alloca \p -> do
+  poke p w
+  r <- k p
+  (r,) <$> peek p
+
+type Arr = MutableByteArray# RealWorld
+
+foreign import ccall unsafe "unison_numeric_loop_reduce_rounds"
+  c_reduce_rounds :: Ptr Int64 -> Ptr () -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_reduce_finish"
+  c_reduce_finish :: Ptr Int64 -> Ptr () -> Arr -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_fold"
+  c_fold :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_iota"
+  c_iota :: Arr -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_gather"
+  c_gather :: Arr -> Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_masked_copy"
+  c_masked_copy :: Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_select"
+  c_select :: Arr -> Arr -> Int64 -> Arr -> Word64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_mask_and"
+  c_mask_and :: Arr -> Arr -> Arr -> Int64 -> IO ()
