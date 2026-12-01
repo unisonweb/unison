@@ -28,8 +28,11 @@ threshold 1, and the statics check finds nothing. The debug RTS with `+RTS -DS` 
 generated code without a sanity failure first. The trace (`UNISON_JIT_TRACE=1`) shows the
 fault inside `grow`'s native code.
 
-A guess, from the shape of it: a native frame below a call-out holding a heap pointer across
-the interpreter's run of the builder, which can collect.
+It does not crash with native-to-native calls in the worker form taken away: under
+`UNISON_JIT_DISABLE=worker`, or `UNISON_JIT_STRESS=callee=1` or `callee=2` (each callee
+treated as not compiled), 0 runs in 3 each, against 3 in 3 without (2026-11-30). So the guess:
+a caller's frame, entered through the worker form, holding a heap pointer across its callee's
+call-out, whose run in the interpreter can collect.
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
