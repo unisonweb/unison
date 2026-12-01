@@ -949,9 +949,10 @@ are now.
 
 ## Open questions
 
-- **Which exception, when several slots fail.** The compiled loop raises at the first
-  failing slot in path order (topological order within a slot), with a `write`
-  from a child space partly done. That could be the definition, which the
-  [meaning](#the-operations) would then have to model, or it could be left unspecified.
+- **Which exception, when several slots fail,** is unspecified (decided in L1 of the
+  [plan](numerics/loops-plan.md)): a run raises one of the failures. The generic path computes
+  node by node and raises the first failing node's first failure in path order; a fused loop
+  raises the first failing slot in path order. Requiring either order of every runner would
+  cost the other its speed. When only one slot fails, every runner raises the same failure.
 - **A dedicated scalar source** for the unfold case, and whether a per-node fallback is
   worth its boundaries.

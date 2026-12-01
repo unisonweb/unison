@@ -64,6 +64,14 @@ are superseded.
 
 ## Milestones
 
+## Status
+
+- **L0 and L1 are done** (2026-11-30). `numeric-loops.md` runs every example of the
+  reference against the builtins, with the reference's results, JIT off and on. The graph
+  generator is moved to L3, where there is a second runner to compare with.
+- **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
+  `Scalar` and `Nest`, as the design does.
+
 ### L0: Tests from the reference
 
 - **A transcript, `numeric-loops.md`,** with the reference's examples written against the
@@ -72,7 +80,8 @@ are superseded.
 - **A graph generator** in the Haskell tests: random graphs over the basis (depths up to 3,
   holes, empty segments, duplicate indices, checked operations that fail), run through every
   available runner and compared slot by slot, and by the exception raised.
-- **Done when** the transcript and the generator run against the generic path (L1).
+- **Done when** the transcript runs against the generic path (L1). (Done; the generator
+  moved to L3.)
 
 ### L1: The builtins, and the generic path
 
@@ -94,8 +103,14 @@ are superseded.
   any write (copy an input that a `write` destination aliases away from its position), a
   `collect`'s new array readable in the same run, overlapping `write`s raise, bounds checked
   first from a scalar or a root and partial from a nested space, `scatter`'s indices checked
-  first, `run` raising on a hole, which exception is raised (decide; see Open questions).
-- **Done when** L0's transcript gives the reference's results.
+  first, `run` raising on a hole, which exception is raised (decided; see Decisions).
+- **How it was built** (`Unison.Runtime.Loop.Graph`, `Unison.Runtime.Loop`): a loop is a
+  graph node in a foreign value. `Loop.run` is intermediate code that drives a coroutine:
+  the Haskell evaluator runs until it needs a Unison function applied, returns the call, and
+  is resumed with the result. Writes are queued and done after every node is computed; two
+  writes whose indices meet raise first. Each node is computed once, by id, so a write
+  reached twice is one write.
+- **Done when** L0's transcript gives the reference's results. (Done.)
 
 ### L2: Seeing the graph
 
@@ -118,6 +133,10 @@ are superseded.
 ### L3: Blocks in C, root spaces
 
 The runner without the JIT: the graph over blocks of 1,024 slots of one root space.
+
+- **The graph generator** (moved from L0): random graphs over the basis (depths up to 3,
+  holes, empty segments, duplicate indices, checked operations that fail), run through every
+  available runner and compared slot by slot, and by the exception raised.
 
 - **Each node is a pass** over the block, from the kernel library: elementwise steps as
   today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets;
@@ -230,7 +249,8 @@ does for a plan now.
 - **Short-segment vectorization** is new code with no counterpart today; it can be left for
   last without blocking anything.
 
-## Open questions
+## Decisions
 
-- **Which exception** when several slots fail: the first in path order, or unspecified
-  (numeric-loops.md, Open questions). L1 must decide.
+- **Which exception** when several slots fail: unspecified (decided in L1; numeric-loops.md,
+  Open questions). Each runner raises one of the failures. The generator compares exceptions
+  only for graphs where one slot fails.
