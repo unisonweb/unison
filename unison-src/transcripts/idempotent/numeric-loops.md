@@ -971,6 +971,50 @@ The seeds whose pipelines disagree with their models: none.
           Right []
 ```
 
+## Tuples and ifs
+
+A lambda that builds a tuple, and one that takes it apart, run without the tuple being
+built: a block per field. A pure `if` computes both branches and picks one per slot. Each
+result equals its model, at lengths on both sides of the blocks; `convolve` is a fold over
+pairs of tap and input, in a child space.
+
+``` unison
+> try do
+    sizes = [0, 1, 7, 4095, 4096, 4097, 9000]
+    pick c x = if Nat.lt x c then x Nat.* 2 else x Nat.+ 100
+    ifs n = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map (x -> if Nat.lt x 5000 then x Nat.* 2 else x Nat.+ 100) (Loop.range n))))
+    tuples n =
+      pairs = Loop.map (x -> (x, x Nat.* 2 Nat.+ 1)) (Loop.range n)
+      Loop.run (Loop.fold 7 (acc -> cases (a, b) -> mix (mix acc a) b) pairs)
+    zipped n =
+      l = Loop.range n
+      Loop.run (Loop.reduce 0 (Nat.+) (Loop.zipWith3 (a b c -> a Nat.* b Nat.+ c) l (Loop.map (x -> x Nat.+ 1) l) l))
+    model1 n = List.map (pick 5000) (List.range 0 n)
+    model2 n = List.foldLeft (acc x -> mix (mix acc x) (x Nat.* 2 Nat.+ 1)) 7 (List.range 0 n)
+    model3 n = List.foldLeft (Nat.+) 0 (List.map (x -> x Nat.* (x Nat.+ 1) Nat.+ x) (List.range 0 n))
+    List.all (n -> (ifs n Universal.== model1 n) && Nat.eq (tuples n) (model2 n) && Nat.eq (zipped n) (model3 n)) sizes
+> try do Scope.run do
+    xs = List.map (i -> Nat.mod (i Nat.* 7919) 1000) (List.range 0 9005)
+    ks = [3, 1, 4, 1, 5]
+    conv = Loop.convolve (acc k x -> acc Nat.* 3 Nat.+ k Nat.* x) 1 (nats ks) 0 5 (nats xs) 0 9000
+    model = List.map (i -> List.foldLeft (acc t -> acc Nat.* 3 Nat.+ List.at! t ks Nat.* List.at! (i Nat.+ t) xs) 1 (List.range 0 5)) (List.range 0 9000)
+    ImmutableArray.toList (Loop.run (Loop.collectBoxed conv)) Universal.== model
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do
+          ⧩
+          Right true
+
+    15 | > try do Scope.run do
+           ⧩
+           Right true
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

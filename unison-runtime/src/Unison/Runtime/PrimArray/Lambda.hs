@@ -40,6 +40,9 @@ module Unison.Runtime.PrimArray.Lambda
     Encoded (..),
     Lam (..),
     lambda,
+    lambdaShaped,
+    ArgShape (..),
+    lamPassthrough,
     lamAddConst,
     encodeLam,
     planIR,
@@ -61,7 +64,11 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Control.Monad (foldM)
+import Data.Functor ((<&>))
 import Data.IntMap.Strict qualified as IM
+import Unison.Runtime.TypeTags qualified as TT
+import Unison.Util.EnumContainers (mapToList)
 import Data.Map.Strict qualified as Map
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
@@ -74,7 +81,10 @@ import System.Info (arch)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
   ( Args (..),
+    Arm (..),
     CombIx,
+    GBranch (..),
+    GRef (..),
     GCombInfo (..),
     GInstr (..),
     GSection (..),
@@ -125,6 +135,9 @@ data Op
     OpCmp Bool (FunPtr ()) (FunPtr ())
   | -- Boolean.not
     OpNot
+  | -- the condition (Bits) chooses the second operand or the third (both
+    -- computed): a pure @if@ in a lambda
+    OpSelect
 
 -- | What a step gives: a word per element, or a bit (a Boolean).
 data Ty = TWord | TBits
@@ -345,35 +358,188 @@ data Lam = Lam
 
 -- | The plans of lambdas by their code and number of arguments, or
 -- Nothing for code that doesn't plan.
-lamCache :: IORef (Map.Map (CombIx, Int) (Maybe (Plan, ForeignPtr Int64)))
+lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe [(Plan, ForeignPtr Int64)]))
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
 lambda :: Int -> Val -> IO (Maybe Lam)
-lambda nargs f@(Val _ (PAp cix (LamI arity _ sect _) seg))
-  | arity == ncaps + nargs,
+lambda nargs f =
+  lambdaShaped (replicate nargs AWord) f <&> \case
+    Just [l] -> Just l
+    _ -> Nothing
+
+-- | An argument of a lambda as a loop gives it: a word, or a tuple of so
+-- many words (@(a, b)@ is @(a, (b, ()))@), each a value of its own.
+data ArgShape = AWord | AFields !Int
+  deriving (Eq, Ord, Show)
+
+-- | The fields of a lambda's arguments, in order.
+shapeWidth :: ArgShape -> Int
+shapeWidth = \case
+  AWord -> 1
+  AFields n -> n
+
+-- | A lambda whose arguments have the given shapes, as one plan for each
+-- field of its result (one for a word; a tuple's fields otherwise), all
+-- over the same arguments: the captured values, then each argument's
+-- fields. Cached by the code and the shapes.
+lambdaShaped :: [ArgShape] -> Val -> IO (Maybe [Lam])
+lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
+  | arity == ncaps + length shapes,
+    Nothing <- traverse number caps,
+    Just cs <- traverse capture caps =
+      -- a captured function: planned into the plan where it is called,
+      -- each time (the plan depends on the function)
+      case planShaped cs sect of
+        Nothing -> pure Nothing
+        Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog []) <$> encodeProg p) ps
+  | arity == ncaps + length shapes,
     Just ws <- traverse number caps =
-      if arity > 3
-        then case plan nargs f of
-          Nothing -> pure Nothing
-          Just p -> Just . (\prog -> Lam p prog []) <$> encodeProg p
+      if ncaps + sum (map shapeWidth shapes) > 3
+        then -- the captured values in the plan, planned each time
+          case planShaped (map (SW . OConst) ws) sect of
+            Nothing -> pure Nothing
+            Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog []) <$> encodeProg p) ps
         else do
           cache <- readIORef lamCache
-          entry <- case Map.lookup (cix, nargs) cache of
+          entry <- case Map.lookup (cix, shapes) cache of
             Just e -> pure e
             Nothing -> do
-              e <- case body (map OArg [0 .. arity - 1]) [] sect of
+              e <- case planShaped (map (SW . OArg) [0 .. ncaps - 1]) sect of
                 Nothing -> pure Nothing
-                Just p -> Just . (p,) <$> encodeProg p
-              atomicModifyIORef' lamCache \m -> (Map.insert (cix, nargs) e m, ())
+                Just ps -> Just <$> traverse (\p -> (p,) <$> encodeProg p) ps
+              atomicModifyIORef' lamCache \m -> (Map.insert (cix, shapes) e m, ())
               pure e
-          pure ((\(p, prog) -> Lam p prog ws) <$> entry)
+          pure (map (\(p, prog) -> Lam p prog ws) <$> entry)
   where
     caps = segToList seg
     ncaps = length caps
+    number :: Val -> Maybe Word64
     number (Val u (UnboxedTypeTag _)) = Just (fromIntegral u)
     number _ = Nothing
-lambda _ _ = pure Nothing
+    capture v = case number v of
+      Just w -> Just (SW (OConst w))
+      Nothing -> case v of
+        Val _ (PAp _ (LamI {}) _) -> Just (SC v)
+        _ -> Nothing
+    -- the frame: the captured values, then the arguments, each a word or a
+    -- tuple of the next fields
+    planShaped capOps code =
+      -- the arguments come after the captured values that are arguments
+      -- too (none, when they are in the plan)
+      let start = length [() | SW (OArg _) <- capOps]
+          (_, argOps) = foldl (\(k, acc) sh -> let w = shapeWidth sh in (k + w, acc ++ [argOp sh [k .. k + w - 1]])) (start, []) shapes
+          argOp AWord [k] = SW (OArg k)
+          argOp _ ks = foldr (\k t -> SP [SW (OArg k), t]) (SP []) ks
+       in case bodyS (capOps ++ argOps) [] code of
+            Just (acc, r) ->
+              let steps = reverse acc
+               in Just [Plan steps o (tyIn steps o) | o <- leaves r]
+            Nothing -> Nothing
+lambdaShaped _ _ = pure Nothing
+
+-- | An operand during planning: a word, a tuple (its fields), or a
+-- captured function.
+data SO = SW Opnd | SP [SO] | SC Val
+
+leaves :: SO -> [Opnd]
+leaves = \case
+  SW o -> [o]
+  SP fs -> concatMap leaves fs
+  SC _ -> [OArg (-1)]
+
+tyIn :: [Step] -> Opnd -> Ty
+tyIn steps = \case
+  OStep k | Step op _ <- steps !! k -> opTy op
+  _ -> TWord
+
+-- | 'body', with tuples: a @Pack@ of a pair or the unit builds one, a
+-- match of one with its one arm takes it apart, and a match of a
+-- Boolean with two arms that each give a result is a select of the two
+-- (both computed). The steps so far are last first; gives them and the
+-- result.
+bodyS :: [SO] -> [Step] -> GSection comb -> Maybe ([Step], SO)
+bodyS stk acc = \case
+  Ins (Lit l) k -> lit l >>= \w -> bodyS (SW (OConst w) : stk) acc k
+  Ins (Prim1 NOTB i) k -> do
+    a <- atW i
+    typed TBits [a]
+    push (Step OpNot [a]) k
+  Ins (Prim1 p i) k -> do
+    m <- prim1 p
+    a <- atW i
+    typed TWord [a]
+    push (Step (Op1 m) [a]) k
+  Ins (Prim2 p i j) k -> do
+    op <- prim2 p
+    a <- atW i
+    b <- atW j
+    typed TWord [a, b]
+    push (Step op [a, b]) k
+  Ins (ForeignCall _ Float_mulAdd (VArgN is)) k
+    | [i, j, l] <- primArrayToList is -> do
+        os <- traverse atW [i, j, l]
+        typed TWord os
+        push (Step OpFma os) k
+  Ins (Pack t args) k
+    | t == TT.pairTag || t == TT.unitTag -> do
+        fs <- traverse at (argList args)
+        bodyS (SP fs : stk) acc k
+  DMatch _ i br
+    | Just (n, arm) <- oneArm br,
+      Just (SP fs) <- atM i,
+      length fs == n ->
+        bodyS (fs ++ stk) acc arm
+    | Test1 0 (Arm 0 no) yes <- br,
+      Just (SW c) <- atM i,
+      ty c == TBits -> do
+        (accT, rT) <- bodyS stk acc yes
+        (accF, rF) <- bodyS stk accT no
+        joinSel c rT rF accF
+  -- a tail call of a captured function: its body, with its captured
+  -- numbers and these arguments
+  App _ (Stk i) args
+    | Just (SC (Val _ (PAp _ (LamI arity _ code _) seg))) <- atM i,
+      Just fcaps <- traverse num (segToList seg),
+      Just as <- traverse at (argList args),
+      arity == length fcaps + length as ->
+        bodyS (map (SW . OConst) fcaps ++ as) acc code
+  Yield (VArg1 i) -> (acc,) <$> at i
+  Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
+  _ -> Nothing
+  where
+    atM i = case drop i stk of
+      o : _ | i >= 0 -> Just o
+      _ -> Nothing
+    at = atM
+    atW i = atM i >>= \case
+      SW o -> Just o
+      _ -> Nothing
+    num = \case
+      Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
+      _ -> Nothing
+    push st k = bodyS (SW (OStep (length acc)) : stk) (st : acc) k
+    ty = tyIn (reverse acc)
+    typed t os = if all ((== t) . ty) os then Just () else Nothing
+    argList = \case
+      ZArgs -> []
+      VArg1 i -> [i]
+      VArg2 i j -> [i, j]
+      VArgN is -> primArrayToList is
+      _ -> [-1]
+    oneArm = \case
+      Test1 0 (Arm n arm) _ -> Just (n, arm)
+      TestW _ m | [(0, Arm n arm)] <- mapToList m -> Just (n, arm)
+      _ -> Nothing
+    -- a select of each field of the two results
+    joinSel c (SW a) (SW b) acc'
+      | all ((== TWord) . tyIn (reverse acc')) [a, b] =
+          Just (Step OpSelect [c, a, b] : acc', SW (OStep (length acc')))
+    joinSel c (SP as) (SP bs) acc'
+      | length as == length bs =
+          foldM (\(ac, outs) (a, b) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac) (acc', []) (zip as bs)
+            <&> \(ac, outs) -> (ac, SP outs)
+    joinSel _ _ _ _ = Nothing
 
 encodeProg :: Plan -> IO (ForeignPtr Int64)
 encodeProg p = do
@@ -401,6 +567,13 @@ lamAddConst (Lam p _ ws) = case p of
       OConst c -> Just c
       OArg j | j < k -> Just (ws !! j)
       _ -> Nothing
+
+-- | @j@, if the lambda gives its @j@-th argument (counting each field of
+-- a tuple) as it is.
+lamPassthrough :: Lam -> Maybe Int
+lamPassthrough (Lam p _ ws) = case p of
+  Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
+  _ -> Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded
@@ -471,6 +644,7 @@ encode (Plan ss res rty) =
             OpCmp False z q -> (6, z, q)
             OpFma -> (7, castFunPtr p_zip3_muladd_f64, castFunPtr p_kzip3_muladd_f64)
             OpNot -> (8, castFunPtr p_not_bits, nullFunPtr)
+            OpSelect -> (9, nullFunPtr, nullFunPtr)
        in [code, addr v, addr k, bit (opTy op), fromIntegral (length os)]
             ++ take 6 (concatMap opnd os ++ repeat 0)
     addr f = fromIntegral (ptrToIntPtr (castFunPtrToPtr f))
@@ -550,6 +724,8 @@ stepOp = \case
   OpCmp _ z _ -> (opOf z, False)
   OpFma -> ("fma", False)
   OpNot -> ("not", False)
+  -- no fused form yet: a plan with a select runs in blocks
+  OpSelect -> ("", False)
 
 fusable :: Plan -> Bool
 fusable (Plan ss _ _) = all (\(Step op _) -> not (null (fst (stepOp op)))) ss

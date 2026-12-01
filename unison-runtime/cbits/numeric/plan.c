@@ -27,7 +27,7 @@
 #define HDR_WORDS 4
 #define STEP_WORDS 11
 enum { ARG = 0, CONST = 1, STEP = 2 };
-enum { MAP1 = 1, BINF = 2, BINU = 3, BINC = 4, CMPF = 5, CMPU = 6, FMA = 7, NOT = 8 };
+enum { MAP1 = 1, BINF = 2, BINU = 3, BINC = 4, CMPF = 5, CMPU = 6, FMA = 7, NOT = 8, SELECT = 9 };
 
 typedef void (*map1_t)(uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
 typedef void (*zip_t)(uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
@@ -150,6 +150,27 @@ static int vec_step(scratch *s, int bslot, const int64_t *st, val *ops, uint8_t 
     if (op == BINC) return ((zipc_t)fv)(out, oo, a, ao, b, bo, n) != 0;
     ((zip_t)fv)(out, oo, a, ao, b, bo, n);
     return 1;
+  case SELECT: {
+    // the condition (Bits, a step's) chooses b or c, lane by lane; a
+    // condition that is a number chooses one of them for every lane
+    if (nops != 3) return 0;
+    uint64_t *o = (uint64_t *)(out + 8) + oo;
+    if (!ops[0].vec) {
+      int which = (int)(ops[0].w & 1);
+      val v = ops[which ? 1 : 2];
+      if (v.vec) memmove(o, (uint64_t *)(v.arr + 8) + v.off, (size_t)n * 8);
+      else for (int64_t i = 0; i < n; i++) o[i] = v.w;
+      return 1;
+    }
+    const uint64_t *cw = (const uint64_t *)(ops[0].arr + 8);
+    int64_t co0 = ops[0].off;
+    for (int64_t i = 0; i < n; i++) {
+      int bit = get_bit(cw, co0 + i);
+      val v = ops[bit ? 1 : 2];
+      o[i] = v.vec ? ((const uint64_t *)(v.arr + 8))[v.off + i] : v.w;
+    }
+    return 1;
+  }
   case FMA:
     if (nops != 3) return 0;
     SLICE(1, b, bo);
@@ -660,4 +681,68 @@ void unison_numeric_loop_seg_scan_add(int64_t f64, uint8_t *dst, const uint8_t *
     }
     s += n;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Folds whose elements are tuples (L6): the element's fields come from up
+// to two arrays, after the accumulator, after the captured values.
+
+static int applyv(const lam *L, uint64_t acc, const uint64_t *xs, int nx, uint64_t *r) {
+  uint64_t a[2] = {0, acc}, b[2] = {0, xs[0]}, c[2] = {0, nx > 1 ? xs[1] : 0}, o[2] = {0, 0};
+  uint8_t *arr[3] = {(uint8_t *)a, (uint8_t *)a, (uint8_t *)a};
+  uint64_t w[3] = {0, 0, 0};
+  int64_t mask = 0;
+  int i = 0;
+  for (; i < L->ncaps && i < 3; i++) w[i] = L->caps[i];
+  if (i < 3) { arr[i] = (uint8_t *)a; mask |= 1 << i; i++; }
+  if (i < 3) { arr[i] = (uint8_t *)b; mask |= 1 << i; i++; }
+  if (nx > 1 && i < 3) { arr[i] = (uint8_t *)c; mask |= 1 << i; i++; }
+  if (unison_numeric_run_plan(L->plan, L->sc, (uint8_t *)o, 0, arr[0], 0, arr[1], 0, arr[2], 0, w[0], w[1], w[2], mask,
+                              1) != 1)
+    return 0;
+  *r = o[1];
+  return 1;
+}
+
+// As unison_numeric_loop_fold, the elements' fields from src1 and src2
+// (nx of them, 1 or 2).
+int64_t unison_numeric_loop_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc,
+                                   const uint8_t *src1, int64_t off1, const uint8_t *src2, int64_t off2, int64_t nx,
+                                   const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
+  const uint64_t *x1 = (const uint64_t *)(src1 + 8) + off1, *x2 = (const uint64_t *)(src2 + 8) + off2;
+  uint64_t c = *acc, xs[2];
+  for (int64_t i = 0; i < n; i++) {
+    if (!live(mask, i)) continue;
+    xs[0] = x1[i];
+    xs[1] = x2[i];
+    if (!applyv(L, c, xs, (int)nx, &c)) return 0;
+    if (with_outs) ((uint64_t *)(outs + 8))[i] = c;
+  }
+  *acc = c;
+  return 1;
+}
+
+// As unison_numeric_loop_seg_fold, the elements' fields from src1 and src2.
+int64_t unison_numeric_loop_seg_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
+                                       const uint8_t *src1, const uint8_t *src2, int64_t nx, const uint8_t *mask,
+                                       const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out, int64_t with_outs,
+                                       uint8_t *souts) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
+  const uint64_t *l = (const uint64_t *)(lens + 8), *x1 = (const uint64_t *)(src1 + 8),
+                 *x2 = (const uint64_t *)(src2 + 8);
+  uint64_t *o = (uint64_t *)(out + 8), *so = (uint64_t *)(souts + 8), xs[2];
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++) {
+    uint64_t c = z;
+    for (uint64_t j = 0; j < l[i]; j++, t++) {
+      if (!live(mask, t)) continue;
+      xs[0] = x1[t];
+      xs[1] = x2[t];
+      if (!applyv(L, c, xs, (int)nx, &c)) return 0;
+      if (with_outs) so[t] = c;
+    }
+    o[i] = c;
+  }
+  return 1;
 }

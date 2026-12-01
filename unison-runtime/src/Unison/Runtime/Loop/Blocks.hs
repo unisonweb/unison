@@ -63,6 +63,9 @@ import Unison.Runtime.PrimArray.Lambda
     freeEncoded,
     kernelsOn,
     lambda,
+    lambdaShaped,
+    ArgShape (..),
+    lamPassthrough,
     lamAddConst,
     planBits,
     planChecked,
@@ -197,13 +200,14 @@ prepare safe mode depthOf scalar sinks = do
           scratchC k = P.newUninit k childCap
       dead <- P.new Bits blk
       ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> P.newUninit Nats blk <*> newIORef Nothing
+      flds <- Fields <$> newIORef IM.empty <*> newIORef (length roots)
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
-                inf <- compileNested scalar encode scratch scratchC ctx m i nd >>= \case
+                inf <- compileNested flds scalar encode scratch scratchC ctx m i nd >>= \case
                   Just inf -> pure inf
-                  Nothing -> compile scalar encode scratchC dead n m i nd
+                  Nothing -> compile flds scalar encode scratchC dead n m i nd
                 pure (IM.insert (key nd) inf {idesc = Nothing, itarget = Nothing, iiota = False} m)
-            | otherwise = (\inf -> IM.insert (key nd) inf m) <$> compile scalar encode scratch dead n m i nd
+            | otherwise = (\inf -> IM.insert (key nd) inf m) <$> compile flds scalar encode scratch dead n m i nd
           isNestedReduce nd = case nodeOp nd of
             Reduce _ _ x -> depthOf x == 2
             Fold _ _ x -> depthOf x == 2
@@ -238,7 +242,8 @@ prepare safe mode depthOf scalar sinks = do
             | IS.member (key nd) seen = seen
             | otherwise = foldr need (IS.insert (key nd) seen) (deps nd)
           passes = [(iidx inf, depthOf nd == 2, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
-      vs <- newArray (max 1 (length roots)) (BV dead 0 Nothing)
+      nslots <- readIORef (fNext flds)
+      vs <- newArray (max 1 nslots) (BV dead 0 Nothing)
       when safe $
         unless (all (isafe . (info IM.!) . key) roots) refuse
       -- under the JIT, the passes as one loop, storing only what the
@@ -272,7 +277,7 @@ prepare safe mode depthOf scalar sinks = do
         _ -> pure Nothing
       consumers <- forM sinks \sk -> case fused of
         Just _ | retargeted sk -> pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
-        _ -> consumer mode (retargeted sk) encode scratch n parentHole info sk
+        _ -> consumer flds mode (retargeted sk) encode scratch n parentHole info sk
       let run' vs' base m = case fused of
             Nothing -> forM_ passes \(i, child, p) -> do
               -- a pass of the child space runs over its slots under the block
@@ -365,6 +370,7 @@ unboxed v@(Val u (UnboxedTypeTag _)) = Just (fromIntegral u, getBoxedVal v)
 unboxed _ = Nothing
 
 compile ::
+  Fields ->
   (Node Val -> Maybe (Maybe Val)) ->
   (Lam -> IO Encoded) ->
   (Kind -> IO MPrimArr) ->
@@ -374,7 +380,7 @@ compile ::
   Int ->
   Node Val ->
   IO Info
-compile scalar encode scratch dead n info idx (Node _ op) = case op of
+compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
   Expand _ -> iota
   Index _ -> iota
   Read arr x -> do
@@ -397,42 +403,76 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
               pure (BV out 0 xm)
         pure (Info pass (iholes xi) (kindTag k) False False idx Nothing False (Just \pos -> DGather arr (fromIntegral size) (pos x)))
   Map f x -> do
-    (e, ok, l) <- planned 1 f
-    out <- scratch Nats
-    let into d o vs m = do
-          BV xa xo _ <- at vs x
-          run e [AVec xa xo] d o m
-        pass vs _ m = do
-          into out 0 vs m
-          BV _ _ xm <- at vs x
-          pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos x]))
+    xf <- fieldsOf flds (get x) x
+    ls <- maybe refuse pure =<< lambdaShaped [shapeOfFields xf] f
+    case ls of
+      [l] | [xi] <- xf -> do
+        when (planBits (lamPlan l)) refuse
+        e <- encode l
+        let ok = not (planChecked (lamPlan l))
+        out <- scratch Nats
+        let into d o vs m = do
+              BV xa xo _ <- readArray vs xi
+              run e [AVec xa xo] d o m
+            pass vs _ m = do
+              into out 0 vs m
+              BV _ _ xm <- readArray vs xi
+              pure (BV out 0 xm)
+        pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos x]))
+      _ -> tupled ls xf (\vs _ -> readArray vs (head xf) <&> \(BV _ _ xm) -> xm) (iholes (get x))
   ZipWith f a b -> do
-    (e, ok, l) <- planned 2 f
-    out <- scratch Nats
+    af <- fieldsOf flds (get a) a
+    bf <- fieldsOf flds (get b) b
+    ls <- maybe refuse pure =<< lambdaShaped [shapeOfFields af, shapeOfFields bf] f
     mk <- scratch Bits
-    let into d o vs m = do
-          BV aa ao _ <- at vs a
-          BV ba bo _ <- at vs b
-          run e [AVec aa ao, AVec ba bo] d o m
-        pass vs _ m = do
-          into out 0 vs m
-          BV _ _ am <- at vs a
-          BV _ _ bm <- at vs b
-          BV out 0 <$> andMasks mk am bm m
-    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos a, pos b]))
+    let mask vs m = do
+          BV _ _ am <- readArray vs (head af)
+          BV _ _ bm <- readArray vs (head bf)
+          andMasks mk am bm m
+    case (ls, af, bf) of
+      ([l], [ai], [bi]) -> do
+        when (planBits (lamPlan l)) refuse
+        e <- encode l
+        let ok = not (planChecked (lamPlan l))
+        out <- scratch Nats
+        let into d o vs m = do
+              BV aa ao _ <- readArray vs ai
+              BV ba bo _ <- readArray vs bi
+              run e [AVec aa ao, AVec ba bo] d o m
+            pass vs _ m = do
+              into out 0 vs m
+              BV out 0 <$> mask vs m
+        pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos a, pos b]))
+      _ -> tupled ls (af ++ bf) mask (iholes (get a) || iholes (get b))
   Filter p x -> do
-    l <- maybe refuse pure =<< lambda 1 p
+    xf <- fieldsOf flds (get x) x
+    l <- maybe refuse pure =<< (lambdaShaped [shapeOfFields xf] p <&> \case Just [l] -> Just l; _ -> Nothing)
     unless (planBits (lamPlan l)) refuse
     e <- encode l
     let ok = not (planChecked (lamPlan l))
     bits <- scratch Bits
     mk <- scratch Bits
-    let pass vs _ m = do
-          BV xa xo xm <- at vs x
-          run e [AVec xa xo] bits 0 m
-          BV xa xo <$> andMasks mk xm (Just bits) m
-    pure (Info pass True (itag (get x)) False ok idx Nothing False (Just \pos -> DFilter (lamPlan l) (lamCaps l) (pos x)))
+    let maskOfBlock vs m = do
+          ins <- mapM (readArray vs) xf
+          run e [AVec a o | BV a o _ <- ins] bits 0 m
+          let BV _ _ xm = head ins
+          andMasks mk xm (Just bits) m
+    case xf of
+      [xi] -> do
+        let pass vs _ m = do
+              BV xa xo _ <- readArray vs xi
+              BV xa xo <$> maskOfBlock vs m
+        pure (Info pass True (itag (get x)) False ok idx Nothing False (Just \pos -> DFilter (lamPlan l) (lamCaps l) (pos x)))
+      _ -> do
+        -- each field as it is, under the new mask
+        slots <- newFields flds nd0 idx (length xf)
+        let pass vs _ m = do
+              mm <- maskOfBlock vs m
+              ins <- mapM (readArray vs) xf
+              let bvs = [BV a o mm | BV a o _ <- ins]
+              forM_ (zip (drop 1 slots) (drop 1 bvs)) \(sl, bv) -> writeArray vs sl bv
+              pure (head bvs)
+        pure (Info pass True Nothing False ok idx Nothing False Nothing)
   Spread s t -> spread s t
   Broadcast s t -> spread s t
   Scan z f x -> do
@@ -474,6 +514,26 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
   where
     get nd = info IM.! key nd
     at vs nd = readArray vs (iidx (get nd))
+    -- a lambda giving a tuple: a block per field, one plan each, a field
+    -- that is one of the arguments that argument's block
+    tupled ls ins mask holes = do
+      outs <- forM ls \l -> case lamPassthrough l of
+        Just j -> pure (Left j, True)
+        Nothing -> do
+          when (planBits (lamPlan l)) refuse
+          e <- encode l
+          o <- scratch Nats
+          pure (Right (e, o), not (planChecked (lamPlan l)))
+      slots <- newFields flds nd0 idx (length ls)
+      let pass vs _ m = do
+            bvsIn <- mapM (readArray vs) ins
+            mm <- mask vs m
+            bvs <- forM (map fst outs) \case
+              Left j -> let BV a o _ = bvsIn !! j in pure (BV a o mm)
+              Right (e, o) -> BV o 0 mm <$ run e [AVec a ao | BV a ao _ <- bvsIn] o 0 m
+            forM_ (zip (drop 1 slots) (drop 1 bvs)) \(sl, bv) -> writeArray vs sl bv
+            pure (head bvs)
+      pure (Info pass holes Nothing False (all snd outs) idx Nothing False Nothing)
     iota = do
       out <- scratch Nats
       pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing False (Just (const DIota)))
@@ -492,6 +552,26 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           P.fill out 0 (max 1 (min walkBlock n)) w
           pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False (Just \pos -> DSpread (Just w) (pos t)))
         _ -> refuse
+
+-- | The fields of tuple values (L6): a node whose values are tuples has a
+-- block per field, the first at its own position in the walk, the others
+-- at positions past the nodes'; a node of words has one.
+data Fields = Fields {fMap :: IORef (IM.IntMap [Int]), fNext :: IORef Int}
+
+fieldsOf :: Fields -> Info -> Node Val -> IO [Int]
+fieldsOf fs inf nd = IM.findWithDefault [iidx inf] (key nd) <$> readIORef (fMap fs)
+
+shapeOfFields :: [Int] -> ArgShape
+shapeOfFields = \case
+  [_] -> AWord
+  is -> AFields (length is)
+
+newFields :: Fields -> Node Val -> Int -> Int -> IO [Int]
+newFields fs nd idx k = do
+  rest <- forM [2 .. k] \_ -> atomicModifyIORef' (fNext fs) \i -> (i + 1, i)
+  let is = idx : rest
+  modifyIORef' (fMap fs) (IM.insert (key nd) is)
+  pure is
 
 -- | The child space under the current block (L5): its number of slots,
 -- the number of parents in the block, each parent's segment size (0 for a
@@ -514,6 +594,7 @@ childCap = 65536
 -- it. Nothing for the others, which 'compile' takes (elementwise on the
 -- child slots).
 compileNested ::
+  Fields ->
   (Node Val -> Maybe (Maybe Val)) ->
   (Lam -> IO Encoded) ->
   (Kind -> IO MPrimArr) ->
@@ -523,7 +604,7 @@ compileNested ::
   Int ->
   Node Val ->
   IO (Maybe Info)
-compileNested scalar encode scratch scratchC ctx info idx (Node _ op) = case op of
+compileNested flds scalar encode scratch scratchC ctx info idx (Node _ op) = case op of
   -- the child space: a segment under each parent holding a length
   Expand x -> do
     out <- scratchC Nats
@@ -547,7 +628,7 @@ compileNested scalar encode scratch scratchC ctx info idx (Node _ op) = case op 
     pure (Just (info0 pass False (Just natTypeTag) True))
   -- each child slot gets its parent's value
   -- from the scalar space, as a spread
-  Broadcast p c | not (IM.member (key p) info) -> compileNested scalar encode scratch scratchC ctx info idx (Node 0 (Spread p c))
+  Broadcast p c | not (IM.member (key p) info) -> compileNested flds scalar encode scratch scratchC ctx info idx (Node 0 (Spread p c))
   Broadcast p c -> do
     out <- scratchC Nats
     mk <- scratchC Bits
@@ -615,13 +696,22 @@ compileNested scalar encode scratch scratchC ctx info idx (Node _ op) = case op 
     pure (Just (info0 pass True (Just ztag) ok))
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok) <- planned f
+    xf <- fieldsOf flds (get x) x
+    l <- maybe refuse pure =<< (lambdaShaped [AWord, shapeOfFields xf] f <&> \case Just [l] -> Just l; _ -> Nothing)
+    when (planBits (lamPlan l)) refuse
+    e <- encode l
+    let ok = not (planChecked (lamPlan l))
     out <- scratch Nats
     let pass vs _ _ = do
           m <- readIORef (ctxM ctx)
-          BV xa xo xm <- at vs x
-          when (xo /= 0) refuse
-          r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+          bvs <- mapM (readArray vs) xf
+          when (any (\(BV _ o _) -> o /= 0) bvs) refuse
+          r <- case bvs of
+            [BV xa _ xm] ->
+              c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+            [BV a1 _ xm, BV a2 _ _] ->
+              c_seg_fold_n (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf a1) (arrOf a2) 2 (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out) 0 (arrOf out)
+            _ -> refuse
           when (r == 0) refuse
           BV out 0 <$> readIORef (ctxMask ctx)
     pure (Just (info0 pass True (Just ztag) ok))
@@ -637,8 +727,8 @@ compileNested scalar encode scratch scratchC ctx info idx (Node _ op) = case op 
       pure (e, not (planChecked (lamPlan l)))
 
 -- | The consumer of a result.
-consumer :: Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
-consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
+consumer :: Fields -> Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
+consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case op of
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     e <- planned f
@@ -670,12 +760,13 @@ consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
           pure (RScalar (Just (Val (fromIntegral w) ztag)))
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    e <- planned f
+    xf <- fieldsOf flds (get x) x
+    e <- plannedShaped [AWord, shapeOfFields xf] f
     acc <- newIORef zw
     let step vs _ m = do
-          BV xa xo xm <- at vs x
+          bvs <- mapM (readArray vs) xf
           c <- readIORef acc
-          writeIORef acc =<< fold e c xa xo xm m Nothing
+          writeIORef acc =<< foldFields e c bvs m
     pure . Consumer step $
       if parentHole
         then pure (RScalar Nothing)
@@ -740,6 +831,22 @@ consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
       l <- maybe refuse pure =<< lambda 2 f
       when (planBits (lamPlan l)) refuse
       encode l
+    plannedShaped shapes f = do
+      l <- maybe refuse pure =<< (lambdaShaped shapes f <&> \case Just [l] -> Just l; _ -> Nothing)
+      when (planBits (lamPlan l)) refuse
+      encode l
+
+-- | A left fold over a block whose elements are words or tuples of two (a
+-- field per block), from c, skipping holes.
+foldFields :: Encoded -> Word64 -> [BV] -> Int -> IO Word64
+foldFields e c bvs m = case bvs of
+  [BV xa xo xm] -> fold e c xa xo xm m Nothing
+  [BV a1 o1 xm, BV a2 o2 _] -> do
+    (ok, c') <- withWord c \p ->
+      c_fold_n (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) p (arrOf a1) (i64 o1) (arrOf a2) (i64 o2) 2 (maskOf xm) (i64 m) 0 (arrOf a1)
+    when (ok == 0) refuse
+    pure c'
+  _ -> refuse
 
 -- | Slots per block of a walk: a multiple of 128, so that reduce's rounds
 -- line up with the blocks, and small enough that a few blocks of
@@ -862,3 +969,9 @@ foreign import ccall unsafe "unison_numeric_loop_seg_fold"
 
 foreign import ccall unsafe "unison_numeric_loop_seg_scan_add"
   c_seg_scan_add :: Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_fold_n"
+  c_fold_n :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_fold_n"
+  c_seg_fold_n :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Arr -> Arr -> Int64 -> Word64 -> Arr -> Int64 -> Arr -> IO Int64
