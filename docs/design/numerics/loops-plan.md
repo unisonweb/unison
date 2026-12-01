@@ -150,7 +150,10 @@ are superseded.
   bounds), and runs it. See L2's section. A run of the sliding mean of 5 over 200
   outputs: 2.1 µs, was 4.9; CSR of 100 rows: 3.8 µs, was 8.5. A run whose result is a
   reduction of one fused loop's values is kept the same way: a dot product of 1,000
-  floats is 1.6 µs a run, was 3.4, and of 100, 1.4, was 3.0.
+  floats is 1.6 µs a run, was 3.4, and of 100, 1.4, was 3.0. So are a fold (by a word
+  accumulator), a collect and a scatter of one fused loop's values: over 100 elements, a
+  filter, map and collect is 1.25 µs a run, was 2.5; a fold of a map 1.45, was 2.5; a
+  histogram of computed bins 1.5, was 3.1.
 - **`scatterWith` of computed indices and values, in the walks** (2026-12-01): a scatter
   whose indices or values are computed (a histogram of bins worked out from the elements)
   ran on the generic path, a call of the function per element. Now it is a result of a
@@ -218,11 +221,11 @@ L0, L1 and L3 are done. By layer:
 
 - **L2, the cache.** Plans are cached by a lambda's code, the commonest flat graphs have
   the short way (`Unison.Runtime.Loop.Fast`), and a write computed by one fused loop is
-  or a reduction of one's values is kept by its graph's shape
-  (`Unison.Runtime.Loop.Shape`, 2026-12-01). Left: the same for runs whose result is a
-  fold or a collect, and for scalars that are computed (all still pay the analysis, 1 to
-  2 µs, and 5 to 9 when nested); a hit's own cost (L2's section); and about 55 ns for each
-  node built.
+  or a reduction, fold, collect or scatter of one's values is kept by its graph's shape
+  (`Unison.Runtime.Loop.Shape`, 2026-12-01). Left: runs with more than one result, a
+  pair accumulator, a result from a child space, or scalars that are computed (all still
+  pay the analysis, 1 to 2 µs, and 5 to 9 when nested); a hit's own cost (L2's section);
+  and about 55 ns for each node built.
 - **L4, fused loops.** Flat walks and folds are fused, selects included. Left: scan by a
   planned function that isn't a recognized builtin.
 - **L5, nested spaces.** One child space a walk, fused under the JIT (2026-12-01) and in
@@ -272,7 +275,7 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-The order (the user's, 2026-12-01): the cache by shape for folds, collects and scatters; the benchmark file's rows as loops; then
+The order (the user's, 2026-12-01): the benchmark file's rows as loops; then
 deleting the builtins the loops replace. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
 `convolve`, first in this list before, were taken up on 2026-12-01.)
@@ -340,9 +343,9 @@ not by a second compiler. Each number in a fused loop's table carries where it c
 (`Fuse.Src`: a number of the code, a captured value of a node's function, a scalar node's
 value, an array's size, a starting value, the write's offset, a sum of those, or the run's
 own scratch), and so do the offsets of the slices the analysis checked. When a run was one
-write by one fused loop (or one reduction of the values one fused loop stores, which the
-reduction's rounds then take block by block), and its scalars were all numbers given
-outright, that is kept under the graph's shape:
+write by one fused loop (or one reduction, fold, collect or scatter of the values one
+fused loop stores, which then takes them block by block as it does in a walk), and its
+scalars were all numbers given outright, that is kept under the graph's shape:
 
 - **The shape** is the graph in order: each operation and how the nodes are joined, each
   function's code and whether its captured values are numbers (up to the three arguments
@@ -354,15 +357,15 @@ outright, that is kept under the graph's shape:
   their arrays, and runs the loop: into the destination when the walk was direct, into
   scratch and a staged copy when it could fail. If a check fails or the loop reports a
   failure, the general path runs and raises what it should.
-- **Not kept:** a graph with a result other than one write or one reduction, a computed
-  scalar, a function that captures more than plans take as arguments or a function that
+- **Not kept:** a graph with more than one result, a `collectBoxed`, a fold whose
+  accumulator is a pair, a result from a child space, a computed scalar, a function that captures more than plans take as arguments or a function that
   itself captures, and any walk that wasn't one fused loop. (A destination the run also
   reads is kept: its write is staged whole, and which arrays are the same is part of the
   shape.)
 - **`UNISON_LOOP_SHAPE=verify`** runs the analysis every time and raises if the kept loop,
   its arrays or its table differ from what the analysis finds, or if the cache refused a
   run the analysis took (`off` turns the cache off). `scripts/proofs/transcripts.sh` runs
-  the loop transcripts this way; `numeric-loops.md`'s "Loops kept by shape" runs six
+  the loop transcripts this way; `numeric-loops.md`'s "Loops kept by shape" runs nine
   shapes 60 times each with other arrays, lengths, offsets and captured numbers, and then
   with slices and writes out of bounds.
 

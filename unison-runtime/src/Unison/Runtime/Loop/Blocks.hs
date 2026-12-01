@@ -26,6 +26,8 @@ module Unison.Runtime.Loop.Blocks
     walk,
     walkWith,
     reduceOver,
+    foldOver,
+    scatterOver,
     forWrite,
     Prepared,
     runPrepared,
@@ -190,13 +192,11 @@ data Recipe = Recipe
     rcArrays :: [MPrimArr],
     rcTable :: [Src],
     rcValues :: [Word64],
-    -- | the loop writes the destination itself; otherwise it stores the
-    -- written node's block in scratch (its only export), to be staged
+    -- | the loop writes the destination itself; otherwise it stores in
+    -- scratch the blocks of the nodes the result reads
     rcDirect :: Bool,
-    -- | the stored node has holes
-    rcMask :: Bool,
-    -- | the result is a reduction of the stored node, not a write of it
-    rcReduce :: Bool,
+    -- | for each node stored, in the result's order, whether it has holes
+    rcMasks :: [Bool],
     -- | the scalars (their nodes' ids) that give the space's length, which
     -- agree
     rcLens :: [Word64],
@@ -412,18 +412,20 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       slices <- readIORef (fSlices flds)
       let lenIds = [nodeId s | Node _ (Expand s) <- roots, depthOf s == 0]
           recipe = case (fused, sinks) of
-            (Just (_, outs, (fp, arrs, srcs)), [sk@(Node _ (Write _ _ c))])
-              | null views, IS.null packed ->
-                  let rc direct mask = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct mask False lenIds [(i, wSrc w) | (i, w) <- slices])
-                   in case outs of
-                        [] | inPlace -> rc True False
-                        [(c', _, mm)] | key c' == key c, mode == Staged, not (retargeted sk) -> rc False (isJust mm)
-                        _ -> Nothing
-            (Just (_, [(c', _, mm)], (fp, arrs, srcs)), [Node _ (Reduce _ _ x)])
+            (Just (_, outs, (fp, arrs, srcs)), [sk])
               | null views,
-                key c' == key x,
-                not parentHole ->
-                  Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) False (isJust mm) True lenIds [(i, wSrc w) | (i, w) <- slices])
+                IS.null packed ->
+                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices])
+                      stores cs = map (\(c, _, _) -> key c) outs == map key cs
+                   in case nodeOp sk of
+                        Write _ _ c
+                          | null outs, inPlace -> rc True
+                          | stores [c], mode == Staged, not (retargeted sk) -> rc False
+                        Reduce _ _ x | stores [x], not parentHole -> rc False
+                        Fold z _ x | stores [x], not parentHole, isJust (unboxed z) -> rc False
+                        Collect _ x | stores [x] -> rc False
+                        Scatter _ _ i x | stores [i, x] -> rc False
+                        _ -> Nothing
             _ -> Nothing
       pure . (fromIntegral n,asAsked,recipe,) $ do
           let block base
@@ -1112,10 +1114,7 @@ consumer flds mode retarget packed encode scratch n parentHole info childOf chil
     fl <- fusedFold l (length xf)
     let step vs _ m = do
           bvs <- mapM (readArray vs) xf
-          c <- readIORef acc
-          writeIORef acc =<< case fl of
-            Just loop -> foldFused loop c bvs m Nothing
-            Nothing -> foldFields e c bvs m
+          foldBlock e fl acc bvs m
     pure . Consumer step $
       if parentHole
         then pure (RScalar Nothing)
@@ -1166,37 +1165,12 @@ consumer flds mode retarget packed encode scratch n parentHole info childOf chil
   -- block by block, then the builtin scatterWith's kernel over them all,
   -- with the run's other writes: values at one index combine in order
   Scatter f dst ix xs -> do
-    dk <- P.kind dst
-    when (dk == Bits) refuse
-    size <- P.size dst
-    -- whether there is a kernel for the function on this kind: asked with
-    -- no elements
-    none <- P.new dk 0
-    noIx <- P.new Nats 0
-    let kernel src idx k =
-          kernelScatterWith f dst 0 src 0 idx 0 k >>= \case
-            True -> pure True
-            False -> lambdaScatterWith f dst 0 src 0 idx 0 k
-    ready <- kernel none noIx 0
-    unless ready refuse
-    si <- P.newUninit Nats n
-    sv <- P.newUninit dk n
-    mk <- scratch Bits
-    count <- newIORef 0
+    (stepS, end) <- scatterBlocks f dst n (scratch Bits)
     let step vs _ m = do
-          BV ia io im <- at vs ix
-          BV va vo vm <- at vs xs
-          c <- readIORef count
-          k <-
-            andMasks mk im vm m >>= \case
-              Nothing -> m <$ (copyWords si c ia io m >> copyWords sv c va vo m)
-              Just b -> compressWords si c b 0 ia io m >>= \k -> k <$ compressWords sv c b 0 va vo m
-          inside <- Ops.runCheck (Ops.indicesBelow "Loop.scatterWith" si (fromIntegral c) (fromIntegral k) (fromIntegral size))
-          either (const refuse) pure inside
-          writeIORef count (c + k)
-    pure . Consumer step $ do
-      c <- readIORef count
-      pure (RWrite 0 (() <$ kernel sv si c))
+          iv <- at vs ix
+          xv <- at vs xs
+          stepS iv xv m
+    pure (Consumer step (pure (RWrite 0 end)))
   CollectBoxed x -> do
     tag <- maybe refuse pure (itag (get x))
     out <- newIORef []
@@ -1249,6 +1223,73 @@ reduceBlocks e zw sel = do
           -- the space ended with a full round
           Nothing -> finish acc 0 0 >> (maybe refuse pure =<< readIORef result)
   pure (step, end)
+
+-- | A fold's step over a block: the accumulator on.
+foldBlock :: Encoded -> Maybe FoldLoop -> IORef Word64 -> [BV] -> Int -> IO ()
+foldBlock e fl acc bvs m = do
+  c <- readIORef acc
+  writeIORef acc =<< case fl of
+    Just loop -> foldFused loop c bvs m Nothing
+    Nothing -> foldFields e c bvs m
+
+-- | A fold by the function from z over blocks of words, for a loop kept
+-- by shape ("Unison.Runtime.Loop.Shape"): a step for a block's values and
+-- mask (False if it refuses), the result, and what gives back its
+-- scratch. Nothing if the function doesn't plan.
+foldOver :: Val -> Word64 -> IO (Maybe (MPrimArr -> Maybe MPrimArr -> Int -> IO Bool, IO Word64, IO ()))
+foldOver f zw =
+  lambdaShaped [AWord, AWord] f >>= \case
+    Just [l] | not (planBits (lamPlan l)) -> do
+      e <- encodeLam l
+      fl <- fusedFold l 1
+      acc <- newIORef zw
+      let step v mk m = either (\Refused -> False) (const True) <$> try (foldBlock e fl acc [BV v 0 mk] m)
+      pure (Just (step, readIORef acc, freeEncoded e))
+    _ -> pure Nothing
+
+-- | A scatter into dst by the function, of at most n pairs, for a loop
+-- kept by shape: a step for a block's indices and values with their masks
+-- (False if it refuses: an index outside), and the write of them all.
+-- Nothing if the function has no kernel for the destination's kind.
+scatterOver :: Val -> MPrimArr -> Int -> Int -> IO (Maybe ((MPrimArr, Maybe MPrimArr) -> (MPrimArr, Maybe MPrimArr) -> Int -> IO Bool, IO ()))
+scatterOver f dst n blk =
+  try (scatterBlocks f dst n (unsafeInterleaveIO (P.newUninit Bits blk))) <&> \case
+    Left Refused -> Nothing
+    Right (step, end) ->
+      Just (\(ia, im) (va, vm) m -> either (\Refused -> False) (const True) <$> try (step (BV ia 0 im) (BV va 0 vm) m), end)
+
+-- | A scatter's blocks: the live pairs of index and value packed, their
+-- indices checked, then the builtin scatterWith's kernel over them all.
+-- Refuses a function without a kernel for the destination's kind.
+scatterBlocks :: Val -> MPrimArr -> Int -> IO MPrimArr -> IO (BV -> BV -> Int -> IO (), IO ())
+scatterBlocks f dst n scratchBits = do
+  dk <- P.kind dst
+  when (dk == Bits) refuse
+  size <- P.size dst
+  -- whether there is a kernel for the function on this kind: asked with
+  -- no elements
+  none <- P.new dk 0
+  noIx <- P.new Nats 0
+  let kernel src idx k =
+        kernelScatterWith f dst 0 src 0 idx 0 k >>= \case
+          True -> pure True
+          False -> lambdaScatterWith f dst 0 src 0 idx 0 k
+  ready <- kernel none noIx 0
+  unless ready refuse
+  si <- P.newUninit Nats n
+  sv <- P.newUninit dk n
+  mk <- scratchBits
+  count <- newIORef 0
+  let step (BV ia io im) (BV va vo vm) m = do
+        c <- readIORef count
+        k <-
+          andMasks mk im vm m >>= \case
+            Nothing -> m <$ (copyWords si c ia io m >> copyWords sv c va vo m)
+            Just b -> compressWords si c b 0 ia io m >>= \k -> k <$ compressWords sv c b 0 va vo m
+        inside <- Ops.runCheck (Ops.indicesBelow "Loop.scatterWith" si (fromIntegral c) (fromIntegral k) (fromIntegral size))
+        either (const refuse) pure inside
+        writeIORef count (c + k)
+  pure (step, readIORef count >>= \c -> () <$ kernel sv si c)
 
 -- | A reduction by the function from z over blocks of at most so many
 -- slots, for a loop kept by shape ("Unison.Runtime.Loop.Shape"): a step

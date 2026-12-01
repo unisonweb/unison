@@ -23,6 +23,7 @@ module Unison.Runtime.Loop.Fast (fastDone, fastStep) where
 import Control.Monad (forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..))
+import Data.Functor ((<&>))
 import Data.IORef
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Blocks qualified as Blocks
@@ -44,8 +45,9 @@ fastDone root@(Node _ op)
   | Blocks.enabled = case op of
       -- (then a loop kept for the graph's shape, if there is one)
       Write dst off x -> runMaybeT (writeOf dst off x) >>= maybe (Shape.hit root) (pure . Just)
+      Fold {} -> Shape.hit root
       Reduce z f x -> runMaybeT (reduceOf z f x) >>= maybe (Shape.hit root) (pure . Just)
-      Scatter f dst ix vs -> runMaybeT (scatterOf f dst ix vs)
+      Scatter f dst ix vs -> runMaybeT (scatterOf f dst ix vs) >>= maybe (Shape.hit root) (pure . Just)
       _ -> pure Nothing
 fastDone _ = pure Nothing
 
@@ -80,9 +82,22 @@ scatterOf _ _ _ _ = give
 -- the general path, for a result that turns out not to be as expected
 -- after the step.
 fastStep :: IO (Step Val) -> Node Val -> IO (Maybe (Step Val))
-fastStep general (Node _ op)
+fastStep general root@(Node _ op)
   | Blocks.enabled = case op of
-      Collect new x -> runMaybeT (collectOf general new x)
+      Collect new x ->
+        runMaybeT (collectOf general new x) >>= \case
+          Just r -> pure (Just r)
+          -- a loop kept for the graph's shape: its values into the
+          -- constructor's array
+          Nothing ->
+            Shape.hitCollect root <&> fmap \(buf, count) ->
+              Call new [NatVal (fromIntegral count)] \case
+                BoxedVal b | Just a <- maybeUnwrapBuiltin b -> do
+                  size <- P.size a
+                  if size >= count
+                    then Done (BoxedVal (wrapBuiltin a)) <$ Blocks.copyInto a buf count
+                    else general
+                _ -> general
       _ -> pure Nothing
 fastStep _ _ = pure Nothing
 

@@ -1441,11 +1441,12 @@ there does, and writes nothing.
 ## Loops kept by shape
 
 Under the JIT a write computed by one compiled loop is kept by the shape of its graph, and
-a later run of a graph of the same shape skips the analysis; so is a reduction of one.
-Six shapes, each run many times with other arrays, lengths, offsets and captured numbers,
+a later run of a graph of the same shape skips the analysis; so are a reduction, a fold,
+a collect and a scatter of one. Nine shapes, each run many times with other arrays, lengths, offsets and captured numbers,
 against their models: a gather, mapped; a filter, whose write leaves the slots that didn't
 pass as they were; windows of an array summed (a child space); and reductions of two
-arrays zipped, of those filtered, and of the windows' sums.
+arrays zipped, of those filtered, and of the windows' sums; and a fold, a collect and a
+scatter of computed values.
 
 ``` unison :hide
 shaped : Nat -> Boolean
@@ -1483,6 +1484,13 @@ shaped seed = Scope.run do
   r4 = Loop.run (Loop.reduce 7 mix zipped)
   r5 = Loop.run (Loop.reduce 7 mix (Loop.filter keep zipped))
   r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
+  -- a fold, a collect and a scatter of computed values
+  r7 = Loop.run (Loop.fold 3 mix (Loop.filter keep zipped))
+  c8 = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.run (Loop.collect MutablePrimitiveArray.Nats.new (Loop.map (x -> x + off) (Loop.filter keep zipped)))))
+  bins = List.map (i -> i * 2) (List.range 0 8)
+  h9 = nats bins
+  _ = Loop.run (Loop.scatterWith (Nat.+) h9 (Loop.map (x -> Nat.mod x 8) zipped) (Loop.map (x -> x + k) zipped))
+  m9 = List.foldLeft (acc x -> List.take (Nat.mod x 8) acc List.++ [List.at! (Nat.mod x 8) acc + x + k] List.++ List.drop (Nat.mod x 8 + 1) acc) bins vals4
   (MutablePrimitiveArray.toList d1 Universal.== m1)
     && (MutablePrimitiveArray.toList d2 Universal.== m2)
     && (MutablePrimitiveArray.toList d3 Universal.== m3)
@@ -1490,6 +1498,9 @@ shaped seed = Scope.run do
     && Nat.eq r4 (reduceModel 7 mix vals4)
     && Nat.eq r5 (reduceModel 7 mix (List.map (x -> if keep x then x else 7) vals4))
     && Nat.eq r6 (List.foldLeft (Nat.+) 0 (List.drop off (List.take (off + n) m3)))
+    && Nat.eq r7 (List.foldLeft mix 3 (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] vals4))
+    && (c8 Universal.== List.foldLeft (acc x -> if keep x then acc :+ (x + off) else acc) [] vals4)
+    && (MutablePrimitiveArray.toList h9 Universal.== m9)
 ```
 
 ``` ucm :hide

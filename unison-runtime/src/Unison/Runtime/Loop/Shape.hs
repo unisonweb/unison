@@ -21,6 +21,7 @@
 -- this would have run with.
 module Unison.Runtime.Loop.Shape
   ( hit,
+    hitCollect,
     store,
   )
 where
@@ -47,7 +48,9 @@ import Unison.Runtime.Loop.Nest (bindNested, runNested)
 import Unison.Runtime.MCode (CombIx, GCombInfo (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, pattern NatVal, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.PrimArray.Kernels (compressWords)
+import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unitClosure, pattern BoxedVal, pattern NatVal, pattern PAp, pattern UnboxedTypeTag)
+import Data.Functor ((<&>))
 
 data Setting = Off | On | Verify
   deriving (Eq)
@@ -71,8 +74,8 @@ data Entry = Entry
     eArrays :: [Int],
     eTable :: [Src],
     eDirect :: Bool,
-    eMask :: Bool,
-    eReduce :: Bool,
+    -- | for each node the loop stores, whether it has holes
+    eMasks :: [Bool],
     eLens :: [Int],
     eSlices :: [(Int, Src)]
   }
@@ -111,6 +114,9 @@ survey root = runMaybeT do
   case nodeOp root of
     Write {} -> pure ()
     Reduce {} -> pure ()
+    Fold {} -> pure ()
+    Collect {} -> pure ()
+    Scatter {} -> pure ()
     _ -> give
   st <- lift (newIORef (St IM.empty IM.empty [] 0 [] [] []))
   let emit ws = lift (modifyIORef' st \s -> s {stKey = foldl (flip (:)) (stKey s) ws})
@@ -168,6 +174,10 @@ survey root = runMaybeT do
               Broadcast q c -> emit [8] >> visit False q >> visit False c
               Spread q t -> emit [9] >> visit False q >> visit False t
               Reduce z f x | isRoot -> emit [13] >> tagOf z >> lam 2 f >> (0 <$ visit False x)
+              Fold z f x | isRoot -> emit [14] >> tagOf z >> lam 2 f >> (0 <$ visit False x)
+              -- (the constructor is called with the count, whatever it is)
+              Collect _ x | isRoot -> emit [15] >> (0 <$ visit False x)
+              Scatter f a ix xs | isRoot -> emit [16] >> lam 2 f >> array a >> visit False ix >> (0 <$ visit False xs)
               Reduce z f x -> emit [10] >> tagOf z >> lam 2 f >> (subtract 1 <$> visit False x)
               Fold z f x -> emit [11] >> tagOf z >> lam 2 f >> (subtract 1 <$> visit False x)
               Write a _ x | isRoot -> emit [12] >> array a >> (0 <$ visit False x)
@@ -262,6 +272,7 @@ bind e nodes root = do
   arrays <- forM (eArrays e) \p -> case nodeOp (nodes V.! p) of
     Read a _ -> pure a
     Write a _ _ -> pure a
+    Scatter _ a _ _ -> pure a
     _ -> give
   table <- mapM (value nodes off) (eTable e)
   pure (Bound n arrays table)
@@ -276,7 +287,35 @@ pending = unsafePerformIO (newIORef NoEntry)
 -- | The run's result by a loop kept for the graph's shape, if there is
 -- one and it takes this run.
 hit :: Node Val -> IO (Maybe Val)
-hit root
+hit root = case nodeOp root of
+  -- (a collect's constructor is a step: 'hitCollect')
+  Collect {} -> pure Nothing
+  _ ->
+    found root >>= \case
+      Just (e, b) ->
+        run e root b <&> \case
+          Just (Value v) -> Just v
+          _ -> Nothing
+      Nothing -> pure Nothing
+
+-- | A collect's values (so many, from the start of an array) by a loop
+-- kept for the graph's shape, if there is one and it takes this run.
+hitCollect :: Node Val -> IO (Maybe (MPrimArr, Int))
+hitCollect root = case nodeOp root of
+  Collect {} ->
+    found root >>= \case
+      Just (e, b) ->
+        run e root b <&> \case
+          Just (Collected a c) -> Just (a, c)
+          _ -> Nothing
+      Nothing -> pure Nothing
+  _ -> pure Nothing
+
+-- | The entry for the graph's shape, bound to the graph, if there is one
+-- and what the analysis checked holds. (Under @verify@, nothing: what was
+-- found is left for 'store' to check.)
+found :: Node Val -> IO (Maybe (Entry, Bound))
+found root
   | setting /= Off = do
       when (setting == Verify) (writeIORef pending NoEntry)
       m <- readIORef entries
@@ -291,29 +330,26 @@ hit root
                 b <- runMaybeT (bind e nodes root)
                 if setting == Verify
                   then Nothing <$ writeIORef pending (maybe Refused (Would e) b)
-                  else maybe (pure Nothing) (run e root) b
-hit _ = pure Nothing
+                  else pure ((e,) <$> b)
+  | otherwise = pure Nothing
 
-run :: Entry -> Node Val -> Bound -> IO (Maybe Val)
+-- | A run's result: its value, or a collect's values.
+data Outcome = Value Val | Collected MPrimArr Int
+
+run :: Entry -> Node Val -> Bound -> IO (Maybe Outcome)
 run e root (Bound n arrays table) = do
   let wb = if eNested e then Blocks.nestedBlock else Blocks.walkBlock
       blk = max 1 (min wb n)
       stride = if eDirect e then Blocks.inPlaceBlock else wb
-  -- the scratch the loop stores into, when it doesn't write the
-  -- destination itself
-  scratch <-
-    if eDirect e
-      then pure Nothing
-      else do
-        v <- P.newPinnedUninit Nats blk
-        mk <- if eMask e then Just <$> P.newPinnedUninit Bits blk else pure Nothing
-        -- a write is staged whole; a reduction takes each block
-        stage <- if eReduce e then pure v else P.newUninit Nats n
-        smask <- if eMask e && not (eReduce e) then Just <$> P.new Bits n else pure Nothing
-        pure (Just (v, mk, stage, smask))
+  -- the scratch the loop stores into, a block and its mask for each node
+  -- the result reads (none when the loop writes the destination itself)
+  scratch <- forM (eMasks e) \holes -> do
+    v <- P.newPinnedUninit Nats blk
+    mk <- if holes then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+    pure (v, mk)
   let fill = \case
-        (SScratch _ False, _) | Just (v, _, _, _) <- scratch -> addr v
-        (SScratch _ True, _) | Just (_, Just mk, _, _) <- scratch -> addr mk
+        (SScratch j False, _) | (v, _) : _ <- drop j scratch -> addr v
+        (SScratch j True, _) | (_, Just mk) : _ <- drop j scratch -> addr mk
         (_, w) -> w
       table' = map fill (zip (eTable e) table)
   loop <-
@@ -329,34 +365,57 @@ run e root (Bound n arrays table) = do
               else do
                 more <- each base done
                 if more then blocks each (base + done) else pure False
-  case nodeOp root of
-    Write dst off _ -> do
+      value w tag = Value (Val (fromIntegral (w :: Word64)) tag)
+  case (nodeOp root, scratch) of
+    -- written by the loop itself
+    (Write {}, []) ->
+      blocks (\_ _ -> pure True) 0 <&> \ok -> if ok then Just (Value (NatVal (fromIntegral n))) else Nothing
+    -- staged whole, then written
+    (Write dst off _, [(v, mk)]) -> do
       let o = fromIntegral off :: Int
-          each base done = do
-            case scratch of
-              Just (v, mk, stage, smask) -> do
-                Blocks.copyWords stage base v 0 done
-                mapM_ (\sm -> Blocks.copyMask sm base mk done) smask
-              Nothing -> pure ()
-            pure True
-      ok <- blocks each 0
+      stage <- P.newUninit Nats n
+      smask <- forM mk \_ -> P.new Bits n
+      ok <- blocks (\base done -> True <$ (Blocks.copyWords stage base v 0 done >> mapM_ (\sm -> Blocks.copyMask sm base mk done) smask)) 0
       if not ok
         then pure Nothing
         else do
-          case scratch of
-            Just (_, _, stage, Nothing) -> Blocks.copyWords dst o stage 0 n
-            Just (_, _, stage, Just sm) -> Blocks.maskedCopy dst o stage sm n
-            Nothing -> pure ()
-          pure (Just (NatVal (fromIntegral n)))
-    Reduce (Val zu ztag@(UnboxedTypeTag _)) f _
-      | Just (v, mk, _, _) <- scratch ->
-          Blocks.reduceOver f (fromIntegral zu) blk >>= \case
-            Nothing -> pure Nothing
-            Just (step, end, release) -> do
-              ok <- blocks (\_ done -> step v mk done) 0
-              w <- if ok then end else pure Nothing
-              release
-              pure ((\x -> Val (fromIntegral x) ztag) <$> w)
+          case smask of
+            Nothing -> Blocks.copyWords dst o stage 0 n
+            Just sm -> Blocks.maskedCopy dst o stage sm n
+          pure (Just (Value (NatVal (fromIntegral n))))
+    (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, mk)]) ->
+      Blocks.reduceOver f (fromIntegral zu) blk >>= \case
+        Nothing -> pure Nothing
+        Just (step, end, release) -> do
+          ok <- blocks (\_ done -> step v mk done) 0
+          w <- if ok then end else pure Nothing
+          release
+          pure ((`value` ztag) <$> w)
+    (Fold (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, mk)]) ->
+      Blocks.foldOver f (fromIntegral zu) >>= \case
+        Nothing -> pure Nothing
+        Just (step, end, release) -> do
+          ok <- blocks (\_ done -> step v mk done) 0
+          w <- end
+          release
+          pure (if ok then Just (value w ztag) else Nothing)
+    (Collect {}, [(v, mk)]) -> do
+      buf <- P.newUninit Nats n
+      count <- newIORef 0
+      let each _ done = do
+            c <- readIORef count
+            k <- case mk of
+              Nothing -> done <$ Blocks.copyWords buf c v 0 done
+              Just b -> compressWords buf c b 0 v 0 done
+            True <$ writeIORef count (c + k)
+      ok <- blocks each 0
+      if ok then Just . Collected buf <$> readIORef count else pure Nothing
+    (Scatter f dst _ _, [is, xs]) ->
+      Blocks.scatterOver f dst n blk >>= \case
+        Nothing -> pure Nothing
+        Just (step, end) -> do
+          ok <- blocks (\_ done -> step is xs done) 0
+          if ok then Just (Value (BoxedVal unitClosure)) <$ end else pure Nothing
     _ -> pure Nothing
   where
     addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
@@ -385,14 +444,14 @@ store root rc
               holds a = \case
                 Read b _ -> P.sameMPrimArr a b
                 Write b _ _ -> P.sameMPrimArr a b
+                Scatter _ b _ _ -> P.sameMPrimArr a b
                 _ -> False
               entry =
                 Entry (rcNested rc) (rcFun rc)
                   <$> traverse holder (rcArrays rc)
                   <*> traverse src (rcTable rc)
                   <*> pure (rcDirect rc)
-                  <*> pure (rcMask rc)
-                  <*> pure (rcReduce rc)
+                  <*> pure (rcMasks rc)
                   <*> traverse at (rcLens rc)
                   <*> traverse (\(i, s) -> (,) <$> at i <*> src s) (rcSlices rc)
           case entry of
@@ -411,8 +470,7 @@ store root rc
                           Just (Bound _ arrays' table') ->
                             eFun e0 == rcFun rc
                               && eDirect e0 == rcDirect rc
-                              && eMask e0 == rcMask rc
-                              && eReduce e0 == rcReduce rc
+                              && eMasks e0 == rcMasks rc
                               && length arrays == length (rcArrays rc)
                               && and (zipWith P.sameMPrimArr arrays (rcArrays rc))
                               && and (zipWith P.sameMPrimArr arrays' (rcArrays rc))
