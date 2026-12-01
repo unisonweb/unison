@@ -13,6 +13,8 @@ module Unison.Runtime.Loop.Graph
     Op (..),
     node,
     children,
+    opVals,
+    opName,
     Step (..),
     Phase (..),
   )
@@ -73,6 +75,40 @@ children = \case
   Scatter _ i v -> [i, v]
   Collect _ n -> [n]
   CollectBoxed n -> [n]
+
+-- | The values an operation holds (functions, numbers), in order.
+opVals :: Op v -> [v]
+opVals = \case
+  Scalar v -> [v]
+  Map f _ -> [f]
+  ZipWith f _ _ -> [f]
+  Filter f _ -> [f]
+  Scan z f _ -> [z, f]
+  ScanLeft z f _ -> [z, f]
+  Reduce z f _ -> [z, f]
+  Fold z f _ -> [z, f]
+  Collect f _ -> [f]
+  _ -> []
+
+opName :: Op v -> String
+opName = \case
+  Scalar _ -> "Loop.scalar"
+  Expand _ -> "Loop.expand"
+  Index _ -> "Loop.index"
+  Read _ _ -> "Loop.read"
+  Map _ _ -> "Loop.map"
+  ZipWith {} -> "Loop.zipWith"
+  Filter _ _ -> "Loop.filter"
+  Scan {} -> "Loop.scan"
+  ScanLeft {} -> "Loop.scanLeft"
+  Broadcast _ _ -> "Loop.broadcast"
+  Spread _ _ -> "Loop.spread"
+  Reduce {} -> "Loop.reduce"
+  Fold {} -> "Loop.fold"
+  Write {} -> "Loop.write"
+  Scatter {} -> "Loop.scatter"
+  Collect _ _ -> "Loop.collect"
+  CollectBoxed _ -> "Loop.collectBoxed"
 
 nextId :: IORef Word64
 nextId = unsafePerformIO (newIORef 0)
