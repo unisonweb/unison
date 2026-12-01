@@ -125,6 +125,45 @@ are superseded.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
+### What is left (2026-12-01)
+
+L0, L1 and L3 are done. By layer:
+
+- **L2, the cache.** Plans are cached by a lambda's code, and the commonest flat graphs
+  have the short way (`Unison.Runtime.Loop.Fast`). Left: the cache by shape for every other
+  graph (nested spaces, tuples, gathers, reduce by a lambda), which still pay the analysis
+  on each run, 1 to 2 µs and more when nested; and the fixed cost of any run, about 0.3 µs
+  in `Loop.run` and 0.1 µs for each node built.
+- **L4, fused loops.** Flat walks and folds are fused. Left: a select (`if`) inside a fused
+  loop (a plan with one runs in blocks), and scan by a planned function that isn't a
+  recognized builtin.
+- **L5, nested spaces.** One child space a walk, in blocks, in C. Left: the fused nested
+  loop (nested walks cost 7 to 9 µs more a run; CSR is 4.3 ns a nonzero); more than one
+  child space or a deeper one in a walk (the generic path today); short segments, last.
+- **L6, the planner.** Tuples, ifs, captured functions and `convolve` are in. Left: tuple
+  accumulators in folds (`fibs`), `minIndex`, Boolean-valued loops; and `convolve`, at
+  908 ps against the builtin's 617 when last measured, which was before the benchmark's
+  longer warm-up, so it is to measure again.
+- **Not in the walks at all** (generic path only): `scatterWith` (and so `scatter`), and
+  `positions` and any collect from a child space.
+- **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
+  rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
+  here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
+  than the builtins, holds at 100,000 and 10 million elements and is 0 to 50% short at
+  1,000; `convolve` and `scatterWith` have no fast loop yet, so deleting those two now
+  would lose speed.
+- **L8.** The aliasing copy only where needed (a write whose destination the run reads is
+  staged whole, so `map` in place goes the long way); speed on x86-64 (CI checks answers
+  there, nothing measures); SVE; the rest of [plan.md](plan.md)'s list.
+- **Loose ends.** One run of `numeric-loops.md` under `UNISON_JIT=on` failed when eight
+  transcripts were started in the same instant, and ten after it passed (two alone, eight
+  staggered): taken to be the race between `transcript.fork` runs, without the log to show
+  it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
+  dependency it brought are still in, from the hunt for the JIT crash.
+
+A suggested order: the fixed cost of a run; `scatterWith` and `convolve` in the walks (they
+hold up the deletion); then the fused nested loop, the largest piece.
+
 ### L0: Tests from the reference
 
 - **A transcript, `numeric-loops.md`,** with the reference's examples written against the
@@ -244,11 +283,9 @@ builtin, then the loop):
 
 **Left:**
 
-- **Per-run cost:** about 0.4 to 0.9 µs per run, after pooling plan scratch, not zeroing
-  block scratch, compiling a write in place once, and a C loop for the end of a sum. What is
-  left is spread over seeing the graph and the run's bookkeeping; L2's shape cache, keyed by
-  the closures' code, would skip most of it.
-- **The gap at large sizes,** 5 to 40% on `map` and `zipWith` into an array: to measure.
+- **Per-run cost** and **the gap at large sizes** on `map` and `zipWith`: both taken up on
+  2026-12-01, see the status above (the gap was mostly the benchmark; the per-run cost has
+  the short way for the commonest graphs).
 - **scan by a planned function** that isn't a recognized builtin, and Boolean values.
 
 ### L4: The fused loop, root spaces
@@ -390,8 +427,7 @@ tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
   is `scatterWith (_ v -> v)`, defined in the transcript as the reference defines it. The
   basis still has 18 operations. `numeric-arrays-loops.md` runs `scatterWith` through it
   with the same answers; it runs on the generic path only, so far.
-- **Not deleted:** the builtins stay for now. What waits is the benchmarks at 1,000
-  elements (the cost per run, in the status above).
+- **Not deleted:** the builtins stay for now (decided 2026-12-01). See "What is left".
 
 ### L8: Speed and the rest
 
