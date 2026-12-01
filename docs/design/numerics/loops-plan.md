@@ -79,6 +79,7 @@ are superseded.
   needs no loop to run, no walks and no fused loops; it looks like the JIT's (a native frame
   holding a heap pointer across a call-out that collects is the guess), and loops are what
   make it show. Until it is fixed, `numeric-loops.md`'s run with the JIT on can fail.
+- **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -262,6 +263,21 @@ element at 10,000,000 (the builtin, then the loop, JIT on): reduce `Float.+` 84 
   `write` from a child partial, as specified.
 - **Done when** the generator's nested graphs (depth up to 3) agree across the runners, and
   the CSR example runs at about the speed of a hand-written C loop.
+
+**As built so far** (blocks, no JIT): a walk can have one child space, from one `expand` of
+a root node. For each block of 1,024 parents, the child slots under them (at most 65,536,
+else the walk refuses and the generic path runs) are computed in scratch: `expand` and
+`index` number each segment, `broadcast` repeats a parent's value, reads gather, plans run
+elementwise, `scan` (by `Float.+`, `Nat.+`, `Int.+`) and `scanLeft` restart per segment,
+and `reduce` (each segment in `reduce`'s order) and `fold` bring the segments back up to
+nodes of the root. The segment loops are C, so short segments cost no call each.
+`numeric-loops.md` has random nested pipelines checked against models of segments. CSR
+times a vector, 10 nonzeros a row, 100,000 rows: 4.3 ns a nonzero, against 107 ns for the
+loop written by hand in Unison, interpreted, and 2.5 ns for that loop under the JIT.
+
+**Left:** the fused loop of a nested walk (long and short segments, above); depth 3; more than
+one child space in a walk; writes and collects from a child space (the generic path runs
+them); segments longer than the cap.
 
 ### L6: The planner's new forms
 
