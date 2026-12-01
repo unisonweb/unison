@@ -86,12 +86,19 @@ are superseded.
   loop that only writes in place runs in blocks of 262,144 slots, not 4,096 (the 13% that
   was left on map); collect's buffer and a staged write's are not cleared first; a plan's
   key for the fused loop's cache is worked out once per lambda's code, not per run.
-- **Per run, still open:** a `Loop.run` of map into an array costs about 2.1 µs before its
-  first element, where the builtin costs 0.8 µs (0.2 µs builds the four nodes, 0.3 µs is
-  `Loop.run` itself, 1.2 µs prepares the walk, 0.1 µs runs it). At 1,000 elements that is
-  2.7 ns per element against 0.9. No one step dominates what is left: it is the graph's
-  analysis, done again each run, which is what L2's cache by shape is for. L7's "no slower
-  than the builtins" at 1,000 elements waits on it.
+- **Per run** (2026-12-01): a `Loop.run` of map into an array cost about 2.1 µs before its
+  first element, where the builtin costs 0.8 µs, and no one step dominated: it was the
+  graph's analysis, done again each run. `Unison.Runtime.Loop.Fast` is the short way for
+  the commonest graphs, tried before anything else: one `write` of `map`s and `zipWith`s
+  by planned lambdas over slices (the nodes are the fused loop's description as they
+  stand), a `reduce` of a slice by a function with a kernel, and a `write` of such a
+  `scan` (the builtins' kernels). It checks what the general path checks and gives up on
+  anything else, including everything that fails. At 1,000 elements (ps per element,
+  builtin / loop, was): map 931 / 1,023 (2,666), zipWith 988 / 1,210 (3,339), reduce
+  `Float.+` 259 / 356 (1,156), scan `Float.+` 400 / 608 (1,425). What is left of the
+  difference is `Loop.run` itself (0.3 µs) and building the nodes (0.1 µs each).
+- **Per run, still open:** filter (into a new array 997 / 2,419; filter, map, reduce
+  1,836 / 3,782), and reduce by a lambda (1,437), which go the general way.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.

@@ -38,6 +38,7 @@ import Data.Vector qualified as V
 import Data.Word (Word64)
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Blocks qualified as Blocks
+import Unison.Runtime.Loop.Fast qualified as Fast
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -132,7 +133,13 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root = pure . Start $ do
+start root = pure . Start $ Fast.fastRun root >>= \case
+  Just r -> pure (Done r)
+  Nothing -> startGeneral root
+
+-- | The general path: every node, by walks where they apply.
+startGeneral :: Node Val -> IO (Step Val)
+startGeneral root = do
   let nodes = graph root
       ds = foldl (\m nd -> IM.insert (key nd) (depthIn m nd) m) IM.empty nodes
       depthOf' nd = ds IM.! key nd

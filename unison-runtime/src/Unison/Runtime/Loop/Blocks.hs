@@ -29,6 +29,7 @@ module Unison.Runtime.Loop.Blocks
     runPrepared,
     enabled,
     copyInto,
+    inPlaceBlock,
   )
 where
 
@@ -406,7 +407,8 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
     let xi = get x
         slice c = do
           -- checked once: a loop's offsets into an array are all in bounds
-          unless (n == 0 || c + n <= size) refuse
+          -- (an offset past 2^63 comes out negative)
+          unless (n == 0 || (c >= 0 && c <= size && n <= size - c)) refuse
           pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True idx Nothing True (Just \_ -> DSlice arr (fromIntegral c)))
     sliceOffset info x >>= \case
       Just c -> slice c

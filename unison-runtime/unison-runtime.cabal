@@ -190,6 +190,7 @@ library core
       Unison.Runtime.JIT.Strict
       Unison.Runtime.Loop
       Unison.Runtime.Loop.Blocks
+      Unison.Runtime.Loop.Fast
       Unison.Runtime.Loop.Fuse
       Unison.Runtime.Loop.Graph
       Unison.Runtime.Loop.Verify
