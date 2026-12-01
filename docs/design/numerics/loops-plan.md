@@ -185,10 +185,29 @@ L0, L1 and L3 are done. By layer:
   it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
   dependency it brought are still in, from the hunt for the JIT crash.
 
-A suggested order: the cost of building a node (55 ns each through the general foreign
-call, and what is left of every gap at 1,000 elements); then the fused nested loop, the
-largest piece. (The fixed cost of a run, and `scatterWith` and `convolve`, first in this
-list before, were taken up on 2026-12-01.)
+- **What a node costs, measured** (2026-12-01): under the JIT the first builder a function
+  calls costs about 85 ns and each one after it about 35, where an operation the JIT has
+  native code for costs 3 to 5 (`MutablePrimitiveArray.size`, `IO.ref`). The builders are
+  foreign functions the code generator has no native version of, so each is a call-out:
+  native code hands the frame back, the interpreter runs the call, native code is entered
+  again. The foreign call's own work (reading its arguments, the node, its id) is the
+  small part. Two ways to remove it, not chosen between yet:
+  - **Native builders:** C helpers that allocate the node, as the JIT has for refs and
+    arrays. The design stays as it is; the JIT has to know the layout of `Node` and of each
+    of the 18 operations' constructors, and check them at startup as it does for records.
+  - **Nodes as data:** each operation a constructor of a hidden data type, built by native
+    code like any constructor, with no foreign call and no id. A run finds shared nodes by
+    the identity of the objects. It changes what makes two nodes the same (today, the
+    builder call that made them), so it is a decision about the design, not only speed:
+    a compiler that copied a `write`'s construction would make it two writes.
+- **Where a nested walk's time goes, measured** (2026-12-01): the sliding mean of 5 costs
+  13 ns an output, spread evenly over five passes over the child slots (the segments'
+  reduce, the gather, the select of the holes, the child indices, the broadcast), so no
+  one pass is worth a kernel of its own: it is the fused nested loop's to fix.
+
+A suggested order: the fused nested loop, the largest piece, with the nodes' cost decided
+alongside. (The fixed cost of a run, and `scatterWith` and `convolve`, first in this list
+before, were taken up on 2026-12-01.)
 
 ### L0: Tests from the reference
 
