@@ -143,6 +143,16 @@ are superseded.
   written past an array's end overran it. Fixed in `prepare`; the short way's failure
   cases in `numeric-loops.md` are the test (they crashed under `eager`).
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
+- **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
+  loop over the parents with each segment's loop inside it
+  (`Unison.Runtime.Loop.Nest`), storing nothing the size of the child space; see L5's
+  section. The sliding mean of 5: 2.0 ns an output, was 13.3. CSR times a vector, 10
+  nonzeros a row: 0.57 ns a nonzero in the caches and 0.83 at a million nonzeros, was 4.1;
+  the loop written by hand in Unison under the JIT is 2.3 to 2.5.
+- **A write's walk compiled once** (2026-12-01): a write was compiled as a direct walk,
+  and when that could fail once started (any gather, any child space) compiled again as
+  a staged one. Now once, staged if it has to be (`Blocks.forWrite`). A nested run's
+  fixed cost: 5.3 µs for the sliding mean, was 6.7.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
@@ -155,13 +165,15 @@ L0, L1 and L3 are done. By layer:
 - **L2, the cache.** Plans are cached by a lambda's code, and the commonest flat graphs
   have the short way (`Unison.Runtime.Loop.Fast`). Left: the cache by shape for every other
   graph (nested spaces, tuples, gathers, reduce by a lambda), which still pay the analysis
-  on each run, 1 to 2 µs and more when nested; and about 55 ns for each node built.
+  on each run, 1 to 2 µs, and 5 to 9 when nested (spread through the analysis: no one
+  part of it stands out in a profile); and about 55 ns for each node built.
 - **L4, fused loops.** Flat walks and folds are fused. Left: a select (`if`) inside a fused
   loop (a plan with one runs in blocks), and scan by a planned function that isn't a
   recognized builtin.
-- **L5, nested spaces.** One child space a walk, in blocks, in C. Left: the fused nested
-  loop (nested walks cost 7 to 9 µs more a run; CSR is 4.3 ns a nonzero); more than one
-  child space or a deeper one in a walk (the generic path today); short segments, last.
+- **L5, nested spaces.** One child space a walk, fused under the JIT (2026-12-01) and in
+  blocks in C without it. Left: `scan` and tuples in the fused loop; more than one child
+  space or a deeper one in a walk (the generic path today); short segments eight parents
+  at once, last.
 - **L6, the planner.** Tuples, ifs, captured functions and `convolve` are in. Left: tuple
   accumulators in folds (`fibs`), `minIndex`, Boolean-valued loops; and `convolve`, at
   908 ps against the builtin's 617 when last measured, which was before the benchmark's
@@ -205,9 +217,11 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-A suggested order: the fused nested loop, the largest piece, with the nodes' cost decided
-alongside. (The fixed cost of a run, and `scatterWith` and `convolve`, first in this list
-before, were taken up on 2026-12-01.)
+A suggested order: the cache by shape (L2), now that a nested run's time is mostly its
+analysis below a few thousand child slots; then the rest of L6 and the generic-only
+operations. The nodes' cost is left as it is (decided 2026-12-01: not worth making
+cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
+`convolve`, first in this list before, were taken up on 2026-12-01.)
 
 ### L0: Tests from the reference
 
@@ -402,9 +416,48 @@ nodes of the root. The segment loops are C, so short segments cost no call each.
 times a vector, 10 nonzeros a row, 100,000 rows: 4.3 ns a nonzero, against 107 ns for the
 loop written by hand in Unison, interpreted, and 2.5 ns for that loop under the JIT.
 
-**Left:** the fused loop of a nested walk (long and short segments, above); depth 3; more than
-one child space in a walk; writes and collects from a child space (the generic path runs
-them); segments longer than the cap.
+**The fused loop** (2026-12-01, `Unison.Runtime.Loop.Nest`): under the JIT the same walk
+is one function: a loop over the block's parents, one at a time, and inside it a loop over
+the parent's segment for each `reduce` or `fold` that brings the segment back up. Nothing
+the size of the child space is stored, so segments have no cap; a call stops at a multiple
+of 128 parents once it has done 262,144 child slots, so that the collector isn't held off,
+and the walk's blocks carry on from there.
+
+- **A reduction** runs the segment's whole vectors of 8 through `reduce`'s order with a
+  small stack of trees, as a binary counter: a vector is combined with the tree on top
+  while the count of vectors is even, sixteen make a round into the accumulators, and what
+  is left on the stack at the end is the trees of 8, 4, 2 and 1 in order. Then the lanes'
+  fixed tree and the last slots in order. A segment shorter than 8 starts from z's eight
+  lanes combined, computed once a call, and is a scalar loop.
+- **A fold** is a scalar loop over the segment, skipping holes.
+- **A read at the parent's number plus the child index** (`start + j`, a window or a CSR
+  row) is recognized as a slice of the array under each parent: its bounds are checked once
+  a parent and its slots are loads, eight at a time. Other reads are gathers.
+- **Parents' holes** (a length that is a hole) give a segment of no slots and a hole for
+  the reduction; a `broadcast` of a parent node carries the parent's mask.
+- **What it doesn't take,** which the C passes still run: `scan` and `scanLeft` within
+  segments, tuples in the child space, the recognized `convolve` (which has its own loop).
+
+Picoseconds per child slot, windows of an array reduced by `Float.+` (`reduce`) or folded:
+
+| window | reduce | fold |
+| --- | --- | --- |
+| 5 | 404 | 397 |
+| 64 | 137 | 115 |
+| 1,000 | 107 | 371 |
+| 100,000 | 109 | 448 |
+
+A flat `reduce` by `Float.+` is 57: the long segments' stack of trees is in memory, where
+the flat kernel's sixteen vectors are in registers. A long fold is bound by the latency of
+its one chain of additions. `numeric-loops.md`'s "Long segments" checks windows up to 300
+long against models, with holes in the windows and in the parents, sums of floats by their
+bits, more slots than one call takes, and a window out of bounds.
+
+**Left:** short segments eight parents at once (above); the long reduction's trees in
+registers; `scan` and tuples in the fused loop; depth 3; more than one child space in a
+walk; writes and collects from a child space (the generic path runs them). And a nested
+run's fixed cost, which is the analysis (L2's cache by shape): 5 µs for the sliding mean,
+9 for CSR, so CSR of 100 rows is 9.5 ns a nonzero.
 
 ### L6: The planner's new forms
 
@@ -437,9 +490,9 @@ Picoseconds per output (the builtin `MPA.convolve`, then `Loop.convolve`; 5 taps
 | JIT off | 2,368 / 9,886 | 1,584 / 1,916 | 1,772 / 2,602 |
 | JIT on | 1,403 / ~9,000 | 613 / 1,383 | 617 / 908 |
 
-A sliding mean of 5 (`Loop.slidingMean`, a nested reduce, not recognized) is 14 ns an output
-at large sizes: each child slot goes through several passes. A nested walk costs 7 to 9 µs a
-run more than a flat one. Fused nested walks (L5) are what close both.
+A sliding mean of 5 (`Loop.slidingMean`, a nested reduce, not recognized) was 14 ns an
+output at large sizes, each child slot going through several passes; the fused nested loop
+(L5) makes it 2.0. A nested walk's analysis still costs 5 to 9 µs a run.
 
 **Left:** `minIndex` (a reduce over `Optional` pairs), folds and scans whose accumulator is a
 tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
@@ -487,6 +540,7 @@ tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
 | --- | --- |
 | Generic (L1) | The reference's examples, in `numeric-loops.md` |
 | Blocks in C (L3, L5) | The generic path, on generated graphs |
+| Fused nested loop (L5) | Models of segments, in `numeric-loops.md` under `eager` |
 | Fused loop (L4, L5) | Blocks in C, on generated graphs, at every ISA level |
 | Planner forms (L6) | The generic path, and the IR for tuples never built |
 | The builtins' replacements (L7) | `numeric-arrays.md`, rewritten as loops with the same answers, JIT off and on |

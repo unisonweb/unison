@@ -277,10 +277,11 @@ walkFor run sink = do
   direct <- case nodeOp sink of
     Write dst _ _ -> do
       readHere <- io (or <$> mapM (pure . P.sameMPrimArr dst) (readArrays run))
-      if readHere then pure Nothing else io (Blocks.directLength depthOf0 lookup0 sink)
+      if readHere then pure Nothing else Just <$> io (Blocks.forWrite depthOf0 lookup0 sink)
     _ -> pure Nothing
+  alone <- (== 1) . length <$> batchFor run sink
   case direct of
-    Just (count, prepared) -> do
+    Just (Just (count, True, prepared)) -> do
       io (modifyIORef' (memo run) (IM.insert (key sink) (scalarSlots (Just (NatVal count)))))
       let final =
             io (Blocks.runPrepared prepared) >>= \case
@@ -289,17 +290,34 @@ walkFor run sink = do
               Nothing -> () <$ evalOp run (nodeOp sink)
       io (modifyIORef' (finals run) (final :))
       pure True
-    Nothing -> walkStaged run sink
+    -- the walk can fail once started, so it is staged: the one
+    -- 'walkStaged' would compile again, when no other result joins it
+    Just (Just (_, False, prepared))
+      | alone ->
+          io (Blocks.runPrepared prepared) >>= \case
+            Just [r] -> True <$ record run sink r
+            _ -> pure False
+      | otherwise -> io (Blocks.dropPrepared prepared) >> walkStaged run sink
+    -- refused, as the same walk staged would be
+    Just Nothing | alone -> pure False
+    _ -> walkStaged run sink
 
-walkStaged :: Run -> Node Val -> M Bool
-walkStaged run sink = do
+-- | The results a staged walk for the given one computes together: it,
+-- and the others over the same space that are ready (not writes).
+batchFor :: Run -> Node Val -> M [Node Val]
+batchFor run sink = do
   done <- io (readIORef (memo run))
   let ready s = not (IM.member (key s) done) && all (\i -> IM.member (key i) done) (scalarInputs run s)
       lengthOf s = [scalarOf (done IM.! key e) | Node _ (Expand e) <- concatMap (graph . id) (children (nodeOp s)), IM.member (key e) done, depths run IM.! key e == 0]
       ours = lengthOf sink
       isWrite s = case nodeOp s of Write {} -> True; _ -> False
-      batch = sink : [s | s <- sinks run, key s /= key sink, not (isWrite s), ready s, lengthOf s == ours]
-      lookupScalar nd = scalarOf <$> IM.lookup (key nd) done
+  pure (sink : [s | s <- sinks run, key s /= key sink, not (isWrite s), ready s, lengthOf s == ours])
+
+walkStaged :: Run -> Node Val -> M Bool
+walkStaged run sink = do
+  done <- io (readIORef (memo run))
+  batch <- batchFor run sink
+  let lookupScalar nd = scalarOf <$> IM.lookup (key nd) done
       depthOf nd = depths run IM.! key nd
   r <- io (Blocks.walk Blocks.Staged depthOf lookupScalar batch)
   r' <- case r of

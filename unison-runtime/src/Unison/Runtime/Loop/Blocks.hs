@@ -24,9 +24,10 @@ module Unison.Runtime.Loop.Blocks
   ( Result (..),
     Mode (..),
     walk,
-    directLength,
+    forWrite,
     Prepared,
     runPrepared,
+    dropPrepared,
     enabled,
     copyInto,
     inPlaceBlock,
@@ -53,6 +54,7 @@ import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, foldLoop, fuse, runFoldLoop, runFused)
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.Nest (fuseNested, runNested)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
@@ -136,14 +138,19 @@ walk :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Va
 walk mode depthOf scalar sinks =
   prepare False mode depthOf scalar sinks >>= \case
     Nothing -> pure Nothing
-    Just (_, p) -> runPrepared p
+    Just (_, _, p) -> runPrepared p
 
--- | A walk compiled and ready to run, holding its scratch until it has.
-newtype Prepared = Prepared (IO (Maybe [Result]))
+-- | A walk compiled and ready to run, holding its scratch until it has
+-- run or is dropped.
+data Prepared = Prepared (IO (Maybe [Result])) (IO ())
 
 -- | Runs a prepared walk (once), then gives back its scratch.
 runPrepared :: Prepared -> IO (Maybe [Result])
-runPrepared (Prepared r) = r
+runPrepared (Prepared r _) = r
+
+-- | Gives back the scratch of a prepared walk that won't run.
+dropPrepared :: Prepared -> IO ()
+dropPrepared (Prepared _ release) = release
 
 -- | How results write: 'Staged', to be done after every node, or
 -- 'Direct', into the destination as the walk goes. A direct write is for
@@ -151,28 +158,31 @@ runPrepared (Prepared r) = r
 data Mode = Staged | Direct
   deriving (Eq)
 
--- | The number of slots a write writes, if a walk of it alone, writing
--- directly, can't fail once its blocks start: every read of the space is
--- a slice, checked before the first block, and no step is checked.
--- The walk comes ready to run, at the end of the run.
-directLength :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> Node Val -> IO (Maybe (Word64, Prepared))
-directLength depthOf scalar sink = prepare True Direct depthOf scalar [sink]
+-- | The walk of a write alone, compiled once: the number of slots it
+-- writes, and whether it writes directly. It does if it can't fail once
+-- its blocks start (every read of the space is a slice, checked before
+-- the first block, and no step is checked), and then it is to run at the
+-- end of the run; otherwise it is staged, as 'walk' would have it.
+forWrite :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> Node Val -> IO (Maybe (Word64, Bool, Prepared))
+forWrite depthOf scalar sink = prepare True Direct depthOf scalar [sink]
 
--- | Compiles a walk; with @safe@, only one that can't fail once started.
--- The number of slots, and the walk.
-prepare :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe (Word64, Prepared))
-prepare safe mode depthOf scalar sinks = do
+-- | Compiles a walk; with @ifSafe@, in the mode given only if it can't
+-- fail once started, and staged otherwise. The number of slots, whether
+-- it is in the mode given, and the walk.
+prepare :: Bool -> Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe (Word64, Bool, Prepared))
+prepare ifSafe mode0 depthOf scalar sinks = do
   frees <- newIORef []
   let release = readIORef frees >>= sequence_
   r <- try (go frees)
   case r of
     Left Refused -> Nothing <$ release
-    Right (n, blocks) ->
-      pure . Just . (n,) . Prepared $ do
-        res <- try blocks `finally` release
-        pure case res of
-          Left Refused -> Nothing
-          Right x -> Just x
+    Right (n, asAsked, blocks) ->
+      let go' = do
+            res <- try blocks `finally` release
+            pure case res of
+              Left Refused -> Nothing
+              Right x -> Just x
+       in pure (Just (n, asAsked, Prepared go' release))
   where
     go frees = do
       -- the nodes of the root space, each once, in topological order
@@ -213,16 +223,23 @@ prepare safe mode depthOf scalar sinks = do
       flds <- Fields <$> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
-                inf <- compileNested flds scalar encode scratch scratchC ctx m i nd >>= \case
+                inf <- compileNested flds depthOf scalar encode scratch scratchC ctx m i nd >>= \case
                   Just inf -> pure inf
                   Nothing -> compile flds scalar encode scratchC dead n m i nd
-                pure (IM.insert (key nd) inf {idesc = Nothing, itarget = Nothing, iiota = False} m)
+                -- a read at the parent's number plus the child index is a
+                -- slice of the array under each parent, to the fused loop
+                desc <- segSlice depthOf scalar m nd <&> \case
+                  Just d -> Just d
+                  Nothing -> idesc inf
+                pure (IM.insert (key nd) inf {idesc = desc, itarget = Nothing, iiota = False} m)
             | otherwise = (\inf -> IM.insert (key nd) inf m) <$> compile flds scalar encode scratch dead n m i nd
           isNestedReduce nd = case nodeOp nd of
             Reduce _ _ x -> depthOf x == 2
             Fold _ _ x -> depthOf x == 2
             _ -> False
       info <- foldM compileNode IM.empty (zip [0 ..] roots)
+      let asAsked = not ifSafe || all (isafe . (info IM.!) . key) roots
+          mode = if asAsked then mode0 else Staged
       noDeps <- readIORef (fNoDeps flds)
       -- only the passes whose values something reads: a read at an offset
       -- reads no index
@@ -256,8 +273,6 @@ prepare safe mode depthOf scalar sinks = do
           passes = [(iidx inf, depthOf nd == 2, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
       nslots <- readIORef (fNext flds)
       vs <- newArray (max 1 nslots) (BV dead 0 Nothing)
-      when safe $
-        unless (all (isafe . (info IM.!) . key) roots) refuse
       -- under the JIT, the passes as one loop, storing only what the
       -- results read (Unison.Runtime.Loop.Fuse)
       let targets = IS.fromList [key c | sk@(Node _ (Write _ _ c)) <- sinks, retargeted sk]
@@ -274,6 +289,8 @@ prepare safe mode depthOf scalar sinks = do
             ZipWith {} -> True
             Filter {} -> True
             Read {} -> not (islice (info IM.! key nd))
+            Reduce {} -> True
+            Fold {} -> True
             _ -> False
       jit <- fusedAvailable
       fused <- case traverse (idesc . (info IM.!) . key) fnodes of
@@ -285,7 +302,12 @@ prepare safe mode depthOf scalar sinks = do
           let exports =
                 [ToScratch (pos c) v mm | (c, v, mm) <- scratchOut]
                   ++ [ToArray (pos c) dst off | sk@(Node _ (Write dst off c)) <- sinks, retargeted sk]
-          fmap (,scratchOut) <$> fuse (map ($ pos) mk) exports
+          -- the loop over a block: the slots it did, or -1
+          loop <-
+            if nested
+              then fmap runNested <$> fuseNested (map ($ pos) mk) exports
+              else fmap (\f base m -> (\ok -> if ok then m else -1) <$> runFused f base m) <$> fuse (map ($ pos) mk) exports
+          pure ((,scratchOut) <$> loop)
         _ -> pure Nothing
       consumers <- forM sinks \sk -> case fused of
         Just _ | retargeted sk -> do
@@ -301,31 +323,36 @@ prepare safe mode depthOf scalar sinks = do
             _ -> refuse
           pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
         _ -> consumer flds mode (retargeted sk) encode scratch n parentHole info sk
+      -- the slots of the block it did: all, but for a fused loop over
+      -- long segments, which stops at a multiple of 128
       let run' vs' base m = case fused of
-            Nothing -> forM_ passes \(i, child, p) -> do
-              -- a pass of the child space runs over its slots under the block
-              m' <- if child then readIORef (ctxT ctx) else pure m
-              writeArray vs' i =<< p vs' base m'
+            Nothing -> do
+              forM_ passes \(i, child, p) -> do
+                -- a pass of the child space runs over its slots under the block
+                m' <- if child then readIORef (ctxT ctx) else pure m
+                writeArray vs' i =<< p vs' base m'
+              pure m
             Just (f, outs) -> do
-              ok <- runFused f base m
-              unless ok refuse
+              done <- f base m
+              unless (done > 0 || m == 0) refuse
               forM_ outs \(c, v, mm) -> writeArray vs' (iidx (info IM.! key c)) (BV v 0 mm)
-              forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base m
+              forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base done
+              pure done
       -- a fused loop that only writes arrays in place keeps nothing per
       -- block, so its blocks are as long as a foreign call should be
       let inPlace = case fused of
             Just (_, []) -> null views && all retargeted sinks
             _ -> False
           stride = if inPlace then inPlaceBlock else wb
-      pure . (fromIntegral n,) $ do
+      pure . (fromIntegral n,asAsked,) $ do
           let block base
                 | base >= n = pure ()
                 | otherwise = do
                     let m = min stride (n - base)
                     writeIORef (ctxM ctx) m
-                    run' vs base m
-                    forM_ consumers \(Consumer step _) -> step vs base m
-                    block (base + stride)
+                    done <- run' vs base m
+                    forM_ consumers \(Consumer step _) -> step vs base done
+                    block (base + done)
           block 0
           forM consumers \(Consumer _ fin) -> fin
 
@@ -636,6 +663,7 @@ childCap = 65536
 -- child slots).
 compileNested ::
   Fields ->
+  (Node Val -> Int) ->
   (Node Val -> Maybe (Maybe Val)) ->
   (Lam -> IO Encoded) ->
   (Kind -> IO MPrimArr) ->
@@ -645,7 +673,7 @@ compileNested ::
   Int ->
   Node Val ->
   IO (Maybe Info)
-compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) = case op of
+compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node _ op) = case op of
   -- the child space: a segment under each parent holding a length
   Expand x -> do
     out <- scratchC Nats
@@ -659,17 +687,18 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
           writeIORef (ctxT ctx) t
           writeIORef (ctxMask ctx) lm
           pure (BV out 0 Nothing)
-    pure (Just (info0 pass False (Just natTypeTag) True))
+    -- (not safe: the block's segments may be more than its scratch holds)
+    pure (Just (info0 pass False (Just natTypeTag) False) {idesc = Just \pos -> DExpand (pos x)})
   Index _ -> do
     out <- scratchC Nats
     let pass _ _ _ = do
           m <- readIORef (ctxM ctx)
           _ <- c_seg_iota (arrOf out) (arrOf (ctxLens ctx)) (i64 m)
           pure (BV out 0 Nothing)
-    pure (Just (info0 pass False (Just natTypeTag) True))
+    pure (Just (info0 pass False (Just natTypeTag) True) {idesc = Just (const DChildIota)})
   -- each child slot gets its parent's value
   -- from the scalar space, as a spread
-  Broadcast p c | not (IM.member (key p) info) -> compileNested flds scalar encode scratch scratchC ctx info idx (Node 0 (Spread p c))
+  Broadcast p c | not (IM.member (key p) info) -> compileNested flds depthOf scalar encode scratch scratchC ctx info idx (Node 0 (Spread p c))
   Broadcast p c -> do
     out <- scratchC Nats
     mk <- scratchC Bits
@@ -682,15 +711,15 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
             (Nothing, Nothing) -> pure Nothing
             _ -> Just mk <$ c_seg_mask (arrOf mk) (maskOf pm) (maskOf cm) (arrOf (ctxLens ctx)) (i64 m)
           pure (BV out 0 mask)
-    pure (Just (info0 pass (iholes (get p) || iholes (get c)) (itag (get p)) True))
+    pure (Just (info0 pass (iholes (get p) || iholes (get c)) (itag (get p)) True) {idesc = if depthOf p == 1 then Just \pos -> DBroadcast (pos p) (pos c) else Nothing})
   Spread s t -> case scalar s of
     Just Nothing -> do
       dead <- P.new Bits childCap
-      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing True))
+      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing True) {idesc = Just \pos -> DSpread Nothing (pos t)})
     Just (Just v) | Just (w, tag) <- unboxed v -> do
       out <- scratchC Nats
       P.fill out 0 childCap w
-      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes (get t)) (Just tag) True))
+      pure (Just (info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes (get t)) (Just tag) True) {idesc = Just \pos -> DSpread (Just w) (pos t)})
     _ -> refuse
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
@@ -709,7 +738,7 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
     pure (Just (info0 pass (iholes (get x)) (Just ztag) True))
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok) <- planned f
+    (e, ok, _) <- planned f
     out <- scratchC Nats
     parents <- scratch Nats
     let pass vs _ _ = do
@@ -723,7 +752,7 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
   -- each segment back into its parent's slot
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok) <- planned f
+    (e, ok, l) <- planned f
     sel <- scratchC Nats
     out <- scratch Nats
     let pass vs _ _ = do
@@ -734,7 +763,7 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
           r <- c_seg_reduce (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf sel) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out)
           when (r == 0) refuse
           BV out 0 <$> readIORef (ctxMask ctx)
-    pure (Just (info0 pass True (Just ztag) ok))
+    pure (Just (info0 pass True (Just ztag) ok) {idesc = Just \pos -> DReduce zw (lamInfo l) (lamCaps l) (pos x)})
   Fold z f x
     | Just (zw, ztag) <- unboxed z ->
         recognizeConvolve (\nd -> maybe False iiota (IM.lookup (key nd) info)) x f >>= \case
@@ -777,13 +806,47 @@ compileNested flds scalar encode scratch scratchC ctx info idx nd0@(Node _ op) =
               _ -> refuse
             when (r == 0) refuse
             BV out 0 <$> readIORef (ctxMask ctx)
-      pure (info0 pass True (Just ztag) ok)
+      pure (info0 pass True (Just ztag) ok) {idesc = case xf of [_] -> Just \pos -> DFold zw (lamInfo l) (lamCaps l) (pos x); _ -> Nothing}
     info0 pass holes tag safe = Info pass holes tag False safe idx Nothing False Nothing
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f
       when (planBits (lamPlan l)) refuse
       e <- encode l
-      pure (e, not (planChecked (lamPlan l)))
+      pure (e, not (planChecked (lamPlan l)), l)
+
+-- | A read of the child space at a number plus the child index, plus a
+-- parent's value if it has one (a node of the root space without holes,
+-- or a scalar): what the fused loop reads as a slice of the array under
+-- each parent, checked once a parent.
+segSlice :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> IM.IntMap Info -> Node Val -> IO (Maybe ((Node Val -> Int) -> Desc))
+segSlice depthOf scalar info nd = case nodeOp nd of
+  Read arr x | depthOf nd == 2 -> do
+    k <- P.kind arr
+    size <- fromIntegral <$> P.size arr
+    let slice c mp = Just \pos -> DSegSlice arr size c (pos <$> mp)
+        iota j = depthOf j == 2 && case nodeOp j of
+          Expand _ -> True
+          Index _ -> True
+          _ -> False
+        -- a parent's value over the segments: the number, or the node
+        parent p = case nodeOp p of
+          Broadcast q _
+            | depthOf q == 1, Just qi <- IM.lookup (key q) info, not (iholes qi) -> Just (0, Just q)
+            | depthOf q == 0, Just (Just v) <- scalar q, Just (w, _) <- unboxed v -> Just (w, Nothing)
+          Spread q _ | Just (Just v) <- scalar q, Just (w, _) <- unboxed v -> Just (w, Nothing)
+          _ -> Nothing
+    if k == Bits
+      then pure Nothing
+      else case nodeOp x of
+        _ | iota x -> pure (slice 0 Nothing)
+        Map f j | iota j -> (>>= lamAddConst) <$> lambda 1 f <&> (>>= \c -> slice c Nothing)
+        ZipWith f a b
+          | iota b, Just (w, mp) <- parent a -> sum2 f w mp slice
+          | iota a, Just (w, mp) <- parent b -> sum2 f w mp slice
+        _ -> pure Nothing
+  _ -> pure Nothing
+  where
+    sum2 f w mp slice = (>>= lamSum2) <$> lambda 2 f <&> (>>= \c -> slice (c + w) mp)
 
 -- | The walk Loop.convolve builds, below a fold: the fold's plan (of
 -- the accumulator, a tap and an input), the kernel and its offset and

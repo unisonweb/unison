@@ -21,6 +21,8 @@ module Unison.Runtime.Loop.Fuse
     FoldLoop,
     foldLoop,
     runFoldLoop,
+    maxArrays,
+    dummy,
   )
 where
 
@@ -56,6 +58,25 @@ data Desc
     DFilter PlanInfo [Word64] Int
   | -- | the scalar's value (Nothing: a hole), over the node's slots
     DSpread (Maybe Word64) Int
+  | -- The rest are of a walk with a child space, which
+    -- "Unison.Runtime.Loop.Nest" compiles.
+
+    -- | the child space's index: a segment of slots under each parent, as
+    -- long as the number the parent node holds (none under a hole)
+    DExpand Int
+  | -- | the child space's index again
+    DChildIota
+  | -- | a parent node's value over its segment, with the holes of a node
+    -- of the child space
+    DBroadcast Int Int
+  | -- | the array (and its size) read at a number, plus the parent node's
+    -- value (which has no holes) if there is one, plus the child index
+    DSegSlice MPrimArr Word64 Word64 (Maybe Int)
+  | -- | each segment of a child node reduced into its parent's slot, from
+    -- z, by a plan with its captured values, in reduce's order
+    DReduce Word64 PlanInfo [Word64] Int
+  | -- | each segment folded from the left, skipping holes
+    DFold Word64 PlanInfo [Word64] Int
 
 -- | A value the loop stores: the node, and where. Into scratch (a pinned
 -- array, from the block's first slot; its mask, if the node has holes,
@@ -95,9 +116,16 @@ fuse descs exports
       DFilter {} -> True
       DSpread Nothing _ -> True
       DSpread (Just _) x -> hs !! x
+      _ -> False
     planOk = \case
       DPlan p _ _ -> piFusable p
       DFilter p _ _ -> piFusable p
+      DExpand {} -> False
+      DChildIota -> False
+      DBroadcast {} -> False
+      DSegSlice {} -> False
+      DReduce {} -> False
+      DFold {} -> False
       _ -> True
     -- the user's arrays: the loop's arguments
     arrays =
@@ -115,6 +143,7 @@ fuse descs exports
             DPlan p caps _ -> caps ++ piNums p
             DFilter p caps _ -> caps ++ piNums p
             DSpread v _ -> [fromMaybe 0 v]
+            _ -> []
           perNode = map nodeWords descs
           perExport = map exportWords exports
           exportWords = \case
@@ -139,6 +168,7 @@ fuse descs exports
       DPlan p caps xs -> [4, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ planKey p
       DFilter p caps x -> [5, fromIntegral (length caps), fromIntegral x] ++ planKey p
       DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
+      _ -> []
     planKey p = [piId p]
     exportKey = \case
       ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
@@ -310,6 +340,7 @@ fuse descs exports
                   loadK 0
                     ++ splat (slot 0) me
                     ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+                _ -> []
         exportIR vec j e =
           let p = if vec then "v" else "s"
               ty = if vec then "<8 x i64>" else "i64"

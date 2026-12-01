@@ -1225,6 +1225,132 @@ The seeds whose nested pipelines disagree with their models: none.
           Right []
 ```
 
+## Long segments
+
+Segments up to 300 slots long, on both sides of `reduce`'s vectors of 8 and rounds of 128,
+each a window of an array: a read at the parent's number plus the child index. The windows
+are reduced and folded as they are and with some slots filtered out, under parents that are
+all present (even seeds) or filtered themselves (odd ones), and each result must equal its
+model.
+
+``` unison :hide
+windows : Nat -> Boolean
+windows seed = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000) (List.range 0 700)
+  arr = nats xs
+  n = 150
+  len i = Nat.mod (i * 37 + seed) 300
+  start i = Nat.mod (i * 11) 50
+  present i = (Nat.eq (Nat.mod seed 2) 0) || (Nat.lt (Nat.mod i 5) 3)
+  keep x = Nat.neq (Nat.mod x 3) 0
+  i = if Nat.eq (Nat.mod seed 2) 0 then Loop.range n else Loop.filter (x -> Nat.lt (Nat.mod x 5) 3) (Loop.range n)
+  j = Loop.expand (Loop.map len i)
+  vs = Loop.read arr (Loop.zipWith (s t -> s + t + 3) (Loop.broadcast (Loop.map start i) j) j)
+  kept = Loop.filter keep vs
+  sums = Loop.reduce 0 (Nat.+) vs
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  segs = List.map (p -> List.map (t -> List.at! (start p + t + 3) xs) (List.range 0 (len p)))
+           (List.foldLeft (acc p -> if present p then acc :+ p else acc) [] (List.range 0 n))
+  (run (Loop.reduce 7 mix vs) Universal.== List.map (reduceModel 7 mix) segs)
+    && (run (Loop.fold 1 mix vs) Universal.== List.map (List.foldLeft mix 1) segs)
+    && (run (Loop.reduce 7 mix kept) Universal.== List.map (seg -> reduceModel 7 mix (List.map (x -> if keep x then x else 7) seg)) segs)
+    && (run (Loop.fold 1 mix kept) Universal.== List.map (List.foldLeft (acc x -> if keep x then mix acc x else acc) 1) segs)
+    && Nat.eq (Loop.run (Loop.reduce 0 (Nat.+) sums)) (List.foldLeft (Nat.+) 0 (List.map (List.foldLeft (Nat.+) 0) segs))
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 4)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 4)
+          ⧩
+          Right []
+```
+
+Windows of floats summed: the bits of `numeric.md`'s order, at lengths on both sides of the
+vectors and the rounds.
+
+``` unison
+> try do Scope.run do
+    xs = List.map (i -> Nat.toFloat (Nat.mod (i Nat.* 7919) 1000) Float./ 7.0) (List.range 0 1100)
+    a = floats xs
+    lengths = [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1000]
+    lens = nats lengths
+    i = Loop.range (List.size lengths)
+    j = Loop.expand (Loop.read lens i)
+    vs = Loop.read a (Loop.zipWith (Nat.+) (Loop.broadcast i j) j)
+    sums = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.reduce -0.0 (Float.+) vs)))
+    model = List.map (p -> reduceModel -0.0 (Float.+) (List.take (List.at! p lengths) (List.drop p xs))) (List.range 0 (List.size lengths))
+    List.map Float.toRepresentation sums Universal.== List.map Float.toRepresentation model
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
+More slots than one call of a compiled loop takes (1,200 windows of 500), written into an
+array and summed; then a window that runs past the end of its array, which fails as a read
+there does, and writes nothing.
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    xs = List.map (i -> Nat.mod (i * 7919) 1000) (List.range 0 1700)
+    a = nats xs
+    dst = MutablePrimitiveArray.Nats.new 1200
+    i = Loop.range 1200
+    j = Loop.expand (Loop.map (_ -> 500) i)
+    sums = Loop.reduce 0 (Nat.+) (Loop.read a (Loop.zipWith (Nat.+) (Loop.broadcast i j) j))
+    total = Loop.run (Loop.reduce 0 (Nat.+) sums)
+    written = Loop.run (Loop.write dst 0 sums)
+    first = List.foldLeft (Nat.+) 0 (List.take 500 xs)
+    step acc p = match acc with
+      (s, out) ->
+        s' = s + List.at! (p + 500) xs Nat.- List.at! p xs
+        (s', out :+ s')
+    model = at2 (List.foldLeft step (first, [first]) (List.range 0 1199))
+    (written, MutablePrimitiveArray.toList dst Universal.== model, Nat.eq total (List.foldLeft (Nat.+) 0 model))
+> try do Scope.run do
+    a = nats (List.range 0 100)
+    dst = MutablePrimitiveArray.Nats.new 60
+    i = Loop.range 60
+    j = Loop.expand (Loop.map (_ -> 50) i)
+    sums = Loop.reduce 0 (Nat.+) (Loop.read a (Loop.zipWith (Nat.+) (Loop.broadcast i j) j))
+    r = try do Loop.run (Loop.write dst 0 sums)
+    (r, MutablePrimitiveArray.toList dst Universal.== List.map (_ -> 0) (List.range 0 60))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right (1200, true, true)
+
+    18 | > try do Scope.run do
+           ⧩
+           Right
+             (Left "Loop.read: array index out of bounds", true)
+```
+
 ## The short way
 
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a
