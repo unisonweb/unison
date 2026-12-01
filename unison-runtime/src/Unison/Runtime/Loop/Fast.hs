@@ -20,7 +20,7 @@
 -- destination the run reads, and a loop the JIT hasn't compiled yet.
 module Unison.Runtime.Loop.Fast (fastRun) where
 
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..))
 import Data.IORef
@@ -31,18 +31,48 @@ import Unison.Runtime.Loop.Graph
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Kernels (kernelReduce, kernelScan)
-import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, lambda, lambdaShaped, planBits, planChecked)
-import Unison.Runtime.Stack (Val (..), pattern NatVal, pattern UnboxedTypeTag)
+import Unison.Runtime.PrimArray.Kernels (kernelFilter, kernelReduce, kernelScan)
+import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, lamConst, lambda, lambdaFilter, lambdaMap, lambdaShaped, planBits, planChecked)
+import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
 
--- | The run's result, if the graph is the one shape this handles and its
--- loop is ready.
-fastRun :: Node Val -> IO (Maybe Val)
-fastRun (Node _ (Write dst off x))
-  | Blocks.enabled = runMaybeT (writeOf dst off x)
-fastRun (Node _ (Reduce z f x))
-  | Blocks.enabled = runMaybeT (reduceOf z f x)
-fastRun _ = pure Nothing
+-- | The run's result (or the step that gets it), if the graph is one of
+-- the shapes this handles and its loop is ready. @general@ is the general
+-- path, for a result that turns out not to be as expected after a step.
+fastRun :: IO (Step Val) -> Node Val -> IO (Maybe (Step Val))
+fastRun general (Node _ op)
+  | Blocks.enabled = case op of
+      Write dst off x -> fmap Done <$> runMaybeT (writeOf dst off x)
+      Reduce z f x -> fmap Done <$> runMaybeT (reduceOf z f x)
+      Collect new x -> runMaybeT (collectOf general new x)
+      _ -> pure Nothing
+fastRun _ _ = pure Nothing
+
+-- | A collect of a filtered slice: the builtin @filter@'s kernel or loop
+-- into a buffer, then the new array, made by the constructor (a step).
+collectOf :: IO (Step Val) -> Val -> Node Val -> MaybeT IO (Step Val)
+collectOf general new (Node _ (Filter p (Node _ (Read arr ix)))) = do
+  st <- lift (newIORef (St [] [] 0 Nothing []))
+  (c, n) <- slice st arr ix
+  when (n > filterMost) give
+  k <- lift (P.kind arr)
+  buf <- lift (P.newUninit k n)
+  count <- filterTo p buf 0 arr c n
+  pure . Call new [NatVal (fromIntegral count)] $ \case
+    BoxedVal b | Just a <- maybeUnwrapBuiltin b -> do
+      ka <- P.kind a
+      size <- P.size a
+      if ka == k && size >= count
+        then Done (BoxedVal (wrapBuiltin a)) <$ Blocks.copyInto a buf count
+        else general
+    _ -> general
+collectOf _ _ _ = give
+
+-- | The slice's elements that pass, packed from the offset: their number.
+filterTo :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MaybeT IO Int
+filterTo p dst d src s n =
+  lift (kernelFilter p dst d src s n) >>= \case
+    Just k -> pure (fromIntegral k)
+    Nothing -> MaybeT (lambdaFilter p dst d src s n)
 
 -- | A reduce of an array's slice by a function with a kernel: the kernel
 -- the builtin @reduce@ runs, which combines in the same order.
@@ -52,7 +82,33 @@ reduceOf z@(Val _ ztag@(UnboxedTypeTag _)) f (Node _ (Read arr ix)) = do
   (c, n) <- slice st arr ix
   w <- MaybeT (kernelReduce z f arr c n)
   pure (Val (fromIntegral w) ztag)
+-- a filtered slice, mapped, reduced: the builtins' way, each a kernel or
+-- a compiled loop over a buffer of the elements that passed
+reduceOf z@(Val _ ztag@(UnboxedTypeTag _)) f x
+  | (gs, Node _ (Filter p (Node _ (Read arr ix)))) <- maps [] x = do
+      st <- lift (newIORef (St [] [] 0 Nothing []))
+      (c, n) <- slice st arr ix
+      when (n > filterMost) give
+      k <- lift (P.kind arr)
+      buf <- lift (P.newUninit k n)
+      count <- filterTo p buf 0 arr c n
+      when (count > 0) $ forM_ gs \g -> do
+        done <- lift (lambdaMap g buf 0 buf 0 count)
+        unless (done == count) give
+      w <- MaybeT (kernelReduce z f buf 0 count)
+      pure (Val (fromIntegral w) ztag)
+  where
+    -- the maps over a node, innermost first
+    maps acc (Node _ (Map g y)) = maps (g : acc) y
+    maps acc y = (acc, y)
 reduceOf _ _ _ = give
+
+-- | The most slots the builtins' way of filtering is used for: it makes
+-- the mask of every slot before it packs any, which past the caches is
+-- slower than the walk's blocks (at 10 million floats, 548 ps a slot
+-- against 407).
+filterMost :: Int
+filterMost = 1048576
 
 -- | A read at the space's indices plus a number, as a slice in bounds: its
 -- offset and length.
@@ -91,6 +147,20 @@ writeOf dst off (Node _ (Scan z f (Node _ (Read arr ix)))) = do
   ok <- lift (kernelScan z f dst o arr c n)
   unless ok give
   pure (NatVal (fromIntegral n))
+-- the slots of a filtered slice that pass, packed (the reference's
+-- @compact@: a child slot under each): the builtin @filter@. With room for
+-- every slot, as the builtin asks, no write can fail.
+writeOf dst off (Node _ (Broadcast l (Node _ (Expand (Node _ (Map one l'))))))
+  | nodeId l == nodeId l',
+    Filter p (Node _ (Read arr ix)) <- nodeOp l = do
+      k1 <- MaybeT (lambda 1 one)
+      unless (lamConst k1 == Just 1) give
+      st <- lift (newIORef (St [] [] 0 Nothing []))
+      (c, n) <- slice st arr ix
+      when (n > filterMost) give
+      o <- destination dst off n
+      when (P.sameMPrimArr dst arr) give
+      NatVal . fromIntegral <$> filterTo p dst o arr c n
 writeOf dst off x = do
   -- a write of an array as it is has nothing to fuse
   unless (computes x) give

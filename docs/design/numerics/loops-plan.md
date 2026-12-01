@@ -97,8 +97,28 @@ are superseded.
   builtin / loop, was): map 931 / 1,023 (2,666), zipWith 988 / 1,210 (3,339), reduce
   `Float.+` 259 / 356 (1,156), scan `Float.+` 400 / 608 (1,425). What is left of the
   difference is `Loop.run` itself (0.3 µs) and building the nodes (0.1 µs each).
-- **Per run, still open:** filter (into a new array 997 / 2,419; filter, map, reduce
-  1,836 / 3,782), and reduce by a lambda (1,437), which go the general way.
+- **Filter the short way too** (2026-12-01): a filtered slice packed into an array (the
+  reference's `compact`), collected into a new one, or mapped and reduced, by the builtin
+  `filter`'s kernel or compiled loop into a buffer, up to 2^20 slots (past the caches the
+  walk's blocks are faster: the builtins' way makes the mask of every slot before packing
+  any). With it (ps per element, builtin / loop):
+
+  | | 1,000 | 100,000 | 10 million |
+  | --- | --- | --- | --- |
+  | reduce `Float.+` | 257 / 351 | 57 / 56 | 81 / 80 |
+  | map | 922 / 1,019 | 125 / 122 | 129 / 130 |
+  | zipWith | 980 / 1,208 | 180 / 182 | 179 / 180 |
+  | scan `Float.+` | 394 / 601 | 193 / 199 | 195 / 195 |
+  | filter (the loop collects a new array) | 974 / 1,339 | 300 / 321 | 533 / 394 |
+  | filter, map, reduce | 1,778 / 1,730 | 313 / 326 | 555 / 509 |
+
+  What is left at 1,000 elements is fixed per run: `Loop.run` itself (0.3 µs) and building
+  each node (0.1 µs).
+- **A write out of bounds, found on the way** (2026-12-01): a write that a fused loop made
+  straight into its destination was not checked against the destination's bounds (the
+  check was in the consumer the fused loop replaces), so under the JIT a mapped loop
+  written past an array's end overran it. Fixed in `prepare`; the short way's failure
+  cases in `numeric-loops.md` are the test (they crashed under `eager`).
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.

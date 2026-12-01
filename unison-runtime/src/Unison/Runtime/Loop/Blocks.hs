@@ -287,7 +287,18 @@ prepare safe mode depthOf scalar sinks = do
           fmap (,scratchOut) <$> fuse (map ($ pos) mk) exports
         _ -> pure Nothing
       consumers <- forM sinks \sk -> case fused of
-        Just _ | retargeted sk -> pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
+        Just _ | retargeted sk -> do
+          -- the loop writes the destination itself: its bounds, as
+          -- 'consumer' checks them for the passes
+          case nodeOp sk of
+            Write dst off _ -> do
+              k <- P.kind dst
+              when (k == Bits) refuse
+              size <- P.size dst
+              let o = fromIntegral off :: Int
+              unless (o >= 0 && o <= size && n <= size - o) refuse
+            _ -> refuse
+          pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
         _ -> consumer flds mode (retargeted sk) encode scratch n parentHole info sk
       let run' vs' base m = case fused of
             Nothing -> forM_ passes \(i, child, p) -> do
@@ -868,7 +879,8 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
     when (k == Bits) refuse
     size <- P.size dst
     let o = fromIntegral off
-    unless (o <= size && n <= size - o) refuse
+    -- (an offset past 2^63 comes out negative)
+    unless (o >= 0 && o <= size && n <= size - o) refuse
     case mode of
       Direct
         | retarget,

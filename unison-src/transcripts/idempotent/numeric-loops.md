@@ -1224,3 +1224,102 @@ The seeds whose nested pipelines disagree with their models: none.
           ⧩
           Right []
 ```
+
+## The short way
+
+A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a
+builtin, or a filter of a slice (packed into an array, collected, or mapped and reduced)
+doesn't go through the walk: `Unison.Runtime.Loop.Fast` reads the loop off the graph. Each
+against its model, at every length to 70 with offsets into the arrays, and then what it
+leaves to the general path: a slice or a destination out of bounds, and a destination the
+run reads.
+
+``` unison
+short : Nat -> Boolean
+short n = match try do Scope.run do
+    use Nat + *
+    xs = List.map (i -> mix i n) (List.range 0 (n + 5))
+    ys = List.map (i -> mix n i) (List.range 0 (n + 5))
+    a = nats xs
+    b = nats ys
+    from k zs = List.take n (List.drop k zs)
+    keep = List.foldLeft (acc x -> if p x then acc :+ x else acc) []
+    f x = x * 3 + 1
+    g x y = x * 7 + y
+    p x = Nat.eq (Nat.mod x 3) 0
+    d1 = Nats.new (n + 3)
+    k1 = Loop.run (Loop.write d1 2 (Loop.map f (Loop.fromArray a 3 n)))
+    d2 = Nats.new (n + 1)
+    k2 = Loop.run (Loop.write d2 1 (Loop.zipWith g (Loop.map f (Loop.fromArray a 5 n)) (Loop.fromArray b 2 n)))
+    sum = Loop.run (Loop.reduce 0 (Nat.+) (Loop.fromArray a 1 n))
+    d3 = Nats.new n
+    k3 = Loop.run (Loop.write d3 0 (Loop.scan 0 (Nat.+) (Loop.fromArray a 2 n)))
+    d4 = Nats.new (n + 1)
+    k4 = Loop.run (Loop.write d4 1 (Loop.compact (Loop.filter p (Loop.fromArray a 4 n))))
+    c5 = Loop.run (Loop.collect Nats.new (Loop.filter p (Loop.fromArray a 0 n)))
+    r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.map f (Loop.filter p (Loop.fromArray a 2 n))))
+    -- the destination is an input: every read comes first
+    k7 = Loop.run (Loop.write a 1 (Loop.map f (Loop.fromArray a 0 n)))
+    Nat.eq k1 n
+      && (from 2 (MutablePrimitiveArray.toList d1) Universal.== List.map f (from 3 xs))
+      && Nat.eq k2 n
+      && (from 1 (MutablePrimitiveArray.toList d2) Universal.== List.zipWith g (List.map f (from 5 xs)) (from 2 ys))
+      && Nat.eq sum (List.foldLeft (Nat.+) 0 (from 1 xs))
+      && Nat.eq k3 n
+      && (MutablePrimitiveArray.toList d3 Universal.== scanModel 0 (Nat.+) (from 2 xs))
+      && Nat.eq k4 (List.size (keep (from 4 xs)))
+      && (List.take k4 (List.drop 1 (MutablePrimitiveArray.toList d4)) Universal.== keep (from 4 xs))
+      && (MutablePrimitiveArray.toList c5 Universal.== keep (from 0 xs))
+      && Nat.eq r6 (List.foldLeft (Nat.+) 0 (List.map f (keep (from 2 xs))))
+      && Nat.eq k7 n
+      && (from 1 (MutablePrimitiveArray.toList a) Universal.== List.map f (from 0 xs))
+  with
+    Right ok -> ok
+    Left _ -> false
+
+> try do List.foldLeft (bad n -> if short n then bad else bad :+ n) [] (List.range 0 71)
+> try do Scope.run do
+    a = nats [1, 2, 3, 4]
+    d = Nats.new 4
+    [ try do Loop.run (Loop.write d 0 (Loop.map (x -> x Nat.+ 1) (Loop.fromArray a 2 3))),
+      try do Loop.run (Loop.write d 2 (Loop.map (x -> x Nat.+ 1) (Loop.fromArray a 0 3))),
+      try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fromArray a 3 2)),
+      try do Loop.run (Loop.write d 0 (Loop.scan 0 (Nat.+) (Loop.fromArray a 1 4))),
+      try do Loop.run (Loop.write d 0 (Loop.compact (Loop.filter (x -> Nat.gt x 1) (Loop.fromArray a 2 3)))),
+      try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.map (x -> x Nat.+ 1) (Loop.filter (x -> Nat.gt x 1) (Loop.fromArray a 4 1)))),
+      Right (List.size (MutablePrimitiveArray.toList d)) ]
+> try do Scope.run do
+    a = nats [5, 1, 6, 2]
+    d = Nats.new 2
+    -- more slots than the destination holds, fewer that pass: the write fits
+    k = Loop.run (Loop.write d 0 (Loop.compact (Loop.filter (x -> Nat.gt x 4) (Loop.fromArray a 0 4))))
+    (k, MutablePrimitiveArray.toList d)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + short : Nat -> Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    43 | > try do List.foldLeft (bad n -> if short n then bad else bad :+ n) [] (List.range 0 71)
+           ⧩
+           Right []
+
+    44 | > try do Scope.run do
+           ⧩
+           Right
+             [ Left "Loop.read: array index out of bounds"
+             , Left "Loop.write: array index out of bounds"
+             , Left "Loop.read: array index out of bounds"
+             , Left "Loop.read: array index out of bounds"
+             , Left "Loop.read: array index out of bounds"
+             , Left "Loop.read: array index out of bounds"
+             , Right 4
+             ]
+
+    54 | > try do Scope.run do
+           ⧩
+           Right (2, [5, 6])
+```
