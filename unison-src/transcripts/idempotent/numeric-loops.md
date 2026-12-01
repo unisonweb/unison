@@ -865,6 +865,53 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
           Right true
 ```
 
+## Scans by any function
+
+`scan` by a function that isn't one of the sums with a loop of their own, in `numeric.md`'s
+order (the model above): by `mix`, for which every order gives a different answer, over an
+array at every length to 70 and on both sides of the blocks, with a captured number, and
+over a filtered loop (a hole takes the starting value, and stays a hole).
+
+``` unison :hide
+scanned : Nat -> Boolean
+scanned n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  arr = nats xs
+  src = Loop.fromArray arr 0 n
+  k = n + 3
+  f a b = mix a b + k
+  keep x = Nat.neq (Nat.mod x 3) 0
+  d = MutablePrimitiveArray.Nats.new n
+  c = Loop.run (Loop.write d 0 (Loop.scan 7 mix src))
+  withK = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 f src)))
+  holes = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 mix (Loop.filter keep src))))
+  sm = scanModel 7 mix (List.map (x -> if keep x then x else 7) xs)
+  mholes = List.foldLeft (acc i -> if keep (List.at! i xs) then acc :+ List.at! i sm else acc) [] (List.range 0 n)
+  (MutablePrimitiveArray.toList d Universal.== scanModel 7 mix xs)
+    && Nat.eq c n
+    && (withK Universal.== scanModel 7 f xs)
+    && (holes Universal.== mholes)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097, 9000])
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097, 9000])
+          ⧩
+          Right []
+```
+
 ## Random pipelines
 
 Pipelines over a root space chosen at random, each built together with a model of its slots
@@ -1586,6 +1633,42 @@ run and writing nothing; then the destination as the array read, which is anothe
     19 | > try do Scope.run do
            ⧩
            Right true
+```
+
+## Maps in place
+
+A loop written into an array it reads at the same slots (a map in place, a zip with
+another array) runs straight into the array; read at other slots (shifted by one), every
+read still comes before any write.
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 (n + 1))
+      ys = List.map (i -> i * 3) (List.range 0 (n + 1))
+      a = nats xs
+      b = nats ys
+      c1 = Loop.run (Loop.write a 0 (Loop.map (x -> x * 2 + 1) (Loop.fromArray a 0 n)))
+      m1 = List.map (x -> x * 2 + 1) (List.take n xs) List.++ List.drop n xs
+      r1 = MutablePrimitiveArray.toList a Universal.== m1
+      c2 = Loop.run (Loop.write a 0 (Loop.zipWith (x y -> x + y) (Loop.fromArray a 0 n) (Loop.fromArray b 0 n)))
+      m2 = List.map (i -> List.at! i m1 + List.at! i ys) (List.range 0 n) List.++ List.drop n m1
+      r2 = MutablePrimitiveArray.toList a Universal.== m2
+      c3 = Loop.run (Loop.write a 0 (Loop.map (x -> x + 5) (Loop.fromArray a 1 n)))
+      m3 = List.map (i -> List.at! (i + 1) m2 + 5) (List.range 0 n) List.++ List.drop n m2
+      r1 && r2 && (MutablePrimitiveArray.toList a Universal.== m3) && ((c1, c2, c3) Universal.== (n, n, n))
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right true
 ```
 
 ## Scatters of computed indices and values

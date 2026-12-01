@@ -26,6 +26,9 @@ module Unison.Runtime.Loop.Fuse
     FoldLoop,
     foldLoop,
     runFoldLoop,
+    ScanLoop,
+    scanLoop,
+    runScanLoop,
     PairLoop,
     pairLoop,
     runPairLoop,
@@ -696,3 +699,120 @@ runPairLoop (PairLoop f tbl) acc (MPrimArr (MutableByteArray src)) off mask n ou
 type PairFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> Arr -> IO Int64
 
 foreign import ccall unsafe "dynamic" callPair :: FunPtr PairFn -> PairFn
+
+-- * Fused scans
+
+-- | A scan's loop by a plan (L4), in numeric.md's order: each block of 8
+-- by a three-step tree and then with the running value, the last elements
+-- serially. The plan's arguments are its captured values (at most one),
+-- then the two it combines.
+data ScanLoop = ScanLoop (FunPtr ()) (ForeignPtr Word64)
+
+-- | The fused loop of a scan by the plan (with these captured values), if
+-- the JIT has it.
+scanLoop :: Plan -> [Word64] -> IO (Maybe ScanLoop)
+scanLoop p caps
+  | not (fusable p) || length caps > 1 = pure Nothing
+  | otherwise = do
+      let (np, ws) = numbered p
+          ncaps = length caps
+          key = [902, fromIntegral ncaps] ++ encode np
+          v8 = "<8 x i64>"
+          ir sym =
+            let (ds, fs) = planIR np (sym ++ "_p")
+                -- the plan on vectors (or words) a and b: the value %<r>v, in block <r>ok
+                vcall r a b =
+                  [ "  %" ++ r ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- take 3 (["%cv" | ncaps == 1] ++ [a, b] ++ repeat "zeroinitializer")] ++ ", ptr %kc)",
+                    "  %" ++ r ++ "f = extractvalue { " ++ v8 ++ ", i1 } %" ++ r ++ "r, 1",
+                    "  br i1 %" ++ r ++ "f, label %fail, label %" ++ r ++ "ok",
+                    r ++ "ok:",
+                    "  %" ++ r ++ "v = extractvalue { " ++ v8 ++ ", i1 } %" ++ r ++ "r, 0"
+                  ]
+                shuffle r a b ixs = "  %" ++ r ++ " = shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show (j :: Int) | j <- ixs] ++ ">"
+             in T.pack . unlines $
+                  ds
+                    ++ fs
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %src, i64 %soff, ptr %dst, i64 %doff, i64 %n, ptr noalias readonly %k) {",
+                         "entry:",
+                         "  %c0p = getelementptr i64, ptr %k, i64 0",
+                         "  %cap = load i64, ptr %c0p",
+                         "  %cvi = insertelement " ++ v8 ++ " poison, i64 %cap, i64 0",
+                         "  %cv = shufflevector " ++ v8 ++ " %cvi, " ++ v8 ++ " poison, <8 x i32> zeroinitializer",
+                         "  %kc = getelementptr i64, ptr %k, i64 " ++ show ncaps,
+                         "  %ds0 = getelementptr i8, ptr %src, i64 8",
+                         "  %ds = getelementptr i64, ptr %ds0, i64 %soff",
+                         "  %dd0 = getelementptr i8, ptr %dst, i64 8",
+                         "  %dd = getelementptr i64, ptr %dd0, i64 %doff",
+                         "  %a0 = load i64, ptr %accp",
+                         "  %nv = and i64 %n, -8",
+                         "  br label %vloop",
+                         "vloop:",
+                         "  %i = phi i64 [ 0, %entry ], [ %i8, %ook ]",
+                         "  %c = phi i64 [ %a0, %entry ], [ %c8, %ook ]",
+                         "  %vend = icmp sge i64 %i, %nv",
+                         "  br i1 %vend, label %stail, label %vbody",
+                         "vbody:",
+                         "  %xp = getelementptr i64, ptr %ds, i64 %i",
+                         "  %p0 = load " ++ v8 ++ ", ptr %xp, align 8",
+                         shuffle "a1" "%p0" "poison" [0, 0, 2, 2, 4, 4, 6, 6]
+                       ]
+                    ++ vcall "r1" "%a1" "%p0"
+                    ++ [ shuffle "p1" "%p0" "%r1v" [0, 9, 2, 11, 4, 13, 6, 15],
+                         shuffle "a2" "%p1" "poison" [1, 1, 1, 1, 5, 5, 5, 5]
+                       ]
+                    ++ vcall "r2" "%a2" "%p1"
+                    ++ [ shuffle "p2" "%p1" "%r2v" [0, 1, 10, 11, 4, 5, 14, 15],
+                         shuffle "a3" "%p2" "poison" [3, 3, 3, 3, 3, 3, 3, 3]
+                       ]
+                    ++ vcall "r3" "%a3" "%p2"
+                    ++ [ shuffle "p3" "%p2" "%r3v" [0, 1, 2, 3, 12, 13, 14, 15],
+                         "  %csi = insertelement " ++ v8 ++ " poison, i64 %c, i64 0",
+                         "  %cs = shufflevector " ++ v8 ++ " %csi, " ++ v8 ++ " poison, <8 x i32> zeroinitializer"
+                       ]
+                    ++ vcall "o" "%cs" "%p3"
+                    ++ ["  %op = getelementptr i64, ptr %dd, i64 %i"]
+                    ++ storeV True v8 "%ov" "%op" "%oh"
+                    ++ [ "  %c8 = extractelement " ++ v8 ++ " %ov, i64 7",
+                         "  %i8 = add i64 %i, 8",
+                         "  br label %vloop",
+                         "stail:",
+                         "  %si = phi i64 [ %i, %vloop ], [ %si1, %sok ]",
+                         "  %sc = phi i64 [ %c, %vloop ], [ %sv, %sok ]",
+                         "  %send = icmp sge i64 %si, %n",
+                         "  br i1 %send, label %done, label %sbody",
+                         "sbody:",
+                         "  %sxp = getelementptr i64, ptr %ds, i64 %si",
+                         "  %sx = load i64, ptr %sxp",
+                         "  %sr = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ x | x <- take 3 (["%cap" | ncaps == 1] ++ ["%sc", "%sx"] ++ repeat "0")] ++ ", ptr %kc)",
+                         "  %sf = extractvalue { i64, i1 } %sr, 1",
+                         "  br i1 %sf, label %fail, label %sok",
+                         "sok:",
+                         "  %sv = extractvalue { i64, i1 } %sr, 0",
+                         "  %sop = getelementptr i64, ptr %dd, i64 %si",
+                         "  store i64 %sv, ptr %sop",
+                         "  %si1 = add i64 %si, 1",
+                         "  br label %stail",
+                         "fail:",
+                         "  ret i64 1",
+                         "done:",
+                         "  store i64 %sc, ptr %accp",
+                         "  ret i64 0",
+                         "}"
+                       ]
+      fusedLoop key ir >>= \case
+        Nothing -> pure Nothing
+        Just f -> do
+          tbl <- mallocForeignPtrArray (max 1 (ncaps + length ws))
+          withForeignPtr tbl \q -> pokeArray q (caps ++ ws)
+          pure (Just (ScanLoop f tbl))
+
+-- | Runs a fused scan over a block: the running value in and out at acc,
+-- n elements of src from an offset into dst from an offset. False if a
+-- step would fail.
+runScanLoop :: ScanLoop -> Ptr Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
+runScanLoop (ScanLoop f tbl) acc (MPrimArr (MutableByteArray src)) soff (MPrimArr (MutableByteArray dst)) doff n =
+  withForeignPtr tbl \k -> (== 0) <$> callScan (castFunPtr f) acc src (fromIntegral soff) dst (fromIntegral doff) (fromIntegral n) k
+
+type ScanFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
+
+foreign import ccall unsafe "dynamic" callScan :: FunPtr ScanFn -> ScanFn

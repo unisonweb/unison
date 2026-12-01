@@ -63,7 +63,7 @@ import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, Src (..), W (..), foldLoop, fuse, fusedParts, pairLoop, runFoldLoop, runFused, runPairLoop)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, Src (..), W (..), foldLoop, fuse, fusedParts, pairLoop, runFoldLoop, runFused, runPairLoop, runScanLoop, scanLoop)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.Nest (fuseNested, nestedParts, runNested)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
@@ -628,11 +628,22 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
   Broadcast s t -> spread s t
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    scanK <- case recognize f of
+    (scanK, ok) <- case recognize f of
       Just (Fn name)
-        | name == "Float.+", ztag `sameTag` floatTypeTag -> pure \d o s so m c -> scanAddF64 d o s so m (castWord64ToDouble c)
-        | name `elem` ["Nat.+", "Int.+"] -> pure \d o s so m c -> scanAddU64 d o s so m c
-      _ -> refuse
+        | name == "Float.+", ztag `sameTag` floatTypeTag -> pure (\d o s so m c -> scanAddF64 d o s so m (castWord64ToDouble c), True)
+        | name `elem` ["Nat.+", "Int.+"] -> pure (\d o s so m c -> scanAddU64 d o s so m c, True)
+      -- any other function that plans: its own loop under the JIT, the
+      -- plan a block of 8 at a time without
+      _ -> do
+        (e, safe, l) <- planned 2 f
+        jit <- fusedAvailable
+        sl <- if jit then scanLoop (lamPlan l) (lamCaps l) else pure Nothing
+        let run' d o s so m c = do
+              (done, _) <- withWord c \p -> case sl of
+                Just loop -> runScanLoop loop p s so d o m
+                Nothing -> (/= 0) <$> c_scan_plan (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf d) (i64 o) (arrOf s) (i64 so) (i64 m) p
+              unless done refuse
+        pure (run', safe)
     out <- scratch Nats
     carry <- newIORef zw
     let into d o vs m = do
@@ -648,7 +659,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False Nothing)
+    pure (Info pass (iholes (get x)) (Just ztag) False ok idx (Just into) False Nothing)
   -- the accumulator a pair of words: a block per field
   ScanLeft z f x | Just (za, zb) <- pairOf z -> do
     xi <- fieldsOf flds (get x) x >>= \case
@@ -1555,6 +1566,9 @@ foreign import ccall unsafe "unison_numeric_loop_seg_fold1"
 
 foreign import ccall unsafe "unison_numeric_loop_seg_scan_add"
   c_seg_scan_add :: Int64 -> Arr -> Arr -> Arr -> Int64 -> Word64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_scan_plan"
+  c_scan_plan :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_pair"
   c_fold_pair :: Ptr Int64 -> Ptr () -> Int64 -> Ptr Int64 -> Ptr () -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Arr -> IO Int64

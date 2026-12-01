@@ -187,7 +187,8 @@ data St = St
     stDescs :: ![Desc],
     stCount :: !Int,
     stSpace :: !(Maybe Int),
-    stArrays :: ![MPrimArr]
+    -- | the arrays read, each with the offset it is read from
+    stArrays :: ![(MPrimArr, Int)]
   }
 
 writeOf :: MPrimArr -> Word64 -> Node Val -> MaybeT IO Val
@@ -259,9 +260,13 @@ writeOf dst off x = do
   px <- place st x
   s <- lift (readIORef st)
   n <- maybe give pure (stSpace s)
-  _ <- destination dst off n
-  -- a destination the run reads is written after every read
-  when (any (P.sameMPrimArr dst) (stArrays s)) give
+  o <- destination dst off n
+  -- a destination the run reads is written after every read: by this
+  -- loop only when it is read at the slots it is written at (a map in
+  -- place), where each slot's reads come before its write. (These plans
+  -- check nothing and the slices are inside, so the loop can't stop
+  -- partway.)
+  when (any (\(a, c) -> P.sameMPrimArr dst a && c /= o) (stArrays s)) give
   f <- MaybeT (fuse (reverse (stDescs s)) [ToArray px dst (plain off)])
   let block base
         | base >= n = pure True
@@ -300,7 +305,7 @@ place st nd@(Node i op) = do
         Expand _ -> DIota <$ space st nd
         Read arr ix -> do
           (c, _) <- slice st arr ix
-          lift (modifyIORef' st \t -> t {stArrays = arr : stArrays t})
+          lift (modifyIORef' st \t -> t {stArrays = (arr, c) : stArrays t})
           pure (DSlice arr (plain (fromIntegral c)))
         Map f y -> do
           py <- place st y

@@ -745,6 +745,46 @@ static int applyv(const lam *L, uint64_t acc, const uint64_t *xs, int nx, uint64
   return 1;
 }
 
+// scan by a plan, in numeric.md's order: each block of 8 by a three-step
+// tree (the odd lanes with the ones before them; lanes 2, 3 with 1 and 6,
+// 7 with 5; lanes 4 to 7 with 3), then each lane with the running value;
+// the last elements serially. From *carry, which it leaves as the last
+// output. 1, or 0 if a step refused.
+int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *dst,
+                                      int64_t doff, const uint8_t *src, int64_t soff, int64_t n, uint64_t *carry) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
+  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  uint64_t *o = (uint64_t *)(dst + 8) + doff;
+  uint64_t c = *carry;
+  // arrays of one block for the plan runner: a word of header, then 8
+  uint64_t p[9], a[9], b[9], r[9];
+  int64_t i = 0;
+  p[0] = a[0] = b[0] = r[0] = 0;
+  for (; i + 8 <= n; i += 8) {
+    memcpy(p + 1, x + i, 64);
+    for (int j = 0; j < 4; j++) { a[1 + j] = p[1 + 2 * j]; b[1 + j] = p[2 + 2 * j]; }
+    if (run2(L, (uint8_t *)r, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 4) != 4) return 0;
+    for (int j = 0; j < 4; j++) p[2 + 2 * j] = r[1 + j];
+    a[1] = a[2] = p[2]; a[3] = a[4] = p[6];
+    b[1] = p[3]; b[2] = p[4]; b[3] = p[7]; b[4] = p[8];
+    if (run2(L, (uint8_t *)r, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 4) != 4) return 0;
+    p[3] = r[1]; p[4] = r[2]; p[7] = r[3]; p[8] = r[4];
+    for (int j = 0; j < 4; j++) { a[1 + j] = p[4]; b[1 + j] = p[5 + j]; }
+    if (run2(L, (uint8_t *)r, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 4) != 4) return 0;
+    for (int j = 0; j < 4; j++) p[5 + j] = r[1 + j];
+    for (int j = 0; j < 8; j++) a[1 + j] = c;
+    if (run2(L, (uint8_t *)r, 0, (uint8_t *)a, 0, (uint8_t *)p, 0, 8) != 8) return 0;
+    memcpy(o + i, r + 1, 64);
+    c = r[8];
+  }
+  for (; i < n; i++) {
+    if (!apply1(L, c, x[i], &c)) return 0;
+    o[i] = c;
+  }
+  *carry = c;
+  return 1;
+}
+
 // A plan of three words (a, b, x) on one element: the result in *r. A
 // plan that is one of its arguments (pass >= 0) gives that argument.
 static int apply3(const int64_t *plan, void *sc, int64_t pass, uint64_t a, uint64_t b, uint64_t x, uint64_t *r) {

@@ -190,6 +190,24 @@ are superseded.
   whose binding plans (an `if` whose value is used further on, as in a pair of two
   ifs), which under the JIT's wide convention it refused: `x -> (if ... ) + 1` mapped
   was 295 ns an element on the generic path, and is 128 ps.
+- **The benchmark file as loops, and what it showed** (2026-12-01):
+  `unison-src/transcripts-manual/numeric-benchmarks.md` has each row as a loop, with
+  rows for a dot product, an `if`, windows and a computed histogram. Against the builtins
+  it replaced (JIT on, 100,000 elements, ps an element, builtin / loop): reduce 54 / 57,
+  map by a kernel 117 / 134, by a lambda 124 / 126, `Float.truncate` 425 / 125, zipWith
+  171 / 181, scan `Float.+` 196 / 195, filter 294 / 298, convolve 584 / 590, scatterWith
+  432 / 434, and the builtins' generic rows (a function called through another) 4,300 to
+  12,600 against 87 to 386, since the planner sees through the call. Three were behind,
+  two fixed:
+  - **`scan` by a function that isn't a sum with a kernel** was on the generic path, 784
+    ns an element. It has a loop of its own under the JIT (`Fuse.scanLoop`: each block of
+    8 by `numeric.md`'s three-step tree, as shuffles) and runs the plan a block of 8 at a
+    time without: 386 ps and 6.5 ns.
+  - **A map in place** was staged whole, 310 ps against the builtin's 136. A flat map or
+    zip written where it is read runs straight into the array: 138.
+  - **`map (x -> Nat.mod x 7 + 1)`** is 630 against 433, not looked into.
+  At 1,000 elements the fixed cost of a run shows (map 331 / 950, zipWith 361 / 1,164,
+  scan 375 / 647, scatterWith 641 / 980); left as it is.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -217,43 +235,54 @@ are superseded.
 
 ### What is left (2026-12-01)
 
-L0, L1 and L3 are done. By layer:
+L0 to L6 are built as far as the sections below say. What is in progress is L7: the
+benchmark file's rows as loops, then deleting the builtins the loops replace (the user's
+order, 2026-12-01).
 
-- **L2, the cache.** Plans are cached by a lambda's code, the commonest flat graphs have
-  the short way (`Unison.Runtime.Loop.Fast`), and a write computed by one fused loop is
-  or a reduction, fold, collect or scatter of one's values is kept by its graph's shape
-  (`Unison.Runtime.Loop.Shape`, 2026-12-01). Left: runs with more than one result, a
-  pair accumulator, a result from a child space, or scalars that are computed (all still
-  pay the analysis, 1 to 2 µs, and 5 to 9 when nested); a hit's own cost (L2's section);
-  and about 55 ns for each node built.
-- **L4, fused loops.** Flat walks and folds are fused, selects included. Left: scan by a
-  planned function that isn't a recognized builtin.
-- **L5, nested spaces.** One child space a walk, fused under the JIT (2026-12-01) and in
-  blocks in C without it. Left: `scan` and tuples in the fused loop; more than one child
-  space or a deeper one in a walk (the generic path today); short segments eight parents
-  at once, last.
-- **L6, the planner.** Tuples, ifs, captured functions, `convolve` and pair accumulators
-  are in. Left: accumulators of more than a pair or with tuple elements (plans take three
-  arguments), pair accumulators within segments, `minIndex`, Boolean-valued loops; and `convolve`, at
-  908 ps against the builtin's 617 when last measured, which was before the benchmark's
-  longer warm-up, so it is to measure again.
-- **Not in the walks at all** (generic path only): a `scatterWith` whose function has no
-  kernel; results from a space deeper than a root's child.
-- **L7, the builtins.** The tests are rewritten (`numeric-arrays-loops.md`). Left: the
-  rows of `numeric-benchmarks.md` as loops (a copy with them was used for the numbers
-  here; the file itself is unchanged); and the deletion, which waits. Its bar, no slower
-  than the builtins, holds at 100,000 and 10 million elements, and at 1,000 for map,
-  zipWith and filter-map-reduce, with reduce 10% short, scan 35%, `scatterWith` 40%,
-  filter into a new array 40% and `convolve` twice the builtin, each a fixed cost a run
-  (mostly the nodes built).
-- **L8.** The aliasing copy only where needed (a write whose destination the run reads is
-  staged whole, so `map` in place goes the long way); speed on x86-64 (CI checks answers
-  there, nothing measures); SVE; the rest of [plan.md](plan.md)'s list.
+**Known gaps** (2026-12-01), none of them in that order; each is correct today and slow,
+on the path named:
+
+- **Accumulators beyond a flat pair of numbers** (L6). A `fold` or `scanLeft` keeps a word
+  a field only for a pair of unboxed numbers over elements that are single numbers, at a
+  root. A triple or wider (`fibsByMatrix`'s four), a nested tuple, tuple elements under a
+  pair (an argmax over value and index), and anything boxed in the accumulator
+  (`minIndex`'s `Optional`) run on the generic path. The limit is the planner's: a plan
+  takes three word arguments, in the C runner and in the compiled bodies. Raising that is
+  the work; the fold then generalizes to a word and a plan for each leaf.
+- **Captured values past three arguments** (L6). A lambda whose captured numbers and
+  arguments are more than three has the numbers in its plan as constants: planned on
+  every run, and under the JIT a loop compiled for each distinct value.
+- **Inside a child space** (L5). `scan` and `scanLeft` within segments, tuples in the
+  child space, and pair folds per segment run the C passes, not the fused nested loop: a
+  fold over pairs of tap and input that isn't the recognized `convolve` is 15.8 ns an
+  output, where the recognized one is 0.58. A long segment's reduction costs about twice
+  a flat reduce (its trees are in memory). Short segments eight parents at once isn't
+  built.
+- **More than one child space in a walk, or a deeper one** (L5): the generic path.
+- **`scatterWith` by a function with no kernel**: the generic path. (The arithmetic ones
+  and `scatter`'s "keep the value" have kernels.)
+- **The cache by shape** (L2) doesn't keep runs with more than one result, a pair
+  accumulator, a `collectBoxed`, a result from a child space, or a computed scalar: they
+  pay the analysis each run, 1 to 2 µs, and 5 to 9 when nested.
+- **The fixed cost of a run** at small sizes: about 55 ns for each node built (35 to 85
+  under the JIT, below), and 0.2 to 0.6 µs a run for the simple operations, so at 1,000
+  elements a kernel `map` is 965 ps an element where the builtin was 331. Left as it is
+  (decided 2026-12-01).
+- **`map (x -> Nat.mod x 7 + 1)`** is 630 ps an element where the builtin's loop was 433;
+  the other maps are level.
+- **A destination the run reads** is staged whole unless it is read at the slots it is
+  written at by a flat map or zip (which the short way runs in place).
+- **x86-64:** CI checks the answers; nothing has measured the speed. SVE, and the rest of
+  [plan.md](plan.md)'s list.
 - **Loose ends.** One run of `numeric-loops.md` under `UNISON_JIT=on` failed when eight
   transcripts were started in the same instant, and ten after it passed (two alone, eight
   staggered): taken to be the race between `transcript.fork` runs, without the log to show
   it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
-  dependency it brought are still in, from the hunt for the JIT crash.
+  dependency it brought are still in, from the hunt for the JIT crash. The transcripts
+  proof was last run in full at `e0c097ea8`; the changes since were checked with the
+  numeric transcripts in the JIT's modes.
+
+Measurements behind two of these:
 
 - **What a node costs, measured** (2026-12-01): under the JIT the first builder a function
   calls costs about 85 ns and each one after it about 35, where an operation the JIT has
@@ -270,15 +299,10 @@ L0, L1 and L3 are done. By layer:
     the identity of the objects. It changes what makes two nodes the same (today, the
     builder call that made them), so it is a decision about the design, not only speed:
     a compiler that copied a `write`'s construction would make it two writes.
-- **Where a nested walk's time goes, measured** (2026-12-01): the sliding mean of 5 costs
-  13 ns an output, spread evenly over five passes over the child slots (the segments'
+- **Where a nested walk's time went in the C passes, measured** (2026-12-01, before the
+  fused nested loop): the sliding mean of 5 cost 13 ns an output, spread evenly over five passes over the child slots (the segments'
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
-  one pass is worth a kernel of its own: it is the fused nested loop's to fix.
-
-The order (the user's, 2026-12-01): the benchmark file's rows as loops; then
-deleting the builtins the loops replace. The nodes' cost is left as it is (decided 2026-12-01: not worth making
-cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
-`convolve`, first in this list before, were taken up on 2026-12-01.)
+  one pass was worth a kernel of its own: the fused nested loop fixed it (2.0 ns).
 
 ### L0: Tests from the reference
 
