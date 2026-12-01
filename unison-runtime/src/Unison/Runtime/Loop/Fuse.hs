@@ -15,7 +15,12 @@
 module Unison.Runtime.Loop.Fuse
   ( Desc (..),
     Export (..),
+    W (..),
+    Src (..),
+    plain,
     Fused,
+    fusedParts,
+    bindFused,
     fuse,
     runFused,
     FoldLoop,
@@ -43,21 +48,53 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
 import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planIR)
 
+-- | Where a number of a loop's table comes from in the run's graph, for
+-- the cache of loops by a graph's shape ("Unison.Runtime.Loop.Shape"):
+-- a later run of a graph of the same shape fills the table from its own
+-- nodes. Nodes are named by their ids.
+data Src
+  = -- | the same in every run of the shape
+    SConst !Word64
+  | -- | the captured value of that index of the node's function
+    SCap !Word64 !Int
+  | -- | the value of the node, a scalar
+    SScalar !Word64
+  | -- | the size of the array the node reads
+    SSizeOf !Word64
+  | -- | the starting value of the node (a reduce or a fold)
+    SZ !Word64
+  | -- | the offset of the run's write
+    SWriteOff
+  | -- | the sum of these
+    SSum [Src]
+  | -- | the address of an export's scratch (False) or its mask's (True)
+    SScratch !Int !Bool
+  | -- | not known: a loop with this in its table isn't cached
+    SUnknown
+  deriving (Eq, Show)
+
+-- | A number of a loop's table, and where it comes from.
+data W = W {wVal :: !Word64, wSrc :: Src}
+
+-- | A number whose source isn't tracked.
+plain :: Word64 -> W
+plain w = W w SUnknown
+
 -- | A node of the walk, as the fused loop computes it; children are
 -- positions of earlier nodes.
 data Desc
   = DIota
   | -- | the array, at an offset
-    DSlice MPrimArr Word64
+    DSlice MPrimArr W
   | -- | the array and its size, at the indices of a node
-    DGather MPrimArr Word64 Int
+    DGather MPrimArr W Int
   | -- | a lambda's plan (not yet numbered), its captured values, and the
     -- nodes of its arguments
-    DPlan PlanInfo [Word64] [Int]
+    DPlan PlanInfo [W] [Int]
   | -- | a predicate's plan, its captured values, and the node it filters
-    DFilter PlanInfo [Word64] Int
+    DFilter PlanInfo [W] Int
   | -- | the scalar's value (Nothing: a hole), over the node's slots
-    DSpread (Maybe Word64) Int
+    DSpread (Maybe W) Int
   | -- The rest are of a walk with a child space, which
     -- "Unison.Runtime.Loop.Nest" compiles.
 
@@ -71,12 +108,12 @@ data Desc
     DBroadcast Int Int
   | -- | the array (and its size) read at a number, plus the parent node's
     -- value (which has no holes) if there is one, plus the child index
-    DSegSlice MPrimArr Word64 Word64 (Maybe Int)
+    DSegSlice MPrimArr W W (Maybe Int)
   | -- | each segment of a child node reduced into its parent's slot, from
     -- z, by a plan with its captured values, in reduce's order
-    DReduce Word64 PlanInfo [Word64] Int
+    DReduce W PlanInfo [W] Int
   | -- | each segment folded from the left, skipping holes
-    DFold Word64 PlanInfo [Word64] Int
+    DFold W PlanInfo [W] Int
 
 -- | A value the loop stores: the node, and where. Into scratch (a pinned
 -- array, from the block's first slot; its mask, if the node has holes,
@@ -84,10 +121,22 @@ data Desc
 -- offset plus the block's first slot (a node without holes).
 data Export
   = ToScratch Int MPrimArr (Maybe MPrimArr)
-  | ToArray Int MPrimArr Word64
+  | ToArray Int MPrimArr W
 
--- | A walk's loop, bound to a run's arrays and numbers.
-data Fused = Fused (FunPtr ()) [MPrimArr] (ForeignPtr Word64)
+-- | A walk's loop, bound to a run's arrays and numbers (and where the
+-- numbers came from).
+data Fused = Fused (FunPtr ()) [MPrimArr] (ForeignPtr Word64) [W]
+
+-- | The loop, its arrays, and the sources of its table.
+fusedParts :: Fused -> (FunPtr (), [MPrimArr], [W])
+fusedParts (Fused f as _ ss) = (f, as, ss)
+
+-- | A loop bound to arrays and a table.
+bindFused :: FunPtr () -> [MPrimArr] -> [Word64] -> IO Fused
+bindFused f arrays table = do
+  tbl <- mallocForeignPtrArray (max 1 (length table))
+  withForeignPtr tbl \p -> pokeArray p table
+  pure (Fused f arrays tbl [])
 
 maxArrays :: Int
 maxArrays = 6
@@ -103,8 +152,8 @@ fuse descs exports
         Nothing -> pure Nothing
         Just f -> do
           tbl <- mallocForeignPtrArray (max 1 (length table))
-          withForeignPtr tbl \p -> pokeArray p table
-          pure (Just (Fused f arrays tbl))
+          withForeignPtr tbl \p -> pokeArray p (map wVal table)
+          pure (Just (Fused f arrays tbl table))
   where
     -- whether each node can have holes
     holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
@@ -140,14 +189,15 @@ fuse descs exports
             DIota -> []
             DSlice _ c -> [c]
             DGather _ size _ -> [size]
-            DPlan p caps _ -> caps ++ piNums p
-            DFilter p caps _ -> caps ++ piNums p
-            DSpread v _ -> [fromMaybe 0 v]
+            DPlan p caps _ -> caps ++ map konst (piNums p)
+            DFilter p caps _ -> caps ++ map konst (piNums p)
+            DSpread v _ -> [fromMaybe (konst 0) v]
             _ -> []
+          konst w = W w (SConst w)
           perNode = map nodeWords descs
-          perExport = map exportWords exports
-          exportWords = \case
-            ToScratch _ v m -> [addr v, maybe 0 addr m]
+          perExport = map exportWords (zip [0 ..] exports)
+          exportWords (j, e) = case e of
+            ToScratch _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
             ToArray _ _ off -> [off]
           addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
           starts = scanl (+) 0 (map length (perNode ++ perExport))
@@ -412,7 +462,7 @@ storeV vec ty v p h
 -- | Runs a fused walk's loop over the block from base, m slots; False if
 -- a step would fail (then nothing it stored counts).
 runFused :: Fused -> Int -> Int -> IO Bool
-runFused (Fused f arrs tbl) base m =
+runFused (Fused f arrs tbl _) base m =
   withForeignPtr tbl \k ->
     case take maxArrays (arrs ++ repeat dummy) of
       [MPrimArr (MutableByteArray a0), MPrimArr (MutableByteArray a1), MPrimArr (MutableByteArray a2), MPrimArr (MutableByteArray a3), MPrimArr (MutableByteArray a4), MPrimArr (MutableByteArray a5)] ->

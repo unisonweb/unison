@@ -142,6 +142,13 @@ are superseded.
   check was in the consumer the fused loop replaces), so under the JIT a mapped loop
   written past an array's end overran it. Fixed in `prepare`; the short way's failure
   cases in `numeric-loops.md` are the test (they crashed under `eager`).
+- **Loops kept by a graph's shape** (2026-12-01, `Unison.Runtime.Loop.Shape`): when a
+  run's analysis ends in one write computed by one fused loop, the loop is kept under the
+  graph's shape with where each of its arrays and numbers came from in the graph, and a
+  later run of a graph of the same shape fills the loop's table from its own nodes, checks
+  what the analysis checked of the numbers (lengths agree, slices and the write in
+  bounds), and runs it. See L2's section. A run of the sliding mean of 5 over 200
+  outputs: 2.1 µs, was 4.9; CSR of 100 rows: 3.8 µs, was 8.5.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -171,11 +178,12 @@ are superseded.
 
 L0, L1 and L3 are done. By layer:
 
-- **L2, the cache.** Plans are cached by a lambda's code, and the commonest flat graphs
-  have the short way (`Unison.Runtime.Loop.Fast`). Left: the cache by shape for every other
-  graph (nested spaces, tuples, gathers, reduce by a lambda), which still pay the analysis
-  on each run, 1 to 2 µs, and 5 to 9 when nested (spread through the analysis: no one
-  part of it stands out in a profile); and about 55 ns for each node built.
+- **L2, the cache.** Plans are cached by a lambda's code, the commonest flat graphs have
+  the short way (`Unison.Runtime.Loop.Fast`), and a write computed by one fused loop is
+  kept by its graph's shape (`Unison.Runtime.Loop.Shape`, 2026-12-01). Left: the same for
+  runs whose result is a reduction, a fold or a collect, for a destination the run also
+  reads, and for scalars that are computed (all still pay the analysis, 1 to 2 µs, and 5
+  to 9 when nested); a hit's own cost (below); and about 55 ns for each node built.
 - **L4, fused loops.** Flat walks and folds are fused. Left: a select (`if`) inside a fused
   loop (a plan with one runs in blocks), and scan by a planned function that isn't a
   recognized builtin.
@@ -226,8 +234,8 @@ L0, L1 and L3 are done. By layer:
   reduce, the gather, the select of the holes, the child indices, the broadcast), so no
   one pass is worth a kernel of its own: it is the fused nested loop's to fix.
 
-A suggested order: the cache by shape (L2), now that a nested run's time is mostly its
-analysis below a few thousand child slots; then the rest of L6 and the generic-only
+A suggested order: the cache by shape for the other results (reduce, fold, collect),
+which is small now that writes have it; then the rest of L6 and the generic-only
 operations. The nodes' cost is left as it is (decided 2026-12-01: not worth making
 cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith` and
 `convolve`, first in this list before, were taken up on 2026-12-01.)
@@ -289,6 +297,39 @@ cheaper now). (The fused nested loop, the fixed cost of a run, and `scatterWith`
   identity of the closures' code, so a `run` in a loop skips the walk after the first time.
   This removes most of today's 0.6 µs per call.
 - **Space checks:** equal ids pass at once; otherwise lengths are compared while running.
+
+**As built** (2026-12-01, `Unison.Runtime.Loop.Shape`): the cache is filled by the analysis,
+not by a second compiler. Each number in a fused loop's table carries where it came from
+(`Fuse.Src`: a number of the code, a captured value of a node's function, a scalar node's
+value, an array's size, a starting value, the write's offset, a sum of those, or the run's
+own scratch), and so do the offsets of the slices the analysis checked. When a run was one
+write by one fused loop, and its scalars were all numbers given outright, that is kept
+under the graph's shape:
+
+- **The shape** is the graph in order: each operation and how the nodes are joined, each
+  function's code and whether its captured values are numbers (up to the three arguments
+  a plan takes) or functions that capture nothing (their codes), each array's kind and
+  which arrays are the same array, and the types of the starting values and scalars. It
+  leaves out every number.
+- **A hit** reads the graph once for its shape, looks the shape up, fills the table from
+  the nodes, checks that the lengths agree and that each slice and the write are inside
+  their arrays, and runs the loop: into the destination when the walk was direct, into
+  scratch and a staged copy when it could fail. If a check fails or the loop reports a
+  failure, the general path runs and raises what it should.
+- **Not kept:** a graph with a result other than one write, a computed scalar, a
+  destination the run reads, a function that captures more than plans take as arguments
+  or a function that itself captures, and any walk that wasn't one fused loop.
+- **`UNISON_LOOP_SHAPE=verify`** runs the analysis every time and raises if the kept loop,
+  its arrays or its table differ from what the analysis finds, or if the cache refused a
+  run the analysis took (`off` turns the cache off). `scripts/proofs/transcripts.sh` runs
+  the loop transcripts this way; `numeric-loops.md`'s "Loops kept by shape" runs three
+  shapes 60 times each with other arrays, lengths, offsets and captured numbers, and then
+  with slices and writes out of bounds.
+
+A hit of the sliding mean (200 outputs, 2.1 µs a run) is: reading the graph for its shape
+0.5 µs, the lookup 0.1, the table and checks 0.3, scratch and the loop's 200 outputs 0.6,
+and 0.6 outside it (the nodes built, the call). CSR's (12 nodes, 3.8 µs for 100 rows):
+1.0, 0.2, 0.25, 0.7, and 1.6 outside.
 
 ### L3: Blocks in C, root spaces
 
@@ -465,8 +506,8 @@ bits, more slots than one call takes, and a window out of bounds.
 **Left:** short segments eight parents at once (above); the long reduction's trees in
 registers; `scan` and tuples in the fused loop; depth 3; more than one child space in a
 walk; writes and collects from a child space (the generic path runs them). And a nested
-run's fixed cost, which is the analysis (L2's cache by shape): 5 µs for the sliding mean,
-8.5 for CSR, so CSR of 100 rows is 8.5 ns a nonzero.
+run's fixed cost when its loop isn't kept by shape (L2): 5 µs for the sliding mean, 8.5
+for CSR. Kept, 2.1 and 3.8, so CSR of 100 rows is 3.8 ns a nonzero and of 1,000 rows 0.7.
 
 ### L6: The planner's new forms
 

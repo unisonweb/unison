@@ -47,6 +47,8 @@ module Unison.Runtime.PrimArray.Lambda
     lamPassthrough,
     lamConst,
     lamSum2,
+    lamSum2Parts,
+    lamAddConstParts,
     convolveWith,
     convolveRunner,
     lamAddConst,
@@ -614,7 +616,12 @@ encodeProg p = do
 -- | @c@, if the lambda is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
 -- offset into an array), or @c@ is 0 and it is @i -> i@.
 lamAddConst :: Lam -> Maybe Word64
-lamAddConst (Lam p _ ws _) = case p of
+lamAddConst l = (\(c, js) -> c + sum (map (lamCaps l !!) js)) <$> lamAddConstParts l
+
+-- | 'lamAddConst''s number in parts: a number of the code, plus the
+-- captured values of these indices.
+lamAddConstParts :: Lam -> Maybe (Word64, [Int])
+lamAddConstParts (Lam p _ ws _) = case p of
   Plan [Step (Op2 _ z _) [a, b]] (OStep 0) TWord
     | Just bn <- binary "Nat.+",
       z == binZipP bn ->
@@ -622,13 +629,13 @@ lamAddConst (Lam p _ ws _) = case p of
           (OArg i, o) | i == k -> value o
           (o, OArg i) | i == k -> value o
           _ -> Nothing
-  Plan [] (OArg i) TWord | i == k -> Just 0
+  Plan [] (OArg i) TWord | i == k -> Just (0, [])
   _ -> Nothing
   where
     k = length ws
     value = \case
-      OConst c -> Just c
-      OArg j | j < k -> Just (ws !! j)
+      OConst c -> Just (c, [])
+      OArg j | j < k -> Just (0, [j])
       _ -> Nothing
 
 -- | @j@, if the lambda gives its @j@-th argument (counting each field of
@@ -648,27 +655,32 @@ lamConst (Lam p _ ws _) = case p of
 -- | @c@, if the lambda of two arguments gives their sum plus @c@ (by
 -- @Nat.+@, in any grouping).
 lamSum2 :: Lam -> Maybe Word64
-lamSum2 (Lam (Plan ss r TWord) _ ws _) = do
+lamSum2 l = (\(c, js) -> c + sum (map (lamCaps l !!) js)) <$> lamSum2Parts l
+
+-- | 'lamSum2''s number in parts: a number of the code, plus the captured
+-- values of these indices.
+lamSum2Parts :: Lam -> Maybe (Word64, [Int])
+lamSum2Parts (Lam (Plan ss r TWord) _ ws _) = do
   add <- binZipP <$> binary "Nat.+"
   let k = length ws
       -- each step's (count of the first argument, of the second, the number)
       value done = \case
         OArg i
-          | i == k -> Just (1, 0, 0)
-          | i == k + 1 -> Just (0, 1, 0)
-          | i < k -> Just (0, 0, ws !! i)
-        OConst c -> Just (0 :: Int, 0 :: Int, c)
+          | i == k -> Just (1, 0, (0, []))
+          | i == k + 1 -> Just (0, 1, (0, []))
+          | i < k -> Just (0, 0, (0, [i]))
+        OConst c -> Just (0 :: Int, 0 :: Int, (c, []))
         OStep j | j < length done -> Just (done !! j)
         _ -> Nothing
       step done (Step (Op2 _ z _) [a, b]) | z == add = do
-        (a1, a2, ac) <- value done a
-        (b1, b2, bc) <- value done b
-        Just (done ++ [(a1 + b1, a2 + b2, ac + bc)])
+        (a1, a2, (ac, aj)) <- value done a
+        (b1, b2, (bc, bj)) <- value done b
+        Just (done ++ [(a1 + b1, a2 + b2, (ac + bc, aj ++ bj))])
       step _ _ = Nothing
   done <- foldM step [] ss
   (1, 1, c) <- value done r
   Just c
-lamSum2 _ = Nothing
+lamSum2Parts _ = Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded

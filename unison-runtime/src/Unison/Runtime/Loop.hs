@@ -39,6 +39,7 @@ import Data.Word (Word64)
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Fast qualified as Fast
+import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -109,7 +110,12 @@ data Run = Run
     readArrays :: [MPrimArr],
     -- | the walks of writes done in place, after every node and before
     -- the other writes
-    finals :: IORef [M ()]
+    finals :: IORef [M ()],
+    -- | the run's root, and how its walk can be run again for a graph of
+    -- the same shape, when the run is that one walk
+    -- (Unison.Runtime.Loop.Shape)
+    rootKey :: Int,
+    recipe :: IORef (Maybe Blocks.Recipe)
   }
 
 type M = ContT (Step Val) IO
@@ -156,7 +162,7 @@ startGeneral root = do
   twice <- or <$> sequence [(P.sameMPrimArr a b &&) <$> pure True | (i, a) <- zip [0 :: Int ..] dsts, (j, b) <- zip [0 ..] dsts, i < j]
   let ss = if Blocks.enabled && not twice then filter sinkOf nodes else []
   let rs = [a | Node _ (Read a _) <- nodes]
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> pure rs <*> newIORef []
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> pure rs <*> newIORef [] <*> pure (key root) <*> newIORef Nothing
   runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
@@ -221,6 +227,7 @@ runLoop run root = do
   sequence_ . reverse =<< io (readIORef (finals run))
   ws' <- io (reverse <$> readIORef (writes run))
   sequence_ [w | (_, _, w) <- ws ++ ws']
+  io (readIORef (recipe run) >>= mapM_ (Shape.store root))
   case V.toList (vals s) of
     [Just r] -> pure r
     _ -> failWith "Loop.run: the result is a hole"
@@ -285,7 +292,7 @@ walkFor run sink = do
       io (modifyIORef' (memo run) (IM.insert (key sink) (scalarSlots (Just (NatVal count)))))
       let final =
             io (Blocks.runPrepared prepared) >>= \case
-              Just _ -> pure ()
+              Just _ -> keep prepared
               -- not expected; the generic path's write joins the others
               Nothing -> () <$ evalOp run (nodeOp sink)
       io (modifyIORef' (finals run) (final :))
@@ -295,12 +302,14 @@ walkFor run sink = do
     Just (Just (_, False, prepared))
       | alone ->
           io (Blocks.runPrepared prepared) >>= \case
-            Just [r] -> True <$ record run sink r
+            Just [r] -> True <$ (record run sink r >> keep prepared)
             _ -> pure False
       | otherwise -> io (Blocks.dropPrepared prepared) >> walkStaged run sink
     -- refused, as the same walk staged would be
     Just Nothing | alone -> pure False
     _ -> walkStaged run sink
+  where
+    keep prepared = when (key sink == rootKey run) (io (writeIORef (recipe run) (Blocks.preparedRecipe prepared)))
 
 -- | The results a staged walk for the given one computes together: it,
 -- and the others over the same space that are ready (not writes).

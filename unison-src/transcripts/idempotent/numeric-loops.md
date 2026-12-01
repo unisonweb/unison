@@ -1351,6 +1351,135 @@ there does, and writes nothing.
              (Left "Loop.read: array index out of bounds", true)
 ```
 
+## Loops kept by shape
+
+Under the JIT a write computed by one compiled loop is kept by the shape of its graph, and
+a later run of a graph of the same shape skips the analysis. Three shapes, each run many
+times with other arrays, lengths, offsets and captured numbers, against their models: a
+gather, mapped; a filter, whose write leaves the slots that didn't pass as they were; and
+windows of an array summed (a child space).
+
+``` unison :hide
+shaped : Nat -> Boolean
+shaped seed = Scope.run do
+  use Nat + *
+  n = Nat.mod (seed * 37) 150
+  k = seed + 3
+  off = Nat.mod seed 5
+  w = Nat.mod seed 12
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000) (List.range 0 (n + 40))
+  arr = nats xs
+  is = List.map (i -> Nat.mod (i * 7 + seed) (n + 40)) (List.range 0 n)
+  ixs = nats is
+  old = List.map (i -> i + 5000) (List.range 0 (n + 10))
+  placed vals = List.take off old List.++ vals List.++ List.drop (off + List.size vals) old
+  -- a gather, mapped
+  d1 = nats old
+  c1 = Loop.run (Loop.write d1 off (Loop.map (x -> x * k) (Loop.read arr (Loop.fromArray ixs 0 n))))
+  m1 = placed (List.map (i -> List.at! i xs * k) is)
+  -- a filter: the slots that pass are written, the others left
+  d2 = nats old
+  keep x = Nat.neq (Nat.mod x k) 0
+  c2 = Loop.run (Loop.write d2 off (Loop.filter keep (Loop.map (x -> x + k) (Loop.fromArray arr off n))))
+  vals2 = List.map (i -> List.at! (off + i) xs + k) (List.range 0 n)
+  m2 = placed (List.map (i -> if keep (List.at! i vals2) then List.at! i vals2 else List.at! (off + i) old) (List.range 0 n))
+  -- windows summed
+  d3 = nats old
+  i = Loop.range n
+  j = Loop.expand (Loop.map (_ -> w) i)
+  c3 = Loop.run (Loop.write d3 off (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
+  m3 = placed (List.map (p -> List.foldLeft (Nat.+) 0 (List.take w (List.drop (p + off) xs))) (List.range 0 n))
+  (MutablePrimitiveArray.toList d1 Universal.== m1)
+    && (MutablePrimitiveArray.toList d2 Universal.== m2)
+    && (MutablePrimitiveArray.toList d3 Universal.== m3)
+    && ((c1, c2, c3) Universal.== (n, n, n))
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 60)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 60)
+          ⧩
+          Right []
+```
+
+The same shapes where the analysis would have stopped the run: a slice past the end of
+its array, a destination too short, and windows past the end, each raising as on its first
+run and writing nothing; then the destination as the array read, which is another shape
+(the write is staged whole).
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    xs = List.range 0 50
+    arr = nats xs
+    old = List.map (i -> i + 5000) (List.range 0 60)
+    attempt : Nat -> Nat -> Nat -> (Either Text Nat, Boolean)
+    attempt size from n =
+      d = nats (List.take size old)
+      r = try do Loop.run (Loop.write d 2 (Loop.filter (x -> Nat.neq (Nat.mod x 4) 0) (Loop.map (x -> x + 4) (Loop.fromArray arr from n))))
+      (r, MutablePrimitiveArray.toList d Universal.== List.take size old)
+    window : Nat -> Nat -> (Either Text Nat, Boolean)
+    window w n =
+      d = nats old
+      i = Loop.range n
+      j = Loop.expand (Loop.map (_ -> w) i)
+      r = try do Loop.run (Loop.write d 2 (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + 2) (Loop.broadcast i j) j))))
+      (r, MutablePrimitiveArray.toList d Universal.== old)
+    [attempt 60 0 20, attempt 60 40 20, attempt 10 0 20, attempt 60 0 0, window 5 20, window 5 50, window 0 50]
+> try do Scope.run do
+    use Nat + *
+    k = 3
+    run : Nat ->{Scope s, Exception} Boolean
+    run n =
+      xs = List.map (i -> Nat.mod (i * 7919) 1000) (List.range 0 (n + 8))
+      arr = nats xs
+      is = List.map (i -> Nat.mod (i * 7) n) (List.range 0 n)
+      ixs = nats is
+      c = Loop.run (Loop.write arr 1 (Loop.map (x -> x * k) (Loop.read arr (Loop.fromArray ixs 0 n))))
+      model = List.take 1 xs List.++ List.map (i -> List.at! i xs * k) is List.++ List.drop (n + 1) xs
+      (MutablePrimitiveArray.toList arr Universal.== model) && Nat.eq c n
+    List.all run [5, 40, 40, 300]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right
+            [ (Right 20, false)
+            , ( Left "Loop.read: array index out of bounds"
+              , true
+              )
+            , ( Left "Loop.write: array index out of bounds"
+              , true
+              )
+            , (Right 0, true)
+            , (Right 20, false)
+            , ( Left "Loop.read: array index out of bounds"
+              , true
+              )
+            , (Right 50, false)
+            ]
+
+    19 | > try do Scope.run do
+           ⧩
+           Right true
+```
+
 ## The short way
 
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a

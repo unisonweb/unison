@@ -21,6 +21,8 @@
 -- for its shape, with arrays its arguments and numbers read from a table.
 module Unison.Runtime.Loop.Nest
   ( Nested,
+    nestedParts,
+    bindNested,
     fuseNested,
     runNested,
   )
@@ -38,14 +40,25 @@ import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, ptrToWordPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), dummy, maxArrays)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), Src (..), W (..), dummy, maxArrays)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedReady)
 import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planIR)
 
 -- | A nested walk's loop, bound to a run's arrays and numbers.
-data Nested = Nested (FunPtr ()) [MPrimArr] (ForeignPtr Word64)
+data Nested = Nested (FunPtr ()) [MPrimArr] (ForeignPtr Word64) [W]
+
+-- | The loop, its arrays, and the sources of its table.
+nestedParts :: Nested -> (FunPtr (), [MPrimArr], [W])
+nestedParts (Nested f as _ ss) = (f, as, ss)
+
+-- | A loop bound to arrays and a table.
+bindNested :: FunPtr () -> [MPrimArr] -> [Word64] -> IO Nested
+bindNested f arrays table = do
+  tbl <- mallocForeignPtrArray (max 1 (length table))
+  withForeignPtr tbl \p -> pokeArray p table
+  pure (Nested f arrays tbl [])
 
 -- | The child slots a call of the loop does before it stops at the next
 -- multiple of 128 parents (see 'Unison.Runtime.Loop.Blocks.inPlaceBlock').
@@ -103,8 +116,8 @@ fuseNested descs exports =
   where
     bind f = do
       tbl <- mallocForeignPtrArray (max 1 (length table))
-      withForeignPtr tbl \p -> pokeArray p table
-      pure (Just (Nested f arrays tbl))
+      withForeignPtr tbl \p -> pokeArray p (map wVal table)
+      pure (Just (Nested f arrays tbl table))
     idescs = zip [0 :: Int ..] descs
     -- the parent node holding the segments' lengths
     lps = nub [p | DExpand p <- descs]
@@ -181,7 +194,7 @@ fuseNested descs exports =
       DGather _ size _ -> [size]
       DPlan _ caps _ -> caps
       DFilter _ caps _ -> caps
-      DSpread v _ -> [fromMaybe 0 v]
+      DSpread v _ -> [fromMaybe (konst 0) v]
       DExpand {} -> []
       DChildIota -> []
       DBroadcast {} -> []
@@ -194,13 +207,14 @@ fuseNested descs exports =
       DReduce _ p _ _ -> Just p
       DFold _ p _ _ -> Just p
       _ -> Nothing
-    nodeWords d = ownWords d ++ maybe [] piNums (planOf d)
-    exportWords = \case
-      ToScratch _ v m -> [addr v, maybe 0 addr m]
+    nodeWords d = ownWords d ++ maybe [] (map konst . piNums) (planOf d)
+    konst w = W w (SConst w)
+    exportWords (j, e) = case e of
+      ToScratch _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
       ToArray _ _ off -> [off]
     addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
     perNode = map nodeWords descs
-    perExport = map exportWords exports
+    perExport = map exportWords (zip [0 :: Int ..] exports)
     slots = scanl (+) 0 (map length (perNode ++ perExport))
     table = concat (perNode ++ perExport)
     nodeSlot i = slots !! i
@@ -663,7 +677,7 @@ foldlM' f = go
 -- another call's), or -1 if a step would fail (then nothing it stored
 -- counts).
 runNested :: Nested -> Int -> Int -> IO Int
-runNested (Nested f arrs tbl) base m =
+runNested (Nested f arrs tbl _) base m =
   withForeignPtr tbl \k ->
     case take maxArrays (arrs ++ repeat dummy) of
       [MPrimArr (MutableByteArray a0), MPrimArr (MutableByteArray a1), MPrimArr (MutableByteArray a2), MPrimArr (MutableByteArray a3), MPrimArr (MutableByteArray a4), MPrimArr (MutableByteArray a5)] ->

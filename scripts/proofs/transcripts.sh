@@ -227,6 +227,18 @@ set +e
         echo "Checking for diffs with the JIT eager..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
+        # and again with the loops kept by shape checked
+        # (Unison.Runtime.Loop.Shape): every run goes through the analysis,
+        # which raises if a kept loop would have run with other arrays or
+        # numbers than the analysis finds
+        echo ""
+        echo "Running $name.md with the JIT eager and loops kept by shape checked..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_JIT=eager UNISON_LOOP_SHAPE=verify "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1 || { cat "$dir/jit.log"; exit 1; }
+        echo "Checking for diffs with the loops kept by shape checked..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
+        rm -rf "$dir"
         done
         # On x86-64 the kernels that vectorize have a copy per instruction set
         # (cbits/numeric/kernels.c), and UNISON_NUMERIC_ISA caps which one

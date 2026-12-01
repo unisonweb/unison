@@ -26,8 +26,9 @@ import Control.Monad.Trans.Maybe (MaybeT (..))
 import Data.IORef
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Blocks qualified as Blocks
-import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, runFused)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, plain, runFused)
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
@@ -39,9 +40,10 @@ import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), unitClosure, pattern
 -- | The run's result, if the graph is one of the shapes this handles
 -- without a step and its loop is ready.
 fastDone :: Node Val -> IO (Maybe Val)
-fastDone (Node _ op)
+fastDone root@(Node _ op)
   | Blocks.enabled = case op of
-      Write dst off x -> runMaybeT (writeOf dst off x)
+      -- (then a loop kept for the graph's shape, if there is one)
+      Write dst off x -> runMaybeT (writeOf dst off x) >>= maybe (Shape.hit root) (pure . Just)
       Reduce z f x -> runMaybeT (reduceOf z f x)
       Scatter f dst ix vs -> runMaybeT (scatterOf f dst ix vs)
       _ -> pure Nothing
@@ -245,7 +247,7 @@ writeOf dst off x = do
   _ <- destination dst off n
   -- a destination the run reads is written after every read
   when (any (P.sameMPrimArr dst) (stArrays s)) give
-  f <- MaybeT (fuse (reverse (stDescs s)) [ToArray px dst off])
+  f <- MaybeT (fuse (reverse (stDescs s)) [ToArray px dst (plain off)])
   let block base
         | base >= n = pure True
         | otherwise = do
@@ -284,16 +286,16 @@ place st nd@(Node i op) = do
         Read arr ix -> do
           (c, _) <- slice st arr ix
           lift (modifyIORef' st \t -> t {stArrays = arr : stArrays t})
-          pure (DSlice arr (fromIntegral c))
+          pure (DSlice arr (plain (fromIntegral c)))
         Map f y -> do
           py <- place st y
           l <- planned [AWord] f
-          pure (DPlan (lamInfo l) (lamCaps l) [py])
+          pure (DPlan (lamInfo l) (map plain (lamCaps l)) [py])
         ZipWith f a b -> do
           pa <- place st a
           pb <- place st b
           l <- planned [AWord, AWord] f
-          pure (DPlan (lamInfo l) (lamCaps l) [pa, pb])
+          pure (DPlan (lamInfo l) (map plain (lamCaps l)) [pa, pb])
         _ -> give
       lift . atomicModifyIORef' st $ \t ->
         let p = stCount t
