@@ -240,7 +240,10 @@ does for a plan now.
 pass a walk needs has one and the JIT can compile, the passes become one loop over the block
 (eight lanes and a mask per node in registers, a scalar tail), storing only what the results
 read, into pinned scratch or straight into a write's destination; the results run as in L3.
-Its key is the walk's structure and each plan's numbered encoding; numbers come from a table.
+Its key is the walk's structure and each plan's numbered encoding; numbers come from a table. A `fold` or `scanLeft` of a root has a fused
+loop of its own under the JIT (a scalar loop through the plan's one-element function, the
+accumulator in a register): 1.25 ns an element against `MPA.foldLeft`'s 3.6 (JIT on; 15 against
+109 without).
 A walk with nothing to compute (only views of arrays) isn't fused. `numeric-loops.md` under
 `eager` compiles 54 such loops, refuses none, and gives the same output. Picoseconds per
 element at 10,000,000 (the builtin, then the loop, JIT on): reduce `Float.+` 84 / 86, map 129 /

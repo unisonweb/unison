@@ -18,6 +18,9 @@ module Unison.Runtime.Loop.Fuse
     Fused,
     fuse,
     runFused,
+    FoldLoop,
+    foldLoop,
+    runFoldLoop,
   )
 where
 
@@ -395,3 +398,106 @@ type Arr = MutableByteArray# RealWorld
 type WalkLoop = Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Ptr Word64 -> Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "dynamic" callWalk :: FunPtr WalkLoop -> WalkLoop
+
+-- * Fused folds
+
+-- | A fold's loop over a block (L4): each live slot through the plan's
+-- one-element function, from the accumulator, in order; with outs, each
+-- slot's accumulator (scanLeft). The plan's arguments are its captured
+-- values, the accumulator, then the element's fields (one or two).
+data FoldLoop = FoldLoop (FunPtr ()) (ForeignPtr Word64)
+
+-- | The fused loop of a fold by the plan (with these captured values), if
+-- the JIT has it.
+foldLoop :: Plan -> [Word64] -> Int -> IO (Maybe FoldLoop)
+foldLoop p caps nx
+  | not (fusable p) = pure Nothing
+  | otherwise = do
+      let (np, ws) = numbered p
+          ncaps = length caps
+          key = [900, fromIntegral ncaps, fromIntegral nx] ++ encode np
+          ir sym =
+            let (ds, fs) = planIR np (sym ++ "_p")
+                capLoads = concat [["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"] | j <- [0 .. ncaps - 1]]
+                args = ["%c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["%a"] ++ ["%x1", "%x2"]
+                callArgs = take 3 (take (ncaps + 1 + nx) args ++ repeat "0")
+             in T.pack . unlines $
+                  ds
+                    ++ fs
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %s1, i64 %o1, ptr %s2, i64 %o2, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k, i64 %hasouts, ptr %outs) {",
+                         "entry:"
+                       ]
+                    ++ capLoads
+                    ++ [ "  %kc = getelementptr i64, ptr %k, i64 " ++ show ncaps,
+                         "  %d1 = getelementptr i8, ptr %s1, i64 8",
+                         "  %d2 = getelementptr i8, ptr %s2, i64 8",
+                         "  %dm = getelementptr i8, ptr %mask, i64 8",
+                         "  %do = getelementptr i8, ptr %outs, i64 8",
+                         "  %a0 = load i64, ptr %accp",
+                         "  br label %loop",
+                         "loop:",
+                         "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]",
+                         "  %a = phi i64 [ %a0, %entry ], [ %a2, %next ]",
+                         "  %end = icmp sge i64 %i, %n",
+                         "  br i1 %end, label %done, label %body",
+                         "body:",
+                         "  %nomask = icmp eq i64 %hasmask, 0",
+                         "  br i1 %nomask, label %step, label %chk",
+                         "chk:",
+                         "  %wi = lshr i64 %i, 6",
+                         "  %wp = getelementptr i64, ptr %dm, i64 %wi",
+                         "  %w = load i64, ptr %wp",
+                         "  %bi = and i64 %i, 63",
+                         "  %bit0 = lshr i64 %w, %bi",
+                         "  %bit = and i64 %bit0, 1",
+                         "  %isl = icmp ne i64 %bit, 0",
+                         "  br i1 %isl, label %step, label %next",
+                         "step:",
+                         "  %i1x = add i64 %i, %o1",
+                         "  %p1 = getelementptr i64, ptr %d1, i64 %i1x",
+                         "  %x1 = load i64, ptr %p1",
+                         "  %i2x = add i64 %i, %o2",
+                         "  %p2 = getelementptr i64, ptr %d2, i64 %i2x",
+                         "  %x2 = load i64, ptr %p2",
+                         "  %r = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ v | v <- callArgs] ++ ", ptr %kc)",
+                         "  %f = extractvalue { i64, i1 } %r, 1",
+                         "  br i1 %f, label %fail, label %ok",
+                         "ok:",
+                         "  %v = extractvalue { i64, i1 } %r, 0",
+                         "  %wantout = icmp ne i64 %hasouts, 0",
+                         "  br i1 %wantout, label %store, label %next",
+                         "store:",
+                         "  %op = getelementptr i64, ptr %do, i64 %i",
+                         "  store i64 %v, ptr %op",
+                         "  br label %next",
+                         "next:",
+                         "  %a2 = phi i64 [ %a, %chk ], [ %v, %ok ], [ %v, %store ]",
+                         "  %i1 = add i64 %i, 1",
+                         "  br label %loop",
+                         "fail:",
+                         "  ret i64 1",
+                         "done:",
+                         "  store i64 %a, ptr %accp",
+                         "  ret i64 0",
+                         "}"
+                       ]
+      fusedLoop key ir >>= \case
+        Nothing -> pure Nothing
+        Just f -> do
+          tbl <- mallocForeignPtrArray (max 1 (ncaps + length ws))
+          withForeignPtr tbl \q -> pokeArray q (caps ++ ws)
+          pure (Just (FoldLoop f tbl))
+
+-- | Runs a fused fold over a block: the accumulator in and out at acc;
+-- the fields' arrays and offsets; the mask (or none); outs for scanLeft.
+-- False if a step would fail.
+runFoldLoop :: FoldLoop -> Ptr Word64 -> (MPrimArr, Int) -> (MPrimArr, Int) -> Maybe MPrimArr -> Int -> Maybe MPrimArr -> IO Bool
+runFoldLoop (FoldLoop f tbl) acc (MPrimArr (MutableByteArray a1), o1) (MPrimArr (MutableByteArray a2), o2) mask n outs =
+  withForeignPtr tbl \k -> case (fromMaybe dummy mask, fromMaybe dummy outs) of
+    (MPrimArr (MutableByteArray mm), MPrimArr (MutableByteArray oo)) ->
+      (== 0)
+        <$> callFold (castFunPtr f) acc a1 (fromIntegral o1) a2 (fromIntegral o2) mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) oo
+
+type FoldFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "dynamic" callFold :: FunPtr FoldFn -> FoldFn

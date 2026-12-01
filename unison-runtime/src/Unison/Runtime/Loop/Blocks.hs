@@ -49,7 +49,7 @@ import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, runFused)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, foldLoop, fuse, runFoldLoop, runFused)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
@@ -507,13 +507,16 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
     pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False Nothing)
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok, _) <- planned 2 f
+    (e, ok, l) <- planned 2 f
     out <- scratch Nats
     acc <- newIORef zw
+    fl <- fusedFold l 1
     let pass vs _ m = do
           BV xa xo xm <- at vs x
           c <- readIORef acc
-          c' <- fold e c xa xo xm m (Just out)
+          c' <- case fl of
+            Just loop -> foldFused loop c [BV xa xo xm] m (Just out)
+            Nothing -> fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
     pure (Info pass (iholes (get x)) (Just ztag) False ok idx Nothing False Nothing)
@@ -836,12 +839,15 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     xf <- fieldsOf flds (get x) x
-    e <- plannedShaped [AWord, shapeOfFields xf] f
+    (e, l) <- plannedShaped [AWord, shapeOfFields xf] f
     acc <- newIORef zw
+    fl <- fusedFold l (length xf)
     let step vs _ m = do
           bvs <- mapM (readArray vs) xf
           c <- readIORef acc
-          writeIORef acc =<< foldFields e c bvs m
+          writeIORef acc =<< case fl of
+            Just loop -> foldFused loop c bvs m Nothing
+            Nothing -> foldFields e c bvs m
     pure . Consumer step $
       if parentHole
         then pure (RScalar Nothing)
@@ -909,7 +915,25 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
     plannedShaped shapes f = do
       l <- maybe refuse pure =<< (lambdaShaped shapes f <&> \case Just [l] -> Just l; _ -> Nothing)
       when (planBits (lamPlan l)) refuse
-      encode l
+      (,l) <$> encode l
+
+-- | Under the JIT, a fold's fused loop (Unison.Runtime.Loop.Fuse), for
+-- elements of so many fields (one or two).
+fusedFold :: Lam -> Int -> IO (Maybe FoldLoop)
+fusedFold l nx = do
+  jit <- fusedAvailable
+  if jit && nx `elem` [1, 2] then foldLoop (lamPlan l) (lamCaps l) nx else pure Nothing
+
+-- | A fold over a block by its fused loop, from c; with outs, scanLeft.
+foldFused :: FoldLoop -> Word64 -> [BV] -> Int -> Maybe MPrimArr -> IO Word64
+foldFused loop c bvs m outs = do
+  (src1, src2, mk) <- case bvs of
+    [BV a o mm] -> pure ((a, o), (a, o), mm)
+    [BV a o mm, BV b p _] -> pure ((a, o), (b, p), mm)
+    _ -> refuse
+  (ok, c') <- withWord c \p -> runFoldLoop loop p src1 src2 mk m outs
+  unless ok refuse
+  pure c'
 
 -- | A left fold over a block whose elements are words or tuples of two (a
 -- field per block), from c, skipping holes.
