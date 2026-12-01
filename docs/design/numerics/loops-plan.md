@@ -153,6 +153,15 @@ are superseded.
   and when that could fail once started (any gather, any child space) compiled again as
   a staged one. Now once, staged if it has to be (`Blocks.forWrite`). A nested run's
   fixed cost: 5.3 µs for the sliding mean, was 6.7.
+- **Where a nested run's fixed cost is, timed** (2026-12-01): the sliding mean's 4.9 µs a
+  run (after a loop that is already compiled stopped having its shape checked again,
+  0.5 µs) is, in microseconds: the run's setup in `Loop.hs` (the graph, depths, the
+  scalars, the coroutine) 1.1; the walk's analysis before its nodes (order, lengths) 0.4;
+  its nodes compiled 0.7; what the results read and the scratch 0.6; the loop's
+  descriptions, key and table 1.0; the nodes built and the short way's two looks, about
+  0.6 outside those; and the 200 outputs themselves 0.5. No part is most of it, so the
+  cache by shape has to skip all of the analysis to matter: keyed by the graph's shape,
+  giving a function from a run's arrays and numbers to the bound loop.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
@@ -457,7 +466,7 @@ bits, more slots than one call takes, and a window out of bounds.
 registers; `scan` and tuples in the fused loop; depth 3; more than one child space in a
 walk; writes and collects from a child space (the generic path runs them). And a nested
 run's fixed cost, which is the analysis (L2's cache by shape): 5 µs for the sliding mean,
-9 for CSR, so CSR of 100 rows is 9.5 ns a nonzero.
+8.5 for CSR, so CSR of 100 rows is 8.5 ns a nonzero.
 
 ### L6: The planner's new forms
 

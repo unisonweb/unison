@@ -15,6 +15,7 @@ module Unison.Runtime.PrimArray.Fused
     Compile,
     setCompiler,
     fusedLoop,
+    fusedReady,
     fusedAvailable,
   )
 where
@@ -61,6 +62,14 @@ fusedAvailable = (\case Just _ -> True; Nothing -> False) <$> readIORef compiler
 -- | Called by the JIT once it can compile.
 setCompiler :: Compile -> IO ()
 setCompiler c = writeIORef compiler (Just c)
+
+-- | The loop for a shape, if it is compiled already (and so was asked for
+-- before).
+fusedReady :: [Int64] -> IO (Maybe (FunPtr ()))
+fusedReady key =
+  readIORef loops >>= \m -> pure case Map.lookup key m of
+    Just (Ready f) -> Just f
+    _ -> Nothing
 
 -- | The loop for a plan's shape, if it is compiled. On first sight of a
 -- shape, and when the JIT can compile, asks for it: @ir sym@ is the loop's

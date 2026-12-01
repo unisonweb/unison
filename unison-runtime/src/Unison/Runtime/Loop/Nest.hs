@@ -41,7 +41,7 @@ import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), dummy, maxArrays)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Fused (fusedLoop)
+import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedReady)
 import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planIR)
 
 -- | A nested walk's loop, bound to a run's arrays and numbers.
@@ -93,16 +93,18 @@ data Lv = Lv
 -- for it on first sight of the shape); Nothing also for a walk it doesn't
 -- take.
 fuseNested :: [Desc] -> [Export] -> IO (Maybe Nested)
-fuseNested descs exports
-  | not valid = pure Nothing
-  | otherwise =
-      fusedLoop shapeKey ir >>= \case
-        Nothing -> pure Nothing
-        Just f -> do
-          tbl <- mallocForeignPtrArray (max 1 (length table))
-          withForeignPtr tbl \p -> pokeArray p table
-          pure (Just (Nested f arrays tbl))
+fuseNested descs exports =
+  -- a shape whose loop is ready was valid when it was asked for
+  fusedReady shapeKey >>= \case
+    Just f -> bind f
+    Nothing
+      | not valid -> pure Nothing
+      | otherwise -> fusedLoop shapeKey ir >>= maybe (pure Nothing) bind
   where
+    bind f = do
+      tbl <- mallocForeignPtrArray (max 1 (length table))
+      withForeignPtr tbl \p -> pokeArray p table
+      pure (Just (Nested f arrays tbl))
     idescs = zip [0 :: Int ..] descs
     -- the parent node holding the segments' lengths
     lps = nub [p | DExpand p <- descs]
