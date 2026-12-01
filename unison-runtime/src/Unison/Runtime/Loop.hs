@@ -1,0 +1,421 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
+-- | The generic path of loops (docs/design/numerics/loops-plan.md, L1): a
+-- run materializes the graph node by node, the way the reference
+-- implementation (docs/design/numeric-loops.u) defines each operation.
+-- Every faster path is checked against this one.
+--
+-- A node's slots are a value or a hole at each path of its space. The
+-- space is kept level by level: for each slot of a level, the size of the
+-- segment under it, or nothing for a hole (a parent hole, with no segment).
+--
+-- The structural work is Haskell. Applying a Unison function is not
+-- something Haskell can do, so a run is a coroutine: it runs until it
+-- needs a function applied, then returns the call ('Call') to the
+-- intermediate code driving it (@Loop.run@, in
+-- "Unison.Runtime.Builtin.Loop"), which applies the function and resumes
+-- the run with the result. The functions of a loop are pure, and the
+-- constructor given to @collect@ is only ever applied, so nothing here
+-- depends on when a call happens.
+module Unison.Runtime.Loop
+  ( start,
+    resume,
+    LoopFailure (..),
+  )
+where
+
+import Control.Exception (Exception, throwIO, try)
+import Control.Monad (foldM, forM, forM_, unless, when, zipWithM)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Cont (ContT (..))
+import Data.IORef
+import Data.IntMap.Strict qualified as IM
+import Data.IntSet qualified as IS
+import Data.List (tails)
+import Data.Maybe (catMaybes, fromMaybe)
+import Data.Primitive.Array qualified as PA
+import Data.Vector qualified as V
+import Data.Word (Word64)
+import Unison.Runtime.Builtin.Decls qualified as Ty
+import Unison.Runtime.Loop.Graph
+import Unison.Runtime.PrimArray (MPrimArr)
+import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.Stack
+  ( BuiltinForeign (..),
+    Val (..),
+    floatTypeTag,
+    pattern BoolVal,
+    pattern BoxedVal,
+    pattern IntVal,
+    pattern NatVal,
+  )
+import Unison.Runtime.Stack qualified as F
+import Unison.Util.Text (Text)
+import Unison.Util.Text qualified as Util.Text
+
+-- | A failure a run raises, as a Unison exception.
+newtype LoopFailure = LoopFailure (F.Failure Val)
+
+instance Show LoopFailure where
+  show (LoopFailure (F.Failure _ msg _)) = "LoopFailure " <> show (Util.Text.toString msg)
+
+instance Exception LoopFailure
+
+-- | The slots of a node: its space, level by level from the scalar's one
+-- slot down, and the deepest level's values.
+data Slots = Slots
+  { -- | for each slot of each level, the size of its segment, or Nothing
+    -- for a hole; empty for the scalar space
+    shape :: [V.Vector (Maybe Int)],
+    -- | each slot of the deepest level, in path order
+    vals :: V.Vector (Maybe Val)
+  }
+
+depth :: Slots -> Int
+depth = length . shape
+
+-- | The segments of the deepest level, one per slot of the level above;
+-- the scalar's one slot is a segment of one.
+segments :: Slots -> [Maybe (V.Vector (Maybe Val))]
+segments (Slots [] vs) = [Just vs]
+segments (Slots sh vs) = go 0 (V.toList (last sh))
+  where
+    go _ [] = []
+    go i (Nothing : rest) = Nothing : go i rest
+    go i (Just n : rest) = Just (V.slice i n vs) : go (i + n) rest
+
+-- | The slots with each segment replaced.
+withSegments :: Slots -> [Maybe (V.Vector (Maybe Val))] -> Slots
+withSegments s segs = s {vals = V.concat (catMaybes segs)}
+
+-- | The space one level up: the slots of the level above, each its
+-- segment's result, a hole for a parent hole.
+up :: Slots -> [Maybe Val] -> Slots
+up (Slots sh _) xs = Slots (init sh) (V.fromList xs)
+
+-- | A run's state: each node's slots once computed, and the writes asked
+-- for, in order, with the indices each writes.
+data Run = Run
+  { memo :: IORef (IM.IntMap Slots),
+    writes :: IORef [(MPrimArr, IS.IntSet, IO ())]
+  }
+
+type M = ContT (Step Val) IO
+
+io :: IO a -> M a
+io = lift
+
+-- | The result of applying a function.
+apply :: Val -> [Val] -> M Val
+apply f args = ContT \k -> pure (Call f args k)
+
+failWith :: Text -> M a
+failWith msg = io (throwIO (LoopFailure (F.Failure Ty.miscFailureRef msg unitVal)))
+
+outOfBounds :: Text -> Int -> IO a
+outOfBounds name i =
+  throwIO (LoopFailure (F.Failure Ty.arrayFailureRef (name <> ": array index out of bounds") (NatVal (fromIntegral i))))
+
+unitVal :: Val
+unitVal = BoxedVal F.unitClosure
+
+-- | A run of the loop, not started.
+start :: Node Val -> IO (Phase Val)
+start root = pure . Start $ do
+  run <- Run <$> newIORef IM.empty <*> newIORef []
+  runContT (runLoop run root) (pure . Done)
+
+-- | Continues a run: from the start, or with the result of the function
+-- it was waiting for. Gives the next phase, or the failure it raised.
+resume :: Phase Val -> Val -> IO (Either (F.Failure Val) (Phase Val))
+resume ph v = do
+  r <- try case ph of
+    Start m -> m
+    Waiting _ _ k -> k v
+    Finished _ -> throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.run: the run has ended" unitVal))
+    Broken -> throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.run: the run has ended" unitVal))
+  pure case r of
+    Left (LoopFailure e) -> Left e
+    Right (Done x) -> Right (Finished x)
+    Right (Call f args k) -> Right (Waiting f args k)
+
+-- | Every read, then every write, then the scalar's value.
+runLoop :: Run -> Node Val -> M Val
+runLoop run root = do
+  s <- eval run root
+  ws <- io (reverse <$> readIORef (writes run))
+  checkOverlaps ws
+  io (sequence_ [w | (_, _, w) <- ws])
+  case V.toList (vals s) of
+    [Just r] -> pure r
+    _ -> failWith "Loop.run: the result is a hole"
+
+-- | Two writes to one array whose indices meet raise, before anything is
+-- written.
+checkOverlaps :: [(MPrimArr, IS.IntSet, IO ())] -> M ()
+checkOverlaps ws =
+  forM_ (tails ws) \case
+    (a, is, _) : rest ->
+      forM_ rest \(b, js, _) ->
+        when (P.sameMPrimArr a b && not (IS.disjoint is js)) $
+          failWith "Loop.run: two writes overlap"
+    [] -> pure ()
+
+eval :: Run -> Node Val -> M Slots
+eval run (Node i op) =
+  io (IM.lookup key <$> readIORef (memo run)) >>= \case
+    Just s -> pure s
+    Nothing -> do
+      s <- evalOp run op
+      io (modifyIORef' (memo run) (IM.insert key s))
+      pure s
+  where
+    key = fromIntegral i
+
+evalOp :: Run -> Op Val -> M Slots
+evalOp run = \case
+  Scalar x -> pure (Slots [] (V.singleton (Just x)))
+  Expand n -> do
+    s <- eval run n
+    lens <- forM (V.toList (vals s)) \case
+      Nothing -> pure Nothing
+      Just v -> Just <$> natOf v
+    pure $
+      Slots
+        (shape s ++ [V.fromList lens])
+        (V.fromList [Just (NatVal (fromIntegral j)) | Just l <- lens, j <- [0 .. l - 1]])
+  Index n -> do
+    s <- eval run n
+    pure . withSegments s $
+      fmap (fmap \seg -> V.generate (V.length seg) (Just . NatVal . fromIntegral)) (segments s)
+  Read arr n -> do
+    s <- eval run n
+    size <- io (P.size arr)
+    vs <- forM (vals s) \case
+      Nothing -> pure Nothing
+      Just v -> do
+        j <- natOf v
+        unless (j < size) . io $ outOfBounds "Loop.read" j
+        Just <$> io (primRead arr j)
+    pure s {vals = vs}
+  Map f n -> do
+    s <- eval run n
+    vs <- forM (vals s) (traverse \x -> apply f [x])
+    pure s {vals = vs}
+  ZipWith f a b -> do
+    s <- eval run a
+    t <- eval run b
+    sameShape "Loop.zipWith: different spaces" s t
+    vs <- V.zipWithM both (vals s) (vals t)
+    pure s {vals = vs}
+    where
+      both (Just x) (Just y) = Just <$> apply f [x, y]
+      both _ _ = pure Nothing
+  Filter p n -> do
+    s <- eval run n
+    vs <- forM (vals s) \case
+      Nothing -> pure Nothing
+      Just x -> do
+        b <- apply p [x] >>= boolOf
+        pure (if b then Just x else Nothing)
+    pure s {vals = vs}
+  Scan z f n -> do
+    s <- eval run n
+    segs <- forM (segments s) $ traverse \seg -> do
+      sums <- scanOrder z f (map (fromMaybe z) (V.toList seg))
+      pure (V.zipWith (\h x -> x <$ h) seg (V.fromList sums))
+    pure (withSegments s segs)
+  ScanLeft z f n -> do
+    s <- eval run n
+    segs <- forM (segments s) $ traverse \seg -> do
+      let step (acc, out) = \case
+            Nothing -> pure (acc, Nothing : out)
+            Just x -> do
+              acc' <- apply f [acc, x]
+              pure (acc', Just acc' : out)
+      (_, out) <- foldM step (z, []) (V.toList seg)
+      pure (V.fromList (reverse out))
+    pure (withSegments s segs)
+  Broadcast p c -> do
+    a <- eval run p
+    s <- eval run c
+    when (depth s == 0) $ failWith "Loop.broadcast: not a child of the first loop's space"
+    -- the child's parent space is the child's shape less its last level
+    unless (shape a == init (shape s) && V.length (vals a) == V.length (last (shape s))) $
+      failWith "Loop.broadcast: not a child of the first loop's space"
+    let segs = zipWith (\x -> fmap (fmap (\y -> x <* y))) (V.toList (vals a)) (segments s)
+    pure (withSegments s segs)
+  Spread v t -> do
+    x <- scalarOf <$> eval run v
+    s <- eval run t
+    pure s {vals = fmap (\y -> x <* y) (vals s)}
+  Reduce z f n -> do
+    s <- eval run n
+    rs <- forM (segments s) $ traverse \seg ->
+      reduceOrder z f (map (fromMaybe z) (V.toList seg))
+    pure (up s rs)
+  Fold z f n -> do
+    s <- eval run n
+    rs <- forM (segments s) $ traverse \seg ->
+      foldM (\acc -> maybe (pure acc) \x -> apply f [acc, x]) z (V.toList seg)
+    pure (up s rs)
+  Write dst off n -> do
+    s <- eval run n
+    size <- io (P.size dst)
+    let count = V.length (vals s)
+        o = fromIntegral off :: Int
+        -- for a scalar or a root, the length is known before the loop, so
+        -- the bounds are checked before anything is written; from a nested
+        -- space the writes stop where they fail
+        known = depth s <= 1
+    when (known && (off > fromIntegral size || count > size - o)) . io $
+      outOfBounds "Loop.write" (o + count)
+    let targets = [(o + j, x) | (j, Just x) <- zip [0 ..] (V.toList (vals s))]
+        write = forM_ targets \(j, x) -> do
+          when (j >= size) $ outOfBounds "Loop.write" j
+          primWrite dst j x
+    addWrite run dst (IS.fromList [j | (j, _) <- targets, j < size]) write
+    pure (Slots [] (V.singleton (Just (NatVal (fromIntegral count)))))
+  Scatter dst ix vs -> do
+    is <- eval run ix
+    s <- eval run vs
+    sameShape "Loop.scatter: different spaces" is s
+    size <- io (P.size dst)
+    pairs <-
+      fmap catMaybes . forM (zip (V.toList (vals is)) (V.toList (vals s))) $ \case
+        (Just i, Just x) -> do
+          j <- natOf i
+          pure (Just (j, x))
+        _ -> pure Nothing
+    forM_ pairs \(j, _) -> when (j >= size) . io $ outOfBounds "Loop.scatter" j
+    addWrite run dst (IS.fromList (map fst pairs)) (forM_ pairs \(j, x) -> primWrite dst j x)
+    pure (Slots [] (V.singleton (Just unitVal)))
+  Collect new n -> do
+    s <- eval run n
+    let xs = catMaybes (V.toList (vals s))
+    r <- apply new [NatVal (fromIntegral (length xs))]
+    arr <- case r of
+      BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
+      _ -> failWith "Loop.collect: the constructor did not give an array"
+    size <- io (P.size arr)
+    when (size < length xs) . io $ outOfBounds "Loop.collect" size
+    io (forM_ (zip [0 ..] xs) \(j, x) -> primWrite arr j x)
+    pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
+  CollectBoxed n -> do
+    s <- eval run n
+    let arr :: PA.Array Val = PA.arrayFromList (catMaybes (V.toList (vals s)))
+    pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
+
+addWrite :: Run -> MPrimArr -> IS.IntSet -> IO () -> M ()
+addWrite run dst is w = io (modifyIORef' (writes run) ((dst, is, w) :))
+
+-- | The scalar space's one slot.
+scalarOf :: Slots -> Maybe Val
+scalarOf s = case V.toList (vals s) of
+  [x] | null (shape s) -> x
+  _ -> Nothing
+
+-- | Spaces are the same when their segment sizes are, level by level.
+sameShape :: Text -> Slots -> Slots -> M ()
+sameShape msg s t =
+  unless (shape s == shape t && V.length (vals s) == V.length (vals t)) $ failWith msg
+
+natOf :: Val -> M Int
+natOf = \case
+  NatVal w -> pure (fromIntegral w)
+  _ -> failWith "Loop: expected a Nat"
+
+boolOf :: Val -> M Bool
+boolOf = \case
+  BoolVal b -> pure b
+  _ -> failWith "Loop.filter: expected a Boolean"
+
+-- | numeric.md's order of reduce: rounds of trees of 16 vectors of 8 lanes
+-- into 8 accumulators, then the step down, then the lanes, then the rest
+-- one at a time.
+reduceOrder :: Val -> Val -> [Val] -> M Val
+reduceOrder z f xs = do
+  (a, i) <- rounds (replicate 8 z) 0 >>= \r -> foldM stepDown r [8, 4, 2, 1]
+  let at = pure . (a !!)
+  s <-
+    join2
+      (join2 (join2 (at 0) (at 4)) (join2 (at 2) (at 6)))
+      (join2 (join2 (at 1) (at 5)) (join2 (at 3) (at 7)))
+  foldM (\acc x -> apply f [acc, x]) s (V.toList (V.drop i arr))
+  where
+    arr = V.fromList xs
+    n = V.length arr
+    f2 x y = apply f [x, y]
+    join2 :: M Val -> M Val -> M Val
+    join2 mx my = do
+      x <- mx
+      y <- my
+      f2 x y
+    lanes = zipWithM f2
+    tree :: Int -> Int -> M [Val]
+    tree k i
+      | k == 1 = pure (V.toList (V.slice i 8 arr))
+      | otherwise = do
+          l <- tree (k `div` 2) i
+          r <- tree (k `div` 2) (i + 8 * (k `div` 2))
+          lanes l r
+    rounds a i
+      | i + 128 <= n = do
+          t <- tree 16 i
+          a' <- lanes a t
+          rounds a' (i + 128)
+      | otherwise = pure (a, i)
+    stepDown (a, i) k
+      | i + 8 * k <= n = do
+          t <- tree k i
+          a' <- lanes a t
+          pure (a', i + 8 * k)
+      | otherwise = pure (a, i)
+
+-- | numeric.md's order of scan: a tree within each block of 8, a running
+-- value across blocks, then the last elements one at a time.
+scanOrder :: Val -> Val -> [Val] -> M [Val]
+scanOrder z f xs = go z 0 []
+  where
+    arr = V.fromList xs
+    n = V.length arr
+    f2 x y = apply f [x, y]
+    block :: [Val] -> M [Val]
+    block p0 = do
+      p1 <- forM [0 .. 7] \j ->
+        if odd j then f2 (p0 !! (j - 1)) (p0 !! j) else pure (p0 !! j)
+      p2 <- forM [0 .. 7] \j ->
+        if j == 2 || j == 3
+          then f2 (p1 !! 1) (p1 !! j)
+          else
+            if j == 6 || j == 7
+              then f2 (p1 !! 5) (p1 !! j)
+              else pure (p1 !! j)
+      forM [0 .. 7] \j -> if j >= 4 then f2 (p2 !! 3) (p2 !! j) else pure (p2 !! j)
+    go :: Val -> Int -> [[Val]] -> M [Val]
+    go c i out
+      | i + 8 <= n = do
+          b <- block (V.toList (V.slice i 8 arr))
+          outs <- mapM (f2 c) b
+          go (last outs) (i + 8) (outs : out)
+      | otherwise = do
+          (_, rest) <-
+            foldM
+              (\(acc, os) x -> do acc' <- f2 acc x; pure (acc', acc' : os))
+              (c, [])
+              (V.toList (V.drop i arr))
+          pure (concat (reverse out) ++ reverse rest)
+
+primRead :: MPrimArr -> Int -> IO Val
+primRead a i =
+  P.kind a >>= \case
+    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.readWord a i
+    P.Ints -> IntVal . fromIntegral <$> P.readWord a i
+    P.Nats -> NatVal <$> P.readWord a i
+    P.Bits -> BoolVal <$> P.readBit a i
+
+primWrite :: MPrimArr -> Int -> Val -> IO ()
+primWrite a i v =
+  P.kind a >>= \case
+    P.Bits -> P.writeBit a i (case v of BoolVal b -> b; _ -> False)
+    _ -> P.writeWord a i (fromIntegral (getUnboxedVal v) :: Word64)

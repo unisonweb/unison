@@ -188,6 +188,8 @@ library core
       Unison.Runtime.JIT.Native.Probes
       Unison.Runtime.JIT.Pool
       Unison.Runtime.JIT.Strict
+      Unison.Runtime.Loop
+      Unison.Runtime.Loop.Graph
       Unison.Runtime.Machine
       Unison.Runtime.Machine.Primops
       Unison.Runtime.Machine.Types

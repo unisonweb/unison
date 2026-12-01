@@ -195,7 +195,9 @@ numericBuiltins =
     (loopName "convolve", convolveL),
     (loopName "convolve.taps", convolveTaps),
     (mpa "scatterWith", scatterWithE),
-    (loopName "scatterWith", scatterWithL)
+    (loopName "scatterWith", scatterWithL),
+    ("Loop.run", loopRunE),
+    ("Loop.internal.drive", loopDrive)
   ]
 
 -- map f dst dOff src sOff len
@@ -549,3 +551,34 @@ scatterWithL = lam 8 \[f, dst, d, src, s, ix, io, n] ->
     io' <- inc io
     n' <- dec n
     tailB (loopName "scatterWith") [f, dst, d, src, s', ix, io', n']
+
+-- Loop.run l: the generic path (Unison.Runtime.Loop) runs the graph in
+-- Haskell, and stops each time it needs a function applied; this code
+-- applies it and resumes the run with the result.
+loopRunE, loopDrive :: SuperNormal Reference Symbol
+loopRunE = lam 1 \[l] -> do
+  r <- fop Loop_internal_start [l]
+  -- the first step's argument is not used
+  u <- bind \v -> TLetD v BX (TCon Ty.unitRef 0 [])
+  tailB "Loop.internal.drive" [r, u]
+-- drive r v: steps the run with v, the last function's result
+loopDrive = lam 2 \[r, v] -> do
+  k <- fop Loop_internal_step [r, v]
+  -- 0 when the run has finished; then this gives its result
+  ifZero k (fop Loop_internal_function [r] >>= ret) do
+    f <- fop Loop_internal_function [r]
+    zero <- nat 0
+    a <- fop Loop_internal_argument [r, zero]
+    one <- nat 1
+    isOne <- cmp EQLN [k, one]
+    ifTrue
+      isOne
+      ( do
+          y <- call f [a]
+          tailB "Loop.internal.drive" [r, y]
+      )
+      ( do
+          b <- fop Loop_internal_argument [r, one]
+          y <- call f [a, b]
+          tailB "Loop.internal.drive" [r, y]
+      )

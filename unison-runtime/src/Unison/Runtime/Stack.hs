@@ -260,6 +260,7 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
 import Unison.Runtime.PrimArray (MPrimArr, PrimArr (..))
 import Unison.Runtime.PrimArray qualified as PA
+import Unison.Runtime.Loop.Graph qualified as Loop
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.TypeNumbers qualified as TN
@@ -2283,6 +2284,10 @@ data Foreign
   | WrapSignalSubscription !Signal.Subscription
   | WrapPrimArray !PrimArr
   | WrapMutablePrimArray !MPrimArr
+  | -- | a loop's graph (docs/design/numeric-loops.md)
+    WrapLoop !(Loop.Node Val)
+  | -- | a run of a loop on the generic path, in progress
+    WrapLoopRun !(IORef (Loop.Phase Val))
 
 -- Convenience class for (un)wrapping Haskell values automatically
 
@@ -2336,6 +2341,8 @@ foreignRef WrapX509PrivKey {} = Ty.tlsPrivateKeyRef
 foreignRef WrapX509SignedCertificate {} = Ty.tlsSignedCertRef
 foreignRef WrapPrimArray {} = Ty.iprimarrayRef
 foreignRef WrapMutablePrimArray {} = Ty.mprimarrayRef
+foreignRef WrapLoop {} = Ty.loopRef
+foreignRef WrapLoopRun {} = Ty.loopRef
 
 foreignName :: Foreign -> String
 foreignName WrapArray {} = "Array"
@@ -2380,6 +2387,8 @@ foreignName WrapX509PrivKey {} = "X509.PrivKey"
 foreignName WrapX509SignedCertificate {} = "X509.SignedCertificate"
 foreignName WrapPrimArray {} = "PrimitiveArray"
 foreignName WrapMutablePrimArray {} = "MutablePrimitiveArray"
+foreignName WrapLoop {} = "Loop"
+foreignName WrapLoopRun {} = "Loop.internal.Run"
 
 -- Gets a number corresponding to the foreign constructor. Should just
 -- be used for testing whether two values have the same or distinct
@@ -2413,6 +2422,8 @@ instance Eq Foreign where
   WrapByteArray l == WrapByteArray r = l == r
   WrapPrimArray l == WrapPrimArray r = primArrVals l == primArrVals r
   WrapMutablePrimArray l == WrapMutablePrimArray r = PA.sameMPrimArr l r
+  WrapLoop l == WrapLoop r = Loop.nodeId l == Loop.nodeId r
+  WrapLoopRun l == WrapLoopRun r = l == r
   WrapCPattern l == WrapCPattern r = l == r
   WrapCharPattern l == WrapCharPattern r = l == r
   WrapCode l == WrapCode r = dereference l == dereference r
@@ -2681,6 +2692,22 @@ instance BuiltinForeign MPrimArr where
   wrapBuiltin = Foreign . WrapMutablePrimArray
   maybeUnwrapBuiltin = \case
     Foreign (WrapMutablePrimArray v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign (Loop.Node Val) where
+  builtinName = Tagged "Loop"
+  wrapBuiltin = Foreign . WrapLoop
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapLoop v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign (IORef (Loop.Phase Val)) where
+  builtinName = Tagged "Loop.internal.Run"
+  wrapBuiltin = Foreign . WrapLoopRun
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapLoopRun v) -> Just v
     _ -> Nothing
   {-# INLINE maybeUnwrapBuiltin #-}
 

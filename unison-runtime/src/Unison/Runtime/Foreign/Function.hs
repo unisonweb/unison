@@ -177,6 +177,9 @@ import Unison.Prelude hiding (Text, some)
 import Unison.Reference
 import Unison.Referent (Referent, pattern Ref)
 import Unison.Runtime.ANF qualified as ANF
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Unison.Runtime.Loop qualified as Loop
+import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.ANF.MurmurHash.Untyped as ANFH
 import Unison.Runtime.ANF.Rehash (checkGroupHashes)
 import Unison.Runtime.ANF.Serialize qualified as ANF
@@ -1408,6 +1411,94 @@ foreignCallHelper = \case
     [name, dst, d, src, s, n] ->
       unitResult $ Ops.checkFilterIndices <$> dv name <*> dv dst <*> dv d <*> dv src <*> dv s <*> dv n
     vs -> primArity "check.filterIndices" vs
+  -- Loops (docs/design/numeric-loops.md): each operation allocates a node
+  Loop_scalar -> mkForeignVals \case
+    [x] -> loopNode (G.Scalar x)
+    vs -> loopArity "scalar" vs
+  Loop_expand -> mkForeignVals \case
+    [n] -> loopNode . G.Expand =<< dv n
+    vs -> loopArity "expand" vs
+  Loop_index -> mkForeignVals \case
+    [n] -> loopNode . G.Index =<< dv n
+    vs -> loopArity "index" vs
+  Loop_read -> mkForeignVals \case
+    [a, n] -> loopNode =<< (G.Read <$> dv a <*> dv n)
+    vs -> loopArity "read" vs
+  Loop_map -> mkForeignVals \case
+    [f, n] -> loopNode . G.Map f =<< dv n
+    vs -> loopArity "map" vs
+  Loop_zipWith -> mkForeignVals \case
+    [f, a, b] -> loopNode =<< (G.ZipWith f <$> dv a <*> dv b)
+    vs -> loopArity "zipWith" vs
+  Loop_filter -> mkForeignVals \case
+    [p, n] -> loopNode . G.Filter p =<< dv n
+    vs -> loopArity "filter" vs
+  Loop_scan -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.Scan z f =<< dv n
+    vs -> loopArity "scan" vs
+  Loop_scanLeft -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.ScanLeft z f =<< dv n
+    vs -> loopArity "scanLeft" vs
+  Loop_broadcast -> mkForeignVals \case
+    [p, c] -> loopNode =<< (G.Broadcast <$> dv p <*> dv c)
+    vs -> loopArity "broadcast" vs
+  Loop_spread -> mkForeignVals \case
+    [x, n] -> loopNode =<< (G.Spread <$> dv x <*> dv n)
+    vs -> loopArity "spread" vs
+  Loop_reduce -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.Reduce z f =<< dv n
+    vs -> loopArity "reduce" vs
+  Loop_fold -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.Fold z f =<< dv n
+    vs -> loopArity "fold" vs
+  Loop_write -> mkForeignVals \case
+    [a, off, n] -> loopNode =<< (G.Write <$> dv a <*> dv off <*> dv n)
+    vs -> loopArity "write" vs
+  Loop_scatter -> mkForeignVals \case
+    [a, ix, n] -> loopNode =<< (G.Scatter <$> dv a <*> dv ix <*> dv n)
+    vs -> loopArity "scatter" vs
+  Loop_collect -> mkForeignVals \case
+    [new, n] -> loopNode . G.Collect new =<< dv n
+    vs -> loopArity "collect" vs
+  Loop_collectBoxed -> mkForeignVals \case
+    [n] -> loopNode . G.CollectBoxed =<< dv n
+    vs -> loopArity "collectBoxed" vs
+  -- The generic run (Unison.Runtime.Loop), driven by Loop.run's code:
+  -- start a run; step it with the last function's result, giving 0 when it
+  -- has finished and otherwise the number of arguments of the function to
+  -- apply next; the function and its arguments.
+  Loop_internal_start -> mkForeignVals \case
+    [n] -> do
+      ph <- Loop.start =<< dv n
+      Right . BoxedVal . wrapBuiltin <$> newIORef ph
+    vs -> loopArity "internal.start" vs
+  Loop_internal_step -> mkForeignVals \case
+    [r, v] -> do
+      ref <- dv r
+      ph <- readIORef ref
+      writeIORef ref G.Broken
+      Loop.resume ph v >>= \case
+        Left e -> pure (Left e)
+        Right ph' -> do
+          writeIORef ref ph'
+          pure . Right $ case ph' of
+            G.Waiting _ args _ -> NatVal (fromIntegral (length args))
+            _ -> NatVal 0
+    vs -> loopArity "internal.step" vs
+  Loop_internal_function -> mkForeignVals \case
+    [r] ->
+      (dv r >>= readIORef) >>= \case
+        G.Waiting f _ _ -> pure (Right f)
+        G.Finished x -> pure (Right x)
+        _ -> throwIO $ Panic "Loop.internal.function: no function" Nothing
+    vs -> loopArity "internal.function" vs
+  Loop_internal_argument -> mkForeignVals \case
+    [r, i] -> do
+      j <- dv i
+      (dv r >>= readIORef) >>= \case
+        G.Waiting _ args _ | j < length args -> pure (Right (args !! j))
+        _ -> throwIO $ Panic "Loop.internal.argument: no argument" Nothing
+    vs -> loopArity "internal.argument" vs
   MutablePrimitiveArray_compress -> mkForeignVals \case
     [dst, d, m, mo, src, s, n] ->
       natResult $ Ops.compress "MutablePrimitiveArray.compress" <$> dv dst <*> dv d <*> dv m <*> dv mo <*> dv src <*> dv s <*> dv n
@@ -3694,6 +3785,13 @@ unitResult m = fmap (const unitValue) <$> (Ops.runCheck =<< m)
 
 natResult :: IO (Ops.Check Word64) -> IO (Either Failure Val)
 natResult m = fmap NatVal <$> (Ops.runCheck =<< m)
+
+loopNode :: G.Op Val -> IO (Either Failure Val)
+loopNode op = Right . BoxedVal . wrapBuiltin <$> G.node op
+
+loopArity :: String -> [Val] -> IO a
+loopArity name vs =
+  throwIO $ Panic ("Loop." <> name <> ": wrong number of arguments: " <> show (length vs)) Nothing
 
 primArity :: String -> [Val] -> IO a
 primArity name vs =

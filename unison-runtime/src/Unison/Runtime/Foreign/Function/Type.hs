@@ -561,6 +561,27 @@ data ForeignFunc
   | MutablePrimitiveArray_Bits_largest_indices
   | MutablePrimitiveArray_internal_kernel_scatterWith
   | MutablePrimitiveArray_internal_kernel_convolve
+  | Loop_scalar
+  | Loop_expand
+  | Loop_index
+  | Loop_read
+  | Loop_map
+  | Loop_zipWith
+  | Loop_filter
+  | Loop_scan
+  | Loop_scanLeft
+  | Loop_broadcast
+  | Loop_spread
+  | Loop_reduce
+  | Loop_fold
+  | Loop_write
+  | Loop_scatter
+  | Loop_collect
+  | Loop_collectBoxed
+  | Loop_internal_start
+  | Loop_internal_step
+  | Loop_internal_function
+  | Loop_internal_argument
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1032,6 +1053,27 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_Bits_largest_indices -> "MutablePrimitiveArray.Bits.largest.indices"
   MutablePrimitiveArray_internal_kernel_scatterWith -> "MutablePrimitiveArray.internal.kernel.scatterWith"
   MutablePrimitiveArray_internal_kernel_convolve -> "MutablePrimitiveArray.internal.kernel.convolve"
+  Loop_scalar -> "Loop.scalar"
+  Loop_expand -> "Loop.expand"
+  Loop_index -> "Loop.index"
+  Loop_read -> "Loop.read"
+  Loop_map -> "Loop.map"
+  Loop_zipWith -> "Loop.zipWith"
+  Loop_filter -> "Loop.filter"
+  Loop_scan -> "Loop.scan"
+  Loop_scanLeft -> "Loop.scanLeft"
+  Loop_broadcast -> "Loop.broadcast"
+  Loop_spread -> "Loop.spread"
+  Loop_reduce -> "Loop.reduce"
+  Loop_fold -> "Loop.fold"
+  Loop_write -> "Loop.write"
+  Loop_scatter -> "Loop.scatter"
+  Loop_collect -> "Loop.collect"
+  Loop_collectBoxed -> "Loop.collectBoxed"
+  Loop_internal_start -> "Loop.internal.start"
+  Loop_internal_step -> "Loop.internal.step"
+  Loop_internal_function -> "Loop.internal.function"
+  Loop_internal_argument -> "Loop.internal.argument"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"

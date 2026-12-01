@@ -351,6 +351,13 @@ iprimarrayRef, mprimarrayRef :: TypeReference
 iprimarrayRef = Reference.Builtin "PrimitiveArray"
 mprimarrayRef = Reference.Builtin "MutablePrimitiveArray"
 
+-- | Loops over packed arrays (docs/design/numeric-loops.md): @Loop g d a@,
+-- and the phantom depths @Loop.Scalar@ and @Loop.Nest d@
+loopRef, loopScalarRef, loopNestRef :: TypeReference
+loopRef = Reference.Builtin "Loop"
+loopScalarRef = Reference.Builtin "Loop.Scalar"
+loopNestRef = Reference.Builtin "Loop.Nest"
+
 mvarRef, tvarRef :: TypeReference
 mvarRef = Reference.Builtin "MVar"
 tvarRef = Reference.Builtin "TVar"
@@ -509,6 +516,11 @@ pinnedByteArrayType a = ref a pinnedByteArrayRef
 iprimarrayType, mprimarrayType :: (Ord v) => a -> Type v a
 iprimarrayType a = ref a iprimarrayRef
 mprimarrayType a = ref a mprimarrayRef
+
+loopType, loopScalarType, loopNestType :: (Ord v) => a -> Type v a
+loopType a = ref a loopRef
+loopScalarType a = ref a loopScalarRef
+loopNestType a = ref a loopNestRef
 
 socket :: (Ord v) => a -> Type v a
 socket a = ref a socketRef
