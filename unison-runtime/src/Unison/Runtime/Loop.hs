@@ -98,7 +98,7 @@ up (Slots sh _) xs = Slots (init sh) (V.fromList xs)
 -- for, in order, with the indices each writes.
 data Run = Run
   { memo :: IORef (IM.IntMap Slots),
-    writes :: IORef [(MPrimArr, IS.IntSet, IO ())],
+    writes :: IORef [(MPrimArr, IS.IntSet, M ())],
     -- | each node's depth
     depths :: IM.IntMap Int,
     -- | the results a walk could compute (Unison.Runtime.Loop.Blocks): in
@@ -154,7 +154,7 @@ start root = pure . Start $ do
   where
     written nd = pure case nodeOp nd of
       Write a _ _ -> [a]
-      Scatter a _ _ -> [a]
+      Scatter _ a _ _ -> [a]
       _ -> []
 
 key :: Node v -> Int
@@ -213,14 +213,14 @@ runLoop run root = do
   io (writeIORef (writes run) [])
   sequence_ . reverse =<< io (readIORef (finals run))
   ws' <- io (reverse <$> readIORef (writes run))
-  io (sequence_ [w | (_, _, w) <- ws ++ ws'])
+  sequence_ [w | (_, _, w) <- ws ++ ws']
   case V.toList (vals s) of
     [Just r] -> pure r
     _ -> failWith "Loop.run: the result is a hole"
 
 -- | Two writes to one array whose indices meet raise, before anything is
 -- written.
-checkOverlaps :: [(MPrimArr, IS.IntSet, IO ())] -> M ()
+checkOverlaps :: [(MPrimArr, IS.IntSet, M ())] -> M ()
 checkOverlaps ws =
   forM_ (tails ws) \case
     (a, is, _) : rest ->
@@ -311,7 +311,7 @@ record run nd r = do
   s <- case (nodeOp nd, r) of
     (_, Blocks.RScalar v) -> pure (scalarSlots v)
     (Write dst _ _, Blocks.RWrite count w) -> do
-      addWrite run dst IS.empty w
+      addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just (NatVal count)))
     (Collect new _, Blocks.RCollect buf count) -> do
       res <- apply new [NatVal (fromIntegral count)]
@@ -433,12 +433,14 @@ evalOp run = \case
         write = forM_ targets \(j, x) -> do
           when (j >= size) $ outOfBounds "Loop.write" j
           primWrite dst j x
-    addWrite run dst (IS.fromList [j | (j, _) <- targets, j < size]) write
+    addWrite run dst (IS.fromList [j | (j, _) <- targets, j < size]) (io write)
     pure (Slots [] (V.singleton (Just (NatVal (fromIntegral count)))))
-  Scatter dst ix vs -> do
+  Scatter f dst ix vs -> do
+    let name :: Text
+        name = "Loop.scatterWith"
     is <- eval run ix
     s <- eval run vs
-    sameShape "Loop.scatter: different spaces" is s
+    sameShape (name <> ": different spaces") is s
     size <- io (P.size dst)
     pairs <-
       fmap catMaybes . forM (zip (V.toList (vals is)) (V.toList (vals s))) $ \case
@@ -446,8 +448,12 @@ evalOp run = \case
           j <- natOf i
           pure (Just (j, x))
         _ -> pure Nothing
-    forM_ pairs \(j, _) -> when (j >= size) . io $ outOfBounds "Loop.scatter" j
-    addWrite run dst (IS.fromList (map fst pairs)) (forM_ pairs \(j, x) -> primWrite dst j x)
+    forM_ pairs \(j, _) -> when (j >= size) . io $ outOfBounds name j
+    -- each element is read as its write happens, after every read of
+    -- the run, so values at one index combine in order
+    addWrite run dst (IS.fromList (map fst pairs)) $ forM_ pairs \(j, x) -> do
+      cur <- io (primRead dst j)
+      io . primWrite dst j =<< apply f [cur, x]
     pure (Slots [] (V.singleton (Just unitVal)))
   Collect new n -> do
     s <- eval run n
@@ -465,7 +471,7 @@ evalOp run = \case
     let arr :: PA.Array Val = PA.arrayFromList (catMaybes (V.toList (vals s)))
     pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
 
-addWrite :: Run -> MPrimArr -> IS.IntSet -> IO () -> M ()
+addWrite :: Run -> MPrimArr -> IS.IntSet -> M () -> M ()
 addWrite run dst is w = io (modifyIORef' (writes run) ((dst, is, w) :))
 
 -- | The scalar space's one slot.

@@ -49,8 +49,9 @@ data Op v
   | Reduce v v (Node v)
   | Fold v v (Node v)
   | Write MPrimArr Word64 (Node v)
-  | -- | the indices, then the values
-    Scatter MPrimArr (Node v) (Node v)
+  | -- | the function that combines an element with a value, the
+    -- indices, then the values
+    Scatter v MPrimArr (Node v) (Node v)
   | -- | the constructor of the new array
     Collect v (Node v)
   | CollectBoxed (Node v)
@@ -72,7 +73,7 @@ children = \case
   Reduce _ _ n -> [n]
   Fold _ _ n -> [n]
   Write _ _ n -> [n]
-  Scatter _ i v -> [i, v]
+  Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
   CollectBoxed n -> [n]
 
@@ -88,6 +89,7 @@ opVals = \case
   Reduce z f _ -> [z, f]
   Fold z f _ -> [z, f]
   Collect f _ -> [f]
+  Scatter f _ _ _ -> [f]
   _ -> []
 
 opName :: Op v -> String
@@ -106,7 +108,7 @@ opName = \case
   Reduce {} -> "Loop.reduce"
   Fold {} -> "Loop.fold"
   Write {} -> "Loop.write"
-  Scatter {} -> "Loop.scatter"
+  Scatter {} -> "Loop.scatterWith"
   Collect _ _ -> "Loop.collect"
   CollectBoxed _ -> "Loop.collectBoxed"
 

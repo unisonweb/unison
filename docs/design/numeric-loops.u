@@ -220,25 +220,30 @@ Loop.write dst off l =
           go (Nat.increment i) rest
       (Slots.Scalar (Some n), ws :+ do go 0 slots)
 
--- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
--- so a later duplicate wins. Every index is checked before anything is written.
-Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
-Loop.scatter dst idx vals =
+-- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
+-- order, so values that land on one index combine in that order. Every index is checked
+-- before anything is written.
+Loop.scatterWith : (a -> b -> a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
+Loop.scatterWith f dst idx vals =
   Loop do
     (is, ws) = Loop.eval idx
     (vs, us) = Loop.eval vals
     if Slots.sameShape is vs then
       pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
       if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
-        loopFailure "scatter: out of bounds"
+        loopFailure "scatterWith: out of bounds"
       else
         go = cases
           [] -> ()
           (i, v) +: rest ->
-            mutable.Array.write dst i v
+            mutable.Array.write dst i (f (mutable.Array.read dst i) v)
             go rest
         (Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
-    else loopFailure "scatter: different spaces"
+    else loopFailure "scatterWith: different spaces"
+
+-- dst[i] = v: a later duplicate wins.
+Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
+Loop.scatter dst idx vals = Loop.scatterWith (_ v -> v) dst idx vals
 
 -- A new array of the occupied slots, in order; new is one of the four constructors. The
 -- array is new, so making it is not one of the run's writes.

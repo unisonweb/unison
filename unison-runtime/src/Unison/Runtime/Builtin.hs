@@ -1396,7 +1396,7 @@ declareForeigns = do
   declareForeign Untracked 3 Loop_reduce
   declareForeign Untracked 3 Loop_fold
   declareForeign Untracked 3 Loop_write
-  declareForeign Untracked 3 Loop_scatter
+  declareForeign Untracked 4 Loop_scatterWith
   declareForeign Untracked 2 Loop_collect
   declareForeign Untracked 1 Loop_collectBoxed
   declareForeign Untracked 8 MutablePrimitiveArray_gather

@@ -192,6 +192,9 @@ Loop.stencil a n =
 Loop.gather : MutablePrimitiveArray g a -> MutablePrimitiveArray g Nat -> Nat -> Nat -> Loop g (Nest Scalar) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
+Loop.scatter : MutablePrimitiveArray g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
+Loop.scatter dst idx vals = Loop.scatterWith (_ v -> v) dst idx vals
+
 Loop.csrTimes :
   MutablePrimitiveArray g Nat -> MutablePrimitiveArray g Float -> MutablePrimitiveArray g Nat -> MutablePrimitiveArray g Float -> Nat -> Loop g (Nest Scalar) Float
 Loop.csrTimes rowPtr vals cols x nrows =
@@ -610,7 +613,7 @@ Fibonacci, by `scanLeft`'s serial step and by `scan` of matrix products; they ag
 ## Writes and results
 
 A hole leaves its element alone; a root's bounds are checked before anything is written;
-`scatter` checks every index first.
+`scatter` (which is `scatterWith` keeping the value) checks every index first.
 
 ``` unison
 > try do Scope.run do
@@ -672,7 +675,8 @@ A hole leaves its element alone; a root's bounds are checked before anything is 
     22 | > try do Scope.run do
            ⧩
            Right
-             ( Left "Loop.scatter: array index out of bounds"
+             ( Left
+                 "Loop.scatterWith: array index out of bounds"
              , [0, 0, 0]
              )
 ```
@@ -728,6 +732,74 @@ before anything is written. A write reached twice is one write.
     19 | > try do Loop.run (Loop.filter (_ -> false) (Loop.scalar 1))
            ⧩
            Left "Loop.run: the result is a hole"
+```
+
+`scatterWith` combines each value into the element at its index, in path order: a histogram,
+an order that shows (`acc * 10 + x`), a hole in the indices or the values skipped, an index
+checked before anything is written, and the destination read by the same run (the reads see
+it as it was).
+
+``` unison
+> try do Scope.run do
+    hist = nats [0, 0, 0, 0]
+    Loop.run (Loop.scatterWith (Nat.+) hist (fromNats [1, 3, 1, 1, 0, 3]) (Loop.map (_ -> 1) (Loop.range 6)))
+    MutablePrimitiveArray.toList hist
+> try do Scope.run do
+    dst = nats [7, 8]
+    Loop.run (Loop.scatterWith (acc x -> acc Nat.* 10 Nat.+ x) dst (fromNats [1, 1, 0, 1]) (fromNats [1, 2, 3, 4]))
+    MutablePrimitiveArray.toList dst
+> try do Scope.run do
+    dst = nats [0, 0, 0]
+    is = Loop.filter (i -> Nat.neq i 1) (fromNats [0, 1, 2, 2])
+    vs = Loop.filter (x -> Nat.neq x 30) (fromNats [10, 20, 30, 40])
+    Loop.run (Loop.scatterWith (Nat.+) dst is vs)
+    MutablePrimitiveArray.toList dst
+> try do Scope.run do
+    dst = nats [1, 1, 1]
+    r = try do Loop.run (Loop.scatterWith (Nat.+) dst (fromNats [0, 3]) (fromNats [10, 20]))
+    (r, MutablePrimitiveArray.toList dst)
+> try do Scope.run do
+    dst = nats [1, 2, 3]
+    Loop.run (Loop.scatterWith (Nat.+) dst (fromNats [2, 1, 0]) (Loop.fromArray dst 0 3))
+    MutablePrimitiveArray.toList dst
+> try do Scope.run do
+    counts = nats [0, 0]
+    Loop.run (Loop.scatterWith (acc s -> acc Nat.+ Text.size s) counts (fromNats [0, 1, 0]) (Loop.map (i -> Text.repeat i "x") (fromNats [1, 2, 3])))
+    MutablePrimitiveArray.toList counts
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right [1, 3, 0, 2]
+
+    5 | > try do Scope.run do
+          ⧩
+          Right [73, 8124]
+
+    9 | > try do Scope.run do
+          ⧩
+          Right [10, 0, 40]
+
+    15 | > try do Scope.run do
+           ⧩
+           Right
+             ( Left
+                 "Loop.scatterWith: array index out of bounds"
+             , [1, 1, 1]
+             )
+
+    19 | > try do Scope.run do
+           ⧩
+           Right [4, 4, 4]
+
+    23 | > try do Scope.run do
+           ⧩
+           Right [4, 2]
 ```
 
 ## The orders of `reduce` and `scan`

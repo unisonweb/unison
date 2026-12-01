@@ -356,10 +356,15 @@ tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
 - **What differs, as designed:** in "Checks before writing", a destination that partly
   overlaps an input is not an error (a run reads before it writes), and failures name
   `Loop.read` and `Loop.write`.
-- **Not rewritten:** `scatterWith`, which combines the values that land on one index.
-  `Loop.scatter` keeps the last, so the loop that replaces it is still to be decided.
-- **Not deleted yet.** Two things wait: the benchmarks at 1,000 elements (the cost per run,
-  in the status above), and `scatterWith`.
+- **`scatterWith` is in the basis** (2026-12-01, decided with the tests in hand): a scatter
+  that keeps the last value can't combine the values that land on one index, so
+  `Loop.scatterWith f dst idx vals` is the operation (`dst[i] = f dst[i] v`, in path order,
+  the elements read as the writes happen) and `Loop.scatter` is not a builtin any more: it
+  is `scatterWith (_ v -> v)`, defined in the transcript as the reference defines it. The
+  basis still has 18 operations. `numeric-arrays-loops.md` runs `scatterWith` through it
+  with the same answers; it runs on the generic path only, so far.
+- **Not deleted:** the builtins stay for now. What waits is the benchmarks at 1,000
+  elements (the cost per run, in the status above).
 
 ### L8: Speed and the rest
 

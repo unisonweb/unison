@@ -884,8 +884,8 @@ builtinsSrc =
       b --> (b --> a --> b) --> loopt g (nestt d) a --> loopt g d b,
     B "Loop.write" . forall3 "g" "d" "a" $ \g d a ->
       mprimarrayt g a --> nat --> loopt g d a --> loopt g scalart nat,
-    B "Loop.scatter" . forall3 "g" "d" "a" $ \g d a ->
-      mprimarrayt g a --> loopt g d nat --> loopt g d a --> loopt g scalart unit,
+    B "Loop.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
+      (a --> b --> a) --> mprimarrayt g a --> loopt g d nat --> loopt g d b --> loopt g scalart unit,
     B "Loop.collect" . forall3 "g" "d" "a" $ \g d a ->
       (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt g d a --> loopt g scalart (mprimarrayt g a),
     B "Loop.collectBoxed" . forall3 "g" "d" "a" $ \g d a ->

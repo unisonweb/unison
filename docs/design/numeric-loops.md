@@ -386,30 +386,38 @@ Loop.write dst off l =
       (Slots.Scalar (Some n), ws :+ do go 0 slots)
 ```
 
-**`scatter`** writes each value to the index beside it, in path order, so a later duplicate
-wins, as for `numeric.md`'s scatter. The indices are computed when the loop reads, so every
-one is checked before anything is written:
+**`scatterWith`** combines each value into the element at the index beside it,
+`dst[i] = f dst[i] v`, in path order, so values that land on one index combine in that
+order (a histogram is `scatterWith (Nat.+)`), as for `numeric.md`'s `scatterWith`. The
+indices are computed when the loop reads, so every one is checked before anything is
+written; the elements of `dst` are read as the writes happen, after every read of the run.
+**`scatter`** is the case that keeps the value, so a later duplicate wins:
 
 ```unison
--- dst[i] = v for each path where the indices hold i and the values hold v, in path order,
--- so a later duplicate wins. Every index is checked before anything is written.
-Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
-Loop.scatter dst idx vals =
+-- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
+-- order, so values that land on one index combine in that order. Every index is checked
+-- before anything is written.
+Loop.scatterWith : (a -> b -> a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
+Loop.scatterWith f dst idx vals =
   Loop do
     (is, ws) = Loop.eval idx
     (vs, us) = Loop.eval vals
     if Slots.sameShape is vs then
       pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
       if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
-        loopFailure "scatter: out of bounds"
+        loopFailure "scatterWith: out of bounds"
       else
         go = cases
           [] -> ()
           (i, v) +: rest ->
-            mutable.Array.write dst i v
+            mutable.Array.write dst i (f (mutable.Array.read dst i) v)
             go rest
         (Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
-    else loopFailure "scatter: different spaces"
+    else loopFailure "scatterWith: different spaces"
+
+-- dst[i] = v: a later duplicate wins.
+Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
+Loop.scatter dst idx vals = Loop.scatterWith (_ v -> v) dst idx vals
 ```
 
 **`collect` and `collectBoxed`** make a new array of the occupied slots, in order. The array
@@ -532,8 +540,8 @@ Loop.fold      : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
 -- Writes and results
 Loop.write        : MPA g a -> Nat -> Loop g d a -> Loop g Scalar Nat
                     -- the slot at rank i goes to dst[dOff + i]; gives the number of slots
-Loop.scatter      : MPA g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
-                    -- dst[i] = v at each path, in path order; indices checked first
+Loop.scatterWith  : (a -> b -> a) -> MPA g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
+                    -- dst[i] = f dst[i] v at each path, in path order; indices checked first
 Loop.collect      : (Nat ->{g} MPA g a) -> Loop g d a -> Loop g Scalar (MPA g a)
                     -- a new array of the occupied slots, in order; the argument is one of
                     -- the four constructors, e.g. MPA.Floats.new
@@ -806,8 +814,9 @@ Loop.minIndex l =
 
 `gather` is `read` with computed indices (`Loop.gather`, above).
 
-**A write of its own.** `scatter` cannot be derived, since `write` only writes by position,
-so it is `Loop.scatter`, in the basis.
+**A write of its own.** A scatter cannot be derived, since `write` only writes by position,
+so it is in the basis, as `Loop.scatterWith`: `scatter` is `scatterWith (_ v -> v)`, where
+the other way round would need the values that share an index grouped first.
 
 **Not fused.** `sort` and `search.indices` need all of their input before they give any
 output, so a loop cannot run through them. They stay array operations: one run collects

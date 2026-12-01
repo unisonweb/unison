@@ -1456,9 +1456,9 @@ foreignCallHelper = \case
   Loop_write -> mkForeignVals \case
     [a, off, n] -> loopNode =<< (G.Write <$> dv a <*> dv off <*> dv n)
     vs -> loopArity "write" vs
-  Loop_scatter -> mkForeignVals \case
-    [a, ix, n] -> loopNode =<< (G.Scatter <$> dv a <*> dv ix <*> dv n)
-    vs -> loopArity "scatter" vs
+  Loop_scatterWith -> mkForeignVals \case
+    [f, a, ix, n] -> loopNode =<< (G.Scatter f <$> dv a <*> dv ix <*> dv n)
+    vs -> loopArity "scatterWith" vs
   Loop_collect -> mkForeignVals \case
     [new, n] -> loopNode . G.Collect new =<< dv n
     vs -> loopArity "collect" vs

@@ -1,12 +1,12 @@
 # Numeric arrays, with the higher-order builtins as loops
 
 `numeric-arrays.md` with `map`, `zipWith`, `zipWith3`, `filter`, `filter.indices`, `foldLeft`,
-`reduce`, `scan` and `convolve` each defined as the loop that replaces it (`L.map` and the
+`reduce`, `scan`, `convolve` and `scatterWith` each defined as the loop that replaces it (`L.map` and the
 rest, below), and everything else as it is there: the first half of L7 in
 `docs/design/numerics/loops-plan.md`. Every answer is the same as with the builtins, except
 in "Checks before writing", where a loop's rules differ: a destination that partly overlaps
 an input is not an error (a run reads everything before it writes anything), and a failure
-names `Loop.read` or `Loop.write`. `scatterWith` is still the builtin here.
+names `Loop.read`, `Loop.write` or `Loop.scatterWith`.
 
 When the builtins are deleted, this transcript takes the other's place.
 
@@ -105,6 +105,12 @@ L.reduce z f a off n = Loop.run (Loop.reduce z f (Loop.fromArray a off n))
 
 L.scan : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
 L.scan z f d dOff a aOff n = ignore (Loop.run (Loop.write d dOff (Loop.scan z f (Loop.fromArray a aOff n))))
+
+-- the builtin checks each index against the window's length
+L.scatterWith : (a -> b -> a) -> MutablePrimitiveArray g a -> Nat -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g Nat -> Nat -> Nat ->{g, Exception} ()
+L.scatterWith f dst dOff dLen src sOff idx iOff n =
+  at i = if Nat.lt i dLen then dOff Nat.+ i else MutablePrimitiveArray.size dst
+  Loop.run (Loop.scatterWith f dst (Loop.map at (Loop.fromArray idx iOff n)) (Loop.fromArray src sOff n))
 
 L.convolve : (b -> k -> a -> b) -> b -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
 L.convolve step z d dOff kernel kOff kLen x xOff len =
@@ -808,7 +814,7 @@ scratch/main> update
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 maps : '{g} Either Text ([Nat], [Float], [Nat], [Int])
 maps = do try do
@@ -875,7 +881,7 @@ mapsAgree = do try do
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 filters : '{g} Either Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
 filters = do try do
@@ -940,7 +946,7 @@ the defined one.
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 folds : '{g} Either Text (Nat, Nat, Nat)
 folds = do try do
@@ -1002,7 +1008,7 @@ Inclusive, in the block order numeric.md defines.
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 scans : '{g} Either Text ([Nat], [Nat])
 scans = do try do
@@ -1061,7 +1067,7 @@ scanAgrees = do try do
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 convolutions : '{g} Either Text ([Float], [Float], Boolean)
 convolutions = do try do
@@ -1099,7 +1105,8 @@ convolutions = do try do
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray compress gather gatherOr scatterWith
+use MutablePrimitiveArray compress gather gatherOr
+use L scatterWith
 
 gathers : '{g} Either Text (Nat, [Nat], [Float], [Float], [Nat], [Nat])
 gathers = do try do
@@ -1166,7 +1173,7 @@ indices = do try do
 
   Run `update` to apply these changes to your codebase.
 
-    26 | > Scope.run gathers
+    27 | > Scope.run gathers
            ⧩
            Right
              ( 3
@@ -1177,11 +1184,11 @@ indices = do try do
              , [3, 124]
              )
 
-    39 | > Scope.run scatterAgrees
+    40 | > Scope.run scatterAgrees
            ⧩
            Right true
 
-    50 | > Scope.run indices
+    51 | > Scope.run indices
            ⧩
            Right
              ( 13
@@ -1366,8 +1373,8 @@ before it writes anything, so its destination may overlap its inputs.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray gather scatterWith compress
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use MutablePrimitiveArray gather compress
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 refusals : '{g} [Either Text [Nat]]
 refusals = do
@@ -1415,12 +1422,10 @@ refusals = do
            , Right [1, 2, 1, 3, 6, 6]
            , Left "Loop.write: array index out of bounds"
            , Left "Loop.read: array index out of bounds"
-           , Left
-               "MutablePrimitiveArray.scatterWith: array index out of bounds"
+           , Left "Loop.scatterWith: array index out of bounds"
            , Left
                "MutablePrimitiveArray.gather: array index out of bounds"
-           , Left
-               "MutablePrimitiveArray.scatterWith: the destination partly overlaps an input"
+           , Right [4, 6, 3, 4, 5, 6]
            , Right [5, 7, 3, 4, 5, 6]
            , Right [1, 3, 3, 4, 5, 6]
            , Left
@@ -1442,7 +1447,7 @@ hard values: signed zeros, infinities, NaNs, subnormals, and the extremes of `In
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 ok : Either Text a -> a
 ok = cases
@@ -1690,7 +1695,7 @@ not associative), `zipWith3 Float.mulAdd`, and `filter` by a comparison with a s
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 comparisons : [Text]
 comparisons =
@@ -1869,7 +1874,7 @@ fails as it would have (a failure the transcript can't catch, so it isn't shown 
 
 ``` unison
 use Nat + - * == <
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 convFloats : [Float]
 convFloats =
@@ -2179,8 +2184,8 @@ such as one calling a user function, run the generic loop.
 
 ``` unison
 use Nat + - * == <
-use MutablePrimitiveArray scatterWith read write
-use L map zipWith zipWith3 filter foldLeft reduce scan convolve
+use MutablePrimitiveArray read write
+use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
 notCompiled : Float -> Float
 notCompiled x = x Float.* 3.0

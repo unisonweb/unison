@@ -2657,10 +2657,11 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Loop g d a
         -> Loop g d b
         
-  734.  -- ##Loop.scatter
-        builtin.Loop.scatter : MutablePrimitiveArray g a
+  734.  -- ##Loop.scatterWith
+        builtin.Loop.scatterWith : (a -> b -> a)
+        -> MutablePrimitiveArray g a
         -> Loop g d Nat
-        -> Loop g d a
+        -> Loop g d b
         -> Loop g Scalar ()
         
   735.  -- ##Loop.spread

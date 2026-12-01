@@ -575,7 +575,7 @@ data ForeignFunc
   | Loop_reduce
   | Loop_fold
   | Loop_write
-  | Loop_scatter
+  | Loop_scatterWith
   | Loop_collect
   | Loop_collectBoxed
   | Loop_internal_start
@@ -1067,7 +1067,7 @@ foreignFuncBuiltinName = \case
   Loop_reduce -> "Loop.reduce"
   Loop_fold -> "Loop.fold"
   Loop_write -> "Loop.write"
-  Loop_scatter -> "Loop.scatter"
+  Loop_scatterWith -> "Loop.scatterWith"
   Loop_collect -> "Loop.collect"
   Loop_collectBoxed -> "Loop.collectBoxed"
   Loop_internal_start -> "Loop.internal.start"
