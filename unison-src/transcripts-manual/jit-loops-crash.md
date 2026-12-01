@@ -1,4 +1,4 @@
-# A crash under the JIT, with loops (to be fixed)
+# A crash under the JIT, with loops (fixed 2026-12-01)
 
 Run with the JIT on and a low threshold, on the generic path:
 
@@ -6,59 +6,33 @@ Run with the JIT on and a low threshold, on the generic path:
 UNISON_OPTIMIZATIONS=-kernels UNISON_JIT=on UNISON_JIT_THRESHOLD=5 unison transcript.fork unison-src/transcripts-manual/jit-loops-crash.md
 ```
 
-It ends in a segfault in generated code, or a panic on a corrupted value (`mismatched foreign
-calling convention for Seq` on 2^64 - 1), about three runs in three on an M6 (2026-11-30); with
-the JIT off or `eager` it completes. What it needs, found by taking parts away:
+Before the fix it ended in a segfault in `unison_jit_exit_frame` (`fp` a tagged heap pointer),
+or a panic on a value in the wrong place (`mismatched foreign calling convention for Seq` on
+a `MutablePrimitiveArray`), three runs in three on arm64; with the JIT off or `eager` it
+completed. Now it completes every time.
 
-- `pipeline`'s local `grow`, compiled to native code (its lambda-lifted combinator has six
-  arguments), which calls the builtins that build loops (`Loop.map`, `Loop.scan`, ...): calls
-  the code generator leaves to the interpreter, whose results keep the closures they are
-  given inside Haskell objects;
-- allocation after it (here a list of 60,000 pairs; a `Loop.run` does the same);
-- the other combinators in `grow`'s branches to contain loop builders too, though seed 7 never
-  takes those branches: with only the builders seed 7 calls left in, it never crashes. With
-  `Natural` operations in place of the builders (calls the generator also leaves to the
-  interpreter, which keep no closures), it never crashes either.
+The cause was in the worker calling convention on arm64, not in the loops. `pipeline`'s local
+`grow` compiles to a worker of six argument pairs, and one of its branches calls a worker of
+four. Past the third pair, arguments went on the C stack, where a `tailcc` callee pops them.
+After such a call the caller's stack pointer is too high until the `sub sp` that follows it,
+LLVM's arm64 backend resolves frame offsets as if it weren't, and the register allocator had
+put the reload of `grow`'s frame pointer exactly there:
 
-What it doesn't need: running a loop (no `Loop.run` here), the walks or the fused loops
-(`-kernels` turns them off), the models, top-level constants (making them local changes
-nothing), any one JIT feature (it crashes with every `UNISON_JIT_DISABLE` feature off, under
-`UNISON_JIT_DEBUG=1`). It does not crash under `UNISON_JIT_STRESS=gc=1` or `install=5` at
-threshold 1, and the statics check finds nothing. The debug RTS with `+RTS -DS` segfaults in
-generated code without a sanity failure first. The trace (`UNISON_JIT_TRACE=1`) shows the
-fault inside `grow`'s native code.
+```
+bl   _u766_0_w
+ldr  x30, [sp, #240]    ; reads the slot sixteen bytes up: a boxed value
+sub  sp, sp, #16
+```
 
-What the debugging found (2026-12-01):
+The fix passes no argument on the C stack on arm64: the pairs past the third go through the
+JIT's context (`regPairs` and `passArgs` in Unison.Runtime.JIT.Codegen; design.md, "The
+register entry"; development.md has the way the bug was found).
 
-- **The values are well formed.** With `LOOP_VERIFY=1` (Unison.Runtime.Loop.Verify), every
-  loop builder checks the closures and values it is given (constructors, tagged pointers in
-  strict fields, captures that agree in number) and runs a major collection; every foreign
-  call through `mkForeignVals` checks the whole boxed stack. Nothing is flagged, and it still
-  crashes: no malformed object reaches the builders or the stack at a foreign call.
-- **A value is in the wrong place.** One run, instead of a segfault, panics with
-  `mismatched foreign calling convention for Seq` on a `MutablePrimitiveArray`: a list
-  operation was given the array. In `pipeline`, `pGather k arr elems` passes `elems` (a list)
-  next to `arr` (the array), and the model's `List.at! i elems` is the list operation.
-- **The segfault is in `unison_jit_exit_frame`** (cbits/jit_exit.c), at `ustk[k] = a[0]`,
-  with `k` huge because its `fp` argument (and `ap`, the same value) is a tagged heap
-  pointer (`0x7bcbb8db81`), not a frame pointer: native code exited with a garbage frame
-  pointer.
-- **It depends on `grow` capturing `k`, `arr` and `elems` as parameters of its own:**
-  `grow`'s worker is `u814_0_w(ctx, fp, 6 pairs)`, three pairs past arm64's registers on the
-  C stack. With the three captured in one tuple (`env = (k, arr, elems)`) it never crashes,
-  at 4, 5 or 6 pairs (0 runs in 4 each); with one more capture of its own (7 pairs) it
-  crashes 4 runs in 4.
-
-So the guess: natively compiled `grow`, in the worker form, reads or writes its own captured
-parameters at the wrong positions on some path (a call-out's exit and re-entry is where
-frames are written and read back), so that `arr` and `elems` trade places and, at an exit, a
-boxed parameter is taken as the frame pointer.
-
-It does not crash with native-to-native calls in the worker form taken away: under
-`UNISON_JIT_DISABLE=worker`, or `UNISON_JIT_STRESS=callee=1` or `callee=2` (each callee
-treated as not compiled), 0 runs in 3 each, against 3 in 3 without (2026-11-30). So the guess:
-a caller's frame, entered through the worker form, holding a heap pointer across its callee's
-call-out, whose run in the interpreter can collect.
+What made it hard to see: every heap object was well formed (`LOOP_VERIFY=1`,
+Unison.Runtime.Loop.Verify, checks the values at each loop builder and the boxed stack at
+foreign calls, and found nothing), the debug RTS's sanity checks passed, and it went away
+under `UNISON_JIT_DISABLE=worker` and `UNISON_JIT_STRESS=callee=1`, and when `grow` captured
+its three variables in one tuple (fewer pairs, another register allocation).
 
 ``` ucm :hide
 scratch/main> builtins.mergeio

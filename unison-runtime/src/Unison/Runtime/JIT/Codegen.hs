@@ -42,6 +42,7 @@ module Unison.Runtime.JIT.Codegen
     unitForeign,
     emptyArrayForeign,
     workerShape,
+    workerArityOk,
     staticWidth,
     mayYieldWitness,
     Worker (..),
@@ -89,7 +90,7 @@ import Unison.Util.Text qualified as UT
 
 -- | Byte offsets of the fields of the C @Ctx@, from @unison_jit_ctx_layout@.
 data CtxOffsets = CtxOffsets
-  { oUstk, oBstk, oPool, oStackSize, oHplim, oAp, oFp, oSp, oMaxSp, oMinSp, oStressPoll, oStressPollLeft, oStressCallee, oStressCalleeLeft, oFrames, oNFrames, oMaxFrames, oCStackLimit, oCap, oBudgetEnd, oHp, oHpLim, oHenv, oNLocals, oNmBarrier :: !Int
+  { oUstk, oBstk, oPool, oStackSize, oHplim, oAp, oFp, oSp, oMaxSp, oMinSp, oStressPoll, oStressPollLeft, oStressCallee, oStressCalleeLeft, oFrames, oNFrames, oMaxFrames, oCStackLimit, oCap, oBudgetEnd, oHp, oHpLim, oHenv, oNLocals, oNmBarrier, oWArgs :: !Int
   }
 
 -- | From unison_jit_rts_facts: the info pointers and layouts of the two
@@ -1409,7 +1410,8 @@ tailToFull :: FnEnv -> Text -> Gen ()
 tailToFull fe full = do
   vals <- loadSources (D.fromList [1 .. feArity fe])
   r <- fresh "r"
-  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> full <> "(ptr %ctx, i64 %fp.in" <> argList vals <> ")")
+  args <- passArgs (feEnv fe) vals
+  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> full <> "(ptr %ctx, i64 %fp.in" <> args <> ")")
   emit ("ret " <> workerRet (feWidth fe) <> " " <> r)
 
 -- | The calling convention of workers, and how one tail calls another.
@@ -1424,9 +1426,70 @@ workerCC, workerTail :: Text
   | os == "mingw32" = ("fastcc", "tail call")
   | otherwise = ("tailcc", "musttail call")
 
--- | Arguments as a worker takes them, each after a comma.
-argList :: Deque (Pair Text Text) -> Text
-argList = foldMap (\(Pair u b) -> ", i64 " <> u <> ", ptr " <> b)
+-- | How many of a worker's argument pairs travel in registers, where that
+-- is limited: the rest go through the context ('passArgs'), never on the C
+-- stack. On arm64 a @tailcc@ function pops its own stack arguments, and
+-- LLVM's backend doesn't keep track of the stack pointer around such a call:
+-- it resolves frame offsets as if the stack pointer were already back in
+-- place at the instructions between the call and the adjustment that
+-- follows it, and the register allocator is free to put a reload there
+-- (2026-12-01: @ldr x30, [sp, #240]@ between @bl@ and @sub sp, sp, #16@
+-- read the slot sixteen bytes up, a boxed value where the frame pointer
+-- was, in a function LLVM had inlined a call to a four-pair worker into;
+-- transcripts-manual/jit-loops-crash.md). Inlining turns tail calls into
+-- such calls, so no rule about which calls the generator emits avoids it.
+-- With every argument in a register (x0 to x7: the context, the frame
+-- pointer and three pairs) no function has stack arguments to pop.
+-- x86-64's backend accounts for the pop, and keeps its stack arguments.
+regPairs :: Maybe Int
+regPairs
+  | arch == "x86_64" = Nothing
+  | otherwise = Just 3
+
+-- | The pairs the context has room for (UNISON_JIT_WARGS in jit_rt.h).
+ctxArgPairs :: Int
+ctxArgPairs = 61
+
+-- | Whether a function of this arity can have a worker: its arguments fit
+-- the registers and the context.
+workerArityOk :: Int -> Bool
+workerArityOk a = maybe True (\r -> a <= r + ctxArgPairs) regPairs
+
+-- | The pairs of an argument list that go in registers, and the ones that
+-- go through the context with the byte offset of each one's word there.
+-- @UNISON_JIT_DISABLE=ctxargs@ puts them all in the signature, as on
+-- x86-64, for measuring what the context costs and for showing the bug.
+splitArgs :: Env -> [a] -> ([a], [(Int, a)])
+splitArgs env xs = case if "ctxargs" `elem` envDisabled env then Nothing else regPairs of
+  Nothing -> (xs, [])
+  Just r -> (take r xs, zip [oWArgs (envCtx env), oWArgs (envCtx env) + 16 ..] (drop r xs))
+
+-- | The instructions that put a pair in the context, for a worker called
+-- next; @tmp@ names the two addresses.
+ctxArgStore :: Text -> (Int, Pair Text Text) -> [Text]
+ctxArgStore tmp (off, Pair u b) =
+  [ tmp <> ".u = getelementptr i8, ptr %ctx, i64 " <> tshow off,
+    "store i64 " <> u <> ", ptr " <> tmp <> ".u",
+    tmp <> ".b = getelementptr i8, ptr %ctx, i64 " <> tshow (off + 8),
+    "store ptr " <> b <> ", ptr " <> tmp <> ".b"
+  ]
+
+-- | Arguments as a worker takes them, first to last, each after a comma:
+-- the ones that go in registers. The others are stored in the context
+-- here, so the call has to be the next thing emitted.
+passArgs :: Env -> Deque (Pair Text Text) -> Gen Text
+passArgs env vals = do
+  let (regs, rest) = splitArgs env (D.toList vals)
+  forM_ rest $ \a -> do
+    t <- fresh "wa"
+    mapM_ emit (ctxArgStore t a)
+  pure (foldMap (\(Pair u b) -> ", i64 " <> u <> ", ptr " <> b) regs)
+
+-- | A worker's parameters after the frame pointer, each after a comma:
+-- @%a.u1@, @%a.b1@ and so on, the ones that come in registers. The entry
+-- block loads the others under the same names ('entryBlock').
+workerParams :: Env -> Int -> Text
+workerParams env arity = foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) (fst (splitArgs env [1 .. arity]))
 
 -- | The result slots a function returns: one, or under the wide
 -- convention (Unison.Runtime.Wide) the value slot and its field slots.
@@ -1791,7 +1854,7 @@ genFunctionText fe body = do
               <> " @"
               <> feSym fe
               <> "(ptr %ctx, i64 %fp.in"
-              <> foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) [1 .. arity]
+              <> workerParams env arity
               <> ") {"
         | otherwise = "define " <> (if feInternal fe then "internal " else "") <> "i64 @" <> feSym fe <> "(ptr %ctx, i64 %ap, i64 %fp.in, i64 %sp) {"
   pure . unlinesT $
@@ -1903,6 +1966,7 @@ genWrapper fe body = do
       wd = feWidth fe
       -- the slots stored: the result width, or a product-return worker's
       stored = fromMaybe resultWidth (feStatic fe)
+      (wRegArgs, wCtxArgs) = splitArgs env [1 .. arity]
       field reg f = reg <> " = getelementptr i8, ptr %ctx, i64 " <> tshow (f (envCtx env))
       indent = fmap ("  " <>)
       lines = D.fromList
@@ -1934,6 +1998,7 @@ genWrapper fe body = do
                         ]
               )
               [1 .. arity]
+            <> lines (concatMap (\(off, k) -> ctxArgStore ("%wa" <> tshow k) (off, Pair ("%u" <> tshow k) ("%b" <> tshow k))) wCtxArgs)
             <> lines
               [ "%r = call "
                   <> workerCC
@@ -1942,7 +2007,7 @@ genWrapper fe body = do
                   <> " @"
                   <> workerName name
                   <> "(ptr %ctx, i64 %fp.in"
-                  <> foldMap (\k -> ", i64 %u" <> tshow k <> ", ptr %b" <> tshow k) [1 .. arity]
+                  <> foldMap (\k -> ", i64 %u" <> tshow k <> ", ptr %b" <> tshow k) wRegArgs
                   <> ")",
                 "%st = extractvalue " <> workerRet wd <> " %r, 0",
                 "%r.u = extractvalue " <> workerRet wd <> " %r, 1",
@@ -2032,7 +2097,8 @@ genRegisterEntry fe = do
   let name = feName fe
       arity = feArity fe
       wd = feWidth fe
-      params = "(ptr %ctx, i64 %fp.in" <> foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) [1 .. arity] <> ")"
+      -- the pairs that travel in the context stay there for the worker
+      params = "(ptr %ctx, i64 %fp.in" <> workerParams (feEnv fe) arity <> ")"
       header = "define " <> workerCC <> " " <> workerRet resultWidth <> " @" <> registerEntryName name <> params <> " {"
       callee = workerCC <> " " <> workerRet wd <> " @" <> workerName name <> params
       -- a narrow worker's pair goes in every result slot; a field slot
@@ -2164,6 +2230,23 @@ entryBlock env worker checks arity base maxK maxPool maxExitArgs chained witness
       -- never has pending arguments (its wrapper sees to that, and native
       -- callers don't pass any), so @ap@ is the frame pointer.
       <> (if worker then lines ["%sp = add i64 %fp.in, " <> tshow arity, "%ap = add i64 %fp.in, 0"] else D.empty)
+      -- the arguments that came through the context ('passArgs'), before
+      -- anything else can use it
+      <> ( if worker
+             then
+               foldMap
+                 ( \(off, k') ->
+                     let k = tshow (k' :: Int)
+                      in lines
+                           [ "%a.u" <> k <> ".a = getelementptr i8, ptr %ctx, i64 " <> tshow off,
+                             "%a.u" <> k <> " = load i64, ptr %a.u" <> k <> ".a",
+                             "%a.b" <> k <> ".a = getelementptr i8, ptr %ctx, i64 " <> tshow (off + 8),
+                             "%a.b" <> k <> " = load ptr, ptr %a.b" <> k <> ".a"
+                           ]
+                 )
+                 (snd (splitArgs env [1 .. arity]))
+             else D.empty
+         )
       <> each [1 .. maxK] (\k -> lines ["%u" <> tshow k <> " = alloca i64"])
       <> each [1 .. maxK] (\k -> lines ["%b" <> tshow k <> " = alloca ptr"])
       -- the argument block of the write-back calls ('joinCall'), sized for
@@ -2534,6 +2617,7 @@ genNonTailCall fe d base ccell srcs m sect ownFrame continue
       genWorkerCallTo fe d base ("@" <> wName wk) (workerWidth wk) m srcs sect ownFrame continue
   | m == resultWidth,
     Map.notMember ccell (envLocal (feEnv fe)),
+    workerArityOk (D.size srcs),
     enabled fe "xcall" =
       genCellCall fe d base ccell srcs m sect ownFrame continue
   | otherwise =
@@ -2660,7 +2744,8 @@ genWorkerCallTo fe d base callee width m srcs sect ownFrame continue = do
   useK (base + max n m)
   bp <- fpPlus base
   r <- fresh "r"
-  emit (r <> " = call " <> workerCC <> " " <> workerRet width <> " " <> callee <> "(ptr %ctx, i64 " <> bp <> argList (D.reverse vals) <> ")")
+  args <- passArgs env (D.reverse vals)
+  emit (r <> " = call " <> workerCC <> " " <> workerRet width <> " " <> callee <> "(ptr %ctx, i64 " <> bp <> args <> ")")
   -- a narrow callee's one pair fills every result slot
   (st, results) <- fmap (if m == resultWidth then padResults else id) <$> unpackWorkerRet width r
   let (ru, rb) = case results of
@@ -3328,20 +3413,22 @@ genCall fe d cix comb args sect
                     startBlock goL
                   vals <- loadSources srcs
                   r <- fresh "r"
-                  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> wname <> "(ptr %ctx, i64 %fpb" <> argList (D.reverse vals) <> ")")
+                  wargs <- passArgs env (D.reverse vals)
+                  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> wname <> "(ptr %ctx, i64 %fpb" <> wargs <> ")")
                   emit ("ret " <> workerRet (feWidth fe) <> " " <> r)
             _ -> do
               -- a worker of the module-independent width tail calls another
               -- module's register entry directly, when the cell has one
               vals <- loadSources srcs
-              when (feWorker fe && isNothing (feStatic fe) && feWidth fe == resultWidth && Map.notMember cell (envLocal env) && enabled fe "xcall") $ do
+              when (feWorker fe && isNothing (feStatic fe) && feWidth fe == resultWidth && Map.notMember cell (envLocal env) && enabled fe "xcall" && workerArityOk n) $ do
                 Pair fx noEntry <- loadRegisterEntry env cell
                 regL <- freshLabel "xreg"
                 uniL <- freshLabel "xuniform"
                 emit ("br i1 " <> noEntry <> ", label %" <> uniL <> ", label %" <> regL <> unlikely)
                 startBlock regL
                 r <- fresh "r"
-                emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet resultWidth <> " " <> fx <> "(ptr %ctx, i64 %fpb" <> argList (D.reverse vals) <> ")")
+                wargs <- passArgs env (D.reverse vals)
+                emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet resultWidth <> " " <> fx <> "(ptr %ctx, i64 %fpb" <> wargs <> ")")
                 emit ("ret " <> workerRet resultWidth <> " " <> r)
                 startBlock uniL
               Pair fnp isNull <- loadCallee env cell

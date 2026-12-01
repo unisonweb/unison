@@ -73,6 +73,7 @@ int64_t unison_jit_ctx_layout(int64_t *out, int64_t n) {
       offsetof(UnisonJitCtx, budget_end),  offsetof(UnisonJitCtx, hp),
       offsetof(UnisonJitCtx, hp_lim),      offsetof(UnisonJitCtx, henv),
       offsetof(UnisonJitCtx, n_locals),    offsetof(UnisonJitCtx, nm_barrier),
+      offsetof(UnisonJitCtx, wargs),
   };
   int64_t count = sizeof offs / sizeof offs[0];
   for (int64_t i = 0; i < n && i < count; i++) out[i] = offs[i];

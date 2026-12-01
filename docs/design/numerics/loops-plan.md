@@ -73,12 +73,11 @@ are superseded.
   of a run are built into it; L2's shape cache is not yet (see L3, "Per-run cost").
 - **L4 has begun** (2026-11-30): a walk's passes become one fused loop under the JIT
   (`Unison.Runtime.Loop.Fuse`); see L4's section.
-- **Open: a crash under `UNISON_JIT=on`,** in generated code, reproduced three runs in three
-  by `unison-src/transcripts-manual/jit-loops-crash.md`, which says what it needs: a function
-  compiled to native code that calls the builtins that build loops, then allocation. It
-  needs no loop to run, no walks and no fused loops; it looks like the JIT's (a native frame
-  holding a heap pointer across a call-out that collects is the guess), and loops are what
-  make it show. Until it is fixed, `numeric-loops.md`'s run with the JIT on can fail.
+- **The crash under `UNISON_JIT=on` is fixed** (2026-12-01). It was the JIT's, not the
+  loops': on arm64, after a call to a worker that pops its own C stack arguments, LLVM could
+  reload a spilled value from the wrong slot. Workers there now take their arguments past
+  the third pair through the JIT's context. `unison-src/transcripts-manual/jit-loops-crash.md`
+  is the reproduction, and the JIT's development.md has the story.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.

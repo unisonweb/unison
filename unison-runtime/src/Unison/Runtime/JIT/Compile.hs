@@ -331,7 +331,7 @@ groupUnits c sandbox lazy copying ref grp combs = do
               ++ "\n"
               ++ unlines (map ("; " ++) (lines (prettySection 4 entry "")))
           static = if i == retIndex then CG.staticWidth entry else Nothing
-          worker = if isEntry i && (CG.workerShape entry || isJust static) then Just a else Nothing
+          worker = if isEntry i && CG.workerArityOk a && (CG.workerShape entry || isJust static) then Just a else Nothing
           narrow = not (CG.mayYieldWitness entry)
        in Unit name name cell combs entry describe onDemand worker narrow static False sandbox (\sym env -> first UT.unpack (genFunction env (UT.pack sym) cix a f entry cell))
 

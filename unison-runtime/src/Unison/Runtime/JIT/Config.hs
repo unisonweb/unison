@@ -235,7 +235,9 @@ data Config = Config
     -- writes), @records@ (the record instructions: every one exits),
     -- @numeric@ (the numeric array kernels stay the runtime's own copies,
     -- not the JIT's compilation of cbits/numeric/jit.ll for the host),
-    -- @fused@ (compiled lambdas run in blocks, without fused loops)
+    -- @fused@ (compiled lambdas run in blocks, without fused loops),
+    -- @ctxargs@ (a worker's arguments past the registers go on the C stack
+    -- on every target, where arm64 passes them through the context)
     disabled :: [String]
   }
   deriving (Show)

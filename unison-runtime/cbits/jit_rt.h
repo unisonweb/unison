@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 // One per OS thread that runs native code. Allocated with malloc; never moves.
+// The pairs wargs holds (Codegen.ctxArgPairs is the same number).
+#define UNISON_JIT_WARGS 61
+
 typedef struct UnisonJitCtx {
   // Set by the trampoline before every entry.
   int64_t *ustk;        // unboxed stack: element 0 of the MutableByteArray
@@ -92,6 +95,12 @@ typedef struct UnisonJitCtx {
   // Pointers unison_jit_exit_frame has stored in the boxed out-area for
   // Local frame records since entry.
   int64_t n_local_ptrs;
+  // Where a worker's argument pairs past the ones that travel in registers
+  // go, on targets where generated code doesn't pass arguments on the C
+  // stack (Codegen.regPairs): the caller stores them here right before the
+  // call and the callee loads them first thing. A word and a pointer per
+  // pair. Not a collector root: nothing runs between the store and the load.
+  int64_t wargs[2 * UNISON_JIT_WARGS];
 } UnisonJitCtx;
 
 // unison_jit_enter hands its results back in spare words past the last slot
