@@ -345,6 +345,22 @@ tuple (`fibs`), selects in fused loops, the per-run cost of nested walks.
 - **Done when** the rewritten transcript gives the same answers, JIT off and on, and the
   benchmarks are no slower than the builtins were (the 2026-11-29 numbers).
 
+**As built so far (2026-12-01):**
+
+- **The tests, as loops:** `numeric-arrays-loops.md` is `numeric-arrays.md` with `map`,
+  `zipWith`, `zipWith3`, `filter`, `filter.indices`, `foldLeft`, `reduce`, `scan` and
+  `convolve` each defined as its loop (nine one-line definitions over the reference's
+  `fromArray`, `compact`, `positions` and `convolve`). Every answer is the same, in all four
+  modes (interpreter, kernels off, JIT on, JIT eager): the models at every length, the
+  kernels' sections, reduce's order, the floats bit for bit. The proof runs it in each mode.
+- **What differs, as designed:** in "Checks before writing", a destination that partly
+  overlaps an input is not an error (a run reads before it writes), and failures name
+  `Loop.read` and `Loop.write`.
+- **Not rewritten:** `scatterWith`, which combines the values that land on one index.
+  `Loop.scatter` keeps the last, so the loop that replaces it is still to be decided.
+- **Not deleted yet.** Two things wait: the benchmarks at 1,000 elements (the cost per run,
+  in the status above), and `scatterWith`.
+
 ### L8: Speed and the rest
 
 - Per-call overhead on small arrays, measured against the shape cache.

@@ -141,7 +141,7 @@ set +e
     # machine without LLVM gets a warning, not a failure: the run then only
     # repeats the interpreter's, and the CI jit job is the one that insists
     # on native code. Each uses only builtins, so a fresh codebase does.
-    JIT_TRANSCRIPTS=(jit-tests numeric-arrays numeric-loops)
+    JIT_TRANSCRIPTS=(jit-tests numeric-arrays numeric-loops numeric-arrays-loops)
     run_jit_one() {
         local name="$1"
         echo ""
@@ -181,14 +181,18 @@ set +e
         # numeric-loops.md with the kernels off runs every loop on the
         # generic path (Unison.Runtime.Loop), with them on walks blocks
         # (Unison.Runtime.Loop.Blocks): the output must be the same.
+        # (numeric-arrays-loops.md is numeric-arrays.md through loops.)
+        local name
+        for name in numeric-loops numeric-arrays-loops; do
         echo ""
-        echo "Running numeric-loops.md with the numeric kernels off..."
+        echo "Running $name.md with the numeric kernels off..."
         dir=$(mktemp -d)
-        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
-        UNISON_OPTIMIZATIONS=-kernels "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md"
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_OPTIMIZATIONS=-kernels "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md"
         echo "Checking for diffs with the kernels off..."
-        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
+        done
         # With the JIT eager, each compiled lambda gets its fused loop at its
         # first use (Unison.Runtime.PrimArray.Fused) and runs it, where under
         # `on` loops arrive in the background: every lambda through a loop.
@@ -208,11 +212,12 @@ set +e
         rm -rf "$dir"
         # numeric-loops.md with the JIT eager: each walk's passes become a
         # fused loop at their first use (Unison.Runtime.Loop.Fuse)
+        for name in numeric-loops numeric-arrays-loops; do
         echo ""
-        echo "Running numeric-loops.md with the JIT eager (fused walks)..."
+        echo "Running $name.md with the JIT eager (fused walks)..."
         dir=$(mktemp -d)
-        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
-        UNISON_JIT=eager UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md" > "$dir/jit.log" 2>&1
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_JIT=eager UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1
         if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
             echo "warning: the JIT did not activate, so this only repeated the interpreter's run" >&2
         elif ! grep -q 'fused loop .*: [0-9.]* ms' "$dir/jit.log" || grep -q 'fused loop .* refused' "$dir/jit.log"; then
@@ -220,8 +225,9 @@ set +e
             exit 1
         fi
         echo "Checking for diffs with the JIT eager..."
-        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
+        done
         # On x86-64 the kernels that vectorize have a copy per instruction set
         # (cbits/numeric/kernels.c), and UNISON_NUMERIC_ISA caps which one
         # runs: each must give the same output. Elsewhere there is one copy.
