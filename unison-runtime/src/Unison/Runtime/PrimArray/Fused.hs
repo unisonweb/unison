@@ -15,6 +15,7 @@ module Unison.Runtime.PrimArray.Fused
     Compile,
     setCompiler,
     fusedLoop,
+    fusedAvailable,
   )
 where
 
@@ -52,6 +53,10 @@ loops = unsafePerformIO (newIORef Map.empty)
 counter :: IORef Int
 counter = unsafePerformIO (newIORef 0)
 {-# NOINLINE counter #-}
+
+-- | Whether the JIT can compile loops.
+fusedAvailable :: IO Bool
+fusedAvailable = (\case Just _ -> True; Nothing -> False) <$> readIORef compiler
 
 -- | Called by the JIT once it can compile.
 setCompiler :: Compile -> IO ()

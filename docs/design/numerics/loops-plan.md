@@ -71,6 +71,16 @@ are superseded.
   generator is moved to L3, where there is a second runner to compare with.
 - **L3 is mostly done** (2026-11-30); see its section for what is left. L2's walk and walks
   of a run are built into it; L2's shape cache is not yet (see L3, "Per-run cost").
+- **L4 has begun** (2026-11-30): a walk's passes become one fused loop under the JIT
+  (`Unison.Runtime.Loop.Fuse`); see L4's section.
+- **Open: a crash under `UNISON_JIT=on`.** `numeric-loops.md`'s random pipelines crash about
+  three runs in five under `on` with `UNISON_JIT_THRESHOLD=5` (a segfault in generated code,
+  or a corrupted value), never with the JIT off or `eager`. It happens on the generic path
+  alone (`UNISON_OPTIMIZATIONS=-kernels`, so no walks and no fused loops) and with every
+  JIT feature disabled (`UNISON_JIT_DEBUG=1`); it does not happen under `UNISON_JIT_STRESS=gc=1`
+  or `install=5` at threshold 1, nor in a smaller program that runs the same graph 300
+  times. Reproduced by seed 7 of the pipelines after seeds 0 to 4. Not yet found; the next
+  step is the debug RTS under `on`.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -223,6 +233,18 @@ does for a plan now.
 - **Done when** the generator's root-space graphs agree with L3 at every ISA level, and the
   benchmarks show a three-stage pipeline (`filter`, `map`, `reduce`) at about one stage's
   cost.
+
+**As built so far:** each node of a walk has a description of how a fused loop computes it
+(iota, a slice, a gather, a plan with its captured values, a filter, a spread). When every
+pass a walk needs has one and the JIT can compile, the passes become one loop over the block
+(eight lanes and a mask per node in registers, a scalar tail), storing only what the results
+read, into pinned scratch or straight into a write's destination; the results run as in L3.
+Its key is the walk's structure and each plan's numbered encoding; numbers come from a table.
+A walk with nothing to compute (only views of arrays) isn't fused. `numeric-loops.md` under
+`eager` compiles 54 such loops, refuses none, and gives the same output. Picoseconds per
+element at 10,000,000 (the builtin, then the loop, JIT on): reduce `Float.+` 84 / 86, map 129 /
+181, zipWith 173 / 249, scan 190 / 229, filter then collect 567 / 499, filter, map, reduce 534 /
+487. Reductions and folds in registers are next.
 
 ### L5: Nested spaces
 

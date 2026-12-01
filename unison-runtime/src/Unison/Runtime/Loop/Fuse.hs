@@ -1,0 +1,397 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnliftedFFITypes #-}
+
+-- | Fused walks (docs/design/numerics/loops-plan.md, L4): under the JIT,
+-- the passes of a walk ("Unison.Runtime.Loop.Blocks") become one loop over
+-- the block, eight slots at a time, each node's value and mask in
+-- registers, with only the values a result reads stored (into scratch, or
+-- straight into the array a write writes). The results (reduce, fold,
+-- collect) then run on those values as they do without the JIT.
+--
+-- A walk's loop is compiled once for its shape ('Unison.Runtime.PrimArray.Fused'),
+-- and the shape leaves out everything a run binds: arrays are the loop's
+-- arguments, and numbers (offsets, sizes, spread values, captured values,
+-- a plan's literals) are read from a table of words.
+module Unison.Runtime.Loop.Fuse
+  ( Desc (..),
+    Export (..),
+    Fused,
+    fuse,
+    runFused,
+  )
+where
+
+import Data.Int (Int64)
+import Data.List (intercalate, nubBy)
+import Data.Maybe (fromMaybe)
+import Data.Primitive.ByteArray (MutableByteArray (..), mutableByteArrayContents)
+import Data.Text qualified as T
+import Data.Word (Word64)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.Marshal.Array (pokeArray)
+import Foreign.Ptr (FunPtr, Ptr, castFunPtr, ptrToWordPtr)
+import GHC.Exts (MutableByteArray#, RealWorld)
+import System.Info (arch)
+import System.IO.Unsafe (unsafePerformIO)
+import Unison.Runtime.PrimArray (MPrimArr (..))
+import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Fused (fusedLoop)
+import Unison.Runtime.PrimArray.Lambda (Plan, encode, fusable, numbered, planIR)
+
+-- | A node of the walk, as the fused loop computes it; children are
+-- positions of earlier nodes.
+data Desc
+  = DIota
+  | -- | the array, at an offset
+    DSlice MPrimArr Word64
+  | -- | the array and its size, at the indices of a node
+    DGather MPrimArr Word64 Int
+  | -- | a lambda's plan (not yet numbered), its captured values, and the
+    -- nodes of its arguments
+    DPlan Plan [Word64] [Int]
+  | -- | a predicate's plan, its captured values, and the node it filters
+    DFilter Plan [Word64] Int
+  | -- | the scalar's value (Nothing: a hole), over the node's slots
+    DSpread (Maybe Word64) Int
+
+-- | A value the loop stores: the node, and where. Into scratch (a pinned
+-- array, from the block's first slot; its mask, if the node has holes,
+-- into a pinned Bits array), or into an array a write writes, from an
+-- offset plus the block's first slot (a node without holes).
+data Export
+  = ToScratch Int MPrimArr (Maybe MPrimArr)
+  | ToArray Int MPrimArr Word64
+
+-- | A walk's loop, bound to a run's arrays and numbers.
+data Fused = Fused (FunPtr ()) [MPrimArr] (ForeignPtr Word64)
+
+maxArrays :: Int
+maxArrays = 6
+
+-- | The fused loop of a walk's nodes and exports, if the JIT has it
+-- (asking for it on first sight of the shape).
+fuse :: [Desc] -> [Export] -> IO (Maybe Fused)
+fuse descs exports
+  | not (all planOk descs) = pure Nothing
+  | length arrays > maxArrays = pure Nothing
+  | otherwise = do
+      let key = shapeKey
+      fusedLoop key ir >>= \case
+        Nothing -> pure Nothing
+        Just f -> do
+          tbl <- mallocForeignPtrArray (max 1 (length table))
+          withForeignPtr tbl \p -> pokeArray p table
+          pure (Just (Fused f arrays tbl))
+  where
+    -- whether each node can have holes
+    holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
+    holey hs = \case
+      DIota -> False
+      DSlice {} -> False
+      DGather _ _ x -> hs !! x
+      DPlan _ _ xs -> any (hs !!) xs
+      DFilter {} -> True
+      DSpread Nothing _ -> True
+      DSpread (Just _) x -> hs !! x
+    planOk = \case
+      DPlan p _ _ -> fusable p
+      DFilter p _ _ -> fusable p
+      _ -> True
+    -- the user's arrays: the loop's arguments
+    arrays =
+      nubBy
+        P.sameMPrimArr
+        ([a | DSlice a _ <- descs] ++ [a | DGather a _ _ <- descs] ++ [a | ToArray _ a _ <- exports])
+    argOf a = fromMaybe 0 (lookup True [(P.sameMPrimArr a b, i) | (i, b) <- zip [0 :: Int ..] arrays])
+    -- the table: each node's numbers, then each export's
+    (slots, table) = layout
+    layout =
+      let go (k, acc) d = case d of
+            DIota -> (k, acc ++ [[]])
+            DSlice _ c -> (k + 1, acc ++ [[c]])
+            DGather _ size _ -> (k + 1, acc ++ [[size]])
+            DPlan p caps _ -> let ws = snd (numbered p) in (k + length caps + length ws, acc ++ [caps ++ ws])
+            DFilter p caps _ -> let ws = snd (numbered p) in (k + length caps + length ws, acc ++ [caps ++ ws])
+            DSpread v _ -> (k + 1, acc ++ [[fromMaybe 0 v]])
+          (_, perNode) = foldl go (0 :: Int, []) descs
+          perExport = map exportWords exports
+          exportWords = \case
+            ToScratch _ v m -> [addr v, maybe 0 addr m]
+            ToArray _ _ off -> [off]
+          addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
+          starts = scanl (+) 0 (map length (perNode ++ perExport))
+       in (starts, concat (perNode ++ perExport))
+    nodeSlot i = slots !! i
+    exportSlot j = slots !! (length descs + j)
+    -- what the IR depends on
+    shapeKey =
+      [fromIntegral (length descs), fromIntegral (length arrays)]
+        ++ concat (zipWith descKey [0 ..] descs)
+        ++ map (\h -> if h then 1 else 0) holes
+        ++ concatMap exportKey exports
+    descKey (_ :: Int) = \case
+      DIota -> [1]
+      DSlice a _ -> [2, fromIntegral (argOf a)]
+      DGather a _ x -> [3, fromIntegral (argOf a), fromIntegral x]
+      DPlan p caps xs -> [4, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ planKey p
+      DFilter p caps x -> [5, fromIntegral (length caps), fromIntegral x] ++ planKey p
+      DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
+    planKey p = let ws = encode (fst (numbered p)) in fromIntegral (length ws) : ws
+    exportKey = \case
+      ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
+      ToArray n a _ -> [2, fromIntegral n, fromIntegral (argOf a)]
+    ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
+      where
+        planDecls = [fst (planIR (fst (numbered p)) "x") | p <- plans]
+        declarations =
+          nubStr
+            ( concat planDecls
+                ++ [ "declare <8 x i64> @llvm.masked.gather.v8i64.v8p0(<8 x ptr>, i32, <8 x i1>, <8 x i64>)",
+                     "declare i1 @llvm.vector.reduce.or.v8i1(<8 x i1>)"
+                   ]
+            )
+        plans = [p | DPlan p _ _ <- descs] ++ [p | DFilter p _ _ <- descs]
+        planFns = concat [snd (planIR (fst (numbered p)) (fnName i)) | (i, p) <- planNodes]
+        planNodes = [(i, p) | (i, d) <- zip [0 ..] descs, Just p <- [planOf d]]
+        planOf = \case
+          DPlan p _ _ -> Just p
+          DFilter p _ _ -> Just p
+          _ -> Nothing
+        fnName i = sym ++ "_p" ++ show (i :: Int)
+        mainFn =
+          [ "define i64 @" ++ sym ++ "(" ++ intercalate ", " ["ptr %a" ++ show j | j <- [0 .. maxArrays - 1]] ++ ", ptr noalias readonly %k, i64 %base, i64 %m) {",
+            "entry:"
+          ]
+            ++ ["  %d" ++ show j ++ " = getelementptr i8, ptr %a" ++ show j ++ ", i64 8" | j <- [0 .. maxArrays - 1]]
+            ++ [ "  %nv = and i64 %m, -8",
+                 "  br label %vloop",
+                 "vloop:",
+                 "  %i = phi i64 [ 0, %entry ], [ %i8, %vnext ]",
+                 "  %vend = icmp sge i64 %i, %nv",
+                 "  br i1 %vend, label %stail, label %vbody",
+                 "vbody:",
+                 "  %vs = add i64 %base, %i",
+                 "  %vsi = insertelement <8 x i64> poison, i64 %vs, i64 0",
+                 "  %vss = shufflevector <8 x i64> %vsi, <8 x i64> poison, <8 x i32> zeroinitializer",
+                 "  %vlane = add <8 x i64> %vss, <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>"
+               ]
+            ++ concat (zipWith (nodeIR True) [0 ..] descs)
+            ++ concat (zipWith (exportIR True) [0 ..] exports)
+            ++ [ "  br label %vnext",
+                 "vnext:",
+                 "  %i8 = add i64 %i, 8",
+                 "  br label %vloop",
+                 "stail:",
+                 "  %si = phi i64 [ %i, %vloop ], [ %si1, %snext ]",
+                 "  %send = icmp sge i64 %si, %m",
+                 "  br i1 %send, label %done, label %sbody",
+                 "sbody:",
+                 "  %ss = add i64 %base, %si"
+               ]
+            ++ concat (zipWith (nodeIR False) [0 ..] descs)
+            ++ concat (zipWith (exportIR False) [0 ..] exports)
+            ++ [ "  br label %snext",
+                 "snext:",
+                 "  %si1 = add i64 %si, 1",
+                 "  br label %stail",
+                 "fail:",
+                 "  ret i64 1",
+                 "done:",
+                 "  ret i64 0",
+                 "}"
+               ]
+        -- the value (%<p>n<i>) and mask (%<p>m<i>) of node i, eight lanes
+        -- (vector) or one
+        nodeIR vec i d =
+          let p = if vec then "v" else "s"
+              ty = if vec then "<8 x i64>" else "i64"
+              mty = if vec then "<8 x i1>" else "i1"
+              val j = "%" ++ p ++ "n" ++ show j
+              msk j = "%" ++ p ++ "m" ++ show j
+              me = val i
+              mm = msk i
+              nm x = p ++ "n" ++ show i ++ "_" ++ x
+              t x = "%" ++ nm x
+              slot o = "%" ++ nm ("k" ++ show o)
+              loadK o =
+                [ "  " ++ t ("kp" ++ show o) ++ " = getelementptr i64, ptr %k, i64 " ++ show (nodeSlot i + o),
+                  "  " ++ slot o ++ " = load i64, ptr " ++ t ("kp" ++ show o)
+                ]
+              splat x r =
+                if vec
+                  then
+                    [ "  " ++ r ++ "i = insertelement <8 x i64> poison, i64 " ++ x ++ ", i64 0",
+                      "  " ++ r ++ " = shufflevector <8 x i64> " ++ r ++ "i, <8 x i64> poison, <8 x i32> zeroinitializer"
+                    ]
+                  else ["  " ++ r ++ " = add i64 " ++ x ++ ", 0"]
+              slotIdx = if vec then "%vs" else "%ss"
+              lanes = if vec then "%vlane" else "%ss"
+              -- the mask of a node of children, when any has holes
+              andMasks cs = case [msk c | c <- cs, holes !! c] of
+                [] -> []
+                [x] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ x ++ ", " ++ x]
+                (x : rest) -> snd (foldl (\(prev, ls) (k, y) -> let r = if k == length rest then mm else t ("ma" ++ show k) in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (x, []) (zip [1 ..] rest))
+              callPlan caps args =
+                let capVals = [slot c | c <- [0 .. length caps - 1]]
+                    capVs = if vec then [t ("cv" ++ show c) | c <- [0 .. length caps - 1]] else capVals
+                    vs = take 3 (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
+                    rty = "{ " ++ ty ++ ", i1 }"
+                 in concatMap loadK [0 .. length caps - 1]
+                      ++ (if vec then concat [splat (slot c) (t ("cv" ++ show c)) | c <- [0 .. length caps - 1]] else [])
+                      ++ [ "  " ++ t "kp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (nodeSlot i + length caps),
+                           "  " ++ t "r" ++ " = call " ++ rty ++ " @" ++ fnName i ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [ty ++ " " ++ v | v <- vs] ++ ", ptr " ++ t "kp" ++ ")",
+                           "  " ++ t "f" ++ " = extractvalue " ++ rty ++ " " ++ t "r" ++ ", 1",
+                           "  br i1 " ++ t "f" ++ ", label %fail, label %" ++ nm "ok",
+                           nm "ok" ++ ":",
+                           "  " ++ t "v" ++ " = extractvalue " ++ rty ++ " " ++ t "r" ++ ", 0"
+                         ]
+           in case d of
+                DIota -> ["  " ++ me ++ " = add " ++ ty ++ " " ++ lanes ++ ", " ++ (if vec then "zeroinitializer" else "0")]
+                DSlice a _ ->
+                  loadK 0
+                    ++ [ "  " ++ t "ix" ++ " = add i64 " ++ slot 0 ++ ", " ++ slotIdx,
+                         "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "ix",
+                         "  " ++ me ++ " = load " ++ ty ++ ", ptr " ++ t "p" ++ ", align 8"
+                       ]
+                DGather a _ x ->
+                  loadK 0
+                    ++ splat (slot 0) (t "size")
+                    ++ [ "  " ++ t "ok" ++ " = icmp ult " ++ ty ++ " " ++ val x ++ ", " ++ t "size"]
+                    ++ ( if holes !! x
+                           then
+                             [ "  " ++ t "live" ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x,
+                               "  " ++ t "bad0" ++ " = xor " ++ mty ++ " " ++ t "ok" ++ ", " ++ (if vec then "splat (i1 true)" else "true"),
+                               "  " ++ t "bad" ++ " = and " ++ mty ++ " " ++ t "bad0" ++ ", " ++ t "live"
+                             ]
+                           else
+                             [ "  " ++ t "live" ++ " = or " ++ mty ++ " " ++ (if vec then "splat (i1 true)" else "true") ++ ", " ++ (if vec then "zeroinitializer" else "false"),
+                               "  " ++ t "bad" ++ " = xor " ++ mty ++ " " ++ t "ok" ++ ", " ++ (if vec then "splat (i1 true)" else "true")
+                             ]
+                       )
+                    ++ ( if vec
+                           then
+                             [ "  " ++ t "anybad" ++ " = call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> " ++ t "bad" ++ ")",
+                               "  br i1 " ++ t "anybad" ++ ", label %fail, label %" ++ nm "g",
+                               nm "g" ++ ":",
+                               "  " ++ t "ptrs" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", <8 x i64> " ++ val x,
+                               "  " ++ me ++ " = call <8 x i64> @llvm.masked.gather.v8i64.v8p0(<8 x ptr> " ++ t "ptrs" ++ ", i32 8, <8 x i1> " ++ t "live" ++ ", <8 x i64> zeroinitializer)"
+                             ]
+                           else
+                             [ "  br i1 " ++ t "bad" ++ ", label %fail, label %" ++ nm "g",
+                               nm "g" ++ ":",
+                               "  br i1 " ++ t "live" ++ ", label %" ++ nm "ld" ++ ", label %" ++ nm "j",
+                               nm "ld" ++ ":",
+                               "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ val x,
+                               "  " ++ t "lv" ++ " = load i64, ptr " ++ t "p" ++ ", align 8",
+                               "  br label %" ++ nm "j",
+                               nm "j" ++ ":",
+                               "  " ++ me ++ " = phi i64 [ " ++ t "lv" ++ ", %" ++ nm "ld" ++ " ], [ 0, %" ++ nm "g" ++ " ]"
+                             ]
+                       )
+                    ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+                DPlan _ caps xs ->
+                  callPlan caps (map val xs)
+                    ++ ["  " ++ me ++ " = add " ++ ty ++ " " ++ t "v" ++ ", " ++ (if vec then "zeroinitializer" else "0")]
+                    ++ andMasks xs
+                DFilter _ caps x ->
+                  callPlan caps [val x]
+                    ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
+                         "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
+                       ]
+                    ++ [ "  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else if vec then "splat (i1 true)" else "true")]
+                DSpread Nothing _ ->
+                  [ "  " ++ me ++ " = add " ++ ty ++ " " ++ (if vec then "zeroinitializer" else "0") ++ ", " ++ (if vec then "zeroinitializer" else "0"),
+                    "  " ++ mm ++ " = and " ++ mty ++ " " ++ (if vec then "zeroinitializer" else "false") ++ ", " ++ (if vec then "zeroinitializer" else "false")
+                  ]
+                DSpread (Just _) x ->
+                  loadK 0
+                    ++ splat (slot 0) me
+                    ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+        exportIR vec j e =
+          let p = if vec then "v" else "s"
+              ty = if vec then "<8 x i64>" else "i64"
+              idx = if vec then "%i" else "%si"
+              t x = "%" ++ p ++ "e" ++ show j ++ "_" ++ x
+              val n = "%" ++ p ++ "n" ++ show n
+              msk n = "%" ++ p ++ "m" ++ show n
+           in case e of
+                ToScratch n _ m ->
+                  [ "  " ++ t "kp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j),
+                    "  " ++ t "base" ++ " = load ptr, ptr " ++ t "kp",
+                    "  " ++ t "d" ++ " = getelementptr i8, ptr " ++ t "base" ++ ", i64 8",
+                    "  " ++ t "p" ++ " = getelementptr i64, ptr " ++ t "d" ++ ", i64 " ++ idx
+                  ]
+                    ++ storeV vec ty (val n) (t "p") (t "h")
+                    ++ case m of
+                      Nothing -> []
+                      Just _
+                        | vec ->
+                            [ "  " ++ t "mkp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + 1),
+                              "  " ++ t "mbase" ++ " = load ptr, ptr " ++ t "mkp",
+                              "  " ++ t "md" ++ " = getelementptr i8, ptr " ++ t "mbase" ++ ", i64 8",
+                              "  " ++ t "byte" ++ " = bitcast <8 x i1> " ++ msk n ++ " to i8",
+                              "  " ++ t "bi" ++ " = lshr i64 %i, 3",
+                              "  " ++ t "bp" ++ " = getelementptr i8, ptr " ++ t "md" ++ ", i64 " ++ t "bi",
+                              "  store i8 " ++ t "byte" ++ ", ptr " ++ t "bp"
+                            ]
+                        | otherwise ->
+                            [ "  " ++ t "mkp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + 1),
+                              "  " ++ t "mbase" ++ " = load ptr, ptr " ++ t "mkp",
+                              "  " ++ t "md" ++ " = getelementptr i8, ptr " ++ t "mbase" ++ ", i64 8",
+                              "  " ++ t "wi" ++ " = lshr i64 %si, 6",
+                              "  " ++ t "bit" ++ " = and i64 %si, 63",
+                              "  " ++ t "wp" ++ " = getelementptr i64, ptr " ++ t "md" ++ ", i64 " ++ t "wi",
+                              "  " ++ t "old" ++ " = load i64, ptr " ++ t "wp",
+                              "  " ++ t "one" ++ " = shl i64 1, " ++ t "bit",
+                              "  " ++ t "inv" ++ " = xor i64 " ++ t "one" ++ ", -1",
+                              "  " ++ t "cl" ++ " = and i64 " ++ t "old" ++ ", " ++ t "inv",
+                              "  " ++ t "mb" ++ " = zext i1 " ++ msk n ++ " to i64",
+                              "  " ++ t "sh" ++ " = shl i64 " ++ t "mb" ++ ", " ++ t "bit",
+                              "  " ++ t "new" ++ " = or i64 " ++ t "cl" ++ ", " ++ t "sh",
+                              "  store i64 " ++ t "new" ++ ", ptr " ++ t "wp"
+                            ]
+                ToArray n a _ ->
+                  [ "  " ++ t "kp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j),
+                    "  " ++ t "off" ++ " = load i64, ptr " ++ t "kp",
+                    "  " ++ t "o1" ++ " = add i64 " ++ t "off" ++ ", %base",
+                    "  " ++ t "o2" ++ " = add i64 " ++ t "o1" ++ ", " ++ idx,
+                    "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "o2"
+                  ]
+                    ++ storeV vec ty (val n) (t "p") (t "h")
+    nubStr = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+
+-- | Stores a value: on arm64 eight lanes as four stores of two, in order,
+-- which the backend pairs (as Lambda's loops do: one store of eight came
+-- out a third slower).
+storeV :: Bool -> String -> String -> String -> String -> [String]
+storeV vec ty v p h
+  | vec && arch == "aarch64" =
+      concat
+        [ [ "  " ++ h ++ show j ++ " = shufflevector <8 x i64> " ++ v ++ ", <8 x i64> poison, <2 x i32> <i32 " ++ show (2 * j) ++ ", i32 " ++ show (2 * j + 1) ++ ">",
+            "  " ++ h ++ "q" ++ show j ++ " = getelementptr i64, ptr " ++ p ++ ", i64 " ++ show (2 * j),
+            "  store <2 x i64> " ++ h ++ show j ++ ", ptr " ++ h ++ "q" ++ show j ++ ", align 8"
+          ]
+        | j <- [0 .. 3 :: Int]
+        ]
+  | otherwise = ["  store " ++ ty ++ " " ++ v ++ ", ptr " ++ p ++ ", align 8"]
+
+-- | Runs a fused walk's loop over the block from base, m slots; False if
+-- a step would fail (then nothing it stored counts).
+runFused :: Fused -> Int -> Int -> IO Bool
+runFused (Fused f arrs tbl) base m =
+  withForeignPtr tbl \k ->
+    case take maxArrays (arrs ++ repeat dummy) of
+      [MPrimArr (MutableByteArray a0), MPrimArr (MutableByteArray a1), MPrimArr (MutableByteArray a2), MPrimArr (MutableByteArray a3), MPrimArr (MutableByteArray a4), MPrimArr (MutableByteArray a5)] ->
+        (== 0) <$> callWalk (castFunPtr f) a0 a1 a2 a3 a4 a5 k (fromIntegral base) (fromIntegral m)
+      _ -> pure False
+
+-- | An array for the loop's arguments a walk doesn't use.
+dummy :: MPrimArr
+dummy = unsafePerformIO (P.new P.Nats 0)
+{-# NOINLINE dummy #-}
+
+type Arr = MutableByteArray# RealWorld
+
+type WalkLoop = Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Ptr Word64 -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "dynamic" callWalk :: FunPtr WalkLoop -> WalkLoop

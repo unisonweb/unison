@@ -206,6 +206,22 @@ set +e
         echo "Checking for diffs with the JIT eager..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
         rm -rf "$dir"
+        # numeric-loops.md with the JIT eager: each walk's passes become a
+        # fused loop at their first use (Unison.Runtime.Loop.Fuse)
+        echo ""
+        echo "Running numeric-loops.md with the JIT eager (fused walks)..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
+        UNISON_JIT=eager UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md" > "$dir/jit.log" 2>&1
+        if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
+            echo "warning: the JIT did not activate, so this only repeated the interpreter's run" >&2
+        elif ! grep -q 'fused loop .*: [0-9.]* ms' "$dir/jit.log" || grep -q 'fused loop .* refused' "$dir/jit.log"; then
+            echo "error: the JIT compiled no fused walk, or refused one (log: $dir/jit.log)" >&2
+            exit 1
+        fi
+        echo "Checking for diffs with the JIT eager..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        rm -rf "$dir"
         # On x86-64 the kernels that vectorize have a copy per instruction set
         # (cbits/numeric/kernels.c), and UNISON_NUMERIC_ISA caps which one
         # runs: each must give the same output. Elsewhere there is one copy.

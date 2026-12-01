@@ -49,7 +49,9 @@ import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
+import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, runFused)
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, map_copy, recognize, scanAddF64, scanAddU64)
@@ -221,15 +223,53 @@ prepare safe mode depthOf scalar sinks = do
             | otherwise = foldr need (IS.insert (key nd) seen) (deps nd)
           passes = [(iidx inf, ipass inf) | nd <- roots, IS.member (key nd) needed, let inf = info IM.! key nd]
       vs <- newArray (max 1 (length roots)) (BV dead 0 Nothing)
-      consumers <- forM sinks \sk -> consumer mode (retargeted sk) encode scratch n parentHole info sk
       when safe $
         unless (all (isafe . (info IM.!) . key) roots) refuse
+      -- under the JIT, the passes as one loop, storing only what the
+      -- results read (Unison.Runtime.Loop.Fuse)
+      let targets = IS.fromList [key c | sk@(Node _ (Write _ _ c)) <- sinks, retargeted sk]
+          fnodes = [nd | nd <- roots, IS.member (key nd) needed || IS.member (key nd) targets]
+          posOf = IM.fromList (zip (map key fnodes) [0 ..])
+          pos nd = posOf IM.! key nd
+          read' = nubOn key [c | sk <- sinks, not (retargeted sk), c <- children (nodeOp sk)]
+          -- a read at an offset is a view of the array, which the results
+          -- read as it is; a walk with nothing else to compute isn't fused
+          views = [c | c <- read', islice (info IM.! key c)]
+          computed = filter (not . islice . (info IM.!) . key) read'
+          computes nd = case nodeOp nd of
+            Map {} -> True
+            ZipWith {} -> True
+            Filter {} -> True
+            Read {} -> not (islice (info IM.! key nd))
+            _ -> False
+      jit <- fusedAvailable
+      fused <- case traverse (idesc . (info IM.!) . key) fnodes of
+        Just mk | jit, any computes fnodes -> do
+          scratchOut <- forM computed \c -> do
+            v <- P.newPinnedUninit Nats blk
+            mm <- if iholes (info IM.! key c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+            pure (c, v, mm)
+          let exports =
+                [ToScratch (pos c) v mm | (c, v, mm) <- scratchOut]
+                  ++ [ToArray (pos c) dst off | sk@(Node _ (Write dst off c)) <- sinks, retargeted sk]
+          fmap (,scratchOut) <$> fuse (map ($ pos) mk) exports
+        _ -> pure Nothing
+      consumers <- forM sinks \sk -> case fused of
+        Just _ | retargeted sk -> pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
+        _ -> consumer mode (retargeted sk) encode scratch n parentHole info sk
+      let run' vs' base m = case fused of
+            Nothing -> forM_ passes \(i, p) -> writeArray vs' i =<< p vs' base m
+            Just (f, outs) -> do
+              ok <- runFused f base m
+              unless ok refuse
+              forM_ outs \(c, v, mm) -> writeArray vs' (iidx (info IM.! key c)) (BV v 0 mm)
+              forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base m
       pure . (fromIntegral n,) $ do
           let block base
                 | base >= n = pure ()
                 | otherwise = do
                     let m = min walkBlock (n - base)
-                    forM_ passes \(i, p) -> writeArray vs i =<< p vs base m
+                    run' vs base m
                     forM_ consumers \(Consumer step _) -> step vs base m
                     block (base + walkBlock)
           block 0
@@ -237,6 +277,14 @@ prepare safe mode depthOf scalar sinks = do
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
+
+nubOn :: (a -> Int) -> [a] -> [a]
+nubOn f = go IS.empty
+  where
+    go _ [] = []
+    go seen (x : xs)
+      | IS.member (f x) seen = go seen xs
+      | otherwise = x : go (IS.insert (f x) seen) xs
 
 -- | @c@, when the node holds @c + i@ at slot @i@ (the space's own index,
 -- or that plus a number): a read at it is a slice of the array.
@@ -278,7 +326,10 @@ data Info = Info
     -- given offset, for a write that is its only reader
     itarget :: Maybe (MPrimArr -> Int -> Vals -> Int -> IO ()),
     -- | a read at an offset: a view of the array, reading no index
-    islice :: Bool
+    islice :: Bool,
+    -- | the node as a fused loop computes it, given the positions of
+    -- nodes (Unison.Runtime.Loop.Fuse)
+    idesc :: Maybe ((Node Val -> Int) -> Desc)
   }
 
 kindTag :: Kind -> Maybe Closure
@@ -314,7 +365,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
         slice c = do
           -- checked once: a loop's offsets into an array are all in bounds
           unless (n == 0 || c + n <= size) refuse
-          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True idx Nothing True)
+          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True idx Nothing True (Just \_ -> DSlice arr (fromIntegral c)))
     sliceOffset info x >>= \case
       Just c -> slice c
       _ -> do
@@ -324,9 +375,9 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
               r <- c_gather (arrOf out) (arrOf arr) (fromIntegral size) (arrOf xa) (i64 xo) (maskOf xm) (i64 m)
               when (r >= 0) refuse
               pure (BV out 0 xm)
-        pure (Info pass (iholes xi) (kindTag k) False False idx Nothing False)
+        pure (Info pass (iholes xi) (kindTag k) False False idx Nothing False (Just \pos -> DGather arr (fromIntegral size) (pos x)))
   Map f x -> do
-    (e, ok) <- planned 1 f
+    (e, ok, l) <- planned 1 f
     out <- scratch Nats
     let into d o vs m = do
           BV xa xo _ <- at vs x
@@ -335,9 +386,9 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False)
+    pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos x]))
   ZipWith f a b -> do
-    (e, ok) <- planned 2 f
+    (e, ok, l) <- planned 2 f
     out <- scratch Nats
     mk <- scratch Bits
     let into d o vs m = do
@@ -349,7 +400,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           BV _ _ am <- at vs a
           BV _ _ bm <- at vs b
           BV out 0 <$> andMasks mk am bm m
-    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False)
+    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos a, pos b]))
   Filter p x -> do
     l <- maybe refuse pure =<< lambda 1 p
     unless (planBits (lamPlan l)) refuse
@@ -361,7 +412,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           BV xa xo xm <- at vs x
           run e [AVec xa xo] bits 0 m
           BV xa xo <$> andMasks mk xm (Just bits) m
-    pure (Info pass True (itag (get x)) False ok idx Nothing False)
+    pure (Info pass True (itag (get x)) False ok idx Nothing False (Just \pos -> DFilter (lamPlan l) (lamCaps l) (pos x)))
   Spread s t -> spread s t
   Broadcast s t -> spread s t
   Scan z f x -> do
@@ -386,10 +437,10 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False)
+    pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False Nothing)
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok) <- planned 2 f
+    (e, ok, _) <- planned 2 f
     out <- scratch Nats
     acc <- newIORef zw
     let pass vs _ m = do
@@ -398,27 +449,28 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           c' <- fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False ok idx Nothing False)
+    pure (Info pass (iholes (get x)) (Just ztag) False ok idx Nothing False Nothing)
   _ -> refuse
   where
     get nd = info IM.! key nd
     at vs nd = readArray vs (iidx (get nd))
     iota = do
       out <- scratch Nats
-      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing False)
+      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing False (Just (const DIota)))
     planned k f = do
       l <- maybe refuse pure =<< lambda k f
       when (planBits (lamPlan l)) refuse
-      (,not (planChecked (lamPlan l))) <$> encode l
+      e <- encode l
+      pure (e, not (planChecked (lamPlan l)), l)
     spread s t = do
       let ti = get t
       case scalar s of
         Just Nothing ->
-          pure (Info (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing False True idx Nothing False)
+          pure (Info (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing False True idx Nothing False (Just \pos -> DSpread Nothing (pos t)))
         Just (Just v) | Just (w, tag) <- unboxed v -> do
           out <- scratch Nats
           P.fill out 0 (max 1 (min walkBlock n)) w
-          pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False)
+          pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False (Just \pos -> DSpread (Just w) (pos t)))
         _ -> refuse
 
 -- | The consumer of a result.

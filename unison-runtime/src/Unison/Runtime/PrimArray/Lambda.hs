@@ -42,6 +42,10 @@ module Unison.Runtime.PrimArray.Lambda
     lambda,
     lamAddConst,
     encodeLam,
+    planIR,
+    numbered,
+    fusable,
+    encode,
     freeEncoded,
     runEncoded,
     kernelsOn,
@@ -584,7 +588,19 @@ shapeTag = \case
 -- width too: LLVM maps them onto four NEON registers, two AVX2 or one
 -- AVX-512 register. The plan's numbers are numbered ('numbered').
 loopIR :: Shape -> Plan -> String -> Text
-loopIR shape (Plan ss res rty) sym = T.pack (unlines (declarations ++ body ++ vbody ++ main shape))
+loopIR shape p sym = T.pack (unlines (ds ++ fs ++ m shape))
+  where
+    (ds, fs, m) = loopParts p sym
+
+-- | A numbered plan's functions (see 'loopIR'): @sym_body@ on one element
+-- and @sym_vbody@ on eight, each taking three arguments and a pointer to
+-- the plan's numbers and giving the result and whether a step would fail;
+-- and the declarations they need, which are the same for every plan.
+planIR :: Plan -> String -> ([String], [String])
+planIR p sym = let (ds, fs, _) = loopParts p sym in (ds, fs)
+
+loopParts :: Plan -> String -> ([String], [String], Shape -> [String])
+loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
   where
     nconsts = length [() | Step _ os <- ss, OConst _ <- os] + case res of OConst _ -> 1; _ -> 0
     checked = any (\(Step op _) -> snd (stepOp op)) ss

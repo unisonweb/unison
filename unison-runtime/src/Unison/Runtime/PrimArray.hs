@@ -26,6 +26,7 @@ module Unison.Runtime.PrimArray
     sizeInWords,
     new,
     newUninit,
+    newPinnedUninit,
     kind,
     size,
     ikind,
@@ -94,6 +95,13 @@ new k n = do
 newUninit :: Kind -> Int -> IO MPrimArr
 newUninit k n = do
   arr <- newByteArray (8 * (1 + sizeInWords k n))
+  writeByteArray arr 0 (header k n)
+  pure (MPrimArr arr)
+
+-- | 'newUninit', pinned: its address doesn't change, so code can keep it.
+newPinnedUninit :: Kind -> Int -> IO MPrimArr
+newPinnedUninit k n = do
+  arr <- newPinnedByteArray (8 * (1 + sizeInWords k n))
   writeByteArray arr 0 (header k n)
   pure (MPrimArr arr)
 
