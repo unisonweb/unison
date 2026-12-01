@@ -84,6 +84,7 @@ import Unison.Runtime.Stack
   )
 import GHC.Float (castWord64ToDouble)
 
+
 -- | Whether walks are tried (@UNISON_OPTIMIZATIONS=-kernels@ turns them
 -- off, with the kernels, so that everything runs on the generic path).
 enabled :: Bool
@@ -193,7 +194,9 @@ prepare safe mode depthOf scalar sinks = do
         [Just k] -> pure (k, False)
         [Nothing] -> pure (0, True)
         _ -> refuse
-      let encode l = do
+      -- like scratch, a lambda's is made when a pass first runs it: under
+      -- a fused loop none does
+      let encode l = unsafeInterleaveIO do
             e <- encodeLam l
             modifyIORef' frees (freeEncoded e :)
             pure e
@@ -204,7 +207,7 @@ prepare safe mode depthOf scalar sinks = do
           scratch k = unsafeInterleaveIO (P.newUninit k blk)
           scratchC k = unsafeInterleaveIO (P.newUninit k childCap)
       dead <- P.new Bits blk
-      ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> P.newUninit Nats blk <*> newIORef Nothing
+      ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> unsafeInterleaveIO (P.newUninit Nats blk) <*> newIORef Nothing
       flds <- Fields <$> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
@@ -295,15 +298,21 @@ prepare safe mode depthOf scalar sinks = do
               unless ok refuse
               forM_ outs \(c, v, mm) -> writeArray vs' (iidx (info IM.! key c)) (BV v 0 mm)
               forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base m
+      -- a fused loop that only writes arrays in place keeps nothing per
+      -- block, so its blocks are as long as a foreign call should be
+      let inPlace = case fused of
+            Just (_, []) -> null views && all retargeted sinks
+            _ -> False
+          stride = if inPlace then inPlaceBlock else wb
       pure . (fromIntegral n,) $ do
           let block base
                 | base >= n = pure ()
                 | otherwise = do
-                    let m = min wb (n - base)
+                    let m = min stride (n - base)
                     writeIORef (ctxM ctx) m
                     run' vs base m
                     forM_ consumers \(Consumer step _) -> step vs base m
-                    block (base + wb)
+                    block (base + stride)
           block 0
           forM consumers \(Consumer _ fin) -> fin
 
@@ -425,7 +434,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
               into out 0 vs m
               BV _ _ xm <- readArray vs xi
               pure (BV out 0 xm)
-        pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos x]))
+        pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamInfo l) (lamCaps l) [pos x]))
       _ -> tupled ls xf (\vs _ -> readArray vs (head xf) <&> \(BV _ _ xm) -> xm) (iholes (get x))
   ZipWith f a b -> do
     af <- fieldsOf flds (get a) a
@@ -449,7 +458,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
             pass vs _ m = do
               into out 0 vs m
               BV out 0 <$> mask vs m
-        pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamPlan l) (lamCaps l) [pos a, pos b]))
+        pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamInfo l) (lamCaps l) [pos a, pos b]))
       _ -> tupled ls (af ++ bf) mask (iholes (get a) || iholes (get b))
   Filter p x -> do
     xf <- fieldsOf flds (get x) x
@@ -469,7 +478,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
         let pass vs _ m = do
               BV xa xo _ <- readArray vs xi
               BV xa xo <$> maskOfBlock vs m
-        pure (Info pass True (itag (get x)) False ok idx Nothing False (Just \pos -> DFilter (lamPlan l) (lamCaps l) (pos x)))
+        pure (Info pass True (itag (get x)) False ok idx Nothing False (Just \pos -> DFilter (lamInfo l) (lamCaps l) (pos x)))
       _ -> do
         -- each field as it is, under the new mask
         slots <- newFields flds nd0 idx (length xf)
@@ -871,7 +880,8 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
                 Just mk -> c_masked_copy (arrOf dst) (i64 (o + base)) (arrOf xa) (i64 xo) (arrOf mk) (i64 m)
         pure (Consumer step (pure (RWrite (fromIntegral n) (pure ()))))
       Staged -> do
-        stage <- P.new Nats n
+        -- not cleared: every block's step fills its slots
+        stage <- P.newUninit Nats n
         smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
         let step vs base m = do
               BV xa xo xm <- at vs x
@@ -881,7 +891,8 @@ consumer flds mode retarget encode scratch n parentHole info (Node _ op) = case 
           Nothing -> copyWords dst o stage 0 n
           Just sm -> c_masked_copy (arrOf dst) (i64 o) (arrOf stage) 0 (maskOf (Just sm)) (i64 n)
   Collect _ x -> do
-    buf <- P.new Nats n
+    -- not cleared: only the slots the steps fill are read
+    buf <- P.newUninit Nats n
     count <- newIORef 0
     let step vs _ m = do
           BV xa xo xm <- at vs x
@@ -952,6 +963,12 @@ foldFields e c bvs m = case bvs of
 -- intermediates stay in the first level cache.
 walkBlock :: Int
 walkBlock = 4096
+
+-- | The slots a fused loop that writes in place does in one call: about
+-- 30 microseconds of work, which is as long as the unsafe foreign call
+-- should hold off the collector.
+inPlaceBlock :: Int
+inPlaceBlock = 262144
 
 -- | The block's values with z in the holes: the values themselves when
 -- there are none.

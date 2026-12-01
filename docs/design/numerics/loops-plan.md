@@ -78,6 +78,20 @@ are superseded.
   reload a spilled value from the wrong slot. Workers there now take their arguments past
   the third pair through the JIT's context. `unison-src/transcripts-manual/jit-loops-crash.md`
   is the reproduction, and the JIT's development.md has the story.
+- **Speed, measured again** (2026-12-01). The rows before this date ran for about 3 ms each
+  after one warm-up call, which under `UNISON_JIT=on` ended before the fused loop was
+  compiled: they measured the blocks. With a 300 ms warm-up and 100 million elements a row,
+  at 10 million elements (ps per element, builtin / loop): map 134 / 135, zipWith 186 / 187,
+  reduce 87 / 95, scan 199 / 233, filter into a new array 603 / 459. What changed: a fused
+  loop that only writes in place runs in blocks of 262,144 slots, not 4,096 (the 13% that
+  was left on map); collect's buffer and a staged write's are not cleared first; a plan's
+  key for the fused loop's cache is worked out once per lambda's code, not per run.
+- **Per run, still open:** a `Loop.run` of map into an array costs about 2.1 µs before its
+  first element, where the builtin costs 0.8 µs (0.2 µs builds the four nodes, 0.3 µs is
+  `Loop.run` itself, 1.2 µs prepares the walk, 0.1 µs runs it). At 1,000 elements that is
+  2.7 ns per element against 0.9. No one step dominates what is left: it is the graph's
+  analysis, done again each run, which is what L2's cache by shape is for. L7's "no slower
+  than the builtins" at 1,000 elements waits on it.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.

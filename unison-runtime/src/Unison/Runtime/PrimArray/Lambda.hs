@@ -39,6 +39,8 @@ module Unison.Runtime.PrimArray.Lambda
     planChecked,
     Encoded (..),
     Lam (..),
+    PlanInfo (..),
+    planInfo,
     lambda,
     lambdaShaped,
     ArgShape (..),
@@ -357,12 +359,31 @@ data Encoded = Encoded
 data Lam = Lam
   { lamPlan :: !Plan,
     lamProg :: !(ForeignPtr Int64),
-    lamCaps :: ![Word64]
+    lamCaps :: ![Word64],
+    -- | what a fused loop needs of the plan; shared by every lambda of
+    -- the same code, so it is worked out once
+    lamInfo :: PlanInfo
   }
+
+-- | What a fused loop needs of a plan: the plan numbered ('numbered'), its
+-- numbers, the words that stand for it in a loop's key (their count
+-- first), and whether it can be fused at all.
+data PlanInfo = PlanInfo
+  { piPlan :: Plan,
+    piNums :: [Word64],
+    piKey :: [Int64],
+    piFusable :: Bool
+  }
+
+planInfo :: Plan -> PlanInfo
+planInfo p =
+  let (np, ws) = numbered p
+      k = encode np
+   in PlanInfo np ws (fromIntegral (length k) : k) (fusable p)
 
 -- | The plans of lambdas by their code and number of arguments, or
 -- Nothing for code that doesn't plan.
-lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe [(Plan, ForeignPtr Int64)]))
+lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe [(Plan, ForeignPtr Int64, PlanInfo)]))
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
@@ -396,14 +417,14 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
       -- each time (the plan depends on the function)
       case planShaped cs sect of
         Nothing -> pure Nothing
-        Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog []) <$> encodeProg p) ps
+        Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog [] (planInfo p)) <$> encodeProg p) ps
   | arity == ncaps + length shapes,
     Just ws <- traverse number caps =
       if ncaps + sum (map shapeWidth shapes) > 3
         then -- the captured values in the plan, planned each time
           case planShaped (map (SW . OConst) ws) sect of
             Nothing -> pure Nothing
-            Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog []) <$> encodeProg p) ps
+            Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog [] (planInfo p)) <$> encodeProg p) ps
         else do
           cache <- readIORef lamCache
           entry <- case Map.lookup (cix, shapes) cache of
@@ -411,10 +432,10 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
             Nothing -> do
               e <- case planShaped (map (SW . OArg) [0 .. ncaps - 1]) sect of
                 Nothing -> pure Nothing
-                Just ps -> Just <$> traverse (\p -> (p,) <$> encodeProg p) ps
+                Just ps -> Just <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
               atomicModifyIORef' lamCache \m -> (Map.insert (cix, shapes) e m, ())
               pure e
-          pure (map (\(p, prog) -> Lam p prog ws) <$> entry)
+          pure (map (\(p, prog, inf) -> Lam p prog ws inf) <$> entry)
   where
     caps = segToList seg
     ncaps = length caps
@@ -555,7 +576,7 @@ encodeProg p = do
 -- | @c@, if the lambda is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
 -- offset into an array), or @c@ is 0 and it is @i -> i@.
 lamAddConst :: Lam -> Maybe Word64
-lamAddConst (Lam p _ ws) = case p of
+lamAddConst (Lam p _ ws _) = case p of
   Plan [Step (Op2 _ z _) [a, b]] (OStep 0) TWord
     | Just bn <- binary "Nat.+",
       z == binZipP bn ->
@@ -575,13 +596,13 @@ lamAddConst (Lam p _ ws) = case p of
 -- | @j@, if the lambda gives its @j@-th argument (counting each field of
 -- a tuple) as it is.
 lamPassthrough :: Lam -> Maybe Int
-lamPassthrough (Lam p _ ws) = case p of
+lamPassthrough (Lam p _ ws _) = case p of
   Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
   _ -> Nothing
 
 -- | @c@, if the lambda gives @c@ whatever its argument.
 lamConst :: Lam -> Maybe Word64
-lamConst (Lam p _ ws) = case p of
+lamConst (Lam p _ ws _) = case p of
   Plan [] (OConst c) TWord -> Just c
   Plan [] (OArg i) TWord | i < length ws -> Just (ws !! i)
   _ -> Nothing
@@ -589,7 +610,7 @@ lamConst (Lam p _ ws) = case p of
 -- | @c@, if the lambda of two arguments gives their sum plus @c@ (by
 -- @Nat.+@, in any grouping).
 lamSum2 :: Lam -> Maybe Word64
-lamSum2 (Lam (Plan ss r TWord) _ ws) = do
+lamSum2 (Lam (Plan ss r TWord) _ ws _) = do
   add <- binZipP <$> binary "Nat.+"
   let k = length ws
       -- each step's (count of the first argument, of the second, the number)
@@ -613,7 +634,7 @@ lamSum2 _ = Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded
-encodeLam (Lam p@(Plan ss _ _) prog ws) = do
+encodeLam (Lam p@(Plan ss _ _) prog ws _) = do
   let k = length ss
   sc <- takeScratch k
   caps <- mallocForeignPtrArray (max 1 (length ws))

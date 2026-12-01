@@ -39,7 +39,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
-import Unison.Runtime.PrimArray.Lambda (Plan, encode, fusable, numbered, planIR)
+import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planIR)
 
 -- | A node of the walk, as the fused loop computes it; children are
 -- positions of earlier nodes.
@@ -51,9 +51,9 @@ data Desc
     DGather MPrimArr Word64 Int
   | -- | a lambda's plan (not yet numbered), its captured values, and the
     -- nodes of its arguments
-    DPlan Plan [Word64] [Int]
+    DPlan PlanInfo [Word64] [Int]
   | -- | a predicate's plan, its captured values, and the node it filters
-    DFilter Plan [Word64] Int
+    DFilter PlanInfo [Word64] Int
   | -- | the scalar's value (Nothing: a hole), over the node's slots
     DSpread (Maybe Word64) Int
 
@@ -97,8 +97,8 @@ fuse descs exports
       DSpread Nothing _ -> True
       DSpread (Just _) x -> hs !! x
     planOk = \case
-      DPlan p _ _ -> fusable p
-      DFilter p _ _ -> fusable p
+      DPlan p _ _ -> piFusable p
+      DFilter p _ _ -> piFusable p
       _ -> True
     -- the user's arrays: the loop's arguments
     arrays =
@@ -113,8 +113,8 @@ fuse descs exports
             DIota -> (k, acc ++ [[]])
             DSlice _ c -> (k + 1, acc ++ [[c]])
             DGather _ size _ -> (k + 1, acc ++ [[size]])
-            DPlan p caps _ -> let ws = snd (numbered p) in (k + length caps + length ws, acc ++ [caps ++ ws])
-            DFilter p caps _ -> let ws = snd (numbered p) in (k + length caps + length ws, acc ++ [caps ++ ws])
+            DPlan p caps _ -> let ws = piNums p in (k + length caps + length ws, acc ++ [caps ++ ws])
+            DFilter p caps _ -> let ws = piNums p in (k + length caps + length ws, acc ++ [caps ++ ws])
             DSpread v _ -> (k + 1, acc ++ [[fromMaybe 0 v]])
           (_, perNode) = foldl go (0 :: Int, []) descs
           perExport = map exportWords exports
@@ -139,13 +139,13 @@ fuse descs exports
       DPlan p caps xs -> [4, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ planKey p
       DFilter p caps x -> [5, fromIntegral (length caps), fromIntegral x] ++ planKey p
       DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
-    planKey p = let ws = encode (fst (numbered p)) in fromIntegral (length ws) : ws
+    planKey = piKey
     exportKey = \case
       ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, fromIntegral n, fromIntegral (argOf a)]
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
-        planDecls = [fst (planIR (fst (numbered p)) "x") | p <- plans]
+        planDecls = [fst (planIR (piPlan p) "x") | p <- plans]
         declarations =
           nubStr
             ( concat planDecls
@@ -154,7 +154,7 @@ fuse descs exports
                    ]
             )
         plans = [p | DPlan p _ _ <- descs] ++ [p | DFilter p _ _ <- descs]
-        planFns = concat [snd (planIR (fst (numbered p)) (fnName i)) | (i, p) <- planNodes]
+        planFns = concat [snd (planIR (piPlan p) (fnName i)) | (i, p) <- planNodes]
         planNodes = [(i, p) | (i, d) <- zip [0 ..] descs, Just p <- [planOf d]]
         planOf = \case
           DPlan p _ _ -> Just p
