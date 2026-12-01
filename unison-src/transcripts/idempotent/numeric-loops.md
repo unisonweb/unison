@@ -799,7 +799,8 @@ Pipelines over a root space chosen at random, each built together with a model o
 (a list, a hole as `None`), at lengths on both sides of the runner's blocks of 4096 slots.
 Each pipeline's results, all from one run, must equal the model's: a reduction, a fold, a
 write (a hole leaves its element alone), a collect and a collectBoxed. Some lambdas call a
-function, which a walk can't compile, so those results come from the generic path.
+function, which a walk can't compile, so those results come from the generic path; some
+capture values.
 
 ``` unison :hide
 -- a loop of a root space, and the model of its slots
@@ -914,7 +915,9 @@ pipeline seed = Scope.run do
       s3 = rnd s2
       any s = List.at! (below s (List.size ps)) ps
       at xs s = List.at! (below s (List.size xs)) xs
-      p = match below s1 8 with
+      c1 = below s2 1000
+      c2 = below s3 7
+      p = match below s1 11 with
         0 -> pMap (at maps s2) (any s3)
         1 -> pFilter (at filters s2) (any s3)
         2 -> pZip (at zips s2) (any s3) (any (rnd s3))
@@ -922,7 +925,12 @@ pipeline seed = Scope.run do
         4 -> pScan (any s3)
         5 -> pScanLeft (at zips s2) (any s3)
         6 -> pSpread (below s2 100) (any s3)
-        _ -> pGather k arr elems (any s3)
+        7 -> pGather k arr elems (any s3)
+        -- lambdas that capture values: one plan for each, the values its
+        -- first arguments, or with more than fit, the values in the plan
+        8 -> pMap (x -> x Nat.* c2 Nat.+ c1) (any s3)
+        9 -> pZip (x y -> Nat.xor (x Nat.+ c1) y) (any s3) (any (rnd s3))
+        _ -> pZip (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (any s3) (any (rnd s3))
       grow s3 (steps Nat.- 1) (ps :+ p)
   ps = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 6)) [pRange n]
   match List.at! (List.size ps Nat.- 1) ps with

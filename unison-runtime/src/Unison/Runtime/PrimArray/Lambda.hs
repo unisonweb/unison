@@ -37,9 +37,11 @@ module Unison.Runtime.PrimArray.Lambda
     Arg (..),
     planBits,
     planChecked,
-    planAddConst,
     Encoded (..),
-    newEncoded,
+    Lam (..),
+    lambda,
+    lamAddConst,
+    encodeLam,
     freeEncoded,
     runEncoded,
     kernelsOn,
@@ -54,8 +56,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IM
+import Data.Map.Strict qualified as Map
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
 import Foreign.Marshal.Array (pokeArray, withArray)
@@ -67,6 +70,7 @@ import System.Info (arch)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
 import Unison.Runtime.MCode
   ( Args (..),
+    CombIx,
     GCombInfo (..),
     GInstr (..),
     GSection (..),
@@ -305,18 +309,6 @@ planBits (Plan _ _ t) = t == TBits
 planChecked :: Plan -> Bool
 planChecked (Plan ss _ _) = any (\(Step op _) -> snd (stepOp op)) ss
 
--- | @c@, if the plan is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
--- offset into an array).
-planAddConst :: Plan -> Maybe Word64
-planAddConst (Plan [Step (Op2 _ z _) os] (OStep 0) TWord)
-  | Just b <- binary "Nat.+",
-    z == binZipP b =
-      case os of
-        [OArg 0, OConst c] -> Just c
-        [OConst c, OArg 0] -> Just c
-        _ -> Nothing
-planAddConst (Plan [] (OArg 0) TWord) = Just 0
-planAddConst _ = Nothing
 
 -- | A plan as plan.c reads it, and a scratch for running it, which are
 -- used until 'freeEncoded'. Scratch comes from a pool, back to which
@@ -327,22 +319,99 @@ data Encoded = Encoded
     encScratch :: !(Ptr ()),
     encProgFP :: !(ForeignPtr Int64),
     encScratchFP :: !(ForeignPtr ()),
-    encSteps :: !Int
+    encSteps :: !Int,
+    encPlan :: !Plan,
+    -- | the captured values, the plan's first arguments
+    encArgs :: ![Arg],
+    encCaps :: !(Ptr Word64),
+    encCapsFP :: !(ForeignPtr Word64),
+    encNCaps :: !Int
   }
 
-newEncoded :: Plan -> IO Encoded
-newEncoded p@(Plan ss _ _) = do
+-- | A lambda as the loop runner runs it: a plan from its code alone, whose
+-- first arguments are the values the closure captured (so closures of one
+-- lambda share the plan, which is cached by the code), and those values.
+-- A lambda whose captured values and arguments don't fit the runner's
+-- three has its captured values in the plan instead, planned each time.
+data Lam = Lam
+  { lamPlan :: !Plan,
+    lamProg :: !(ForeignPtr Int64),
+    lamCaps :: ![Word64]
+  }
+
+-- | The plans of lambdas by their code and number of arguments, or
+-- Nothing for code that doesn't plan.
+lamCache :: IORef (Map.Map (CombIx, Int) (Maybe (Plan, ForeignPtr Int64)))
+lamCache = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE lamCache #-}
+
+lambda :: Int -> Val -> IO (Maybe Lam)
+lambda nargs f@(Val _ (PAp cix (LamI arity _ sect _) seg))
+  | arity == ncaps + nargs,
+    Just ws <- traverse number caps =
+      if arity > 3
+        then case plan nargs f of
+          Nothing -> pure Nothing
+          Just p -> Just . (\prog -> Lam p prog []) <$> encodeProg p
+        else do
+          cache <- readIORef lamCache
+          entry <- case Map.lookup (cix, nargs) cache of
+            Just e -> pure e
+            Nothing -> do
+              e <- case body (map OArg [0 .. arity - 1]) [] sect of
+                Nothing -> pure Nothing
+                Just p -> Just . (p,) <$> encodeProg p
+              atomicModifyIORef' lamCache \m -> (Map.insert (cix, nargs) e m, ())
+              pure e
+          pure ((\(p, prog) -> Lam p prog ws) <$> entry)
+  where
+    caps = segToList seg
+    ncaps = length caps
+    number (Val u (UnboxedTypeTag _)) = Just (fromIntegral u)
+    number _ = Nothing
+lambda _ _ = pure Nothing
+
+encodeProg :: Plan -> IO (ForeignPtr Int64)
+encodeProg p = do
   let ws = encode p
-      k = length ss
-  prog <- mallocForeignPtrArray (length ws)
+  prog <- mallocForeignPtrArray (max 1 (length ws))
   withForeignPtr prog \q -> pokeArray q ws
+  pure prog
+
+-- | @c@, if the lambda is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
+-- offset into an array), or @c@ is 0 and it is @i -> i@.
+lamAddConst :: Lam -> Maybe Word64
+lamAddConst (Lam p _ ws) = case p of
+  Plan [Step (Op2 _ z _) [a, b]] (OStep 0) TWord
+    | Just bn <- binary "Nat.+",
+      z == binZipP bn ->
+        case (a, b) of
+          (OArg i, o) | i == k -> value o
+          (o, OArg i) | i == k -> value o
+          _ -> Nothing
+  Plan [] (OArg i) TWord | i == k -> Just 0
+  _ -> Nothing
+  where
+    k = length ws
+    value = \case
+      OConst c -> Just c
+      OArg j | j < k -> Just (ws !! j)
+      _ -> Nothing
+
+-- | The lambda with a scratch to run it, until 'freeEncoded'.
+encodeLam :: Lam -> IO Encoded
+encodeLam (Lam p@(Plan ss _ _) prog ws) = do
+  let k = length ss
   sc <- takeScratch k
-  pure (Encoded (unsafeForeignPtrToPtr prog) (unsafeForeignPtrToPtr sc) prog sc k)
+  caps <- mallocForeignPtrArray (max 1 (length ws))
+  withForeignPtr caps \q -> pokeArray q ws
+  pure (Encoded (unsafeForeignPtrToPtr prog) (unsafeForeignPtrToPtr sc) prog sc k p (map AScalar ws) (unsafeForeignPtrToPtr caps) caps (length ws))
 
 freeEncoded :: Encoded -> IO ()
 freeEncoded e = do
   putScratch (encSteps e) (encScratchFP e)
   touchForeignPtr (encProgFP e)
+  touchForeignPtr (encCapsFP e)
 
 -- | Plan scratch not in use, by number of steps.
 scratchPool :: IORef (IM.IntMap [ForeignPtr ()])

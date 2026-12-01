@@ -56,12 +56,12 @@ import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, map_copy, recog
 import Unison.Runtime.PrimArray.Lambda
   ( Arg (..),
     Encoded (..),
+    Lam (..),
+    encodeLam,
     freeEncoded,
     kernelsOn,
-    newEncoded,
-    Plan,
-    plan,
-    planAddConst,
+    lambda,
+    lamAddConst,
     planBits,
     planChecked,
     runEncoded,
@@ -183,8 +183,8 @@ prepare safe mode depthOf scalar sinks = do
         [Just k] -> pure (k, False)
         [Nothing] -> pure (0, True)
         _ -> refuse
-      let encode p = do
-            e <- newEncoded p
+      let encode l = do
+            e <- encodeLam l
             modifyIORef' frees (freeEncoded e :)
             pure e
           blk = max 1 (min walkBlock n)
@@ -194,7 +194,7 @@ prepare safe mode depthOf scalar sinks = do
       -- only the passes whose values something reads: a read at an offset
       -- reads no index
       let deps nd = case nodeOp nd of
-            Read _ x | isJust (sliceOffset info x) -> []
+            Read _ _ | islice (info IM.! key nd) -> []
             Expand _ -> []
             Spread _ t -> [t]
             Broadcast _ t -> [t]
@@ -240,16 +240,14 @@ key = fromIntegral . nodeId
 
 -- | @c@, when the node holds @c + i@ at slot @i@ (the space's own index,
 -- or that plus a number): a read at it is a slice of the array.
-sliceOffset :: IM.IntMap Info -> Node Val -> Maybe Int
+sliceOffset :: IM.IntMap Info -> Node Val -> IO (Maybe Int)
 sliceOffset info x
-  | iiota (info IM.! key x) = Just 0
+  | iiota (info IM.! key x) = pure (Just 0)
   | Map f y <- nodeOp x,
     Just yi <- IM.lookup (key y) info,
-    iiota yi,
-    Just p <- plan 1 f,
-    Just c <- planAddConst p =
-      Just (fromIntegral c)
-  | otherwise = Nothing
+    iiota yi =
+      (>>= fmap fromIntegral . lamAddConst) <$> lambda 1 f
+  | otherwise = pure Nothing
 
 -- | The nodes below the given ones that are in the root space (not the
 -- scalars they read), each once, children first.
@@ -278,7 +276,9 @@ data Info = Info
     iidx :: Int,
     -- | the pass with its values written into the given array from the
     -- given offset, for a write that is its only reader
-    itarget :: Maybe (MPrimArr -> Int -> Vals -> Int -> IO ())
+    itarget :: Maybe (MPrimArr -> Int -> Vals -> Int -> IO ()),
+    -- | a read at an offset: a view of the array, reading no index
+    islice :: Bool
   }
 
 kindTag :: Kind -> Maybe Closure
@@ -295,7 +295,7 @@ unboxed _ = Nothing
 
 compile ::
   (Node Val -> Maybe (Maybe Val)) ->
-  (Plan -> IO Encoded) ->
+  (Lam -> IO Encoded) ->
   (Kind -> IO MPrimArr) ->
   MPrimArr ->
   Int ->
@@ -314,8 +314,8 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
         slice c = do
           -- checked once: a loop's offsets into an array are all in bounds
           unless (n == 0 || c + n <= size) refuse
-          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True idx Nothing)
-    case sliceOffset info x of
+          pure (Info (\_ base _ -> pure (BV arr (c + base) Nothing)) False (kindTag k) False True idx Nothing True)
+    sliceOffset info x >>= \case
       Just c -> slice c
       _ -> do
         out <- scratch Nats
@@ -324,7 +324,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
               r <- c_gather (arrOf out) (arrOf arr) (fromIntegral size) (arrOf xa) (i64 xo) (maskOf xm) (i64 m)
               when (r >= 0) refuse
               pure (BV out 0 xm)
-        pure (Info pass (iholes xi) (kindTag k) False False idx Nothing)
+        pure (Info pass (iholes xi) (kindTag k) False False idx Nothing False)
   Map f x -> do
     (e, ok) <- planned 1 f
     out <- scratch Nats
@@ -335,7 +335,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) Nothing False ok idx (Just into))
+    pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False)
   ZipWith f a b -> do
     (e, ok) <- planned 2 f
     out <- scratch Nats
@@ -349,19 +349,19 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           BV _ _ am <- at vs a
           BV _ _ bm <- at vs b
           BV out 0 <$> andMasks mk am bm m
-    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into))
+    pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False)
   Filter p x -> do
-    pl <- maybe refuse pure (plan 1 p)
-    unless (planBits pl) refuse
-    e <- encode pl
-    let ok = not (planChecked pl)
+    l <- maybe refuse pure =<< lambda 1 p
+    unless (planBits (lamPlan l)) refuse
+    e <- encode l
+    let ok = not (planChecked (lamPlan l))
     bits <- scratch Bits
     mk <- scratch Bits
     let pass vs _ m = do
           BV xa xo xm <- at vs x
           run e [AVec xa xo] bits 0 m
           BV xa xo <$> andMasks mk xm (Just bits) m
-    pure (Info pass True (itag (get x)) False ok idx Nothing)
+    pure (Info pass True (itag (get x)) False ok idx Nothing False)
   Spread s t -> spread s t
   Broadcast s t -> spread s t
   Scan z f x -> do
@@ -386,7 +386,7 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into))
+    pure (Info pass (iholes (get x)) (Just ztag) False True idx (Just into) False)
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (e, ok) <- planned 2 f
@@ -398,31 +398,31 @@ compile scalar encode scratch dead n info idx (Node _ op) = case op of
           c' <- fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
-    pure (Info pass (iholes (get x)) (Just ztag) False ok idx Nothing)
+    pure (Info pass (iholes (get x)) (Just ztag) False ok idx Nothing False)
   _ -> refuse
   where
     get nd = info IM.! key nd
     at vs nd = readArray vs (iidx (get nd))
     iota = do
       out <- scratch Nats
-      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing)
+      pure (Info (\_ base m -> BV out 0 Nothing <$ c_iota (arrOf out) (i64 base) (i64 m)) False (Just natTypeTag) True True idx Nothing False)
     planned k f = do
-      pl <- maybe refuse pure (plan k f)
-      when (planBits pl) refuse
-      (,not (planChecked pl)) <$> encode pl
+      l <- maybe refuse pure =<< lambda k f
+      when (planBits (lamPlan l)) refuse
+      (,not (planChecked (lamPlan l))) <$> encode l
     spread s t = do
       let ti = get t
       case scalar s of
         Just Nothing ->
-          pure (Info (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing False True idx Nothing)
+          pure (Info (\vs _ _ -> at vs t <&> \(BV ta to _) -> BV ta to (Just dead)) True Nothing False True idx Nothing False)
         Just (Just v) | Just (w, tag) <- unboxed v -> do
           out <- scratch Nats
           P.fill out 0 (max 1 (min walkBlock n)) w
-          pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing)
+          pure (Info (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False)
         _ -> refuse
 
 -- | The consumer of a result.
-consumer :: Mode -> Bool -> (Plan -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
+consumer :: Mode -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> Node Val -> IO Consumer
 consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
@@ -432,14 +432,14 @@ consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
     sel <- scratch Nats
     result <- newIORef Nothing
     let finish a o k = do
-          (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
+          (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
           when (ok == 0) refuse
           writeIORef result (Just w)
         step vs _ m = do
           xv <- at vs x
           (a, o) <- selected sel zw xv m
           let full = (m `div` 128) * 128
-          ok <- c_reduce_rounds (encProg e) (encScratch e) (arrOf acc) (arrOf a) (i64 o) (i64 full)
+          ok <- c_reduce_rounds (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 full)
           when (ok == 0) refuse
           -- only the last block has a part round: the end of the space
           when (full < m) $ finish a (o + full) (m - full)
@@ -522,9 +522,9 @@ consumer mode retarget encode scratch n parentHole info (Node _ op) = case op of
     get nd = info IM.! key nd
     at vs nd = readArray vs (iidx (get nd))
     planned f = do
-      pl <- maybe refuse pure (plan 2 f)
-      when (planBits pl) refuse
-      encode pl
+      l <- maybe refuse pure =<< lambda 2 f
+      when (planBits (lamPlan l)) refuse
+      encode l
 
 -- | Slots per block of a walk: a multiple of 128, so that reduce's rounds
 -- line up with the blocks, and small enough that a few blocks of
@@ -543,13 +543,13 @@ selected sel z (BV xa xo mk) m = (sel, 0) <$ c_select (arrOf sel) (arrOf xa) (i6
 fold :: Encoded -> Word64 -> MPrimArr -> Int -> Maybe MPrimArr -> Int -> Maybe MPrimArr -> IO Word64
 fold e c xa xo xm m outs = do
   (ok, c') <- withWord c \p ->
-    c_fold (encProg e) (encScratch e) p (arrOf xa) (i64 xo) (maskOf xm) (i64 m) (maybe 0 (const 1) outs) (arrOf (maybe xa id outs))
+    c_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) p (arrOf xa) (i64 xo) (maskOf xm) (i64 m) (maybe 0 (const 1) outs) (arrOf (maybe xa id outs))
   when (ok == 0) refuse
   pure c'
 
 run :: Encoded -> [Arg] -> MPrimArr -> Int -> Int -> IO ()
 run e args out o m = do
-  r <- runEncoded (encProg e) (encScratch e) args out o m
+  r <- runEncoded (encProg e) (encScratch e) (encArgs e ++ args) out o m
   when (r < m) refuse
 
 andMasks :: MPrimArr -> Maybe MPrimArr -> Maybe MPrimArr -> Int -> IO (Maybe MPrimArr)
@@ -607,13 +607,13 @@ withWord w k = alloca \p -> do
 type Arr = MutableByteArray# RealWorld
 
 foreign import ccall unsafe "unison_numeric_loop_reduce_rounds"
-  c_reduce_rounds :: Ptr Int64 -> Ptr () -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
+  c_reduce_rounds :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_reduce_finish"
-  c_reduce_finish :: Ptr Int64 -> Ptr () -> Arr -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
+  c_reduce_finish :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold"
-  c_fold :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64
+  c_fold :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_iota"
   c_iota :: Arr -> Int64 -> Int64 -> IO ()

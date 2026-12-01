@@ -287,6 +287,31 @@ out:
 // holes. A mask is a Bits array, bit i for the block's slot i, set where the
 // slot holds a value; a null mask has no holes.
 
+// A lambda's plan, its scratch, and the values it captured: the plan's
+// first arguments (at most one, for a function of two arguments), before
+// the function's own.
+typedef struct {
+  const int64_t *plan;
+  void *sc;
+  const uint64_t *caps;
+  int ncaps;
+} lam;
+
+// The plan on two arrays, after the captured values.
+static int64_t run2(const lam *L, uint8_t *dst, int64_t doff, const uint8_t *a, int64_t ao, const uint8_t *b,
+                    int64_t bo, int64_t n) {
+  uint8_t *arr[3] = {(uint8_t *)a, (uint8_t *)a, (uint8_t *)a};
+  int64_t off[3] = {0, 0, 0};
+  uint64_t w[3] = {0, 0, 0};
+  int i = 0;
+  for (; i < L->ncaps && i < 1; i++) w[i] = L->caps[i];
+  int64_t mask = (1 << i) | (1 << (i + 1));
+  arr[i] = (uint8_t *)a, off[i] = ao;
+  arr[i + 1] = (uint8_t *)b, off[i + 1] = bo;
+  return unison_numeric_run_plan(L->plan, L->sc, dst, doff, arr[0], off[0], arr[1], off[1], arr[2], off[2], w[0], w[1],
+                                 w[2], mask, n);
+}
+
 static inline int live(const uint8_t *mask, int64_t i) {
   return !mask || get_bit((const uint64_t *)(mask + 8), i);
 }
@@ -298,11 +323,9 @@ static uint8_t *new_arr(int64_t n) {
 }
 
 // f x y on one element each, through the plan; 0 if it refused.
-static int apply1(const int64_t *plan, void *sc, uint64_t x, uint64_t y, uint64_t *r) {
+static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
   uint64_t a[2] = {0, x}, b[2] = {0, y}, o[2] = {0, 0};
-  if (unison_numeric_run_plan(plan, sc, (uint8_t *)o, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, (uint8_t *)a, 0, 0, 0, 0,
-                              3, 1) != 1)
-    return 0;
+  if (run2(L, (uint8_t *)o, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 1) != 1) return 0;
   *r = o[1];
   return 1;
 }
@@ -313,7 +336,7 @@ static int apply1(const int64_t *plan, void *sc, uint64_t x, uint64_t y, uint64_
 // combined by numeric.md's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
 // out gets nvec / g vectors. Each level pairs neighbouring vectors, so the
 // even and odd vectors are copied apart and combined in one plan run.
-static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
+static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
                  uint8_t *out) {
   if (g == 1) {
     memmove(out + 8, src + 8 + soff * 8, (size_t)nvec * 64);
@@ -332,7 +355,7 @@ static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff
   while (ok && g > 1) {
     for (int64_t k = 0; k < v; k++) memcpy(((k & 1) ? r : l) + 8 + (k >> 1) * 64, cur + 8 + (coff + k * 8) * 8, 64);
     v /= 2;
-    ok = unison_numeric_run_plan(plan, sc, w, 0, l, 0, r, 0, l, 0, 0, 0, 0, 3, v * 8) == v * 8;
+    ok = run2(L, w, 0, l, 0, r, 0, v * 8) == v * 8;
     cur = w;
     coff = 0;
     g /= 2;
@@ -350,10 +373,10 @@ static int trees(const int64_t *plan, void *sc, const uint8_t *src, int64_t soff
 // else 0. Their rounds have loops of their own, the same order on 8 lanes.
 const char *unison_numeric_op_of(void *kernel);
 
-static int sum_plan(const int64_t *plan) {
+static int sum_plan(const int64_t *plan, int ncaps) {
   if (plan[0] != 1 || plan[1] != STEP || plan[2] != 0) return 0;
   const int64_t *st = plan + HDR_WORDS;
-  if (st[4] != 2 || st[5] != ARG || st[6] != 0 || st[7] != ARG || st[8] != 1) return 0;
+  if (st[4] != 2 || st[5] != ARG || st[6] != ncaps || st[7] != ARG || st[8] != ncaps + 1) return 0;
   const char *op = unison_numeric_op_of((void *)(intptr_t)st[1]);
   if (!op) return 0;
   if (strcmp(op, "add_f64") == 0) return 1;
@@ -408,20 +431,21 @@ SUM_FINISH(add_u64, uint64_t, u64x8)
 // reduce's rounds over n elements of src (n a multiple of 128), into the
 // eight accumulators acc (an array of 8): acc = acc f tree(16) for each
 // round. 1, or 0 if a step refused.
-int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, uint8_t *acc, const uint8_t *src,
+int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *acc, const uint8_t *src,
                                           int64_t soff, int64_t n) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
   int64_t rounds = n / 128;
   if (rounds == 0) return 1;
-  switch (sum_plan(plan)) {
+  switch (sum_plan(plan, (int)ncaps)) {
   case 1: rounds_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, rounds); return 1;
   case 2: rounds_add_u64((uint64_t *)(acc + 8), (const uint64_t *)(src + 8) + soff, rounds); return 1;
   default: break;
   }
   uint8_t *t = new_arr(rounds * 8);
   if (!t) return 0;
-  int ok = trees(plan, sc, src, soff, rounds * 16, 16, t);
+  int ok = trees(L, src, soff, rounds * 16, 16, t);
   for (int64_t k = 0; ok && k < rounds; k++)
-    ok = unison_numeric_run_plan(plan, sc, acc, 0, acc, 0, t, k * 8, acc, 0, 0, 0, 0, 3, 8) == 8;
+    ok = run2(L, acc, 0, acc, 0, t, k * 8, 8) == 8;
   free(t);
   return ok;
 }
@@ -429,9 +453,10 @@ int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, uint8_t
 // The end of reduce, over the last n elements (fewer than 128): the step
 // down, the lanes in their fixed tree, then the rest in order. The result
 // in *res; 1, or 0 if a step refused.
-int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t *acc, const uint8_t *src,
+int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *acc, const uint8_t *src,
                                           int64_t soff, int64_t n, uint64_t *res) {
-  switch (sum_plan(plan)) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
+  switch (sum_plan(plan, (int)ncaps)) {
   case 1: {
     double d = finish_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, n);
     memcpy(res, &d, 8);
@@ -446,8 +471,8 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t
   int ok = 1;
   for (int64_t k = 8; ok && k >= 1; k /= 2) {
     if (i + 8 * k <= n) {
-      ok = trees(plan, sc, src, soff + i, k, k, t) &&
-           unison_numeric_run_plan(plan, sc, acc, 0, acc, 0, t, 0, acc, 0, 0, 0, 0, 3, 8) == 8;
+      ok = trees(L, src, soff + i, k, k, t) &&
+           run2(L, acc, 0, acc, 0, t, 0, 8) == 8;
       i += 8 * k;
     }
   }
@@ -455,13 +480,13 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t
   if (!ok) return 0;
   const uint64_t *a = (const uint64_t *)(acc + 8);
   uint64_t p04, p26, p15, p37, p0, p1, s;
-  if (!(apply1(plan, sc, a[0], a[4], &p04) && apply1(plan, sc, a[2], a[6], &p26) &&
-        apply1(plan, sc, a[1], a[5], &p15) && apply1(plan, sc, a[3], a[7], &p37) &&
-        apply1(plan, sc, p04, p26, &p0) && apply1(plan, sc, p15, p37, &p1) && apply1(plan, sc, p0, p1, &s)))
+  if (!(apply1(L, a[0], a[4], &p04) && apply1(L, a[2], a[6], &p26) &&
+        apply1(L, a[1], a[5], &p15) && apply1(L, a[3], a[7], &p37) &&
+        apply1(L, p04, p26, &p0) && apply1(L, p15, p37, &p1) && apply1(L, p0, p1, &s)))
     return 0;
   const uint64_t *x = (const uint64_t *)(src + 8) + soff;
   for (; i < n; i++)
-    if (!apply1(plan, sc, s, x[i], &s)) return 0;
+    if (!apply1(L, s, x[i], &s)) return 0;
   *res = s;
   return 1;
 }
@@ -469,15 +494,16 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, uint8_t
 // A left fold over n elements of src from *acc, skipping holes; with outs,
 // scanLeft: each slot's accumulator to outs[ooff + i]. 1, or 0 if a step
 // refused.
-int64_t unison_numeric_loop_fold(const int64_t *plan, void *sc, uint64_t *acc, const uint8_t *src, int64_t soff,
+int64_t unison_numeric_loop_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc, const uint8_t *src, int64_t soff,
                                  const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs) {
+  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
   int64_t ooff = 0;
   if (!with_outs) outs = NULL;
   const uint64_t *x = (const uint64_t *)(src + 8) + soff;
   uint64_t c = *acc;
   for (int64_t i = 0; i < n; i++) {
     if (!live(mask, i)) continue;
-    if (!apply1(plan, sc, c, x[i], &c)) return 0;
+    if (!apply1(L, c, x[i], &c)) return 0;
     if (outs) ((uint64_t *)(outs + 8))[ooff + i] = c;
   }
   *acc = c;
