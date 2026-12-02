@@ -131,6 +131,8 @@ fuseNested descs exports =
       DPlan _ _ xs -> any (cs !!) xs
       DFilter _ _ x -> cs !! x
       DSpread _ x -> cs !! x
+      DAlias x _ -> cs !! x
+      DFilterOf _ _ _ x -> cs !! x
       DExpand {} -> True
       DChildIota -> True
       DBroadcast {} -> True
@@ -147,6 +149,8 @@ fuseNested descs exports =
       DFilter {} -> True
       DSpread Nothing _ -> True
       DSpread (Just _) x -> hs !! x
+      DAlias x ms -> any (hs !!) (x : ms)
+      DFilterOf {} -> True
       DExpand {} -> False
       DChildIota -> False
       DBroadcast p c -> hs !! p || hs !! c
@@ -174,6 +178,8 @@ fuseNested descs exports =
       DPlan p caps xs -> piFusable p && all (< i) xs && not (null xs) && length (nub (map (child !!) xs)) == 1 && length caps + length xs <= planArgs
       DFilter p caps x -> piFusable p && x < i && length caps < planArgs
       DSpread _ x -> x < i
+      DAlias x ms -> all (< i) (x : ms) && length (nub (map (child !!) (x : ms))) == 1
+      DFilterOf p caps xs x -> piFusable p && all (< i) (x : xs) && length (nub (map (child !!) (x : xs))) == 1 && length caps + length xs <= planArgs
       DExpand p -> p < i
       DChildIota -> True
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
@@ -195,6 +201,8 @@ fuseNested descs exports =
       DPlan _ caps _ -> caps
       DFilter _ caps _ -> caps
       DSpread v _ -> [fromMaybe (konst 0) v]
+      DAlias {} -> []
+      DFilterOf _ caps _ _ -> caps
       DExpand {} -> []
       DChildIota -> []
       DBroadcast {} -> []
@@ -204,6 +212,7 @@ fuseNested descs exports =
     planOf = \case
       DPlan p _ _ -> Just p
       DFilter p _ _ -> Just p
+      DFilterOf p _ _ _ -> Just p
       DReduce _ p _ _ -> Just p
       DFold _ p _ _ -> Just p
       _ -> Nothing
@@ -234,6 +243,8 @@ fuseNested descs exports =
       DPlan p caps xs -> [4, int (length caps), int (length xs)] ++ map int xs ++ [piId p]
       DFilter p caps x -> [5, int (length caps), int x, piId p]
       DSpread v x -> [6, maybe 0 (const 1) v, int x]
+      DAlias x ms -> [13, int x, int (length ms)] ++ map int ms
+      DFilterOf p caps xs x -> [14, int (length caps), int (length xs)] ++ map int xs ++ [int x, piId p]
       DExpand p -> [7, int p]
       DChildIota -> [8]
       DBroadcast p c -> [9, int p, int c]
@@ -251,6 +262,8 @@ fuseNested descs exports =
       DPlan _ _ ys -> ys
       DFilter _ _ y -> [y]
       DSpread _ y -> [y]
+      DAlias y ms -> y : ms
+      DFilterOf _ _ ys y -> y : ys
       DBroadcast _ c -> [c]
       _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
@@ -387,6 +400,16 @@ fuseNested descs exports =
               spl x r = if vec then splatG x r else emit (r ++ " = add i64 " ++ x ++ ", 0")
               same x = when (holes !! i) (emit (mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x))
               caps n = [kw i c | c <- [0 .. n - 1]]
+              -- the node's mask: all of these
+              andOf = \case
+                [] -> pure ()
+                (m0 : ms) -> do
+                  let go prev (n', y) = do
+                        let r = t ("mo" ++ show (n' :: Int))
+                        emit (r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y)
+                        pure r
+                  final <- foldlM' go m0 (zip [0 ..] ms)
+                  emit (mm ++ " = and " ++ mty ++ " " ++ final ++ ", " ++ final)
           case d of
             DIota -> emit (me ++ " = add i64 %ss, 0")
             DSlice a _ -> do
@@ -439,6 +462,14 @@ fuseNested descs exports =
               emit (t "b" ++ " = trunc " ++ ty ++ " " ++ v ++ " to " ++ mty)
               emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
               emit (mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else true))
+            DAlias x ms -> do
+              emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
+              when (holes !! i) (andOf [msk c | c <- x : ms, holes !! c])
+            DFilterOf _ cs xs x -> do
+              v <- planCall vec i (lbl "ok") (t "") (caps (length cs)) (map val xs)
+              emit (t "b" ++ " = trunc " ++ ty ++ " " ++ v ++ " to " ++ mty)
+              emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
+              andOf (t "b" : [msk c | c <- xs, holes !! c])
             DSpread Nothing _ -> do
               emit (me ++ " = add " ++ ty ++ " " ++ zero ++ ", " ++ zero)
               emit (mm ++ " = and " ++ mty ++ " " ++ false ++ ", " ++ false)

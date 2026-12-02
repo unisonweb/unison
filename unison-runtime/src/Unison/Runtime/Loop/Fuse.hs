@@ -101,6 +101,12 @@ data Desc
     DFilter PlanInfo [W] Int
   | -- | the scalar's value (Nothing: a hole), over the node's slots
     DSpread (Maybe W) Int
+  | -- | a node's value as it is, a hole where any of the given nodes has
+    -- one (a leaf of a tuple that is one of a function's arguments)
+    DAlias Int [Int]
+  | -- | a predicate's plan, its captured values and the nodes of its
+    -- arguments (a tuple's leaves), and the leaf it filters
+    DFilterOf PlanInfo [W] [Int] Int
   | -- The rest are of a walk with a child space, which
     -- "Unison.Runtime.Loop.Nest" compiles.
 
@@ -171,10 +177,13 @@ fuse descs exports
       DFilter {} -> True
       DSpread Nothing _ -> True
       DSpread (Just _) x -> hs !! x
+      DAlias x ms -> any (hs !!) (x : ms)
+      DFilterOf {} -> True
       _ -> False
     planOk = \case
       DPlan p _ _ -> piFusable p
       DFilter p _ _ -> piFusable p
+      DFilterOf p _ _ _ -> piFusable p
       DExpand {} -> False
       DChildIota -> False
       DBroadcast {} -> False
@@ -197,6 +206,7 @@ fuse descs exports
             DGather _ size _ -> [size]
             DPlan p caps _ -> caps ++ map konst (piNums p)
             DFilter p caps _ -> caps ++ map konst (piNums p)
+            DFilterOf p caps _ _ -> caps ++ map konst (piNums p)
             DSpread v _ -> [fromMaybe (konst 0) v]
             _ -> []
           konst w = W w (SConst w)
@@ -224,6 +234,8 @@ fuse descs exports
       DPlan p caps xs -> [4, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ planKey p
       DFilter p caps x -> [5, fromIntegral (length caps), fromIntegral x] ++ planKey p
       DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
+      DAlias x ms -> [13, fromIntegral x, fromIntegral (length ms)] ++ map fromIntegral ms
+      DFilterOf p caps xs x -> [14, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ [fromIntegral x] ++ planKey p
       _ -> []
     planKey p = [piId p]
     exportKey = \case
@@ -239,12 +251,13 @@ fuse descs exports
                      "declare i1 @llvm.vector.reduce.or.v8i1(<8 x i1>)"
                    ]
             )
-        plans = [p | DPlan p _ _ <- descs] ++ [p | DFilter p _ _ <- descs]
+        plans = [p | DPlan p _ _ <- descs] ++ [p | DFilter p _ _ <- descs] ++ [p | DFilterOf p _ _ _ <- descs]
         planFns = concat [snd (planIR (piPlan p) (fnName i)) | (i, p) <- planNodes]
         planNodes = [(i, p) | (i, d) <- zip [0 ..] descs, Just p <- [planOf d]]
         planOf = \case
           DPlan p _ _ -> Just p
           DFilter p _ _ -> Just p
+          DFilterOf p _ _ _ -> Just p
           _ -> Nothing
         fnName i = sym ++ "_p" ++ show (i :: Int)
         mainFn =
@@ -396,6 +409,18 @@ fuse descs exports
                   loadK 0
                     ++ splat (slot 0) me
                     ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+                DAlias x ms ->
+                  ["  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")]
+                    ++ andMasks (x : ms)
+                DFilterOf _ caps xs x ->
+                  callPlan caps (map val xs)
+                    ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
+                         "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
+                       ]
+                    ++ case [msk c | c <- xs, holes !! c] of
+                      [] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ t "b"]
+                      cs ->
+                        snd (foldl (\(prev, ls) (n', y) -> let r = if n' == length cs then mm else t ("fa" ++ show n') in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (t "b", []) (zip [1 :: Int ..] cs))
                 _ -> []
         exportIR vec j e =
           let p = if vec then "v" else "s"

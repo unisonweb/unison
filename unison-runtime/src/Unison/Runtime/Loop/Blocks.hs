@@ -292,7 +292,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           scratchC k = unsafeInterleaveIO (P.newUninit k childCap)
       dead <- P.new Bits blk
       ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> unsafeInterleaveIO (P.newUninit Nats blk) <*> newIORef Nothing
-      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees <*> newIORef IM.empty <*> newIORef IM.empty <*> newIORef IS.empty
+      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees <*> newIORef IM.empty <*> newIORef IM.empty <*> newIORef IS.empty <*> newIORef IM.empty
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
                 inf <- compileNested flds depthOf scalar encode scratch scratchC ctx m i nd >>= \case
@@ -311,6 +311,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             _ -> False
       info <- foldM compileNode IM.empty (zip [0 ..] roots)
       bools <- readIORef (fBits flds)
+      leafSlots <- readIORef (fMap flds)
+      tupleDescs <- readIORef (fDescs flds)
       let asAsked = (not ifSafe || all (isafe . (info IM.!) . key) roots) && IS.null packed
           mode = if asAsked then mode0 else Staged
       noDeps <- readIORef (fNoDeps flds)
@@ -351,14 +353,21 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       -- results read (Unison.Runtime.Loop.Fuse)
       let targets = IS.fromList [key c | sk@(Node _ (Write _ _ c)) <- sinks, retargeted sk]
           fnodes = [nd | nd <- roots, IS.member (key nd) needed || IS.member (key nd) targets]
-          posOf = IM.fromList (zip (map key fnodes) [0 ..])
+          -- a node's leaves have positions one after another
+          leavesOf nd = maybe 1 length (IM.lookup (key nd) leafSlots)
+          posOf = IM.fromList (zip (map key fnodes) (scanl (+) 0 (map leavesOf fnodes)))
           pos nd = posOf IM.! key nd
+          posL nd j = pos nd + j
+          descOf nd = case IM.lookup (key nd) tupleDescs of
+            Just mk -> Just (mk pos posL)
+            Nothing -> (\mk -> [mk pos]) <$> idesc (info IM.! key nd)
           read' = nubOn key [c | sk <- sinks, not (retargeted sk), c <- children (nodeOp sk)]
           -- a read at an offset is a view of the array, which the results
           -- read as it is; a walk with nothing else to compute isn't fused
           views = [c | c <- read', islice (info IM.! key c)]
           computed = filter (not . islice . (info IM.!) . key) read'
           computes nd = case nodeOp nd of
+            _ | IM.member (key nd) tupleDescs -> True
             Map {} -> True
             ZipWith {} -> True
             Filter {} -> True
@@ -367,14 +376,18 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Fold {} -> True
             _ -> False
       jit <- fusedAvailable
-      fused <- case traverse (idesc . (info IM.!) . key) fnodes of
-        Just mk | jit, any computes fnodes -> do
-          scratchOut <- forM computed \c -> do
-            v <- P.newPinnedUninit Nats blk
-            mm <- if iholes (info IM.! key c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
-            pure (c, v, mm)
-          let exports =
-                [ToScratch (pos c) v mm | (c, v, mm) <- scratchOut]
+      fused <- case traverse descOf fnodes of
+        Just descs | jit, any computes fnodes -> do
+          -- what the results read: a block for each leaf
+          scratchOut <- fmap concat . forM computed $ \c -> do
+            let slots = IM.findWithDefault [iidx (info IM.! key c)] (key c) leafSlots
+            forM (zip [0 ..] slots) \(j, slot) -> do
+              v <- P.newPinnedUninit Nats blk
+              mm <- if iholes (info IM.! key c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+              pure (c, (j :: Int, slot), v, mm)
+          let mk = [const d | d <- concat descs]
+              exports =
+                [ToScratch (posL c j) v mm | (c, (j, _), v, mm) <- scratchOut]
                   ++ [ToArray (pos c) dst (W off SWriteOff) | sk@(Node _ (Write dst off c)) <- sinks, retargeted sk]
           -- the loop over a block: the slots it did, or -1
           loop <-
@@ -409,7 +422,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Just (f, outs, _) -> do
               done <- f base m
               unless (done > 0 || m == 0) refuse
-              forM_ outs \(c, v, mm) -> writeArray vs' (iidx (info IM.! key c)) (BV v 0 mm)
+              forM_ outs \(_, (_, slot), v, mm) -> writeArray vs' slot (BV v 0 mm)
               forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base done
               pure done
       -- a fused loop that only writes arrays in place keeps nothing per
@@ -427,8 +440,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               | null views,
                 IS.null packed,
                 not boolSink ->
-                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices])
-                      stores cs = map (\(c, _, _) -> key c) outs == map key cs
+                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices])
+                      stores cs = map (\(c, _, _, _) -> key c) outs == map key cs
                    in case nodeOp sk of
                         Write _ _ c
                           | null outs, inPlace -> rc True
@@ -605,7 +618,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
               BV _ _ xm <- readArray vs xi
               pure (BV out 0 xm)
         pure (Info pass (iholes (get x)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamInfo l) (capsOf nd0 l) [pos x]))
-      _ -> tupled rsh ls xf (\vs _ -> readArray vs (head xf) <&> \(BV _ _ xm) -> xm) (iholes (get x))
+      _ -> tupled rsh ls [(x, length xf)] xf (\vs _ -> readArray vs (head xf) <&> \(BV _ _ xm) -> xm) (iholes (get x))
   ZipWith f a b -> do
     af <- fieldsOf flds (get a) a
     bf <- fieldsOf flds (get b) b
@@ -642,7 +655,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
               into out 0 vs m
               BV out 0 <$> mask vs m
         pure (Info pass (iholes (get a) || iholes (get b)) Nothing False ok idx (Just into) False (Just \pos -> DPlan (lamInfo l) (capsOf nd0 l) [pos a, pos b]))
-      _ -> tupled rsh ls (af ++ bf) mask (iholes (get a) || iholes (get b))
+      _ -> tupled rsh ls [(a, length af), (b, length bf)] (af ++ bf) mask (iholes (get a) || iholes (get b))
   Filter p x -> do
     xf <- fieldsOf flds (get x) x
     sx <- shapeOf flds x
@@ -666,6 +679,11 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
       _ -> do
         -- each field as it is, under the new mask
         slots <- newFields flds nd0 idx sx
+        -- to a fused loop: each leaf as it is, where the predicate (of
+        -- all the leaves) holds
+        modifyIORef' (fDescs flds) . IM.insert (key nd0) $ \_ posL ->
+          let args = [posL x j | j <- [0 .. length xf - 1]]
+           in [DFilterOf (lamInfo l) (capsOf nd0 l) args a | a <- args]
         let pass vs _ m = do
               mm <- maskOfBlock vs m
               ins <- mapM (readArray vs) xf
@@ -746,7 +764,7 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
     at vs nd = readArray vs (iidx (get nd))
     -- a lambda giving a tuple: a block per field, one plan each, a field
     -- that is one of the arguments that argument's block
-    tupled rsh ls ins mask holes = do
+    tupled rsh ls insOf ins mask holes = do
       outs <- forM ls \l -> case lamPassthrough l of
         Just j -> pure (Left j, True)
         Nothing -> do
@@ -759,6 +777,17 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
       tag <- case map fst outs of
         [Left j] -> IM.lookup (ins !! j) <$> readIORef (fTags flds)
         _ -> pure Nothing
+      -- to a fused loop: a leaf that is one of the arguments is that
+      -- argument under every argument's holes; the others their plans, of
+      -- all the arguments' leaves
+      modifyIORef' (fDescs flds) . IM.insert (key nd0) $ \_ posL ->
+        let args = concat [[posL a j | j <- [0 .. w - 1]] | (a, w) <- insOf]
+            firsts = [posL a 0 | (a, _) <- insOf]
+         in [ case lamPassthrough l of
+                Just j -> DAlias (args !! j) firsts
+                Nothing -> DPlan (lamInfo l) (capsOf nd0 l) args
+            | l <- ls
+            ]
       let pass vs _ m = do
             bvsIn <- mapM (readArray vs) ins
             mm <- mask vs m
@@ -807,7 +836,11 @@ data Fields = Fields
     -- | the shapes of the nodes whose values are tuples
     fShape :: IORef (IM.IntMap ArgShape),
     -- | the nodes whose values are Booleans: a word each, 0 or 1
-    fBits :: IORef IS.IntSet
+    fBits :: IORef IS.IntSet,
+    -- | the nodes whose values are tuples, as a fused loop computes them:
+    -- a description for each leaf, given the positions of nodes and of
+    -- their leaves
+    fDescs :: IORef (IM.IntMap ((Node Val -> Int) -> (Node Val -> Int -> Int) -> [Desc]))
   }
 
 fieldsOf :: Fields -> Info -> Node Val -> IO [Int]
