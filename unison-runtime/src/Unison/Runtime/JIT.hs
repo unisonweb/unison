@@ -398,7 +398,7 @@ compileFused config ir sym = do
     Left e -> do
       jitLog config ("fused loop " ++ sym ++ " refused: " ++ e)
       jitLog config (T.unpack ir)
-      pure Fused.Refused
+      pure (Fused.Refused e)
     Right f -> do
       jitLog config ("fused loop " ++ sym ++ ": " ++ show (fromIntegral (t1 - t0) / 1e6 :: Double) ++ " ms")
       pure (Fused.Compiled f)

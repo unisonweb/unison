@@ -529,6 +529,15 @@ are superseded.
   and 80 (without the JIT these go a plan run an element, as every fold whose words
   read each other does; a fold of two words over one is 0.6 and 23). What they cost
   on the generic path before wasn't measured.
+- **A loop that doesn't compile fails the run** (2026-12-02). A loop LLVM refused was
+  never ready and its walk stayed in passes, with the right answers: the tests passed
+  and only the timings showed it. Now the refusal is kept
+  (`PrimArray.Fused.refusal`) and the next use of any loop fails with LLVM's message:
+  at once under `eager`, as soon as the compile thread has got to it under `on` (so a
+  short run under `on` can end first; the transcripts' `eager` runs are the check).
+  `UNISON_LOOP_REFUSED=ignore` runs the passes for that shape, as before. Checked by
+  an undefined value put into the nested loop's IR: `numeric-loops` failed under `on`
+  and `eager` with the line named, and passed with the JIT off.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -548,10 +557,6 @@ commit since; nothing else has.
 
 - **Threads.** Every loop runs on one core. (A matrix product is 20 times behind
   Accelerate's `a @ b`, which uses several and its own kernels.)
-- **A check that a loop's IR compiles.** A loop whose IR is invalid is never ready and
-  its walk stays in passes, with the right answers: the tests pass and only the timings
-  show it (it happened once, 2026-12-02). A run of the tests that fails when a fused
-  module doesn't compile would catch it.
 
 **Known gaps** (2026-12-02); each is correct today and slow, on the path named:
 
