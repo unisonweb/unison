@@ -538,6 +538,25 @@ are superseded.
   `UNISON_LOOP_REFUSED=ignore` runs the passes for that shape, as before. Checked by
   an undefined value put into the nested loop's IR: `numeric-loops` failed under `on`
   and `eager` with the line named, and passed with the JIT off.
+- **Three smaller things** (2026-12-02), from the list of what was left.
+  - *A reduction over a scan, a parent at a time* (`Loop.Nest`) kept its partial trees
+    in memory, by a count, because a scan's running value goes from one vector to the
+    next. The trees made as the code is are written in the vectors' order, so the
+    running value is handed from each leaf to the next (and through the stages of
+    eight, four, two and one); the path with the stack is deleted.
+  - *The loop that takes parents together* has the general way only for its group of
+    eight parents (what is left over of a block after the sixteens; strips never use
+    it): 8 rows of 4,096 are 0.182 ns an element with it and 0.183 with the four ways,
+    and the loop compiles in 260 to 290 ms where it took 330 to 345.
+  - *Without the JIT, a plan run an element* (`plan.c`: the folds whose words read
+    each other, the ends of reductions and scans) read the plan's own words for every
+    element: how many arguments, each operand's class and where it is. Now a plan is
+    laid out once in its scratch (`scalar_ready`: one table of the arguments, the
+    numbers and the steps' results, and each step's three places in it), and a run is
+    one pass over the steps (`scalar_go`). At 100,000 elements, ns an element: a fold
+    of two words over one 22 to 14, of six over five 45 to 28, a reduction of values
+    of six words 80 to 38. Tried and not kept: the accumulator kept in the plans'
+    tables between elements (the fold of two words 14 to 11, of six 28 to 31).
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -564,15 +583,27 @@ commit since; nothing else has.
   work). Rows whose lengths differ fold a row at a time (a chain: 0.3 to 0.4 ns an
   element where rows of one length are 0.13 to 0.20). A fold beside a reduction where
   parents are taken together keeps the reduction's counter in memory (0.195 ns for the
-  two where they are 0.08 and 0.10 apart; two passes would be no better). A reduction
-  with a scan among its nodes keeps its trees in memory. Rows of 16 reduce at twice the
-  flat loop's cost (0.15: what a parent costs, not the tree). A matrix product by
-  `reduce` at n = 128 is 0.13 where its neighbours are 0.08 to 0.11 (a lane's rows of
-  `b` are 8 KB apart). The loop that takes parents together compiles in about 290 ms.
+  two where they are 0.08 and 0.10 apart; two passes would be no better). Rows of 16
+  reduce at twice the flat loop's cost (0.15: what a parent costs, not the tree). A
+  matrix product by `reduce` at n = 128 is 0.12 to 0.13 where its neighbours are 0.08
+  to 0.11 (a column of `b` is 128 lines 1 KB apart, which is every way of the sets it
+  falls in: not the loop's to mend). Looked at again on 2026-12-02 and left: none of
+  these is a small change.
+- **The loop that takes parents together is slow to compile**: 260 to 290 ms for a
+  matrix product's, and 700 to 870 for the largest in `numeric-loops` (two reductions
+  of several plans). It is the amount of code: about 1 MB of IR, which LLVM optimizes
+  in 0.09 s and turns into machine code in 0.68 (measured with `opt` and `llc` on one;
+  half of that is instruction selection, on vectors of eight words). The amount is the
+  ways a group's reads can lie (four, and the general one) times a round's leaves (31)
+  times the copies (two of sixteen parents, one of eight). The copy of eight now has
+  only the general way (Status); the same for the sixteen halves the compile again and
+  doubles a matrix product's time (0.08 to 0.15), so they keep theirs.
 - **Without the JIT, a fold whose words read each other** runs its plan an element (a
-  fold of two words over one is 23 ns an element, of six over five 45; a reduction of
-  values of six words 80): L6's split into passes and a carried kernel covers a word
-  carried by one operation, not these.
+  fold of two words over one is 14 ns an element, of six over five 28; a reduction of
+  values of six words 38; they were 22, 45 and 80 before the plan was laid out once,
+  Status): L6's split into passes and a carried kernel covers a word carried by one
+  operation, not these. What is left of a fold's time is its words going through
+  memory between one step and the next.
 
 - **Other fixed sizes** (the eight words a plan took are gone: Status, "Lambdas of
   any width"). A fused loop takes six distinct arrays (`maxArrays`: its function's

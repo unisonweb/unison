@@ -58,10 +58,17 @@ typedef struct {
   uint8_t *mem;
   uint8_t *bcast[3 * 64 + 3];
   uint64_t bval[3 * 64 + 3];
-  // each step's operation on single words (scalar_run), once worked out
+  // each step's operation on single words (scalar_go), once worked out
   // for the plan this scratch is with: 0 not yet, 1 ready, -1 not all known
   int sready;
   uint8_t sop[64];
+  // and the plan laid out for it: a table of words (the plan's arguments,
+  // the numbers in it, each step's result), and for each step where its
+  // three operands are in the table (so that a run looks nothing up in
+  // the plan); how many arguments, and where the result is
+  uint64_t *sv;
+  uint16_t sat[64][3];
+  int sarity, sres, sbits;
 } scratch;
 
 #define ARR_BYTES ((BLOCK + 1) * 8)
@@ -74,6 +81,7 @@ void *unison_numeric_plan_scratch(int64_t nsteps) {
   if (!s) return NULL;
   s->nsteps = (int)nsteps;
   s->sready = 0;
+  s->sv = NULL;
   memset(s->bcast, 0, sizeof s->bcast);
   s->mem = malloc((size_t)nsteps * ARR_BYTES + 4 * 16);
   if (!s->mem) { free(s); return NULL; }
@@ -89,6 +97,7 @@ void unison_numeric_plan_scratch_free(void *p) {
   scratch *s = p;
   if (!s) return;
   for (size_t i = 0; i < sizeof s->bcast / sizeof s->bcast[0]; i++) free(s->bcast[i]);
+  free(s->sv);
   free(s->mem);
   free(s);
 }
@@ -342,7 +351,9 @@ int64_t unison_numeric_run_plan_list(const int64_t *plan, void *sc, uint8_t *dst
 // ---------------------------------------------------------------------------
 // A plan on single words: each step by its operation's expression (ops.h,
 // the kernels' own), with no kernel called. What runs a plan once per
-// element: the serial folds, and the ends of reductions and scans.
+// element: the serial folds, and the ends of reductions and scans. (The
+// plan is laid out once, scalar_ready: read from its own words for every
+// element, a fold of two words over one was 22 ns an element, and is 14.)
 
 const char *unison_numeric_op_of(void *kernel);
 
@@ -403,7 +414,7 @@ static inline int sop_eval(int op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
 }
 
 // Whether the plan can run on single words with this scratch (which
-// keeps each step's operation).
+// keeps each step's operation, and the plan's table).
 static int scalar_ready(const int64_t *plan, scratch *s) {
   if (!s) return 0;
   if (s->sready) return s->sready > 0;
@@ -415,28 +426,37 @@ static int scalar_ready(const int64_t *plan, scratch *s) {
     if (!op) return 0;
     s->sop[k] = (uint8_t)op;
   }
+  // the table: the arguments, a word that is 0 (an operand a step
+  // doesn't have), the numbers, the steps' results
+  int ar = plan_arity(plan), nc = 0;
+  if (ar + 2 + 4 * n > 65535) return 0;
+  free(s->sv);
+  s->sv = malloc((size_t)(ar + 2 + 4 * n) * 8);
+  if (!s->sv) return 0;
+  int zero = ar, consts = ar + 1, steps = ar + 2 + 3 * n;
+  s->sv[zero] = 0;
+#define SAT(c, x) ((c) == ARG ? (int)(x) : (c) == CONST ? (s->sv[consts + nc] = (uint64_t)(x), consts + nc++) : steps + (int)(x))
+  for (int k = 0; k < n; k++) {
+    const int64_t *st = plan + HDR_WORDS + k * STEP_WORDS;
+    int nops = (int)st[4];
+    for (int i = 0; i < 3; i++) s->sat[k][i] = (uint16_t)(i < nops ? SAT(st[5 + 2 * i], st[6 + 2 * i]) : zero);
+  }
+  s->sres = SAT(plan[1], plan[2]);
+#undef SAT
+  s->sarity = ar;
+  s->sbits = plan[3] != 0;
   s->sready = 1;
   return 1;
 }
 
-// The plan on its arguments as words (w: the captured values, then the
-// rest), after scalar_ready. 0 if a step fails.
-static inline int scalar_run(const int64_t *plan, const scratch *s, const uint64_t *w, uint64_t *r) {
-  int n = (int)plan[0];
-  uint64_t v[64];
-  for (int k = 0; k < n; k++) {
-    const int64_t *st = plan + HDR_WORDS + k * STEP_WORDS;
-    int nops = (int)st[4];
-    uint64_t o[3] = {0, 0, 0};
-    for (int i = 0; i < nops; i++) {
-      int64_t c = st[5 + 2 * i], x = st[6 + 2 * i];
-      o[i] = c == ARG ? w[x] : c == CONST ? (uint64_t)x : v[x];
-    }
-    if (!sop_eval(s->sop[k], o[0], o[1], o[2], &v[k])) return 0;
-  }
-  int64_t c = plan[1], x = plan[2];
-  uint64_t res = c == ARG ? w[x] : c == CONST ? (uint64_t)x : v[x];
-  *r = plan[3] ? (res & 1) : res;
+// The plan on the arguments in its table (s->sv[0 .. s->sarity): the
+// captured values, then the rest), after scalar_ready. 0 if a step fails.
+static inline int scalar_go(scratch *s, int n, uint64_t *r) {
+  uint64_t *v = s->sv, *out = v + s->sarity + 2 + 3 * n;
+  for (int k = 0; k < n; k++)
+    if (!sop_eval(s->sop[k], v[s->sat[k][0]], v[s->sat[k][1]], v[s->sat[k][2]], &out[k])) return 0;
+  uint64_t res = v[s->sres];
+  *r = s->sbits ? (res & 1) : res;
   return 1;
 }
 
@@ -445,13 +465,16 @@ static inline int scalar_run(const int64_t *plan, const scratch *s, const uint64
 static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int ncaps, const uint64_t *xs, int nargs,
                        uint64_t *r) {
   int all = ncaps + nargs;
-  if (plan_arity(plan) > all) return 0;
   if (scalar_ready(plan, sc)) {
-    uint64_t a[all > 0 ? all : 1];
-    for (int i = 0; i < ncaps; i++) a[i] = caps[i];
-    for (int i = 0; i < nargs; i++) a[ncaps + i] = xs[i];
-    return scalar_run(plan, sc, a, r);
+    scratch *s = sc;
+    int ar = s->sarity;
+    if (ar > all) return 0;
+    // (what the plan doesn't read is past its table's arguments)
+    for (int i = 0; i < ncaps && i < ar; i++) s->sv[i] = caps[i];
+    for (int i = ncaps; i < ar; i++) s->sv[i] = xs[i - ncaps];
+    return scalar_go(s, (int)plan[0], r);
   }
+  if (plan_arity(plan) > all) return 0;
   uint64_t cell[nargs > 0 ? nargs : 1][2], o[2] = {0, 0}, w[all > 0 ? all : 1];
   uint8_t *arr[all > 0 ? all : 1];
   int64_t off[all > 0 ? all : 1];
@@ -512,12 +535,9 @@ static uint8_t *new_arr(int64_t n) {
 
 // f x y on one element each, through the plan; 0 if it refused.
 static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
-  if (plan_arity(L->plan) <= L->ncaps + 2 && scalar_ready(L->plan, L->sc)) {
-    uint64_t w[L->ncaps + 2];
-    for (int i = 0; i < L->ncaps; i++) w[i] = L->caps[i];
-    w[L->ncaps] = x;
-    w[L->ncaps + 1] = y;
-    return scalar_run(L->plan, L->sc, w, r);
+  if (scalar_ready(L->plan, L->sc) && ((scratch *)L->sc)->sarity <= L->ncaps + 2) {
+    uint64_t xy[2] = {x, y};
+    return apply_words(L->plan, L->sc, L->caps, L->ncaps, xy, 2, r);
   }
   uint64_t a[2] = {0, x}, b[2] = {0, y}, o[2] = {0, 0};
   if (run2(L, (uint8_t *)o, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 1) != 1) return 0;
