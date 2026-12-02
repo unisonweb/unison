@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
@@ -41,6 +42,9 @@ module Unison.Runtime.PrimArray.Lambda
     lambda,
     lambdaShaped,
     ArgShape (..),
+    pattern AFields,
+    shapeWidth,
+    lambdaShapedR,
     lamPassthrough,
     lamConst,
     lamSum2,
@@ -67,6 +71,7 @@ import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -90,6 +95,8 @@ import Unison.Runtime.MCode
     Arm (..),
     CombIx,
     GBranch (..),
+    GComb (Comb),
+    RComb (..),
     GRef (..),
     GCombInfo (..),
     GInstr (..),
@@ -398,13 +405,13 @@ planInfo p =
 
 -- | The plans of lambdas by their code and number of arguments, or
 -- Nothing for code that doesn't plan.
-lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe [(Plan, ForeignPtr Int64, PlanInfo)]))
+lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe (ArgShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
 -- | The same for lambdas whose captured values are functions that capture
 -- nothing: by the lambda's code and theirs.
-funCache :: IORef (Map.Map (CombIx, [ArgShape], [CombIx]) (Maybe [(Plan, ForeignPtr Int64, PlanInfo)]))
+funCache :: IORef (Map.Map (CombIx, [ArgShape], [CombIx]) (Maybe (ArgShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
 funCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE funCache #-}
 
@@ -414,23 +421,40 @@ lambda nargs f =
     Just [l] -> Just l
     _ -> Nothing
 
--- | An argument of a lambda as a loop gives it: a word, or a tuple of so
--- many words (@(a, b)@ is @(a, (b, ()))@), each a value of its own.
-data ArgShape = AWord | AFields !Int
+-- | An argument of a lambda as a loop gives it, or its result: a word, or
+-- a tuple of these, nested as deep as it likes (the unit is the tuple of
+-- none; @(a, b)@ is the pair of @a@ and @(b, ())@ underneath). Each word
+-- in it, a leaf, is a value of its own to a plan.
+data ArgShape = AWord | ATuple [ArgShape]
   deriving (Eq, Ord, Show)
 
--- | The fields of a lambda's arguments, in order.
+-- | A tuple of so many words.
+pattern AFields :: Int -> ArgShape
+pattern AFields n <- (flatFields -> Just n)
+  where
+    AFields n = ATuple (replicate n AWord)
+
+flatFields :: ArgShape -> Maybe Int
+flatFields = \case
+  ATuple cs | all (== AWord) cs -> Just (length cs)
+  _ -> Nothing
+
+-- | The words of a shape: its leaves, in order.
 shapeWidth :: ArgShape -> Int
 shapeWidth = \case
   AWord -> 1
-  AFields n -> n
+  ATuple cs -> sum (map shapeWidth cs)
+
+-- | 'lambdaShapedR', without the result's shape.
+lambdaShaped :: [ArgShape] -> Val -> IO (Maybe [Lam])
+lambdaShaped shapes f = fmap snd <$> lambdaShapedR shapes f
 
 -- | A lambda whose arguments have the given shapes, as one plan for each
 -- field of its result (one for a word; a tuple's fields otherwise), all
 -- over the same arguments: the captured values, then each argument's
--- fields. Cached by the code and the shapes.
-lambdaShaped :: [ArgShape] -> Val -> IO (Maybe [Lam])
-lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
+-- leaves. Cached by the code and the shapes. With the shape of the result.
+lambdaShapedR :: [ArgShape] -> Val -> IO (Maybe (ArgShape, [Lam]))
+lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
   | arity == ncaps + length shapes,
     Nothing <- traverse number caps,
     Just cs <- traverse capture caps =
@@ -440,8 +464,8 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
       -- and planned each time otherwise.
       let fresh = case planShaped cs sect of
             Nothing -> pure Nothing
-            Just ps -> Just <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
-          lams = fmap (map (\(p, prog, inf) -> Lam p prog [] inf))
+            Just (sh, ps) -> Just . (sh,) <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
+          lams = fmap (fmap (map (\(p, prog, inf) -> Lam p prog [] inf)))
        in case traverse bare caps of
             Nothing -> lams <$> fresh
             Just fs -> do
@@ -458,7 +482,7 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
         then -- the captured values in the plan, planned each time
           case planShaped (map (SW . OConst) ws) sect of
             Nothing -> pure Nothing
-            Just ps -> Just <$> traverse (\p -> (\prog -> Lam p prog [] (planInfo p)) <$> encodeProg p) ps
+            Just (sh, ps) -> Just . (sh,) <$> traverse (\p -> (\prog -> Lam p prog [] (planInfo p)) <$> encodeProg p) ps
         else do
           cache <- readIORef lamCache
           entry <- case Map.lookup (cix, shapes) cache of
@@ -466,10 +490,10 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
             Nothing -> do
               e <- case planShaped (map (SW . OArg) [0 .. ncaps - 1]) sect of
                 Nothing -> pure Nothing
-                Just ps -> Just <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
+                Just (sh, ps) -> Just . (sh,) <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
               atomicModifyIORef' lamCache \m -> (Map.insert (cix, shapes) e m, ())
               pure e
-          pure (map (\(p, prog, inf) -> Lam p prog ws inf) <$> entry)
+          pure (fmap (map (\(p, prog, inf) -> Lam p prog ws inf)) <$> entry)
   where
     caps = segToList seg
     ncaps = length caps
@@ -492,14 +516,31 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
       -- too (none, when they are in the plan)
       let start = length [() | SW (OArg _) <- capOps]
           (_, argOps) = foldl (\(k, acc) sh -> let w = shapeWidth sh in (k + w, acc ++ [argOp sh [k .. k + w - 1]])) (start, []) shapes
-          argOp AWord [k] = SW (OArg k)
-          argOp _ ks = foldr (\k t -> SP [SW (OArg k), t]) (SP []) ks
+          -- a tuple is its first component paired with the rest's tuple
+          argOp sh ks = case sh of
+            AWord -> SW (OArg (head ks))
+            ATuple cs ->
+              let starts = scanl (+) 0 (map shapeWidth cs)
+               in foldr (\(c, st) t -> SP [argOp c (drop st ks), t]) (SP []) (zip cs starts)
        in case bodyS (capOps ++ argOps) [] code of
             Just (acc, r) ->
               let steps = reverse acc
-               in Just [Plan steps o (tyIn steps o) | o <- leaves r]
+                  os = leaves r
+               in Just (fromMaybe (AFields (length os)) (soShape r), [Plan steps o (tyIn steps o) | o <- os])
             Nothing -> Nothing
-lambdaShaped _ _ = pure Nothing
+lambdaShapedR _ _ = pure Nothing
+
+-- | The shape of a planned value, if it is a word or a tuple of them.
+soShape :: SO -> Maybe ArgShape
+soShape = \case
+  SW _ -> Just AWord
+  SP [] -> Just (ATuple [])
+  SP [h, t] -> do
+    hs <- soShape h
+    soShape t >>= \case
+      ATuple ts -> Just (ATuple (hs : ts))
+      AWord -> Nothing
+  _ -> Nothing
 
 -- | An operand during planning: a word, a tuple (its fields), or a
 -- captured function.
@@ -522,9 +563,12 @@ tyIn steps = \case
 -- Boolean with two arms that each give a result is a select of the two
 -- (both computed). The steps so far are last first; gives them and the
 -- result.
-bodyS :: [SO] -> [Step] -> GSection comb -> Maybe ([Step], SO)
-bodyS stk acc = \case
-  Ins (Lit l) k -> lit l >>= \w -> bodyS (SW (OConst w) : stk) acc k
+bodyS :: [SO] -> [Step] -> GSection (RComb Val) -> Maybe ([Step], SO)
+bodyS = bodyD 0
+
+bodyD :: Int -> [SO] -> [Step] -> GSection (RComb Val) -> Maybe ([Step], SO)
+bodyD depth stk acc = \case
+  Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) : stk) acc k
   Ins (Prim1 NOTB i) k -> do
     a <- atW i
     typed TBits [a]
@@ -548,17 +592,17 @@ bodyS stk acc = \case
   Ins (Pack t args) k
     | t == TT.pairTag || t == TT.unitTag -> do
         fs <- traverse at (argList args)
-        bodyS (SP fs : stk) acc k
+        go (SP fs : stk) acc k
   DMatch _ i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
       length fs == n ->
-        bodyS (fs ++ stk) acc arm
+        go (fs ++ stk) acc arm
     | Test1 0 (Arm 0 no) yes <- br,
       Just (SW c) <- atM i,
       ty c == TBits -> do
-        (accT, rT) <- bodyS stk acc yes
-        (accF, rF) <- bodyS stk accT no
+        (accT, rT) <- go stk acc yes
+        (accF, rF) <- go stk accT no
         joinSel c rT rF accF
   -- a binding that plans (an @if@ whose result is used further on): its
   -- result is the next value
@@ -566,10 +610,17 @@ bodyS stk acc = \case
   -- binding's one variable has slots below its value, which hold nothing
   -- a plan reads.)
   Let b _ _ k _ -> do
-    (acc', r) <- bodyS stk acc b
-    bodyS (r : replicate (wideWidth - 1) SJ ++ stk) acc' k
+    (acc', r) <- go stk acc b
+    go (r : replicate (wideWidth - 1) SJ ++ stk) acc' k
   -- a wide variable boxed where it escapes: the same value
-  Ins (Box _) k -> bodyS stk acc k
+  Ins (Box _) k -> go stk acc k
+  -- a call of a known function: its body, on these arguments (to a
+  -- depth: a function that calls itself doesn't plan)
+  Call _ _ (RComb (Comb (LamI arity _ code _) _)) args
+    | depth < 8,
+      Just as <- traverse at (argList args),
+      arity == length as ->
+        bodyD (depth + 1) as acc code
   -- a tail call of a captured function: its body, with its captured
   -- numbers and these arguments
   App _ (Stk i) args
@@ -577,12 +628,13 @@ bodyS stk acc = \case
       Just fcaps <- traverse num (segToList seg),
       Just as <- traverse at (argList args),
       arity == length fcaps + length as ->
-        bodyS (map (SW . OConst) fcaps ++ as) acc code
+        go (map (SW . OConst) fcaps ++ as) acc code
   Yield (VArg1 i) -> (acc,) <$> at i
   Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
   Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
   _ -> Nothing
   where
+    go = bodyD depth
     atM i = case drop i stk of
       SJ : _ -> Nothing
       o : _ | i >= 0 -> Just o
@@ -594,7 +646,8 @@ bodyS stk acc = \case
     num = \case
       Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
       _ -> Nothing
-    push st k = bodyS (SW (OStep (length acc)) : stk) (st : acc) k
+    -- (plan.c runs at most 64 steps)
+    push st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) : stk) (st : acc) k
     ty = tyIn (reverse acc)
     typed t os = if all ((== t) . ty) os then Just () else Nothing
     argList = \case

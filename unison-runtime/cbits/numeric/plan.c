@@ -811,40 +811,37 @@ int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint6
   return 1;
 }
 
-// A plan of three words (a, b, x) on one element: the result in *r. A
-// plan that is one of its arguments (pass >= 0) gives that argument.
-static int apply3(const int64_t *plan, void *sc, int64_t pass, uint64_t a, uint64_t b, uint64_t x, uint64_t *r) {
-  if (pass >= 0) { *r = pass == 0 ? a : pass == 1 ? b : x; return 1; }
-  uint64_t av[2] = {0, a}, bv[2] = {0, b}, xv[2] = {0, x}, o[2] = {0, 0};
-  if (unison_numeric_run_plan(plan, sc, (uint8_t *)o, 0, (uint8_t *)av, 0, (uint8_t *)bv, 0, (uint8_t *)xv, 0, 0, 0, 0,
-                              7, 1) != 1)
-    return 0;
-  *r = o[1];
-  return 1;
-}
-
-// A left fold whose accumulator is a pair of words (acc[0], acc[1]), by
-// two plans of (first, second, element): the new first field and the new
-// second. Skips holes; with outs, scanLeft: each slot's accumulator, a
-// field to an array. 1, or 0 if a step refused.
-int64_t unison_numeric_loop_fold_pair(const int64_t *plan0, void *sc0, int64_t pass0, const int64_t *plan1, void *sc1,
-                                      int64_t pass1, uint64_t *acc, const uint8_t *src, int64_t soff,
-                                      const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs0,
-                                      uint8_t *outs1) {
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
-  uint64_t a = acc[0], b = acc[1], na, nb;
+// A left fold whose accumulator is a tuple of k words (acc[0..k)) over
+// elements of nx words (each from its own array, from its offset), by k
+// plans of (the accumulator's words, the element's words), after the
+// captured values: plan f gives the accumulator's next word f. A plan
+// that is one of its arguments (pass[f] >= 0) gives that argument. Skips
+// holes; with outs, scanLeft: each slot's accumulator, a word to an array.
+// 1, or 0 if a step refused.
+int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
+                                       const uint64_t *caps, int64_t ncaps, uint64_t *acc, const uint8_t *s0,
+                                       const uint8_t *s1, const uint8_t *s2, const uint8_t *s3, const uint8_t *s4,
+                                       const uint8_t *s5, const uint8_t *s6, const uint8_t *s7, const int64_t *offs,
+                                       int64_t nx, const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *o0,
+                                       uint8_t *o1, uint8_t *o2, uint8_t *o3, uint8_t *o4, uint8_t *o5, uint8_t *o6,
+                                       uint8_t *o7) {
+  const uint8_t *src[8] = {s0, s1, s2, s3, s4, s5, s6, s7};
+  uint8_t *outs[8] = {o0, o1, o2, o3, o4, o5, o6, o7};
+  uint64_t args[MAXARGS], next[MAXARGS];
+  if (k < 1 || nx < 0 || k + nx + ncaps > MAXARGS) return 0;
   for (int64_t i = 0; i < n; i++) {
     if (!live(mask, i)) continue;
-    if (!apply3(plan0, sc0, pass0, a, b, x[i], &na) || !apply3(plan1, sc1, pass1, a, b, x[i], &nb)) return 0;
-    a = na;
-    b = nb;
-    if (with_outs) {
-      ((uint64_t *)(outs0 + 8))[i] = a;
-      ((uint64_t *)(outs1 + 8))[i] = b;
+    for (int64_t f = 0; f < k; f++) args[f] = acc[f];
+    for (int64_t j = 0; j < nx; j++) args[k + j] = ((const uint64_t *)(src[j] + 8))[offs[j] + i];
+    for (int64_t f = 0; f < k; f++) {
+      if (pass[f] >= 0) next[f] = args[pass[f]];
+      else if (!apply_words(plans[f], scs[f], caps, (int)ncaps, args, (int)(k + nx), &next[f])) return 0;
+    }
+    for (int64_t f = 0; f < k; f++) {
+      acc[f] = next[f];
+      if (with_outs) ((uint64_t *)(outs[f] + 8))[i] = next[f];
     }
   }
-  acc[0] = a;
-  acc[1] = b;
   return 1;
 }
 

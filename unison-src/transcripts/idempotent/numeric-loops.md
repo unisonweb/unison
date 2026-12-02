@@ -1166,41 +1166,61 @@ other branch is chosen) must not fail the run.
           Right true
 ```
 
-## Folds and scans whose accumulator is a pair
+## Folds and scans whose accumulator is a tuple
 
-A `fold` or `scanLeft` whose accumulator is a pair of numbers keeps a word for each field,
-with no tuple built: `fibs` (its state the last two numbers), the least and greatest of a
-loop in one pass, and a running pair over a filtered loop, against their models at lengths
-on both sides of the blocks.
+A `fold` or `scanLeft` whose accumulator is a tuple of numbers, nested as deep as it likes,
+keeps a word for each number, with no tuple built; its elements may be tuples too. Against
+their models, at lengths on both sides of the blocks: `fibs` (its state the last two
+numbers); the least and greatest of a loop in one pass; a running pair over a filtered
+loop; a triple; a pair inside a pair, with a captured number; the greatest element and
+where it is, over pairs of value and index; and nested tuples for both the accumulator and
+the elements.
 
 ``` unison :hide
-paired : Nat -> Boolean
-paired n = Scope.run do
+tupled : Nat -> Boolean
+tupled n = Scope.run do
   use Nat + *
   xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
   arr = nats xs
   src = Loop.fromArray arr 0 n
   keep x = Nat.neq (Nat.mod x 3) 0
+  k = n + 5
   -- fibs, wrapping past 2^64
   fs = ImmutableArray.toList (Loop.run (Loop.collectBoxed (fibs n)))
   d = MutablePrimitiveArray.Nats.new n
   c = Loop.run (Loop.write d 0 (fibs n))
   mf = at2 (List.foldLeft (acc _ -> match acc with ((a, b), out) -> ((b, a + b), out :+ b)) ((0, 1), []) (List.range 0 n))
   -- the least and the greatest
-  lohi = Loop.run (Loop.fold (1000, 0) (cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)) src)
-  mlohi = List.foldLeft (cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)) (1000, 0) xs
+  lohi = cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)
   -- a running count and mixed sum of the elements that pass
-  step = cases (k, s), x -> (k + 1, mix s x)
-  run = Loop.run (Loop.fold (0, 7) step (Loop.filter keep src))
-  mrun = List.foldLeft (acc x -> if keep x then step acc x else acc) (0, 7) xs
+  step = cases (j, s), x -> (j + 1, mix s x)
   seconds = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map at2 (Loop.scanLeft (0, 7) step (Loop.filter keep src)))))
   mseconds = at2 (List.foldLeft (acc x -> match acc with (st, out) -> if keep x then (step st x, out :+ at2 (step st x)) else (st, out)) ((0, 7), []) xs)
+  -- a triple: count, sum, mixed
+  three = cases (j, s, m), x -> (j + 1, s + x, mix m x)
+  -- a pair inside a pair, and a captured number
+  inner = cases ((a, b), m), x -> ((b + k, a + x), mix m (a + b))
+  -- the greatest and where it is: the elements pairs of value and index
+  best = cases (v, i), (x, j) -> (if Nat.lt v x then x else v, if Nat.lt v x then j else i)
+  pairs = Loop.zipWith (x j -> (x, j)) src (Loop.index src)
+  mpairs = List.map (j -> (List.at! j xs, j)) (List.range 0 n)
+  -- nested both ways: the elements ((value, index), value + 1)
+  deep = cases ((a, b), (m, q)), ((x, j), y) -> ((a + x, mix b j), (mix m y, q + a))
+  nest = Loop.zipWith (p y -> (p, y)) pairs (Loop.map (x -> x + 1) src)
+  mnest = List.map (j -> ((List.at! j xs, j), List.at! j xs + 1)) (List.range 0 n)
+  scanned = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map (cases ((a, _), (_, q)) -> a + q) (Loop.scanLeft ((1, 2), (3, 4)) deep nest))))
+  mscanned = at2 (List.foldLeft (acc e -> match acc with (st, out) -> match deep st e with ((a, b), (m, q)) -> (((a, b), (m, q)), out :+ (a + q))) (((1, 2), (3, 4)), []) mnest)
   (fs Universal.== mf)
     && (MutablePrimitiveArray.toList d Universal.== mf)
     && Nat.eq c n
-    && (lohi Universal.== mlohi)
-    && (run Universal.== mrun)
+    && (Loop.run (Loop.fold (1000, 0) lohi src) Universal.== List.foldLeft lohi (1000, 0) xs)
+    && (Loop.run (Loop.fold (0, 7) step (Loop.filter keep src)) Universal.== List.foldLeft (acc x -> if keep x then step acc x else acc) (0, 7) xs)
     && (seconds Universal.== mseconds)
+    && (Loop.run (Loop.fold (0, 0, 7) three src) Universal.== List.foldLeft three (0, 0, 7) xs)
+    && (Loop.run (Loop.fold ((0, 1), 7) inner src) Universal.== List.foldLeft inner ((0, 1), 7) xs)
+    && (Loop.run (Loop.fold (0, 0) best pairs) Universal.== List.foldLeft best (0, 0) mpairs)
+    && (Loop.run (Loop.fold ((1, 2), (3, 4)) deep nest) Universal.== List.foldLeft deep ((1, 2), (3, 4)) mnest)
+    && (scanned Universal.== mscanned)
 ```
 
 ``` ucm :hide
@@ -1208,7 +1228,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad n -> if paired n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
+> try do List.foldLeft (bad n -> if tupled n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
 ```
 
 ``` ucm :added-by-ucm
@@ -1216,7 +1236,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad n -> if paired n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
+    1 | > try do List.foldLeft (bad n -> if tupled n then bad else bad :+ n) [] [0, 1, 2, 7, 100, 4095, 4096, 4097, 9000]
           ⧩
           Right []
 ```

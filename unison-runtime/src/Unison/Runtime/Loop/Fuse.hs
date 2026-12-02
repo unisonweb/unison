@@ -29,9 +29,9 @@ module Unison.Runtime.Loop.Fuse
     ScanLoop,
     scanLoop,
     runScanLoop,
-    PairLoop,
-    pairLoop,
-    runPairLoop,
+    TupleLoop,
+    tupleLoop,
+    runTupleLoop,
     maxArrays,
     dummy,
   )
@@ -44,7 +44,7 @@ import Data.Primitive.ByteArray (MutableByteArray (..), mutableByteArrayContents
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
-import Foreign.Marshal.Array (pokeArray)
+import Foreign.Marshal.Array (pokeArray, withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, ptrToWordPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import System.Info (arch)
@@ -589,48 +589,70 @@ type FoldFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int6
 
 foreign import ccall unsafe "dynamic" callFold :: FunPtr FoldFn -> FoldFn
 
--- * Fused folds whose accumulator is a pair
+-- * Fused folds whose accumulator is a tuple
 
--- | A fold's loop when its accumulator is a pair of words (L6): each live
--- slot through the two plans (the new first field, the new second), each
--- a function of the two fields and the element; with outs, each slot's
--- accumulator (scanLeft), a field to an array.
-data PairLoop = PairLoop (FunPtr ()) (ForeignPtr Word64)
+-- | A fold's loop when its accumulator is a tuple of words (L6): each
+-- live slot through one plan for each word of the accumulator, each a
+-- function of the captured values, the accumulator's words and the
+-- element's; with outs, each slot's accumulator (scanLeft), a word to an
+-- array.
+data TupleLoop = TupleLoop (FunPtr ()) (ForeignPtr Word64)
 
--- | The fused loop of a fold by the two plans (which take no captured
--- values), if the JIT has it.
-pairLoop :: Plan -> Plan -> IO (Maybe PairLoop)
-pairLoop p0 p1
-  | not (fusable p0 && fusable p1) = pure Nothing
+-- | The fused loop of a fold by the plans (one for each word of the
+-- accumulator), with these captured values and elements of so many
+-- words, if the JIT has it.
+tupleLoop :: [Plan] -> [Word64] -> Int -> IO (Maybe TupleLoop)
+tupleLoop ps caps nx
+  | not (all fusable ps) || k < 1 || k > 8 || nx > 8 || ncaps + k + nx > planArgs = pure Nothing
   | otherwise = do
-      let (np0, ws0) = numbered p0
-          (np1, ws1) = numbered p1
-          k0 = encode np0
-          key = [901, fromIntegral (length k0)] ++ k0 ++ encode np1
+      let nps = map numbered ps
+          keys = [encode np | (np, _) <- nps]
+          key = [903, fromIntegral ncaps, fromIntegral nx, fromIntegral k] ++ concat [fromIntegral (length e) : e | e <- keys]
+          starts = scanl (+) ncaps [length ws | (_, ws) <- nps]
+          fi = [0 .. k - 1]
           ir sym =
-            let (ds0, fs0) = planIR np0 (sym ++ "_p0")
-                (ds1, fs1) = planIR np1 (sym ++ "_p1")
-                call j = "  %r" ++ j ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ j ++ "_body(" ++ intercalate ", " (take planArgs (["i64 %a", "i64 %b", "i64 %x"] ++ repeat "i64 0")) ++ ", ptr %k" ++ j ++ ")"
+            let parts = [planIR np (sym ++ "_p" ++ show f) | (f, (np, _)) <- zip fi nps]
+                args = ["i64 %c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["i64 %a" ++ show f | f <- fi] ++ ["i64 %x" ++ show j | j <- [0 .. nx - 1]]
+                call f =
+                  [ "  %r" ++ show f ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ show f ++ "_body(" ++ intercalate ", " (take planArgs (args ++ repeat "i64 0")) ++ ", ptr %k" ++ show f ++ ")",
+                    "  %f" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 1",
+                    "  br i1 %f" ++ show f ++ ", label %fail, label %ok" ++ show f,
+                    "ok" ++ show f ++ ":",
+                    "  %v" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 0"
+                  ]
+                lastOk = "%ok" ++ show (k - 1)
              in T.pack . unlines $
-                  foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (ds0 ++ ds1)
-                    ++ fs0
-                    ++ fs1
-                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %src, i64 %off, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k0, i64 %hasouts, ptr %out0, ptr %out1) {",
-                         "entry:",
-                         "  %k1 = getelementptr i64, ptr %k0, i64 " ++ show (length ws0),
-                         "  %ds = getelementptr i8, ptr %src, i64 8",
-                         "  %dm = getelementptr i8, ptr %mask, i64 8",
-                         "  %d0 = getelementptr i8, ptr %out0, i64 8",
-                         "  %d1 = getelementptr i8, ptr %out1, i64 8",
-                         "  %a0 = load i64, ptr %accp",
-                         "  %bp = getelementptr i64, ptr %accp, i64 1",
-                         "  %b0 = load i64, ptr %bp",
+                  foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concatMap fst parts)
+                    ++ concatMap snd parts
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, " ++ intercalate ", " ["ptr %s" ++ show j | j <- [0 .. 7 :: Int]] ++ ", ptr %offs, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k, i64 %hasouts, " ++ intercalate ", " ["ptr %o" ++ show j | j <- [0 .. 7 :: Int]] ++ ") {",
+                         "entry:"
+                       ]
+                    ++ concat [["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"] | j <- [0 .. ncaps - 1]]
+                    ++ ["  %k" ++ show f ++ " = getelementptr i64, ptr %k, i64 " ++ show st | (f, st) <- zip fi starts]
+                    ++ concat
+                      [ [ "  %offp" ++ sj ++ " = getelementptr i64, ptr %offs, i64 " ++ sj,
+                          "  %off" ++ sj ++ " = load i64, ptr %offp" ++ sj,
+                          "  %ds" ++ sj ++ "a = getelementptr i8, ptr %s" ++ sj ++ ", i64 8",
+                          "  %ds" ++ sj ++ " = getelementptr i64, ptr %ds" ++ sj ++ "a, i64 %off" ++ sj
+                        ]
+                      | j <- [0 .. nx - 1],
+                        let sj = show j
+                      ]
+                    ++ concat
+                      [ [ "  %do" ++ sf ++ " = getelementptr i8, ptr %o" ++ sf ++ ", i64 8",
+                          "  %ap" ++ sf ++ " = getelementptr i64, ptr %accp, i64 " ++ sf,
+                          "  %z" ++ sf ++ " = load i64, ptr %ap" ++ sf
+                        ]
+                      | f <- fi,
+                        let sf = show f
+                      ]
+                    ++ [ "  %dm = getelementptr i8, ptr %mask, i64 8",
                          "  br label %loop",
                          "loop:",
-                         "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]",
-                         "  %a = phi i64 [ %a0, %entry ], [ %a2, %next ]",
-                         "  %b = phi i64 [ %b0, %entry ], [ %b2, %next ]",
-                         "  %end = icmp sge i64 %i, %n",
+                         "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]"
+                       ]
+                    ++ ["  %a" ++ show f ++ " = phi i64 [ %z" ++ show f ++ ", %entry ], [ %n" ++ show f ++ ", %next ]" | f <- fi]
+                    ++ [ "  %end = icmp sge i64 %i, %n",
                          "  br i1 %end, label %done, label %body",
                          "body:",
                          "  %nomask = icmp eq i64 %hasmask, 0",
@@ -644,61 +666,58 @@ pairLoop p0 p1
                          "  %bit = and i64 %bit0, 1",
                          "  %isl = icmp ne i64 %bit, 0",
                          "  br i1 %isl, label %step, label %next",
-                         "step:",
-                         "  %ix = add i64 %i, %off",
-                         "  %xp = getelementptr i64, ptr %ds, i64 %ix",
-                         "  %x = load i64, ptr %xp",
-                         call "0",
-                         "  %f0 = extractvalue { i64, i1 } %r0, 1",
-                         "  br i1 %f0, label %fail, label %ok0",
-                         "ok0:",
-                         call "1",
-                         "  %f1 = extractvalue { i64, i1 } %r1, 1",
-                         "  br i1 %f1, label %fail, label %ok1",
-                         "ok1:",
-                         "  %v0 = extractvalue { i64, i1 } %r0, 0",
-                         "  %v1 = extractvalue { i64, i1 } %r1, 0",
-                         "  %wantout = icmp ne i64 %hasouts, 0",
+                         "step:"
+                       ]
+                    ++ concat [["  %xp" ++ sj ++ " = getelementptr i64, ptr %ds" ++ sj ++ ", i64 %i", "  %x" ++ sj ++ " = load i64, ptr %xp" ++ sj] | j <- [0 .. nx - 1], let sj = show j]
+                    ++ concatMap call fi
+                    ++ [ "  %wantout = icmp ne i64 %hasouts, 0",
                          "  br i1 %wantout, label %store, label %next",
-                         "store:",
-                         "  %q0 = getelementptr i64, ptr %d0, i64 %i",
-                         "  store i64 %v0, ptr %q0",
-                         "  %q1 = getelementptr i64, ptr %d1, i64 %i",
-                         "  store i64 %v1, ptr %q1",
-                         "  br label %next",
-                         "next:",
-                         "  %a2 = phi i64 [ %a, %chk ], [ %v0, %ok1 ], [ %v0, %store ]",
-                         "  %b2 = phi i64 [ %b, %chk ], [ %v1, %ok1 ], [ %v1, %store ]",
-                         "  %i1 = add i64 %i, 1",
+                         "store:"
+                       ]
+                    ++ concat [["  %q" ++ sf ++ " = getelementptr i64, ptr %do" ++ sf ++ ", i64 %i", "  store i64 %v" ++ sf ++ ", ptr %q" ++ sf] | f <- fi, let sf = show f]
+                    ++ [ "  br label %next",
+                         "next:"
+                       ]
+                    ++ ["  %n" ++ sf ++ " = phi i64 [ %a" ++ sf ++ ", %chk ], [ %v" ++ sf ++ ", " ++ lastOk ++ " ], [ %v" ++ sf ++ ", %store ]" | f <- fi, let sf = show f]
+                    ++ [ "  %i1 = add i64 %i, 1",
                          "  br label %loop",
                          "fail:",
                          "  ret i64 1",
-                         "done:",
-                         "  store i64 %a, ptr %accp",
-                         "  store i64 %b, ptr %bp",
-                         "  ret i64 0",
-                         "}"
+                         "done:"
                        ]
+                    ++ ["  store i64 %a" ++ show f ++ ", ptr %ap" ++ show f | f <- fi]
+                    ++ ["  ret i64 0", "}"]
       fusedLoop key ir >>= \case
         Nothing -> pure Nothing
         Just f -> do
-          tbl <- mallocForeignPtrArray (max 1 (length ws0 + length ws1))
-          withForeignPtr tbl \q -> pokeArray q (ws0 ++ ws1)
-          pure (Just (PairLoop f tbl))
+          let table = caps ++ concat [ws | (_, ws) <- nps]
+          tbl <- mallocForeignPtrArray (max 1 (length table))
+          withForeignPtr tbl \q -> pokeArray q table
+          pure (Just (TupleLoop f tbl))
+  where
+    k = length ps
+    ncaps = length caps
 
--- | Runs a fused pair fold over a block: the accumulator's two words in
--- and out at acc; the elements and their offset; the mask (or none); the
--- outs for scanLeft. False if a step would fail.
-runPairLoop :: PairLoop -> Ptr Word64 -> MPrimArr -> Int -> Maybe MPrimArr -> Int -> Maybe (MPrimArr, MPrimArr) -> IO Bool
-runPairLoop (PairLoop f tbl) acc (MPrimArr (MutableByteArray src)) off mask n outs =
-  withForeignPtr tbl \k -> case (fromMaybe dummy mask, maybe (dummy, dummy) id outs) of
-    (MPrimArr (MutableByteArray mm), (MPrimArr (MutableByteArray o0), MPrimArr (MutableByteArray o1))) ->
-      (== 0)
-        <$> callPair (castFunPtr f) acc src (fromIntegral off) mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) o0 o1
+-- | Runs a fused tuple fold over a block: the accumulator's words in and
+-- out at acc; each of the element's words from an array and its offset;
+-- the mask (or none); the outs for scanLeft, an array for each word.
+-- False if a step would fail.
+runTupleLoop :: TupleLoop -> Ptr Word64 -> [(MPrimArr, Int)] -> Maybe MPrimArr -> Int -> Maybe [MPrimArr] -> IO Bool
+runTupleLoop (TupleLoop f tbl) acc srcs mask n outs =
+  withForeignPtr tbl \k ->
+    withArray (take 8 (map (fromIntegral . snd) srcs ++ repeat 0)) \offs ->
+      case (take 8 (map fst srcs ++ repeat dummy), fromMaybe dummy mask, take 8 (fromMaybe [] outs ++ repeat dummy)) of
+        ( [MPrimArr (MutableByteArray s0), MPrimArr (MutableByteArray s1), MPrimArr (MutableByteArray s2), MPrimArr (MutableByteArray s3), MPrimArr (MutableByteArray s4), MPrimArr (MutableByteArray s5), MPrimArr (MutableByteArray s6), MPrimArr (MutableByteArray s7)],
+          MPrimArr (MutableByteArray mm),
+          [MPrimArr (MutableByteArray o0), MPrimArr (MutableByteArray o1), MPrimArr (MutableByteArray o2), MPrimArr (MutableByteArray o3), MPrimArr (MutableByteArray o4), MPrimArr (MutableByteArray o5), MPrimArr (MutableByteArray o6), MPrimArr (MutableByteArray o7)]
+          ) ->
+            (== 0)
+              <$> callTuple (castFunPtr f) acc s0 s1 s2 s3 s4 s5 s6 s7 offs mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) o0 o1 o2 o3 o4 o5 o6 o7
+        _ -> pure False
 
-type PairFn = Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> Arr -> IO Int64
+type TupleFn = Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> IO Int64
 
-foreign import ccall unsafe "dynamic" callPair :: FunPtr PairFn -> PairFn
+foreign import ccall unsafe "dynamic" callTuple :: FunPtr TupleFn -> TupleFn
 
 -- * Fused scans
 
