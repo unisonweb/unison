@@ -488,7 +488,11 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                   AcrossPending -> pure Nothing
                   AcrossReady f -> do
                     writeIORef twoLoops True
-                    suits <- if n >= 8 then probeAcross f else pure False
+                    -- (a fold is a chain a parent: eight parents' chains
+                    -- at once are worth each parent reading slots of its
+                    -- own, a load a parent)
+                    let folds = or [True | DFoldLeaf {} <- descs]
+                    suits <- if n >= 8 then (if folds then pure True else probeAcross f) else pure False
                     if suits
                       then do
                         writeIORef across True

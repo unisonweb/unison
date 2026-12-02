@@ -493,6 +493,20 @@ are superseded.
   greatest product is 0.195 at n = 200 where the sum alone is 0.08 and the greatest
   alone 0.10: two passes, which is what trees for the one and slots in order for the
   other would be, are no better than that.
+- **Folds of rows, eight rows at once** (2026-12-02). A fold is a chain: a row at a
+  time (`Loop.Nest`) goes a slot a compare, however wide the machine. Rows of one
+  length now go by `Loop.Across` whenever the walk has a fold (it was only when the
+  parents' reads lay together), eight rows' chains in flight; and where a group's
+  parents each read slots of their own, the read is eight loads from the parents'
+  first indices (words kept from the group's start) in place of a gather, which took
+  each address out of a vector. The greatest of a row by a fold, rows of 16, 64, 250,
+  10,000, ns an element: 0.30, 0.24, 0.33, 0.42 a row at a time; 0.18, 0.15, 0.13,
+  0.20 now. A sum of squares over the greatest: 0.39, 0.29, 0.37, 0.48 to 0.29, 0.21,
+  0.18, 0.24. `h * 31 + x` over rows of 250: 0.68 to 0.48. (The switch alone, with
+  the gather, was 0.23 to 0.30 for the greatest.) A loop whose IR doesn't compile is
+  never ready, and its walk stays in passes with the right answers: a name defined
+  twice here did that to every stridden read for a while, and only the timings
+  showed it. Left: rows whose lengths differ, a row at a time.
 - **Lambdas of any width** (2026-12-02). A plan took eight words: a lambda's captured
   numbers and the leaves of its arguments, the parameters of every plan's function in
   a loop's IR and the size of plan.c's tables. Past that a fold or a reduction of

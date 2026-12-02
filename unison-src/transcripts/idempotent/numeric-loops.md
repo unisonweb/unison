@@ -1871,7 +1871,10 @@ is left in eight, four, two and one), and a fold's Float is carried as a Float. 
 the models, at rows' lengths with every one of those trees: a reduction by a function
 that is neither associative nor commutative, the same with some slots filtered out and
 of pairs, a sum of Floats and their greatest by a fold (to the bit), and a row that runs
-past the end of its array, which fails.
+past the end of its array, which fails. Folds of rows that are all one length go eight
+rows at once when there are that many (each row's fold is a chain of its own, so eight
+are in flight together), each row's slots read from where the row starts: folds of
+Floats, of whole numbers, and into a pair.
 
 ``` unison :hide
 rowsOf : (Nat, Nat) -> Boolean
@@ -1902,6 +1905,9 @@ rowsOf = cases (rows, len) -> Scope.run do
     && (run (Loop.reduce (7, 9) pairMix (Loop.map (x -> (x, x + 1)) (Loop.read a scaled))) Universal.== List.map (q -> reduceModel (7, 9) pairMix (List.map (x -> (x, x + 1)) (row xs q))) qs)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.map (x -> x Float.* x) (Loop.read af scaled)))) Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (x -> x Float.* x) (row fs q)))) qs)
     && (List.map bits (run (Loop.fold -1000.0 greater (Loop.read af scaled))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
+    && (List.map bits (run (Loop.fold -1000.0 greater (Loop.read af based))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
+    && (run (Loop.fold 7 (h x -> h * 31 + x) (Loop.read a scaled)) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (row xs q)) qs)
+    && (run (Loop.fold (0, 7) (cases (c, h), x -> (c + 1, mix h x)) (Loop.read a based)) Universal.== List.map (q -> List.foldLeft (cases (c, h), x -> (c + 1, mix h x)) (0, 7) (row xs q)) qs)
     && failed
 ```
 
@@ -1910,7 +1916,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33)]
+> try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33), (8, 1), (9, 17), (17, 64), (25, 130)]
 ```
 
 ``` ucm :added-by-ucm
@@ -1918,7 +1924,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33)]
+    1 | > try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33), (8, 1), (9, 17), (17, 64), (25, 130)]
           ⧩
           Right []
 ```

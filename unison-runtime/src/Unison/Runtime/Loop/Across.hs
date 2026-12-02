@@ -435,8 +435,8 @@ fuseAcross descs exports
     -- a load of a word a lane at the indices (a vector): one load of
     -- eight when they are eight in a row from i0 (seq), one word in every
     -- lane when they are all i0 (eq), else a gather. The value %<name>.
-    load3 :: Int -> String -> String -> String -> String -> String -> [String]
-    load3 a name seqF eqF i0 idx =
+    load3 :: Int -> String -> String -> String -> String -> String -> Maybe (String, String) -> [String]
+    load3 a name seqF eqF i0 idx lanes =
       [ "  br i1 " ++ seqF ++ ", label %" ++ name ++ "_sq, label %" ++ name ++ "_nq",
         name ++ "_sq:",
         "  %" ++ name ++ "_sp = getelementptr i64, ptr %d" ++ show a ++ ", i64 " ++ i0,
@@ -450,10 +450,29 @@ fuseAcross descs exports
       ]
         ++ splat ("%" ++ name ++ "_ew") ("%" ++ name ++ "_ev")
         ++ [ "  br label %" ++ name ++ "_j",
-             name ++ "_g:",
-             "  %" ++ name ++ "_gp = getelementptr i64, ptr %d" ++ show a ++ ", " ++ v8 ++ " " ++ idx,
-             "  %" ++ name ++ "_gv = call " ++ v8 ++ " @llvm.masked.gather.v8i64.v8p0(<8 x ptr> %" ++ name ++ "_gp, i32 8, <8 x i1> splat (i1 true), " ++ v8 ++ " zeroinitializer)",
-             "  br label %" ++ name ++ "_j",
+             name ++ "_g:"
+           ]
+        ++ ( case lanes of
+               -- each parent's slot from its own first index (a word
+               -- each, kept from the group's start) and the offset: eight
+               -- loads, no address taken out of a vector
+               Just (bl, off) ->
+                 concat
+                   [ [ "  %" ++ name ++ "_gi" ++ sl ++ " = add i64 " ++ bl ++ sl ++ ", " ++ off,
+                       "  %" ++ name ++ "_gq" ++ sl ++ " = getelementptr i64, ptr %d" ++ show a ++ ", i64 %" ++ name ++ "_gi" ++ sl,
+                       "  %" ++ name ++ "_gw" ++ sl ++ " = load i64, ptr %" ++ name ++ "_gq" ++ sl ++ ", align 8",
+                       "  %" ++ name ++ "_gx" ++ sl ++ " = insertelement " ++ v8 ++ " " ++ (if l == 0 then "poison" else "%" ++ name ++ "_gx" ++ show (l - 1)) ++ ", i64 %" ++ name ++ "_gw" ++ sl ++ ", i64 " ++ sl
+                     ]
+                   | l <- [0 .. 7 :: Int],
+                     let sl = show l
+                   ]
+                   ++ ["  %" ++ name ++ "_gv = add " ++ v8 ++ " %" ++ name ++ "_gx7, zeroinitializer"]
+               Nothing ->
+                 [ "  %" ++ name ++ "_gp = getelementptr i64, ptr %d" ++ show a ++ ", " ++ v8 ++ " " ++ idx,
+                   "  %" ++ name ++ "_gv = call " ++ v8 ++ " @llvm.masked.gather.v8i64.v8p0(<8 x ptr> %" ++ name ++ "_gp, i32 8, <8 x i1> splat (i1 true), " ++ v8 ++ " zeroinitializer)"
+                 ]
+           )
+        ++ [ "  br label %" ++ name ++ "_j",
              name ++ "_j:",
              "  %" ++ name ++ " = phi " ++ v8 ++ " [ %" ++ name ++ "_sv, %" ++ name ++ "_sq ], [ %" ++ name ++ "_ev, %" ++ name ++ "_eq ], [ %" ++ name ++ "_gv, %" ++ name ++ "_g ]"
            ]
@@ -578,8 +597,12 @@ fuseAcross descs exports
                        "  br i1 " ++ t "good" ++ ", label %" ++ nm "ok" ++ ", label %fail",
                        nm "ok" ++ ":"
                      ]
-                  ++ (if isVec md then pattern8 (p ++ "b" ++ show i) b else [])
+                  ++ (if isVec md then pattern8 (p ++ "b" ++ show i) b ++ laneBases b else [])
           _ -> []
+
+        -- each parent's first index, a word each (for a read that is
+        -- neither of a vector nor of one slot)
+        laneBases b = ["  " ++ b ++ "_ln" ++ show l ++ " = extractelement " ++ v8 ++ " " ++ b ++ ", i64 " ++ show l | l <- [0 .. 7 :: Int]]
 
         -- a read by a stride: its first index for each parent (%<p>b<i>)
         -- and its stride (%<p>b<i>_st), every index in bounds for the
@@ -629,7 +652,7 @@ fuseAcross descs exports
                        "  br i1 " ++ t "good" ++ ", label %" ++ nm "ok" ++ ", label %fail",
                        nm "ok" ++ ":"
                      ]
-                  ++ (if isVec md then pattern8 (p ++ "b" ++ show i) b else [])
+                  ++ (if isVec md then pattern8 (p ++ "b" ++ show i) b ++ laneBases b else [])
           _ -> []
 
         -- a node of the child space at the slot %<p>k of every parent's
@@ -670,7 +693,7 @@ fuseAcross descs exports
                                  then maybe (load2 (argOf a) (nm "l") (b ++ "_seq") (t "i0")) (\sq -> load1 (argOf a) (nm "l") sq (t "i0")) (lookup i (known md))
                                  else
                                    ["  " ++ t "idx" ++ " = add " ++ v8 ++ " " ++ b ++ ", " ++ kv]
-                                     ++ load3 (argOf a) (nm "l") (b ++ "_seq") (b ++ "_eq") (t "i0") (t "idx")
+                                     ++ load3 (argOf a) (nm "l") (b ++ "_seq") (b ++ "_eq") (t "i0") (t "idx") (Just (b ++ "_ln", k))
                              )
                           ++ copy md me (t "l"),
                         [(b ++ "_seq", b ++ "_eq")]
@@ -686,7 +709,7 @@ fuseAcross descs exports
                                             else
                                               splat (t "off") (t "offv")
                                                 ++ ["  " ++ t "idx" ++ " = add " ++ v8 ++ " " ++ b ++ ", " ++ t "offv"]
-                                                ++ load3 (argOf a) (nm "l") (b ++ "_seq") (b ++ "_eq") (t "i0") (t "idx")
+                                                ++ load3 (argOf a) (nm "l") (b ++ "_seq") (b ++ "_eq") (t "i0") (t "idx") (Just (b ++ "_ln", t "off"))
                                         )
                                      ++ copy md me (t "l")
                                  else
@@ -702,7 +725,7 @@ fuseAcross descs exports
                       ++ allOf md (t "okv") (t "ok")
                       ++ ["  br i1 " ++ t "ok" ++ ", label %" ++ nm "g" ++ ", label %fail", nm "g" ++ ":"]
                       ++ ( if isVec md
-                             then pattern8 (nm "pt") (val md x) ++ load3 (argOf a) (nm "l") (t "pt_seq") (t "pt_eq") (t "pt_0") (val md x) ++ copy md me (t "l")
+                             then pattern8 (nm "pt") (val md x) ++ load3 (argOf a) (nm "l") (t "pt_seq") (t "pt_eq") (t "pt_0") (val md x) Nothing ++ copy md me (t "l")
                              else
                                [ "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ val md x,
                                  "  " ++ me ++ " = load i64, ptr " ++ t "p" ++ ", align 8"
