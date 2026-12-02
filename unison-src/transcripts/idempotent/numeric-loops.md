@@ -1861,6 +1861,68 @@ scratch/main> update
           Right []
 ```
 
+## Rows reduced and folded
+
+Each row of an array reduced or folded, a parent at a time. The row is read at the
+parent's number times the rows' length plus the child index (as a slice under each
+parent: its index is never made), or at a parent's value plus the child index. A
+reduction's whole vectors go by trees made as the code is (a round's sixteen, then what
+is left in eight, four, two and one), and a fold's Float is carried as a Float. Against
+the models, at rows' lengths with every one of those trees: a reduction by a function
+that is neither associative nor commutative, the same with some slots filtered out and
+of pairs, a sum of Floats and their greatest by a fold (to the bit), and a row that runs
+past the end of its array, which fails.
+
+``` unison :hide
+rowsOf : (Nat, Nat) -> Boolean
+rowsOf = cases (rows, len) -> Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + len) 1000 + 1) (List.range 0 (rows * len))
+  fs = List.map (x -> Nat.toFloat x Float./ 7.0 Float.- 60.0) xs
+  a = nats xs
+  af = floats fs
+  p = Loop.range rows
+  k = Loop.expand (Loop.map (_ -> len) p)
+  scaled = Loop.zipWith (r t -> r * len + t) (Loop.broadcast p k) k
+  based = Loop.zipWith (r t -> r + t) (Loop.broadcast (Loop.map (q -> q * len) p) k) k
+  row ys q = List.take len (List.drop (q * len) ys)
+  keep x = Nat.neq (Nat.mod x 3) 0
+  pairMix = cases (a1, b1), (a2, b2) -> (mix a1 a2, mix b2 b1)
+  greater acc x = if Float.gt x acc then x else acc
+  bits = Float.toRepresentation
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  qs = List.range 0 rows
+  short = nats (List.take (rows * len - 1) xs)
+  failed = handle Loop.run (Loop.collectBoxed (Loop.reduce 7 mix (Loop.read short scaled))) with cases
+    { _ } -> Nat.eq (rows * len) 0
+    { Exception.raise _ -> _ } -> true
+  (run (Loop.reduce 7 mix (Loop.read a scaled)) Universal.== List.map (q -> reduceModel 7 mix (row xs q)) qs)
+    && (run (Loop.reduce 7 mix (Loop.read a based)) Universal.== List.map (q -> reduceModel 7 mix (row xs q)) qs)
+    && (run (Loop.reduce 7 mix (Loop.filter keep (Loop.read a scaled))) Universal.== List.map (q -> reduceModel 7 mix (List.map (x -> if keep x then x else 7) (row xs q))) qs)
+    && (run (Loop.reduce (7, 9) pairMix (Loop.map (x -> (x, x + 1)) (Loop.read a scaled))) Universal.== List.map (q -> reduceModel (7, 9) pairMix (List.map (x -> (x, x + 1)) (row xs q))) qs)
+    && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.map (x -> x Float.* x) (Loop.read af scaled)))) Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (x -> x Float.* x) (row fs q)))) qs)
+    && (List.map bits (run (Loop.fold -1000.0 greater (Loop.read af scaled))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
+    && failed
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33)]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if rowsOf s then bad else bad :+ s) [] [(3, 0), (3, 1), (5, 7), (3, 8), (3, 9), (3, 17), (2, 63), (2, 64), (2, 65), (2, 127), (2, 128), (2, 129), (2, 250), (2, 300), (40, 33)]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

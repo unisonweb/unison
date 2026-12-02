@@ -465,9 +465,34 @@ are superseded.
   0.18, 0.18, 0.16, 0.16, 0.16, 0.16 before and 0.12, 0.11, 0.13, 0.08, 0.09, 0.09, 0.09
   now (the fold by `Float.mulAdd` is 0.09 to 0.07; numpy's `einsum` 0.10 to 0.13).
   At 128 a lane's sixteen rows of `b` are 8 KB apart, which the first level cache
-  takes badly. Not done: the same for a parent at a time (`Loop.Nest`, whose long
-  segments' reductions still keep their trees in memory, about twice a flat reduce),
-  and for groups with a fold beside the reduction.
+  takes badly. (A parent at a time, and a fold beside the reduction: the next entry.)
+- **Rows a parent at a time: trees in the loop's values, Floats in folds, rows as
+  slices** (2026-12-02; `Loop.Nest`). Three things, found by measuring each row of an
+  array reduced and folded (1,000,000 elements, ns an element, JIT on; a flat sum of
+  squares is 0.077):
+  - *A fold's Float was carried as a word*, through an integer register and back each
+    slot, as the flat loop's was before 2026-12-01: now as a double where the word's
+    plan gives a Float (`planFloat`). The greatest of a row by a fold: 0.51, 0.99,
+    1.78, 2.30 for rows of 16, 64, 250, 10,000 before; 0.32, 0.24, 0.33, 0.42 now
+    (what is left is the chain of compares, a row at a time).
+  - *A row read at the parent's number times a number plus the child index* (`r * len
+    + t`) was a gather with its index made and checked a vector at a time; a read at a
+    parent's value plus the child index was already a slice under each parent. Now
+    that is one too (`rowRead`: checked once a parent, the product not to wrap; the
+    index's node isn't made). A row's sum of squares read so: 0.34, 0.31, 0.29, 0.29
+    before; as the slice below after.
+  - *A reduction's whole vectors by trees made as the code is*, as `Loop.Across` has
+    them: a round's sixteen vectors read and combined in their tree, then into the
+    accumulators; what is left in trees of eight, four, two and one. No stack in
+    memory, no count. (Where a scan is among the reduction's nodes its running value
+    wants the vectors in turn: those keep the old way.) A row's sum of squares: 0.20,
+    0.13, 0.12, 0.12 before; 0.15, 0.08, 0.07, 0.07 now, which is the flat loop's.
+    Row norms of rows of 250 in the numpy table: 0.12 to 0.07 (numpy 0.15).
+  Looked at and left: a fold beside a reduction where parents are taken together
+  (`Loop.Across`, which then keeps its counter). The n by n product's sum over its
+  greatest product is 0.195 at n = 200 where the sum alone is 0.08 and the greatest
+  alone 0.10: two passes, which is what trees for the one and slots in order for the
+  other would be, are no better than that.
 - **Lambdas of any width** (2026-12-02). A plan took eight words: a lambda's captured
   numbers and the leaves of its arguments, the parameters of every plan's function in
   a loop's IR and the size of plan.c's tables. Past that a fold or a reduction of
@@ -511,8 +536,7 @@ planner's three arguments, tuples, the rest of the child space under the JIT).
   words.
 - **Inside a child space** (L5). A walk with results both from the child space and
   from the root is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
-  a fold, within segments, is in blocks or generic. A long segment's reduction costs about twice a flat reduce (its trees are
-  in memory). Short segments whose lengths differ go a parent at a time (those of one
+  a fold, within segments, is in blocks or generic. Short segments whose lengths differ go a parent at a time (those of one
   length are taken together: `Loop.Across`). Without the JIT a fold
   of segments into a tuple goes a parent at a time, and is the generic path's when the
   segments have holes.
