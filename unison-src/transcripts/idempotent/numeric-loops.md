@@ -1678,7 +1678,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20)]
+> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300)]
 ```
 
 ``` ucm :added-by-ucm
@@ -1686,7 +1686,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20)]
+    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300)]
           ⧩
           Right []
 ```
@@ -1699,7 +1699,10 @@ row). Then a block of them is done in strips, sixteen parents of each row before
 sixteen along, so that a strip's reads stay in the cache; a row whose length isn't a
 multiple of sixteen ends with its last sixteen. The order parents are done in changes no
 answer. That is for rows whose parents read more between them than the first level cache
-holds. Against a loop written out over `read`: rows shorter and longer than sixteen and
+holds. When the segments are long as well (256 slots and up), a strip is done a
+stretch of 128 slots at a time, every row through one stretch before the next, a row's
+accumulators kept in between; the products above whose rows are 64 and 70 parents of 260
+and 300 slots go that way, as do the longer segments here. Against a loop written out over `read`: rows shorter and longer than sixteen and
 not multiples of it, more parents than one block holds, collected and written (to a fresh
 array, and to the array the loop reads, which sees its old values throughout), a
 reduction of the results, and a read past the end in each row's last parent, which fails

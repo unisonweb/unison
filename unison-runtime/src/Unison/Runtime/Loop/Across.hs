@@ -31,13 +31,17 @@ module Unison.Runtime.Loop.Across
   )
 where
 
+import Control.Monad (when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intercalate, nub, nubBy)
 import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (mutableByteArrayContents)
 import Data.Text qualified as T
-import Foreign.ForeignPtr (mallocForeignPtrArray, withForeignPtr)
+import Data.Word (Word64)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.Storable (peekElemOff)
+import GHC.ForeignPtr (mallocForeignPtrAlignedBytes)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (ptrToWordPtr)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), Src (..), W (..), maxArrays, storeV)
@@ -79,38 +83,65 @@ probeAcross f = (== 1) <$> runNested f 0 (-1)
 -- done. The last strip of a row whose length isn't a multiple of sixteen
 -- is its last sixteen parents, some for the second time.
 --
+-- When the segments are long, a strip's reads are still too many for the
+-- cache: then each strip is done a stretch of the segments at a time,
+-- every row of the block through one stretch before any goes on to the
+-- next. A row's accumulators are kept between its stretches (a fold's
+-- one, a reduction's eight: a stretch ends where a reduction's trees are
+-- whole), so each parent's own order is as it was.
+--
 -- A block's length is the caller's; when the caller needs the number done
 -- to be a multiple of 128 (a reduction or a scan of the results goes by
 -- such blocks) the rows taken are fewer, to make it so.
 runAcross :: Nested -> Bool -> IO (Int -> Int -> IO Int)
 runAcross f free = do
-  -- the rows' length (0: none; -1: not looked for yet) and a parent that
-  -- starts a row
+  -- the rows' length (0: none; -1: not looked for yet), a parent that
+  -- starts a row, the segments' length, and the vectors a row keeps
+  -- between stretches
   rowLen <- newIORef (-1 :: Int)
   rowAt <- newIORef (0 :: Int)
-  ctl <- mallocForeignPtrArray 5
+  segLen <- newIORef (0 :: Int)
+  rowKeeps <- newIORef (0 :: Int)
+  kept <- newIORef Nothing
+  ctl <- mallocForeignPtrArray 9 :: IO (ForeignPtr Int64)
   let ask ws m = withForeignPtr ctl \c -> do
-        pokeArray c (map fromIntegral ws :: [Int64])
+        pokeArray c (map fromIntegral ws)
         runNested f (fromIntegral (ptrToWordPtr c)) m
+      -- room for so many rows' accumulators
+      keeps rows vecs = do
+        let bytes = max 64 (rows * vecs * 64)
+        readIORef kept >>= \case
+          Just (fp, cap) | cap >= bytes -> pure fp
+          _ -> do
+            fp <- mallocForeignPtrAlignedBytes bytes 64 :: IO (ForeignPtr Word64)
+            fp <$ writeIORef kept (Just (fp, bytes))
       strips base rows r = do
-        let go =
-              ask' >>= \case
-                0 -> go
-                1 -> pure (rows * r)
-                -2 -> writeIORef rowLen 0 >> runNested f base (rows * r)
-                _ -> pure (-1)
-            -- (the loop keeps its place in the block's words)
-            ask' = withForeignPtr ctl \c -> runNested f (fromIntegral (ptrToWordPtr c)) (-2)
-        withForeignPtr ctl \c -> pokeArray c (map fromIntegral [base, r, rows, 0, 0] :: [Int64])
-        go
+        len <- readIORef segLen
+        vecs <- readIORef rowKeeps
+        let stretch = if len >= stretchFrom then stretchSlots else 0
+        st <- keeps (if stretch > 0 then rows else 0) vecs
+        withForeignPtr st \sp -> do
+          let go =
+                -- (the loop keeps its place in the block's words)
+                withForeignPtr ctl (\c -> runNested f (fromIntegral (ptrToWordPtr c)) (-2)) >>= \case
+                  0 -> go
+                  1 -> pure (rows * r)
+                  -2 -> writeIORef rowLen 0 >> runNested f base (rows * r)
+                  _ -> pure (-1)
+          withForeignPtr ctl \c -> pokeArray c (map fromIntegral [base, r, rows, 0, 0, 0, stretch, len, fromIntegral (ptrToWordPtr sp)])
+          go
   pure \base m -> do
     r0 <- readIORef rowLen
     r <-
       if r0 >= 0 || m < 32
         then pure r0
         else do
-          found <- ask [base, min m 65536] (-3)
+          found <- ask [base, min m 65536, 0, 0] (-3)
           let r' = if found >= 16 then found else 0
+          when (r' > 0) do
+            withForeignPtr ctl \c -> do
+              writeIORef segLen . fromIntegral =<< peekElemOff c 2
+              writeIORef rowKeeps . fromIntegral =<< peekElemOff c 3
           writeIORef rowLen r'
           writeIORef rowAt base
           pure r'
@@ -139,6 +170,14 @@ data Md = Md {vecM :: Bool, fastM :: Bool, ctl :: String, pre :: String, lane0 :
 -- with gathers; one parent; and the probe's eight.
 mW :: [Md]
 mW = [Md True True "w" ("w" ++ show u) (8 * u) | u <- [0 .. wide - 1]]
+
+-- | Segments this long are done a stretch of so many slots at a time
+-- ('runAcross'): a strip's part of a stretch is then in the first level
+-- cache whatever the segments' length. A multiple of 128, where a
+-- reduction's trees are whole.
+stretchFrom, stretchSlots :: Int
+stretchFrom = 256
+stretchSlots = 128
 
 -- | The child slots under a row of parents from which a block is taken
 -- in strips ('runAcross'): the first level cache's worth of words.
@@ -675,6 +714,47 @@ fuseAcross descs exports
         -- f a b by reduction i's function
         rf md i ncaps name a b = call md i 1 ncaps name [a, b]
 
+        -- what a wide group keeps of each row of parents between two
+        -- stretches of its segments (a block in strips whose segments are
+        -- long: 'runAcross'): a fold's accumulator, a reduction's eight
+        -- (its trees are whole at a multiple of 128 slots). In vectors of
+        -- eight words, each copy's and node's place in a row's.
+        stPlaces =
+          let items = [((pre md, i), case d of DReduceLeaf {} -> 8; _ -> 1 :: Int) | md <- mW, (i, d) <- idescs, isRed d]
+           in zip (map fst items) (scanl (+) 0 (map snd items))
+        rowVecs = sum [case d of DReduceLeaf {} -> 8; _ -> 1 :: Int | _ <- mW, (_, d) <- idescs, isRed d]
+        stPtr md i o name = "  " ++ name ++ " = getelementptr i8, ptr %wstate, i64 " ++ show (64 * (o + fromMaybe 0 (lookup (pre md, i) stPlaces)))
+        -- (a reduction's are the call's own while it runs, so that the
+        -- compiler knows nothing else is there: copied out and back)
+        accCopy md i out =
+          concat
+            [ let a = rmem md i ("c" ++ (if out then "o" else "i") ++ show lane)
+               in [ slotP md i "acc" 8 (a ++ "a") (show lane),
+                    stPtr md i lane (a ++ "s")
+                  ]
+                    ++ ( if out
+                           then [ld md (a ++ "v") (a ++ "a"), st md (a ++ "v") (a ++ "s")]
+                           else [ld md (a ++ "v") (a ++ "s"), st md (a ++ "v") (a ++ "a")]
+                       )
+            | lane <- [0 .. 7 :: Int]
+            ]
+        -- a fold's accumulator kept, and taken up again
+        foldKeep md (i, d) = case d of
+          DFoldLeaf {} ->
+            let pp = "%" ++ pre md ++ "ak" ++ show i
+             in [stPtr md i 0 pp, "  store " ++ tyOf md ++ " %" ++ pre md ++ "a" ++ show i ++ ", ptr " ++ pp ++ ", align 64"]
+          DReduceLeaf {} -> accCopy md i True
+          _ -> []
+        foldTake md (i, d) = case d of
+          DFoldLeaf {} ->
+            let pp = "%" ++ pre md ++ "at" ++ show i
+             in [stPtr md i 0 pp, "  %" ++ pre md ++ "as" ++ show i ++ " = load " ++ tyOf md ++ ", ptr " ++ pp ++ ", align 64"]
+          DReduceLeaf {} -> accCopy md i False
+          _ -> []
+        foldFirst md (i, d) = case d of
+          DFoldLeaf {} -> ["  %" ++ pre md ++ "ai" ++ show i ++ " = phi " ++ tyOf md ++ " [ " ++ tw md i 0 ++ ", %winit ], [ %" ++ pre md ++ "as" ++ show i ++ ", %wtake ]"]
+          _ -> []
+
         redInit md (i, d) = case d of
           DReduceLeaf {} ->
             concat
@@ -788,7 +868,8 @@ fuseAcross descs exports
         foldPhi md (i, d) = case d of
           DFoldLeaf {} ->
             let p = pre md
-             in ["  %" ++ p ++ "a" ++ show i ++ " = phi " ++ tyOf md ++ " [ " ++ tw md i 0 ++ ", %" ++ ctl md ++ "ph ], [ %" ++ p ++ "an" ++ show i ++ ", %" ++ ctl md ++ "klast ]"]
+                first = if ctl md == "w" then "%" ++ p ++ "ai" ++ show i else tw md i 0
+             in ["  %" ++ p ++ "a" ++ show i ++ " = phi " ++ tyOf md ++ " [ " ++ first ++ ", %" ++ ctl md ++ "ph ], [ %" ++ p ++ "an" ++ show i ++ ", %" ++ ctl md ++ "klast ]"]
           _ -> []
 
         exportIR :: Md -> Int -> Export -> [String]
@@ -889,18 +970,42 @@ fuseAcross descs exports
               anyReduce = or [True | (_, DReduceLeaf {}) <- idescs]
               rs = [(i, d) | (i, d) <- idescs, isRed d]
               each f = concatMap f mds
+              wideG = g == "w"
            in ["  " ++ v "k8" ++ " = and i64 " ++ v "len" ++ ", -8"]
-                ++ each (\md -> concatMap (redInit md) rs)
-                ++ [ "  br label %" ++ l "ph",
-                     l "ph" ++ ":",
-                     "  br label %" ++ l "kl",
+                ++ ( if wideG
+                       then
+                         -- the slots this call does of the segments: all,
+                         -- or the next stretch, from where the last ended
+                         [ "  %wks0 = add i64 %k0, %K",
+                           "  %wks1 = icmp ult i64 %wks0, %wlen",
+                           "  %wksm = select i1 %wks1, i64 %wks0, i64 %wlen",
+                           "  %wkstop = select i1 %chunked, i64 %wksm, i64 %wlen",
+                           "  %wnotlast = icmp ult i64 %wkstop, %wlen",
+                           -- (the last whole vector is the last stretch's)
+                           "  %wk8x = select i1 %wnotlast, i64 -1, i64 %wk8",
+                           "  %wk0is0 = icmp eq i64 %k0, 0",
+                           "  br i1 %wk0is0, label %winit, label %wtake",
+                           "wtake:"
+                         ]
+                           ++ each (\md -> concatMap (foldTake md) rs)
+                           ++ ["  br label %wph", "winit:"]
+                           ++ each (\md -> concatMap (redInit md) rs)
+                           ++ ["  br label %wph", "wph:"]
+                           ++ each (\md -> concatMap (foldFirst md) rs)
+                       else
+                         each (\md -> concatMap (redInit md) rs)
+                           ++ [ "  br label %" ++ l "ph",
+                                l "ph" ++ ":"
+                              ]
+                   )
+                ++ [ "  br label %" ++ l "kl",
                      l "kl" ++ ":",
-                     "  " ++ v "k" ++ " = phi i64 [ 0, %" ++ l "ph" ++ " ], [ " ++ v "k1" ++ ", %" ++ l "klast" ++ " ]"
+                     "  " ++ v "k" ++ " = phi i64 [ " ++ (if wideG then "%k0" else "0") ++ ", %" ++ l "ph" ++ " ], [ " ++ v "k1" ++ ", %" ++ l "klast" ++ " ]"
                    ]
                 ++ each (\md -> concatMap (foldPhi md) rs)
                 ++ ( if anyReduce
                        then
-                         [ "  " ++ v "atend" ++ " = icmp eq i64 " ++ v "k" ++ ", " ++ v "k8",
+                         [ "  " ++ v "atend" ++ " = icmp eq i64 " ++ v "k" ++ ", " ++ (if wideG then "%wk8x" else v "k8"),
                            "  br i1 " ++ v "atend" ++ ", label %" ++ l "fin" ++ ", label %" ++ l "kc",
                            l "fin" ++ ":"
                          ]
@@ -909,7 +1014,7 @@ fuseAcross descs exports
                        else ["  br label %" ++ l "kc"]
                    )
                 ++ [ l "kc" ++ ":",
-                     "  " ++ v "kend" ++ " = icmp uge i64 " ++ v "k" ++ ", " ++ v "len",
+                     "  " ++ v "kend" ++ " = icmp uge i64 " ++ v "k" ++ ", " ++ (if wideG then "%wkstop" else v "len"),
                      "  br i1 " ++ v "kend" ++ ", label %" ++ l "after" ++ ", label %" ++ l "kb",
                      l "kb" ++ ":"
                    ]
@@ -922,6 +1027,15 @@ fuseAcross descs exports
                      "  br label %" ++ l "kl",
                      l "after" ++ ":"
                    ]
+                ++ ( if wideG
+                       then
+                         -- a stretch that isn't the last: the accumulators
+                         -- kept, nothing stored
+                         ["  br i1 %wnotlast, label %wkeep, label %wlast", "wkeep:"]
+                           ++ each (\md -> concatMap (foldKeep md) rs)
+                           ++ ["  br label %wdone", "wlast:"]
+                       else []
+                   )
                 ++ each (\md -> concatMap (redValue md) rs ++ roots firstRed n md ++ concat (zipWith (exportIR md) [0 ..] exports))
 
         -- the probe: the first eight parents' nodes and the child
@@ -1023,6 +1137,12 @@ fuseAcross descs exports
                          "  %ybig = icmp uge i64 %yfoot, " ++ show stripSlots,
                          "  %yper = and i1 " ++ fst back ++ ", %ybig",
                          "  %yres = select i1 %yper, i64 %yp, i64 0",
+                         -- the segments' length, and what a row keeps
+                         -- between stretches (in vectors)
+                         "  %ylenp = getelementptr i64, ptr %ycb, i64 2",
+                         "  store i64 %ylen, ptr %ylenp",
+                         "  %yrvp = getelementptr i64, ptr %ycb, i64 3",
+                         "  store i64 " ++ show rowVecs ++ ", ptr %yrvp",
                          "  ret i64 %yres",
                          "ynone:",
                          "  ret i64 0"
@@ -1092,6 +1212,17 @@ fuseAcross descs exports
                  "  %cbc = load i64, ptr %cbcp",
                  "  %cbrp = getelementptr i64, ptr %cbp, i64 4",
                  "  %cbr = load i64, ptr %cbrp",
+                 -- the stretch of the segments it was in, how long a
+                 -- stretch is (0: the whole segment), the segments'
+                 -- length, and where the rows' accumulators are kept
+                 "  %cbk0p = getelementptr i64, ptr %cbp, i64 5",
+                 "  %cbk0 = load i64, ptr %cbk0p",
+                 "  %cbKp = getelementptr i64, ptr %cbp, i64 6",
+                 "  %cbK = load i64, ptr %cbKp",
+                 "  %cbLp = getelementptr i64, ptr %cbp, i64 7",
+                 "  %cbL = load i64, ptr %cbLp",
+                 "  %cbstp = getelementptr i64, ptr %cbp, i64 8",
+                 "  %cbst = load ptr, ptr %cbstp",
                  "  br label %pstart",
                  "plain:",
                  "  br label %pstart",
@@ -1103,10 +1234,16 @@ fuseAcross descs exports
                  "  %c0 = phi i64 [ 0, %plain ], [ %cbc, %tin ]",
                  "  %r0 = phi i64 [ 0, %plain ], [ %cbr, %tin ]",
                  "  %tiled = phi i1 [ false, %plain ], [ true, %tin ]",
+                 "  %k00 = phi i64 [ 0, %plain ], [ %cbk0, %tin ]",
+                 "  %K = phi i64 [ 0, %plain ], [ %cbK, %tin ]",
+                 "  %L = phi i64 [ 0, %plain ], [ %cbL, %tin ]",
+                 "  %state = phi ptr [ null, %plain ], [ %cbst, %tin ]",
+                 "  %chunked = icmp ne i64 %K, 0",
                  "  br label %ploop",
                  "ploop:",
                  "  %c = phi i64 [ %c0, %pstart ], [ %cw, %wdone ], [ %iu, %udone ], [ %iv, %vdone ], [ %is, %sdone ]",
                  "  %r = phi i64 [ %r0, %pstart ], [ %rw, %wdone ], [ 0, %udone ], [ 0, %vdone ], [ 0, %sdone ]",
+                 "  %k0 = phi i64 [ %k00, %pstart ], [ %k0w, %wdone ], [ 0, %udone ], [ 0, %vdone ], [ 0, %sdone ]",
                  "  %used = phi i64 [ 0, %pstart ], [ %usedw, %wdone ], [ %usedu, %udone ], [ %usedv, %vdone ], [ %useds, %sdone ]",
                  "  %pend = icmp sge i64 %c, %R",
                  "  br i1 %pend, label %done, label %pchk",
@@ -1128,6 +1265,8 @@ fuseAcross descs exports
                  "  store i64 %c, ptr %tecp",
                  "  %terp = getelementptr i64, ptr %tep, i64 4",
                  "  store i64 %r, ptr %terp",
+                 "  %tekp = getelementptr i64, ptr %tep, i64 5",
+                 "  store i64 %k0, ptr %tekp",
                  "  ret i64 0",
                  "pearly:",
                  "  ret i64 %c",
@@ -1135,6 +1274,8 @@ fuseAcross descs exports
                  "  %ri = mul i64 %r, %R",
                  "  %i = add i64 %ri, %c",
                  "  %rem = sub i64 %R, %c",
+                 "  %strow = mul i64 %r, " ++ show (64 * rowVecs) ++ "",
+                 "  %wstate = getelementptr i8, ptr %state, i64 %strow",
                  "  %can32 = icmp sge i64 %rem, " ++ show (8 * wide),
                  "  %a32 = and i64 %c, " ++ show (8 * wide - 1),
                  "  %a320 = icmp eq i64 %a32, 0",
@@ -1154,7 +1295,15 @@ fuseAcross descs exports
                      ["wgrp:"]
                        ++ before mW
                        ++ sameLen mW
-                       ++ ["  br i1 %wsame, label %wset, label %wfb", "wset:"]
+                       -- (a block in stretches was told the length)
+                       ++ [ "  br i1 %wsame, label %wset0, label %wfb",
+                            "wset0:",
+                            "  %wlen0 = icmp eq i64 %wlen, %L",
+                            "  %wunch = xor i1 %chunked, true",
+                            "  %wlenok = or i1 %wlen0, %wunch",
+                            "  br i1 %wlenok, label %wset, label %wfb",
+                            "wset:"
+                          ]
                        ++ setups mW
                        ++ ["  br i1 %wpat, label %wrun, label %wfb", "wrun:"]
                        ++ segments mW
@@ -1175,8 +1324,18 @@ fuseAcross descs exports
                  "  %cl = and i1 %cl0, %tiled",
                  "  %clast = sub i64 %R, " ++ show (8 * wide),
                  "  %cn1 = select i1 %cl, i64 %clast, i64 %cn",
-                 "  %cw = select i1 %rlast, i64 %cn1, i64 %c",
-                 "  %wslots = mul i64 " ++ (if fastOk then "%wlen" else "0") ++ ", " ++ show (8 * wide),
+                 -- (after the last row the next stretch of the same
+                 -- strip, if there is one)
+                 "  %k0n = add i64 %k0, %K",
+                 "  %morek0 = icmp ult i64 %k0n, %L",
+                 "  %morek = and i1 %morek0, %chunked",
+                 "  %nomore = xor i1 %morek, true",
+                 "  %adv = and i1 %rlast, %nomore",
+                 "  %cw = select i1 %adv, i64 %cn1, i64 %c",
+                 "  %kn = select i1 %morek, i64 %k0n, i64 0",
+                 "  %k0w = select i1 %rlast, i64 %kn, i64 %k0",
+                 "  %wdid = sub i64 " ++ (if fastOk then "%wkstop" else "0") ++ ", %k0",
+                 "  %wslots = mul i64 %wdid, " ++ show (8 * wide),
                  "  %usedw = add i64 %used, %wslots",
                  "  br label %ploop",
                  "p8:",
