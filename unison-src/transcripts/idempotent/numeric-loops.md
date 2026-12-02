@@ -1319,6 +1319,124 @@ scratch/main> update
           Right []
 ```
 
+## Folds carried by one operation
+
+Without the JIT, a word of a `fold`'s or `scanLeft`'s accumulator that goes through one
+operation with a value the accumulator isn't in (`s + x * x`) has that value worked out
+for each block as a map is, and is then carried through the block in order by a loop for
+the operation; so are `acc * c + t` and a comparison that chooses between the accumulator
+and the value (a least or greatest). Words that don't read each other each have their
+own. The answers are the fold's, to the bit, in every mode. Against the models, at
+lengths on both sides of the blocks and over loops with holes: each form with its
+operands both ways round, on Nats, Ints and Floats (a NaN among them); captured numbers;
+elements that are pairs; tuples of several such words beside one that isn't; the same as
+`scanLeft`; and the forms that are not carried (the accumulator through two operations,
+or twice in one).
+
+``` unison :hide
+carried : Nat -> Boolean
+carried n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000 + 1) (List.range 0 n)
+  fs = List.map (i -> if Nat.eq i 300 then 0.0 Float./ 0.0 else Nat.toFloat (Nat.mod (i * 7919 + n) 1000) Float./ 7.0 Float.- 60.0) (List.range 0 n)
+  is = List.map (i -> Nat.toInt (Nat.mod (i * 7919 + n) 1000) Int.- +500) (List.range 0 n)
+  src = Loop.fromArray (nats xs) 0 n
+  fsrc = Loop.fromArray (floats fs) 0 n
+  isrc = Loop.fromArray (ints is) 0 n
+  keep x = Nat.neq (Nat.mod x 3) 0
+  kept = List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] xs
+  fkeep x = Float.gt x 3.0
+  fkept = List.foldLeft (acc x -> if fkeep x then acc :+ x else acc) [] fs
+  c = n + 3
+  k = 1.5
+  bits = Float.toRepresentation
+  running z f ys = at2 (List.foldLeft (acc y -> match acc with (s, out) -> (f s y, out :+ f s y)) (z, []) ys)
+  scans l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  -- a fold and a scanLeft of Nats (or of tuples of them) against the lists'
+  nat l ys f z =
+    (Loop.run (Loop.fold z f l) Universal.== List.foldLeft f z ys)
+      && (scans (Loop.scanLeft z f l) Universal.== running z f ys)
+  -- of Floats, by their bits
+  flt l ys f z =
+    (bits (Loop.run (Loop.fold z f l)) Universal.== bits (List.foldLeft f z ys))
+      && (List.map bits (scans (Loop.scanLeft z f l)) Universal.== List.map bits (running z f ys))
+  both f z = nat src xs f z && nat (Loop.filter keep src) kept f z
+  fboth f z = flt fsrc fs f z && flt (Loop.filter fkeep fsrc) fkept f z
+  pairs = Loop.zipWith (x j -> (x, j)) src (Loop.index src)
+  mpairs = List.map (j -> (List.at! j xs, j)) (List.range 0 n)
+  -- several words, each carried, beside one that reads another
+  many = cases (s, lo, h, d), x -> (s + x * x, if Nat.lt x lo then x else lo, h * 31 + x, mix d (s + x))
+  fmany = cases (s, hi), x -> (s Float.+ x Float.* x, if Float.gt x hi then x else hi)
+  fmanyOk = match (Loop.run (Loop.fold (0.0, -1000.0) fmany fsrc), List.foldLeft fmany (0.0, -1000.0) fs) with
+    ((a, b), (a', b')) -> (bits a Universal.== bits a') && (bits b Universal.== bits b')
+  fboth (s x -> s Float.+ x Float.* x) 0.5
+    && fboth (s x -> x Float.* x Float.+ s) 0.5
+    && fboth (Float.+) 0.5
+    && fboth (s x -> s Float.- x) 0.5
+    && fboth (s x -> x Float.- s) 0.5
+    && fboth (s x -> s Float.* (x Float./ 100.0)) 1.5
+    && fboth (s x -> (x Float./ 100.0) Float./ (s Float.+ 2.0)) 1.5
+    && fboth (s x -> s Float./ (Float.abs x Float.+ 1.0)) 1.5
+    && fboth (s x -> Float.max s (x Float.* k)) 0.5
+    && fboth (s x -> Float.min (x Float.* k) s) 0.5
+    && fboth (s x -> s Float.* k Float.+ x) 0.5
+    && fboth (s x -> k Float.* s Float.+ x) 0.5
+    && fboth (s x -> x Float.+ s Float.* 0.5) 0.5
+    && fboth (s x -> x Float.* x Float.+ 0.25 Float.* s) 0.5
+    && fboth (m x -> if Float.gt x m then x else m) 0.5
+    && fboth (m x -> if Float.lt m x then x else m) 0.5
+    && fboth (m x -> if Float.lteq m x then m else x) 0.5
+    && fboth (m x -> if Float.gteq x m then m else x) 0.5
+    && fboth (m x -> if Float.lt (x Float.* k) m then x Float.* k else m) 0.5
+    && both (h x -> h * 31 + x) 7
+    && both (h x -> x + 31 * h) 7
+    && both (h x -> c * h + (x + c)) 7
+    && both (h x -> h * 31 + h) 7
+    && both (h x -> (h + x) * 31) 7
+    && both (s x -> s + x * x) 5
+    && both (s x -> x * c + s) 5
+    && both (s x -> s * x) 5
+    && both (s x -> Nat.drop s x) 100000
+    && both (s x -> Nat.drop x s) 5
+    && both (s x -> Nat.xor s (x * c)) 5
+    && both (s x -> Nat.and (Nat.or s x) 1023) 5
+    && both (s x -> s Nat./ x + x) 1000000
+    && both (s x -> Nat.mod (s + 1000) x) 5
+    && both (s x -> Nat.mod x (s + 1)) 5
+    && both (m x -> if Nat.lt x m then x else m) 5000
+    && both (m x -> if Nat.gt x m then x else m) 5
+    && both (m x -> if Nat.lteq m x then m else x) 5000
+    && both (m x -> if Nat.gteq m (x * 3) then m else x * 3) 5
+    && both (m x -> if Nat.eq m x then m else x) 5
+    && both (m x -> if Nat.lt x m then m else m) 5
+    && nat isrc is (m x -> if Int.lt x m then x else m) +5
+    && nat isrc is (m x -> if Int.gt x m then x else m) -5
+    && nat isrc is (s x -> s Int.- x) +5
+    && nat isrc is (s x -> x Int.* x Int.- s) +5
+    && nat pairs mpairs (cases s, (x, j) -> s + x * j) 5
+    && nat pairs mpairs (cases (s, m), (x, j) -> (s + x * j, if Nat.lt m j then j else m)) (5, 0)
+    && both many (0, 5000, 7, 1)
+    && fmanyOk
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 9000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 9000]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

@@ -10,9 +10,7 @@
 // returning 0: a division by zero, a shift too far) ends the run at the
 // start of its block, and the generic loop does the rest.
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "common.h"
 
 #define BLOCK 1024
 
@@ -39,8 +37,6 @@ typedef void (*zip3_t)(uint8_t *, int64_t, const uint8_t *, int64_t, const uint8
                        int64_t);
 typedef void (*kzip3_t)(uint8_t *, int64_t, double, const uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
 
-static inline double asd(uint64_t w) { double d; memcpy(&d, &w, 8); return d; }
-
 // A value during a block: a slice of an array (arr is the byte array: the
 // header word, then the elements), or a number.
 typedef struct {
@@ -60,6 +56,10 @@ typedef struct {
   uint8_t *mem;
   uint8_t *bcast[3 * 64 + 3];
   uint64_t bval[3 * 64 + 3];
+  // each step's operation on single words (scalar_run), once worked out
+  // for the plan this scratch is with: 0 not yet, 1 ready, -1 not all known
+  int sready;
+  uint8_t sop[64];
 } scratch;
 
 #define ARR_BYTES ((BLOCK + 1) * 8)
@@ -71,10 +71,16 @@ void *unison_numeric_plan_scratch(int64_t nsteps) {
   scratch *s = malloc(sizeof(scratch));
   if (!s) return NULL;
   s->nsteps = (int)nsteps;
+  s->sready = 0;
   memset(s->bcast, 0, sizeof s->bcast);
   s->mem = malloc((size_t)nsteps * ARR_BYTES + 4 * 16);
   if (!s->mem) { free(s); return NULL; }
   return s;
+}
+
+// A scratch about to be used with another plan.
+void unison_numeric_plan_scratch_reset(void *p) {
+  if (p) ((scratch *)p)->sready = 0;
 }
 
 void unison_numeric_plan_scratch_free(void *p) {
@@ -102,11 +108,6 @@ static uint8_t *broadcast(scratch *s, int b, uint64_t w) {
 static void fill_words(uint8_t *arr, int64_t off, uint64_t w, int64_t n) {
   uint64_t *o = (uint64_t *)(arr + 8) + off;
   for (int64_t i = 0; i < n; i++) o[i] = w;
-}
-
-static inline void put_bit(uint64_t *words, int64_t pos, int b) {
-  uint64_t m = 1ull << (pos & 63);
-  if (b) words[pos >> 6] |= m; else words[pos >> 6] &= ~m;
 }
 
 static inline int get_bit(const uint64_t *words, int64_t pos) { return (words[pos >> 6] >> (pos & 63)) & 1; }
@@ -318,11 +319,118 @@ int64_t unison_numeric_run_plan8(const int64_t *plan, void *sc, uint8_t *dst, in
   return run_plan_n(plan, sc, dst, doff, argArr, offs, ws, vecmask, n);
 }
 
+// ---------------------------------------------------------------------------
+// A plan on single words: each step by its operation's expression (ops.h,
+// the kernels' own), with no kernel called. What runs a plan once per
+// element: the serial folds, and the ends of reductions and scans.
+
+const char *unison_numeric_op_of(void *kernel);
+
+#define SOP_E(name, ...) SOP_##name,
+enum {
+  SOP_none = 0,
+  F64_OPS(SOP_E) U64_OPS(SOP_E) CHK_OPS(SOP_E) MAP1_VEC_OPS(SOP_E) MAP1_LIBM_OPS(SOP_E) CMP_OPS(SOP_E)
+  SOP_fma, SOP_not, SOP_select
+};
+#undef SOP_E
+#define SOP_N(name, ...) {SOP_##name, #name},
+static const struct { int op; const char *name; } sop_names[] = {
+    F64_OPS(SOP_N) U64_OPS(SOP_N) CHK_OPS(SOP_N) MAP1_VEC_OPS(SOP_N) MAP1_LIBM_OPS(SOP_N) CMP_OPS(SOP_N)
+    {SOP_fma, "fma"}, {SOP_not, "not"},
+};
+#undef SOP_N
+
+static int sop_of_kernel(void *kernel) {
+  const char *name = kernel ? unison_numeric_op_of(kernel) : NULL;
+  if (!name) return SOP_none;
+  for (size_t i = 0; i < sizeof sop_names / sizeof sop_names[0]; i++)
+    if (strcmp(name, sop_names[i].name) == 0) return sop_names[i].op;
+  return SOP_none;
+}
+
+static int sop_of_step(const int64_t *st) {
+  if (st[0] == SELECT) return SOP_select;
+  int op = sop_of_kernel((void *)(intptr_t)st[1]);
+  return op ? op : sop_of_kernel((void *)(intptr_t)st[2]);
+}
+
+// The operation on words (a Boolean the word 0 or 1). 0 if it fails.
+static inline int sop_eval(int op, uint64_t a, uint64_t b, uint64_t c, uint64_t *r) {
+  switch (op) {
+#define SOP_F(name, expr) case SOP_##name: { double x = asd(a), y = asd(b); *r = asw(expr); return 1; }
+    F64_OPS(SOP_F)
+#undef SOP_F
+#define SOP_U(name, expr) case SOP_##name: { uint64_t x = a, y = b; *r = (expr); return 1; }
+    U64_OPS(SOP_U)
+#undef SOP_U
+#define SOP_K(name, bad, expr) case SOP_##name: { uint64_t x = a, y = b; (void)x; if (bad) return 0; *r = (expr); return 1; }
+    CHK_OPS(SOP_K)
+#undef SOP_K
+#define SOP_M(name, expr) case SOP_##name: { uint64_t w = a; *r = (expr); return 1; }
+    MAP1_VEC_OPS(SOP_M)
+#undef SOP_M
+#define SOP_L(name, fn) case SOP_##name: *r = asw(fn(asd(a))); return 1;
+    MAP1_LIBM_OPS(SOP_L)
+#undef SOP_L
+#define SOP_C(name, T, expr) case SOP_##name: { T x, y; memcpy(&x, &a, 8); memcpy(&y, &b, 8); *r = (expr) ? 1 : 0; return 1; }
+    CMP_OPS(SOP_C)
+#undef SOP_C
+  case SOP_fma: *r = asw(fma(asd(a), asd(b), asd(c))); return 1;
+  case SOP_not: *r = (a ^ 1) & 1; return 1;
+  case SOP_select: *r = (a & 1) ? b : c; return 1;
+  default: return 0;
+  }
+}
+
+// Whether the plan can run on single words with this scratch (which
+// keeps each step's operation).
+static int scalar_ready(const int64_t *plan, scratch *s) {
+  if (!s) return 0;
+  if (s->sready) return s->sready > 0;
+  int n = (int)plan[0];
+  s->sready = -1;
+  if (n > 64) return 0;
+  for (int k = 0; k < n; k++) {
+    int op = sop_of_step(plan + HDR_WORDS + k * STEP_WORDS);
+    if (!op) return 0;
+    s->sop[k] = (uint8_t)op;
+  }
+  s->sready = 1;
+  return 1;
+}
+
+// The plan on its arguments as words (w: the captured values, then the
+// rest), after scalar_ready. 0 if a step fails.
+static inline int scalar_run(const int64_t *plan, const scratch *s, const uint64_t *w, uint64_t *r) {
+  int n = (int)plan[0];
+  uint64_t v[64];
+  for (int k = 0; k < n; k++) {
+    const int64_t *st = plan + HDR_WORDS + k * STEP_WORDS;
+    int nops = (int)st[4];
+    uint64_t o[3] = {0, 0, 0};
+    for (int i = 0; i < nops; i++) {
+      int64_t c = st[5 + 2 * i], x = st[6 + 2 * i];
+      o[i] = c == ARG ? w[x] : c == CONST ? (uint64_t)x : v[x];
+    }
+    if (!sop_eval(s->sop[k], o[0], o[1], o[2], &v[k])) return 0;
+  }
+  int64_t c = plan[1], x = plan[2];
+  uint64_t res = c == ARG ? w[x] : c == CONST ? (uint64_t)x : v[x];
+  *r = plan[3] ? (res & 1) : res;
+  return 1;
+}
+
 // The plan on one element of each of nargs words, after the captured
 // values: the result in *r. 0 if a step refused, or there are too many.
 static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int ncaps, const uint64_t *xs, int nargs,
                        uint64_t *r) {
   if (ncaps + nargs > MAXARGS) return 0;
+  if (scalar_ready(plan, sc)) {
+    uint64_t a[MAXARGS];
+    for (int i = 0; i < ncaps; i++) a[i] = caps[i];
+    for (int i = 0; i < nargs; i++) a[ncaps + i] = xs[i];
+    return scalar_run(plan, sc, a, r);
+  }
   uint64_t cell[MAXARGS][2], o[2] = {0, 0}, w[MAXARGS];
   uint8_t *arr[MAXARGS];
   int64_t off[MAXARGS], mask = 0;
@@ -383,6 +491,13 @@ static uint8_t *new_arr(int64_t n) {
 
 // f x y on one element each, through the plan; 0 if it refused.
 static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
+  if (L->ncaps <= MAXARGS - 2 && scalar_ready(L->plan, L->sc)) {
+    uint64_t w[MAXARGS];
+    for (int i = 0; i < L->ncaps; i++) w[i] = L->caps[i];
+    w[L->ncaps] = x;
+    w[L->ncaps + 1] = y;
+    return scalar_run(L->plan, L->sc, w, r);
+  }
   uint64_t a[2] = {0, x}, b[2] = {0, y}, o[2] = {0, 0};
   if (run2(L, (uint8_t *)o, 0, (uint8_t *)a, 0, (uint8_t *)b, 0, 1) != 1) return 0;
   *r = o[1];
@@ -430,8 +545,6 @@ static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, i
 
 // Whether the plan is x y -> x + y: 1 for Float.+, 2 for Nat.+ or Int.+,
 // else 0. Their rounds have loops of their own, the same order on 8 lanes.
-const char *unison_numeric_op_of(void *kernel);
-
 static int sum_plan(const int64_t *plan, int ncaps) {
   if (plan[0] != 1 || plan[1] != STEP || plan[2] != 0) return 0;
   const int64_t *st = plan + HDR_WORDS;
@@ -616,6 +729,110 @@ void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t 
     uint64_t y = b ? ((const uint64_t *)(b + 8))[i] : ~0ull;
     o[i] = x & y;
   }
+}
+
+// A fold's carried step over a block, the accumulator in a register: from
+// *acc, over the live slots among n, with the other operand t (an array
+// from toff, or without has_t the number tconst); with outs, each slot's
+// accumulator (scanLeft). The step, by form:
+//   0, 1: acc = op(acc, t), acc = op(t, acc): any binary operation
+//   2 + f: acc = add(mul(acc, cst), t), mul and add both of Floats or both
+//     of words; f's bit 0: acc is mul's first operand, bit 1: the product
+//     is add's first (the order of operands is the lambda's)
+//   6 + f: acc = cmp(..) ? .. : .., a comparison of acc and t choosing one
+//     of them (a least or greatest); f's bit 0: acc is cmp's first
+//     operand, bit 1: acc is chosen when it holds
+// kernel is op's (mul's, cmp's), kernel2 add's. In order, so a Float
+// fold rounds as the fold does. 1, 0 if a step fails, -1 for a step it
+// has no loop for.
+int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t *acc,
+                                        const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
+                                        const uint8_t *mask, int64_t has_mask, int64_t n, int64_t with_outs, uint8_t *outs) {
+  int op = sop_of_kernel(kernel);
+  const uint64_t *tp = has_t ? (const uint64_t *)(t + 8) + toff : NULL;
+  const uint64_t *mk = has_mask ? (const uint64_t *)(mask + 8) : NULL;
+  uint64_t *o = with_outs ? (uint64_t *)(outs + 8) : NULL;
+  uint64_t c = *acc;
+#define SERIAL(...) \
+  do { \
+    for (int64_t i = 0; i < n; i++) { \
+      if (mk && !get_bit(mk, i)) continue; \
+      uint64_t tv = tp ? tp[i] : tconst; \
+      __VA_ARGS__; \
+      if (o) o[i] = c; \
+    } \
+  } while (0)
+  // (the accumulator a, of the operation's type, stays in its register;
+  // tt is the other operand)
+#define SERIAL_T(T, ...) \
+  do { \
+    T a; \
+    memcpy(&a, &c, 8); \
+    for (int64_t i = 0; i < n; i++) { \
+      if (mk && !get_bit(mk, i)) continue; \
+      uint64_t tv = tp ? tp[i] : tconst; \
+      T tt; \
+      memcpy(&tt, &tv, 8); \
+      __VA_ARGS__; \
+      if (o) memcpy(&o[i], &a, 8); \
+    } \
+    memcpy(&c, &a, 8); \
+  } while (0)
+  if (form == 0 || form == 1) {
+    switch (op) {
+#define SER_F(name, expr) \
+  case SOP_##name: \
+    if (form == 0) SERIAL_T(double, { double x = a, y = tt; a = (expr); }); \
+    else SERIAL_T(double, { double x = tt, y = a; a = (expr); }); \
+    break;
+      F64_OPS(SER_F)
+#undef SER_F
+#define SER_U(name, expr) \
+  case SOP_##name: \
+    if (form == 0) SERIAL({ uint64_t x = c, y = tv; c = (expr); }); \
+    else SERIAL({ uint64_t x = tv, y = c; c = (expr); }); \
+    break;
+      U64_OPS(SER_U)
+#undef SER_U
+#define SER_K(name, bad, expr) \
+  case SOP_##name: \
+    if (form == 0) SERIAL({ uint64_t x = c, y = tv; (void)x; if (bad) return 0; c = (expr); }); \
+    else SERIAL({ uint64_t x = tv, y = c; (void)x; if (bad) return 0; c = (expr); }); \
+    break;
+      CHK_OPS(SER_K)
+#undef SER_K
+    default: return -1;
+    }
+  } else if (form >= 2 && form <= 5) {
+    int accFirst = (form - 2) & 1, mulFirst = ((form - 2) >> 1) & 1;
+    int op2 = sop_of_kernel(kernel2);
+    if (op == SOP_mul_u64 && op2 == SOP_add_u64) SERIAL({ c = c * cst + tv; });
+    else if (op == SOP_mul_f64 && op2 == SOP_add_f64) {
+      double k = asd(cst);
+      SERIAL_T(double, {
+        double m = accFirst ? a * k : k * a;
+        a = mulFirst ? m + tt : tt + m;
+      });
+    } else return -1;
+  } else if (form >= 6 && form <= 9) {
+    int accFirst = (form - 6) & 1, accWhen = ((form - 6) >> 1) & 1;
+    switch (op) {
+#define SER_C(name, T, expr) \
+  case SOP_##name: \
+    if (accFirst && accWhen) SERIAL_T(T, { T x = a, y = tt; a = (expr) ? a : tt; }); \
+    else if (accFirst) SERIAL_T(T, { T x = a, y = tt; a = (expr) ? tt : a; }); \
+    else if (accWhen) SERIAL_T(T, { T x = tt, y = a; a = (expr) ? a : tt; }); \
+    else SERIAL_T(T, { T x = tt, y = a; a = (expr) ? tt : a; }); \
+    break;
+      CMP_OPS(SER_C)
+#undef SER_C
+    default: return -1;
+    }
+  } else return -1;
+#undef SERIAL
+#undef SERIAL_T
+  *acc = c;
+  return 1;
 }
 
 // The number of live slots among n (all of them with no mask).

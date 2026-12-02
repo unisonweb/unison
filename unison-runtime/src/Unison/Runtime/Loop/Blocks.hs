@@ -83,7 +83,7 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, kernelScatterWith, map_copy, recognize, scanAddF64, scanAddU64)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.PrimArray.Lambda
-  ( FoldLeaf (..), foldLeaves, passPlan, Arg (..),
+  ( Carried (..), CarriedT (..), runEncoded, FoldLeaf (..), foldLeaves, passPlan, Arg (..),
     Encoded (..),
     Lam (..),
     encodeLam,
@@ -774,12 +774,14 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
     out <- scratch Nats
     acc <- newIORef zw
     fl <- fusedFold l 1
+    pl <- wordStep encode False (isNothing fl) l
     let pass vs _ m = do
           BV xa xo xm <- at vs x
           c <- readIORef acc
-          c' <- case fl of
-            Just loop -> foldFused loop c [BV xa xo xm] m (Just out)
-            Nothing -> fold e c xa xo xm m (Just out)
+          c' <- case (pl, fl) of
+            (Just step, _) -> step c [BV xa xo xm] m (Just out)
+            (_, Just loop) -> foldFused loop c [BV xa xo xm] m (Just out)
+            _ -> fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
     pure (one (mkLeaf pass (iholes (get x)) (Just ztag) False ok idx Nothing False Nothing))
@@ -1417,9 +1419,10 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
     (e, l) <- plannedShaped [AWord, sx] f
     acc <- newIORef zw
     fl <- fusedFold l (length xf)
+    pl <- wordStep encode True (isNothing fl) l
     let step vs _ m = do
           bvs <- mapM (readArray vs) xf
-          foldBlock e fl (peel1 l) acc bvs m
+          foldBlock e fl pl acc bvs m
     pure . Consumer step $
       if parentHole
         then pure (RScalar Nothing)
@@ -1477,18 +1480,28 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
           stepS iv xv m
     pure (Consumer step (pure (RWrite 0 end)))
   CollectBoxed x -> do
-    tag <- maybe refuse pure (itag (get x))
+    -- a value that is a tuple is built from its words
+    tags <- mapM (maybe refuse pure . itag) (leaves x)
+    let sx = shape x
+        xf = map iidx (leaves x)
     out <- newIORef []
     let step vs _ m0 = do
           m <- if childOf x then childCount else pure m0
-          BV xa xo xm <- at vs x
+          bvs <- mapM (readArray vs) xf
+          let xm = case bvs of
+                BV _ _ mk : _ -> mk
+                [] -> Nothing
           forM_ [0 .. m - 1] \i -> do
             ok <- case xm of
               Nothing -> pure True
               Just mk -> P.readBit mk i
-            when ok $ do
-              w <- P.readWord xa (xo + i)
-              modifyIORef' out (Val (fromIntegral w) tag :)
+            when ok $ case (sx, bvs, tags) of
+              (AWord, [BV xa xo _], [tag]) -> do
+                w <- P.readWord xa (xo + i)
+                modifyIORef' out (Val (fromIntegral w) tag :)
+              _ -> do
+                ws <- forM bvs \(BV xa xo _) -> P.readWord xa (xo + i)
+                modifyIORef' out (tupleVal sx (zip ws tags) :)
     pure . Consumer step $ RBoxed . reverse <$> readIORef out
   _ -> refuse
   where
@@ -1534,12 +1547,12 @@ reduceBlocks e zw sel = do
   pure (step, end)
 
 -- | A fold's step over a block: the accumulator on.
-foldBlock :: Encoded -> Maybe FoldLoop -> Maybe FoldLeaf -> IORef Word64 -> [BV] -> Int -> IO ()
+foldBlock :: Encoded -> Maybe FoldLoop -> Maybe LeafStep -> IORef Word64 -> [BV] -> Int -> IO ()
 foldBlock e fl pl acc bvs m = do
   c <- readIORef acc
   writeIORef acc =<< case (pl, fl) of
-    -- a count or a wrapping sum: no step per element
-    (Just _, _) -> peelBlock [pl] [c] bvs m >>= \case [w] -> pure w; _ -> refuse
+    -- a count, a wrapping sum or a carried step: no plan run per element
+    (Just step, _) -> step c bvs m Nothing
     (_, Just loop) -> foldFused loop c bvs m Nothing
     _ -> foldFields e c bvs m
 
@@ -1554,8 +1567,10 @@ foldOver f zw =
       e <- encodeLam l
       fl <- fusedFold l 1
       acc <- newIORef zw
-      let step v mk m = either (\Refused -> False) (const True) <$> try (foldBlock e fl (peel1 l) acc [BV v 0 mk] m)
-      pure (Just (step, readIORef acc, freeEncoded e))
+      made <- newIORef []
+      pl <- wordStep (\l' -> encodeLam l' >>= \e' -> e' <$ modifyIORef made (e' :)) True (isNothing fl) l
+      let step v mk m = either (\Refused -> False) (const True) <$> try (foldBlock e fl pl acc [BV v 0 mk] m)
+      pure (Just (step, readIORef acc, freeEncoded e >> (mapM_ freeEncoded =<< readIORef made)))
     _ -> pure Nothing
 
 -- | A scatter into dst by the function, of at most n pairs, for a loop
@@ -1662,9 +1677,11 @@ tupleVal shape = fst . go shape
 -- whether no step is checked. Refuses a function that doesn't plan so,
 -- one whose result isn't the accumulator's shape, and more words than a
 -- plan takes.
--- With peel (a fold, which keeps only the last accumulator), the words
--- that need no step per element ('foldLeaves') take none: counts come
--- from the number of live slots and sums from a sum of the block.
+-- The words that 'foldLeaves' finds aren't in that joint step: with peel
+-- (a fold, which keeps only the last accumulator) counts come from the
+-- number of live slots and sums from a sum of the block; and without the
+-- JIT a word that is carried by one operation has its other operand
+-- worked out for the block as a map is, then a loop of its own.
 tupleFolder :: Bool -> (Lam -> IO Encoded) -> Val -> ArgShape -> ArgShape -> IO ([Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64], Bool)
 tupleFolder peel encode f zsh sx =
   lambdaShapedR [zsh, sx] f >>= \case
@@ -1677,15 +1694,16 @@ tupleFolder peel encode f zsh sx =
         not (any (planBits . lamPlan) ls) -> do
           es <- mapM encode ls
           jit <- fusedAvailable
-          let peels = if peel then foldLeaves k ls else map (const Nothing) ls
-              nc = length (lamCaps l0)
+          -- (under the JIT the words left are one fused loop)
+          peels <- mapM (leafStep encode k) =<< foldLeaves peel (not jit) k ls
+          let nc = length (lamCaps l0)
               -- a peeled word is passed through by the joint step
               joint = [maybe (lamPlan l) (const (passPlan (nc + j))) pl | (j, l, pl) <- zip3 [0 ..] ls peels]
               passes = [maybe (maybe (-1) fromIntegral (lamPassthrough l)) (const j) pl | (j, l, pl) <- zip3 [0 ..] ls peels] :: [Int64]
           fl <- if jit && not (all isJust peels) then tupleLoop joint (lamCaps l0) nx else pure Nothing
           let step acc bvs m outs
-                | all isJust peels = peelBlock peels acc bvs m
-                | any isJust peels = stepJ acc bvs m outs >>= \acc' -> peelBlock peels acc' bvs m
+                | all isJust peels = peelBlock peels acc bvs m outs
+                | any isJust peels = stepJ acc bvs m outs >>= \acc' -> peelBlock peels acc' bvs m outs
                 | otherwise = stepJ acc bvs m outs
               stepJ acc bvs m outs =
                 allocaArray k \p -> do
@@ -1714,27 +1732,70 @@ tupleFolder peel encode f zsh sx =
     k = shapeWidth zsh
     nx = shapeWidth sx
 
--- | Whether a fold's accumulator of one word needs no step per element.
-peel1 :: Lam -> Maybe FoldLeaf
-peel1 l = case foldLeaves 1 [l] of
-  [p] -> p
-  _ -> Nothing
+-- | A word's step over a block ('foldLeaves'), from its value to its
+-- next: the block's elements (a word each) and length, and with an out
+-- each slot's value (scanLeft).
+type LeafStep = Word64 -> [BV] -> Int -> Maybe MPrimArr -> IO Word64
 
--- | The peeled words of an accumulator ('foldLeaves') over a block: a
--- count on by its number for each live slot, a sum by the block's live
--- words.
-peelBlock :: [Maybe FoldLeaf] -> [Word64] -> [BV] -> Int -> IO [Word64]
-peelBlock peels acc bvs m = do
-  let mask = case bvs of
-        BV _ _ mm : _ -> mm
-        [] -> Nothing
-      has = maybe 0 (const 1) mask
-  forM (zip peels acc) \case
-    (Just (FCount 0), a) -> pure a
-    (Just (FCount c), a) -> (\n -> a + c * fromIntegral n) <$> c_live_count (maskOf mask) has (i64 m)
-    (Just (FSum e), a) | BV xa xo _ : _ <- drop e bvs -> (a +) <$> c_sum_words (arrOf xa) (i64 xo) (maskOf mask) has (i64 m)
-    (Just (FSum _), _) -> refuse
-    (Nothing, a) -> pure a
+leafStep :: (Lam -> IO Encoded) -> Int -> Maybe FoldLeaf -> IO (Maybe LeafStep)
+leafStep encode k = \case
+  Nothing -> pure Nothing
+  Just (FCount 0) -> pure (Just \a _ _ _ -> pure a)
+  Just (FCount c) -> pure . Just $ \a bvs m _ ->
+    let mask = maskIn bvs
+     in (\n -> a + c * fromIntegral n) <$> c_live_count (maskOf mask) (has mask) (i64 m)
+  Just (FSum e) -> pure . Just $ \a bvs m _ -> case drop e bvs of
+    BV xa xo _ : _ -> let mask = maskIn bvs in (a +) <$> c_sum_words (arrOf xa) (i64 xo) (maskOf mask) (has mask) (i64 m)
+    [] -> refuse
+  Just (FSerial (Carried form k1 k2 cst t)) -> do
+    -- t over the block: the element's word, or the plan's values in a
+    -- buffer (the accumulator's arguments unused)
+    source <- case t of
+      TConst w -> pure \_ _ -> pure (allLive, 0, w, 0)
+      TElem e -> pure \bvs _ -> case drop e bvs of
+        BV xa xo _ : _ -> pure (xa, xo, 0, 1)
+        [] -> refuse
+      TPlan l -> do
+        e <- encode l
+        buf <- newIORef Nothing
+        pure \bvs m -> do
+          tb <-
+            readIORef buf >>= \case
+              Just (a, cap) | cap >= m -> pure a
+              _ -> do
+                a <- P.newUninit Nats (max m walkBlock)
+                a <$ writeIORef buf (Just (a, max m walkBlock))
+          n <- runEncoded (encProg e) (encScratch e) (encArgs e ++ replicate k (AScalar 0) ++ [AVec xa xo | BV xa xo _ <- bvs]) tb 0 m
+          when (n /= m) refuse
+          pure (tb, 0, 0, 1)
+    pure . Just $ \a bvs m out -> do
+      (ta, to, tw, hasT) <- source bvs m
+      let mask = maskIn bvs
+      (r, a') <- withWord a \p ->
+        c_fold_serial k1 k2 (i64 form) cst p (arrOf ta) hasT (i64 to) tw (maskOf mask) (has mask) (i64 m) (maybe 0 (const 1) out) (arrOf (fromMaybe ta out))
+      when (r /= 1) refuse
+      pure a'
+  where
+    maskIn = \case
+      BV _ _ mm : _ -> mm
+      [] -> Nothing
+    has = maybe 0 (const 1)
+
+-- | The words with steps of their own over a block.
+peelBlock :: [Maybe LeafStep] -> [Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64]
+peelBlock peels acc bvs m outs =
+  forM (zip3 peels acc [0 ..]) \case
+    (Just step, a, j) -> step a bvs m (outs >>= \os -> case drop j os of o : _ -> Just o; [] -> Nothing)
+    (Nothing, a, _) -> pure a
+
+-- | The step of a fold's accumulator of one word, if it needs no plan run
+-- for each element: with closed, a count or a sum; with serial, a
+-- carried step.
+wordStep :: (Lam -> IO Encoded) -> Bool -> Bool -> Lam -> IO (Maybe LeafStep)
+wordStep encode closed serial l =
+  foldLeaves closed serial 1 [l] >>= \case
+    [p] -> leafStep encode 1 p
+    _ -> pure Nothing
 
 -- | Whether the array is of Booleans.
 bitsArray :: MPrimArr -> Bool
@@ -2018,6 +2079,9 @@ foreign import ccall unsafe "unison_numeric_loop_select"
 
 foreign import ccall unsafe "unison_numeric_loop_live_count"
   c_live_count :: Arr -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_fold_serial"
+  c_fold_serial :: FunPtr () -> FunPtr () -> Int64 -> Word64 -> Ptr Word64 -> Arr -> Int64 -> Int64 -> Word64 -> Arr -> Int64 -> Int64 -> Int64 -> Arr -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_sum_words"
   c_sum_words :: Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO Word64

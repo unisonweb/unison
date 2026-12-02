@@ -47,6 +47,8 @@ module Unison.Runtime.PrimArray.Lambda
     lambdaShapedR,
     lamPassthrough,
     FoldLeaf (..),
+    Carried (..),
+    CarriedT (..),
     foldLeaves,
     passPlan,
     lamConst,
@@ -733,38 +735,149 @@ lamPassthrough (Lam p _ ws _) = case p of
   Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
   _ -> Nothing
 
--- | A word of a fold's accumulator that needs no step per element: one
--- the fold only adds a number to at each element (a count: that number
--- times the number of elements), or only adds a word of the element to
--- (a sum: the wrapping sum of those words, which is the same in any
--- order).
-data FoldLeaf = FCount !Word64 | FSum !Int
+-- | A word of a fold's accumulator that the joint step (every word's
+-- plan, once for each element) needn't run:
+--
+-- * a count: the fold only adds a number to it at each element (that
+--   number times the number of elements);
+-- * a sum: it only adds a word of the element (the wrapping sum of those
+--   words, the same in any order);
+-- * a carried step: one operation (or the two of @acc * c + t@, or a
+--   comparison choosing between the two: a least or greatest) of the
+--   word and a value that the accumulator isn't in, which is worked out
+--   for the whole block first, as a map is, and then carried through the
+--   block in order by a loop for that operation.
+data FoldLeaf = FCount !Word64 | FSum !Int | FSerial !Carried
+
+-- | A carried step: its form and kernels (plan.c's
+-- unison_numeric_loop_fold_serial), the number of @acc * c + t@, and t.
+data Carried = Carried
+  { carForm :: !Int,
+    carKernel :: !(FunPtr ()),
+    carKernel2 :: !(FunPtr ()),
+    carConst :: !Word64,
+    carT :: !CarriedT
+  }
+
+-- | The other operand of a carried step: a number, a word of the
+-- element, or a lambda of the fold's function's arguments (the
+-- accumulator's unused) that gives it.
+data CarriedT = TConst !Word64 | TElem !Int | TPlan !Lam
 
 -- | Which words of an accumulator of k words are such, by the plans of
 -- the fold's function (one for each word; their arguments the captured
 -- values, the accumulator's words and the element's). A word that
--- another word's plan reads is not: that plan needs it at every element.
-foldLeaves :: Int -> [Lam] -> [Maybe FoldLeaf]
-foldLeaves k ls = zipWith leaf [0 ..] ls
+-- another word's plan reads is none: that plan needs it at every
+-- element. With closed, counts and sums (a fold, which keeps only the
+-- last accumulator); with serial, carried steps.
+foldLeaves :: Bool -> Bool -> Int -> [Lam] -> IO [Maybe FoldLeaf]
+foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
   where
     reads j (Lam (Plan ss r _) _ ws _) =
       or [i == length ws + j | OArg i <- r : concat [os | Step _ os <- ss]]
+    leaf :: Int -> Lam -> IO (Maybe FoldLeaf)
     leaf j l
-      | or [reads j l' | (i, l') <- zip [0 :: Int ..] ls, i /= j] = Nothing
-      | otherwise = case lamPlan l of
+      | or [reads j l' | (i, l') <- zip [0 :: Int ..] ls, i /= j] = pure Nothing
+      | closed, Just f <- closedForm = pure (Just f)
+      | serial = fmap FSerial <$> carried
+      | otherwise = pure Nothing
+      where
+        Plan ss r _ = lamPlan l
+        ws = lamCaps l
+        nc = length ws
+        me = \case
+          OArg i -> i == nc + j
+          _ -> False
+        closedForm = case lamPlan l of
           Plan [] (OArg i) TWord | i == nc + j -> Just (FCount 0)
           Plan [Step op [a, b]] (OStep 0) TWord | stepOp op == ("add_u64", False) -> case (a, b) of
-            (OArg i, o) | i == nc + j -> other o
-            (o, OArg i) | i == nc + j -> other o
+            (o, x) | me o -> other x
+            (x, o) | me o -> other x
             _ -> Nothing
           _ -> Nothing
-      where
-        nc = length (lamCaps l)
         other = \case
           OConst c -> Just (FCount c)
           OArg i
-            | i < nc -> Just (FCount (lamCaps l !! i))
+            | i < nc -> Just (FCount (ws !! i))
             | i >= nc + k -> Just (FSum (i - nc - k))
+          _ -> Nothing
+        nsteps = length ss
+        stepAt i = case drop i ss of
+          s : _ | i >= 0 -> Just s
+          _ -> Nothing
+        -- the steps a value needs, if the accumulator is in none of them
+        -- and none can fail (a hole's garbage would fail it)
+        free :: Opnd -> Maybe (IM.IntMap ())
+        free = go IM.empty
+          where
+            go seen = \case
+              OConst _ -> Just seen
+              OArg i | i < nc || i >= nc + k -> Just seen
+              OArg _ -> Nothing
+              OStep i
+                | IM.member i seen -> Just seen
+                | Just (Step op os) <- stepAt i, not (snd (stepOp op)), fusableOp op -> foldl (\m o -> m >>= \s -> go s o) (Just (IM.insert i () seen)) os
+                | otherwise -> Nothing
+        fusableOp op = not (null (fst (stepOp op)))
+        -- t, when the steps it needs and the carried ones are all the plan
+        tOf :: Int -> Opnd -> IO (Maybe CarriedT)
+        tOf ncarried o = case free o of
+          Just need | IM.size need + ncarried == nsteps, tyIn ss o == TWord -> case o of
+            OConst c -> pure (Just (TConst c))
+            OArg i
+              | i < nc -> pure (Just (TConst (ws !! i)))
+              | otherwise -> pure (Just (TElem (i - nc - k)))
+            OStep _ -> do
+              let p = pruned (Plan ss o TWord)
+              prog <- encodeProg p
+              pure (Just (TPlan (Lam p prog ws (planInfo p))))
+          _ -> pure Nothing
+        same a b = case (a, b) of
+          (OArg x, OArg y) -> x == y
+          (OConst x, OConst y) -> x == y
+          (OStep x, OStep y) -> x == y
+          _ -> False
+        number = \case
+          OConst c -> Just c
+          OArg i | i < nc -> Just (ws !! i)
+          _ -> Nothing
+        carried :: IO (Maybe Carried)
+        carried = case r of
+          OStep last | Just (Step op os) <- stepAt last -> case (op, os) of
+            -- acc * c + t
+            (Op2 _ addK _, [a, b])
+              | fst (stepOp op) `elem` ["add_u64", "add_f64"],
+                Just (mulFirst, mi, t) <- case (a, b) of
+                  (OStep m, t) | Just _ <- mulOf m -> Just (True, m, t)
+                  (t, OStep m) | Just _ <- mulOf m -> Just (False, m, t)
+                  _ -> Nothing,
+                Just (mulK, mulName, accFirst, c) <- mulOf mi,
+                (mulName == "mul_u64") == (fst (stepOp op) == "add_u64") ->
+                  fmap (Carried (2 + fromEnum accFirst + 2 * fromEnum mulFirst) mulK addK c) <$> tOf 2 t
+            -- acc op t, t op acc
+            (Op2 _ z _, [a, b])
+              | serialOp op, me a, not (me b) -> fmap (Carried 0 z nullFunPtr 0) <$> tOf 1 b
+              | serialOp op, me b, not (me a) -> fmap (Carried 1 z nullFunPtr 0) <$> tOf 1 a
+            -- a comparison of acc and t that chooses one of them
+            (OpSelect, [OStep ci, p, q])
+              | Just (Step (OpCmp _ z _) [u, v]) <- stepAt ci,
+                Just (accFirst, t) <- if me u && not (me v) then Just (True, v) else if me v && not (me u) then Just (False, u) else Nothing,
+                Just accWhen <- if me p && same q t then Just True else if me q && same p t then Just False else Nothing ->
+                  fmap (Carried (6 + fromEnum accFirst + 2 * fromEnum accWhen) z nullFunPtr 0) <$> tOf 2 t
+            _ -> pure Nothing
+          _ -> pure Nothing
+        -- the operations plan.c has serial loops for
+        serialOp op =
+          fst (stepOp op)
+            `elem` [ "add_f64", "sub_f64", "mul_f64", "div_f64", "min_f64", "max_f64", "pow_f64", "logbase_f64",
+                     "add_u64", "sub_u64", "mul_u64", "drop_u64", "and_u64", "or_u64", "xor_u64",
+                     "div_u64", "mod_u64", "div_i64", "mod_i64", "shl_u64", "shr_u64", "shr_i64"
+                   ]
+        -- step m as acc * c: mul's kernel and name, whether acc is first, c
+        mulOf m = case stepAt m of
+          Just (Step op@(Op2 _ z _) [a, b])
+            | fst (stepOp op) `elem` ["mul_u64", "mul_f64"] ->
+                if me a then (z,fst (stepOp op),True,) <$> number b else if me b then (z,fst (stepOp op),False,) <$> number a else Nothing
           _ -> Nothing
 
 -- | The plan that gives its argument of this index.
@@ -837,9 +950,15 @@ takeScratch k =
     Nothing -> newForeignPtr p_plan_scratch_free =<< c_plan_scratch (fromIntegral k)
 
 putScratch :: Int -> ForeignPtr () -> IO ()
-putScratch k s = atomicModifyIORef' scratchPool \m ->
-  let have = IM.findWithDefault [] k m
-   in (if length have < 16 then IM.insert k (s : have) m else m, ())
+putScratch k s = do
+  -- (it keeps what it worked out of the plan it was with)
+  withForeignPtr s c_plan_scratch_reset
+  atomicModifyIORef' scratchPool \m ->
+    let have = IM.findWithDefault [] k m
+     in (if length have < 16 then IM.insert k (s : have) m else m, ())
+
+foreign import ccall unsafe "unison_numeric_plan_scratch_reset"
+  c_plan_scratch_reset :: Ptr () -> IO ()
 
 foreign import ccall unsafe "&unison_numeric_plan_scratch_free"
   p_plan_scratch_free :: FunPtr (Ptr () -> IO ())
