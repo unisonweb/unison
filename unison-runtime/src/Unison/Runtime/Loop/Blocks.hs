@@ -43,6 +43,7 @@ module Unison.Runtime.Loop.Blocks
     copyInto,
     inPlaceBlock,
     recognizeConvolve,
+    packBits,
   )
 where
 
@@ -128,6 +129,8 @@ data Result
     RWrite Word64 (IO ())
   | -- | a collect: the values, in the first so many words of an array
     RCollect MPrimArr Int
+  | -- | a collect of Booleans: each a word, 0 or 1 ('packBits')
+    RCollectBits MPrimArr Int
   | -- | a collectBoxed: the values
     RBoxed [Val]
 
@@ -289,7 +292,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           scratchC k = unsafeInterleaveIO (P.newUninit k childCap)
       dead <- P.new Bits blk
       ctx <- Ctx <$> newIORef 0 <*> newIORef 0 <*> unsafeInterleaveIO (P.newUninit Nats blk) <*> newIORef Nothing
-      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees <*> newIORef IM.empty <*> newIORef IM.empty
+      flds <- Fields <$> newIORef [] <*> newIORef IM.empty <*> newIORef (length roots) <*> newIORef IS.empty <*> pure frees <*> newIORef IM.empty <*> newIORef IM.empty <*> newIORef IS.empty
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
                 inf <- compileNested flds depthOf scalar encode scratch scratchC ctx m i nd >>= \case
@@ -307,6 +310,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Fold _ _ x -> depthOf x == 2
             _ -> False
       info <- foldM compileNode IM.empty (zip [0 ..] roots)
+      bools <- readIORef (fBits flds)
       let asAsked = (not ifSafe || all (isafe . (info IM.!) . key) roots) && IS.null packed
           mode = if asAsked then mode0 else Staged
       noDeps <- readIORef (fNoDeps flds)
@@ -392,7 +396,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               unless (o >= 0 && o <= size && n <= size - o) refuse
             _ -> refuse
           pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
-        _ -> consumer flds mode (retargeted sk) (isPacked sk) encode scratch n parentHole info (\nd -> depthOf nd == 2) (readIORef (ctxT ctx)) sk
+        _ -> consumer flds mode (retargeted sk) (isPacked sk) encode scratch n parentHole info (\nd -> depthOf nd == 2) (readIORef (ctxT ctx)) (\nd -> IS.member (key nd) bools) sk
       -- the slots of the block it did: all, but for a fused loop over
       -- long segments, which stops at a multiple of 128
       let run' vs' base m = case fused of
@@ -415,11 +419,14 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             _ -> False
           stride = if inPlace then inPlaceBlock else wb
       slices <- readIORef (fSlices flds)
+      -- (the loops kept by shape store words: not for results of Booleans)
+      let boolSink = any (\sk -> any (\c -> IS.member (key c) bools) (children (nodeOp sk))) sinks
       let lenIds = [nodeId s | Node _ (Expand s) <- roots, depthOf s == 0]
           recipe = case (fused, sinks) of
             (Just (_, outs, (fp, arrs, srcs)), [sk])
               | null views,
-                IS.null packed ->
+                IS.null packed,
+                not boolSink ->
                   let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices])
                       stores cs = map (\(c, _, _) -> key c) outs == map key cs
                    in case nodeOp sk of
@@ -536,6 +543,17 @@ compile ::
 compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
   Expand _ -> iota
   Index _ -> iota
+  -- a Bits array at the space's indices: each bit a word
+  Read arr x | bitsArray arr -> do
+    size <- P.size arr
+    cw <- maybe refuse pure =<< sliceOffset info x
+    let c = fromIntegral (wVal cw) :: Int
+    unless (n == 0 || (c >= 0 && c <= size && n <= size - c)) refuse
+    out <- scratch Nats
+    modifyIORef' (fBits flds) (IS.insert (key nd0))
+    let pass _ base m = BV out 0 Nothing <$ c_bits_to_words (arrOf out) 0 (arrOf arr) (i64 (c + base)) (i64 m)
+    -- (not safe: a write of Booleans is staged, never direct)
+    pure (Info pass False Nothing False False idx Nothing False Nothing)
   Read arr x -> do
     k <- P.kind arr
     when (k == Bits) refuse
@@ -563,8 +581,19 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
     sx <- shapeOf flds x
     (rsh, ls) <- maybe refuse pure =<< lambdaShapedR [sx] f
     case ls of
+      -- a Boolean for each slot: the plan's bits, each as a word
+      [l] | [xi] <- xf, rsh == AWord, planBits (lamPlan l) -> do
+        e <- encode l
+        out <- scratch Nats
+        bits <- scratch Bits
+        modifyIORef' (fBits flds) (IS.insert (key nd0))
+        let pass vs _ m = do
+              BV xa xo xm <- readArray vs xi
+              run e [AVec xa xo] bits 0 m
+              c_bits_to_words (arrOf out) 0 (arrOf bits) 0 (i64 m)
+              pure (BV out 0 xm)
+        pure (Info pass (iholes (get x)) Nothing False False idx Nothing False (Just \pos -> DPlan (lamInfo l) (capsOf nd0 l) [pos x]))
       [l] | [xi] <- xf, rsh == AWord -> do
-        when (planBits (lamPlan l)) refuse
         e <- encode l
         let ok = not (planChecked (lamPlan l))
         out <- scratch Nats
@@ -589,8 +618,19 @@ compile flds scalar encode scratch dead n info idx nd0@(Node _ op) = case op of
           BV _ _ bm <- readArray vs (head bf)
           andMasks mk am bm m
     case (ls, af, bf) of
+      ([l], [ai], [bi]) | rsh == AWord, planBits (lamPlan l) -> do
+        e <- encode l
+        out <- scratch Nats
+        bits <- scratch Bits
+        modifyIORef' (fBits flds) (IS.insert (key nd0))
+        let pass vs _ m = do
+              BV aa ao _ <- readArray vs ai
+              BV ba bo _ <- readArray vs bi
+              run e [AVec aa ao, AVec ba bo] bits 0 m
+              c_bits_to_words (arrOf out) 0 (arrOf bits) 0 (i64 m)
+              BV out 0 <$> mask vs m
+        pure (Info pass (iholes (get a) || iholes (get b)) Nothing False False idx Nothing False (Just \pos -> DPlan (lamInfo l) (capsOf nd0 l) [pos a, pos b]))
       ([l], [ai], [bi]) | rsh == AWord -> do
-        when (planBits (lamPlan l)) refuse
         e <- encode l
         let ok = not (planChecked (lamPlan l))
         out <- scratch Nats
@@ -765,7 +805,9 @@ data Fields = Fields
     -- positions, where known
     fTags :: IORef (IM.IntMap Closure),
     -- | the shapes of the nodes whose values are tuples
-    fShape :: IORef (IM.IntMap ArgShape)
+    fShape :: IORef (IM.IntMap ArgShape),
+    -- | the nodes whose values are Booleans: a word each, 0 or 1
+    fBits :: IORef IS.IntSet
   }
 
 fieldsOf :: Fields -> Info -> Node Val -> IO [Int]
@@ -1040,8 +1082,37 @@ recognizeConvolve iota x f = case nodeOp x of
   _ -> pure Nothing
 
 -- | The consumer of a result.
-consumer :: Fields -> Mode -> Bool -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> (Node Val -> Bool) -> IO Int -> Node Val -> IO Consumer
-consumer flds mode retarget packed encode scratch n parentHole info childOf childCount (Node _ op) = case op of
+consumer :: Fields -> Mode -> Bool -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Info -> (Node Val -> Bool) -> IO Int -> (Node Val -> Bool) -> Node Val -> IO Consumer
+consumer flds mode retarget packed encode scratch n parentHole info childOf childCount boolean (Node _ op) = case op of
+  -- Booleans (a word each in the walk) into a Bits array: staged, then
+  -- packed where they aren't holes
+  Write dst off x | boolean x || bitsArray dst -> do
+    unless (boolean x && bitsArray dst && not packed && not (childOf x)) refuse
+    size <- P.size dst
+    let o = fromIntegral off
+    unless (o >= 0 && o <= size && n <= size - o) refuse
+    stage <- P.newUninit Nats n
+    smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
+    let step vs base m = do
+          BV xa xo xm <- at vs x
+          copyWords stage base xa xo m
+          forM_ smask \sm -> copyMask sm base xm m
+    pure . Consumer step . pure . RWrite (fromIntegral n) $
+      c_words_to_bits (arrOf dst) (i64 o) (arrOf stage) 0 (arrOf (fromMaybe stage smask)) (maybe 0 (const 1) smask) (i64 n)
+  Collect _ x | boolean x -> do
+    when (childOf x) refuse
+    buf <- P.newUninit Nats n
+    count <- newIORef 0
+    let step vs _ m = do
+          BV xa xo xm <- at vs x
+          c <- readIORef count
+          k <- case xm of
+            Nothing -> m <$ copyWords buf c xa xo m
+            Just mk -> compressWords buf c mk 0 xa xo m
+          writeIORef count (c + k)
+    pure . Consumer step $ RCollectBits buf <$> readIORef count
+  -- (anything else of Booleans is the generic path's)
+  _ | any boolean (children op) -> refuse
   -- the slots that aren't holes, packed from the offset
   Write dst off x | packed -> do
     k <- P.kind dst
@@ -1416,6 +1487,14 @@ tupleFolder encode f zsh sx =
     k = shapeWidth zsh
     nx = shapeWidth sx
 
+-- | Whether the array is of Booleans.
+bitsArray :: MPrimArr -> Bool
+bitsArray a = unsafePerformIO (P.kind a) == Bits
+
+-- | So many words (each 0 or 1) as bits from the start of a Bits array.
+packBits :: MPrimArr -> MPrimArr -> Int -> IO ()
+packBits dst src n = c_words_to_bits (arrOf dst) 0 (arrOf src) 0 (arrOf src) 0 (i64 n)
+
 -- | An array that grows: its kind, the array, and its room.
 data Grow = Grow Kind (IORef MPrimArr) (IORef Int)
 
@@ -1576,6 +1655,12 @@ foreign import ccall unsafe "unison_numeric_loop_gather"
 
 foreign import ccall unsafe "unison_numeric_loop_masked_copy"
   c_masked_copy :: Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_bits_to_words"
+  c_bits_to_words :: Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_words_to_bits"
+  c_words_to_bits :: Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_loop_mask_put"
   c_mask_put :: Arr -> Int64 -> Arr -> Int64 -> IO ()

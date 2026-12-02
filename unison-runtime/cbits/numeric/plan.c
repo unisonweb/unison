@@ -656,6 +656,37 @@ void unison_numeric_loop_seg_broadcast(uint8_t *dst, const uint8_t *vals, int64_
     for (uint64_t j = 0; j < l[i]; j++) o[t++] = v[i];
 }
 
+// n bits of src from a bit offset, each as a word (0 or 1), into dst.
+void unison_numeric_loop_bits_to_words(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8) + doff;
+  const uint64_t *b = (const uint64_t *)(src + 8);
+  for (int64_t i = 0; i < n; i++) o[i] = (uint64_t)get_bit(b, soff + i);
+}
+
+// n words of src (each 0 or 1) as bits into dst from a bit offset, where
+// the mask (bit i for word i) is set, or everywhere without one.
+void unison_numeric_loop_words_to_bits(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff,
+                                       const uint8_t *mask, int64_t has_mask, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *w = (const uint64_t *)(src + 8) + soff;
+  int64_t i = 0;
+  // bit by bit to a word of the destination, then a word of it at a time
+  for (; i < n && ((doff + i) & 63); i++)
+    if (!has_mask || live(mask, i)) put_bit(o, doff + i, (int)(w[i] & 1));
+  for (; i + 64 <= n; i += 64) {
+    uint64_t bits = 0, keep = ~0ull;
+    for (int j = 0; j < 64; j++) bits |= (w[i + j] & 1) << j;
+    if (has_mask) {
+      keep = 0;
+      for (int j = 0; j < 64; j++) keep |= (uint64_t)live(mask, i + j) << j;
+    }
+    uint64_t *p = &o[(doff + i) >> 6];
+    *p = (*p & ~keep) | (bits & keep);
+  }
+  for (; i < n; i++)
+    if (!has_mask || live(mask, i)) put_bit(o, doff + i, (int)(w[i] & 1));
+}
+
 // t bits of src into dst from bit pos (a block's mask onto the end of a
 // longer one).
 void unison_numeric_loop_mask_put(uint8_t *dst, int64_t pos, const uint8_t *src, int64_t t) {

@@ -366,6 +366,15 @@ record run nd r = do
       when (size < count) . io $ outOfBounds "Loop.collect" size
       io (Blocks.copyInto arr buf count)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
+    (Collect new _, Blocks.RCollectBits buf count) -> do
+      res <- apply new [NatVal (fromIntegral count)]
+      arr <- case res of
+        BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
+        _ -> failWith "Loop.collect: the constructor did not give an array"
+      size <- io (P.size arr)
+      when (size < count) . io $ outOfBounds "Loop.collect" size
+      io (Blocks.packBits arr buf count)
+      pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (_, Blocks.RBoxed xs) -> do
       let arr :: PA.Array Val = PA.arrayFromList xs
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))

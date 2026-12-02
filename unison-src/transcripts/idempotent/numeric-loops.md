@@ -1691,6 +1691,67 @@ read still comes before any write.
           Right true
 ```
 
+## Booleans into Bits arrays
+
+A loop of Booleans (a comparison mapped over an array, two arrays compared) written into a
+`Bits` array or collected into one, and a `Bits` array read by a loop: against their models,
+at lengths and offsets on both sides of the words of a mask and of the blocks. A slot that
+is a hole leaves the array's bit as it was.
+
+``` unison :hide
+masked : Nat -> Boolean
+masked n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  ys = List.map (i -> Nat.mod (i * 104729 + 7) 1000) (List.range 0 n)
+  a = nats xs
+  b = nats ys
+  off = Nat.mod n 70
+  old = List.map (i -> Nat.eq (Nat.mod i 3) 0) (List.range 0 (n + 80))
+  placed vals = List.take off old List.++ vals List.++ List.drop (off + List.size vals) old
+  bits bs = MutablePrimitiveArray.thaw (PrimitiveArray.Bits.fromList bs)
+  big x = Nat.lt 500 x
+  keep x = Nat.neq (Nat.mod x 3) 0
+  -- a comparison, mapped
+  d1 = bits old
+  c1 = Loop.run (Loop.write d1 off (Loop.map big (Loop.fromArray a 0 n)))
+  m1 = placed (List.map big xs)
+  -- two arrays compared, some slots filtered out
+  d2 = bits old
+  _ = Loop.run (Loop.write d2 off (Loop.zipWith (x y -> Nat.lt x y) (Loop.filter keep (Loop.fromArray a 0 n)) (Loop.fromArray b 0 n)))
+  m2 = placed (List.map (i -> if keep (List.at! i xs) then Nat.lt (List.at! i xs) (List.at! i ys) else List.at! (off + i) old) (List.range 0 n))
+  -- collected
+  c3 = MutablePrimitiveArray.toList (Loop.run (Loop.collect MutablePrimitiveArray.Bits.new (Loop.map big (Loop.filter keep (Loop.fromArray a 0 n)))))
+  m3 = List.foldLeft (acc x -> if keep x then acc :+ big x else acc) [] xs
+  -- a Bits array read, and written at another offset
+  d4 = bits old
+  _ = Loop.run (Loop.write d4 3 (Loop.fromArray d1 off n))
+  m4 = List.take 3 old List.++ List.map big xs List.++ List.drop (3 + n) old
+  (MutablePrimitiveArray.toList d1 Universal.== m1)
+    && Nat.eq c1 n
+    && (MutablePrimitiveArray.toList d2 Universal.== m2)
+    && (c3 Universal.== m3)
+    && (MutablePrimitiveArray.toList d4 Universal.== m4)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if masked n then bad else bad :+ n) [] [0, 1, 7, 63, 64, 65, 127, 128, 1000, 4095, 4096, 4100, 9000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if masked n then bad else bad :+ n) [] [0, 1, 7, 63, 64, 65, 127, 128, 1000, 4095, 4096, 4100, 9000]
+          ⧩
+          Right []
+```
+
 ## Scatters of computed indices and values
 
 A `scatterWith` whose indices and values are computed (a histogram of bins worked out from
