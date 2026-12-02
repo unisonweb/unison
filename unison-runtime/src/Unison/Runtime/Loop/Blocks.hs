@@ -75,7 +75,7 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
-import GHC.Exts (MutableByteArray#, RealWorld)
+import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import Unison.Runtime.Loop.Across (Across (..), fuseAcross, probeAcross, runAcross)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, ScanTupleLoop, Src (..), W (..), plain, foldLoop, fuse, fusedParts, runFoldLoop, runFused, runScanLoop, runScanTupleLoop, runTupleLoop, scanLoop, scanTupleLoop, tupleLoop)
 import Unison.Runtime.Loop.Graph
@@ -102,7 +102,6 @@ import Unison.Runtime.PrimArray.Lambda
     lamPassthrough,
     lamConst,
     lamSum2Parts,
-    planArgs,
     lamSum2,
     convolveRunner,
     lamAddConstParts,
@@ -1098,7 +1097,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
   ScanLeft z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
     let xf = map iidx (leaves x)
     ls <- lambdaShapedR [zsh, shape x] f >>= \case
-      Just (rsh, ls@(l0 : _)) | rsh == zsh, length ls == length zs, length (lamCaps l0) + length zs + length xf <= planArgs, not (any (planBits . lamPlan) ls) -> pure ls
+      Just (rsh, ls@(_ : _)) | rsh == zsh, length ls == length zs, not (any (planBits . lamPlan) ls) -> pure ls
       _ -> refuse
     slots <- newSlots flds idx (length zs)
     let descs =
@@ -1916,9 +1915,6 @@ tupleFolder peel serial encode f zsh sx =
     Just (rsh, ls@(l0 : _))
       | rsh == zsh,
         length ls == k,
-        k <= 8,
-        nx <= 8,
-        length (lamCaps l0) + k + nx <= planArgs,
         not (any (planBits . lamPlan) ls) -> do
           es <- mapM encode ls
           jit <- fusedAvailable
@@ -1946,12 +1942,10 @@ tupleFolder peel serial encode f zsh sx =
                       withArray (map encProg es) \plans ->
                         withArray (map encScratch es) \scs ->
                           withArray passes \pass ->
-                            withArray (take 8 (map (i64 . snd) srcs ++ repeat 0)) \offs ->
-                              let arr j xs = arrOf (case drop j xs of a : _ -> a; [] -> allLive)
-                                  ss = map fst srcs
-                                  os = fromMaybe [] outs
-                               in (/= 0)
-                                    <$> c_fold_tuple plans scs pass (i64 k) (encCaps (head es)) (i64 (encNCaps (head es))) p (arr 0 ss) (arr 1 ss) (arr 2 ss) (arr 3 ss) (arr 4 ss) (arr 5 ss) (arr 6 ss) (arr 7 ss) offs (i64 nx) (maskOf mask) (i64 m) (maybe 0 (const 1) outs) (arr 0 os) (arr 1 os) (arr 2 os) (arr 3 os) (arr 4 os) (arr 5 os) (arr 6 os) (arr 7 os)
+                            withArray (map (i64 . snd) srcs) \offs -> do
+                              P.ArrList ss <- P.arrList allLive (map fst srcs)
+                              P.ArrList os <- P.arrList allLive (fromMaybe [] outs)
+                              (/= 0) <$> c_fold_tuple plans scs pass (i64 k) (encCaps (head es)) (i64 (encNCaps (head es))) p ss offs (i64 nx) (maskOf mask) (i64 m) (maybe 0 (const 1) outs) os
                   unless ok refuse
                   peekArray k p
           pure (step, not (any (planChecked . lamPlan) ls))
@@ -2064,11 +2058,9 @@ data TFun = TFun {tfLams :: [Lam], _tfEncs :: [Encoded], tfOk :: Bool}
 tupleFun :: (Lam -> IO Encoded) -> Val -> ArgShape -> IO TFun
 tupleFun encode f zsh =
   lambdaShapedR [zsh, zsh] f >>= \case
-    Just (rsh, ls@(l0 : _))
+    Just (rsh, ls@(_ : _))
       | rsh == zsh,
         length ls == k,
-        k <= 4,
-        length (lamCaps l0) + 2 * k <= planArgs,
         not (any (planBits . lamPlan) ls) -> do
           es <- mapM encode ls
           pure (TFun ls es (not (any (planChecked . lamPlan) ls)))
@@ -2090,10 +2082,10 @@ reduceTupleC :: TFun -> [Word64] -> [(MPrimArr, Int)] -> Int -> IO [Word64]
 reduceTupleC tf zs srcs n =
   withTFun tf \plans scs pass k caps ncaps ->
     withArray zs \zp ->
-      withArray (take 4 (map (i64 . snd) srcs ++ repeat 0)) \offs ->
+      withArray (map (i64 . snd) srcs) \offs ->
         allocaArray (length zs) \res -> do
-          let arr j = arrOf (case drop j srcs of (a, _) : _ -> a; [] -> allLive)
-          ok <- c_reduce_tuple plans scs pass k caps ncaps zp (arr 0) (arr 1) (arr 2) (arr 3) offs (i64 n) res
+          P.ArrList ss <- P.arrList allLive (map fst srcs)
+          ok <- c_reduce_tuple plans scs pass k caps ncaps zp ss offs (i64 n) res
           when (ok == 0) refuse
           peekArray (length zs) res
 
@@ -2107,10 +2099,11 @@ scanTuple tf sl carry srcs dsts n =
       Just loop -> runScanTupleLoop loop cp srcs dsts n
       Nothing ->
         withTFun tf \plans scs pass k caps ncaps ->
-          withArray (take 4 (map (i64 . snd) srcs ++ repeat 0)) \soffs ->
-            withArray (take 4 (map (i64 . snd) dsts ++ repeat 0)) \doffs ->
-              let arr j xs = arrOf (case drop j xs of (a, _) : _ -> a; [] -> allLive)
-               in (/= 0) <$> c_scan_tuple plans scs pass k caps ncaps cp (arr 0 srcs) (arr 1 srcs) (arr 2 srcs) (arr 3 srcs) soffs (arr 0 dsts) (arr 1 dsts) (arr 2 dsts) (arr 3 dsts) doffs (i64 n)
+          withArray (map (i64 . snd) srcs) \soffs ->
+            withArray (map (i64 . snd) dsts) \doffs -> do
+              P.ArrList ss <- P.arrList allLive (map fst srcs)
+              P.ArrList ds <- P.arrList allLive (map fst dsts)
+              (/= 0) <$> c_scan_tuple plans scs pass k caps ncaps cp ss soffs ds doffs (i64 n)
     unless ok refuse
     peekArray (length carry) cp
 
@@ -2310,6 +2303,8 @@ withWord w k = alloca \p -> do
 
 type Arr = MutableByteArray# RealWorld
 
+type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
+
 foreign import ccall unsafe "unison_numeric_loop_reduce_rounds"
   c_reduce_rounds :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
 
@@ -2380,13 +2375,13 @@ foreign import ccall unsafe "unison_numeric_loop_scan_plan"
   c_scan_plan :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_reduce_tuple"
-  c_reduce_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
+  c_reduce_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_scan_tuple"
-  c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Int64 -> IO Int64
+  c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_tuple"
-  c_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> IO Int64
+  c_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arrs -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_n"
   c_fold_n :: Ptr Int64 -> Ptr () -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arr -> IO Int64

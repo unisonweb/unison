@@ -444,6 +444,27 @@ are superseded.
   reduction at 64 was 0.16 before strips and stretches, neither of which it takes at
   that size: the loop's other paths cost it a fifth there, and why isn't known. Left:
   the reduction's trees in memory, which is most of its cost; threads.
+- **Lambdas of any width** (2026-12-02). A plan took eight words: a lambda's captured
+  numbers and the leaves of its arguments, the parameters of every plan's function in
+  a loop's IR and the size of plan.c's tables. Past that a fold or a reduction of
+  tuples was the generic path's, and a lambda with many captured numbers had them in
+  its plan as constants (planned each run, a loop compiled for each value). Now a
+  plan's function has as many parameters as the plan reads (`planArity`; a call
+  passes that many, `planFit`), under the JIT a loop's values are the function's own
+  whatever their number, and captured numbers are always the plan's first arguments,
+  read from the loop's table. Without the JIT plan.c's tables are as long as the plan
+  (an argument is an array where its table has one, else a number: no mask of 64),
+  and the entries that took eight or four arrays (the plan over a block, the folds,
+  reductions and scans of tuples; the JIT's loops for those too) take a list of them:
+  a `MutableArray#` of the arrays, which an unsafe foreign call gets as pointers to
+  their heap objects (`PrimArray.ArrList`; the bytes are `arrPayload` in). The
+  caps of four words on a reduction's or scan's value and eight on a fold's are gone
+  with it. Measured at 100,000 elements, ns an element, JIT on and off: a map by a
+  lambda of ten captured numbers 0.65 and 2.6; a fold of six words over elements of
+  five with three captured numbers 1.7 and 45; a reduction of values of six words 1.6
+  and 80 (without the JIT these go a plan run an element, as every fold whose words
+  read each other does; a fold of two words over one is 0.6 and 23). What they cost
+  on the generic path before wasn't measured.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
@@ -455,22 +476,20 @@ planner's three arguments, tuples, the rest of the child space under the JIT).
 
 **Known gaps** (2026-12-02); each is correct today and slow, on the path named:
 
-- **Plans take eight words** (L6): a lambda's captured numbers and the leaves of its
-  arguments. A fold whose accumulator and element together have more leaves than fit
-  runs on the generic path; a lambda with more captured numbers than fit beside its
-  arguments has them in its plan as constants, planned on every run, and under the JIT a
-  loop compiled for each distinct value.
-- **Tuples wider than four words as the values of `reduce` and `scan`** (L6: two
-  values' words are a plan's eight arguments). A root reduction of tuples under the JIT
-  is one call for the whole space. Scans of tuples within segments have no blocks in C:
-  without the JIT they are the generic path's.
+- **Other fixed sizes** (the eight words a plan took are gone: Status, "Lambdas of
+  any width"). A fused loop takes six distinct arrays (`maxArrays`: its function's
+  parameters); a walk that reads more is in passes. Without the JIT a plan of more than
+  64 steps has no scratch and runs on the generic path. Scans of tuples within
+  segments have no blocks in C: without the JIT they are the generic path's. A root
+  reduction of tuples under the JIT is one call for the whole space.
 - **Anything boxed in an accumulator** (L6): `minIndex`'s `Optional`. And a lambda that
   takes a Boolean (a fold of Booleans, `not` of an element): the planner's arguments are
   words.
 - **Inside a child space** (L5). A walk with results both from the child space and
   from the root is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
   a fold, within segments, is in blocks or generic. A long segment's reduction costs about twice a flat reduce (its trees are
-  in memory). Short segments eight parents at once isn't built. Without the JIT a fold
+  in memory). Short segments whose lengths differ go a parent at a time (those of one
+  length are taken together: `Loop.Across`). Without the JIT a fold
   of segments into a tuple goes a parent at a time, and is the generic path's when the
   segments have holes.
 - **More than one child space in a walk, or a deeper one** (L5): the generic path.

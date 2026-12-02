@@ -48,7 +48,6 @@ import Unison.Runtime.Loop.Across (runAcross)
 import Unison.Runtime.Loop.Nest (bindNested, runNested)
 import Unison.Runtime.MCode (CombIx, GCombInfo (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
-import Unison.Runtime.PrimArray.Lambda (planArgs)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (compressWords)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unitClosure, pattern BoxedVal, pattern NatVal, pattern PAp, pattern UnboxedTypeTag)
@@ -134,14 +133,12 @@ survey root = runMaybeT do
           j : _ -> pure j
           [] -> length seen <$ lift (writeIORef st s {stArrays = a : stArrays s})
         emit [fromIntegral (fromEnum k), fromIntegral i]
-      lam nargs f = case f of
+      lam (_ :: Int) f = case f of
         Val _ (PAp cix (LamI {}) seg) -> do
           let caps = segToList seg
           code cix
           if all number caps
             then do
-              -- (more, and the values are in the plan: 'Lambda.lambdaShaped')
-              when (length caps + nargs > planArgs) give
               emit [fromIntegral (length caps)]
             else do
               mapM_

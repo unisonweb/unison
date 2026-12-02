@@ -46,7 +46,7 @@ import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), Src (..), W (..), dummy
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedReady)
-import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planArgs, planIR)
+import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planFit, planIR)
 
 -- | A nested walk's loop, bound to a run's arrays and numbers.
 data Nested = Nested (FunPtr ()) [MPrimArr] (ForeignPtr Word64) [W]
@@ -195,20 +195,20 @@ fuseNested descs exports =
       DIota -> True
       DSlice {} -> True
       DGather _ _ x -> x < i
-      DPlan p caps xs -> piFusable p && all (< i) xs && not (null xs) && length (nub (map (child !!) xs)) == 1 && length caps + length xs <= planArgs
-      DFilter p caps x -> piFusable p && x < i && length caps < planArgs
+      DPlan p _ xs -> piFusable p && all (< i) xs && not (null xs) && length (nub (map (child !!) xs)) == 1
+      DFilter p _ x -> piFusable p && x < i
       DSpread _ x -> x < i
       DAlias x ms -> all (< i) (x : ms) && length (nub (map (child !!) (x : ms))) == 1
-      DFilterOf p caps xs x -> piFusable p && all (< i) (x : xs) && length (nub (map (child !!) (x : xs))) == 1 && length caps + length xs <= planArgs
+      DFilterOf p _ xs x -> piFusable p && all (< i) (x : xs) && length (nub (map (child !!) (x : xs))) == 1
       DExpand p -> p < i
       DChildIota -> True
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
       DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
-      DReduceLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && length xs == k && k >= 1 && f < k && f <= i && length caps + 2 * k <= planArgs
-      DSegScan left _ p caps k g xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && g < k && g <= i && length caps + k + length xs <= planArgs && (left || (length xs == k && k <= 4))
+      DReduceLeaf _ p _ k f xs -> piFusable p && all (< i) xs && all (child !!) xs && length xs == k && k >= 1 && f < k && f <= i
+      DSegScan left _ p _ k g xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && g < k && g <= i && (left || length xs == k)
       -- (a fold's loop is a slot at a time: no scan in scan's order under it)
       DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
-      DFoldLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i && length caps + k + length xs <= planArgs
+      DFoldLeaf _ p _ k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i
     -- the user's arrays: the loop's arguments
     arrays =
       nubBy
@@ -494,7 +494,9 @@ fuseNested descs exports =
                 splatG x r
                 pure r
               else pure caps
-          let vs = take planArgs (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
+          let vs = case lookup i plans of
+                Just p -> planFit (piPlan p) (if vec then "zeroinitializer" else "0") (capVs ++ args)
+                Nothing -> []
           emit (tmp ++ "r = call " ++ rty ++ " @" ++ fnName i ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [ty ++ " " ++ v | v <- vs] ++ ", ptr " ++ kp i ++ ")")
           emit (tmp ++ "f = extractvalue " ++ rty ++ " " ++ tmp ++ "r, 1")
           emit ("br i1 " ++ tmp ++ "f, label %fail, label %" ++ cont)

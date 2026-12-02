@@ -1,4 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE UnliftedFFITypes #-}
 
 -- | Packed arrays of Float, Int, Nat and Boolean: the representation of
 -- @MutablePrimitiveArray g a@ and @PrimitiveArray a@
@@ -45,6 +48,9 @@ module Unison.Runtime.PrimArray
     elemsWords,
     fromWords,
     sameMPrimArr,
+    ArrList (..),
+    arrList,
+    arrPayload,
   )
 where
 
@@ -53,6 +59,32 @@ import Control.Monad.Primitive (RealWorld)
 import Data.Bits
 import Data.Primitive.ByteArray
 import Data.Word (Word64)
+import GHC.Exts (Int (..), MutableArray#, newArray#, writeArray#)
+import GHC.IO (IO (..))
+import System.IO.Unsafe (unsafePerformIO)
+
+-- | Any number of arrays as one argument of an unsafe foreign call, which
+-- gets a pointer to as many pointers to the arrays' heap objects (the
+-- collector can't move them while the call runs). An array's words start
+-- 'arrPayload' bytes into its object.
+data ArrList = ArrList (MutableArray# RealWorld (MutableByteArray# RealWorld))
+
+-- | The list of the arrays, or of the one given when there are none.
+arrList :: MPrimArr -> [MPrimArr] -> IO ArrList
+arrList (MPrimArr (MutableByteArray d)) as = IO \s0 ->
+  case max 1 (length as) of
+    I# n -> case newArray# n d s0 of
+      (# s1, m #) ->
+        let fill _ [] s = s
+            fill (I# i) (MPrimArr (MutableByteArray a) : rest) s = case writeArray# m i a s of s' -> fill (I# i + 1) rest s'
+         in case fill 0 as s1 of s2 -> (# s2, ArrList m #)
+
+foreign import ccall unsafe "unison_numeric_arr_payload" c_arr_payload :: IO Int
+
+-- | Where an array's bytes start in its heap object.
+arrPayload :: Int
+arrPayload = unsafePerformIO c_arr_payload
+{-# NOINLINE arrPayload #-}
 
 data Kind = Floats | Ints | Nats | Bits
   deriving (Eq, Ord, Show, Enum, Bounded)

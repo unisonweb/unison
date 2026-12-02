@@ -1775,6 +1775,86 @@ scratch/main> update
           Right []
 ```
 
+## Lambdas of any width
+
+A lambda's numbers (the ones it captures, and the words of its arguments) are as many as
+it has: nothing about a loop is a fixed size. Against the models, at lengths on both
+sides of the vectors, the rounds and the blocks: a map by a lambda that captures ten
+numbers; a fold whose accumulator is six words over elements of five, with three
+captured numbers, at the root and of each window of an array; its `scanLeft`; and
+`reduce` and `scan` by a function of two values of six words, at the root and (`reduce`)
+of each window.
+
+``` unison :hide
+wide : Nat -> Boolean
+wide n = Scope.run do
+  use Nat + *
+  w = Nat.mod n 5 + 1
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 (n + w))
+  arr = nats xs
+  src = Loop.fromArray arr 0 n
+  mxs = List.take n xs
+  c1 = n + 1
+  c2 = n * 3 + 2
+  c3 = 77
+  c4 = n + 11
+  c5 = 5
+  c6 = n * n
+  c7 = 13
+  c8 = n + 8
+  c9 = 99
+  c10 = n + 10
+  f10 x = mix (mix (mix (x + c1) (c2 * x)) (c3 + c4 * x)) (mix (c5 + c6) (mix (c7 * x) (mix (c8 + c9) (c10 + x))))
+  -- elements of five words
+  el x j = ((x, j), (x + 1, (x * 3, j * j)))
+  five = Loop.zipWith el src (Loop.index src)
+  mfive = List.map (j -> el (List.at! j xs) j) (List.range 0 n)
+  -- an accumulator of six words over them, with three captured numbers
+  step = cases ((a, b), (c, d), (e, f)), ((x, j), (y, (v, q))) -> ((b + x, mix a j), (mix c (y + c1), d + v * c2), (mix e q, mix f (a + c3)))
+  z6 = ((1, 2), (3, 4), (5, 6))
+  -- a function of two values of six words, and such values
+  join = cases ((a, b), (c, d), (e, f)), ((a', b'), (c', d'), (e', f')) -> ((mix a a', mix b' b), (mix c c', mix d d' + c1), (mix e' e, mix f f'))
+  val6 x = ((x, x + 1), (x * 2, x + c1), (mix x c2, x * x))
+  six = Loop.map val6 src
+  msix = List.map val6 mxs
+  boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  mscanLeft = at2 (List.foldLeft (acc e -> match acc with (st, out) -> (step st e, out :+ step st e)) (z6, []) mfive)
+  -- each window of w: its elements with their place in it
+  i = Loop.range n
+  j = Loop.expand (Loop.map (_ -> w) i)
+  vs = Loop.read arr (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j)
+  wfive = Loop.zipWith el vs j
+  mwfive p = List.map (t -> el (List.at! (p + t) xs) t) (List.range 0 w)
+  wsix = Loop.map val6 vs
+  mwsix p = List.map (t -> val6 (List.at! (p + t) xs)) (List.range 0 w)
+  ps = List.range 0 n
+  (boxed (Loop.map f10 src) Universal.== List.map f10 mxs)
+    && (Loop.run (Loop.fold z6 step five) Universal.== List.foldLeft step z6 mfive)
+    && (boxed (Loop.scanLeft z6 step five) Universal.== mscanLeft)
+    && (Loop.run (Loop.reduce z6 join six) Universal.== reduceModel z6 join msix)
+    && (boxed (Loop.scan z6 join six) Universal.== scanModel z6 join msix)
+    && (boxed (Loop.fold z6 step wfive) Universal.== List.map (p -> List.foldLeft step z6 (mwfive p)) ps)
+    && (boxed (Loop.reduce z6 join wsix) Universal.== List.map (p -> reduceModel z6 join (mwsix p)) ps)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if wide n then bad else bad :+ n) [] [0, 1, 7, 100, 129, 1025, 3000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if wide n then bad else bad :+ n) [] [0, 1, 7, 100, 129, 1025, 3000]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

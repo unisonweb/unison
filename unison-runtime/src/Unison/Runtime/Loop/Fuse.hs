@@ -50,13 +50,13 @@ import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.Marshal.Array (pokeArray, withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, ptrToWordPtr)
-import GHC.Exts (MutableByteArray#, RealWorld)
+import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import System.Info (arch)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
-import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planArgs, planFloat, planIR)
+import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planFit, planFloat, planIR)
 
 -- | Where a number of a loop's table comes from in the run's graph, for
 -- the cache of loops by a graph's shape ("Unison.Runtime.Loop.Shape"):
@@ -300,7 +300,9 @@ fuse descs exports
         -- f a b on vectors by export j's plan: the value %<name>
         rcomb j ncaps name a b =
           let rty = "{ <8 x i64>, i1 }"
-              vs = take planArgs (["%" ++ rname j ("cv" ++ show c) | c <- [0 .. ncaps - 1]] ++ [a, b] ++ repeat "zeroinitializer")
+              vs = case [p | (j', _, p, _) <- rounds, j' == j] of
+                p : _ -> planFit (piPlan p) "zeroinitializer" (["%" ++ rname j ("cv" ++ show c) | c <- [0 .. ncaps - 1]] ++ [a, b])
+                [] -> []
            in [ "  %" ++ name ++ "_r = call " ++ rty ++ " @" ++ rfn j ++ "_vbody(" ++ intercalate ", " ["<8 x i64> " ++ v | v <- vs] ++ ", ptr %" ++ rname j "kc" ++ ")",
                 "  %" ++ name ++ "_f = extractvalue " ++ rty ++ " %" ++ name ++ "_r, 1",
                 "  br i1 %" ++ name ++ "_f, label %fail, label %" ++ name ++ "_ok",
@@ -473,10 +475,10 @@ fuse descs exports
                 [] -> []
                 [x] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ x ++ ", " ++ x]
                 (x : rest) -> snd (foldl (\(prev, ls) (k, y) -> let r = if k == length rest then mm else t ("ma" ++ show k) in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (x, []) (zip [1 ..] rest))
-              callPlan caps args =
+              callPlan p caps args =
                 let capVals = [slot c | c <- [0 .. length caps - 1]]
                     capVs = if vec then [t ("cv" ++ show c) | c <- [0 .. length caps - 1]] else capVals
-                    vs = take planArgs (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
+                    vs = planFit (piPlan p) (if vec then "zeroinitializer" else "0") (capVs ++ args)
                     rty = "{ " ++ ty ++ ", i1 }"
                  in concatMap loadK [0 .. length caps - 1]
                       ++ (if vec then concat [splat (slot c) (t ("cv" ++ show c)) | c <- [0 .. length caps - 1]] else [])
@@ -531,12 +533,12 @@ fuse descs exports
                              ]
                        )
                     ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
-                DPlan _ caps xs ->
-                  callPlan caps (map val xs)
+                DPlan p caps xs ->
+                  callPlan p caps (map val xs)
                     ++ ["  " ++ me ++ " = add " ++ ty ++ " " ++ t "v" ++ ", " ++ (if vec then "zeroinitializer" else "0")]
                     ++ andMasks xs
-                DFilter _ caps x ->
-                  callPlan caps [val x]
+                DFilter p caps x ->
+                  callPlan p caps [val x]
                     ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
                          "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
                        ]
@@ -552,8 +554,8 @@ fuse descs exports
                 DAlias x ms ->
                   ["  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")]
                     ++ andMasks (x : ms)
-                DFilterOf _ caps xs x ->
-                  callPlan caps (map val xs)
+                DFilterOf p caps xs x ->
+                  callPlan p caps (map val xs)
                     ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
                          "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
                        ]
@@ -693,7 +695,7 @@ foldLoop p caps nx
                 fl = planFloat np
                 ty = if fl then "double" else "i64"
                 args = ["%c" ++ show j | j <- [0 .. ncaps - 1]] ++ [if fl then "%ai" else "%a"] ++ ["%x1", "%x2"]
-                callArgs = take planArgs (take (ncaps + 1 + nx) args ++ repeat "0")
+                callArgs = planFit np "0" (take (ncaps + 1 + nx) args)
              in T.pack . unlines $
                   ds
                     ++ fs
@@ -785,14 +787,14 @@ foreign import ccall unsafe "dynamic" callFold :: FunPtr FoldFn -> FoldFn
 -- function of the captured values, the accumulator's words and the
 -- element's; with outs, each slot's accumulator (scanLeft), a word to an
 -- array.
-data TupleLoop = TupleLoop (FunPtr ()) (ForeignPtr Word64)
+data TupleLoop = TupleLoop (FunPtr ()) (ForeignPtr Word64) Int
 
 -- | The fused loop of a fold by the plans (one for each word of the
 -- accumulator), with these captured values and elements of so many
 -- words, if the JIT has it.
 tupleLoop :: [Plan] -> [Word64] -> Int -> IO (Maybe TupleLoop)
 tupleLoop ps caps nx
-  | not (all fusable ps) || k < 1 || k > 8 || nx > 8 || ncaps + k + nx > planArgs = pure Nothing
+  | not (all fusable ps) || k < 1 = pure Nothing
   | otherwise = do
       let nps = map numbered ps
           keys = [encode np | (np, _) <- nps]
@@ -807,7 +809,7 @@ tupleLoop ps caps nx
                 ty f = if fls !! f then "double" else "i64"
                 args = ["i64 %c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["i64 %a" ++ show f ++ (if fls !! f then "i" else "") | f <- fi] ++ ["i64 %x" ++ show j | j <- [0 .. nx - 1]]
                 call f =
-                  [ "  %r" ++ show f ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ show f ++ "_body(" ++ intercalate ", " (take planArgs (args ++ repeat "i64 0")) ++ ", ptr %k" ++ show f ++ ")",
+                  [ "  %r" ++ show f ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ show f ++ "_body(" ++ intercalate ", " (planFit (fst (nps !! f)) "i64 0" args) ++ ", ptr %k" ++ show f ++ ")",
                     "  %f" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 1",
                     "  br i1 %f" ++ show f ++ ", label %fail, label %ok" ++ show f,
                     "ok" ++ show f ++ ":",
@@ -818,9 +820,11 @@ tupleLoop ps caps nx
              in T.pack . unlines $
                   foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concatMap fst parts)
                     ++ concatMap snd parts
-                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, " ++ intercalate ", " ["ptr %s" ++ show j | j <- [0 .. 7 :: Int]] ++ ", ptr %offs, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k, i64 %hasouts, " ++ intercalate ", " ["ptr %o" ++ show j | j <- [0 .. 7 :: Int]] ++ ") {",
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %srcs, ptr %offs, ptr %mask, i64 %hasmask, i64 %n, ptr noalias readonly %k, i64 %hasouts, ptr %outs) {",
                          "entry:"
                        ]
+                    ++ fromList "srcs" "s" nx
+                    ++ fromList "outs" "o" k
                     ++ concat [["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"] | j <- [0 .. ncaps - 1]]
                     ++ ["  %k" ++ show f ++ " = getelementptr i64, ptr %k, i64 " ++ show st | (f, st) <- zip fi starts]
                     ++ concat
@@ -888,7 +892,7 @@ tupleLoop ps caps nx
           let table = caps ++ concat [ws | (_, ws) <- nps]
           tbl <- mallocForeignPtrArray (max 1 (length table))
           withForeignPtr tbl \q -> pokeArray q table
-          pure (Just (TupleLoop f tbl))
+          pure (Just (TupleLoop f tbl k))
   where
     k = length ps
     ncaps = length caps
@@ -898,21 +902,34 @@ tupleLoop ps caps nx
 -- the mask (or none); the outs for scanLeft, an array for each word.
 -- False if a step would fail.
 runTupleLoop :: TupleLoop -> Ptr Word64 -> [(MPrimArr, Int)] -> Maybe MPrimArr -> Int -> Maybe [MPrimArr] -> IO Bool
-runTupleLoop (TupleLoop f tbl) acc srcs mask n outs =
+runTupleLoop (TupleLoop f tbl nk) acc srcs mask n outs =
   withForeignPtr tbl \k ->
-    withArray (take 8 (map (fromIntegral . snd) srcs ++ repeat 0)) \offs ->
-      case (take 8 (map fst srcs ++ repeat dummy), fromMaybe dummy mask, take 8 (fromMaybe [] outs ++ repeat dummy)) of
-        ( [MPrimArr (MutableByteArray s0), MPrimArr (MutableByteArray s1), MPrimArr (MutableByteArray s2), MPrimArr (MutableByteArray s3), MPrimArr (MutableByteArray s4), MPrimArr (MutableByteArray s5), MPrimArr (MutableByteArray s6), MPrimArr (MutableByteArray s7)],
-          MPrimArr (MutableByteArray mm),
-          [MPrimArr (MutableByteArray o0), MPrimArr (MutableByteArray o1), MPrimArr (MutableByteArray o2), MPrimArr (MutableByteArray o3), MPrimArr (MutableByteArray o4), MPrimArr (MutableByteArray o5), MPrimArr (MutableByteArray o6), MPrimArr (MutableByteArray o7)]
-          ) ->
-            (== 0)
-              <$> callTuple (castFunPtr f) acc s0 s1 s2 s3 s4 s5 s6 s7 offs mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) o0 o1 o2 o3 o4 o5 o6 o7
-        _ -> pure False
+    withArray (map (fromIntegral . snd) srcs) \offs -> do
+      P.ArrList ss <- P.arrList dummy (map fst srcs)
+      -- (the loop finds every word's array, written or not)
+      P.ArrList os <- P.arrList dummy (fromMaybe (replicate nk dummy) outs)
+      case fromMaybe dummy mask of
+        MPrimArr (MutableByteArray mm) ->
+          (== 0) <$> callTuple (castFunPtr f) acc ss offs mm (maybe 0 (const 1) mask) (fromIntegral n) k (maybe 0 (const 1) outs) os
 
-type TupleFn = Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> Arr -> IO Int64
+type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
+
+type TupleFn = Ptr Word64 -> Arrs -> Ptr Int64 -> Arr -> Int64 -> Int64 -> Ptr Word64 -> Int64 -> Arrs -> IO Int64
 
 foreign import ccall unsafe "dynamic" callTuple :: FunPtr TupleFn -> TupleFn
+
+-- | The arrays of a list given to a loop ('P.ArrList'): entry j of
+-- %<list> as %<name><j>.
+fromList :: String -> String -> Int -> [String]
+fromList list name n =
+  concat
+    [ [ "  %" ++ name ++ sj ++ "q = getelementptr ptr, ptr %" ++ list ++ ", i64 " ++ sj,
+        "  %" ++ name ++ sj ++ "h = load ptr, ptr %" ++ name ++ sj ++ "q",
+        "  %" ++ name ++ sj ++ " = getelementptr i8, ptr %" ++ name ++ sj ++ "h, i64 " ++ show P.arrPayload
+      ]
+    | j <- [0 .. n - 1],
+      let sj = show j
+    ]
 
 -- * Fused scans
 
@@ -936,7 +953,7 @@ scanLoop p caps
             let (ds, fs) = planIR np (sym ++ "_p")
                 -- the plan on vectors (or words) a and b: the value %<r>v, in block <r>ok
                 vcall r a b =
-                  [ "  %" ++ r ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- take planArgs (["%cv" | ncaps == 1] ++ [a, b] ++ repeat "zeroinitializer")] ++ ", ptr %kc)",
+                  [ "  %" ++ r ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- planFit np "zeroinitializer" (["%cv" | ncaps == 1] ++ [a, b])] ++ ", ptr %kc)",
                     "  %" ++ r ++ "f = extractvalue { " ++ v8 ++ ", i1 } %" ++ r ++ "r, 1",
                     "  br i1 %" ++ r ++ "f, label %fail, label %" ++ r ++ "ok",
                     r ++ "ok:",
@@ -997,7 +1014,7 @@ scanLoop p caps
                          "sbody:",
                          "  %sxp = getelementptr i64, ptr %ds, i64 %si",
                          "  %sx = load i64, ptr %sxp",
-                         "  %sr = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ x | x <- take planArgs (["%cap" | ncaps == 1] ++ ["%sc", "%sx"] ++ repeat "0")] ++ ", ptr %kc)",
+                         "  %sr = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ x | x <- planFit np "0" (["%cap" | ncaps == 1] ++ ["%sc", "%sx"])] ++ ", ptr %kc)",
                          "  %sf = extractvalue { i64, i1 } %sr, 1",
                          "  br i1 %sf, label %fail, label %sok",
                          "sok:",
@@ -1040,7 +1057,7 @@ data ScanTupleLoop = ScanTupleLoop (FunPtr ()) (ForeignPtr Word64)
 
 scanTupleLoop :: [Plan] -> [Word64] -> IO (Maybe ScanTupleLoop)
 scanTupleLoop ps caps
-  | not (all fusable ps) || k < 1 || k > 4 || ncaps + 2 * k > planArgs = pure Nothing
+  | not (all fusable ps) || k < 1 = pure Nothing
   | otherwise = do
       let nps = map numbered ps
           key = [904, fromIntegral ncaps, fromIntegral k] ++ concat [fromIntegral (length e) : e | (np, _) <- nps, let e = encode np]
@@ -1054,7 +1071,7 @@ scanTupleLoop ps caps
                 -- %<r><g>v; the last in block <r><k - 1>ok
                 vcall r as bs =
                   concat
-                    [ [ "  %" ++ r ++ sg ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p" ++ sg ++ "_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- take planArgs (["%cv" ++ show c | c <- [0 .. ncaps - 1]] ++ as ++ bs ++ repeat "zeroinitializer")] ++ ", ptr %k" ++ sg ++ ")",
+                    [ [ "  %" ++ r ++ sg ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p" ++ sg ++ "_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- planFit (fst (nps !! g)) "zeroinitializer" (["%cv" ++ show c | c <- [0 .. ncaps - 1]] ++ as ++ bs)] ++ ", ptr %k" ++ sg ++ ")",
                         "  %" ++ r ++ sg ++ "f = extractvalue { " ++ v8 ++ ", i1 } %" ++ r ++ sg ++ "r, 1",
                         "  br i1 %" ++ r ++ sg ++ "f, label %fail, label %" ++ r ++ sg ++ "ok",
                         r ++ sg ++ "ok:",
@@ -1065,7 +1082,7 @@ scanTupleLoop ps caps
                     ]
                 scall r as bs =
                   concat
-                    [ [ "  %" ++ r ++ sg ++ "r = call { i64, i1 } @" ++ sym ++ "_p" ++ sg ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- take planArgs (["%c" ++ show c | c <- [0 .. ncaps - 1]] ++ as ++ bs ++ repeat "0")] ++ ", ptr %k" ++ sg ++ ")",
+                    [ [ "  %" ++ r ++ sg ++ "r = call { i64, i1 } @" ++ sym ++ "_p" ++ sg ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- planFit (fst (nps !! g)) "0" (["%c" ++ show c | c <- [0 .. ncaps - 1]] ++ as ++ bs)] ++ ", ptr %k" ++ sg ++ ")",
                         "  %" ++ r ++ sg ++ "f = extractvalue { i64, i1 } %" ++ r ++ sg ++ "r, 1",
                         "  br i1 %" ++ r ++ sg ++ "f, label %fail, label %" ++ r ++ sg ++ "ok",
                         r ++ sg ++ "ok:",
@@ -1080,7 +1097,12 @@ scanTupleLoop ps caps
              in T.pack . unlines $
                   foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concatMap fst parts)
                     ++ concatMap snd parts
-                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, " ++ intercalate ", " ["ptr %s" ++ show j | j <- [0 .. 3 :: Int]] ++ ", ptr %soffs, " ++ intercalate ", " ["ptr %d" ++ show j | j <- [0 .. 3 :: Int]] ++ ", ptr %doffs, i64 %n, ptr noalias readonly %k) {",
+                    ++ [ "define i64 @" ++ sym ++ "(ptr %accp, ptr %srcs, ptr %soffs, ptr %dsts, ptr %doffs, i64 %n, ptr noalias readonly %k) {",
+                         "entry0:"
+                       ]
+                    ++ fromList "srcs" "s" k
+                    ++ fromList "dsts" "d" k
+                    ++ [ "  br label %entry",
                          "entry:"
                        ]
                     ++ concat
@@ -1174,15 +1196,12 @@ scanTupleLoop ps caps
 runScanTupleLoop :: ScanTupleLoop -> Ptr Word64 -> [(MPrimArr, Int)] -> [(MPrimArr, Int)] -> Int -> IO Bool
 runScanTupleLoop (ScanTupleLoop f tbl) acc srcs dsts n =
   withForeignPtr tbl \k ->
-    withArray (take 4 (map (fromIntegral . snd) srcs ++ repeat 0)) \soffs ->
-      withArray (take 4 (map (fromIntegral . snd) dsts ++ repeat 0)) \doffs ->
-        case (take 4 (map fst srcs ++ repeat dummy), take 4 (map fst dsts ++ repeat dummy)) of
-          ( [MPrimArr (MutableByteArray s0), MPrimArr (MutableByteArray s1), MPrimArr (MutableByteArray s2), MPrimArr (MutableByteArray s3)],
-            [MPrimArr (MutableByteArray d0), MPrimArr (MutableByteArray d1), MPrimArr (MutableByteArray d2), MPrimArr (MutableByteArray d3)]
-            ) ->
-              (== 0) <$> callScanT (castFunPtr f) acc s0 s1 s2 s3 soffs d0 d1 d2 d3 doffs (fromIntegral n) k
-          _ -> pure False
+    withArray (map (fromIntegral . snd) srcs) \soffs ->
+      withArray (map (fromIntegral . snd) dsts) \doffs -> do
+        P.ArrList ss <- P.arrList dummy (map fst srcs)
+        P.ArrList ds <- P.arrList dummy (map fst dsts)
+        (== 0) <$> callScanT (castFunPtr f) acc ss soffs ds doffs (fromIntegral n) k
 
-type ScanTFn = Ptr Word64 -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Arr -> Arr -> Arr -> Arr -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
+type ScanTFn = Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
 
 foreign import ccall unsafe "dynamic" callScanT :: FunPtr ScanTFn -> ScanTFn

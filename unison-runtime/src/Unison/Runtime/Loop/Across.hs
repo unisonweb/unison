@@ -35,7 +35,7 @@ import Control.Monad (when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intercalate, nub, nubBy)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Primitive.ByteArray (mutableByteArrayContents)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -49,7 +49,7 @@ import Unison.Runtime.Loop.Nest (Nested (..), budget, runNested)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
-import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planArgs, planGivesConst, planIR, planScaledSum)
+import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planFit, planGivesConst, planIR, planScaledSum)
 
 -- | Whether a walk has such a loop: it isn't one this takes, its loop is
 -- being compiled, or here it is.
@@ -263,20 +263,19 @@ fuseAcross descs exports
       DIota -> True
       DSlice {} -> True
       DGather _ _ x -> x < i
-      DPlan p caps xs -> piFusable p && all (< i) xs && not (null xs) && not (any (child !!) xs) && length caps + length xs <= planArgs
+      DPlan p _ xs -> piFusable p && all (< i) xs && not (null xs) && not (any (child !!) xs)
       DSpread (Just _) x -> x < i
       DAlias x [] -> x < i
-      DFoldLeaf _ p caps k f xs ->
+      DFoldLeaf _ p _ k f xs ->
         piFusable p
           && all (\x -> x < i && child !! x) xs
           && not (null xs)
           && k >= 1
           && f < k
           && f <= i
-          && length caps + k + length xs <= planArgs
           -- its words are together, in order
           && and [case drop (i - f + g) descs of DFoldLeaf _ _ _ k' g' _ : _ -> k' == k && g' == g; _ -> False | g <- [0 .. k - 1]]
-      DReduceLeaf _ p caps 1 0 [x] -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      DReduceLeaf _ p _ 1 0 [x] -> piFusable p && x < i && child !! x
       _ -> False
     childOk i = \case
       DExpand p -> early p
@@ -284,7 +283,7 @@ fuseAcross descs exports
       DBroadcast p c -> early p && c < i
       DSegSlice _ _ _ mp -> maybe True early mp
       DGather _ _ x -> x < i
-      DPlan p caps xs -> piFusable p && all (\x -> x < i && child !! x) xs && not (null xs) && length caps + length xs <= planArgs
+      DPlan p _ xs -> piFusable p && all (\x -> x < i && child !! x) xs && not (null xs)
       DSpread (Just _) x -> x < i
       DAlias x ms -> all (\y -> y < i && child !! y) (x : ms)
       _ -> False
@@ -417,7 +416,9 @@ fuseAcross descs exports
     callP sym md i o ncaps name args =
       let ty = tyOf md
           rty = "{ " ++ ty ++ ", i1 }"
-          vs = take planArgs ([tw md i (o + c) | c <- [0 .. ncaps - 1]] ++ args ++ repeat (zero md))
+          vs = case planOf =<< listToMaybe (drop i descs) of
+            Just p -> planFit (piPlan p) (zero md) ([tw md i (o + c) | c <- [0 .. ncaps - 1]] ++ args)
+            Nothing -> []
        in [ "  %" ++ name ++ "_r = call " ++ rty ++ " @" ++ fnName sym i ++ (if isVec md then "_vbody(" else "_body(") ++ intercalate ", " [ty ++ " " ++ v | v <- vs] ++ ", ptr %kp" ++ show i ++ ")",
             "  %" ++ name ++ "_f = extractvalue " ++ rty ++ " %" ++ name ++ "_r, 1",
             "  br i1 %" ++ name ++ "_f, label %fail, label %" ++ name ++ "_ok",
