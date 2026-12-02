@@ -208,9 +208,11 @@ static int scalar_step(scratch *s, const int64_t *st, val *ops, uint64_t *res) {
 // from doff; the arguments are arrays (bit i of vecmask set: a_i from o_i)
 // or numbers (s_i). Returns how many elements were written: n, or the
 // start of the block a step refused. With sc null, makes its own scratch.
-int64_t unison_numeric_run_plan(const int64_t *plan, void *sc, uint8_t *dst, int64_t doff, uint8_t *a0, int64_t o0,
-                                uint8_t *a1, int64_t o1, uint8_t *a2, int64_t o2, uint64_t s0, uint64_t s1,
-                                uint64_t s2, int64_t vecmask, int64_t n) {
+// (The arguments are at most MAXARGS, in tables: an array and its offset,
+// or a number, for each.)
+#define MAXARGS 8
+static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t doff, uint8_t *const *argArr,
+                          const int64_t *argOff, const uint64_t *argW, int64_t vecmask, int64_t n) {
   int nsteps = (int)plan[0];
   int64_t rcls = plan[1], rval = plan[2];
   int rbits = (int)plan[3];
@@ -220,10 +222,6 @@ int64_t unison_numeric_run_plan(const int64_t *plan, void *sc, uint8_t *dst, int
     own = s = unison_numeric_plan_scratch(nsteps);
     if (!s) return 0;
   }
-  uint8_t *argArr[3] = {a0, a1, a2};
-  int64_t argOff[3] = {o0, o1, o2};
-  uint64_t argW[3] = {s0, s1, s2};
-
   // which steps are on numbers only (once, before the blocks), and their
   // values; a step on numbers that refuses refuses the first block
   val stepv[64];
@@ -300,6 +298,46 @@ out:
   return done;
 }
 
+// The plan on up to three arguments, each an array from an offset or a
+// number.
+int64_t unison_numeric_run_plan(const int64_t *plan, void *sc, uint8_t *dst, int64_t doff, uint8_t *a0, int64_t o0,
+                                uint8_t *a1, int64_t o1, uint8_t *a2, int64_t o2, uint64_t s0, uint64_t s1,
+                                uint64_t s2, int64_t vecmask, int64_t n) {
+  uint8_t *argArr[MAXARGS] = {a0, a1, a2, a0, a0, a0, a0, a0};
+  int64_t argOff[MAXARGS] = {o0, o1, o2, 0, 0, 0, 0, 0};
+  uint64_t argW[MAXARGS] = {s0, s1, s2, 0, 0, 0, 0, 0};
+  return run_plan_n(plan, sc, dst, doff, argArr, argOff, argW, vecmask, n);
+}
+
+// The plan on up to eight arguments: the arrays, and tables of their
+// offsets and of the numbers.
+int64_t unison_numeric_run_plan8(const int64_t *plan, void *sc, uint8_t *dst, int64_t doff, uint8_t *a0, uint8_t *a1,
+                                 uint8_t *a2, uint8_t *a3, uint8_t *a4, uint8_t *a5, uint8_t *a6, uint8_t *a7,
+                                 const int64_t *offs, const uint64_t *ws, int64_t vecmask, int64_t n) {
+  uint8_t *argArr[MAXARGS] = {a0, a1, a2, a3, a4, a5, a6, a7};
+  return run_plan_n(plan, sc, dst, doff, argArr, offs, ws, vecmask, n);
+}
+
+// The plan on one element of each of nargs words, after the captured
+// values: the result in *r. 0 if a step refused, or there are too many.
+static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int ncaps, const uint64_t *xs, int nargs,
+                       uint64_t *r) {
+  if (ncaps + nargs > MAXARGS) return 0;
+  uint64_t cell[MAXARGS][2], o[2] = {0, 0}, w[MAXARGS];
+  uint8_t *arr[MAXARGS];
+  int64_t off[MAXARGS], mask = 0;
+  for (int i = 0; i < MAXARGS; i++) { arr[i] = (uint8_t *)cell[0]; off[i] = 0; w[i] = 0; cell[i][0] = 0; cell[i][1] = 0; }
+  for (int i = 0; i < ncaps; i++) w[i] = caps[i];
+  for (int i = 0; i < nargs; i++) {
+    cell[i][1] = xs[i];
+    arr[ncaps + i] = (uint8_t *)cell[i];
+    mask |= 1 << (ncaps + i);
+  }
+  if (run_plan_n(plan, sc, (uint8_t *)o, 0, arr, off, w, mask, 1) != 1) return 0;
+  *r = o[1];
+  return 1;
+}
+
 // ---------------------------------------------------------------------------
 // Loops over blocks (docs/design/numerics/loops-plan.md, L3). The runner
 // (Unison.Runtime.Loop.Blocks) walks a root space block by block; these are
@@ -321,16 +359,16 @@ typedef struct {
 // The plan on two arrays, after the captured values.
 static int64_t run2(const lam *L, uint8_t *dst, int64_t doff, const uint8_t *a, int64_t ao, const uint8_t *b,
                     int64_t bo, int64_t n) {
-  uint8_t *arr[3] = {(uint8_t *)a, (uint8_t *)a, (uint8_t *)a};
-  int64_t off[3] = {0, 0, 0};
-  uint64_t w[3] = {0, 0, 0};
+  uint8_t *arr[MAXARGS];
+  int64_t off[MAXARGS];
+  uint64_t w[MAXARGS];
+  for (int j = 0; j < MAXARGS; j++) { arr[j] = (uint8_t *)a; off[j] = 0; w[j] = 0; }
   int i = 0;
-  for (; i < L->ncaps && i < 1; i++) w[i] = L->caps[i];
+  for (; i < L->ncaps && i < MAXARGS - 2; i++) w[i] = L->caps[i];
   int64_t mask = (1 << i) | (1 << (i + 1));
   arr[i] = (uint8_t *)a, off[i] = ao;
   arr[i + 1] = (uint8_t *)b, off[i + 1] = bo;
-  return unison_numeric_run_plan(L->plan, L->sc, dst, doff, arr[0], off[0], arr[1], off[1], arr[2], off[2], w[0], w[1],
-                                 w[2], mask, n);
+  return run_plan_n(L->plan, L->sc, dst, doff, arr, off, w, mask, n);
 }
 
 static inline int live(const uint8_t *mask, int64_t i) {
@@ -729,20 +767,8 @@ void unison_numeric_loop_seg_scan_add(int64_t f64, uint8_t *dst, const uint8_t *
 // to two arrays, after the accumulator, after the captured values.
 
 static int applyv(const lam *L, uint64_t acc, const uint64_t *xs, int nx, uint64_t *r) {
-  uint64_t a[2] = {0, acc}, b[2] = {0, xs[0]}, c[2] = {0, nx > 1 ? xs[1] : 0}, o[2] = {0, 0};
-  uint8_t *arr[3] = {(uint8_t *)a, (uint8_t *)a, (uint8_t *)a};
-  uint64_t w[3] = {0, 0, 0};
-  int64_t mask = 0;
-  int i = 0;
-  for (; i < L->ncaps && i < 3; i++) w[i] = L->caps[i];
-  if (i < 3) { arr[i] = (uint8_t *)a; mask |= 1 << i; i++; }
-  if (i < 3) { arr[i] = (uint8_t *)b; mask |= 1 << i; i++; }
-  if (nx > 1 && i < 3) { arr[i] = (uint8_t *)c; mask |= 1 << i; i++; }
-  if (unison_numeric_run_plan(L->plan, L->sc, (uint8_t *)o, 0, arr[0], 0, arr[1], 0, arr[2], 0, w[0], w[1], w[2], mask,
-                              1) != 1)
-    return 0;
-  *r = o[1];
-  return 1;
+  uint64_t args[3] = {acc, xs[0], nx > 1 ? xs[1] : 0};
+  return apply_words(L->plan, L->sc, L->caps, L->ncaps, args, 1 + (nx > 1 ? 2 : 1), r);
 }
 
 // scan by a plan, in numeric.md's order: each block of 8 by a three-step
@@ -892,15 +918,17 @@ int64_t unison_numeric_loop_seg_fold_n(const int64_t *plan, void *sc, const uint
       }
       if (k == 0) continue;
       // the plan's arguments: the captured values, the accumulators, the fields
-      uint8_t *arr[3] = {aA, aA, aA};
-      uint64_t w[3] = {0, 0, 0};
+      uint8_t *arr[MAXARGS];
+      int64_t off[MAXARGS];
+      uint64_t w[MAXARGS];
+      for (int q = 0; q < MAXARGS; q++) { arr[q] = aA; off[q] = 0; w[q] = 0; }
       int64_t vm = 0;
       int j = 0;
-      for (; j < L->ncaps && j < 3; j++) w[j] = L->caps[j];
-      if (j < 3) { arr[j] = aA; vm |= 1 << j; j++; }
-      if (j < 3) { arr[j] = bA; vm |= 1 << j; j++; }
-      if (nx > 1 && j < 3) { arr[j] = cA; vm |= 1 << j; j++; }
-      ok = unison_numeric_run_plan(L->plan, L->sc, rA, 0, arr[0], 0, arr[1], 0, arr[2], 0, w[0], w[1], w[2], vm, k) == k;
+      for (; j < L->ncaps && j < MAXARGS - 3; j++) w[j] = L->caps[j];
+      arr[j] = aA; vm |= 1 << j; j++;
+      arr[j] = bA; vm |= 1 << j; j++;
+      if (nx > 1) { arr[j] = cA; vm |= 1 << j; j++; }
+      ok = run_plan_n(L->plan, L->sc, rA, 0, arr, off, w, vm, k) == k;
       for (int64_t q = 0; ok && q < k; q++) {
         o[act[q]] = gr[q];
         if (with_outs) so[start[act[q]] + (int64_t)t] = gr[q];

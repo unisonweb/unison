@@ -47,6 +47,7 @@ import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.Nest (bindNested, runNested)
 import Unison.Runtime.MCode (CombIx, GCombInfo (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimArray.Lambda (planArgs)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (compressWords)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unitClosure, pattern BoxedVal, pattern NatVal, pattern PAp, pattern UnboxedTypeTag)
@@ -136,7 +137,7 @@ survey root = runMaybeT do
           if all number caps
             then do
               -- (more, and the values are in the plan: 'Lambda.lambdaShaped')
-              when (length caps + nargs > 3) give
+              when (length caps + nargs > planArgs) give
               emit [fromIntegral (length caps)]
             else do
               mapM_

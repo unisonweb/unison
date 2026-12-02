@@ -44,7 +44,7 @@ import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), Src (..), W (..), dummy
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedReady)
-import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planIR)
+import Unison.Runtime.PrimArray.Lambda (PlanInfo (..), planArgs, planIR)
 
 -- | A nested walk's loop, bound to a run's arrays and numbers.
 data Nested = Nested (FunPtr ()) [MPrimArr] (ForeignPtr Word64) [W]
@@ -171,15 +171,15 @@ fuseNested descs exports =
       DIota -> True
       DSlice {} -> True
       DGather _ _ x -> x < i
-      DPlan p caps xs -> piFusable p && all (< i) xs && not (null xs) && length (nub (map (child !!) xs)) == 1 && length caps + length xs <= 3
-      DFilter p caps x -> piFusable p && x < i && length caps < 3
+      DPlan p caps xs -> piFusable p && all (< i) xs && not (null xs) && length (nub (map (child !!) xs)) == 1 && length caps + length xs <= planArgs
+      DFilter p caps x -> piFusable p && x < i && length caps < planArgs
       DSpread _ x -> x < i
       DExpand p -> p < i
       DChildIota -> True
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
       DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
-      DReduce _ p caps x -> piFusable p && x < i && child !! x && length caps < 2
-      DFold _ p caps x -> piFusable p && x < i && child !! x && length caps < 2
+      DReduce _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      DFold _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
     -- the user's arrays: the loop's arguments
     arrays =
       nubBy
@@ -348,7 +348,7 @@ fuseNested descs exports =
                 splatG x r
                 pure r
               else pure caps
-          let vs = take 3 (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
+          let vs = take planArgs (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
           emit (tmp ++ "r = call " ++ rty ++ " @" ++ fnName i ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [ty ++ " " ++ v | v <- vs] ++ ", ptr " ++ kp i ++ ")")
           emit (tmp ++ "f = extractvalue " ++ rty ++ " " ++ tmp ++ "r, 1")
           emit ("br i1 " ++ tmp ++ "f, label %fail, label %" ++ cont)

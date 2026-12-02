@@ -44,6 +44,7 @@ module Unison.Runtime.PrimArray.Lambda
     lamPassthrough,
     lamConst,
     lamSum2,
+    planArgs,
     lamSum2Parts,
     lamAddConstParts,
     convolveWith,
@@ -453,7 +454,7 @@ lambdaShaped shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
                   pure e
   | arity == ncaps + length shapes,
     Just ws <- traverse number caps =
-      if ncaps + sum (map shapeWidth shapes) > 3
+      if ncaps + sum (map shapeWidth shapes) > planArgs
         then -- the captured values in the plan, planned each time
           case planShaped (map (SW . OConst) ws) sect of
             Nothing -> pure Nothing
@@ -737,6 +738,12 @@ blockSize = 1024
 -- offset, advancing with the blocks, or a number.
 data Arg = AVec !MPrimArr !Int | AScalar !Word64
 
+-- | The most arguments a plan takes: a lambda's captured numbers and the
+-- fields of its arguments. (plan.c's MAXARGS; the parameters of a plan's
+-- function in a loop's IR.)
+planArgs :: Int
+planArgs = 8
+
 -- | The plan as the words plan.c reads: the number of steps, the result
 -- (an operand) and whether it is Bits, then each step: its operation, the
 -- kernel on arrays, the kernel with the scalar first, whether it gives
@@ -766,21 +773,22 @@ encode (Plan ss res rty) =
             ++ take 6 (concatMap opnd os ++ repeat 0)
     addr f = fromIntegral (ptrToIntPtr (castFunPtrToPtr f))
 
-foreign import ccall unsafe "unison_numeric_run_plan"
-  c_run_plan ::
+foreign import ccall unsafe "unison_numeric_run_plan8"
+  c_run_plan8 ::
     Ptr Int64 ->
     Ptr () ->
     MutableByteArray# RealWorld ->
     Int64 ->
     MutableByteArray# RealWorld ->
-    Int64 ->
     MutableByteArray# RealWorld ->
-    Int64 ->
     MutableByteArray# RealWorld ->
-    Int64 ->
-    Word64 ->
-    Word64 ->
-    Word64 ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    Ptr Int64 ->
+    Ptr Word64 ->
     Int64 ->
     Int64 ->
     IO Int64
@@ -793,13 +801,18 @@ foreign import ccall unsafe "unison_numeric_plan_scratch_free" c_plan_scratch_fr
 -- the blocks), with the given scratch or null for its own; how many
 -- elements were written (@n@, or the start of the block a step refused).
 runEncoded :: Ptr Int64 -> Ptr () -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
-runEncoded prog sc args (MPrimArr dm@(MutableByteArray d)) dOff n =
-  case take 3 (map slot args ++ repeat (dm, 0, 0, 0)) of
-    [(MutableByteArray a0, o0, w0, v0), (MutableByteArray a1, o1, w1, v1), (MutableByteArray a2, o2, w2, v2)] ->
-      fromIntegral
-        <$> c_run_plan prog sc d (i64 dOff) a0 (i64 o0) a1 (i64 o1) a2 (i64 o2) w0 w1 w2 (v0 + 2 * v1 + 4 * v2) (i64 n)
-    _ -> pure 0
+runEncoded prog sc args (MPrimArr dm@(MutableByteArray d)) dOff n
+  | length args > planArgs = pure 0
+  | otherwise =
+      let slots = take planArgs (map slot args ++ repeat (dm, 0, 0, 0))
+          mask = sum [v * 2 ^ j | (j, (_, _, _, v)) <- zip [0 :: Int ..] slots]
+       in withArray [i64 o | (_, o, _, _) <- slots] \offs ->
+            withArray [w | (_, _, w, _) <- slots] \ws -> case [a | (a, _, _, _) <- slots] of
+              [MutableByteArray a0, MutableByteArray a1, MutableByteArray a2, MutableByteArray a3, MutableByteArray a4, MutableByteArray a5, MutableByteArray a6, MutableByteArray a7] ->
+                fromIntegral <$> c_run_plan8 prog sc d (i64 dOff) a0 a1 a2 a3 a4 a5 a6 a7 offs ws mask (i64 n)
+              _ -> pure 0
   where
+    slot :: Arg -> (MutableByteArray RealWorld, Int, Word64, Int64)
     slot = \case
       AVec (MPrimArr a) o -> (a, o, 0, 1)
       AScalar w -> (dm, 0, w, 0)
@@ -928,7 +941,7 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
       OStep k -> "%s" ++ show k
     sargs os = intercalate ", " ["i64 " ++ sopnd o | o <- os]
     body =
-      ["define internal { i64, i1 } @" ++ sym ++ "_body(i64 %v0, i64 %v1, i64 %v2, ptr noalias readonly %k) alwaysinline {", "entry:"]
+      ["define internal { i64, i1 } @" ++ sym ++ "_body(" ++ intercalate ", " ["i64 %v" ++ show j | j <- [0 .. planArgs - 1]] ++ ", ptr noalias readonly %k) alwaysinline {", "entry:"]
         ++ constLoads
         ++ concat (zipWith sstep [0 :: Int ..] ss)
         ++ ret "i64" (sopnd res)
@@ -958,7 +971,7 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
       OConst j -> "%c" ++ show j ++ "v"
       OStep k -> "%s" ++ show k
     vbody =
-      ["define internal { " ++ v8 ++ ", i1 } @" ++ sym ++ "_vbody(" ++ v8 ++ " %v0, " ++ v8 ++ " %v1, " ++ v8 ++ " %v2, ptr noalias readonly %k) alwaysinline {", "entry:"]
+      ["define internal { " ++ v8 ++ ", i1 } @" ++ sym ++ "_vbody(" ++ intercalate ", " [v8 ++ " %v" ++ show j | j <- [0 .. planArgs - 1]] ++ ", ptr noalias readonly %k) alwaysinline {", "entry:"]
         ++ constLoads
         ++ concat
           [ [ "  %c" ++ sj ++ "i = insertelement " ++ v8 ++ " poison, i64 %c" ++ sj ++ ", i64 0",
@@ -1132,7 +1145,7 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
     element pfx vs failL = call1 pfx ("i64", "_body") vs failL
     velement pfx vs failL = call1 pfx (v8, "_vbody") vs failL
     call1 pfx (ty, suffix) vs failL =
-      [ "  %" ++ pfx ++ "r = call { " ++ ty ++ ", i1 } @" ++ sym ++ suffix ++ "(" ++ intercalate ", " [ty ++ " " ++ v | v <- take 3 (vs ++ repeat (if ty == "i64" then "0" else "zeroinitializer"))] ++ ", ptr %k)",
+      [ "  %" ++ pfx ++ "r = call { " ++ ty ++ ", i1 } @" ++ sym ++ suffix ++ "(" ++ intercalate ", " [ty ++ " " ++ v | v <- take planArgs (vs ++ repeat (if ty == "i64" then "0" else "zeroinitializer"))] ++ ", ptr %k)",
         "  %" ++ pfx ++ "f = extractvalue { " ++ ty ++ ", i1 } %" ++ pfx ++ "r, 1",
         "  br i1 %" ++ pfx ++ "f, label %" ++ failL ++ ", label %" ++ pfx ++ "ok",
         pfx ++ "ok:",

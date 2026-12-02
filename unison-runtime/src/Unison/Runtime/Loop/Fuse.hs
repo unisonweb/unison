@@ -52,7 +52,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
-import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planIR)
+import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planArgs, planIR)
 
 -- | Where a number of a loop's table comes from in the run's graph, for
 -- the cache of loops by a graph's shape ("Unison.Runtime.Loop.Shape"):
@@ -323,7 +323,7 @@ fuse descs exports
               callPlan caps args =
                 let capVals = [slot c | c <- [0 .. length caps - 1]]
                     capVs = if vec then [t ("cv" ++ show c) | c <- [0 .. length caps - 1]] else capVals
-                    vs = take 3 (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
+                    vs = take planArgs (capVs ++ args ++ repeat (if vec then "zeroinitializer" else "0"))
                     rty = "{ " ++ ty ++ ", i1 }"
                  in concatMap loadK [0 .. length caps - 1]
                       ++ (if vec then concat [splat (slot c) (t ("cv" ++ show c)) | c <- [0 .. length caps - 1]] else [])
@@ -507,7 +507,7 @@ foldLoop p caps nx
             let (ds, fs) = planIR np (sym ++ "_p")
                 capLoads = concat [["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"] | j <- [0 .. ncaps - 1]]
                 args = ["%c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["%a"] ++ ["%x1", "%x2"]
-                callArgs = take 3 (take (ncaps + 1 + nx) args ++ repeat "0")
+                callArgs = take planArgs (take (ncaps + 1 + nx) args ++ repeat "0")
              in T.pack . unlines $
                   ds
                     ++ fs
@@ -610,7 +610,7 @@ pairLoop p0 p1
           ir sym =
             let (ds0, fs0) = planIR np0 (sym ++ "_p0")
                 (ds1, fs1) = planIR np1 (sym ++ "_p1")
-                call j = "  %r" ++ j ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ j ++ "_body(i64 %a, i64 %b, i64 %x, ptr %k" ++ j ++ ")"
+                call j = "  %r" ++ j ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ j ++ "_body(" ++ intercalate ", " (take planArgs (["i64 %a", "i64 %b", "i64 %x"] ++ repeat "i64 0")) ++ ", ptr %k" ++ j ++ ")"
              in T.pack . unlines $
                   foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (ds0 ++ ds1)
                     ++ fs0
@@ -722,7 +722,7 @@ scanLoop p caps
             let (ds, fs) = planIR np (sym ++ "_p")
                 -- the plan on vectors (or words) a and b: the value %<r>v, in block <r>ok
                 vcall r a b =
-                  [ "  %" ++ r ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- take 3 (["%cv" | ncaps == 1] ++ [a, b] ++ repeat "zeroinitializer")] ++ ", ptr %kc)",
+                  [ "  %" ++ r ++ "r = call { " ++ v8 ++ ", i1 } @" ++ sym ++ "_p_vbody(" ++ intercalate ", " [v8 ++ " " ++ x | x <- take planArgs (["%cv" | ncaps == 1] ++ [a, b] ++ repeat "zeroinitializer")] ++ ", ptr %kc)",
                     "  %" ++ r ++ "f = extractvalue { " ++ v8 ++ ", i1 } %" ++ r ++ "r, 1",
                     "  br i1 %" ++ r ++ "f, label %fail, label %" ++ r ++ "ok",
                     r ++ "ok:",
@@ -783,7 +783,7 @@ scanLoop p caps
                          "sbody:",
                          "  %sxp = getelementptr i64, ptr %ds, i64 %si",
                          "  %sx = load i64, ptr %sxp",
-                         "  %sr = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ x | x <- take 3 (["%cap" | ncaps == 1] ++ ["%sc", "%sx"] ++ repeat "0")] ++ ", ptr %kc)",
+                         "  %sr = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ x | x <- take planArgs (["%cap" | ncaps == 1] ++ ["%sc", "%sx"] ++ repeat "0")] ++ ", ptr %kc)",
                          "  %sf = extractvalue { i64, i1 } %sr, 1",
                          "  br i1 %sf, label %fail, label %sok",
                          "sok:",
