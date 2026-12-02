@@ -124,8 +124,12 @@ data Desc
   | -- | each segment of a child node reduced into its parent's slot, from
     -- z, by a plan with its captured values, in reduce's order
     DReduce W PlanInfo [W] Int
-  | -- | each segment folded from the left, skipping holes
-    DFold W PlanInfo [W] Int
+  | -- | each segment folded from the left, skipping holes: one word of
+    -- the accumulator (so many words, this the one of that index; the
+    -- leaves of the fold's node, one after another), with its starting
+    -- word and its plan, of the captured values, the accumulator's words
+    -- and the words of the elements (nodes of the child space)
+    DFoldLeaf W PlanInfo [W] Int Int [Int]
 
 -- | A value the loop stores: the node, and where. Into scratch (a pinned
 -- array, from the block's first slot; its mask, if the node has holes,
@@ -189,7 +193,7 @@ fuse descs exports
       DBroadcast {} -> False
       DSegSlice {} -> False
       DReduce {} -> False
-      DFold {} -> False
+      DFoldLeaf {} -> False
       _ -> True
     -- the user's arrays: the loop's arguments
     arrays =

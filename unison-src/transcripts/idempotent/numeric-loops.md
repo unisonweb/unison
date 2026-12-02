@@ -1505,6 +1505,59 @@ there does, and writes nothing.
              (Left "Loop.read: array index out of bounds", true)
 ```
 
+## Tuples in segments
+
+Within a child space: elements that are tuples, and folds of each segment into a tuple.
+Windows of an array, each folded: its least and greatest in one pass; its greatest element
+and where in the window it is (the elements pairs of value and index); a fold of pairs of
+tap and input by a word; and a nested accumulator. Against their models.
+
+``` unison :hide
+segmented : Nat -> Boolean
+segmented n = Scope.run do
+  use Nat + *
+  w = Nat.mod n 7 + 1
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 (n + w))
+  arr = nats xs
+  taps = nats (List.map (t -> t * 3 + 1) (List.range 0 w))
+  i = Loop.range n
+  j = Loop.expand (Loop.map (_ -> w) i)
+  vs = Loop.read arr (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j)
+  window p = List.take w (List.drop p xs)
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  lohi = cases (lo, hi), x -> (if Nat.lt x lo then x else lo, if Nat.lt hi x then x else hi)
+  best = cases (v, at), (x, t) -> (if Nat.lt v x then x else v, if Nat.lt v x then t else at)
+  tap = cases acc, (k, x) -> mix acc (k * x)
+  deep = cases ((a, b), c), (x, t) -> ((b + x, a + t), mix c x)
+  pairs = Loop.zipWith (x t -> (x, t)) vs j
+  mpairs p = List.map (t -> (List.at! (p + t) xs, t)) (List.range 0 w)
+  tapped = Loop.zipWith (k x -> (k, x)) (Loop.read taps j) vs
+  mtapped p = List.map (t -> (t * 3 + 1, List.at! (p + t) xs)) (List.range 0 w)
+  ps = List.range 0 n
+  (run (Loop.map (cases (lo, hi) -> hi Nat.- lo) (Loop.fold (1000, 0) lohi vs)) Universal.== List.map (p -> match List.foldLeft lohi (1000, 0) (window p) with (lo, hi) -> hi Nat.- lo) ps)
+    && (run (Loop.map at2 (Loop.fold (0, 0) best pairs)) Universal.== List.map (p -> at2 (List.foldLeft best (0, 0) (mpairs p))) ps)
+    && (run (Loop.fold 7 tap tapped) Universal.== List.map (p -> List.foldLeft tap 7 (mtapped p)) ps)
+    && (run (Loop.map (cases ((a, b), c) -> a + b + c) (Loop.fold ((1, 2), 3) deep pairs)) Universal.== List.map (p -> match List.foldLeft deep ((1, 2), 3) (mpairs p) with ((a, b), c) -> a + b + c) ps)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if segmented n then bad else bad :+ n) [] [0, 1, 7, 100, 1023, 1024, 1025, 3000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if segmented n then bad else bad :+ n) [] [0, 1, 7, 100, 1023, 1024, 1025, 3000]
+          ⧩
+          Right []
+```
+
 ## Loops kept by shape
 
 Under the JIT a write computed by one compiled loop is kept by the shape of its graph, and

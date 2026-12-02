@@ -984,6 +984,40 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
           when (r == 0) refuse
           BV out 0 <$> readIORef (ctxMask ctx)
     pure (Just (info0 pass True (Just ztag) ok) {idesc = Just \pos -> DReduce (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos x)})
+  -- each segment folded into a tuple of words, however nested: a block
+  -- for each word
+  Fold z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
+    xf <- fieldsOf flds (get x) x
+    sx <- shapeOf flds x
+    ls <- lambdaShapedR [zsh, sx] f >>= \case
+      Just (rsh, ls) | rsh == zsh, length ls == length zs -> pure ls
+      _ -> refuse
+    (step, ok) <- tupleFolder encode f zsh sx
+    outs <- mapM (const (scratch Nats)) zs
+    slots <- newFields flds nd0 idx zsh
+    modifyIORef' (fTags flds) (IM.union (IM.fromList (zip slots (map snd zs))))
+    modifyIORef' (fDescs flds) . IM.insert (key nd0) $ \_ posL ->
+      [ DFoldLeaf (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g [posL x j | j <- [0 .. length xf - 1]]
+      | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
+      ]
+    -- without the JIT: a parent at a time
+    let pass vs _ _ = do
+          m <- readIORef (ctxM ctx)
+          bvs <- mapM (readArray vs) xf
+          -- (holes within the segments are the generic path's here)
+          when (any (\(BV _ _ mm) -> isJust mm) bvs) refuse
+          let go i start
+                | i >= m = pure ()
+                | otherwise = do
+                    len <- fromIntegral <$> P.readWord (ctxLens ctx) i
+                    acc <- step (map fst zs) [BV a (o + start) Nothing | BV a o _ <- bvs] len Nothing
+                    forM_ (zip outs acc) \(o, w) -> P.writeWord o i w
+                    go (i + 1) (start + len)
+          go (0 :: Int) (0 :: Int)
+          mask <- readIORef (ctxMask ctx)
+          forM_ (drop 1 (zip slots outs)) \(sl, o) -> writeArray vs sl (BV o 0 mask)
+          pure (BV (head outs) 0 mask)
+    pure (Just (info0 pass True Nothing ok))
   Fold z f x
     | Just (zw, ztag) <- unboxed z ->
         recognizeConvolve (\nd -> maybe False iiota (IM.lookup (key nd) info)) x f >>= \case
@@ -1015,6 +1049,10 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
       e <- encode l
       let ok = not (planChecked (lamPlan l))
       out <- scratch Nats
+      -- to a fused loop, when the elements are tuples: of their leaves
+      when (length xf > 1) $
+        modifyIORef' (fDescs flds) . IM.insert (key nd0) $ \_ posL ->
+          [DFoldLeaf (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [posL x j | j <- [0 .. length xf - 1]]]
       let pass vs _ _ = do
             m <- readIORef (ctxM ctx)
             bvs <- mapM (readArray vs) xf
@@ -1027,7 +1065,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
               _ -> refuse
             when (r == 0) refuse
             BV out 0 <$> readIORef (ctxMask ctx)
-      pure (info0 pass True (Just ztag) ok) {idesc = case xf of [_] -> Just \pos -> DFold (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos x); _ -> Nothing}
+      pure (info0 pass True (Just ztag) ok) {idesc = case xf of [_] -> Just \pos -> DFoldLeaf (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos x]; _ -> Nothing}
     info0 pass holes tag safe = Info pass holes tag False safe idx Nothing False Nothing
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f

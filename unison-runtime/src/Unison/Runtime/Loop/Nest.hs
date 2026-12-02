@@ -138,7 +138,7 @@ fuseNested descs exports =
       DBroadcast {} -> True
       DSegSlice {} -> True
       DReduce {} -> False
-      DFold {} -> False
+      DFoldLeaf {} -> False
     -- whether each node can have holes
     holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
     holey hs = \case
@@ -157,7 +157,7 @@ fuseNested descs exports =
       DSegSlice {} -> False
       -- a parent with no segment (its length a hole) has no value
       DReduce {} -> hs !! lp
-      DFold {} -> hs !! lp
+      DFoldLeaf {} -> hs !! lp
     valid =
       length lps == 1
         && length arrays <= maxArrays
@@ -185,7 +185,7 @@ fuseNested descs exports =
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
       DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
       DReduce _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
-      DFold _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      DFoldLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i && length caps + k + length xs <= planArgs
     -- the user's arrays: the loop's arguments
     arrays =
       nubBy
@@ -208,13 +208,13 @@ fuseNested descs exports =
       DBroadcast {} -> []
       DSegSlice _ size c _ -> [size, c]
       DReduce z _ caps _ -> z : caps
-      DFold z _ caps _ -> z : caps
+      DFoldLeaf z _ caps _ _ _ -> z : caps
     planOf = \case
       DPlan p _ _ -> Just p
       DFilter p _ _ -> Just p
       DFilterOf p _ _ _ -> Just p
       DReduce _ p _ _ -> Just p
-      DFold _ p _ _ -> Just p
+      DFoldLeaf _ p _ _ _ _ -> Just p
       _ -> Nothing
     nodeWords d = ownWords d ++ maybe [] (map konst . piNums) (planOf d)
     konst w = W w (SConst w)
@@ -250,12 +250,13 @@ fuseNested descs exports =
       DBroadcast p c -> [9, int p, int c]
       DSegSlice a _ _ mp -> [10, int (argOf a), maybe 0 (int . (+ 1)) mp]
       DReduce _ p caps x -> [11, int (length caps), int x, piId p]
-      DFold _ p caps x -> [12, int (length caps), int x, piId p]
+      DFoldLeaf _ p caps k f xs -> [12, int (length caps), int k, int f, int (length xs)] ++ map int xs ++ [piId p]
     exportKey = \case
       ToScratch n _ m -> [1, int n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, int n, int (argOf a)]
     -- the child nodes a reduction of x computes, in order
-    deps x = sort (nub (reach x))
+    deps x = depsOf [x]
+    depsOf xs = sort (nub (concatMap reach xs))
     reach x = x : concatMap reach (childRefs (descs !! x))
     childRefs = \case
       DGather _ _ y -> [y]
@@ -339,7 +340,8 @@ fuseNested descs exports =
         parentNode i d = do
           case d of
             DReduce _ _ caps x -> reduceG i (length caps) x
-            DFold _ _ caps x -> foldG i (length caps) x
+            DFoldLeaf _ _ caps k 0 xs -> foldG i (length caps) k xs
+            DFoldLeaf {} -> pure ()
             _ -> nodeG parentLv i d
           when (i == lp) do
             if holes !! lp
@@ -493,10 +495,11 @@ fuseNested descs exports =
               emit (t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "ix")
               emit (me ++ " = load " ++ ty ++ ", ptr " ++ t "p" ++ ", align 8")
             DReduce {} -> pure ()
-            DFold {} -> pure ()
+            DFoldLeaf {} -> pure ()
         -- a parent's segment slices, checked once: the whole segment
         -- inside the array
-        segChecks i x = forM_ (deps x) \j -> case descs !! j of
+        segChecks i x = segChecksOf i [x]
+        segChecksOf i xs = forM_ (depsOf xs) \j -> case descs !! j of
           DSegSlice _ _ _ mp -> do
             let o = "%r" ++ show i ++ "_o" ++ show j
             emit (o ++ " = add i64 " ++ kw j 1 ++ ", " ++ maybe "0" pn mp)
@@ -630,39 +633,49 @@ fuseNested descs exports =
           emit ("br label %" ++ lb "tloop")
           block (lb "end")
           result i (r "s")
-        -- a parent's segment folded from the left, skipping holes
-        foldG i ncaps x = do
-          let lb s = "r" ++ show i ++ "_" ++ s
-              r s = "%" ++ lb s
+        -- a parent's segment folded from the left, skipping holes: an
+        -- accumulator of k words (the leaves at i to i + k - 1, each with
+        -- its starting word and its plan), over the words of the elements
+        foldG i ncaps k xs = do
+          let lb s' = "r" ++ show i ++ "_" ++ s'
+              r s' = "%" ++ lb s'
               (_, lvS) = childLvs i
-          segChecks i x
+              gs = [0 .. k - 1]
+              acc g = r ("a" ++ show g)
+              holey = [x | x <- xs, holes !! x]
+          segChecksOf i xs
           p0 <- here
           emit ("br label %" ++ lb "floop")
           block (lb "floop")
           emit (r "j" ++ " = phi i64 [ 0, %" ++ p0 ++ " ], [ " ++ r "j1" ++ ", %" ++ lb "flatch" ++ " ]")
-          emit (r "a" ++ " = phi i64 [ " ++ kw i 0 ++ ", %" ++ p0 ++ " ], [ " ++ r "a2" ++ ", %" ++ lb "flatch" ++ " ]")
+          forM_ gs \g ->
+            emit (acc g ++ " = phi i64 [ " ++ kw (i + g) 0 ++ ", %" ++ p0 ++ " ], [ " ++ r ("b" ++ show g) ++ ", %" ++ lb "flatch" ++ " ]")
           emit (r "fend" ++ " = icmp uge i64 " ++ r "j" ++ ", %L")
           emit ("br i1 " ++ r "fend" ++ ", label %" ++ lb "end" ++ ", label %" ++ lb "fbody")
           block (lb "fbody")
-          forM_ (deps x) \j -> nodeG lvS j (descs !! j)
-          let sv = "%" ++ lvPre lvS ++ "n" ++ show x
-              sm = "%" ++ lvPre lvS ++ "m" ++ show x
+          forM_ (depsOf xs) \j -> nodeG lvS j (descs !! j)
+          let sv x = "%" ++ lvPre lvS ++ "n" ++ show x
+              sm x = "%" ++ lvPre lvS ++ "m" ++ show x
           bodyEnd <- here
-          if holes !! x
-            then emit ("br i1 " ++ sm ++ ", label %" ++ lb "fstep" ++ ", label %" ++ lb "flatch")
-            else emit ("br label %" ++ lb "fstep")
+          case holey of
+            x : _ -> emit ("br i1 " ++ sm x ++ ", label %" ++ lb "fstep" ++ ", label %" ++ lb "flatch")
+            [] -> emit ("br label %" ++ lb "fstep")
           block (lb "fstep")
-          _ <- apply2 False i ncaps "fs" (r "a") sv
+          vs <- forM gs \g ->
+            let tag = "fs" ++ show g
+             in planCall False (i + g) (lb (tag ++ "ok")) (r tag) [kw (i + g) (1 + c) | c <- [0 .. ncaps - 1]] (map acc gs ++ map sv xs)
+          stepEnd <- here
           emit ("br label %" ++ lb "flatch")
           block (lb "flatch")
-          emit
-            ( r "a2" ++ " = phi i64 [ " ++ r "fsv" ++ ", %" ++ lb "fsok" ++ " ]"
-                ++ (if holes !! x then ", [ " ++ r "a" ++ ", %" ++ bodyEnd ++ " ]" else "")
-            )
+          forM_ (zip gs vs) \(g, v) ->
+            emit
+              ( r ("b" ++ show g) ++ " = phi i64 [ " ++ v ++ ", %" ++ stepEnd ++ " ]"
+                  ++ (if null holey then "" else ", [ " ++ acc g ++ ", %" ++ bodyEnd ++ " ]")
+              )
           emit (r "j1" ++ " = add i64 " ++ r "j" ++ ", 1")
           emit ("br label %" ++ lb "floop")
           block (lb "end")
-          result i (r "a")
+          forM_ gs \g -> result (i + g) (acc g)
         exportG :: Int -> Export -> G ()
         exportG j e = do
           let t x = "%e" ++ show j ++ "_" ++ x
