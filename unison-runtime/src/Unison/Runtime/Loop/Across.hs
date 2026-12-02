@@ -1109,7 +1109,7 @@ fuseAcross descs exports
               -- the ways a group's reads can lie that have code of their
               -- own (every copy's the same; up to two reads), and the code
               -- that asks at each read for the rest
-              ways = if length together <= 2 then sequence [[(i, False), (i, True)] | i <- together] else []
+              ways = if wideG && length together <= 2 then sequence [[(i, False), (i, True)] | i <- together] else []
               wayNo kn = sum [2 ^ j | (j, (_, True)) <- zip [0 :: Int ..] kn] :: Int
               -- which way this group's reads lie: its number, or one past
               -- the last when its copies differ
