@@ -444,6 +444,30 @@ are superseded.
   reduction at 64 was 0.16 before strips and stretches, neither of which it takes at
   that size: the loop's other paths cost it a fifth there, and why isn't known. Left:
   the reduction's trees in memory, which is most of its cost; threads.
+- **Reductions' trees in the loop's values, parents taken together** (2026-12-02;
+  `Loop.Across`). A reduction there took a slot of every lane in turn, so each lane's
+  partial trees (four levels, and an accumulator) were live at once: forty vectors, in
+  memory, behind a counter's branches. Now a group whose reads all lie together and
+  that has no fold does its whole vectors a lane at a time: the lane's sixteen slots
+  of a round (every eighth slot) are read and combined in their tree as straight-line
+  code, the partial trees (four at most) the loop's own values, and the result goes
+  into the lane's accumulator; then what is left of the whole vectors in trees of
+  eight, four, two and one, each into the accumulators, as reduce's order has them.
+  It is the same tree: only which lane's part is done first differs. The slots after
+  the last whole vector go one at a time as before. One thing had to go with it: a
+  read asked at every slot whether it was of a vector or of one slot for all the
+  parents (a branch: 64 a lane, which held the speed where the counter had it), so
+  the code is made once for each way a group's reads can lie (up to two reads: four
+  ways, chosen once a group) with a version that asks for the rest (more reads, or
+  the two halves of a group differing). The loop's IR is over twice the size and
+  takes 290 ms to compile where it took 130. The n by n product by `reduce (+)
+  (zipWith (*))`, ns a multiply-add, at n = 64, 100, 128, 200, 500, 1000, 2000: 0.19,
+  0.18, 0.18, 0.16, 0.16, 0.16, 0.16 before and 0.12, 0.11, 0.13, 0.08, 0.09, 0.09, 0.09
+  now (the fold by `Float.mulAdd` is 0.09 to 0.07; numpy's `einsum` 0.10 to 0.13).
+  At 128 a lane's sixteen rows of `b` are 8 KB apart, which the first level cache
+  takes badly. Not done: the same for a parent at a time (`Loop.Nest`, whose long
+  segments' reductions still keep their trees in memory, about twice a flat reduce),
+  and for groups with a fold beside the reduction.
 - **Lambdas of any width** (2026-12-02). A plan took eight words: a lambda's captured
   numbers and the leaves of its arguments, the parameters of every plan's function in
   a loop's IR and the size of plan.c's tables. Past that a fold or a reduction of

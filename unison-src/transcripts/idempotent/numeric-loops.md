@@ -1622,7 +1622,10 @@ of matrices of several shapes (rows shorter and longer than a group of parents, 
 lengths on both sides of a reduction's rounds, and none), by a reduction of a function
 that isn't associative, by a sum of Floats' products, by a fold with `Float.mulAdd`, by
 a fold into a pair, and with a captured number; `b` read down its columns and along a
-transposed copy's rows.
+transposed copy's rows; and of three reads. A reduction's whole vectors go a lane at a
+time, each lane's slots combined in their tree as they are read (a round's sixteen, then
+what is left in trees of eight, four, two and one), which is the same tree: the inner
+lengths have every one of those.
 
 ``` unison :hide
 products : (Nat, Nat, Nat) -> Boolean
@@ -1661,10 +1664,13 @@ products = cases (r, c, len) -> Scope.run do
   dl = List.map (i -> MutablePrimitiveArray.read d i) outs
   mixes = List.map (q -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap) (pairsOf xa xb q))) outs
   pairStep = cases (n, m), (x, y) -> (n + 1, mix m (x * y))
+  -- a third read (of a again, by an index of its own)
+  as2 = Loop.read a (Loop.zipWith (s t -> s + t) (Loop.broadcast (Loop.map (q -> q / c * len) p) k) k)
   (run (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bs)) Universal.== mixes)
     && (run (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bts)) Universal.== mixes)
     && (written Universal.== r * c)
     && (dl Universal.== mixes)
+    && (run (Loop.reduce 7 mix (Loop.zipWith (xy z -> xy + z) (Loop.zipWith (x y -> x * y + cap) as bs) as2)) Universal.== List.map (q -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap + x) (pairsOf xa xb q))) outs)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read af ia) (Loop.read bf ib))))
           Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (cases (x, y) -> x Float.* y) (pairsOf fa fb q)))) outs)
     && (List.map bits (run (Loop.fold 0.5 (acc -> cases (x, y) -> Float.mulAdd x y acc) (Loop.zipWith (x y -> (x, y)) (Loop.read af ia) (Loop.read bf ib))))
@@ -1678,7 +1684,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300)]
+> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300), (2, 16, 77), (2, 17, 100), (3, 24, 61)]
 ```
 
 ``` ucm :added-by-ucm
@@ -1686,7 +1692,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300)]
+    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300), (2, 16, 77), (2, 17, 100), (3, 24, 61)]
           ⧩
           Right []
 ```

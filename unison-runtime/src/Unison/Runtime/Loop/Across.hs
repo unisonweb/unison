@@ -164,12 +164,19 @@ runAcross f free = do
 -- A copy that is fast is of a group every read of which lies together
 -- across its parents (found before its segments): its loads are of a
 -- vector or of one word, and it has no gather to keep indices for.
-data Md = Md {vecM :: Bool, fastM :: Bool, ctl :: String, pre :: String, lane0 :: Int}
+data Md = Md {vecM :: Bool, fastM :: Bool, ctl :: String, pre :: String, lane0 :: Int, inst :: String, known :: [(Int, Bool)]}
 
+-- A copy's nodes of the child space can be made more than once, for
+-- different slots of the segments (a reduction's round, below): 'inst'
+-- then names which, in the names of those nodes and of their slot. And
+-- 'known' says, for the reads it lists, whether a read is of a vector
+-- (eight slots in a row) or of one slot for every parent, where the code
+-- is for one of the two and doesn't ask.
+--
 -- | A group of 32 parents' four copies, fast; of eight, fast; of eight,
 -- with gathers; one parent; and the probe's eight.
 mW :: [Md]
-mW = [Md True True "w" ("w" ++ show u) (8 * u) | u <- [0 .. wide - 1]]
+mW = [Md True True "w" ("w" ++ show u) (8 * u) "" [] | u <- [0 .. wide - 1]]
 
 -- | Segments this long are done a stretch of so many slots at a time
 -- ('runAcross'): a strip's part of a stretch is then in the first level
@@ -189,13 +196,13 @@ wide :: Int
 wide = 2
 
 mU, mV, mS, mQ, mY :: Md
-mU = Md True True "u" "u" 0
-mV = Md True False "v" "v" 0
-mS = Md False False "s" "s" 0
-mQ = Md True False "q" "q" 0
+mU = Md True True "u" "u" 0 "" []
+mV = Md True False "v" "v" 0 "" []
+mS = Md False False "s" "s" 0 "" []
+mQ = Md True False "q" "q" 0 "" []
 
 -- | One parent, to find the rows' length.
-mY = Md False False "y" "y" 0
+mY = Md False False "y" "y" 0 "" []
 
 fuseAcross :: [Desc] -> [Export] -> IO Across
 fuseAcross descs exports
@@ -396,7 +403,7 @@ fuseAcross descs exports
     tyOf md = if isVec md then v8 else "i64"
     zero md = if isVec md then "zeroinitializer" else "0"
     val :: Md -> Int -> String
-    val md j = "%" ++ pre md ++ "n" ++ show j
+    val md j = "%" ++ pre md ++ (if child !! j then inst md else "") ++ "n" ++ show j
     -- a number of node i's table, hoisted: the word, or it in every lane
     tw :: Md -> Int -> Int -> String
     tw md i o = (if isVec md then "%tv" else "%t") ++ show i ++ "_" ++ show o
@@ -467,6 +474,18 @@ fuseAcross descs exports
              name ++ "_j:",
              "  %" ++ name ++ " = phi " ++ v8 ++ " [ %" ++ name ++ "_sv, %" ++ name ++ "_sq ], [ %" ++ name ++ "_ev, %" ++ name ++ "_eq ]"
            ]
+    -- the same where which of the two is known as the code is made
+    load1 :: Int -> String -> Bool -> String -> [String]
+    load1 a name isSeq i0
+      | isSeq =
+          [ "  %" ++ name ++ "_sp = getelementptr i64, ptr %d" ++ show a ++ ", i64 " ++ i0,
+            "  %" ++ name ++ " = load " ++ v8 ++ ", ptr %" ++ name ++ "_sp, align 8"
+          ]
+      | otherwise =
+          [ "  %" ++ name ++ "_ep = getelementptr i64, ptr %d" ++ show a ++ ", i64 " ++ i0,
+            "  %" ++ name ++ "_ew = load i64, ptr %" ++ name ++ "_ep, align 8"
+          ]
+            ++ splat ("%" ++ name ++ "_ew") ("%" ++ name)
     -- whether the indices (a vector) are eight in a row, or all the
     -- same, from their first: %<name>_seq, %<name>_eq, %<name>_0
     pattern8 name idx =
@@ -620,10 +639,10 @@ fuseAcross descs exports
           let p = pre md
               ty = tyOf md
               me = val md i
-              nm x = p ++ "n" ++ show i ++ "_" ++ x
+              nm x = p ++ inst md ++ "n" ++ show i ++ "_" ++ x
               t x = "%" ++ nm x
-              k = "%" ++ ctl md ++ "k"
-              kv = if isVec md then "%" ++ ctl md ++ "kv" else k
+              k = "%" ++ ctl md ++ inst md ++ "k"
+              kv = if isVec md then "%" ++ ctl md ++ inst md ++ "kv" else k
               b = "%" ++ p ++ "b" ++ show i
            in case d of
                 DExpand _ -> (copy md me kv, [])
@@ -648,7 +667,7 @@ fuseAcross descs exports
                   | otherwise ->
                       ( ["  " ++ t "i0" ++ " = add i64 " ++ b ++ "_0, " ++ k]
                           ++ ( if fastM md
-                                 then load2 (argOf a) (nm "l") (b ++ "_seq") (t "i0")
+                                 then maybe (load2 (argOf a) (nm "l") (b ++ "_seq") (t "i0")) (\sq -> load1 (argOf a) (nm "l") sq (t "i0")) (lookup i (known md))
                                  else
                                    ["  " ++ t "idx" ++ " = add " ++ v8 ++ " " ++ b ++ ", " ++ kv]
                                      ++ load3 (argOf a) (nm "l") (b ++ "_seq") (b ++ "_eq") (t "i0") (t "idx")
@@ -663,7 +682,7 @@ fuseAcross descs exports
                                  then
                                    ["  " ++ t "i0" ++ " = add i64 " ++ b ++ "_0, " ++ t "off"]
                                      ++ ( if fastM md
-                                            then load2 (argOf a) (nm "l") (b ++ "_seq") (t "i0")
+                                            then maybe (load2 (argOf a) (nm "l") (b ++ "_seq") (t "i0")) (\sq -> load1 (argOf a) (nm "l") sq (t "i0")) (lookup i (known md))
                                             else
                                               splat (t "off") (t "offv")
                                                 ++ ["  " ++ t "idx" ++ " = add " ++ v8 ++ " " ++ b ++ ", " ++ t "offv"]
@@ -766,7 +785,7 @@ fuseAcross descs exports
         -- at the segment's last whole vector of eight slots: the trees
         -- not yet whole into the accumulators, the biggest first, then the
         -- accumulators' lanes in their tree
-        redFinish md (i, d) = case d of
+        redFinish trees md (i, d) = case d of
           DReduceLeaf _ _ caps _ _ _ ->
             let p = pre md
                 nc = length caps
@@ -803,7 +822,8 @@ fuseAcross descs exports
              in [ "  " ++ t "vecs" ++ " = lshr i64 %" ++ ctl md ++ "k8, 3",
                   "  " ++ t "left" ++ " = and i64 " ++ t "vecs" ++ ", 15"
                 ]
-                  ++ concatMap level [3, 2, 1, 0]
+                  -- (none when the whole vectors went by trees)
+                  ++ (if trees then [] else concatMap level [3, 2, 1, 0])
                   ++ lanes
           _ -> []
         -- a slot's value into its reduction: into the binary counter of
@@ -972,6 +992,131 @@ fuseAcross descs exports
               rs = [(i, d) | (i, d) <- idescs, isRed d]
               each f = concatMap f mds
               wideG = g == "w"
+              -- A reduction's whole round (sixteen vectors of eight
+              -- slots, 128 slots) without its counter: a lane at a time,
+              -- the lane's sixteen slots combined in their tree as they
+              -- are made, so that the partial trees (four at most) are
+              -- the loop's own values, and then into the lane's
+              -- accumulator. The same tree as a slot at a time builds;
+              -- only which lane's is worked on first differs. For groups
+              -- whose reads are all together, and no fold (a fold wants
+              -- its slots in order).
+              rounds = anyReduce && fastM md0 && isVec md0 && and [case d of DReduceLeaf {} -> True; _ -> False | (_, d) <- rs]
+              -- (a variant x of the round's code is for one way the
+              -- group's reads lie: 'known')
+              leafMd x kn md u = md {inst = "z" ++ x ++ "_" ++ show (u :: Int) ++ "_", known = kn}
+              -- (a slot's index is the group's, made once for its copies:
+              -- the u-th vector from the slot kb, the lane rl)
+              leafK x kb rl u =
+                let kn = "%" ++ g ++ inst (leafMd x [] md0 u) ++ "k"
+                 in [ "  " ++ kn ++ "a = add i64 " ++ kb ++ ", " ++ show (8 * u),
+                      "  " ++ kn ++ " = add i64 " ++ kn ++ "a, " ++ rl
+                    ]
+                      ++ splat kn (kn ++ "v")
+              -- a copy's tree of so many slots from the u-th of the lane:
+              -- the code, and its value for each of the copy's reductions
+              tree :: String -> [(Int, Bool)] -> Md -> Int -> Int -> ([String], [(Int, String)])
+              tree x kn md 1 u = (concat [ls | (_, (ls, _)) <- children' (leafMd x kn md u)], [(i, val (leafMd x kn md u) y) | (i, DReduceLeaf _ _ _ _ _ (y : _)) <- rs])
+              tree x kn md m u =
+                let (c1, as) = tree x kn md (m `div` 2) u
+                    (c2, bs) = tree x kn md (m `div` 2) (u + m `div` 2)
+                    name i = pre md ++ "z" ++ x ++ "_" ++ show i ++ "_t" ++ show m ++ "_" ++ show u
+                    comb = concat [rf md i (length caps) (name i) (fromMaybe "" (lookup i as)) (fromMaybe "" (lookup i bs)) | (i, DReduceLeaf _ _ caps _ _ _) <- rs]
+                 in (c1 ++ c2 ++ comb, [(i, "%" ++ name i) | (i, DReduceLeaf {}) <- rs])
+              -- a copy's lane: its tree of m vectors, into the lane's
+              -- accumulators
+              laneOf x kn m rl md =
+                let (tc, tv) = tree x kn md m 0
+                 in tc
+                      ++ concat
+                        [ let a = rmem md i ("ra" ++ x)
+                              nw = pre md ++ "z" ++ x ++ "_" ++ show i ++ "_ran"
+                           in [slotP md i "acc" 8 (a ++ "p") rl, ld md (a ++ "v") (a ++ "p")]
+                                ++ rf md i (length caps) nw (a ++ "v") (fromMaybe "" (lookup i tv))
+                                ++ [st md ("%" ++ nw) (a ++ "p")]
+                        | (i, DReduceLeaf _ _ caps _ _ _) <- rs
+                        ]
+              -- the eight lanes of m vectors from the slot kb (entered
+              -- from the block ent; leaves to the block out)
+              lanes x kn m kb ent out =
+                [ l ("lane" ++ x) ++ ":",
+                  "  " ++ v ("rl" ++ x) ++ " = phi i64 [ 0, %" ++ ent ++ " ], [ " ++ v ("rl1" ++ x) ++ ", %" ++ l ("lanelast" ++ x) ++ " ]"
+                ]
+                  ++ concatMap (leafK x kb (v ("rl" ++ x))) [0 .. m - 1]
+                  ++ each (laneOf x kn m (v ("rl" ++ x)))
+                  ++ [ "  br label %" ++ l ("lanelast" ++ x),
+                       l ("lanelast" ++ x) ++ ":",
+                       "  " ++ v ("rl1" ++ x) ++ " = add i64 " ++ v ("rl" ++ x) ++ ", 1",
+                       "  " ++ v ("rld" ++ x) ++ " = icmp eq i64 " ++ v ("rl1" ++ x) ++ ", 8",
+                       "  br i1 " ++ v ("rld" ++ x) ++ ", label %" ++ out ++ ", label %" ++ l ("lane" ++ x)
+                     ]
+              -- every whole vector by one variant, from the slot given:
+              -- the whole rounds, then what is left of the whole vectors
+              -- in trees of eight, four, two and one, each into the
+              -- accumulators (as reduce's order has them)
+              variant from x kn =
+                [ l ("rloop" ++ x) ++ ":",
+                  "  " ++ v ("rk" ++ x) ++ " = phi i64 [ " ++ from ++ ", %" ++ l "rsw" ++ " ], [ " ++ v ("kr" ++ x) ++ ", %" ++ l ("rdone" ++ x) ++ " ]",
+                  "  " ++ v ("rn" ++ x) ++ " = add i64 " ++ v ("rk" ++ x) ++ ", 128",
+                  "  " ++ v ("rfit" ++ x) ++ " = icmp ule i64 " ++ v ("rn" ++ x) ++ ", " ++ v "rlim",
+                  "  br i1 " ++ v ("rfit" ++ x) ++ ", label %" ++ l ("lane" ++ x) ++ ", label %" ++ l ("down" ++ x ++ "d8")
+                ]
+                  ++ lanes x kn 16 (v ("rk" ++ x)) (l ("rloop" ++ x)) (l ("rdone" ++ x))
+                  ++ [ l ("rdone" ++ x) ++ ":",
+                       "  " ++ v ("kr" ++ x) ++ " = add i64 " ++ v ("rk" ++ x) ++ ", 128",
+                       "  br label %" ++ l ("rloop" ++ x)
+                     ]
+                  ++ concat
+                    [ let y = x ++ "d" ++ show m
+                          kin = if m == 8 then v ("rk" ++ x) else v ("sk" ++ x ++ "d" ++ show (2 * m))
+                       in [ l ("down" ++ y) ++ ":",
+                            "  " ++ v ("sn" ++ y) ++ " = add i64 " ++ kin ++ ", " ++ show (8 * m),
+                            "  " ++ v ("sfit" ++ y) ++ " = icmp ule i64 " ++ v ("sn" ++ y) ++ ", " ++ v "rlim",
+                            "  br i1 " ++ v ("sfit" ++ y) ++ ", label %" ++ l ("lane" ++ y) ++ ", label %" ++ l ("next" ++ y)
+                          ]
+                            ++ lanes y kn m kin (l ("down" ++ y)) (l ("did" ++ y))
+                            ++ [ l ("did" ++ y) ++ ":",
+                                 "  br label %" ++ l ("next" ++ y),
+                                 l ("next" ++ y) ++ ":",
+                                 "  " ++ v ("sk" ++ y) ++ " = phi i64 [ " ++ kin ++ ", %" ++ l ("down" ++ y) ++ " ], [ " ++ v ("sn" ++ y) ++ ", %" ++ l ("did" ++ y) ++ " ]",
+                                 "  br label %" ++ l (if m == 1 then "rest" else "down" ++ x ++ "d" ++ show (m `div` 2))
+                               ]
+                    | m <- [8, 4, 2, 1 :: Int]
+                    ]
+              -- the ways a group's reads can lie that have code of their
+              -- own (every copy's the same; up to two reads), and the code
+              -- that asks at each read for the rest
+              ways = if length together <= 2 then sequence [[(i, False), (i, True)] | i <- together] else []
+              wayNo kn = sum [2 ^ j | (j, (_, True)) <- zip [0 :: Int ..] kn] :: Int
+              -- which way this group's reads lie: its number, or one past
+              -- the last when its copies differ
+              whichWay =
+                let flag md i = "%" ++ pre md ++ "b" ++ show i ++ "_seq"
+                    agree = [(v ("rag" ++ show j ++ "_" ++ show c), flag md0 i, flag md i) | (j, i) <- zip [0 :: Int ..] together, (c, md) <- zip [0 :: Int ..] (drop 1 mds)]
+                    eqs = ["  " ++ r ++ " = icmp eq i1 " ++ a ++ ", " ++ b | (r, a, b) <- agree]
+                    ands = foldl (\(prev, ls) (j, (r, _, _)) -> let o = v ("raa" ++ show j) in (o, ls ++ ["  " ++ o ++ " = and i1 " ++ prev ++ ", " ++ r])) ("true", []) (zip [0 :: Int ..] agree)
+                    bits = concat [["  " ++ v ("rb" ++ show j) ++ " = zext i1 " ++ flag md0 i ++ " to i64", "  " ++ v ("rs" ++ show j) ++ " = shl i64 " ++ v ("rb" ++ show j) ++ ", " ++ show j] | (j, i) <- zip [0 :: Int ..] together]
+                    sums = foldl (\(prev, ls) j -> let o = v ("rp" ++ show j) in (o, ls ++ ["  " ++ o ++ " = or i64 " ++ prev ++ ", " ++ v ("rs" ++ show j)])) ("0", []) [0 .. length together - 1]
+                 in eqs
+                      ++ snd ands
+                      ++ bits
+                      ++ snd sums
+                      ++ ["  " ++ v "rway" ++ " = select i1 " ++ fst ands ++ ", i64 " ++ fst sums ++ ", i64 " ++ show (length ways)]
+              -- the whole rounds, before the slots that are left (a
+              -- stretch starts at a round's start)
+              roundCode from =
+                (if null ways then [] else whichWay)
+                  ++ [ "  br label %" ++ l "rsw",
+                       l "rsw" ++ ":",
+                       if null ways
+                         then "  br label %" ++ l "rloopg"
+                         else "  switch i64 " ++ v "rway" ++ ", label %" ++ l "rloopg" ++ " [ " ++ unwords ["i64 " ++ show (wayNo kn) ++ ", label %" ++ l ("rloop" ++ show (wayNo kn)) | kn <- ways] ++ " ]"
+                     ]
+                  ++ concat [variant from (show (wayNo kn)) kn | kn <- ways]
+                  ++ variant from "g" []
+                  ++ [ l "rest" ++ ":",
+                       "  " ++ v "rk" ++ " = phi i64 " ++ intercalate ", " ["[ " ++ v ("sk" ++ x ++ "d1") ++ ", %" ++ l ("next" ++ x ++ "d1") ++ " ]" | x <- map (show . wayNo) ways ++ ["g"]]
+                     ]
            in ["  " ++ v "k8" ++ " = and i64 " ++ v "len" ++ ", -8"]
                 ++ ( if wideG
                        then
@@ -984,6 +1129,9 @@ fuseAcross descs exports
                            "  %wnotlast = icmp ult i64 %wkstop, %wlen",
                            -- (the last whole vector is the last stretch's)
                            "  %wk8x = select i1 %wnotlast, i64 -1, i64 %wk8",
+                           -- (whole rounds end with the stretch, or with
+                           -- the last whole vector)
+                           "  %wrlim = select i1 %wnotlast, i64 %wkstop, i64 %wk8",
                            "  %wk0is0 = icmp eq i64 %k0, 0",
                            "  br i1 %wk0is0, label %winit, label %wtake",
                            "wtake:"
@@ -995,13 +1143,15 @@ fuseAcross descs exports
                            ++ each (\md -> concatMap (foldFirst md) rs)
                        else
                          each (\md -> concatMap (redInit md) rs)
-                           ++ [ "  br label %" ++ l "ph",
+                           ++ [ "  " ++ v "rlim" ++ " = add i64 " ++ v "k8" ++ ", 0",
+                                "  br label %" ++ l "ph",
                                 l "ph" ++ ":"
                               ]
                    )
+                ++ (if rounds then roundCode (if wideG then "%k0" else "0") else [])
                 ++ [ "  br label %" ++ l "kl",
                      l "kl" ++ ":",
-                     "  " ++ v "k" ++ " = phi i64 [ " ++ (if wideG then "%k0" else "0") ++ ", %" ++ l "ph" ++ " ], [ " ++ v "k1" ++ ", %" ++ l "klast" ++ " ]"
+                     "  " ++ v "k" ++ " = phi i64 [ " ++ (if rounds then v "rk" else if wideG then "%k0" else "0") ++ ", %" ++ l (if rounds then "rest" else "ph") ++ " ], [ " ++ v "k1" ++ ", %" ++ l "klast" ++ " ]"
                    ]
                 ++ each (\md -> concatMap (foldPhi md) rs)
                 ++ ( if anyReduce
@@ -1010,7 +1160,7 @@ fuseAcross descs exports
                            "  br i1 " ++ v "atend" ++ ", label %" ++ l "fin" ++ ", label %" ++ l "kc",
                            l "fin" ++ ":"
                          ]
-                           ++ each (\md -> concatMap (redFinish md) rs)
+                           ++ each (\md -> concatMap (redFinish rounds md) rs)
                            ++ ["  br label %" ++ l "kc"]
                        else ["  br label %" ++ l "kc"]
                    )
