@@ -247,6 +247,7 @@ fuseNested descs exports =
       ToArray _ _ off -> [off]
       ToChild _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
       ToChildCount v -> [W (addr v) (SScratch j False)]
+      ToRounds {} -> []
     addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
     perNode = map nodeWords descs
     perExport = map exportWords (zip [0 :: Int ..] exports)
@@ -283,6 +284,7 @@ fuseNested descs exports =
       ToArray n a _ -> [2, int n, int (argOf a)]
       ToChild n _ m -> [3, int n, maybe 0 (const 1) m]
       ToChildCount _ -> [4]
+      ToRounds {} -> []
     -- the child nodes a reduction of x computes, in order
     depsOf xs = sort (nub (concatMap reach xs))
     reach x = x : concatMap reach (refs x)
@@ -957,6 +959,7 @@ fuseNested descs exports =
                 emit ("store i64 " ++ t "new" ++ ", ptr " ++ t "wp")
             ToChild {} -> pure ()
             ToChildCount {} -> pure ()
+            ToRounds {} -> pure ()
             ToArray n a _ -> do
               emit (t "kp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j))
               emit (t "off" ++ " = load i64, ptr " ++ t "kp")

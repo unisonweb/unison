@@ -1516,6 +1516,100 @@ scratch/main> update
           Right []
 ```
 
+## Reductions in a loop's registers, and windows
+
+Under the JIT a reduction of a node that only it reads is done by the walk's loop, each
+round of 128 slots in registers, with no block of the node's values stored; the kernels'
+rounds are on vectors too. And a fold of each window of an array (every segment the same
+length, read at the parent's index plus the child's), or a reduction of windows shorter
+than a vector, keeps each output's accumulator in a register across its window, eight
+outputs at once. All in `reduce`'s order and the fold's: against the models, by
+functions that aren't associative and by Floats' least and greatest with a NaN among
+them, at lengths on both sides of the rounds, over arrays as they are, computed nodes
+and nodes with holes; two reductions in one run; and windows of several lengths.
+
+``` unison :hide
+rounded : Nat -> Boolean
+rounded n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000 + 1) (List.range 0 n)
+  fs = List.map (i -> if Nat.eq i 300 then 0.0 Float./ 0.0 else Nat.toFloat (Nat.mod (i * 7919 + n) 1000) Float./ 7.0 Float.- 60.0) (List.range 0 n)
+  src = Loop.fromArray (nats xs) 0 n
+  fsrc = Loop.fromArray (floats fs) 0 n
+  keep x = Nat.neq (Nat.mod x 3) 0
+  c = n + 3
+  bits = Float.toRepresentation
+  holes z ys = List.map (x -> if keep x then x else z) ys
+  nat f z =
+    (Loop.run (Loop.reduce z f src) Universal.== reduceModel z f xs)
+      && (Loop.run (Loop.reduce z f (Loop.map (x -> x * c + 1) src)) Universal.== reduceModel z f (List.map (x -> x * c + 1) xs))
+      && (Loop.run (Loop.reduce z f (Loop.filter keep src)) Universal.== reduceModel z f (holes z xs))
+      && (Loop.run (Loop.reduce z f (Loop.zipWith (x i -> x + i) (Loop.filter keep src) (Loop.index src))) Universal.== reduceModel z f (List.map (i -> if keep (List.at! i xs) then List.at! i xs + i else z) (List.range 0 n)))
+  flt f z =
+    (bits (Loop.run (Loop.reduce z f fsrc)) Universal.== bits (reduceModel z f fs))
+      && (bits (Loop.run (Loop.reduce z f (Loop.map (x -> x Float.* 1.5) fsrc))) Universal.== bits (reduceModel z f (List.map (x -> x Float.* 1.5) fs)))
+  both = Loop.run (Loop.zipWith (a b -> (a, b)) (Loop.reduce 7 mix (Loop.map (x -> x + 1) src)) (Loop.reduce 0.5 Float.max (Loop.map (x -> x Float.* 1.5) fsrc)))
+  bothOk = match both with (a, b) -> (a Universal.== reduceModel 7 mix (List.map (x -> x + 1) xs)) && (bits b Universal.== bits (reduceModel 0.5 Float.max (List.map (x -> x Float.* 1.5) fs)))
+  nat mix 7
+    && nat (a b -> c * a + b) 7
+    && nat (Nat.+) 0
+    && nat (Nat.*) 1
+    && nat (Nat.xor) 5
+    && nat (a b -> if Nat.lt a b then b else a) 0
+    && flt (Float.+) 0.5
+    && flt (Float.max) 0.5
+    && flt (Float.min) 0.5
+    && flt (a b -> if Float.gt b a then b else a) 0.5
+    && flt (a b -> a Float.* 0.5 Float.+ b) 0.5
+    && bothOk
+
+windowed : Nat -> Boolean
+windowed w = Scope.run do
+  use Nat + *
+  n = 300
+  xs = List.map (i -> Nat.mod (i * 7919 + w) 1000 + 1) (List.range 0 (n + w + 3))
+  fs = List.map (x -> Nat.toFloat x Float./ 7.0 Float.- 60.0) xs
+  arr = nats xs
+  farr = floats fs
+  i = Loop.range n
+  j = Loop.expand (Loop.map (_ -> w) i)
+  at = Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j
+  at3 = Loop.zipWith (s t -> s + t + 3) (Loop.broadcast i j) j
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  window off ys p = List.take w (List.drop (p + off) ys)
+  ps = List.range 0 n
+  bits = Float.toRepresentation
+  (run (Loop.fold 7 mix (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft mix 7 (window 0 xs p)) ps)
+    && (run (Loop.fold 7 (h x -> h * 31 + x) (Loop.read arr at3)) Universal.== List.map (p -> List.foldLeft (h x -> h * 31 + x) 7 (window 3 xs p)) ps)
+    && (run (Loop.reduce 7 mix (Loop.read arr at)) Universal.== List.map (p -> reduceModel 7 mix (window 0 xs p)) ps)
+    && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.read farr at))) Universal.== List.map (p -> bits (reduceModel -0.0 (Float.+) (window 0 fs p))) ps)
+    && (List.map bits (run (Loop.map (s -> s Float./ 5.0) (Loop.fold 0.5 (s x -> s Float.+ x Float.* x) (Loop.read farr at)))) Universal.== List.map (p -> bits (List.foldLeft (s x -> s Float.+ x Float.* x) 0.5 (window 0 fs p) Float./ 5.0)) ps)
+    && (run (Loop.fold 1 (m x -> if Nat.lt m x then x else m) (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft (m x -> if Nat.lt m x then x else m) 1 (window 0 xs p)) ps)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 255, 256, 257, 1000, 4096, 4097, 9000]
+> try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 2, 5, 7, 8, 9, 20]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 255, 256, 257, 1000, 4096, 4097, 9000]
+          ⧩
+          Right []
+
+    2 | > try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 2, 5, 7, 8, 9, 20]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

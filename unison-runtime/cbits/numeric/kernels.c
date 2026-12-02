@@ -18,6 +18,8 @@
 //
 // The kernels that vectorize are in vector.inc, compiled here once per
 // instruction set and once more by the JIT for the host (see below).
+// (The build recompiles this file only when its own text changes: after
+// a change to vector.inc, remove this file's object.)
 
 #include "common.h"
 

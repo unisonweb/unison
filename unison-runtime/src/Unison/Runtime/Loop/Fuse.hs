@@ -160,6 +160,20 @@ data Export
   | -- | where the call leaves the number of child slots it stored (the
     -- first word of a pinned array)
     ToChildCount MPrimArr
+  | -- | a node reduced in reduce's order, by a plan of two values (with
+    -- its captured values) from a starting value that also stands in the
+    -- holes: each whole round of 128 slots of a block (sixteen vectors
+    -- combined in their tree, then into the eight accumulators) is done
+    -- in registers, the accumulators kept in a pinned array of 8 between
+    -- calls; the slots after the block's last whole round are stored
+    -- (the starting value in the holes) into a pinned array, at their
+    -- slots, for the reduction's end (plan.c's reduce_finish)
+    ToRounds Int PlanInfo [W] W MPrimArr MPrimArr
+
+-- | Which copy of a walk's nodes IR is being made: for a vector of eight
+-- slots, for one slot, or for vector u of a round of sixteen.
+data Md = MV | MS | MR Int
+  deriving (Eq)
 
 -- | A walk's loop, bound to a run's arrays and numbers (and where the
 -- numbers came from).
@@ -183,7 +197,7 @@ maxArrays = 6
 -- (asking for it on first sight of the shape).
 fuse :: [Desc] -> [Export] -> IO (Maybe Fused)
 fuse descs exports
-  | not (all planOk descs) = pure Nothing
+  | not (all planOk descs) || or [not (piFusable p) | ToRounds _ p _ _ _ _ <- exports] = pure Nothing
   | length arrays > maxArrays = pure Nothing
   | or [True | ToChild {} <- exports] || or [True | ToChildCount {} <- exports] = pure Nothing
   | otherwise =
@@ -243,6 +257,8 @@ fuse descs exports
           exportWords (j, e) = case e of
             ToScratch _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
             ToArray _ _ off -> [off]
+            -- (the accumulators stand where a scratch's mask would)
+            ToRounds _ p caps z acc v -> caps ++ map konst (piNums p) ++ [z, W (addr acc) (SScratch j True), W (addr v) (SScratch j False)]
             _ -> []
           addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
           starts = scanl (+) 0 (map length (perNode ++ perExport))
@@ -270,10 +286,92 @@ fuse descs exports
     exportKey = \case
       ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, fromIntegral n, fromIntegral (argOf a)]
+      ToRounds n p caps _ _ _ -> [3, fromIntegral n, fromIntegral (length caps)] ++ planKey p
       _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
-        planDecls = [fst (planIR (piPlan p) "x") | p <- plans]
+        planDecls = [fst (planIR (piPlan p) "x") | p <- plans ++ [p | (_, _, p, _) <- rounds]]
+        -- the reductions done in rounds: the export's index, its node,
+        -- plan and captured values
+        rounds = [(j, n, p, caps) | (j, ToRounds n p caps _ _ _) <- zip [0 :: Int ..] exports]
+        rname j x = "re" ++ show j ++ "_" ++ x
+        rfn j = sym ++ "_e" ++ show j
+        -- f a b on vectors by export j's plan: the value %<name>
+        rcomb j ncaps name a b =
+          let rty = "{ <8 x i64>, i1 }"
+              vs = take planArgs (["%" ++ rname j ("cv" ++ show c) | c <- [0 .. ncaps - 1]] ++ [a, b] ++ repeat "zeroinitializer")
+           in [ "  %" ++ name ++ "_r = call " ++ rty ++ " @" ++ rfn j ++ "_vbody(" ++ intercalate ", " ["<8 x i64> " ++ v | v <- vs] ++ ", ptr %" ++ rname j "kc" ++ ")",
+                "  %" ++ name ++ "_f = extractvalue " ++ rty ++ " %" ++ name ++ "_r, 1",
+                "  br i1 %" ++ name ++ "_f, label %fail, label %" ++ name ++ "_ok",
+                name ++ "_ok:",
+                "  %" ++ name ++ " = extractvalue " ++ rty ++ " %" ++ name ++ "_r, 0"
+              ]
+        -- a round's sixteen values in their tree (each level pairs
+        -- neighbours, the earlier on the left), then into the
+        -- accumulators: after vector u, the pairs it completes, so that
+        -- few values wait at once (all sixteen first ran out of registers)
+        rtreeAfter u (j, _, _, caps) =
+          let ncaps = length caps
+              item (l :: Int) (k :: Int)
+                | l == 0 = "%r" ++ show k ++ "xe" ++ show j ++ "_x"
+                | otherwise = "%" ++ tn (l - 1) k
+              tn l k = rname j ("t" ++ show l ++ "_" ++ show k)
+              done = [l | l <- [0 .. 3 :: Int], (u + 1) `mod` (2 ^ (l + 1)) == (0 :: Int)]
+           in concat [rcomb j ncaps (tn l k) (item l (2 * k)) (item l (2 * k + 1)) | l <- done, let k = u `div` (2 ^ (l + 1))]
+                ++ (if u == 15 then rcomb j ncaps (rname j "accn") ("%" ++ rname j "acc") ("%" ++ tn 3 0) else [])
+        rsetup (j, _, p, caps) =
+          let ncaps = length caps
+              word o r = ["  %" ++ r ++ "p = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + o), "  %" ++ r ++ " = load i64, ptr %" ++ r ++ "p"]
+              splat x r = ["  %" ++ r ++ "i = insertelement <8 x i64> poison, i64 %" ++ x ++ ", i64 0", "  %" ++ r ++ " = shufflevector <8 x i64> %" ++ r ++ "i, <8 x i64> poison, <8 x i32> zeroinitializer"]
+              nk = length (piNums p)
+           in concat [word c (rname j ("c" ++ show c)) ++ splat (rname j ("c" ++ show c)) (rname j ("cv" ++ show c)) | c <- [0 .. ncaps - 1]]
+                ++ ["  %" ++ rname j "kc" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + ncaps)]
+                ++ word (ncaps + nk) (rname j "z")
+                ++ splat (rname j "z") (rname j "zv")
+                ++ [ "  %" ++ rname j "ap" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + ncaps + nk + 1),
+                     "  %" ++ rname j "ab" ++ " = load ptr, ptr %" ++ rname j "ap",
+                     "  %" ++ rname j "ad" ++ " = getelementptr i8, ptr %" ++ rname j "ab" ++ ", i64 8",
+                     "  %" ++ rname j "acc0" ++ " = load <8 x i64>, ptr %" ++ rname j "ad" ++ ", align 8",
+                     "  %" ++ rname j "sp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + ncaps + nk + 2),
+                     "  %" ++ rname j "sb" ++ " = load ptr, ptr %" ++ rname j "sp",
+                     "  %" ++ rname j "sd" ++ " = getelementptr i8, ptr %" ++ rname j "sb" ++ ", i64 8"
+                   ]
+        roundLoop
+          | null rounds = ["  br label %vloop"]
+          | otherwise =
+              concatMap rsetup rounds
+                ++ [ "  br label %rloop",
+                     "rloop:",
+                     "  %ri = phi i64 [ 0, %entry ], [ %ri1, %rlast ]"
+                   ]
+                ++ ["  %" ++ rname j "acc" ++ " = phi <8 x i64> [ %" ++ rname j "acc0" ++ ", %entry ], [ %" ++ rname j "accn" ++ ", %rlast ]" | (j, _, _, _) <- rounds]
+                ++ [ "  %rleft = sub i64 %m, %ri",
+                     "  %rgo = icmp sge i64 %rleft, 128",
+                     "  br i1 %rgo, label %rbody, label %rdone",
+                     "rbody:"
+                   ]
+                ++ concat
+                  [ [ "  %r" ++ su ++ "i = add i64 %ri, " ++ show (8 * u),
+                      "  %r" ++ su ++ "vs = add i64 %base, %r" ++ su ++ "i",
+                      "  %r" ++ su ++ "vsi = insertelement <8 x i64> poison, i64 %r" ++ su ++ "vs, i64 0",
+                      "  %r" ++ su ++ "vss = shufflevector <8 x i64> %r" ++ su ++ "vsi, <8 x i64> poison, <8 x i32> zeroinitializer",
+                      "  %r" ++ su ++ "vlane = add <8 x i64> %r" ++ su ++ "vss, <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>"
+                    ]
+                      ++ concat (zipWith (nodeIR (MR u)) [0 ..] descs)
+                      ++ concat (zipWith (exportIR (MR u)) [0 ..] exports)
+                      ++ concatMap (rtreeAfter u) rounds
+                  | u <- [0 .. 15 :: Int],
+                    let su = show u
+                  ]
+                ++ [ "  br label %rlast",
+                     "rlast:",
+                     "  %ri1 = add i64 %ri, 128",
+                     "  br label %rloop",
+                     "rdone:"
+                   ]
+                ++ ["  store <8 x i64> %" ++ rname j "acc" ++ ", ptr %" ++ rname j "ad" ++ ", align 8" | (j, _, _, _) <- rounds]
+                ++ ["  br label %vloop"]
+        (vfrom, vpred) = if null rounds then ("0", "%entry") else ("%ri", "%rdone")
         declarations =
           nubStr
             ( concat planDecls
@@ -282,7 +380,7 @@ fuse descs exports
                    ]
             )
         plans = [p | DPlan p _ _ <- descs] ++ [p | DFilter p _ _ <- descs] ++ [p | DFilterOf p _ _ _ <- descs]
-        planFns = concat [snd (planIR (piPlan p) (fnName i)) | (i, p) <- planNodes]
+        planFns = concat [snd (planIR (piPlan p) (fnName i)) | (i, p) <- planNodes] ++ concat [snd (planIR (piPlan p) (rfn j)) | (j, _, p, _) <- rounds]
         planNodes = [(i, p) | (i, d) <- zip [0 ..] descs, Just p <- [planOf d]]
         planOf = \case
           DPlan p _ _ -> Just p
@@ -295,10 +393,10 @@ fuse descs exports
             "entry:"
           ]
             ++ ["  %d" ++ show j ++ " = getelementptr i8, ptr %a" ++ show j ++ ", i64 8" | j <- [0 .. maxArrays - 1]]
-            ++ [ "  %nv = and i64 %m, -8",
-                 "  br label %vloop",
-                 "vloop:",
-                 "  %i = phi i64 [ 0, %entry ], [ %i8, %vnext ]",
+            ++ ["  %nv = and i64 %m, -8"]
+            ++ roundLoop
+            ++ [ "vloop:",
+                 "  %i = phi i64 [ " ++ vfrom ++ ", " ++ vpred ++ " ], [ %i8, %vnext ]",
                  "  %vend = icmp sge i64 %i, %nv",
                  "  br i1 %vend, label %stail, label %vbody",
                  "vbody:",
@@ -307,8 +405,8 @@ fuse descs exports
                  "  %vss = shufflevector <8 x i64> %vsi, <8 x i64> poison, <8 x i32> zeroinitializer",
                  "  %vlane = add <8 x i64> %vss, <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>"
                ]
-            ++ concat (zipWith (nodeIR True) [0 ..] descs)
-            ++ concat (zipWith (exportIR True) [0 ..] exports)
+            ++ concat (zipWith (nodeIR MV) [0 ..] descs)
+            ++ concat (zipWith (exportIR MV) [0 ..] exports)
             ++ [ "  br label %vnext",
                  "vnext:",
                  "  %i8 = add i64 %i, 8",
@@ -320,8 +418,8 @@ fuse descs exports
                  "sbody:",
                  "  %ss = add i64 %base, %si"
                ]
-            ++ concat (zipWith (nodeIR False) [0 ..] descs)
-            ++ concat (zipWith (exportIR False) [0 ..] exports)
+            ++ concat (zipWith (nodeIR MS) [0 ..] descs)
+            ++ concat (zipWith (exportIR MS) [0 ..] exports)
             ++ [ "  br label %snext",
                  "snext:",
                  "  %si1 = add i64 %si, 1",
@@ -334,8 +432,13 @@ fuse descs exports
                ]
         -- the value (%<p>n<i>) and mask (%<p>m<i>) of node i, eight lanes
         -- (vector) or one
-        nodeIR vec i d =
-          let p = if vec then "v" else "s"
+        modeP = \case
+          MV -> "v"
+          MS -> "s"
+          MR u -> "r" ++ show u ++ "x"
+        nodeIR md i d =
+          let vec = md /= MS
+              p = modeP md
               ty = if vec then "<8 x i64>" else "i64"
               mty = if vec then "<8 x i1>" else "i1"
               val j = "%" ++ p ++ "n" ++ show j
@@ -356,8 +459,14 @@ fuse descs exports
                       "  " ++ r ++ " = shufflevector <8 x i64> " ++ r ++ "i, <8 x i64> poison, <8 x i32> zeroinitializer"
                     ]
                   else ["  " ++ r ++ " = add i64 " ++ x ++ ", 0"]
-              slotIdx = if vec then "%vs" else "%ss"
-              lanes = if vec then "%vlane" else "%ss"
+              slotIdx = case md of
+                MV -> "%vs"
+                MS -> "%ss"
+                MR u -> "%r" ++ show u ++ "vs"
+              lanes = case md of
+                MV -> "%vlane"
+                MS -> "%ss"
+                MR u -> "%r" ++ show u ++ "vlane"
               -- the mask of a node of children, when any has holes
               andMasks cs = case [msk c | c <- cs, holes !! c] of
                 [] -> []
@@ -452,10 +561,15 @@ fuse descs exports
                       cs ->
                         snd (foldl (\(prev, ls) (n', y) -> let r = if n' == length cs then mm else t ("fa" ++ show n') in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (t "b", []) (zip [1 :: Int ..] cs))
                 _ -> []
-        exportIR vec j e =
-          let p = if vec then "v" else "s"
+        exportIR md j e =
+          let vec = md /= MS
+              p = modeP md
               ty = if vec then "<8 x i64>" else "i64"
-              idx = if vec then "%i" else "%si"
+              mty = if vec then "<8 x i1>" else "i1"
+              idx = case md of
+                MV -> "%i"
+                MS -> "%si"
+                MR u -> "%r" ++ show u ++ "i"
               t x = "%" ++ p ++ "e" ++ show j ++ "_" ++ x
               val n = "%" ++ p ++ "n" ++ show n
               msk n = "%" ++ p ++ "m" ++ show n
@@ -475,7 +589,7 @@ fuse descs exports
                               "  " ++ t "mbase" ++ " = load ptr, ptr " ++ t "mkp",
                               "  " ++ t "md" ++ " = getelementptr i8, ptr " ++ t "mbase" ++ ", i64 8",
                               "  " ++ t "byte" ++ " = bitcast <8 x i1> " ++ msk n ++ " to i8",
-                              "  " ++ t "bi" ++ " = lshr i64 %i, 3",
+                              "  " ++ t "bi" ++ " = lshr i64 " ++ idx ++ ", 3",
                               "  " ++ t "bp" ++ " = getelementptr i8, ptr " ++ t "md" ++ ", i64 " ++ t "bi",
                               "  store i8 " ++ t "byte" ++ ", ptr " ++ t "bp"
                             ]
@@ -503,6 +617,17 @@ fuse descs exports
                     "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "o2"
                   ]
                     ++ storeV vec ty (val n) (t "p") (t "h")
+                -- the value with the starting value in its holes: one of a
+                -- round's sixteen, or stored for the reduction's end
+                ToRounds n _ _ _ _ _ ->
+                  let z = "%" ++ rname j (if vec then "zv" else "z")
+                   in [ if holes !! n
+                          then "  " ++ t "x" ++ " = select " ++ mty ++ " " ++ msk n ++ ", " ++ ty ++ " " ++ val n ++ ", " ++ ty ++ " " ++ z
+                          else "  " ++ t "x" ++ " = add " ++ ty ++ " " ++ val n ++ ", " ++ (if vec then "zeroinitializer" else "0")
+                      ]
+                        ++ case md of
+                          MR _ -> []
+                          _ -> ["  " ++ t "p" ++ " = getelementptr i64, ptr %" ++ rname j "sd" ++ ", i64 " ++ idx] ++ storeV vec ty (t "x") (t "p") (t "h")
                 _ -> []
     nubStr = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
 

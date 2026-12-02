@@ -348,9 +348,14 @@ run e root (Bound n arrays table) = do
     v <- P.newPinnedUninit Nats blk
     mk <- if holes then Just <$> P.newPinnedUninit Bits blk else pure Nothing
     pure (v, mk)
+  -- a reduction the loop does in rounds ('Fuse.ToRounds') keeps its
+  -- accumulators where a scratch's mask would be
+  let rounds = or [True | SScratch _ True <- eTable e] && not (or (eMasks e))
+  accs <- P.newPinnedUninit Nats 8
   let fill = \case
         (SScratch j False, _) | (v, _) : _ <- drop j scratch -> addr v
         (SScratch j True, _) | (_, Just mk) : _ <- drop j scratch -> addr mk
+        (SScratch _ True, _) | rounds -> addr accs
         (_, w) -> w
       table' = map fill (zip (eTable e) table)
   loop <-
@@ -384,6 +389,15 @@ run e root (Bound n arrays table) = do
             Nothing -> Blocks.copyWords dst o stage 0 n
             Just sm -> Blocks.maskedCopy dst o stage sm n
           pure (Just (Value (NatVal (fromIntegral n))))
+    (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, _)]) | rounds ->
+      -- (the accumulators are filled before the first block)
+      Blocks.reduceRoundsOver f (fromIntegral zu) accs >>= \case
+        Nothing -> pure Nothing
+        Just (step, end, release) -> do
+          ok <- blocks (\_ done -> step v done) 0
+          w <- if ok then end else pure Nothing
+          release
+          pure ((`value` ztag) <$> w)
     (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, mk)]) ->
       Blocks.reduceOver f (fromIntegral zu) blk >>= \case
         Nothing -> pure Nothing

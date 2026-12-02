@@ -36,6 +36,7 @@ module Unison.Runtime.Loop.Blocks
     walk,
     walkWith,
     reduceOver,
+    reduceRoundsOver,
     foldOver,
     scatterOver,
     forWrite,
@@ -65,7 +66,7 @@ import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.List (nub)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Primitive.Array (MutableArray, newArray, readArray, writeArray)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Word (Word64)
@@ -83,7 +84,7 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (Fn (..), compressWords, kernelScatterWith, map_copy, recognize, scanAddF64, scanAddU64)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.PrimArray.Lambda
-  ( Carried (..), CarriedT (..), runEncoded, FoldLeaf (..), foldLeaves, passPlan, Arg (..),
+  ( lamInsertArg, PlanInfo (piFusable), Carried (..), CarriedT (..), runEncoded, FoldLeaf (..), foldLeaves, passPlan, Arg (..),
     Encoded (..),
     Lam (..),
     encodeLam,
@@ -295,7 +296,9 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             modifyIORef' frees (freeEncoded e :)
             pure e
           wb = if nested then nestedBlock else walkBlock
-          blk = max 1 (min wb n)
+          -- (scratch of the root space is a root walk's block either way:
+          -- a walk whose child space no pass visits goes in those)
+          blk = max 1 (min walkBlock n)
           -- scratch is made when a pass first uses it: a walk compiles
           -- every node, and runs only those something reads
           scratch k = unsafeInterleaveIO (P.newUninit k blk)
@@ -360,6 +363,30 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           passes = [(iidx inf, depthOf nd == 2, ipass inf) | nd <- roots, IS.member (key nd) needed, inf <- leavesOf nd]
       nslots <- readIORef (fNext flds)
       vs <- newArray (max 1 nslots) (BV dead 0 Nothing)
+      jit0 <- fusedAvailable
+      -- a reduction of a node that only it reads, under the JIT: the
+      -- loop does its whole rounds in registers ('ToRounds'), instead of
+      -- storing the node's block for a second pass. By the reduction's
+      -- node: the node reduced, the function, z and its tag, and the
+      -- accumulators.
+      roundsOf <-
+        if not jit0 || nested || parentHole
+          then pure IM.empty
+          else fmap (IM.fromList . catMaybes) . forM sinks $ \sk -> case nodeOp sk of
+            Reduce z f x
+              | Just (zw, ztag) <- unboxed z,
+                depthOf x /= 2,
+                [xl] <- leavesOf x,
+                IM.findWithDefault 0 (key x) sinkUses == 1 ->
+                  lambda 2 f >>= \case
+                    -- (a sum of an array as it is has its kernel)
+                    Just l | not (planBits (lamPlan l)), piFusable (lamInfo l), not (islice xl && isJust (lamSum2 l)) -> do
+                      acc <- P.newPinnedUninit Nats 8
+                      P.fill acc 0 8 zw
+                      pure (Just (key sk, (key x, l, zw, ztag, acc, sk)))
+                    _ -> pure Nothing
+            _ -> pure Nothing
+      let roundOf c = listToMaybe [r | r@(x, _, _, _, _, _) <- IM.elems roundsOf, x == key c]
       -- under the JIT, the passes as one loop, storing only what the
       -- results read (Unison.Runtime.Loop.Fuse)
       let targets = IS.fromList [key c | sk@(Node _ (Write _ _ c)) <- sinks, retargeted sk]
@@ -373,18 +400,19 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           read' = nubOn key [c | sk <- sinks, not (retargeted sk), c <- children (nodeOp sk)]
           -- a read at an offset is a view of the array, which the results
           -- read as it is; a walk with nothing else to compute isn't fused
-          views = [c | c <- read', islice (info IM.! key c)]
-          computed = filter (not . islice . (info IM.!) . key) read'
+          -- (but for one a reduction in rounds reads: the loop loads it)
+          views = [c | c <- read', islice (info IM.! key c), isNothing (roundOf c)]
+          computed = filter (\c -> not (islice (info IM.! key c)) || isJust (roundOf c)) read'
           computes nd = case nodeOp nd of
             _ | length (leavesOf nd) > 1 -> True
             Map {} -> True
             ZipWith {} -> True
             Filter {} -> True
-            Read {} -> not (islice (info IM.! key nd))
+            Read {} -> not (islice (info IM.! key nd)) || isJust (roundOf nd)
             Reduce {} -> True
             Fold {} -> True
             _ -> False
-      jit <- fusedAvailable
+          jit = jit0
       childOuts <- newIORef (dead, [])
       -- a reduction of tuples at the root, under the JIT: the nested
       -- loop's reduction, with the root space the one segment of one
@@ -405,7 +433,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           scratchOut <- fmap concat . forM (filter ((/= 2) . depthOf) computed) $ \c ->
             forM (leavesOf c) \l -> do
               v <- P.newPinnedUninit Nats blk
-              mm <- if iholes l then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+              -- (a reduction in rounds has z in its holes already)
+              mm <- if iholes l && isNothing (roundOf c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
               pure (c, iidx l, v, mm)
           -- of the child space: every child slot under a call's parents,
           -- its holes a word a slot (made a mask after the call)
@@ -420,7 +449,11 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           countCell <- P.newPinnedUninit Nats 1
           writeIORef childOuts (countCell, [(slot, v, mm) | (_, slot, v, mm) <- childOut])
           let exports =
-                [ToScratch (pos slot) v mm | (_, slot, v, mm) <- scratchOut]
+                [ case roundOf c of
+                    Just (_, l, zw, _, acc, sk) -> ToRounds (pos slot) (lamInfo l) (capsOf sk l) (W zw (SZ (nodeId sk))) acc v
+                    Nothing -> ToScratch (pos slot) v mm
+                | (c, slot, v, mm) <- scratchOut
+                ]
                   ++ [ToArray (pos (iidx (info IM.! key c))) dst (W off SWriteOff) | sk@(Node _ (Write dst off c)) <- sinks, retargeted sk]
                   ++ [ToChild (pos slot) v (fst <$> mm) | (_, slot, v, mm) <- childOut]
                   ++ [ToChildCount countCell | not (null childOut)]
@@ -435,6 +468,13 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
         _ | Just (zsh, zs, loop) <- rootTuple ->
               pure . Consumer (\_ _ _ -> pure ()) $
                 loop >>= maybe refuse (\ws -> pure (RScalar (Just (tupleVal zsh (zip ws (map snd zs))))))
+        Just (_, outs, _)
+          | Just (_, l, _, ztag, acc, _) <- IM.lookup (key sk) roundsOf,
+            v : _ <- [v | (c, _, v, _) <- outs, Just (x, _, _, _, _, _) <- [roundOf c], x == key (case nodeOp sk of Reduce _ _ x' -> x'; _ -> sk)] -> do
+              -- the loop did the whole rounds: the slots after them
+              e <- encode l
+              (finish, end) <- reduceEnds e acc
+              pure (Consumer (\_ _ m -> roundsStep finish v m) ((\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> end))
         Just _ | retargeted sk -> do
           -- the loop writes the destination itself: its bounds, as
           -- 'consumer' checks them for the passes
@@ -478,7 +518,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       let inPlace = case fused of
             Just (_, [], _) -> null views && all retargeted sinks
             _ -> False
-          stride = if inPlace then inPlaceBlock else wb
+          flat = nested && isNothing fused && not (or [child | (_, child, _) <- passes])
+          stride = if inPlace then inPlaceBlock else if flat then walkBlock else wb
       slices <- readIORef (fSlices flds)
       -- (the loops kept by shape store words: not for results of Booleans)
       let boolSink = any (\sk -> any (any ibits . leavesOf) (children (nodeOp sk))) sinks
@@ -506,7 +547,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           -- slots have to fit their scratch, so a block has as many
           -- parents as the block before says will half fill it, from 128
           -- (blocks are multiples of 128, for reduce's and scan's orders)
-          let sized = nested && isNothing fused
+          let sized = nested && isNothing fused && not flat
               block s base
                 | base >= n = pure ()
                 | otherwise = do
@@ -1081,21 +1122,29 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
           forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 mask)
           pure (BV (head outs) 0 mask)
     pure (Just (multi zsh pass (tfOk tf) slots (map (Just . snd) zs) descs))
-  -- each segment back into its parent's slot
-  Reduce z f x -> do
-    (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok, l) <- planned f
-    sel <- scratchC Nats
-    out <- scratch Nats
-    let pass vs _ _ = do
-          m <- readIORef (ctxM ctx)
-          t <- readIORef (ctxT ctx)
-          BV xa xo xm <- at vs x
-          c_select (arrOf sel) (arrOf xa) (i64 xo) (maskOf xm) zw (i64 t)
-          r <- c_seg_reduce (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf sel) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out)
-          when (r == 0) refuse
-          BV out 0 <$> readIORef (ctxMask ctx)
-    pure (Just (one ((info0 pass True (Just ztag) ok) {idesc = Just \pos -> DReduceLeaf (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
+  -- a window shorter than a vector: reduce's order is the lanes' tree
+  -- of z, then the window's slots in order, which is a fold
+  Reduce z f x
+    | Just (zw, ztag) <- unboxed z,
+      Nothing <- lows IM.!? key nd0 -> do
+        short <- recognizeWindow (\nd -> IM.member (key nd) lows && iiota (leaf1 lows nd)) x <&> \case
+          Just (kLen, _, _, _) -> kLen < 8
+          Nothing -> False
+        start <-
+          if not short
+            then pure Nothing
+            else lambda 2 f >>= \case
+              Just l | null (lamCaps l), not (planBits (lamPlan l)) -> do
+                e <- encodeLam l
+                acc <- P.new Nats 8
+                P.fill acc 0 8 zw
+                (_, end) <- reduceEnds e acc
+                w <- either (\Refused -> Nothing) Just <$> try end
+                w <$ freeEncoded e
+              _ -> pure Nothing
+        low <- maybe (pure Nothing) (\z' -> windowLow zw z' ztag f x) start
+        maybe (segReduce z f x) (pure . Just) low
+  Reduce z f x -> segReduce z f x
   -- each segment folded into a tuple of words, however nested: a block
   -- for each word
   Fold z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
@@ -1161,10 +1210,49 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
                   when (r < m) refuse
                   pure (BV out 0 Nothing)
             pure (Just (one (info0 pass False (Just ztag) (not (planChecked (lamPlan lf))))))
-          Nothing -> Just . one <$> nestedFold zw ztag f x
+          Nothing ->
+            -- the same of a window alone (no taps): each output's fold in
+            -- a register across its window
+            windowLow zw zw ztag f x >>= maybe (Just . one <$> nestedFold zw ztag f x) (pure . Just)
   Fold {} -> refuse
   _ -> pure Nothing
   where
+    -- each segment back into its parent's slot
+    segReduce z f x = do
+      (zw, ztag) <- maybe refuse pure (unboxed z)
+      (e, ok, l) <- planned f
+      sel <- scratchC Nats
+      out <- scratch Nats
+      let pass vs _ _ = do
+            m <- readIORef (ctxM ctx)
+            t <- readIORef (ctxT ctx)
+            BV xa xo xm <- at vs x
+            c_select (arrOf sel) (arrOf xa) (i64 xo) (maskOf xm) zw (i64 t)
+            r <- c_seg_reduce (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf sel) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf out)
+            when (r == 0) refuse
+            BV out 0 <$> readIORef (ctxMask ctx)
+      pure (Just (one ((info0 pass True (Just ztag) ok) {idesc = Just \pos -> DReduceLeaf (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
+    -- a fold by f from z' of each window of an array (x a window: see
+    -- 'recognizeWindow'), by the convolve loop with taps it doesn't read
+    windowLow (_ :: Word64) z' ztag f x =
+      recognizeWindow (\nd -> IM.member (key nd) lows && iiota (leaf1 lows nd)) x >>= \case
+        Nothing -> pure Nothing
+        Just (kLen, xarr, xOff, xsize) ->
+          lambda 2 f >>= \case
+            Just l | null (lamCaps l), not (planBits (lamPlan l)) -> do
+              lf <- lamInsertArg 1 l
+              kern <- P.new Nats (max 1 kLen)
+              out <- scratch Nats
+              modifyIORef' (fNoDeps flds) (IS.insert (key nd0))
+              (conv, release) <- convolveRunner lf
+              modifyIORef' (fFrees flds) (release :)
+              let pass _ base m = do
+                    when (m > 0 && xOff + base + m - 1 + kLen > xsize) refuse
+                    r <- conv z' out 0 kern 0 kLen xarr (xOff + base) m
+                    when (r < m) refuse
+                    pure (BV out 0 Nothing)
+              pure (Just (one (info0 pass False (Just ztag) (not (planChecked (lamPlan lf))))))
+            _ -> pure Nothing
     leaves nd = lowLeaves (lows IM.! key nd)
     shape nd = lowShape (lows IM.! key nd)
     get = leaf1 lows
@@ -1297,6 +1385,29 @@ recognizeConvolve iota x f = case nodeOp x of
               xk /= Bits,
               fromIntegral kOff + fromIntegral kLen <= ksize ->
                 Just (l, kern, fromIntegral kOff, fromIntegral kLen, xarr, fromIntegral xOff, xsize)
+          _ -> Nothing
+  _ -> pure Nothing
+
+-- | A window of an array under each parent: a read at the parent's index
+-- plus the child's (plus a number), every segment the same length. The
+-- length, the array, the offset and the array's size. @iota@ says
+-- whether a node holds its space's indices.
+recognizeWindow :: (Node Val -> Bool) -> Node Val -> IO (Maybe (Int, MPrimArr, Int, Int))
+recognizeWindow iota x = case nodeOp x of
+  Read xarr xb
+    | ZipWith af p q <- nodeOp xb,
+      Broadcast r j <- nodeOp p,
+      key q == key j,
+      Expand lnode <- nodeOp j,
+      Map cf r2 <- nodeOp lnode,
+      iota r2,
+      iota r -> do
+        lc <- lambda 1 cf
+        la <- lambda 2 af
+        xk <- P.kind xarr
+        xsize <- P.size xarr
+        pure $ case (lc >>= lamConst, la >>= lamSum2) of
+          (Just kLen, Just xOff) | xk /= Bits, kLen < 4096 -> Just (fromIntegral kLen, xarr, fromIntegral xOff, xsize)
           _ -> Nothing
   _ -> pure Nothing
 
@@ -1564,24 +1675,61 @@ reduceBlocks :: Encoded -> Word64 -> MPrimArr -> IO (BV -> Int -> IO (), IO Word
 reduceBlocks e zw sel = do
   acc <- P.new Nats 8
   P.fill acc 0 8 zw
-  result <- newIORef Nothing
-  let finish a o k = do
-        (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
-        when (ok == 0) refuse
-        writeIORef result (Just w)
-      step xv m = do
+  (finish, end) <- reduceEnds e acc
+  let step xv m = do
         (a, o) <- selected sel zw xv m
         let full = (m `div` 128) * 128
         ok <- c_reduce_rounds (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 full)
         when (ok == 0) refuse
         -- only the last block has a part round: the end of the space
         when (full < m) $ finish a (o + full) (m - full)
+  pure (step, end)
+
+-- | The end of a reduction whose whole rounds are in the eight
+-- accumulators: what takes the slots after the last whole round (an
+-- array from an offset, so many; z already in the holes), and the
+-- result.
+reduceEnds :: Encoded -> MPrimArr -> IO (MPrimArr -> Int -> Int -> IO (), IO Word64)
+reduceEnds e acc = do
+  result <- newIORef Nothing
+  let finish a o k = do
+        (ok, w) <- withWord 0 \p -> c_reduce_finish (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf acc) (arrOf a) (i64 o) (i64 k) p
+        when (ok == 0) refuse
+        writeIORef result (Just w)
       end =
         readIORef result >>= \case
           Just w -> pure w
           -- the space ended with a full round
           Nothing -> finish acc 0 0 >> (maybe refuse pure =<< readIORef result)
-  pure (step, end)
+  pure (finish, end)
+
+-- | A block of a reduction that a fused loop does in rounds
+-- ('Fuse.ToRounds'): the slots after the block's last whole round, which
+-- the loop stored at their slots (only the space's last block has any).
+roundsStep :: (MPrimArr -> Int -> Int -> IO ()) -> MPrimArr -> Int -> IO ()
+roundsStep finish v m =
+  let full = (m `div` 128) * 128
+   in when (full < m) (finish v full (m - full))
+
+-- | The same for a loop kept by shape: the accumulators (a pinned array
+-- of 8, which this fills with z) and the function give the step for a
+-- block (the loop's scratch and the block's length; False if it
+-- refuses), the result, and what gives back the plan's scratch.
+reduceRoundsOver :: Val -> Word64 -> MPrimArr -> IO (Maybe (MPrimArr -> Int -> IO Bool, IO (Maybe Word64), IO ()))
+reduceRoundsOver f zw acc =
+  lambda 2 f >>= \case
+    Just l | not (planBits (lamPlan l)) -> do
+      e <- encodeLam l
+      P.fill acc 0 8 zw
+      (finish, end) <- reduceEnds e acc
+      pure
+        ( Just
+            ( \v m -> either (\Refused -> False) (const True) <$> try (roundsStep finish v m),
+              either (\Refused -> Nothing) Just <$> try end,
+              freeEncoded e
+            )
+        )
+    _ -> pure Nothing
 
 -- | A fold's step over a block: the accumulator on.
 foldBlock :: Encoded -> Maybe FoldLoop -> Maybe LeafStep -> IORef Word64 -> [BV] -> Int -> IO ()

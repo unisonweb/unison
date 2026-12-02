@@ -344,6 +344,35 @@ are superseded.
   every value is a word, a Float least or greatest by `if` kept its accumulator in an
   integer register and crossed to a float one for every comparison (2.34 ns an element,
   now 0.46; with a sum of squares beside it 2.38, now 0.68).
+- **Against numpy** (2026-12-02; an M6, numpy 2.5.5 on Accelerate; ns an element at
+  1,000,000, JIT on). What it took: *a reduction in the loop's registers*
+  (`Fuse.ToRounds`): a reduce of a node only it reads has each round of 128 slots done
+  in the walk's loop (sixteen vectors, pairs combined as they are ready, then into the
+  eight accumulators, which a pinned array keeps between calls), the slots after a
+  block's last round stored for `reduce_finish`; kept by shape (the accumulators stand
+  where a scratch's mask would in the table). Sum of squares 0.19 to 0.08, dot product
+  0.23 to 0.14, a filtered sum 0.32 to 0.09 (the short way's packed filter no longer
+  takes it under the JIT). *The reduce kernels' rounds on vector types*
+  (`TREE_REDUCE` in vector.inc; the recursion through arrays came out scalar): a
+  greatest of an array 0.42 to 0.06, with and without the JIT. *The convolve loop*
+  keeps each output's accumulator in a register across the taps, eight outputs at once
+  (it was a pass over a block for each tap): 5 taps 0.62 to 0.34. *A window alone*
+  (`recognizeWindow`: every segment the same length, read at the parent's index plus
+  the child's) folded, or reduced when shorter than a vector (reduce's order is then the
+  lanes' tree of z and a fold), runs on that loop: a sliding mean of 5, 1.95 to 0.63. A
+  nested walk no pass of which visits the child space goes in the root's blocks. Where
+  that leaves it: ahead of numpy on `a * b + c` (0.25 to 0.35), an `if` (0.12 to
+  0.52), a filtered sum (0.09 to 0.71), a greatest and a sum as two runs (0.14 to
+  0.17), a cumulative sum (0.20 to 0.55), a sliding mean written as a convolve (0.34 to
+  0.49), row norms (0.12 to 0.15), a histogram (1.06 to 1.22), and anything with a
+  carried accumulator; behind on `np.dot` (0.02 to 0.08: Accelerate, which ordinary
+  vector code on this CPU doesn't reach, and which fuses the multiply and add, as
+  `reduce (+) (zipWith (*))` may not), and on the sliding mean written as a reduce and
+  a divide against `np.convolve` (0.63 to 0.49). Found on the way and fixed: the short
+  way's filter-then-reduce without the JIT packed the elements before reducing, which
+  is the reduction (z in the holes, at their slots) only for an associative,
+  commutative operation of whole numbers from its identity; it now takes only those.
+  The build recompiles kernels.c only when its own text changes (not vector.inc's).
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

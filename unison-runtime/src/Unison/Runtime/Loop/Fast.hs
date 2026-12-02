@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | The short way for the commonest run (docs/design/numerics/loops-plan.md,
 -- L2): one write of a flat elementwise pipeline, the loop that replaces
 -- @MutablePrimitiveArray.map@ and @zipWith@.
@@ -25,6 +26,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..))
 import Data.Functor ((<&>))
 import Data.IORef
+import Data.Text (Text)
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), fuse, plain, runFused)
@@ -33,7 +35,7 @@ import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Kernels (kernelFilter, kernelReduce, kernelScan, kernelScatterWith)
+import Unison.Runtime.PrimArray.Kernels (Fn (..), kernelFilter, kernelReduce, kernelScan, kernelScatterWith, recognize)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, convolveRunner, lamConst, lambda, lambdaFilter, lambdaMap, lambdaScatterWith, lambdaShaped, planBits, planChecked)
 import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), unitClosure, pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
@@ -140,10 +142,28 @@ reduceOf z@(Val _ ztag@(UnboxedTypeTag _)) f (Node _ (Read arr ix)) = do
 -- a compiled loop over a buffer of the elements that passed
 reduceOf z@(Val _ ztag@(UnboxedTypeTag _)) f x
   | (gs, Node _ (Filter p (Node _ (Read arr ix)))) <- maps [] x = do
+      -- (under the JIT the walk's loop does it in one pass, the
+      -- reduction in its registers)
+      jit <- lift fusedAvailable
+      when jit give
       st <- lift (newIORef (St [] [] 0 Nothing []))
       (c, n) <- slice st arr ix
       when (n > filterMost) give
       k <- lift (P.kind arr)
+      -- a reduction has z in its holes, at their slots: packing the
+      -- elements that pass gives the same only for an operation of
+      -- whole numbers that is associative and commutative, from its
+      -- identity
+      let identities =
+            [ (t <> op, w)
+            | t <- ["Nat.", "Int."],
+              (op, w) <- [("+", 0), ("*", 1), ("and", maxBound), ("or", 0), ("xor", 0)]
+            ] ::
+              [(Text, Word64)]
+          exact = case (recognize f, z) of
+            (Just (Fn name), Val zu _) -> k `elem` [Nats, Ints] && lookup name identities == Just (fromIntegral zu)
+            _ -> False
+      unless exact give
       buf <- lift (P.newUninit k n)
       count <- filterTo p buf 0 arr c n
       when (count > 0) $ forM_ gs \g -> do

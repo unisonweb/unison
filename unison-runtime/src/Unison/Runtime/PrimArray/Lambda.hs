@@ -51,6 +51,7 @@ module Unison.Runtime.PrimArray.Lambda
     CarriedT (..),
     foldLeaves,
     passPlan,
+    lamInsertArg,
     lamConst,
     lamSum2,
     planArgs,
@@ -881,6 +882,18 @@ foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
                 if me a then (z,fst (stepOp op),True,) <$> number b else if me b then (z,fst (stepOp op),False,) <$> number a else Nothing
           _ -> Nothing
 
+-- | The lambda with one more argument, unused, before its own argument
+-- of this index (the captured values aside).
+lamInsertArg :: Int -> Lam -> IO Lam
+lamInsertArg at (Lam (Plan ss r ty) _ ws _) = do
+  let nc = length ws
+      re = \case
+        OArg i | i >= nc + at -> OArg (i + 1)
+        o -> o
+      p = Plan [Step op (map re os) | Step op os <- ss] (re r) ty
+  prog <- encodeProg p
+  pure (Lam p prog ws (planInfo p))
+
 -- | The plan that gives its argument of this index.
 passPlan :: Int -> Plan
 passPlan i = Plan [] (OArg i) TWord
@@ -1571,93 +1584,80 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
     -- block, eight at a time then one at a time; the block is written to
     -- the destination once every tap is done, and a failure returns the
     -- block's start
+    -- each output's accumulator stays in a register across the taps
+    -- (eight outputs at once, then one at a time); it returns how many
+    -- outputs it wrote: all, or where a step would fail
     convolveLoop =
       [ "define i64 @" ++ sym ++ "(ptr %dst, i64 %doff, ptr %kern, i64 %ko, i64 %kl, ptr %x, i64 %xo, ptr noalias readonly %k, i64 %z, i64 %n) {",
         "entry:",
-        "  %acc = alloca [1024 x i64], align 64",
         "  %d = getelementptr i8, ptr %dst, i64 8",
         "  %kp = getelementptr i8, ptr %kern, i64 8",
         "  %xp = getelementptr i8, ptr %x, i64 8",
-        "  br label %blk",
-        "blk:",
-        "  %b = phi i64 [ 0, %entry ], [ %b1, %copied ]",
-        "  %bend = icmp sge i64 %b, %n",
-        "  br i1 %bend, label %done, label %blk2",
-        "blk2:",
-        "  %rem = sub i64 %n, %b",
-        "  %small = icmp slt i64 %rem, 1024",
-        "  %m = select i1 %small, i64 %rem, i64 1024",
-        "  %mv = and i64 %m, -8",
-        "  br label %init",
-        "init:",
-        "  %ii = phi i64 [ 0, %blk2 ], [ %ii1, %init ]",
-        "  %iip = getelementptr i64, ptr %acc, i64 %ii",
-        "  store i64 %z, ptr %iip",
-        "  %ii1 = add i64 %ii, 1",
-        "  %iiend = icmp sge i64 %ii1, %m",
-        "  br i1 %iiend, label %taps, label %init",
-        "taps:",
-        "  %t = phi i64 [ 0, %init ], [ %t1, %tapend ]",
+        "  %zi = insertelement " ++ v8 ++ " poison, i64 %z, i64 0",
+        "  %zv = shufflevector " ++ v8 ++ " %zi, " ++ v8 ++ " poison, <8 x i32> zeroinitializer",
+        "  %nv = and i64 %n, -8",
+        "  br label %vel",
+        "vel:",
+        "  %e = phi i64 [ 0, %entry ], [ %e8, %vout ]",
+        "  %vend = icmp sge i64 %e, %nv",
+        "  br i1 %vend, label %sel, label %vtap",
+        "vtap:",
+        "  %t = phi i64 [ 0, %vel ], [ %t1, %qok ]",
+        "  %qav = phi " ++ v8 ++ " [ %zv, %vel ], [ %qv, %qok ]",
         "  %tend = icmp sge i64 %t, %kl",
-        "  br i1 %tend, label %copy, label %tap2",
-        "tap2:",
+        "  br i1 %tend, label %vout, label %vtapb",
+        "vtapb:",
         "  %kti = add i64 %ko, %t",
         "  %ktp = getelementptr i64, ptr %kp, i64 %kti",
         "  %kt = load i64, ptr %ktp",
         "  %kti8 = insertelement " ++ v8 ++ " poison, i64 %kt, i64 0",
         "  %ktv = shufflevector " ++ v8 ++ " %kti8, " ++ v8 ++ " poison, <8 x i32> zeroinitializer",
-        "  %xb = add i64 %xo, %b",
-        "  %xbt = add i64 %xb, %t",
-        "  br label %vel",
-        "vel:",
-        "  %e = phi i64 [ 0, %tap2 ], [ %e8, %qok ]",
-        "  %vend = icmp sge i64 %e, %mv",
-        "  br i1 %vend, label %sel, label %velb",
-        "velb:",
-        "  %qap = getelementptr i64, ptr %acc, i64 %e",
-        "  %qav = load " ++ v8 ++ ", ptr %qap, align 8",
-        "  %qxi = add i64 %xbt, %e",
+        "  %qx0 = add i64 %xo, %e",
+        "  %qxi = add i64 %qx0, %t",
         "  %qxp = getelementptr i64, ptr %xp, i64 %qxi",
         "  %qxv = load " ++ v8 ++ ", ptr %qxp, align 8"
       ]
-        ++ velement "q" ["%qav", "%ktv", "%qxv"] "fail"
-        ++ vstore "%qv" "%qap"
+        ++ velement "q" ["%qav", "%ktv", "%qxv"] "vfail"
+        ++ [ "  %t1 = add i64 %t, 1",
+             "  br label %vtap",
+             "vout:",
+             "  %vdi = add i64 %doff, %e",
+             "  %vdp = getelementptr i64, ptr %d, i64 %vdi"
+           ]
+        ++ vstore "%qav" "%vdp"
         ++ [ "  %e8 = add i64 %e, 8",
              "  br label %vel",
              "sel:",
-             "  %es = phi i64 [ %e, %vel ], [ %es1, %cok ]",
-             "  %sdone = icmp sge i64 %es, %m",
-             "  br i1 %sdone, label %tapend, label %selb",
-             "selb:",
-             "  %ap = getelementptr i64, ptr %acc, i64 %es",
-             "  %av = load i64, ptr %ap",
-             "  %xi = add i64 %xbt, %es",
-             "  %xq = getelementptr i64, ptr %xp, i64 %xi",
-             "  %xv = load i64, ptr %xq"
+             "  %es = phi i64 [ %e, %vel ], [ %es1, %sout ]",
+             "  %sdone = icmp sge i64 %es, %n",
+             "  br i1 %sdone, label %done, label %stap",
+             "stap:",
+             "  %st = phi i64 [ 0, %sel ], [ %st1, %cok ]",
+             "  %av = phi i64 [ %z, %sel ], [ %cv, %cok ]",
+             "  %stend = icmp sge i64 %st, %kl",
+             "  br i1 %stend, label %sout, label %stapb",
+             "stapb:",
+             "  %ski = add i64 %ko, %st",
+             "  %skp = getelementptr i64, ptr %kp, i64 %ski",
+             "  %sk = load i64, ptr %skp",
+             "  %sx0 = add i64 %xo, %es",
+             "  %sxi = add i64 %sx0, %st",
+             "  %sxq = getelementptr i64, ptr %xp, i64 %sxi",
+             "  %xv = load i64, ptr %sxq"
            ]
-        ++ element "c" ["%av", "%kt", "%xv"] "fail"
-        ++ [ "  store i64 %cv, ptr %ap",
+        ++ element "c" ["%av", "%sk", "%xv"] "sfail"
+        ++ [ "  %st1 = add i64 %st, 1",
+             "  br label %stap",
+             "sout:",
+             "  %sdi = add i64 %doff, %es",
+             "  %sdp = getelementptr i64, ptr %d, i64 %sdi",
+             "  store i64 %av, ptr %sdp",
              "  %es1 = add i64 %es, 1",
              "  br label %sel",
-             "tapend:",
-             "  %t1 = add i64 %t, 1",
-             "  br label %taps",
-             "copy:",
-             "  %ci = phi i64 [ 0, %taps ], [ %ci1, %copy ]",
-             "  %cap = getelementptr i64, ptr %acc, i64 %ci",
-             "  %cav = load i64, ptr %cap",
-             "  %cdi0 = add i64 %doff, %b",
-             "  %cdi = add i64 %cdi0, %ci",
-             "  %cdp = getelementptr i64, ptr %d, i64 %cdi",
-             "  store i64 %cav, ptr %cdp",
-             "  %ci1 = add i64 %ci, 1",
-             "  %ciend = icmp sge i64 %ci1, %m",
-             "  br i1 %ciend, label %copied, label %copy",
-             "copied:",
-             "  %b1 = add i64 %b, %m",
-             "  br label %blk",
-             "fail:",
-             "  ret i64 %b",
+             "vfail:",
+             "  ret i64 %e",
+             "sfail:",
+             "  ret i64 %es",
              "done:",
              "  ret i64 %n",
              "}"

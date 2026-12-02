@@ -178,24 +178,52 @@ MAP1_VEC_OPS(MAP1_KERNEL)
 // then the last elements in order. tree(1, p) is the 8 elements at p;
 // tree(2k, p) = f(tree(k, p), tree(k, p + 8k)).
 
-#define TREE_REDUCE(name, T, OP) \
-  VATTR static void VS(tree_##name)(const T *p, int64_t k, T out[8]) { \
-    if (k == 1) { for (int j = 0; j < 8; j++) out[j] = p[j]; return; } \
-    T l[8], r[8]; \
-    VS(tree_##name)(p, k / 2, l); \
-    VS(tree_##name)(p + 4 * k, k / 2, r); \
-    for (int j = 0; j < 8; j++) { T x = l[j], y = r[j]; out[j] = (OP); } \
+// (A round of 128 is done on eight-lane vectors, straight through its
+// tree: VOP is OP on vectors x and y, lane by lane. A choice between the
+// two is by the comparison's mask.)
+typedef int64_t VS(tr_mask) __attribute__((vector_size(64)));
+#define TREE_PICK(VT, c, a, b) ((VT)(((VS(tr_mask))(a) & (VS(tr_mask))(c)) | ((VS(tr_mask))(b) & ~(VS(tr_mask))(c))))
+
+#define TREE_REDUCE(name, T, OP, VOP) \
+  typedef T VS(trv_##name) __attribute__((vector_size(64))); \
+  VATTR static inline void VS(tree_##name)(const T *p, int64_t k, T out[8]) { \
+    /* level by level, neighbouring vectors paired, into a buffer (in \
+       place after the first level) */ \
+    T buf[64]; \
+    const T *cur = p; \
+    for (int64_t len = 8 * k; len > 8; len /= 2) { \
+      for (int64_t v = 0; v < len / 16; v++) \
+        for (int j = 0; j < 8; j++) { T x = cur[16 * v + j], y = cur[16 * v + 8 + j]; buf[8 * v + j] = (OP); } \
+      cur = buf; \
+    } \
+    for (int j = 0; j < 8; j++) out[j] = cur[j]; \
   } \
   VATTR static inline T VS(op_##name)(T x, T y) { return (OP); } \
+  VATTR static inline VS(trv_##name) VS(vop_##name)(VS(trv_##name) x, VS(trv_##name) y) { \
+    typedef VS(trv_##name) VT; \
+    (void)sizeof(VT); \
+    return (VOP); \
+  } \
+  VATTR static inline VS(trv_##name) VS(vld_##name)(const T *p) { VS(trv_##name) r; memcpy(&r, p, 64); return r; } \
   VFN(T, unison_numeric_reduce_##name, (const uint8_t *arr, int64_t off, int64_t n, T z), (arr, off, n, z)) { \
     const T *xs = (const T *)(arr + 8) + off; \
     T a[8], t[8]; \
+    VS(trv_##name) av; \
     for (int j = 0; j < 8; j++) a[j] = z; \
+    memcpy(&av, a, 64); \
     int64_t i = 0; \
     for (; i + 128 <= n; i += 128) { \
-      VS(tree_##name)(xs + i, 16, t); \
-      for (int j = 0; j < 8; j++) a[j] = VS(op_##name)(a[j], t[j]); \
+      const T *p = xs + i; \
+      VS(trv_##name) h[2]; \
+      for (int g = 0; g < 2; g++, p += 64) \
+        h[g] = VS(vop_##name)( \
+            VS(vop_##name)(VS(vop_##name)(VS(vld_##name)(p), VS(vld_##name)(p + 8)), \
+                           VS(vop_##name)(VS(vld_##name)(p + 16), VS(vld_##name)(p + 24))), \
+            VS(vop_##name)(VS(vop_##name)(VS(vld_##name)(p + 32), VS(vld_##name)(p + 40)), \
+                           VS(vop_##name)(VS(vld_##name)(p + 48), VS(vld_##name)(p + 56)))); \
+      av = VS(vop_##name)(av, VS(vop_##name)(h[0], h[1])); \
     } \
+    memcpy(a, &av, 64); \
     for (int64_t k = 8; k >= 1; k /= 2) \
       if (i + 8 * k <= n) { \
         VS(tree_##name)(xs + i, k, t); \
@@ -208,14 +236,15 @@ MAP1_VEC_OPS(MAP1_KERNEL)
     return s; \
   }
 
-TREE_REDUCE(min_f64, double, (x <= y) ? x : y)
-TREE_REDUCE(max_f64, double, (x <= y) ? y : x)
-TREE_REDUCE(add_u64, uint64_t, x + y)
-TREE_REDUCE(mul_u64, uint64_t, x * y)
-TREE_REDUCE(and_u64, uint64_t, x & y)
-TREE_REDUCE(or_u64, uint64_t, x | y)
-TREE_REDUCE(xor_u64, uint64_t, x ^ y)
+TREE_REDUCE(min_f64, double, (x <= y) ? x : y, TREE_PICK(VT, x <= y, x, y))
+TREE_REDUCE(max_f64, double, (x <= y) ? y : x, TREE_PICK(VT, x <= y, y, x))
+TREE_REDUCE(add_u64, uint64_t, x + y, x + y)
+TREE_REDUCE(mul_u64, uint64_t, x * y, x * y)
+TREE_REDUCE(and_u64, uint64_t, x & y, x & y)
+TREE_REDUCE(or_u64, uint64_t, x | y, x | y)
+TREE_REDUCE(xor_u64, uint64_t, x ^ y, x ^ y)
 
+#undef TREE_PICK
 #undef TREE_REDUCE
 
 // ---------------------------------------------------------------------------
