@@ -12,16 +12,16 @@
 # Linux). The output is stripped, so it cannot be minified again or
 # symbolicated.
 #
-# --text-in-order keeps the segments in address order. macOS 27's dyld
-# requires that; with minify's default layout it refuses the executable
-# ("segment '__DATA_1' file offset out of order"). The flag limits the holes
-# to 11, so the output is larger than the default layout's.
+# minify keeps the segments in address order when the input was built with
+# SDK 27 or later, as macOS 27's dyld requires; older SDKs get the smaller
+# data-first layout. Address order limits the holes to 11, so the output is
+# larger there.
 #
 # This is for macOS. On Linux, minify needs the executable linked with its
 # relocations, which only unisonrt is (unison-runtime/package.yaml).
 set -euo pipefail
 
-flags=(--strip --verify --text-in-order)
+flags=(--strip --verify)
 
 out=${1:-}
 if [[ -n $out ]]; then

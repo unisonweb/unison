@@ -29,6 +29,7 @@ import Minify.Analysis
 import qualified Minify.Arm64 as Arm64
 import Minify.Elf (Elf (..), Phdr (..), ptLoad, ptPhdr)
 import Minify.Format
+import Minify.MachO (machoSDKMajor)
 import qualified Minify.X86 as X86
 
 -- | A segment of the output: a run of the original segment's address space
@@ -108,18 +109,25 @@ alignOf :: Word64 -> Word64
 alignOf a = min 8 (a .&. negate a)
 
 -- | The second argument caps the number of holes (segments added); the
--- third puts the extra code-segment pieces after the data pieces in the
--- load commands, so that the data segments keep indices dyld's opcodes can
--- express however many holes the code segment has (Mach-O only).
+-- third allows the extra code-segment pieces after the data pieces in the
+-- load commands when the input's SDK is older than 27, so that the data
+-- segments keep indices dyld's opcodes can express however many holes the
+-- code segment has (Mach-O only). SDK 27's dyld requires the segments in
+-- address order, so there the pieces stay in address order and the holes
+-- share the budget.
 -- 'packRoles' names the sections whose movable definitions are packed
 -- first-fit; the rest keep their order (a debugging knob).
 plan :: Analysis -> Int -> Bool -> [Role] -> Maybe (Word64, Word64) -> Bool -> Maybe (Word64, Word64) -> Either String Plan
-plan an maxHoles textLast packRoles crossRange keepCopies padAfter = do
+plan an maxHoles dataFirst packRoles crossRange keepCopies padAfter = do
   let im = anImage an
       defs = imDefs im
       sects = imSections im
       pageSize = imPageSize im
       isMachO = imFormat im == MachOFormat
+      sdkMajor = case imRaw im of
+        RawMachOImage mo _ -> machoSDKMajor mo
+        RawElfImage _ -> 0
+      textLast = dataFirst && sdkMajor < 27
       (needsIslands, branchRange, islandSize) = case imArch im of
         Arm64 -> (Arm64.needsIslands, Arm64.branchRange, Arm64.islandSize)
         X86_64 -> (X86.needsIslands, X86.branchRange, 0)
@@ -315,8 +323,9 @@ plan an maxHoles textLast packRoles crossRange keepCopies padAfter = do
         | isMachO && textLast = take budget [c | c@(sg, _) <- byLargest, segRole sg /= SegText] ++ take maxHoles [c | c@(sg, _) <- byLargest, segRole sg == SegText]
         | otherwise = take budget byLargest
       holesFor seg = sortOn fst [h | (sg, h) <- chosen, segName sg == segName seg]
-      -- pieces, with file offsets assigned in order; a piece's offset is
-      -- congruent to its address modulo the page size, as the loaders require
+      -- pieces, with file offsets assigned in address order; a piece's
+      -- offset is congruent to its address modulo the page size, as the
+      -- loaders require
       mkPieces [] _ = []
       mkPieces (seg : rest) cursor
         | segRole seg == SegLinkedit || segRole seg == SegPageZero || segFileSize seg == 0 && null (segSections seg) = mkPieces rest cursor

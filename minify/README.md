@@ -46,7 +46,7 @@ removed per section and per package.
 | `--keep-dead` | compact without removing unreferenced definitions (only `--remove` applies) |
 | `--verify` | analyze the output and check every reference against the plan |
 | `--holes N` | drop at most N runs of dead pages from the file (default 200) |
-| `--text-in-order` | keep the segments in address order in the load commands, which limits the holes to 11 |
+| `--text-in-order` | force the segments in address order in the load commands (automatic for inputs built with SDK 27 or later, whose dyld requires it), which limits the holes to 11 |
 | `--dump NAME` | print one definition's references and stop |
 | `--top N` | packages listed in the report |
 | `--keep-haskell-exports` | keep Haskell definitions in the export trie, the table `dlsym` searches; by default only C symbols stay exported |
@@ -112,10 +112,10 @@ in the file as zeros (about 4 MB for unison on macOS arm64, 2 MB of it in
 `__data`, which can only be cut into 12 pieces). A Mach-O output has one
 segment per run of dropped pages (about 90 for unison). dyld and lldb were
 fine with that on the macOS versions tried; Apple's `dyld_info` tool is not.
-macOS 27's dyld requires the segments in file-offset order, which the
-default layout is not: there, use `--text-in-order`, which keeps them in
-address order (and so limits the holes to 11), or the executable does not
-load (`segment '__DATA_1' file offset out of order`). The extra `__TEXT` pieces
+macOS 27's dyld requires the segments of a binary built with SDK 27 or later
+in address order, which the data-first layout is not: for those binaries
+minify uses address order automatically (and so limits the holes to 11).
+`--text-in-order` forces that layout for an older SDK too. The extra `__TEXT` pieces
 are named `__TEXT_1` and so on, so the unwinder does not find unwind
 information for C code in them. An ELF output may have at most 73 program
 headers, the one page the kernel reads them from, so at most about 64 runs

@@ -40,7 +40,7 @@ scripts/minify-ucm.sh /tmp/ucm-min
 
 The script minifies the build directory's `unison`, which still has the symbol table minify needs (Stack strips the copies it installs on Linux). The minified output is stripped, so it can't be minified again or symbolicated.
 
-It passes `--text-in-order`, which keeps the segments in address order. macOS 27's dyld requires that; with minify's default layout it refuses the executable (`segment '__DATA_1' file offset out of order`). The flag limits the holes to 11, so the minified ucm is larger than with the default layout, but it runs.
+minify keeps the segments in address order when the input was built with SDK 27 or later, as macOS 27's dyld requires; with the data-first layout it uses for older SDKs, that dyld refuses the executable (`segment '__DATA_1' file offset out of order`). Address order limits the holes to 11, so the minified ucm is larger there, but it runs. `--text-in-order` forces that layout for an older SDK.
 
 This is for macOS. On Linux, minify needs the executable linked with its relocations, which only `unisonrt` is ([`unison-runtime/package.yaml`](unison-runtime/package.yaml)); releases don't minify ucm there.
 
