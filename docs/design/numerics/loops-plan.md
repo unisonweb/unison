@@ -442,8 +442,9 @@ are superseded.
   0.068, 0.067, 0.068 (numpy's `einsum` 0.10 to 0.13; `a @ b`, Accelerate, 0.003 to
   0.009); `reduce (+) (zipWith (*))` 0.19, 0.18, 0.18, 0.16, 0.16, 0.16, 0.16. The
   reduction at 64 was 0.16 before strips and stretches, neither of which it takes at
-  that size: the loop's other paths cost it a fifth there, and why isn't known. Left:
-  the reduction's trees in memory, which is most of its cost; threads.
+  that size: the loop's other paths cost it a fifth there, and why isn't known. (The
+  reduction's trees in memory were taken up next: "Reductions' trees in the loop's
+  values".)
 - **Reductions' trees in the loop's values, parents taken together** (2026-12-02;
   `Loop.Across`). A reduction there took a slot of every lane in turn, so each lane's
   partial trees (four levels, and an accumulator) were live at once: forty vectors, in
@@ -531,13 +532,42 @@ are superseded.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
-### What is left (2026-12-01)
+### What is left (2026-12-02)
 
 L0 to L7 are built as far as the sections below say: the builtins the loops replace are
 deleted (2026-12-01), and the gaps that left were taken up on 2026-12-02 (Booleans, the
 planner's three arguments, tuples, the rest of the child space under the JIT).
 
+**Before a pull request:** the full transcripts proof (`scripts/proofs/transcripts.sh`)
+last passed at `b9ddfd435`, before the changes to the shared kernels (`vector.inc`), the
+JIT's pass pipeline for fused modules, plan.c's argument tables and the array lists.
+`numeric-loops`, `numeric-arrays` and `jit-tests` have been run in their modes at every
+commit since; nothing else has.
+
+**Not built:**
+
+- **Threads.** Every loop runs on one core. (A matrix product is 20 times behind
+  Accelerate's `a @ b`, which uses several and its own kernels.)
+- **A check that a loop's IR compiles.** A loop whose IR is invalid is never ready and
+  its walk stays in passes, with the right answers: the tests pass and only the timings
+  show it (it happened once, 2026-12-02). A run of the tests that fails when a fused
+  module doesn't compile would catch it.
+
 **Known gaps** (2026-12-02); each is correct today and slow, on the path named:
+
+- **Folds and reductions inside segments, what is left** (L5, after 2026-12-02's
+  work). Rows whose lengths differ fold a row at a time (a chain: 0.3 to 0.4 ns an
+  element where rows of one length are 0.13 to 0.20). A fold beside a reduction where
+  parents are taken together keeps the reduction's counter in memory (0.195 ns for the
+  two where they are 0.08 and 0.10 apart; two passes would be no better). A reduction
+  with a scan among its nodes keeps its trees in memory. Rows of 16 reduce at twice the
+  flat loop's cost (0.15: what a parent costs, not the tree). A matrix product by
+  `reduce` at n = 128 is 0.13 where its neighbours are 0.08 to 0.11 (a lane's rows of
+  `b` are 8 KB apart). The loop that takes parents together compiles in about 290 ms.
+- **Without the JIT, a fold whose words read each other** runs its plan an element (a
+  fold of two words over one is 23 ns an element, of six over five 45; a reduction of
+  values of six words 80): L6's split into passes and a carried kernel covers a word
+  carried by one operation, not these.
 
 - **Other fixed sizes** (the eight words a plan took are gone: Status, "Lambdas of
   any width"). A fused loop takes six distinct arrays (`maxArrays`: its function's
