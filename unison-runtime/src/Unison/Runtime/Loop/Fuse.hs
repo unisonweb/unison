@@ -124,6 +124,10 @@ data Desc
   | -- | each segment of a child node reduced into its parent's slot, from
     -- z, by a plan with its captured values, in reduce's order
     DReduce W PlanInfo [W] Int
+  | -- | a child node scanned within each segment, from z, by a plan with
+    -- its captured values: from the left one slot at a time, skipping
+    -- holes (True: scanLeft), or in scan's order with z in the holes
+    DSegScan Bool W PlanInfo [W] Int
   | -- | each segment folded from the left, skipping holes: one word of
     -- the accumulator (so many words, this the one of that index; the
     -- leaves of the fold's node, one after another), with its starting
@@ -194,6 +198,7 @@ fuse descs exports
       DSegSlice {} -> False
       DReduce {} -> False
       DFoldLeaf {} -> False
+      DSegScan {} -> False
       _ -> True
     -- the user's arrays: the loop's arguments
     arrays =

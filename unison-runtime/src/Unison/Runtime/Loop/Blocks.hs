@@ -955,10 +955,12 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
           c_select (arrOf out) (arrOf xa) (i64 xo) (maskOf xm) zw (i64 t)
           c_seg_scan_add f64 (arrOf out) (arrOf out) (arrOf (ctxLens ctx)) (i64 m) zw
           pure (BV out 0 xm)
-    pure (Just (info0 pass (iholes (get x)) (Just ztag) True))
+    -- to the fused loop: the function's plan
+    desc <- lambda 2 f <&> fmap \l pos -> DSegScan False (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos x)
+    pure (Just (info0 pass (iholes (get x)) (Just ztag) True) {idesc = desc})
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
-    (e, ok, _) <- planned f
+    (e, ok, l) <- planned f
     out <- scratchC Nats
     parents <- scratch Nats
     let pass vs _ _ = do
@@ -968,7 +970,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx info idx nd0@(Node
           r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf parents) 1 (arrOf out)
           when (r == 0) refuse
           pure (BV out 0 xm)
-    pure (Just (info0 pass (iholes (get x)) (Just ztag) ok))
+    pure (Just (info0 pass (iholes (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos x)})
   -- each segment back into its parent's slot
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)

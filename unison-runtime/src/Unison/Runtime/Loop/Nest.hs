@@ -99,7 +99,10 @@ data Lv = Lv
     -- | the first slot's child index
     lvJ :: String,
     -- | a segment slice's offset under this reduction
-    lvSeg :: Int -> String
+    lvSeg :: Int -> String,
+    -- | a scan's running value in this loop, and its next
+    lvState :: Int -> String,
+    lvNext :: Int -> String
   }
 
 -- | The fused loop of a walk with a child space, if the JIT has it (asking
@@ -139,6 +142,7 @@ fuseNested descs exports =
       DSegSlice {} -> True
       DReduce {} -> False
       DFoldLeaf {} -> False
+      DSegScan {} -> True
     -- whether each node can have holes
     holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
     holey hs = \case
@@ -158,6 +162,7 @@ fuseNested descs exports =
       -- a parent with no segment (its length a hole) has no value
       DReduce {} -> hs !! lp
       DFoldLeaf {} -> hs !! lp
+      DSegScan _ _ _ _ x -> hs !! x
     valid =
       length lps == 1
         && length arrays <= maxArrays
@@ -185,6 +190,9 @@ fuseNested descs exports =
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
       DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
       DReduce _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      DSegScan _ _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      -- (a fold's loop is a slot at a time: no scan in scan's order under it)
+      DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
       DFoldLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i && length caps + k + length xs <= planArgs
     -- the user's arrays: the loop's arguments
     arrays =
@@ -209,12 +217,14 @@ fuseNested descs exports =
       DSegSlice _ size c _ -> [size, c]
       DReduce z _ caps _ -> z : caps
       DFoldLeaf z _ caps _ _ _ -> z : caps
+      DSegScan _ z _ caps _ -> z : caps
     planOf = \case
       DPlan p _ _ -> Just p
       DFilter p _ _ -> Just p
       DFilterOf p _ _ _ -> Just p
       DReduce _ p _ _ -> Just p
       DFoldLeaf _ p _ _ _ _ -> Just p
+      DSegScan _ _ p _ _ -> Just p
       _ -> Nothing
     nodeWords d = ownWords d ++ maybe [] (map konst . piNums) (planOf d)
     konst w = W w (SConst w)
@@ -250,6 +260,7 @@ fuseNested descs exports =
       DBroadcast p c -> [9, int p, int c]
       DSegSlice a _ _ mp -> [10, int (argOf a), maybe 0 (int . (+ 1)) mp]
       DReduce _ p caps x -> [11, int (length caps), int x, piId p]
+      DSegScan left _ p caps x -> [15, if left then 1 else 0, int (length caps), int x, piId p]
       DFoldLeaf _ p caps k f xs -> [12, int (length caps), int k, int f, int (length xs)] ++ map int xs ++ [piId p]
     exportKey = \case
       ToScratch n _ m -> [1, int n, maybe 0 (const 1) m]
@@ -266,6 +277,7 @@ fuseNested descs exports =
       DAlias y ms -> y : ms
       DFilterOf _ _ ys y -> y : ys
       DBroadcast _ c -> [c]
+      DSegScan _ _ _ _ y -> [y]
       _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
@@ -336,7 +348,7 @@ fuseNested descs exports =
           emit "ret i64 -1"
           block "done"
           emit "ret i64 %m"
-        parentLv = Lv False "p" "%ss" "%ss" (const "0")
+        parentLv = Lv False "p" "%ss" "%ss" (const "0") (const "0") (const "0")
         parentNode i d = do
           case d of
             DReduce _ _ caps x -> reduceG i (length caps) x
@@ -494,6 +506,73 @@ fuseNested descs exports =
               emit (t "ix" ++ " = add i64 " ++ lvSeg lv i ++ ", " ++ lvJ lv)
               emit (t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "ix")
               emit (me ++ " = load " ++ ty ++ ", ptr " ++ t "p" ++ ", align 8")
+            DSegScan left _ _ cs x -> do
+              let capsS = [kw i (1 + c) | c <- [0 .. length cs - 1]]
+                  z = kw i 0
+                  st0 = lvState lv i
+                  live l = t ("lv" ++ show l)
+              if left
+                then
+                  if vec
+                    then do
+                      -- a slot at a time, in order
+                      (sEnd, out) <-
+                        foldlM'
+                          ( \(sPrev, outPrev) l -> do
+                              let tl x' = t (x' ++ show (l :: Int))
+                              emit (tl "x" ++ " = extractelement <8 x i64> " ++ val x ++ ", i64 " ++ show l)
+                              r <- planCall False i (lbl ("l" ++ show l ++ "ok")) (tl "c") capsS [sPrev, tl "x"]
+                              if holes !! x
+                                then do
+                                  emit (live l ++ " = extractelement <8 x i1> " ++ msk x ++ ", i64 " ++ show l)
+                                  emit (tl "s" ++ " = select i1 " ++ live l ++ ", i64 " ++ r ++ ", i64 " ++ sPrev)
+                                else emit (tl "s" ++ " = add i64 " ++ r ++ ", 0")
+                              emit (tl "o" ++ " = insertelement <8 x i64> " ++ outPrev ++ ", i64 " ++ tl "s" ++ ", i64 " ++ show l)
+                              pure (tl "s", tl "o")
+                          )
+                          (st0, "poison")
+                          [0 .. 7]
+                      emit (me ++ " = add <8 x i64> " ++ out ++ ", zeroinitializer")
+                      emit (lvNext lv i ++ " = add i64 " ++ sEnd ++ ", 0")
+                    else do
+                      r <- planCall False i (lbl "ok") (t "c") capsS [st0, val x]
+                      if holes !! x
+                        then emit (lvNext lv i ++ " = select i1 " ++ msk x ++ ", i64 " ++ r ++ ", i64 " ++ st0)
+                        else emit (lvNext lv i ++ " = add i64 " ++ r ++ ", 0")
+                      emit (me ++ " = add i64 " ++ lvNext lv i ++ ", 0")
+                else
+                  if vec
+                    then do
+                      -- scan's order: a three-step tree within the eight,
+                      -- then each with the running value; z in the holes
+                      let v8 = "<8 x i64>"
+                          shuffle r a b ixs = emit (t r ++ " = shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show (q :: Int) | q <- ixs] ++ ">")
+                          call r a b = planCall True i (lbl (r ++ "ok")) (t r) capsS [a, b]
+                      splatG z (t "zs")
+                      if holes !! x
+                        then emit (t "p0" ++ " = select <8 x i1> " ++ msk x ++ ", " ++ v8 ++ " " ++ val x ++ ", " ++ v8 ++ " " ++ t "zs")
+                        else emit (t "p0" ++ " = add " ++ v8 ++ " " ++ val x ++ ", zeroinitializer")
+                      shuffle "a1" (t "p0") "poison" [0, 0, 2, 2, 4, 4, 6, 6]
+                      r1 <- call "r1" (t "a1") (t "p0")
+                      shuffle "p1" (t "p0") r1 [0, 9, 2, 11, 4, 13, 6, 15]
+                      shuffle "a2" (t "p1") "poison" [1, 1, 1, 1, 5, 5, 5, 5]
+                      r2 <- call "r2" (t "a2") (t "p1")
+                      shuffle "p2" (t "p1") r2 [0, 1, 10, 11, 4, 5, 14, 15]
+                      shuffle "a3" (t "p2") "poison" [3, 3, 3, 3, 3, 3, 3, 3]
+                      r3 <- call "r3" (t "a3") (t "p2")
+                      shuffle "p3" (t "p2") r3 [0, 1, 2, 3, 12, 13, 14, 15]
+                      splatG st0 (t "cs")
+                      o <- call "o" (t "cs") (t "p3")
+                      emit (me ++ " = add " ++ v8 ++ " " ++ o ++ ", zeroinitializer")
+                      emit (lvNext lv i ++ " = extractelement " ++ v8 ++ " " ++ o ++ ", i64 7")
+                    else do
+                      if holes !! x
+                        then emit (t "xz" ++ " = select i1 " ++ msk x ++ ", i64 " ++ val x ++ ", i64 " ++ z)
+                        else emit (t "xz" ++ " = add i64 " ++ val x ++ ", 0")
+                      r <- planCall False i (lbl "ok") (t "c") capsS [st0, t "xz"]
+                      emit (lvNext lv i ++ " = add i64 " ++ r ++ ", 0")
+                      emit (me ++ " = add i64 " ++ r ++ ", 0")
+              same x
             DReduce {} -> pure ()
             DFoldLeaf {} -> pure ()
         -- a parent's segment slices, checked once: the whole segment
@@ -517,7 +596,11 @@ fuseNested descs exports =
         childLvs i =
           let r s = "%r" ++ show i ++ "_" ++ s
               seg j = "%r" ++ show i ++ "_o" ++ show j
-           in (Lv True ("r" ++ show i ++ "v") (r "vl") (r "j0") seg, Lv False ("r" ++ show i ++ "s") (r "j") (r "j") seg)
+           in ( Lv True ("r" ++ show i ++ "v") (r "vl") (r "j0") seg (\j -> r ("st" ++ show j)) (\j -> r ("stn" ++ show j)),
+                Lv False ("r" ++ show i ++ "s") (r "j") (r "j") seg (\j -> r ("ts" ++ show j)) (\j -> r ("tsn" ++ show j))
+              )
+        -- the scans among a reduction's nodes: each has a running value
+        scansOf ds = [j | j <- ds, DSegScan {} <- [descs !! j]]
         result i s = do
           emit (pn i ++ " = add i64 " ++ s ++ ", 0")
           when (holes !! i) (emit (pm i ++ " = and i1 " ++ pm lp ++ ", " ++ pm lp))
@@ -541,6 +624,8 @@ fuseNested descs exports =
           emit (r "c" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "c1" ++ ", %" ++ lb "vlatch" ++ " ]")
           emit (r "acc" ++ " = phi " ++ v8 ++ " [ " ++ r "zs" ++ ", %" ++ lb "vpre" ++ " ], [ " ++ r "acc2" ++ ", %" ++ lb "vlatch" ++ " ]")
           emit (r "sp" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "sp2" ++ ", %" ++ lb "vlatch" ++ " ]")
+          forM_ (scansOf ds) \j ->
+            emit (lvState lvV j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ lb "vpre" ++ " ], [ " ++ lvNext lvV j ++ ", %" ++ lb "vlatch" ++ " ]")
           emit (r "vend" ++ " = icmp uge i64 " ++ r "c" ++ ", " ++ r "nv")
           emit ("br i1 " ++ r "vend" ++ ", label %" ++ lb "drain" ++ ", label %" ++ lb "vbody")
           block (lb "vbody")
@@ -614,11 +699,15 @@ fuseNested descs exports =
           -- the last slots, in order
           block (lb "tailpre")
           emit (r "sinit" ++ " = phi i64 [ " ++ r "zc" ++ ", %" ++ p0 ++ " ], [ " ++ s0 ++ ", %" ++ combEnd ++ " ]")
+          forM_ (scansOf ds) \j ->
+            emit (r ("ts0" ++ show j) ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ p0 ++ " ], [ " ++ lvState lvV j ++ ", %" ++ combEnd ++ " ]")
           emit (r "jst" ++ " = shl i64 " ++ r "nv" ++ ", 3")
           emit ("br label %" ++ lb "tloop")
           block (lb "tloop")
           emit (r "j" ++ " = phi i64 [ " ++ r "jst" ++ ", %" ++ lb "tailpre" ++ " ], [ " ++ r "j1" ++ ", %" ++ lb "tlok" ++ " ]")
           emit (r "s" ++ " = phi i64 [ " ++ r "sinit" ++ ", %" ++ lb "tailpre" ++ " ], [ " ++ r "tlv" ++ ", %" ++ lb "tlok" ++ " ]")
+          forM_ (scansOf ds) \j ->
+            emit (lvState lvS j ++ " = phi i64 [ " ++ r ("ts0" ++ show j) ++ ", %" ++ lb "tailpre" ++ " ], [ " ++ lvNext lvS j ++ ", %" ++ lb "tlok" ++ " ]")
           emit (r "tend" ++ " = icmp uge i64 " ++ r "j" ++ ", %L")
           emit ("br i1 " ++ r "tend" ++ ", label %" ++ lb "end" ++ ", label %" ++ lb "tbody")
           block (lb "tbody")
@@ -650,6 +739,8 @@ fuseNested descs exports =
           emit (r "j" ++ " = phi i64 [ 0, %" ++ p0 ++ " ], [ " ++ r "j1" ++ ", %" ++ lb "flatch" ++ " ]")
           forM_ gs \g ->
             emit (acc g ++ " = phi i64 [ " ++ kw (i + g) 0 ++ ", %" ++ p0 ++ " ], [ " ++ r ("b" ++ show g) ++ ", %" ++ lb "flatch" ++ " ]")
+          forM_ (scansOf (depsOf xs)) \j ->
+            emit (lvState lvS j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ p0 ++ " ], [ " ++ lvNext lvS j ++ ", %" ++ lb "flatch" ++ " ]")
           emit (r "fend" ++ " = icmp uge i64 " ++ r "j" ++ ", %L")
           emit ("br i1 " ++ r "fend" ++ ", label %" ++ lb "end" ++ ", label %" ++ lb "fbody")
           block (lb "fbody")

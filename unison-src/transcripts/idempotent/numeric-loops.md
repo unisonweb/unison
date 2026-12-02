@@ -1505,6 +1505,65 @@ there does, and writes nothing.
              (Left "Loop.read: array index out of bounds", true)
 ```
 
+## Scans within long segments
+
+`scan` and `scanLeft` restart in each segment. Windows of an array up to 300 long, scanned
+and then reduced or folded, against the models: `scanLeft` by `mix` (each slot from the one
+before, skipping holes), and `scan` by `Float.+`, whose order within a segment shows in the
+bits of the sums.
+
+``` unison :hide
+segScans : Nat -> Boolean
+segScans seed = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000) (List.range 0 700)
+  fxs = List.map (x -> Nat.toFloat x Float./ 7.0) xs
+  arr = nats xs
+  farr = floats fxs
+  n = 60
+  len i = Nat.mod (i * 37 + seed) 300
+  keep x = Nat.neq (Nat.mod x 3) 0
+  i = Loop.range n
+  j = Loop.expand (Loop.map len i)
+  ix = Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j
+  vs = Loop.read arr ix
+  fvs = Loop.read farr ix
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  window ys p = List.take (len p) (List.drop p ys)
+  running z f ys = at2 (List.foldLeft (acc y -> match acc with (s, out) -> (f s y, out :+ f s y)) (z, []) ys)
+  ps = List.range 0 n
+  -- scanLeft, all slots and with some filtered out, reduced and folded
+  lefts = Loop.scanLeft 5 mix vs
+  mlefts p = running 5 mix (window xs p)
+  keptL = Loop.scanLeft 5 mix (Loop.filter keep vs)
+  mkept p = running 5 mix (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] (window xs p))
+  -- scan by Float.+, reduced by Float.+: the bits
+  sums = Loop.reduce -0.0 (Float.+) (Loop.scan -0.0 (Float.+) fvs)
+  msums p = reduceModel -0.0 (Float.+) (scanModel -0.0 (Float.+) (window fxs p))
+  (run (Loop.reduce 7 mix lefts) Universal.== List.map (p -> reduceModel 7 mix (mlefts p)) ps)
+    && (run (Loop.fold 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
+    && (run (Loop.fold 1 mix keptL) Universal.== List.map (p -> List.foldLeft mix 1 (mkept p)) ps)
+    && (List.map Float.toRepresentation (run sums) Universal.== List.map (p -> Float.toRepresentation (msums p)) ps)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 3)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 3)
+          ⧩
+          Right []
+```
+
 ## Tuples in segments
 
 Within a child space: elements that are tuples, and folds of each segment into a tuple.
