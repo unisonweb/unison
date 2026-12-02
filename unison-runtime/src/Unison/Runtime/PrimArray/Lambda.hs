@@ -61,6 +61,7 @@ module Unison.Runtime.PrimArray.Lambda
     lamAddConst,
     encodeLam,
     planIR,
+    planFloat,
     numbered,
     fusable,
     encode,
@@ -1091,6 +1092,22 @@ stepOp = \case
   -- (not a function: the loops' IR has a select of its own)
   OpSelect -> ("select", False)
 
+-- | Whether the plan's result is a Float computed by a step: a loop that
+-- carries it round (a fold's accumulator) keeps it as a double, so that
+-- it stays in a float register. (Only that: the bits are the same.)
+planFloat :: Plan -> Bool
+planFloat (Plan ss r _) = case r of
+  OStep k | Step op os : _ <- drop k ss -> case op of
+    Op2 {} -> f64 op
+    Op1 {} -> f64 op || fst (stepOp op) `elem` ["i2f", "n2f"]
+    OpFma -> True
+    OpSelect
+      | [OStep ci, _, _] <- os, Step (OpCmp fl _ _) _ : _ <- drop ci ss -> fl
+    _ -> False
+  _ -> False
+  where
+    f64 op = let nm = fst (stepOp op) in drop (length nm - 4) nm == "_f64"
+
 fusable :: Plan -> Bool
 fusable (Plan ss _ _) = all (\(Step op _) -> not (null (fst (stepOp op)))) ss
 
@@ -1185,6 +1202,18 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
       let (nm, chk) = stepOp op
           sk = show k
           call = case (nm, map sopnd os) of
+            -- a comparison of two Floats choosing one of them (a least or
+            -- greatest): the select on doubles, so that a value carried
+            -- round a loop (a fold's accumulator) stays in a float
+            -- register instead of crossing to it for each comparison
+            ("select", [c, a, b])
+              | floatPick os ->
+                  [ "  %q" ++ sk ++ " = trunc i64 " ++ c ++ " to i1",
+                    "  %sa" ++ sk ++ " = bitcast i64 " ++ a ++ " to double",
+                    "  %sb" ++ sk ++ " = bitcast i64 " ++ b ++ " to double",
+                    "  %sd" ++ sk ++ " = select i1 %q" ++ sk ++ ", double %sa" ++ sk ++ ", double %sb" ++ sk,
+                    "  %s" ++ sk ++ " = bitcast double %sd" ++ sk ++ " to i64"
+                  ]
             ("select", [c, a, b]) ->
               [ "  %q" ++ sk ++ " = trunc i64 " ++ c ++ " to i1",
                 "  %s" ++ sk ++ " = select i1 %q" ++ sk ++ ", i64 " ++ a ++ ", i64 " ++ b
@@ -1199,6 +1228,13 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
               ]
                 ++ call
             else call
+    -- whether a select chooses between the two operands of its
+    -- condition, a comparison of Floats
+    floatPick = \case
+      [OStep ci, a, b]
+        | Step (OpCmp True _ _) [u, v] : _ <- drop ci ss ->
+            (sopnd a, sopnd b) `elem` [(sopnd u, sopnd v), (sopnd v, sopnd u)]
+      _ -> False
     -- the vector body
     vopnd = \case
       OArg j -> "%v" ++ show j

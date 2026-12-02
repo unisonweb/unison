@@ -1437,6 +1437,85 @@ scratch/main> update
           Right []
 ```
 
+## Folds within segments carried by one operation
+
+The same within segments: a fold of each window of an array (up to 300 long, some of no
+slots) whose accumulator's words are each carried by one operation has the other
+operands worked out for all the child slots of a block at once, then a serial loop over
+the segments for each word. Against the models, with slots filtered out: sums of
+squares of Floats (to the bit), `acc * 31 + x`, a least and a greatest, a captured
+number, tuples of such words, and a tuple with a word that isn't carried (which goes as
+before).
+
+``` unison :hide
+segCarried : Nat -> Boolean
+segCarried seed = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000 + 1) (List.range 0 700)
+  fs = List.map (x -> Nat.toFloat x Float./ 7.0 Float.- 60.0) xs
+  arr = nats xs
+  farr = floats fs
+  n = 50
+  len i = if Nat.eq (Nat.mod i 7) 3 then 0 else Nat.mod (i * 37 + seed) 300
+  keep x = Nat.neq (Nat.mod x 3) 0
+  fkeep x = Float.gt x 3.0
+  c = seed + 3
+  i = Loop.range n
+  j = Loop.expand (Loop.map len i)
+  at = Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j
+  vs = Loop.read arr at
+  fvs = Loop.read farr at
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  window ys p = List.take (len p) (List.drop p ys)
+  only ok ys = List.foldLeft (acc x -> if ok x then acc :+ x else acc) [] ys
+  ps = List.range 0 n
+  bits = Float.toRepresentation
+  -- a fold of each window of Nats (or into tuples of them), all its slots and
+  -- those that pass
+  nat f z =
+    (run (Loop.fold z f vs) Universal.== List.map (p -> List.foldLeft f z (window xs p)) ps)
+      && (run (Loop.fold z f (Loop.filter keep vs)) Universal.== List.map (p -> List.foldLeft f z (only keep (window xs p))) ps)
+  flt f z =
+    (List.map bits (run (Loop.fold z f fvs)) Universal.== List.map (p -> bits (List.foldLeft f z (window fs p))) ps)
+      && (List.map bits (run (Loop.fold z f (Loop.filter fkeep fvs))) Universal.== List.map (p -> bits (List.foldLeft f z (only fkeep (window fs p)))) ps)
+  two = cases (s, hi), x -> (s Float.+ x Float.* x, if Float.gt x hi then x else hi)
+  twoOk =
+    List.map (cases (a, b) -> (bits a, bits b)) (run (Loop.fold (0.5, -1000.0) two fvs))
+      Universal.== List.map (p -> match List.foldLeft two (0.5, -1000.0) (window fs p) with (a, b) -> (bits a, bits b)) ps
+  flt (s x -> s Float.+ x Float.* x) 0.5
+    && flt (s x -> x Float.- s) 0.5
+    && flt (s x -> s Float.* 0.5 Float.+ x) 0.5
+    && flt (m x -> if Float.gt x m then x else m) 0.5
+    && flt (m x -> Float.min m (x Float.* 1.5)) 0.5
+    && nat (h x -> h * 31 + x) 7
+    && nat (s x -> s + x * c) 5
+    && nat (m x -> if Nat.lt x m then x else m) 5000
+    && nat (s x -> Nat.drop x s) 5
+    && nat (s x -> Nat.mod (s + 1000) x) 5
+    && nat (cases (s, lo, h), x -> (s + x * x, if Nat.lt x lo then x else lo, h * 31 + x)) (0, 5000, 7)
+    && nat (cases (s, d), x -> (s + x * x, mix d (s + x))) (0, 1)
+    && nat (cases (a, b), x -> (b + 1, a + x)) (3, 4)
+    && twoOk
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 3)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 3)
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

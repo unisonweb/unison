@@ -330,6 +330,20 @@ are superseded.
   Seen on the way: the JIT's fused fold of a greatest of Floats by `if` is 2.3 ns an
   element, five times the serial loop's; and `collectBoxed` of a loop of tuples kept
   only each tuple's first word in blocks (fixed; the generic path was right).
+- **After that** (2026-12-02). *Folds within segments* whose words are each carried by
+  one operation: the other operands for all a block's child slots at once, then a serial
+  loop over the segments for each word (`unison_numeric_loop_seg_fold_serial`); a tuple
+  of such words no longer goes a parent at a time, and takes holes. *A block of parents
+  in passes* (a child space without the fused loop) is sized by the block before, from
+  128 parents, so that its child slots half fill their scratch: it was 1,024 parents
+  whatever the segments, and a mean segment over 64 slots sent the run to the generic
+  path (windows of 256: 560 ns a slot, now 2.0). Mean segments over 512 still do
+  (blocks are multiples of 128). *Under the JIT,* a fold's or tuple fold's accumulator
+  that is a Float is carried as a double, and a plan's body is inlined into its loop
+  before the other passes (`always-inline,default<O2>`): simplified on its own, where
+  every value is a word, a Float least or greatest by `if` kept its accumulator in an
+  integer register and crossed to a float one for every comparison (2.34 ns an element,
+  now 0.46; with a sum of squares beside it 2.38, now 0.68).
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

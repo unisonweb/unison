@@ -745,18 +745,14 @@ void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t 
 // kernel is op's (mul's, cmp's), kernel2 add's. In order, so a Float
 // fold rounds as the fold does. 1, 0 if a step fails, -1 for a step it
 // has no loop for.
-int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t *acc,
-                                        const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
-                                        const uint8_t *mask, int64_t has_mask, int64_t n, int64_t with_outs, uint8_t *outs) {
-  int op = sop_of_kernel(kernel);
-  const uint64_t *tp = has_t ? (const uint64_t *)(t + 8) + toff : NULL;
-  const uint64_t *mk = has_mask ? (const uint64_t *)(mask + 8) : NULL;
-  uint64_t *o = with_outs ? (uint64_t *)(outs + 8) : NULL;
+// (the loops; the mask's bits from moff)
+static int64_t serial_core(int op, int op2, int64_t form, uint64_t cst, uint64_t *acc, const uint64_t *tp,
+                           uint64_t tconst, const uint64_t *mk, int64_t moff, int64_t n, uint64_t *o) {
   uint64_t c = *acc;
 #define SERIAL(...) \
   do { \
     for (int64_t i = 0; i < n; i++) { \
-      if (mk && !get_bit(mk, i)) continue; \
+      if (mk && !get_bit(mk, moff + i)) continue; \
       uint64_t tv = tp ? tp[i] : tconst; \
       __VA_ARGS__; \
       if (o) o[i] = c; \
@@ -769,7 +765,7 @@ int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t for
     T a; \
     memcpy(&a, &c, 8); \
     for (int64_t i = 0; i < n; i++) { \
-      if (mk && !get_bit(mk, i)) continue; \
+      if (mk && !get_bit(mk, moff + i)) continue; \
       uint64_t tv = tp ? tp[i] : tconst; \
       T tt; \
       memcpy(&tt, &tv, 8); \
@@ -805,7 +801,6 @@ int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t for
     }
   } else if (form >= 2 && form <= 5) {
     int accFirst = (form - 2) & 1, mulFirst = ((form - 2) >> 1) & 1;
-    int op2 = sop_of_kernel(kernel2);
     if (op == SOP_mul_u64 && op2 == SOP_add_u64) SERIAL({ c = c * cst + tv; });
     else if (op == SOP_mul_f64 && op2 == SOP_add_f64) {
       double k = asd(cst);
@@ -832,6 +827,37 @@ int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t for
 #undef SERIAL
 #undef SERIAL_T
   *acc = c;
+  return 1;
+}
+
+int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t *acc,
+                                        const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
+                                        const uint8_t *mask, int64_t has_mask, int64_t n, int64_t with_outs, uint8_t *outs) {
+  return serial_core(sop_of_kernel(kernel), kernel2 ? sop_of_kernel(kernel2) : SOP_none, form, cst, acc,
+                     has_t ? (const uint64_t *)(t + 8) + toff : NULL, tconst,
+                     has_mask ? (const uint64_t *)(mask + 8) : NULL, 0, n, with_outs ? (uint64_t *)(outs + 8) : NULL);
+}
+
+// The same within segments: each of m parents' child slots (lens, the
+// segments consecutive from slot 0 of t and of the mask) folded from z,
+// the parent's result to out[i].
+int64_t unison_numeric_loop_seg_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t z,
+                                            const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
+                                            const uint8_t *mask, int64_t has_mask, const uint8_t *lens, int64_t m,
+                                            uint8_t *out) {
+  int op = sop_of_kernel(kernel), op2 = kernel2 ? sop_of_kernel(kernel2) : SOP_none;
+  const uint64_t *tp = has_t ? (const uint64_t *)(t + 8) + toff : NULL;
+  const uint64_t *mk = has_mask ? (const uint64_t *)(mask + 8) : NULL;
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  uint64_t *o = (uint64_t *)(out + 8);
+  int64_t at = 0;
+  for (int64_t i = 0; i < m; i++) {
+    uint64_t c = z;
+    int64_t r = serial_core(op, op2, form, cst, &c, tp ? tp + at : NULL, tconst, mk, at, (int64_t)l[i], NULL);
+    if (r != 1) return r;
+    o[i] = c;
+    at += (int64_t)l[i];
+  }
   return 1;
 }
 

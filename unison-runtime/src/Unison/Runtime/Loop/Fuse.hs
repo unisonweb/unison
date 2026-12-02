@@ -55,7 +55,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
-import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planArgs, planIR)
+import Unison.Runtime.PrimArray.Lambda (Plan, PlanInfo (..), encode, fusable, numbered, planArgs, planFloat, planIR)
 
 -- | Where a number of a loop's table comes from in the run's graph, for
 -- the cache of loops by a graph's shape ("Unison.Runtime.Loop.Shape"):
@@ -562,7 +562,11 @@ foldLoop p caps nx
           ir sym =
             let (ds, fs) = planIR np (sym ++ "_p")
                 capLoads = concat [["  %c" ++ show j ++ "p = getelementptr i64, ptr %k, i64 " ++ show j, "  %c" ++ show j ++ " = load i64, ptr %c" ++ show j ++ "p"] | j <- [0 .. ncaps - 1]]
-                args = ["%c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["%a"] ++ ["%x1", "%x2"]
+                -- a Float accumulator is carried as a double (the plan takes
+                -- and gives words)
+                fl = planFloat np
+                ty = if fl then "double" else "i64"
+                args = ["%c" ++ show j | j <- [0 .. ncaps - 1]] ++ [if fl then "%ai" else "%a"] ++ ["%x1", "%x2"]
                 callArgs = take planArgs (take (ncaps + 1 + nx) args ++ repeat "0")
              in T.pack . unlines $
                   ds
@@ -576,11 +580,11 @@ foldLoop p caps nx
                          "  %d2 = getelementptr i8, ptr %s2, i64 8",
                          "  %dm = getelementptr i8, ptr %mask, i64 8",
                          "  %do = getelementptr i8, ptr %outs, i64 8",
-                         "  %a0 = load i64, ptr %accp",
+                         "  %a0 = load " ++ ty ++ ", ptr %accp",
                          "  br label %loop",
                          "loop:",
                          "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]",
-                         "  %a = phi i64 [ %a0, %entry ], [ %a2, %next ]",
+                         "  %a = phi " ++ ty ++ " [ %a0, %entry ], [ %a2, %next ]",
                          "  %end = icmp sge i64 %i, %n",
                          "  br i1 %end, label %done, label %body",
                          "body:",
@@ -601,12 +605,15 @@ foldLoop p caps nx
                          "  %x1 = load i64, ptr %p1",
                          "  %i2x = add i64 %i, %o2",
                          "  %p2 = getelementptr i64, ptr %d2, i64 %i2x",
-                         "  %x2 = load i64, ptr %p2",
-                         "  %r = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ v | v <- callArgs] ++ ", ptr %kc)",
+                         "  %x2 = load i64, ptr %p2"
+                       ]
+                    ++ ["  %ai = bitcast double %a to i64" | fl]
+                    ++ [ "  %r = call { i64, i1 } @" ++ sym ++ "_p_body(" ++ intercalate ", " ["i64 " ++ v | v <- callArgs] ++ ", ptr %kc)",
                          "  %f = extractvalue { i64, i1 } %r, 1",
                          "  br i1 %f, label %fail, label %ok",
                          "ok:",
                          "  %v = extractvalue { i64, i1 } %r, 0",
+                         "  %vt = bitcast i64 %v to " ++ ty,
                          "  %wantout = icmp ne i64 %hasouts, 0",
                          "  br i1 %wantout, label %store, label %next",
                          "store:",
@@ -614,13 +621,13 @@ foldLoop p caps nx
                          "  store i64 %v, ptr %op",
                          "  br label %next",
                          "next:",
-                         "  %a2 = phi i64 [ %a, %chk ], [ %v, %ok ], [ %v, %store ]",
+                         "  %a2 = phi " ++ ty ++ " [ %a, %chk ], [ %vt, %ok ], [ %vt, %store ]",
                          "  %i1 = add i64 %i, 1",
                          "  br label %loop",
                          "fail:",
                          "  ret i64 1",
                          "done:",
-                         "  store i64 %a, ptr %accp",
+                         "  store " ++ ty ++ " %a, ptr %accp",
                          "  ret i64 0",
                          "}"
                        ]
@@ -668,13 +675,18 @@ tupleLoop ps caps nx
           fi = [0 .. k - 1]
           ir sym =
             let parts = [planIR np (sym ++ "_p" ++ show f) | (f, (np, _)) <- zip fi nps]
-                args = ["i64 %c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["i64 %a" ++ show f | f <- fi] ++ ["i64 %x" ++ show j | j <- [0 .. nx - 1]]
+                -- a word that is a Float is carried as a double (the plans
+                -- take and give words)
+                fls = [planFloat np | (np, _) <- nps]
+                ty f = if fls !! f then "double" else "i64"
+                args = ["i64 %c" ++ show j | j <- [0 .. ncaps - 1]] ++ ["i64 %a" ++ show f ++ (if fls !! f then "i" else "") | f <- fi] ++ ["i64 %x" ++ show j | j <- [0 .. nx - 1]]
                 call f =
                   [ "  %r" ++ show f ++ " = call { i64, i1 } @" ++ sym ++ "_p" ++ show f ++ "_body(" ++ intercalate ", " (take planArgs (args ++ repeat "i64 0")) ++ ", ptr %k" ++ show f ++ ")",
                     "  %f" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 1",
                     "  br i1 %f" ++ show f ++ ", label %fail, label %ok" ++ show f,
                     "ok" ++ show f ++ ":",
-                    "  %v" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 0"
+                    "  %v" ++ show f ++ " = extractvalue { i64, i1 } %r" ++ show f ++ ", 0",
+                    "  %vt" ++ show f ++ " = bitcast i64 %v" ++ show f ++ " to " ++ ty f
                   ]
                 lastOk = "%ok" ++ show (k - 1)
              in T.pack . unlines $
@@ -697,7 +709,7 @@ tupleLoop ps caps nx
                     ++ concat
                       [ [ "  %do" ++ sf ++ " = getelementptr i8, ptr %o" ++ sf ++ ", i64 8",
                           "  %ap" ++ sf ++ " = getelementptr i64, ptr %accp, i64 " ++ sf,
-                          "  %z" ++ sf ++ " = load i64, ptr %ap" ++ sf
+                          "  %z" ++ sf ++ " = load " ++ ty f ++ ", ptr %ap" ++ sf
                         ]
                       | f <- fi,
                         let sf = show f
@@ -707,7 +719,7 @@ tupleLoop ps caps nx
                          "loop:",
                          "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]"
                        ]
-                    ++ ["  %a" ++ show f ++ " = phi i64 [ %z" ++ show f ++ ", %entry ], [ %n" ++ show f ++ ", %next ]" | f <- fi]
+                    ++ ["  %a" ++ show f ++ " = phi " ++ ty f ++ " [ %z" ++ show f ++ ", %entry ], [ %n" ++ show f ++ ", %next ]" | f <- fi]
                     ++ [ "  %end = icmp sge i64 %i, %n",
                          "  br i1 %end, label %done, label %body",
                          "body:",
@@ -725,6 +737,7 @@ tupleLoop ps caps nx
                          "step:"
                        ]
                     ++ concat [["  %xp" ++ sj ++ " = getelementptr i64, ptr %ds" ++ sj ++ ", i64 %i", "  %x" ++ sj ++ " = load i64, ptr %xp" ++ sj] | j <- [0 .. nx - 1], let sj = show j]
+                    ++ ["  %a" ++ show f ++ "i = bitcast double %a" ++ show f ++ " to i64" | f <- fi, fls !! f]
                     ++ concatMap call fi
                     ++ [ "  %wantout = icmp ne i64 %hasouts, 0",
                          "  br i1 %wantout, label %store, label %next",
@@ -734,14 +747,14 @@ tupleLoop ps caps nx
                     ++ [ "  br label %next",
                          "next:"
                        ]
-                    ++ ["  %n" ++ sf ++ " = phi i64 [ %a" ++ sf ++ ", %chk ], [ %v" ++ sf ++ ", " ++ lastOk ++ " ], [ %v" ++ sf ++ ", %store ]" | f <- fi, let sf = show f]
+                    ++ ["  %n" ++ sf ++ " = phi " ++ ty f ++ " [ %a" ++ sf ++ ", %chk ], [ %vt" ++ sf ++ ", " ++ lastOk ++ " ], [ %vt" ++ sf ++ ", %store ]" | f <- fi, let sf = show f]
                     ++ [ "  %i1 = add i64 %i, 1",
                          "  br label %loop",
                          "fail:",
                          "  ret i64 1",
                          "done:"
                        ]
-                    ++ ["  store i64 %a" ++ show f ++ ", ptr %ap" ++ show f | f <- fi]
+                    ++ ["  store " ++ ty f ++ " %a" ++ show f ++ ", ptr %ap" ++ show f | f <- fi]
                     ++ ["  ret i64 0", "}"]
       fusedLoop key ir >>= \case
         Nothing -> pure Nothing

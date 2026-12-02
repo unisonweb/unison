@@ -385,7 +385,11 @@ compileFused config ir sym = do
     createDirectoryIfMissing True dir
     writeFile (dir ++ "/" ++ sym ++ ".ll") (T.unpack ir)
   r <- runExceptT $ do
-    opt <- ExceptT (addModule (isJust (dumpIR config)) "default<O2>" (fusedOps <> ir))
+    -- (a plan's body is inlined into its loop first: simplified on its
+    -- own, where every value is a word, a Float carried round the loop
+    -- settles into an integer register and crosses to a float one for
+    -- every operation)
+    opt <- ExceptT (addModule (isJust (dumpIR config)) "always-inline,default<O2>" (fusedOps <> ir))
     forM_ ((,) <$> dumpIR config <*> opt) $ \(dir, txt) ->
       unless (dir == "-") (liftIO (writeFile (dir ++ "/" ++ sym ++ ".opt.ll") txt))
     ExceptT (lookupSymbol sym)

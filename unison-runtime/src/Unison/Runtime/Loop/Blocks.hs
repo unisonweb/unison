@@ -502,16 +502,27 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                         _ -> Nothing
             _ -> Nothing
       pure . (fromIntegral n,asAsked,recipe,) $ do
-          let block base
+          -- a child space in passes (no fused loop): a block's child
+          -- slots have to fit their scratch, so a block has as many
+          -- parents as the block before says will half fill it, from 128
+          -- (blocks are multiples of 128, for reduce's and scan's orders)
+          let sized = nested && isNothing fused
+              block s base
                 | base >= n = pure ()
                 | otherwise = do
-                    let m = min stride (n - base)
+                    let m = min s (n - base)
                     writeIORef (ctxM ctx) m
                     done <- run' vs base m
                     forM_ consumers \(Consumer step _) -> step vs base done
-                    block (base + done)
+                    s' <-
+                      if sized
+                        then readIORef (ctxT ctx) <&> \t ->
+                          let fit = if t <= 0 then 2 * s else (done * (childCap `div` 2)) `div` t
+                           in max 128 (min stride (min (2 * s) ((fit `div` 128) * 128)))
+                        else pure s
+                    block s' (base + done)
           -- (a reduction of tuples under the JIT is one loop, at the end)
-          unless (isJust rootTuple) (block 0)
+          unless (isJust rootTuple) (block (if sized then min stride 128 else stride) 0)
           forM consumers \(Consumer _ fin) -> fin
 
 key :: Node v -> Int
@@ -757,7 +768,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
   -- the accumulator a tuple of words, however nested: a leaf for each
   ScanLeft z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
     let xf = map iidx (leaves x)
-    (step, ok) <- tupleFolder False encode f zsh (shape x)
+    (step, ok) <- tupleFolder False True encode f zsh (shape x)
     outs <- mapM (const (scratch Nats)) zs
     slots <- newSlots flds idx (length zs)
     acc <- newIORef (map fst zs)
@@ -1092,15 +1103,31 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
     ls <- lambdaShapedR [zsh, shape x] f >>= \case
       Just (rsh, ls) | rsh == zsh, length ls == length zs -> pure ls
       _ -> refuse
-    (step, ok) <- tupleFolder False encode f zsh (shape x)
+    -- (a carried step's other operand is worked out for a whole block,
+    -- not for each segment: see below)
+    (step, ok) <- tupleFolder False False encode f zsh (shape x)
     outs <- mapM (const (scratch Nats)) zs
     slots <- newSlots flds idx (length zs)
     let descs =
           [ Just \pos -> DFoldLeaf (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
           | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
           ]
-    -- without the JIT: a parent at a time
-    let pass vs _ _ = do
+    -- every word carried by one operation: each a serial loop over the
+    -- segments
+    serial <-
+      foldLeaves False True (length zs) ls >>= \ps -> case sequence ps of
+        Just cs | Just cars <- traverse (\case FSerial c -> Just c; _ -> Nothing) cs ->
+          Just <$> segSerial encode ctx [(car, zw, o) | (car, ((zw, _), o)) <- zip cars (zip zs outs)]
+        _ -> pure Nothing
+    -- else, without the JIT: a parent at a time
+    let pass vs _ _ | Just run <- serial = do
+          m <- readIORef (ctxM ctx)
+          bvs <- mapM (readArray vs) xf
+          run bvs m
+          mask <- readIORef (ctxMask ctx)
+          forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 mask)
+          pure (BV (head outs) 0 mask)
+        pass vs _ _ = do
           m <- readIORef (ctxM ctx)
           bvs <- mapM (readArray vs) xf
           -- (holes within the segments are the generic path's here)
@@ -1163,7 +1190,17 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
       e <- encode l
       let ok = not (planChecked (lamPlan l))
       out <- scratch Nats
-      let pass vs _ _ = do
+      -- carried by one operation: a serial loop over the segments
+      serial <-
+        foldLeaves False True 1 [l] >>= \case
+          [Just (FSerial car)] -> Just <$> segSerial encode ctx [(car, zw, out)]
+          _ -> pure Nothing
+      let pass vs _ _ | Just run <- serial = do
+            m <- readIORef (ctxM ctx)
+            bvs <- mapM (readArray vs) xf
+            run bvs m
+            BV out 0 <$> readIORef (ctxMask ctx)
+          pass vs _ _ = do
             m <- readIORef (ctxM ctx)
             bvs <- mapM (readArray vs) xf
             when (any (\(BV _ o _) -> o /= 0) bvs) refuse
@@ -1402,7 +1439,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
   Fold z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
     let xf = map iidx (leaves x)
         sx = shape x
-    (stepT, _) <- tupleFolder True encode f zsh sx
+    (stepT, _) <- tupleFolder True True encode f zsh sx
     acc <- newIORef (map fst zs)
     let step vs _ m = do
           bvs <- mapM (readArray vs) xf
@@ -1682,8 +1719,8 @@ tupleVal shape = fst . go shape
 -- number of live slots and sums from a sum of the block; and without the
 -- JIT a word that is carried by one operation has its other operand
 -- worked out for the block as a map is, then a loop of its own.
-tupleFolder :: Bool -> (Lam -> IO Encoded) -> Val -> ArgShape -> ArgShape -> IO ([Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64], Bool)
-tupleFolder peel encode f zsh sx =
+tupleFolder :: Bool -> Bool -> (Lam -> IO Encoded) -> Val -> ArgShape -> ArgShape -> IO ([Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64], Bool)
+tupleFolder peel serial encode f zsh sx =
   lambdaShapedR [zsh, sx] f >>= \case
     Just (rsh, ls@(l0 : _))
       | rsh == zsh,
@@ -1695,7 +1732,7 @@ tupleFolder peel encode f zsh sx =
           es <- mapM encode ls
           jit <- fusedAvailable
           -- (under the JIT the words left are one fused loop)
-          peels <- mapM (leafStep encode k) =<< foldLeaves peel (not jit) k ls
+          peels <- mapM (leafStep encode k) =<< foldLeaves peel (serial && not jit) k ls
           let nc = length (lamCaps l0)
               -- a peeled word is passed through by the joint step
               joint = [maybe (lamPlan l) (const (passPlan (nc + j))) pl | (j, l, pl) <- zip3 [0 ..] ls peels]
@@ -1748,26 +1785,7 @@ leafStep encode k = \case
     BV xa xo _ : _ -> let mask = maskIn bvs in (a +) <$> c_sum_words (arrOf xa) (i64 xo) (maskOf mask) (has mask) (i64 m)
     [] -> refuse
   Just (FSerial (Carried form k1 k2 cst t)) -> do
-    -- t over the block: the element's word, or the plan's values in a
-    -- buffer (the accumulator's arguments unused)
-    source <- case t of
-      TConst w -> pure \_ _ -> pure (allLive, 0, w, 0)
-      TElem e -> pure \bvs _ -> case drop e bvs of
-        BV xa xo _ : _ -> pure (xa, xo, 0, 1)
-        [] -> refuse
-      TPlan l -> do
-        e <- encode l
-        buf <- newIORef Nothing
-        pure \bvs m -> do
-          tb <-
-            readIORef buf >>= \case
-              Just (a, cap) | cap >= m -> pure a
-              _ -> do
-                a <- P.newUninit Nats (max m walkBlock)
-                a <$ writeIORef buf (Just (a, max m walkBlock))
-          n <- runEncoded (encProg e) (encScratch e) (encArgs e ++ replicate k (AScalar 0) ++ [AVec xa xo | BV xa xo _ <- bvs]) tb 0 m
-          when (n /= m) refuse
-          pure (tb, 0, 0, 1)
+    source <- carriedSource encode k t
     pure . Just $ \a bvs m out -> do
       (ta, to, tw, hasT) <- source bvs m
       let mask = maskIn bvs
@@ -1780,6 +1798,48 @@ leafStep encode k = \case
       BV _ _ mm : _ -> mm
       [] -> Nothing
     has = maybe 0 (const 1)
+
+-- | A carried step's other operand over a block of so many slots (the
+-- elements' blocks, a word each): its array and offset, or its number
+-- (the last 0): the element's word, or the plan's values in a buffer (the
+-- accumulator's k arguments unused).
+carriedSource :: (Lam -> IO Encoded) -> Int -> CarriedT -> IO ([BV] -> Int -> IO (MPrimArr, Int, Word64, Int64))
+carriedSource encode k = \case
+  TConst w -> pure \_ _ -> pure (allLive, 0, w, 0)
+  TElem e -> pure \bvs _ -> case drop e bvs of
+    BV xa xo _ : _ -> pure (xa, xo, 0, 1)
+    [] -> refuse
+  TPlan l -> do
+    e <- encode l
+    buf <- newIORef Nothing
+    pure \bvs m -> do
+      tb <-
+        readIORef buf >>= \case
+          Just (a, cap) | cap >= m -> pure a
+          _ -> do
+            a <- P.newUninit Nats (max m walkBlock)
+            a <$ writeIORef buf (Just (a, max m walkBlock))
+      n <- runEncoded (encProg e) (encScratch e) (encArgs e ++ replicate k (AScalar 0) ++ [AVec xa xo | BV xa xo _ <- bvs]) tb 0 m
+      when (n /= m) refuse
+      pure (tb, 0, 0, 1)
+
+-- | Folds within segments by carried steps (one for each word of the
+-- accumulator, each from its z): the pass over a block of m parents,
+-- each word's results to its out. The other operands are worked out
+-- for all the child slots at once.
+segSerial :: (Lam -> IO Encoded) -> Ctx -> [(Carried, Word64, MPrimArr)] -> IO ([BV] -> Int -> IO ())
+segSerial encode ctx words = do
+  let k = length words
+  srcs <- mapM (\(car, _, _) -> carriedSource encode k (carT car)) words
+  pure \bvs m -> do
+    total <- fromIntegral <$> c_seg_total (arrOf (ctxLens ctx)) (i64 m) maxBound
+    let mask = case bvs of
+          BV _ _ mm : _ -> mm
+          [] -> Nothing
+    forM_ (zip words srcs) \((Carried form k1 k2 cst _, zw, out), src) -> do
+      (ta, to, tw, hasT) <- src bvs total
+      r <- c_seg_fold_serial k1 k2 (i64 form) cst zw (arrOf ta) hasT (i64 to) tw (maskOf mask) (maybe 0 (const 1) mask) (arrOf (ctxLens ctx)) (i64 m) (arrOf out)
+      when (r /= 1) refuse
 
 -- | The words with steps of their own over a block.
 peelBlock :: [Maybe LeafStep] -> [Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64]
@@ -2082,6 +2142,9 @@ foreign import ccall unsafe "unison_numeric_loop_live_count"
 
 foreign import ccall unsafe "unison_numeric_loop_fold_serial"
   c_fold_serial :: FunPtr () -> FunPtr () -> Int64 -> Word64 -> Ptr Word64 -> Arr -> Int64 -> Int64 -> Word64 -> Arr -> Int64 -> Int64 -> Int64 -> Arr -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_fold_serial"
+  c_seg_fold_serial :: FunPtr () -> FunPtr () -> Int64 -> Word64 -> Word64 -> Arr -> Int64 -> Int64 -> Word64 -> Arr -> Int64 -> Arr -> Int64 -> Arr -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_sum_words"
   c_sum_words :: Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO Word64
