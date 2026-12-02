@@ -46,6 +46,9 @@ module Unison.Runtime.PrimArray.Lambda
     shapeWidth,
     lambdaShapedR,
     lamPassthrough,
+    FoldLeaf (..),
+    foldLeaves,
+    passPlan,
     lamConst,
     lamSum2,
     planArgs,
@@ -526,9 +529,30 @@ lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
             Just (acc, r) ->
               let steps = reverse acc
                   os = leaves r
-               in Just (fromMaybe (AFields (length os)) (soShape r), [Plan steps o (tyIn steps o) | o <- os])
+               in Just (fromMaybe (AFields (length os)) (soShape r), [pruned (Plan steps o (tyIn steps o)) | o <- os])
             Nothing -> Nothing
 lambdaShapedR _ _ = pure Nothing
+
+-- | The plan without the steps its result doesn't need: a function that
+-- gives a tuple has a plan for each word, and each was planned with the
+-- steps of them all. A step that can fail stays, with what it needs (the
+-- function fails where it does, whichever word is asked for).
+pruned :: Plan -> Plan
+pruned p@(Plan steps r ty)
+  | IM.size live == length steps = p
+  | otherwise = Plan [Step op (map re os) | (i, Step op os) <- zip [0 ..] steps, IM.member i live] (re r) ty
+  where
+    n = length steps
+    stepsOf i = [j | Step _ os <- take 1 (drop i steps), OStep j <- os]
+    need seen i
+      | IM.member i seen = seen
+      | otherwise = foldl need (IM.insert i () seen) (stepsOf i)
+    roots = [i | OStep i <- [r]] ++ [i | (i, Step op _) <- zip [0 ..] steps, snd (stepOp op)]
+    -- each kept step's new index
+    live = IM.fromList (zip (IM.keys (foldl need IM.empty (filter (< n) roots))) [0 ..])
+    re = \case
+      OStep i -> OStep (IM.findWithDefault i i live)
+      o -> o
 
 -- | The shape of a planned value, if it is a word or a tuple of them.
 soShape :: SO -> Maybe ArgShape
@@ -708,6 +732,44 @@ lamPassthrough :: Lam -> Maybe Int
 lamPassthrough (Lam p _ ws _) = case p of
   Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
   _ -> Nothing
+
+-- | A word of a fold's accumulator that needs no step per element: one
+-- the fold only adds a number to at each element (a count: that number
+-- times the number of elements), or only adds a word of the element to
+-- (a sum: the wrapping sum of those words, which is the same in any
+-- order).
+data FoldLeaf = FCount !Word64 | FSum !Int
+
+-- | Which words of an accumulator of k words are such, by the plans of
+-- the fold's function (one for each word; their arguments the captured
+-- values, the accumulator's words and the element's). A word that
+-- another word's plan reads is not: that plan needs it at every element.
+foldLeaves :: Int -> [Lam] -> [Maybe FoldLeaf]
+foldLeaves k ls = zipWith leaf [0 ..] ls
+  where
+    reads j (Lam (Plan ss r _) _ ws _) =
+      or [i == length ws + j | OArg i <- r : concat [os | Step _ os <- ss]]
+    leaf j l
+      | or [reads j l' | (i, l') <- zip [0 :: Int ..] ls, i /= j] = Nothing
+      | otherwise = case lamPlan l of
+          Plan [] (OArg i) TWord | i == nc + j -> Just (FCount 0)
+          Plan [Step op [a, b]] (OStep 0) TWord | stepOp op == ("add_u64", False) -> case (a, b) of
+            (OArg i, o) | i == nc + j -> other o
+            (o, OArg i) | i == nc + j -> other o
+            _ -> Nothing
+          _ -> Nothing
+      where
+        nc = length (lamCaps l)
+        other = \case
+          OConst c -> Just (FCount c)
+          OArg i
+            | i < nc -> Just (FCount (lamCaps l !! i))
+            | i >= nc + k -> Just (FSum (i - nc - k))
+          _ -> Nothing
+
+-- | The plan that gives its argument of this index.
+passPlan :: Int -> Plan
+passPlan i = Plan [] (OArg i) TWord
 
 -- | @c@, if the lambda gives @c@ whatever its argument.
 lamConst :: Lam -> Maybe Word64

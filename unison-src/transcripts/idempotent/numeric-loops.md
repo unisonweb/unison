@@ -1241,6 +1241,84 @@ scratch/main> update
           Right []
 ```
 
+## Counts and sums in folds
+
+A word of a `fold`'s accumulator that the function only adds a number to is a count, and
+one it only adds a word of the element to is a sum; neither takes a step for each element
+when no other word reads it (the count comes from the number of elements, the sum from a
+sum of each block, which wraps the same in any order). The other words are folded
+together as before. Against the models, at lengths on both sides of the blocks, with
+numbers that wrap past 2^64, and over loops with holes: a count and a sum; a count by a
+captured number; both beside a word that depends on the elements' order; a sum that
+another word reads (so it is not split off); nested tuples with elements that are pairs;
+and folds of one word, of Nats and of Ints.
+
+``` unison :hide
+counted : Nat -> Boolean
+counted n = Scope.run do
+  use Nat + *
+  big = 18446744073709551000
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000 + (if Nat.eq (Nat.mod i 5) 0 then big else 0)) (List.range 0 n)
+  arr = nats xs
+  src = Loop.fromArray arr 0 n
+  keep x = Nat.neq (Nat.mod x 3) 0
+  kept = List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] xs
+  c = n + 3
+  both l ys f z = Loop.run (Loop.fold z f l) Universal.== List.foldLeft f z ys
+  -- a count and a sum
+  cs = cases (k, s), x -> (k + 1, s + x)
+  -- a count by a captured number, the sum the other way round, a word kept
+  caps = cases (k, s, q), x -> (c + k, x + s, q)
+  -- beside a word that depends on the order
+  mixed = cases (k, m, s), x -> (k + 2, mix m x, s + x)
+  -- a sum that another word reads, and a count that one reads
+  read = cases (s, m), x -> (s + x, mix m s)
+  readK = cases (k, m), x -> (k + 1, mix m (k + x))
+  -- the state swapped: neither a count nor a sum
+  swap = cases (a, b), x -> (b + 1, a + x)
+  -- nested, the elements pairs of value and index
+  pairs = Loop.zipWith (x j -> (x, j)) src (Loop.index src)
+  mpairs = List.map (j -> (List.at! j xs, j)) (List.range 0 n)
+  deep = cases ((k, sx), (m, sj)), (x, j) -> ((k + 1, sx + x), (mix m j, j + sj))
+  -- one word
+  is = List.map (i -> Nat.toInt (Nat.mod (i * 7919 + n) 1000) Int.- +500) (List.range 0 n)
+  iarr = ints is
+  both src xs cs (5, 7)
+    && both (Loop.filter keep src) kept cs (5, 7)
+    && both src xs caps (1, 2, 3)
+    && both (Loop.filter keep src) kept caps (1, 2, 3)
+    && both src xs mixed (0, 7, big)
+    && both (Loop.filter keep src) kept mixed (0, 7, big)
+    && both src xs read (3, 4)
+    && both src xs readK (3, 4)
+    && both src xs swap (3, 4)
+    && both pairs mpairs deep ((1, 2), (3, 4))
+    && both (Loop.filter (cases (x, _) -> keep x) pairs) (List.foldLeft (acc p -> if keep (at1 p) then acc :+ p else acc) [] mpairs) deep ((1, 2), (3, 4))
+    && both src xs (+) 11
+    && both (Loop.filter keep src) kept (+) 11
+    && both src xs (k _ -> k + 3) 11
+    && both (Loop.filter keep src) kept (k _ -> c + k) 11
+    && both (Loop.fromArray iarr 0 n) is (Int.+) -7
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if counted n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 20000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if counted n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 20000]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

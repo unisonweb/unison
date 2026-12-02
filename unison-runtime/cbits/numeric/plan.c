@@ -618,6 +618,30 @@ void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t 
   }
 }
 
+// The number of live slots among n (all of them with no mask).
+int64_t unison_numeric_loop_live_count(const uint8_t *mask, int64_t has_mask, int64_t n) {
+  if (!has_mask) return n;
+  const uint64_t *w = (const uint64_t *)(mask + 8);
+  int64_t c = 0, full = n >> 6;
+  for (int64_t i = 0; i < full; i++) c += __builtin_popcountll(w[i]);
+  if (n & 63) c += __builtin_popcountll(w[full] & ((1ull << (n & 63)) - 1));
+  return c;
+}
+
+// The sum of the live words among n (wrapping: in any order the same).
+uint64_t unison_numeric_loop_sum_words(const uint8_t *src, int64_t off, const uint8_t *mask, int64_t has_mask,
+                                       int64_t n) {
+  const uint64_t *s = (const uint64_t *)(src + 8) + off;
+  uint64_t t = 0;
+  if (!has_mask) {
+    for (int64_t i = 0; i < n; i++) t += s[i];
+    return t;
+  }
+  const uint64_t *w = (const uint64_t *)(mask + 8);
+  for (int64_t i = 0; i < n; i++) t += s[i] & (0 - ((w[i >> 6] >> (i & 63)) & 1));
+  return t;
+}
+
 // ---------------------------------------------------------------------------
 // Nested spaces (L5): the child slots under a block of parents, segment
 // after segment. lens holds each parent's segment size (0 for a parent

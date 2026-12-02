@@ -291,6 +291,20 @@ are superseded.
   giving a function from a run's arrays and numbers to the bound loop.
 - **L6 has begun** (2026-11-30): tuples, ifs and captured functions in plans; see L6's
   section.
+- **Counts and sums in folds** (2026-12-02). A function that gives a tuple had, for each
+  word, a plan with the steps of every word; each plan now keeps only the steps its own
+  result needs (and any step that can fail). With that, a word of a root fold's
+  accumulator that the function only adds a number to (a count) or only adds a word of
+  the element to (a sum, by `Nat.+` or `Int.+`, which wrap the same in any order) takes
+  no step per element when no other word reads it: the count is its number times the
+  block's live slots, the sum a C sum of the block. The other words are folded together
+  as before, with the peeled words passed through. So
+  `Loop.fold (0, 0) (cases (k, s), x -> (k + 1, s + x)) xs` at 100,000 elements is 130
+  ps an element with the JIT off (it was 35,700) and with it on (it was 309), and
+  `Loop.fold 0 (+)` is 84 (it was 458 under the JIT). The pruning alone made the other
+  tuple folds 2 to 4 times faster without the JIT (a triple of count, sum and a mixed
+  word: 85 to 21 ns). Not done: the same within segments and for `scanLeft` (a scan
+  needs each slot's value), and Float sums (their order matters).
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
