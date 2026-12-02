@@ -282,8 +282,7 @@ on the path named:
   staggered): taken to be the race between `transcript.fork` runs, without the log to show
   it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
   dependency it brought are still in, from the hunt for the JIT crash. The transcripts
-  proof was last run in full at `e0c097ea8`; the changes since were checked with the
-  numeric transcripts in the JIT's modes.
+  proof was run in full after the builtins' deletion (2026-12-01, `a9d8e8d59`).
 
 Measurements behind two of these:
 
