@@ -189,6 +189,7 @@ library core
       Unison.Runtime.JIT.Pool
       Unison.Runtime.JIT.Strict
       Unison.Runtime.Loop
+      Unison.Runtime.Loop.Across
       Unison.Runtime.Loop.Blocks
       Unison.Runtime.Loop.Fast
       Unison.Runtime.Loop.Fuse

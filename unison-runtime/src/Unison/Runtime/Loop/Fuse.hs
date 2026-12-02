@@ -37,6 +37,7 @@ module Unison.Runtime.Loop.Fuse
     runTupleLoop,
     maxArrays,
     dummy,
+    storeV,
   )
 where
 

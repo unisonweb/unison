@@ -1610,6 +1610,87 @@ scratch/main> update
           Right []
 ```
 
+## Eight parents at once
+
+Under the JIT, a walk whose segments are all one length, and whose parents read slots
+that lie together across the parents (the same slot for all of them, or the next along a
+row), is stepped through eight or sixteen parents at once, a child slot of each at a
+time: a matrix product's shape, each output a reduction or a fold over `k` of
+`a[i, k]` and `b[k, j]`. Each parent's fold is still from the left and its reduction in
+`reduce`'s order, so the answers are the same to the bit. Against the models: products
+of matrices of several shapes (rows shorter and longer than a group of parents, inner
+lengths on both sides of a reduction's rounds, and none), by a reduction of a function
+that isn't associative, by a sum of Floats' products, by a fold with `Float.mulAdd`, by
+a fold into a pair, and with a captured number; `b` read down its columns and along a
+transposed copy's rows.
+
+``` unison :hide
+products : (Nat, Nat, Nat) -> Boolean
+products = cases (r, c, len) -> Scope.run do
+  use Nat + *
+  xa = List.map (i -> Nat.mod (i * 7919 + r) 1000 + 1) (List.range 0 (r * len))
+  xb = List.map (i -> Nat.mod (i * 104729 + c) 1000 + 1) (List.range 0 (len * c))
+  fa = List.map (x -> Nat.toFloat x Float./ 7.0 Float.- 60.0) xa
+  fb = List.map (x -> Nat.toFloat x Float./ 3.0 Float.- 100.0) xb
+  -- b transposed: c rows of len
+  xbt = List.map (q -> List.at! (Nat.mod q len * c + q / len) xb) (List.range 0 (c * len))
+  a = nats xa
+  b = nats xb
+  bt = nats xbt
+  af = floats fa
+  bf = floats fb
+  cap = r + 3
+  p = Loop.range (r * c)
+  k = Loop.expand (Loop.map (_ -> len) p)
+  row = Loop.broadcast (Loop.map (q -> q / c * len) p) k
+  col = Loop.broadcast (Loop.map (q -> Nat.mod q c) p) k
+  ia = Loop.zipWith (s t -> s + t) row k
+  ib = Loop.zipWith (j t -> t * c + j) col k
+  ibt = Loop.zipWith (s t -> s + t) (Loop.broadcast (Loop.map (q -> Nat.mod q c * len) p) k) k
+  as = Loop.read a ia
+  bs = Loop.read b ib
+  bts = Loop.read bt ibt
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  outs = List.range 0 (r * c)
+  rowOf ys q = List.take len (List.drop (q / c * len) ys)
+  colOf ys q = List.map (t -> List.at! (t * c + Nat.mod q c) ys) (List.range 0 len)
+  pairsOf ya yb q = List.map (t -> (List.at! t (rowOf ya q), List.at! t (colOf yb q))) (List.range 0 len)
+  bits = Float.toRepresentation
+  d = MutablePrimitiveArray.Nats.new (r * c)
+  written = Loop.run (Loop.write d 0 (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bs)))
+  dl = List.map (i -> MutablePrimitiveArray.read d i) outs
+  mixes = List.map (q -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap) (pairsOf xa xb q))) outs
+  pairStep = cases (n, m), (x, y) -> (n + 1, mix m (x * y))
+  (run (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bs)) Universal.== mixes)
+    && (run (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bts)) Universal.== mixes)
+    && (written Universal.== r * c)
+    && (dl Universal.== mixes)
+    && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read af ia) (Loop.read bf ib))))
+          Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (cases (x, y) -> x Float.* y) (pairsOf fa fb q)))) outs)
+    && (List.map bits (run (Loop.fold 0.5 (acc -> cases (x, y) -> Float.mulAdd x y acc) (Loop.zipWith (x y -> (x, y)) (Loop.read af ia) (Loop.read bf ib))))
+          Universal.== List.map (q -> bits (List.foldLeft (acc -> cases (x, y) -> Float.mulAdd x y acc) 0.5 (pairsOf fa fb q))) outs)
+    && (run (Loop.fold (0, 7) pairStep (Loop.zipWith (x y -> (x, y)) as bs)) Universal.== List.map (q -> List.foldLeft pairStep (0, 7) (pairsOf xa xb q)) outs)
+    && (run (Loop.fold 7 (h x -> h * 31 + x) bs) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (colOf xb q)) outs)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20)]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20)]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

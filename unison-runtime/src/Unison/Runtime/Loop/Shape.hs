@@ -483,7 +483,10 @@ store root rc
                     again <- runMaybeT (bind e nodes root)
                     let same = case again of
                           Just (Bound _ arrays' table') ->
-                            eFun e0 == rcFun rc
+                            -- (a walk with two loops to choose from keeps
+                            -- the first run's)
+                            rcEither rc
+                              || eFun e0 == rcFun rc
                               && eDirect e0 == rcDirect rc
                               && eMasks e0 == rcMasks rc
                               && length arrays == length (rcArrays rc)

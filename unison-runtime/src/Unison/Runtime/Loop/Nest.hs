@@ -20,7 +20,8 @@
 -- Like a flat walk's loop ("Unison.Runtime.Loop.Fuse"), it is compiled once
 -- for its shape, with arrays its arguments and numbers read from a table.
 module Unison.Runtime.Loop.Nest
-  ( Nested,
+  ( Nested (..),
+    budget,
     childRoom,
     nestedParts,
     bindNested,

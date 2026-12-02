@@ -51,6 +51,8 @@ module Unison.Runtime.PrimArray.Lambda
     CarriedT (..),
     foldLeaves,
     passPlan,
+    planScaledSum,
+    planGivesConst,
     lamInsertArg,
     lamConst,
     lamSum2,
@@ -893,6 +895,50 @@ lamInsertArg at (Lam (Plan ss r ty) _ ws _) = do
       p = Plan [Step op (map re os) | Step op os <- ss] (re r) ty
   prog <- encodeProg p
   pure (Lam p prog ws (planInfo p))
+
+-- | For a plan of two arguments (after so many captured values) of whole
+-- numbers: @Just (x, Nothing)@ if it gives their sum, and @Just (x, Just
+-- k)@ if it gives argument x times k plus the other argument, k a number
+-- of the plan: a captured value (Left, its index) or one of the numbered
+-- plan's numbers (Right, its position). (An index that is a parent's
+-- value and a stride times the child's index, in either order.)
+planScaledSum :: Int -> Plan -> Maybe (Int, Maybe (Either Int Int))
+planScaledSum nc (Plan ss r TWord) = case (ss, r) of
+  ([Step add [OArg i, OArg j]], OStep 0)
+    | named "add_u64" add, [i, j] `elem` [[nc, nc + 1], [nc + 1, nc]] -> Just (0, Nothing)
+  ([Step mul [p, q], Step add [u, v]], OStep 1)
+    | named "mul_u64" mul,
+      named "add_u64" add,
+      Just (x, k) <- scaled p q,
+      rest u v == Just (1 - x) ->
+        Just (x, Just k)
+  _ -> Nothing
+  where
+    named nm op = stepOp op == (nm, False)
+    arg = \case
+      OArg i | i >= nc, i < nc + 2 -> Just (i - nc)
+      _ -> Nothing
+    number = \case
+      OConst j -> Just (Right (fromIntegral j))
+      OArg i | i < nc -> Just (Left i)
+      _ -> Nothing
+    scaled p q = case (arg p, number q, number p, arg q) of
+      (Just x, Just k, _, _) -> Just (x, k)
+      (_, _, Just k, Just x) -> Just (x, k)
+      _ -> Nothing
+    rest u v = case (u, v) of
+      (OStep 0, o) -> arg o
+      (o, OStep 0) -> arg o
+      _ -> Nothing
+planScaledSum _ _ = Nothing
+
+-- | Whether the plan (after so many captured values) gives the same
+-- number whatever its arguments: one of its numbers, or a captured value.
+planGivesConst :: Int -> Plan -> Bool
+planGivesConst nc = \case
+  Plan [] (OConst _) TWord -> True
+  Plan [] (OArg i) TWord -> i < nc
+  _ -> False
 
 -- | The plan that gives its argument of this index.
 passPlan :: Int -> Plan

@@ -373,6 +373,31 @@ are superseded.
   is the reduction (z in the holes, at their slots) only for an associative,
   commutative operation of whole numbers from its identity; it now takes only those.
   The build recompiles kernels.c only when its own text changes (not vector.inc's).
+- **Eight parents at once** (2026-12-02; `Unison.Runtime.Loop.Across`, beside
+  `Loop.Nest`). A nested walk whose segments are all one length (known from the graph:
+  the lengths' node is a constant) can be stepped through eight or sixteen parents at
+  once, a child slot of each at a time, every value of the child space a vector across
+  the parents. Each parent's fold is still from the left and its reduction in reduce's
+  order (the order is over a parent's own slots), so the bits are the same; a
+  reduction's binary counter (four levels, eight lanes) holds vectors and is in memory.
+  It suits a run whose parents read slots that lie together across them: the same slot
+  for all (one load, broadcast) or eight in a row (one load of a vector), which each
+  group finds once before its segments for a slice under a parent's value and for a read
+  whose index is a parent's value and a stride times the child's index
+  (`planScaledSum`). A matrix product is the case: under a row's outputs `a[i, k]` is
+  one slot and `b[k, j]` the next along its row. The walk asks the loop about its first
+  eight parents (`probeAcross`) and takes `Loop.Nest`'s loop otherwise (each parent
+  reading a row of its own would be gathers here). Groups: sixteen parents (two
+  vectors) or eight with every read together, eight with gathers, then one at a time;
+  32 at once ran out of registers and was slower. The loop kept by shape is the first
+  run's choice (`rcEither`). An n by n product, ns a multiply-add, at n = 64, 200, 500:
+  written as `reduce (+) (zipWith (*))` with `b` read down its columns 0.46, 0.44, 0.43
+  before and 0.17, 0.17, 0.22 now; as a fold by `Float.mulAdd` 0.09, 0.10, 0.12 (0.38,
+  0.50, 0.65 on the other loop). numpy: `einsum('ik,kj->ij')` 0.10; `a @ b`
+  (Accelerate) 0.004. What is left is not in the inner loop: every row of outputs
+  sweeps all of `b` (the time grows with n), and the order of parents within a call is
+  fixed, so there is no blocking for the cache; a reduction's stack in memory costs
+  about as much again as its arithmetic.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

@@ -75,6 +75,7 @@ import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
+import Unison.Runtime.Loop.Across (Across (..), fuseAcross, probeAcross)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, ScanTupleLoop, Src (..), W (..), plain, foldLoop, fuse, fusedParts, runFoldLoop, runFused, runScanLoop, runScanTupleLoop, runTupleLoop, scanLoop, scanTupleLoop, tupleLoop)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.Nest (childRoom, fuseNested, nestedParts, runNested)
@@ -221,7 +222,12 @@ data Recipe = Recipe
     rcLens :: [Word64],
     -- | the reads that are slices (their nodes' ids) and their offsets,
     -- each inside its array for the space's length
-    rcSlices :: [(Word64, Src)]
+    rcSlices :: [(Word64, Src)],
+    -- | the walk had two loops to choose from, by what the run's first
+    -- parents read ('Unison.Runtime.Loop.Across'): the loop kept for the
+    -- shape is the first run's, which another run's analysis needn't
+    -- agree with
+    rcEither :: Bool
   }
 
 -- | How results write: 'Staged', to be done after every node, or
@@ -427,6 +433,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Just descs <- descsOf ->
               fmap (zsh,zs,) <$> tupleReduceLoop n f zsh zs descs (map (pos . iidx) (leavesOf x))
         _ -> pure Nothing
+      twoLoops <- newIORef False
       fused <- case descsOf of
         Just descs | jit, any computes fnodes, isNothing rootTuple -> do
           -- what the results read: a block for each leaf
@@ -458,9 +465,22 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                   ++ [ToChild (pos slot) v (fst <$> mm) | (_, slot, v, mm) <- childOut]
                   ++ [ToChildCount countCell | not (null childOut)]
           -- the loop over a block: the slots it did, or -1
+          -- a child space: eight parents at once where that suits the
+          -- run (what its first parents read lies together across
+          -- them), else a parent at a time. While the first is being
+          -- compiled the walk is in passes, so that no loop is kept for
+          -- the shape before it is known which.
+          let aParent = fmap (\f -> (runNested f, nestedParts f)) <$> fuseNested descs exports
           loop <-
             if nested
-              then fmap (\f -> (runNested f, nestedParts f)) <$> fuseNested descs exports
+              then
+                fuseAcross descs exports >>= \case
+                  NotAcross -> aParent
+                  AcrossPending -> pure Nothing
+                  AcrossReady f -> do
+                    writeIORef twoLoops True
+                    suits <- if n >= 8 then probeAcross f else pure False
+                    if suits then pure (Just (runNested f, nestedParts f)) else aParent
               else fmap (\f -> (\base m -> (\ok -> if ok then m else -1) <$> runFused f base m, fusedParts f)) <$> fuse descs exports
           pure ((\(r, parts) -> (r, scratchOut, parts)) <$> loop)
         _ -> pure Nothing
@@ -521,6 +541,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           flat = nested && isNothing fused && not (or [child | (_, child, _) <- passes])
           stride = if inPlace then inPlaceBlock else if flat then walkBlock else wb
       slices <- readIORef (fSlices flds)
+      either' <- readIORef twoLoops
       -- (the loops kept by shape store words: not for results of Booleans)
       let boolSink = any (\sk -> any (any ibits . leavesOf) (children (nodeOp sk))) sinks
       let lenIds = [nodeId s | Node _ (Expand s) <- roots, depthOf s == 0]
@@ -529,7 +550,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               | null views,
                 IS.null packed,
                 not boolSink ->
-                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices])
+                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices] either')
                       -- (each a node of one leaf)
                       stores cs = map (\(c, _, _, _) -> key c) outs == map key cs && all ((== 1) . length . leavesOf) cs
                    in case nodeOp sk of
