@@ -305,6 +305,31 @@ are superseded.
   tuple folds 2 to 4 times faster without the JIT (a triple of count, sum and a mixed
   word: 85 to 21 ns). Not done: the same within segments and for `scanLeft` (a scan
   needs each slot's value), and Float sums (their order matters).
+- **No plan run per element without the JIT** (2026-12-02). Two parts.
+  *Folds and `scanLeft` of a root, of a word or a tuple:* each word of the accumulator
+  that no other word reads has its plan split. The part the accumulator isn't in is a
+  plan of its own, run over the block as a map is, into a buffer `t` (or it is a word of
+  the element, or a number). The carried part, when it is one operation `acc op t` or
+  `t op acc`, or `acc * c + t`, or a comparison of `acc` and `t` that chooses one of
+  them (a least or greatest), is a serial loop in C for that operation, the accumulator
+  in a register of its type (`unison_numeric_loop_fold_serial`; in order, so Floats
+  round as the fold does; with outs for `scanLeft`). Counts and wrapping sums stay
+  closed forms, for folds. The words left (the accumulator through two operations, words
+  that read each other as in `fibs`, an operand that can fail) are folded together as
+  before. *Everything else that runs a plan on single words* (those joint folds, folds
+  within segments, the ends of reductions and scans, reductions and scans of tuples)
+  now evaluates it step by step on words from ops.h's expressions (`scalar_run`), not
+  through the block kernels on arrays of one element. At 100,000 elements, JIT off,
+  nanoseconds an element before and after: a count and sum 36.8 to 0.09;
+  `s + x * x` on Floats 15.3 to 0.87; `acc * 31 + x` 15.0 to 0.88; a Float sum 10.7 to
+  0.66; a greatest by `if` 16.0 to 0.47; `fibs` 27.5 to 9.1; a count, sum and mixed word
+  86.4 to 0.95; a sum of squares and a greatest 61.9 to 1.3; `scanLeft` of `s + x * x`
+  26.1 to 1.3. Under the JIT the fused loop is as it was. Not done: the serial loops
+  within segments (they are on `scalar_run`, about 6 ns a plan), and a faster
+  `scalar_run` (its values go through memory between steps, which is most of its 6 ns).
+  Seen on the way: the JIT's fused fold of a greatest of Floats by `if` is 2.3 ns an
+  element, five times the serial loop's; and `collectBoxed` of a loop of tuples kept
+  only each tuple's first word in blocks (fixed; the generic path was right).
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
