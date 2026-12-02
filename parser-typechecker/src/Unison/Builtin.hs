@@ -800,6 +800,8 @@ builtinsSrc =
       mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
     B "MutablePrimitiveArray.Nats.range" . forall1 "g" $ \g ->
       mprimarrayt g nat --> nat --> nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.matrixMultiply" . forall1 "g" $ \g ->
+      mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.Floats.sort" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.Floats.sort.descending" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.Floats.sort.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,

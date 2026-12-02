@@ -1366,6 +1366,143 @@ otherSorts = do try do
              )
 ```
 
+## Matrix product
+
+`Floats.matrixMultiply c cOff a aOff b bOff m k n` writes the m by n product of `a` (m by k)
+and `b` (k by n), each row-major from its offset. A BLAS library does it when the machine has
+one, and a loop when it has none, so the last bits of a result can differ from one machine to
+the next: the numbers here are whole, which every order of summing gives exactly.
+
+``` unison
+use Nat + - * / == <
+use MutablePrimitiveArray read write
+use MutablePrimitiveArray.Floats matrixMultiply
+
+products : '{g} Either Text ([Float], [Float], [Float], [Float])
+products = do try do
+  a = floatsOf [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  b = floatsOf [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+  -- 2 by 3 times 3 by 2, and 3 by 2 times 2 by 3
+  c = Floats.new 4
+  matrixMultiply c 0 a 0 b 0 2 3 2
+  d = Floats.new 9
+  matrixMultiply d 0 b 0 a 0 3 2 3
+  -- from offsets: [2, 3] times [9, 10] as a column
+  e = floatsOf [-1.0, -1.0, -1.0]
+  matrixMultiply e 1 a 1 b 2 1 2 1
+  -- nothing to sum: zeros
+  z = floatsOf [5.0, 5.0, 5.0, 5.0]
+  matrixMultiply z 0 a 0 b 0 2 0 2
+  (toList c, toList d, toList e, toList z)
+
+> Scope.run products
+
+-- each output summed in order, from the definition
+productModel : MutablePrimitiveArray g Float -> MutablePrimitiveArray g Float -> MutablePrimitiveArray g Float -> Nat -> Nat -> Nat ->{g, Exception} [Float]
+productModel out a b m k n =
+  cell i j t acc = if t == k then acc else cell i j (t + 1) (acc Float.+ read a (i * k + t) Float.* read b (t * n + j))
+  go p = if p == m * n then () else
+    write out p (cell (p / n) (Nat.mod p n) 0 0.0)
+    go (p + 1)
+  go 0
+  toList out
+
+-- larger ones, of several shapes, against the model; a matrix times itself
+larger : '{g} Either Text [Boolean]
+larger = do try do
+  one m k n =
+    a = Floats.new (m * k)
+    b = Floats.new (k * n)
+    tabulate a (m * k) (i -> Nat.toFloat (Nat.mod (i * 7919) 10))
+    tabulate b (k * n) (i -> 5.0 Float.- Nat.toFloat (Nat.mod (i * 104729) 13))
+    c = Floats.new (m * n)
+    matrixMultiply c 0 a 0 b 0 m k n
+    toList c Universal.== productModel (Floats.new (m * n)) a b m k n
+  sq =
+    a = Floats.new 144
+    tabulate a 144 (i -> Nat.toFloat (Nat.mod (i * 7919) 10))
+    c = Floats.new 144
+    matrixMultiply c 0 a 0 a 0 12 12 12
+    toList c Universal.== productModel (Floats.new 144) a a 12 12 12
+  [one 37 29 41, one 1 100 1, one 100 1 100, one 5 67 3, one 64 64 64, sq]
+
+> Scope.run larger
+
+-- a range outside its array (three), the destination over an input, the destination beside
+-- an input in one array (allowed), a size past every array, and one that is fine
+productRefusals : '{g} [Either Text ()]
+productRefusals = do
+  a = floatsOf [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  b = floatsOf [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+  c = Floats.new 4
+  [ try '(matrixMultiply c 0 a 0 b 0 2 3 3),
+    try '(matrixMultiply c 1 a 0 b 0 2 3 2),
+    try '(matrixMultiply c 0 a 0 b 1 2 3 2),
+    try '(matrixMultiply a 0 a 2 b 0 2 2 2),
+    try '(matrixMultiply b 4 a 0 b 0 1 2 2),
+    try '(matrixMultiply c 0 a 0 b 0 9223372036854775808 2 2),
+    try '(matrixMultiply c 0 a 0 b 0 2 3 2) ]
+
+> Scope.run productRefusals
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + larger          : 'Either Text [Boolean]
+  + productModel    : MutablePrimitiveArray g Float
+                      -> MutablePrimitiveArray g Float
+                      -> MutablePrimitiveArray g Float
+                      -> Nat
+                      -> Nat
+                      -> Nat
+                      ->{g, Exception} [Float]
+  + productRefusals : '[Either Text ()]
+  + products        : 'Either
+                        Text
+                        ([Float], [Float], [Float], [Float])
+
+  Run `update` to apply these changes to your codebase.
+
+    22 | > Scope.run products
+           ⧩
+           Right
+             ( [58.0, 64.0, 139.0, 154.0]
+             , [ 39.0
+               , 54.0
+               , 69.0
+               , 49.0
+               , 68.0
+               , 87.0
+               , 59.0
+               , 82.0
+               , 105.0
+               ]
+             , [-1.0, 48.0, -1.0]
+             , [0.0, 0.0, 0.0, 0.0]
+             )
+
+    53 | > Scope.run larger
+           ⧩
+           Right [true, true, true, true, true, true]
+
+    70 | > Scope.run productRefusals
+           ⧩
+           [ Left
+               "MutablePrimitiveArray.Floats.matrixMultiply: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.Floats.matrixMultiply: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.Floats.matrixMultiply: array index out of bounds"
+           , Left
+               "MutablePrimitiveArray.Floats.matrixMultiply: the destination partly overlaps an input"
+           , Right()
+           , Left
+               "MutablePrimitiveArray.Floats.matrixMultiply: array index out of bounds"
+           , Right()
+           ]
+```
+
 ## Checks before writing
 
 Every operation checks its slices before it writes anything, and a loop reads everything

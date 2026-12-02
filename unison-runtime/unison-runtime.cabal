@@ -268,6 +268,7 @@ library core
       cbits/bundle.c
       cbits/numeric/kernels.c
       cbits/numeric/plan.c
+      cbits/numeric/matmul.c
   build-depends:
       asn1-encoding
     , asn1-types

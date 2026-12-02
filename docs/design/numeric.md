@@ -25,6 +25,9 @@ place of the closure calls. Either way the result is the same bits.
   and payload are not. A NaN the hardware creates (`inf + -inf`) is `7ff8000000000000` on
   arm64 and `fff8000000000000` on x86, and which payload survives an add of two NaNs also
   differs. Nothing canonicalizes.
+- **Except `Floats.matrixMultiply`,** which hands the product to the machine's BLAS library
+  when it has one ([Matrix product](#matrix-product)): the last bits of its result are the
+  library's.
 - **Multiply-add is fused only where the user asks for it.** `Float.mulAdd a b c` computes
   `a * b + c` with one rounding. It is a new scalar builtin,
   `Float.mulAdd : Float -> Float -> Float -> Float`, the same bits on every target (in
@@ -283,6 +286,41 @@ MPA.Nats.range : MPA g Nat -> Nat -> Nat -> Nat -> Nat ->{g, Exception} ()
 - **Implementation:** a radix sort over keys that map each type onto ordered integers (for
   floats, the sign bit flipped, every NaN mapped to one key). It is stable, linear, and the
   same on every target.
+
+## Matrix product
+
+```unison
+-- c = a . b: a is m by k, b is k by n, c is m by n, each row-major from its offset
+MPA.Floats.matrixMultiply : MPA g Float -> Nat -> MPA g Float -> Nat -> MPA g Float -> Nat
+                            -> Nat -> Nat -> Nat ->{g, Exception} ()
+                            -- c cOff a aOff b bOff m k n
+```
+
+- **By a BLAS library when there is one.** The runtime links none. On the first product it
+  looks for one and loads it (`cbits/numeric/matmul.c`): Accelerate on macOS; OpenBLAS, MKL
+  or BLIS elsewhere, by their usual file names. `UNISON_BLAS` names a library to load
+  instead (a path), or is `off`. The product is the library's `cblas_dgemm`, on as many
+  cores as the library uses.
+- **Otherwise a loop,** in one order on every machine: each output is
+  `Float.mulAdd a[i, t] b[t, j] acc` from `0.0`, `t` ascending. That is the fold a program
+  can write with `Loop` (`Loop.fold 0.0` by `Float.mulAdd` over a row and a column), and
+  the same bits.
+- **So the result is not the same bits everywhere,** which no other operation here allows:
+  a library sums each output in an order of its own, and that order can change with the
+  library's version, the CPU and the number of cores. A program that needs the same bits
+  everywhere writes the fold. This is why the operation is not a `Loop`: a product a
+  library computes has nothing to fuse with.
+- **Checks:** each matrix lies inside its array (a size that overflows a word is out of
+  bounds), and `c` is disjoint from `a` and from `b`; `a` and `b` may be the same. A
+  dimension of 0 is allowed: with `k` 0, `c` is zeros.
+- **Speed** (an M6, ns a multiply-add; 2026-12-02): with Accelerate 0.010 at n = 64, 0.004
+  at 200 and 0.003 from 500 to 2,000, which is what numpy's `a @ b` gets from the same
+  library; the loop 0.05 to 0.08, about the `Loop` fold's 0.07. At n = 8 a call is about
+  250 ns either way.
+- **Not done:** the call does not let other threads' garbage collections run while it
+  works (an unsafe foreign call; the arrays are not pinned), which a product of 2,000 by
+  2,000 without a library holds for half a second. Only `Floats`. No transposes, scaling
+  or accumulation into `c` (`dgemm`'s other arguments).
 
 ## Recognized functions
 

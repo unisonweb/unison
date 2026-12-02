@@ -27,6 +27,7 @@ module Unison.Runtime.PrimArray.Ops
     natsRange,
     SortOp (..),
     sortOp,
+    matrixMultiply,
     sortOpReference,
     getElem,
     putElem,
@@ -88,6 +89,29 @@ exactOrDisjoint name dst@(_, dOff, dLen) src@(_, sOff, sLen) =
 disjoint :: Text -> Slice -> Slice -> Check ()
 disjoint name dst@(_, dOff, _) src =
   when (overlaps dst src) $ overlapping name dOff
+
+-- | @c = a . b@: @a@ is m by k, @b@ k by n and @c@ m by n, each row-major
+-- from its offset; @c@ is apart from @a@ and @b@. By a BLAS library when
+-- one is found, else a loop (cbits/numeric/matmul.c).
+matrixMultiply :: Text -> (MPrimArr, Word64) -> (MPrimArr, Word64) -> (MPrimArr, Word64) -> (Word64, Word64, Word64) -> Check ()
+matrixMultiply name (c@(P.MPrimArr (MutableByteArray c#)), co) (a@(P.MPrimArr (MutableByteArray a#)), ao) (b@(P.MPrimArr (MutableByteArray b#)), bo) (m, k, n) = do
+  -- (a matrix whose size doesn't fit a word is in no array)
+  let fits x y = x == 0 || y <= maxBound `div` x
+  unless (fits m n) $ outOfBounds name co
+  unless (fits m k) $ outOfBounds name ao
+  unless (fits k n) $ outOfBounds name bo
+  let cs = (c, co, m * n)
+      as = (a, ao, m * k)
+      bs = (b, bo, k * n)
+  slice name cs
+  slice name as
+  slice name bs
+  disjoint name cs as
+  disjoint name cs bs
+  lift (c_matmul c# (fromIntegral co) a# (fromIntegral ao) b# (fromIntegral bo) (fromIntegral m) (fromIntegral k) (fromIntegral n) 1)
+
+foreign import ccall unsafe "unison_numeric_matmul"
+  c_matmul :: MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> IO ()
 
 -- every index[iOff + i] < bound, for i < len
 indicesBelow :: Text -> MPrimArr -> Word64 -> Word64 -> Word64 -> Check ()

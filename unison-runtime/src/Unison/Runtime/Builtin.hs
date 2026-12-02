@@ -1404,6 +1404,7 @@ declareForeigns = do
   declareForeign Untracked 5 MutablePrimitiveArray_Bits_indices
   declareForeign Untracked 5 MutablePrimitiveArray_Nats_range
   declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort
+  declareForeign Untracked 9 MutablePrimitiveArray_Floats_matrixMultiply
   declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending
   declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_indices
   declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending_indices

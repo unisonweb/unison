@@ -574,8 +574,10 @@ commit since; nothing else has.
 
 **Not built:**
 
-- **Threads.** Every loop runs on one core. (A matrix product is 20 times behind
-  Accelerate's `a @ b`, which uses several and its own kernels.)
+- **Threads.** Every loop runs on one core. (A matrix product is 12 to 26 times behind
+  Accelerate's `a @ b`, which uses several and its own kernels: a program that wants
+  that speed calls `MutablePrimitiveArray.Floats.matrixMultiply`, which is the
+  library's when the machine has one, [numeric.md](../numeric.md#matrix-product).)
 
 **Known gaps** (2026-12-02); each is correct today and slow, on the path named:
 

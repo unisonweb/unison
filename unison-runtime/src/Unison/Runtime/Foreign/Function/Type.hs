@@ -511,6 +511,7 @@ data ForeignFunc
   | MutablePrimitiveArray_Bits_indices
   | MutablePrimitiveArray_Nats_range
   | MutablePrimitiveArray_Floats_sort
+  | MutablePrimitiveArray_Floats_matrixMultiply
   | MutablePrimitiveArray_Floats_sort_descending
   | MutablePrimitiveArray_Floats_sort_indices
   | MutablePrimitiveArray_Floats_sort_descending_indices
@@ -989,6 +990,7 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_Bits_indices -> "MutablePrimitiveArray.Bits.indices"
   MutablePrimitiveArray_Nats_range -> "MutablePrimitiveArray.Nats.range"
   MutablePrimitiveArray_Floats_sort -> "MutablePrimitiveArray.Floats.sort"
+  MutablePrimitiveArray_Floats_matrixMultiply -> "MutablePrimitiveArray.Floats.matrixMultiply"
   MutablePrimitiveArray_Floats_sort_descending -> "MutablePrimitiveArray.Floats.sort.descending"
   MutablePrimitiveArray_Floats_sort_indices -> "MutablePrimitiveArray.Floats.sort.indices"
   MutablePrimitiveArray_Floats_sort_descending_indices -> "MutablePrimitiveArray.Floats.sort.descending.indices"

@@ -1426,6 +1426,15 @@ foreignCallHelper = \case
     [dst, d, start, step, n] ->
       unitResult $ Ops.natsRange "MutablePrimitiveArray.Nats.range" <$> dv dst <*> dv d <*> dv start <*> dv step <*> dv n
     vs -> primArity "Nats.range" vs
+  MutablePrimitiveArray_Floats_matrixMultiply -> mkForeignVals \case
+    [c, co, a, ao, b, bo, m, k, n] ->
+      unitResult $
+        Ops.matrixMultiply "MutablePrimitiveArray.Floats.matrixMultiply"
+          <$> ((,) <$> dv c <*> dv co)
+          <*> ((,) <$> dv a <*> dv ao)
+          <*> ((,) <$> dv b <*> dv bo)
+          <*> ((,,) <$> dv m <*> dv k <*> dv n)
+    vs -> primArity "Floats.matrixMultiply" vs
   MutablePrimitiveArray_Floats_sort -> primSortForeign "MutablePrimitiveArray.Floats.sort" Ops.Sort
   MutablePrimitiveArray_Floats_sort_descending -> primSortForeign "MutablePrimitiveArray.Floats.sort.descending" Ops.SortDescending
   MutablePrimitiveArray_Floats_sort_indices -> primSortForeign "MutablePrimitiveArray.Floats.sort.indices" Ops.SortIndices
