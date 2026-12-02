@@ -833,11 +833,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-9c1aa689.u.
+  the definitions to fix are in merge-bob-into-alice-7a780590.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-9c1aa689.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-7a780590.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -852,7 +852,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-9c1aa689.u
+``` unison :added-by-ucm merge-bob-into-alice-7a780590.u
 bar : Text
 bar =
   use Text ++
@@ -925,11 +925,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-47a223af.u.
+  the definitions to fix are in merge-bob-into-alice-b8b0dcf1.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-47a223af.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-b8b0dcf1.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -944,7 +944,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-47a223af.u
+``` unison :added-by-ucm merge-bob-into-alice-b8b0dcf1.u
 bar : Text
 bar =
   use Text ++
@@ -1028,11 +1028,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-78f33fb0.u.
+  the definitions to fix are in merge-bob-into-alice-fb4c9925.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-78f33fb0.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-fb4c9925.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1047,7 +1047,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-78f33fb0.u
+``` unison :added-by-ucm merge-bob-into-alice-fb4c9925.u
 -- scratch/alice
 foo : Text
 foo = "alices foo"
@@ -1136,11 +1136,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-b6ab4692.u.
+  the definitions to fix are in merge-bob-into-alice-c70a4478.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-b6ab4692.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-c70a4478.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1155,7 +1155,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-b6ab4692.u
+``` unison :added-by-ucm merge-bob-into-alice-c70a4478.u
 -- scratch/alice
 type Foo = MkFoo Nat Nat
 
@@ -1222,11 +1222,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-99bb1649.u.
+  the definitions to fix are in merge-bob-into-alice-8adf56ce.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-99bb1649.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-8adf56ce.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1241,7 +1241,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-99bb1649.u
+``` unison :added-by-ucm merge-bob-into-alice-8adf56ce.u
 -- scratch/alice
 type Foo = Baz Nat Nat | Qux Text
 
@@ -1308,11 +1308,11 @@ scratch/alice> merge bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-de4fb03d.u.
+  the definitions to fix are in merge-bob-into-alice-b44ba145.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-de4fb03d.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-b44ba145.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1327,7 +1327,7 @@ scratch/alice> merge bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-de4fb03d.u
+``` unison :added-by-ucm merge-bob-into-alice-b44ba145.u
 -- scratch/alice
 type Foo = Alice Nat | Qux Text
 
@@ -1390,11 +1390,11 @@ scratch/alice> merge bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-f6afa025.u.
+  the definitions to fix are in merge-bob-into-alice-5d2c201f.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-f6afa025.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-5d2c201f.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1409,7 +1409,7 @@ scratch/alice> merge bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-f6afa025.u
+``` unison :added-by-ucm merge-bob-into-alice-5d2c201f.u
 -- scratch/alice
 my.cool.thing : Nat
 my.cool.thing = 17
@@ -1494,11 +1494,11 @@ scratch/alice> merge bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-d2517717.u.
+  the definitions to fix are in merge-bob-into-alice-6394dfe7.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-d2517717.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-6394dfe7.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1513,7 +1513,7 @@ scratch/alice> merge bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-d2517717.u
+``` unison :added-by-ucm merge-bob-into-alice-6394dfe7.u
 -- scratch/alice
 Foo.Bar : Nat
 Foo.Bar = 17
@@ -1623,11 +1623,11 @@ scratch/alice> merge bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-beb6c280.u.
+  the definitions to fix are in merge-bob-into-alice-0a9eb0ed.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-beb6c280.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-0a9eb0ed.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1642,7 +1642,7 @@ scratch/alice> merge bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-beb6c280.u
+``` unison :added-by-ucm merge-bob-into-alice-0a9eb0ed.u
 -- scratch/alice
 Foo.Bar.Baz : Nat
 Foo.Bar.Baz = 100
@@ -1718,11 +1718,11 @@ scratch/alice> merge bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-9d0970b3.u.
+  the definitions to fix are in merge-bob-into-alice-b55bb5dc.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-9d0970b3.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-b55bb5dc.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1737,7 +1737,7 @@ scratch/alice> merge bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-9d0970b3.u
+``` unison :added-by-ucm merge-bob-into-alice-b55bb5dc.u
 -- scratch/alice
 unique[o01s0262qu1ks4ssh1cmhg9ccquqohp0] type Foo
   = Bar
@@ -1822,11 +1822,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-3caf953d.u.
+  the definitions to fix are in merge-bob-into-alice-e3f3ab5c.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-3caf953d.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-e3f3ab5c.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -1841,7 +1841,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-3caf953d.u
+``` unison :added-by-ucm merge-bob-into-alice-e3f3ab5c.u
 -- scratch/alice
 foo : Text
 foo = "alices foo"
@@ -2872,11 +2872,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-b0bf2c10.u.
+  the definitions to fix are in merge-bob-into-alice-c9d43dc6.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-b0bf2c10.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-c9d43dc6.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -2891,7 +2891,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-b0bf2c10.u
+``` unison :added-by-ucm merge-bob-into-alice-c9d43dc6.u
 -- scratch/alice
 baz : Text
 baz = "alice"
@@ -3262,11 +3262,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-a360f71d.u.
+  the definitions to fix are in merge-bob-into-alice-d4491d38.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-a360f71d.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-d4491d38.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -3281,7 +3281,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-a360f71d.u
+``` unison :added-by-ucm merge-bob-into-alice-d4491d38.u
 -- scratch/alice
 type Foo
   = Alice
@@ -3415,11 +3415,11 @@ scratch/main> merge /topic
 
   You're now on a temporary branch, merge-topic-into-main, and
   the definitions to fix are in
-  merge-topic-into-main-178b99de.u.
+  merge-topic-into-main-49e9bf21.u.
 
   Edit the file, then run:
 
-      scratch/merge-topic-into-main> load merge-topic-into-main-178b99de.u
+      scratch/merge-topic-into-main> load merge-topic-into-main-49e9bf21.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -3434,7 +3434,7 @@ scratch/main> merge /topic
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-topic-into-main-178b99de.u
+``` unison :added-by-ucm merge-topic-into-main-49e9bf21.u
 -- scratch/main
 unique[qg9i3saca6l177670mmf60tc2lkc6fs0] type Foo = Bar
 
@@ -3559,11 +3559,11 @@ scratch/topic> merge /main
 
   You're now on a temporary branch, merge-main-into-topic, and
   the definitions to fix are in
-  merge-main-into-topic-bf199fe5.u.
+  merge-main-into-topic-f0881a21.u.
 
   Edit the file, then run:
 
-      scratch/merge-main-into-topic> load merge-main-into-topic-bf199fe5.u
+      scratch/merge-main-into-topic> load merge-main-into-topic-f0881a21.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -3578,7 +3578,7 @@ scratch/topic> merge /main
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-main-into-topic-bf199fe5.u
+``` unison :added-by-ucm merge-main-into-topic-f0881a21.u
 -- scratch/topic
 unique[m53c0ha7hv61pbmftvphmbsbp9o105v6] type Foo = Bar
 
@@ -3716,11 +3716,11 @@ scratch/topic> merge /topic2
 
   You're now on a temporary branch, merge-topic2-into-topic, and
   the definitions to fix are in
-  merge-topic2-into-topic-0bc79fb2.u.
+  merge-topic2-into-topic-e0fd9cda.u.
 
   Edit the file, then run:
 
-      scratch/merge-topic2-into-topic> load merge-topic2-into-topic-0bc79fb2.u
+      scratch/merge-topic2-into-topic> load merge-topic2-into-topic-e0fd9cda.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -3735,7 +3735,7 @@ scratch/topic> merge /topic2
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-topic2-into-topic-0bc79fb2.u
+``` unison :added-by-ucm merge-topic2-into-topic-e0fd9cda.u
 -- scratch/topic
 unique[vbd5r4r3s97herm0109qdm5g539hpg0q] type Foo = Bar
 
@@ -3898,11 +3898,11 @@ scratch/alice> merge /bob
   I couldn't automatically merge scratch/bob into scratch/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-e35ee742.u.
+  the definitions to fix are in merge-bob-into-alice-a8be1663.u.
 
   Edit the file, then run:
 
-      scratch/merge-bob-into-alice> load merge-bob-into-alice-e35ee742.u
+      scratch/merge-bob-into-alice> load merge-bob-into-alice-a8be1663.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -3917,7 +3917,7 @@ scratch/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-e35ee742.u
+``` unison :added-by-ucm merge-bob-into-alice-a8be1663.u
 -- scratch/alice
 hello : Nat
 hello =

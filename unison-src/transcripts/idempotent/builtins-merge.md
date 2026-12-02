@@ -62,7 +62,7 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   53.  MutableByteArray       (builtin type)
   54.  MutableByteArray.      (22 terms)
   55.  MutablePrimitiveArray  (builtin type)
-  56.  MutablePrimitiveArray. (65 terms)
+  56.  MutablePrimitiveArray. (55 terms)
   57.  Nat                    (builtin type)
   58.  Nat.                   (28 terms)
   59.  Nat16                  (builtin type)
