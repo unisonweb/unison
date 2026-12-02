@@ -377,14 +377,13 @@ fuseNested descs exports =
             emit ("%cntk = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j))
             emit "%cntb = load ptr, ptr %cntk"
             emit "%cntd = getelementptr i8, ptr %cntb, i64 8"
-          -- a reduction's stack, and what a segment shorter than eight
-          -- starts from: z's eight lanes combined
+          -- what a reduction's segment shorter than eight starts from: z's
+          -- eight lanes combined
           forM_ idescs \(i, d) -> case d of
             DReduceLeaf _ _ caps k 0 _ -> do
               let r s' = "%r" ++ show i ++ "_" ++ s'
                   gs = [0 .. k - 1]
               forM_ gs \g -> do
-                emit (r ("stk" ++ show g) ++ " = alloca [5 x <8 x i64>], align 64")
                 splatG (kw (i + g) 0) (r ("zs" ++ show g))
               zcs <- combine i (length caps) k "z" (replicate 8 [kw (i + g) 0 | g <- gs])
               forM_ (zip gs zcs) \(g, zc) -> emit (r ("zc" ++ show g) ++ " = add i64 " ++ zc ++ ", 0")
@@ -821,7 +820,6 @@ fuseNested descs exports =
               rg s' g = r (s' ++ show g)
               all' s' = map (rg s') gs
               lastOk tag = lb (tag ++ show (k - 1) ++ "ok")
-              stackAt p g ix = emit (p ++ " = getelementptr [5 x <8 x i64>], ptr " ++ rg "stk" g ++ ", i64 0, i64 " ++ ix)
               holey = [x | x <- xs, holes !! x]
           segChecksOf i xs
           emit (r "nv" ++ " = lshr i64 %L, 3")
@@ -829,19 +827,26 @@ fuseNested descs exports =
           p0 <- here
           emit ("br i1 " ++ r "short" ++ ", label %" ++ lb "tailpre" ++ ", label %" ++ lb "vpre")
           block (lb "vpre")
-          -- The whole vectors. With no scan among the nodes they go by
-          -- trees made as the code is: a round's sixteen vectors read and
-          -- combined in their tree, the partial trees (four at most) the
-          -- loop's own values, then into the accumulators; and what is
-          -- left in trees of eight, four, two and one, as reduce's order
-          -- has them. (A scan's running value wants the vectors one after
-          -- another: those keep the partial trees in memory, by a count.)
-          let static = null (scansOf ds)
+          -- The whole vectors, by trees made as the code is: a round's
+          -- sixteen vectors read and combined in their tree, the partial
+          -- trees (four at most) the loop's own values, then into the
+          -- accumulators; and what is left in trees of eight, four, two
+          -- and one, as reduce's order has them. A scan among the nodes
+          -- has its running value from one vector to the next (sts: the
+          -- vectors of a tree are written in their order).
+          let scs = scansOf ds
               -- the vector `u` on from the vector c: its nodes; the values
               -- reduced, z in the holes
-              leaf tag c u = do
+              leaf tag c u sts = do
                 let nm s' = r (tag ++ s' ++ "_" ++ show (u :: Int))
-                    lv = lvV {lvPre = "r" ++ show i ++ "w" ++ tag ++ show u ++ "_", lvLanes = nm "vl", lvJ = nm "j0"}
+                    lv =
+                      lvV
+                        { lvPre = "r" ++ show i ++ "w" ++ tag ++ show u ++ "_",
+                          lvLanes = nm "vl",
+                          lvJ = nm "j0",
+                          lvState = \j -> fromMaybe "undef" (lookup j sts),
+                          lvNext = \j -> nm ("sn" ++ show j)
+                        }
                     xv x = "%" ++ lvPre lv ++ "n" ++ show x
                     xm x = "%" ++ lvPre lv ++ "m" ++ show x
                 emit (nm "c" ++ " = add i64 " ++ c ++ ", " ++ show u)
@@ -849,39 +854,43 @@ fuseNested descs exports =
                 splatG (nm "j0") (nm "j0s")
                 emit (nm "vl" ++ " = add " ++ v8 ++ " " ++ nm "j0s" ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
                 forM_ ds \j -> nodeG lv j (descs !! j)
-                forM (zip gs xs) \(g, x) -> do
+                vs <- forM (zip gs xs) \(g, x) -> do
                   case holey of
                     h : _ -> emit (nm ("x" ++ show g) ++ " = select <8 x i1> " ++ xm h ++ ", " ++ v8 ++ " " ++ xv x ++ ", " ++ v8 ++ " " ++ rg "zs" g)
                     [] -> emit (nm ("x" ++ show g) ++ " = add " ++ v8 ++ " " ++ xv x ++ ", zeroinitializer")
                   pure (nm ("x" ++ show g))
+                pure (vs, [(j, lvNext lv j) | j <- scs])
               -- the tree of m vectors from the vector u on from c
-              tree :: String -> String -> Int -> Int -> G [String]
-              tree tag c 1 u = leaf tag c u
-              tree tag c m u = do
-                as <- tree tag c (m `div` 2) u
-                bs <- tree tag c (m `div` 2) (u + m `div` 2)
-                apply2 True i ncaps k (tag ++ "t" ++ show m ++ "_" ++ show u ++ "_") as bs
-          finalAcc <-
-            if static
-              then do
+              tree :: String -> String -> Int -> Int -> [(Int, String)] -> G ([String], [(Int, String)])
+              tree tag c 1 u sts = leaf tag c u sts
+              tree tag c m u sts = do
+                (as, sts1) <- tree tag c (m `div` 2) u sts
+                (bs, sts2) <- tree tag c (m `div` 2) (u + m `div` 2) sts1
+                vs <- apply2 True i ncaps k (tag ++ "t" ++ show m ++ "_" ++ show u ++ "_") as bs
+                pure (vs, sts2)
+              stn s' j = r (s' ++ "st" ++ show j)
+          finalAcc <- do
                 emit ("br label %" ++ lb "rl")
                 block (lb "rl")
                 emit (r "rc" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "rc1" ++ ", %" ++ lb "rlatch" ++ " ]")
                 forM_ gs \g ->
                   emit (rg "racc" g ++ " = phi " ++ v8 ++ " [ " ++ rg "zs" g ++ ", %" ++ lb "vpre" ++ " ], [ " ++ rg "racn" g ++ ", %" ++ lb "rlatch" ++ " ]")
+                forM_ scs \j ->
+                  emit (stn "r" j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ lb "vpre" ++ " ], [ " ++ stn "rn" j ++ ", %" ++ lb "rlatch" ++ " ]")
                 emit (r "rn" ++ " = add i64 " ++ r "rc" ++ ", 16")
                 emit (r "rfit" ++ " = icmp ule i64 " ++ r "rn" ++ ", " ++ r "nv")
                 emit ("br i1 " ++ r "rfit" ++ ", label %" ++ lb "rbody" ++ ", label %" ++ lb "d8")
                 block (lb "rbody")
-                tv <- tree "R" (r "rc") 16 0
+                (tv, rsts) <- tree "R" (r "rc") 16 0 [(j, stn "r" j) | j <- scs]
                 ra <- apply2 True i ncaps k "Ra" (all' "racc") tv
                 emit ("br label %" ++ lb "rlatch")
                 block (lb "rlatch")
+                forM_ rsts \(j, sn) -> emit (stn "rn" j ++ " = add i64 " ++ sn ++ ", 0")
                 forM_ (zip gs ra) \(g, a) -> emit (rg "racn" g ++ " = add " ++ v8 ++ " " ++ a ++ ", zeroinitializer")
                 emit (r "rc1" ++ " = add i64 " ++ r "rc" ++ ", 16")
                 emit ("br label %" ++ lb "rl")
                 -- what is left, the largest tree first
-                let stage (c, accs) m = do
+                let stage (c, accs, sts) m = do
                       let tag = "D" ++ show (m :: Int)
                           dl s' = lb ("d" ++ show m ++ s')
                           dr s' = r ("d" ++ show m ++ s')
@@ -890,7 +899,7 @@ fuseNested descs exports =
                       emit (dr "fit" ++ " = icmp ule i64 " ++ dr "n" ++ ", " ++ r "nv")
                       emit ("br i1 " ++ dr "fit" ++ ", label %" ++ dl "b" ++ ", label %" ++ dl "x")
                       block (dl "b")
-                      tv' <- tree tag c m 0
+                      (tv', sts') <- tree tag c m 0 sts
                       da <- apply2 True i ncaps k (tag ++ "a") accs tv'
                       emit ("br label %" ++ dl "l")
                       block (dl "l")
@@ -901,95 +910,18 @@ fuseNested descs exports =
                         let o = r ("d" ++ show m ++ "acc" ++ show g)
                         emit (o ++ " = phi " ++ v8 ++ " [ " ++ a0 ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ a1 ++ ", %" ++ dl "l" ++ " ]")
                         pure o
+                      souts <- forM (zip sts sts') \((j, s0'), (_, s1')) -> do
+                        let o = stn ("d" ++ show m) j
+                        emit (o ++ " = phi i64 [ " ++ s0' ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ s1' ++ ", %" ++ dl "l" ++ " ]")
+                        pure (j, o)
                       emit ("br label %" ++ (if m == 1 then lb "comb" else lb ("d" ++ show (m `div` 2))))
-                      pure (dr "c", outs)
-                (_, accs) <- foldlM' stage (r "rc", all' "racc") [8, 4, 2, 1]
-                pure accs
-              else do
-              emit ("br label %" ++ lb "vloop")
-              -- the whole vectors
-              block (lb "vloop")
-              emit (r "c" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "c1" ++ ", %" ++ lb "vlatch" ++ " ]")
-              forM_ gs \g ->
-                emit (rg "acc" g ++ " = phi " ++ v8 ++ " [ " ++ rg "zs" g ++ ", %" ++ lb "vpre" ++ " ], [ " ++ rg "acc2_" g ++ ", %" ++ lb "vlatch" ++ " ]")
-              emit (r "sp" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "sp2" ++ ", %" ++ lb "vlatch" ++ " ]")
-              forM_ (scansOf ds) \j ->
-                emit (lvState lvV j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ lb "vpre" ++ " ], [ " ++ lvNext lvV j ++ ", %" ++ lb "vlatch" ++ " ]")
-              emit (r "vend" ++ " = icmp uge i64 " ++ r "c" ++ ", " ++ r "nv")
-              emit ("br i1 " ++ r "vend" ++ ", label %" ++ lb "drain" ++ ", label %" ++ lb "vbody")
-              block (lb "vbody")
-              emit (r "j0" ++ " = shl i64 " ++ r "c" ++ ", 3")
-              splatG (r "j0") (r "j0s")
-              emit (r "vl" ++ " = add " ++ v8 ++ " " ++ r "j0s" ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
-              forM_ ds \j -> nodeG lvV j (descs !! j)
-              let xv x = "%" ++ lvPre lvV ++ "n" ++ show x
-                  xm x = "%" ++ lvPre lvV ++ "m" ++ show x
-              -- z in the holes (a tuple's leaves share their holes)
-              forM_ (zip gs xs) \(g, x) -> case holey of
-                h : _ -> emit (rg "x" g ++ " = select <8 x i1> " ++ xm h ++ ", " ++ v8 ++ " " ++ xv x ++ ", " ++ v8 ++ " " ++ rg "zs" g)
-                [] -> emit (rg "x" g ++ " = add " ++ v8 ++ " " ++ xv x ++ ", zeroinitializer")
-              emit (r "cnt0a" ++ " = and i64 " ++ r "c" ++ ", 15")
-              emit (r "cnt0" ++ " = add i64 " ++ r "cnt0a" ++ ", 1")
-              bodyEnd <- here
-              emit ("br label %" ++ lb "merge")
-              -- the vector into the trees: combined with the top one while
-              -- the count is even
-              block (lb "merge")
-              forM_ gs \g ->
-                emit (rg "v" g ++ " = phi " ++ v8 ++ " [ " ++ rg "x" g ++ ", %" ++ bodyEnd ++ " ], [ " ++ r ("ms" ++ show g ++ "v") ++ ", %" ++ lastOk "ms" ++ " ]")
-              emit (r "cnt" ++ " = phi i64 [ " ++ r "cnt0" ++ ", %" ++ bodyEnd ++ " ], [ " ++ r "cnt1" ++ ", %" ++ lastOk "ms" ++ " ]")
-              emit (r "msp" ++ " = phi i64 [ " ++ r "sp" ++ ", %" ++ bodyEnd ++ " ], [ " ++ r "msp1" ++ ", %" ++ lastOk "ms" ++ " ]")
-              emit (r "odd" ++ " = and i64 " ++ r "cnt" ++ ", 1")
-              emit (r "isodd" ++ " = icmp ne i64 " ++ r "odd" ++ ", 0")
-              emit ("br i1 " ++ r "isodd" ++ ", label %" ++ lb "push" ++ ", label %" ++ lb "mstep")
-              block (lb "mstep")
-              emit (r "msp1" ++ " = sub i64 " ++ r "msp" ++ ", 1")
-              forM_ gs \g -> do
-                stackAt (rg "tp" g) g (r "msp1")
-                emit (rg "top" g ++ " = load " ++ v8 ++ ", ptr " ++ rg "tp" g ++ ", align 64")
-              _ <- apply2 True i ncaps k "ms" (all' "top") (all' "v")
-              emit (r "cnt1" ++ " = lshr i64 " ++ r "cnt" ++ ", 1")
-              emit ("br label %" ++ lb "merge")
-              -- sixteen vectors make a round: into the accumulators
-              block (lb "push")
-              emit (r "full" ++ " = icmp eq i64 " ++ r "cnt0" ++ ", 16")
-              emit ("br i1 " ++ r "full" ++ ", label %" ++ lb "round" ++ ", label %" ++ lb "store")
-              block (lb "round")
-              acs <- apply2 True i ncaps k "ac" (all' "acc") (all' "v")
-              emit ("br label %" ++ lb "vlatch")
-              block (lb "store")
-              forM_ gs \g -> do
-                stackAt (rg "sq" g) g (r "msp")
-                emit ("store " ++ v8 ++ " " ++ rg "v" g ++ ", ptr " ++ rg "sq" g ++ ", align 64")
-              emit (r "sp1" ++ " = add i64 " ++ r "msp" ++ ", 1")
-              emit ("br label %" ++ lb "vlatch")
-              block (lb "vlatch")
-              forM_ (zip gs acs) \(g, ac) ->
-                emit (rg "acc2_" g ++ " = phi " ++ v8 ++ " [ " ++ ac ++ ", %" ++ lastOk "ac" ++ " ], [ " ++ rg "acc" g ++ ", %" ++ lb "store" ++ " ]")
-              emit (r "sp2" ++ " = phi i64 [ " ++ r "msp" ++ ", %" ++ lastOk "ac" ++ " ], [ " ++ r "sp1" ++ ", %" ++ lb "store" ++ " ]")
-              emit (r "c1" ++ " = add i64 " ++ r "c" ++ ", 1")
-              emit ("br label %" ++ lb "vloop")
-              -- the trees left over, the largest first
-              block (lb "drain")
-              emit ("br label %" ++ lb "dloop")
-              block (lb "dloop")
-              emit (r "di" ++ " = phi i64 [ 0, %" ++ lb "drain" ++ " ], [ " ++ r "di1" ++ ", %" ++ lastOk "dr" ++ " ]")
-              forM_ gs \g ->
-                emit (rg "dacc" g ++ " = phi " ++ v8 ++ " [ " ++ rg "acc" g ++ ", %" ++ lb "drain" ++ " ], [ " ++ r ("dr" ++ show g ++ "v") ++ ", %" ++ lastOk "dr" ++ " ]")
-              emit (r "dend" ++ " = icmp uge i64 " ++ r "di" ++ ", " ++ r "sp")
-              emit ("br i1 " ++ r "dend" ++ ", label %" ++ lb "comb" ++ ", label %" ++ lb "dbody")
-              block (lb "dbody")
-              forM_ gs \g -> do
-                stackAt (rg "dp" g) g (r "di")
-                emit (rg "dt" g ++ " = load " ++ v8 ++ ", ptr " ++ rg "dp" g ++ ", align 64")
-              _ <- apply2 True i ncaps k "dr" (all' "dacc") (all' "dt")
-              emit (r "di1" ++ " = add i64 " ++ r "di" ++ ", 1")
-              emit ("br label %" ++ lb "dloop")
-              pure (all' "dacc")
+                      pure (dr "c", outs, souts)
+                (_, accs, fsts) <- foldlM' stage (r "rc", all' "racc", [(j, stn "r" j) | j <- scs]) [8, 4, 2, 1]
+                pure (accs, fsts)
           -- the lanes
           block (lb "comb")
           forM_ gs \g -> forM_ [0 .. 7 :: Int] \l ->
-            emit (r ("a" ++ show g ++ "_" ++ show l) ++ " = extractelement " ++ v8 ++ " " ++ (finalAcc !! g) ++ ", i64 " ++ show l)
+            emit (r ("a" ++ show g ++ "_" ++ show l) ++ " = extractelement " ++ v8 ++ " " ++ (fst finalAcc !! g) ++ ", i64 " ++ show l)
           s0 <- combine i ncaps k "k" [[r ("a" ++ show g ++ "_" ++ show l) | g <- gs] | l <- [0 .. 7 :: Int]]
           combEnd <- here
           emit ("br label %" ++ lb "tailpre")
@@ -998,7 +930,7 @@ fuseNested descs exports =
           forM_ (zip gs s0) \(g, s0g) ->
             emit (rg "sinit" g ++ " = phi i64 [ " ++ rg "zc" g ++ ", %" ++ p0 ++ " ], [ " ++ s0g ++ ", %" ++ combEnd ++ " ]")
           forM_ (scansOf ds) \j ->
-            emit (r ("ts0" ++ show j) ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ p0 ++ " ], [ " ++ lvState lvV j ++ ", %" ++ combEnd ++ " ]")
+            emit (r ("ts0" ++ show j) ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ p0 ++ " ], [ " ++ fromMaybe "undef" (lookup j (snd finalAcc)) ++ ", %" ++ combEnd ++ " ]")
           emit (r "jst" ++ " = shl i64 " ++ r "nv" ++ ", 3")
           emit ("br label %" ++ lb "tloop")
           block (lb "tloop")
