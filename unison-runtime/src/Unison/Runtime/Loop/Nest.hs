@@ -168,7 +168,7 @@ fuseNested descs exports =
       -- a parent with no segment (its length a hole) has no value
       DReduceLeaf {} -> hs !! lp
       DFoldLeaf {} -> hs !! lp
-      DSegScan _ _ _ _ x -> hs !! x
+      DSegScan _ _ _ _ _ _ xs -> any (hs !!) xs
     valid =
       length lps == 1
         && length arrays <= maxArrays
@@ -204,9 +204,9 @@ fuseNested descs exports =
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
       DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
       DReduceLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && length xs == k && k >= 1 && f < k && f <= i && length caps + 2 * k <= planArgs
-      DSegScan _ _ p caps x -> piFusable p && x < i && child !! x && length caps + 2 <= planArgs
+      DSegScan left _ p caps k g xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && g < k && g <= i && length caps + k + length xs <= planArgs && (left || (length xs == k && k <= 4))
       -- (a fold's loop is a slot at a time: no scan in scan's order under it)
-      DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
+      DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
       DFoldLeaf _ p caps k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i && length caps + k + length xs <= planArgs
     -- the user's arrays: the loop's arguments
     arrays =
@@ -231,14 +231,14 @@ fuseNested descs exports =
       DSegSlice _ size c _ -> [size, c]
       DReduceLeaf z _ caps _ _ _ -> z : caps
       DFoldLeaf z _ caps _ _ _ -> z : caps
-      DSegScan _ z _ caps _ -> z : caps
+      DSegScan _ z _ caps _ _ _ -> z : caps
     planOf = \case
       DPlan p _ _ -> Just p
       DFilter p _ _ -> Just p
       DFilterOf p _ _ _ -> Just p
       DReduceLeaf _ p _ _ _ _ -> Just p
       DFoldLeaf _ p _ _ _ _ -> Just p
-      DSegScan _ _ p _ _ -> Just p
+      DSegScan _ _ p _ _ _ _ -> Just p
       _ -> Nothing
     nodeWords d = ownWords d ++ maybe [] (map konst . piNums) (planOf d)
     konst w = W w (SConst w)
@@ -276,7 +276,7 @@ fuseNested descs exports =
       DBroadcast p c -> [9, int p, int c]
       DSegSlice a _ _ mp -> [10, int (argOf a), maybe 0 (int . (+ 1)) mp]
       DReduceLeaf _ p caps k f xs -> [11, int (length caps), int k, int f] ++ map int xs ++ [piId p]
-      DSegScan left _ p caps x -> [15, if left then 1 else 0, int (length caps), int x, piId p]
+      DSegScan left _ p caps k g xs -> [15, if left then 1 else 0, int (length caps), int k, int g, int (length xs)] ++ map int xs ++ [piId p]
       DFoldLeaf _ p caps k f xs -> [12, int (length caps), int k, int f, int (length xs)] ++ map int xs ++ [piId p]
     exportKey = \case
       ToScratch n _ m -> [1, int n, maybe 0 (const 1) m]
@@ -285,7 +285,11 @@ fuseNested descs exports =
       ToChildCount _ -> [4]
     -- the child nodes a reduction of x computes, in order
     depsOf xs = sort (nub (concatMap reach xs))
-    reach x = x : concatMap reach (childRefs (descs !! x))
+    reach x = x : concatMap reach (refs x)
+    -- (a scan's leaves are computed with its first)
+    refs x = case descs !! x of
+      d@(DSegScan _ _ _ _ _ g _) | g > 0 -> (x - g) : childRefs d
+      d -> childRefs d
     childRefs = \case
       DGather _ _ y -> [y]
       DPlan _ _ ys -> ys
@@ -294,7 +298,7 @@ fuseNested descs exports =
       DAlias y ms -> y : ms
       DFilterOf _ _ ys y -> y : ys
       DBroadcast _ c -> [c]
-      DSegScan _ _ _ _ y -> [y]
+      DSegScan _ _ _ _ _ _ ys -> ys
       _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
@@ -621,73 +625,101 @@ fuseNested descs exports =
               emit (t "ix" ++ " = add i64 " ++ lvSeg lv i ++ ", " ++ lvJ lv)
               emit (t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "ix")
               emit (me ++ " = load " ++ ty ++ ", ptr " ++ t "p" ++ ", align 8")
-            DSegScan left _ _ cs x -> do
-              let capsS = [kw i (1 + c) | c <- [0 .. length cs - 1]]
-                  z = kw i 0
-                  st0 = lvState lv i
-                  live l = t ("lv" ++ show l)
+            DSegScan _ _ _ _ _ g _ | g > 0 -> pure ()
+            DSegScan left _ _ cs k _ xs -> do
+              -- the scan's leaves, at i to i + k - 1: all here
+              let gs = [0 .. k - 1]
+                  capsS g = [kw (i + g) (1 + c) | c <- [0 .. length cs - 1]]
+                  z g = kw (i + g) 0
+                  st g = lvState lv (i + g)
+                  next g = lvNext lv (i + g)
+                  out g = val (i + g)
+                  tg x' g = t (x' ++ "_" ++ show g)
+                  -- the function, a leaf's plan each, of the running value
+                  -- (or a first value) and the next
+                  apply vec' tag as bs = forM gs \g -> planCall vec' (i + g) (lbl (tag ++ "_" ++ show g ++ "ok")) (t (tag ++ "_" ++ show g)) (capsS g) (as ++ bs)
+                  holey = [msk x | x <- xs, holes !! x]
               if left
                 then
                   if vec
                     then do
                       -- a slot at a time, in order
-                      (sEnd, out) <-
+                      (sEnd, outs) <-
                         foldlM'
                           ( \(sPrev, outPrev) l -> do
                               let tl x' = t (x' ++ show (l :: Int))
-                              emit (tl "x" ++ " = extractelement <8 x i64> " ++ val x ++ ", i64 " ++ show l)
-                              r <- planCall False i (lbl ("l" ++ show l ++ "ok")) (tl "c") capsS [sPrev, tl "x"]
-                              if holes !! x
-                                then do
-                                  emit (live l ++ " = extractelement <8 x i1> " ++ msk x ++ ", i64 " ++ show l)
-                                  emit (tl "s" ++ " = select i1 " ++ live l ++ ", i64 " ++ r ++ ", i64 " ++ sPrev)
-                                else emit (tl "s" ++ " = add i64 " ++ r ++ ", 0")
-                              emit (tl "o" ++ " = insertelement <8 x i64> " ++ outPrev ++ ", i64 " ++ tl "s" ++ ", i64 " ++ show l)
-                              pure (tl "s", tl "o")
+                              xl <- forM (zip [0 :: Int ..] xs) \(q, x) -> do
+                                emit (tl ("x" ++ show q ++ "_") ++ " = extractelement <8 x i64> " ++ val x ++ ", i64 " ++ show l)
+                                pure (tl ("x" ++ show q ++ "_"))
+                              rs <- apply False ("l" ++ show l) sPrev xl
+                              ss <- case holey of
+                                m0 : _ -> do
+                                  emit (tl "lv" ++ " = extractelement <8 x i1> " ++ m0 ++ ", i64 " ++ show l)
+                                  forM (zip3 gs rs sPrev) \(g, r, sp) -> do
+                                    emit (tl ("s" ++ show g ++ "_") ++ " = select i1 " ++ tl "lv" ++ ", i64 " ++ r ++ ", i64 " ++ sp)
+                                    pure (tl ("s" ++ show g ++ "_"))
+                                [] -> pure rs
+                              os <- forM (zip3 gs ss outPrev) \(g, s', op) -> do
+                                emit (tl ("o" ++ show g ++ "_") ++ " = insertelement <8 x i64> " ++ op ++ ", i64 " ++ s' ++ ", i64 " ++ show l)
+                                pure (tl ("o" ++ show g ++ "_"))
+                              pure (ss, os)
                           )
-                          (st0, "poison")
+                          (map st gs, map (const "poison") gs)
                           [0 .. 7]
-                      emit (me ++ " = add <8 x i64> " ++ out ++ ", zeroinitializer")
-                      emit (lvNext lv i ++ " = add i64 " ++ sEnd ++ ", 0")
+                      forM_ (zip3 gs sEnd outs) \(g, s', o) -> do
+                        emit (out g ++ " = add <8 x i64> " ++ o ++ ", zeroinitializer")
+                        emit (next g ++ " = add i64 " ++ s' ++ ", 0")
                     else do
-                      r <- planCall False i (lbl "ok") (t "c") capsS [st0, val x]
-                      if holes !! x
-                        then emit (lvNext lv i ++ " = select i1 " ++ msk x ++ ", i64 " ++ r ++ ", i64 " ++ st0)
-                        else emit (lvNext lv i ++ " = add i64 " ++ r ++ ", 0")
-                      emit (me ++ " = add i64 " ++ lvNext lv i ++ ", 0")
+                      rs <- apply False "c" (map st gs) (map val xs)
+                      forM_ (zip gs rs) \(g, r) -> do
+                        case holey of
+                          m0 : _ -> emit (next g ++ " = select i1 " ++ m0 ++ ", i64 " ++ r ++ ", i64 " ++ st g)
+                          [] -> emit (next g ++ " = add i64 " ++ r ++ ", 0")
+                        emit (out g ++ " = add i64 " ++ next g ++ ", 0")
                 else
                   if vec
                     then do
                       -- scan's order: a three-step tree within the eight,
                       -- then each with the running value; z in the holes
                       let v8 = "<8 x i64>"
-                          shuffle r a b ixs = emit (t r ++ " = shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show (q :: Int) | q <- ixs] ++ ">")
-                          call r a b = planCall True i (lbl (r ++ "ok")) (t r) capsS [a, b]
-                      splatG z (t "zs")
-                      if holes !! x
-                        then emit (t "p0" ++ " = select <8 x i1> " ++ msk x ++ ", " ++ v8 ++ " " ++ val x ++ ", " ++ v8 ++ " " ++ t "zs")
-                        else emit (t "p0" ++ " = add " ++ v8 ++ " " ++ val x ++ ", zeroinitializer")
-                      shuffle "a1" (t "p0") "poison" [0, 0, 2, 2, 4, 4, 6, 6]
-                      r1 <- call "r1" (t "a1") (t "p0")
-                      shuffle "p1" (t "p0") r1 [0, 9, 2, 11, 4, 13, 6, 15]
-                      shuffle "a2" (t "p1") "poison" [1, 1, 1, 1, 5, 5, 5, 5]
-                      r2 <- call "r2" (t "a2") (t "p1")
-                      shuffle "p2" (t "p1") r2 [0, 1, 10, 11, 4, 5, 14, 15]
-                      shuffle "a3" (t "p2") "poison" [3, 3, 3, 3, 3, 3, 3, 3]
-                      r3 <- call "r3" (t "a3") (t "p2")
-                      shuffle "p3" (t "p2") r3 [0, 1, 2, 3, 12, 13, 14, 15]
-                      splatG st0 (t "cs")
-                      o <- call "o" (t "cs") (t "p3")
-                      emit (me ++ " = add " ++ v8 ++ " " ++ o ++ ", zeroinitializer")
-                      emit (lvNext lv i ++ " = extractelement " ++ v8 ++ " " ++ o ++ ", i64 7")
+                          shuffle r a b ixs = forM gs \g -> do
+                            emit (tg r g ++ " = shufflevector " ++ v8 ++ " " ++ (a !! g) ++ ", " ++ v8 ++ " " ++ (if null b then "poison" else b !! g) ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show (q :: Int) | q <- ixs] ++ ">")
+                            pure (tg r g)
+                      p0 <- forM (zip gs xs) \(g, x) -> do
+                        case holey of
+                          m0 : _ -> do
+                            splatG (z g) (tg "zs" g)
+                            emit (tg "p0" g ++ " = select <8 x i1> " ++ m0 ++ ", " ++ v8 ++ " " ++ val x ++ ", " ++ v8 ++ " " ++ tg "zs" g)
+                          [] -> emit (tg "p0" g ++ " = add " ++ v8 ++ " " ++ val x ++ ", zeroinitializer")
+                        pure (tg "p0" g)
+                      a1 <- shuffle "a1" p0 [] [0, 0, 2, 2, 4, 4, 6, 6]
+                      r1 <- apply True "r1" a1 p0
+                      p1 <- shuffle "p1" p0 r1 [0, 9, 2, 11, 4, 13, 6, 15]
+                      a2 <- shuffle "a2" p1 [] [1, 1, 1, 1, 5, 5, 5, 5]
+                      r2 <- apply True "r2" a2 p1
+                      p2 <- shuffle "p2" p1 r2 [0, 1, 10, 11, 4, 5, 14, 15]
+                      a3 <- shuffle "a3" p2 [] [3, 3, 3, 3, 3, 3, 3, 3]
+                      r3 <- apply True "r3" a3 p2
+                      p3 <- shuffle "p3" p2 r3 [0, 1, 2, 3, 12, 13, 14, 15]
+                      cs' <- forM gs \g -> splatG (st g) (tg "cs" g) >> pure (tg "cs" g)
+                      os <- apply True "o" cs' p3
+                      forM_ (zip gs os) \(g, o) -> do
+                        emit (out g ++ " = add " ++ v8 ++ " " ++ o ++ ", zeroinitializer")
+                        emit (next g ++ " = extractelement " ++ v8 ++ " " ++ o ++ ", i64 7")
                     else do
-                      if holes !! x
-                        then emit (t "xz" ++ " = select i1 " ++ msk x ++ ", i64 " ++ val x ++ ", i64 " ++ z)
-                        else emit (t "xz" ++ " = add i64 " ++ val x ++ ", 0")
-                      r <- planCall False i (lbl "ok") (t "c") capsS [st0, t "xz"]
-                      emit (lvNext lv i ++ " = add i64 " ++ r ++ ", 0")
-                      emit (me ++ " = add i64 " ++ r ++ ", 0")
-              same x
+                      xz <- forM (zip gs xs) \(g, x) -> do
+                        case holey of
+                          m0 : _ -> emit (tg "xz" g ++ " = select i1 " ++ m0 ++ ", i64 " ++ val x ++ ", i64 " ++ z g)
+                          [] -> emit (tg "xz" g ++ " = add i64 " ++ val x ++ ", 0")
+                        pure (tg "xz" g)
+                      rs <- apply False "c" (map st gs) xz
+                      forM_ (zip gs rs) \(g, r) -> do
+                        emit (next g ++ " = add i64 " ++ r ++ ", 0")
+                        emit (out g ++ " = add i64 " ++ r ++ ", 0")
+              -- every leaf has the elements' holes
+              forM_ gs \g -> when (holes !! (i + g)) case holey of
+                m0 : _ -> emit (msk (i + g) ++ " = and " ++ mty ++ " " ++ m0 ++ ", " ++ m0)
+                [] -> pure ()
             DReduceLeaf {} -> pure ()
             DFoldLeaf {} -> pure ()
         -- a parent's segment slices, checked once: the whole segment

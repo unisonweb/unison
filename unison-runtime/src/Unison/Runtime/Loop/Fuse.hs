@@ -130,10 +130,14 @@ data Desc
     -- another), with its starting word and its plan, of the captured
     -- values and the leaves of two values (the child nodes given)
     DReduceLeaf W PlanInfo [W] Int Int [Int]
-  | -- | a child node scanned within each segment, from z, by a plan with
-    -- its captured values: from the left one slot at a time, skipping
-    -- holes (True: scanLeft), or in scan's order with z in the holes
-    DSegScan Bool W PlanInfo [W] Int
+  | -- | child nodes scanned within each segment: one word of the running
+    -- value (so many words, this the one of that index; the scan's leaves
+    -- one after another), with its starting word and its plan, of the
+    -- captured values, the running value's words and the words of the
+    -- elements (the child nodes given). From the left one slot at a time,
+    -- skipping holes (True: scanLeft), or in scan's order with z in the
+    -- holes (the elements then the running value's shape)
+    DSegScan Bool W PlanInfo [W] Int Int [Int]
   | -- | each segment folded from the left, skipping holes: one word of
     -- the accumulator (so many words, this the one of that index; the
     -- leaves of the fold's node, one after another), with its starting

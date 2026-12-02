@@ -986,6 +986,29 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
       P.fill out 0 childCap w
       pure (Just (one ((info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes (get t)) (Just tag) True) {idesc = Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))})))
     _ -> refuse
+  -- within segments, running values that are tuples: the fused nested
+  -- loop's (without it, the generic path's)
+  Scan z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
+    let xf = map iidx (leaves x)
+    unless (shape x == zsh) refuse
+    tf <- tupleFun encode f zsh
+    slots <- newSlots flds idx (length zs)
+    let descs =
+          [ Just \pos -> DSegScan False (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
+          | (g, (l, (zw, _))) <- zip [0 ..] (zip (tfLams tf) zs)
+          ]
+    pure (Just (childMulti zsh (iholes (get x)) slots (map (Just . snd) zs) descs))
+  ScanLeft z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
+    let xf = map iidx (leaves x)
+    ls <- lambdaShapedR [zsh, shape x] f >>= \case
+      Just (rsh, ls@(l0 : _)) | rsh == zsh, length ls == length zs, length (lamCaps l0) + length zs + length xf <= planArgs, not (any (planBits . lamPlan) ls) -> pure ls
+      _ -> refuse
+    slots <- newSlots flds idx (length zs)
+    let descs =
+          [ Just \pos -> DSegScan True (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
+          | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
+          ]
+    pure (Just (childMulti zsh (iholes (get x)) slots (map (Just . snd) zs) descs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     f64 <- case recognize f of
@@ -1001,7 +1024,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
           c_seg_scan_add f64 (arrOf out) (arrOf out) (arrOf (ctxLens ctx)) (i64 m) zw
           pure (BV out 0 xm)
     -- to the fused loop: the function's plan
-    desc <- lambda 2 f <&> fmap \l pos -> DSegScan False (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos (sl x))
+    desc <- lambda 2 f <&> fmap \l pos -> DSegScan False (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]
     pure (Just (one ((info0 pass (iholes (get x)) (Just ztag) True) {idesc = desc})))
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
@@ -1015,7 +1038,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
           r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf parents) 1 (arrOf out)
           when (r == 0) refuse
           pure (BV out 0 xm)
-    pure (Just (one ((info0 pass (iholes (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) (pos (sl x))})))
+    pure (Just (one ((info0 pass (iholes (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
   -- each segment reduced into a tuple of words: a block for each
   Reduce z f x | Just (zsh, zs) <- tupleOf z, zsh /= AWord -> do
     let xf = map iidx (leaves x)
@@ -1124,6 +1147,12 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
       Low shape' $
         [ if j == (0 :: Int) then (info0 pass True tag safe) {iidx = slot, idesc = desc} else sibling True tag safe slot desc
         | (j, (slot, (tag, desc))) <- zip [0 ..] (zip slots (zip tags descs))
+        ]
+    -- the leaves of a child node that only the fused loop computes
+    childMulti shape' holes slots tags descs =
+      Low shape' $
+        [ (info0 (\_ _ _ -> refuse) holes tag False) {iidx = slot, idesc = desc}
+        | (slot, (tag, desc)) <- zip slots (zip tags descs)
         ]
     nestedFold zw ztag f x = do
       let xf = map iidx (leaves x)

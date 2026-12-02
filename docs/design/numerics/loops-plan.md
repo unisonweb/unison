@@ -266,7 +266,9 @@ are superseded.
   Booleans, and its description by the positions of other leaves. `map`, `zipWith` and
   `filter` are one case for any shapes of arguments and result; a fold's, scan's or
   reduction's leaves are the words of its state. Same answers and the same speeds; the
-  tables are gone (`Blocks.hs` is some thirty lines shorter with it).
+  tables are gone. With it, `scan` and `scanLeft` of tuples within segments are the
+  fused nested loop's too (a segment scan's description is a leaf of several, as a
+  fold's is); without the JIT those two are the generic path's.
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -306,15 +308,15 @@ planner's three arguments, tuples, the rest of the child space under the JIT).
   arguments has them in its plan as constants, planned on every run, and under the JIT a
   loop compiled for each distinct value.
 - **Tuples wider than four words as the values of `reduce` and `scan`** (L6: two
-  values' words are a plan's eight arguments), and a `scan` of tuples within segments.
-  A root reduction of tuples under the JIT is one call for the whole space.
+  values' words are a plan's eight arguments). A root reduction of tuples under the JIT
+  is one call for the whole space. Scans of tuples within segments have no blocks in C:
+  without the JIT they are the generic path's.
 - **Anything boxed in an accumulator** (L6): `minIndex`'s `Optional`. And a lambda that
   takes a Boolean (a fold of Booleans, `not` of an element): the planner's arguments are
   words.
 - **Inside a child space** (L5). A walk with results both from the child space and
   from the root is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
-  a fold, and a `scanLeft` whose accumulator is a tuple, within segments, are in blocks
-  or generic. A long segment's reduction costs about twice a flat reduce (its trees are
+  a fold, within segments, is in blocks or generic. A long segment's reduction costs about twice a flat reduce (its trees are
   in memory). Short segments eight parents at once isn't built. Without the JIT a fold
   of segments into a tuple goes a parent at a time, and is the generic path's when the
   segments have holes.

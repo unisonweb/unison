@@ -1630,6 +1630,61 @@ scratch/main> update
           Right []
 ```
 
+## Scans of tuples within segments
+
+Within each window of an array (up to 300 long), running values that are tuples: `scanLeft`
+with a pair for its state, and `scan` over pairs in `scan`'s order, each then brought back
+up to its parent, with some slots filtered out. Against the models.
+
+``` unison :hide
+segTupleScans : Nat -> Boolean
+segTupleScans seed = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000) (List.range 0 700)
+  arr = nats xs
+  n = 50
+  len i = Nat.mod (i * 37 + seed) 300
+  keep x = Nat.neq (Nat.mod x 3) 0
+  i = Loop.range n
+  j = Loop.expand (Loop.map len i)
+  vs = Loop.read arr (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j)
+  run l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  window p = List.take (len p) (List.drop p xs)
+  ps = List.range 0 n
+  running z f ys = at2 (List.foldLeft (acc y -> match acc with (s, out) -> (f s y, out :+ f s y)) (z, []) ys)
+  -- scanLeft, its state a pair: a count and a mixed sum of the slots that pass
+  step = cases (k, s), x -> (k + 1, mix s x)
+  lefts = Loop.map (cases (k, s) -> mix k s) (Loop.scanLeft (0, 7) step (Loop.filter keep vs))
+  mlefts p = List.map (cases (k, s) -> mix k s) (running (0, 7) step (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] (window p)))
+  -- (a reduction has its starting value where a slot is a hole)
+  mleftsZ p = at2 (List.foldLeft (acc x -> match acc with (st, out) -> if keep x then (step st x, out :+ (match step st x with (k, s) -> mix k s)) else (st, out :+ 7)) ((0, 7), []) (window p))
+  -- scan over pairs, in scan's order
+  mixes = cases (a, b), (c, d) -> (mix a c, mix d b)
+  scans = Loop.map (cases (a, b) -> mix a b) (Loop.scan (7, 9) mixes (Loop.map (x -> (x, x + 1)) vs))
+  mscans p = List.map (cases (a, b) -> mix a b) (scanModel (7, 9) mixes (List.map (x -> (x, x + 1)) (window p)))
+  (run (Loop.fold 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
+    && (run (Loop.reduce 7 mix lefts) Universal.== List.map (p -> reduceModel 7 mix (mleftsZ p)) ps)
+    && (run (Loop.reduce 7 mix scans) Universal.== List.map (p -> reduceModel 7 mix (mscans p)) ps)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 3)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 3)
+          ⧩
+          Right []
+```
+
 ## Tuples in segments
 
 Within a child space: elements that are tuples, and folds of each segment into a tuple.
