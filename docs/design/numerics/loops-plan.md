@@ -567,10 +567,9 @@ deleted (2026-12-01), and the gaps that left were taken up on 2026-12-02 (Boolea
 planner's three arguments, tuples, the rest of the child space under the JIT).
 
 **Before a pull request:** the full transcripts proof (`scripts/proofs/transcripts.sh`)
-last passed at `b9ddfd435`, before the changes to the shared kernels (`vector.inc`), the
-JIT's pass pipeline for fused modules, plan.c's argument tables and the array lists.
-`numeric-loops`, `numeric-arrays` and `jit-tests` have been run in their modes at every
-commit since; nothing else has.
+last passed on 2026-12-02, at the commit that added `matrixMultiply`'s transcripts
+(the builtin changed the namespace's hashes and counts in 34 of them). Run it again
+after anything that touches code other transcripts run.
 
 **Not built:**
 
