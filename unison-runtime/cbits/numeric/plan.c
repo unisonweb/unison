@@ -876,6 +876,130 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
   return 1;
 }
 
+// reduce over values that are tuples of k words (each word from its own
+// array, from its offset), from z (k words), in numeric.md's order: eight
+// lanes, each sixteen vectors combined in a tree and then into the lanes,
+// the vectors left over in trees of eight, four, two and one, the lanes in
+// their fixed tree, and the last elements in order. The function is k
+// plans of (the first value's words, the second's), after the captured
+// values; plan g gives the result's word g, or is one of its arguments
+// (pass[g] >= 0). The result's words in res. 1, or 0 if a step refused.
+typedef struct {
+  const int64_t *const *plans;
+  void *const *scs;
+  const int64_t *pass;
+  int k;
+  const uint64_t *caps;
+  int ncaps;
+} tlam;
+
+static int tcombine(const tlam *T, const uint64_t *a, const uint64_t *b, uint64_t *out) {
+  uint64_t args[MAXARGS], r[MAXARGS];
+  for (int g = 0; g < T->k; g++) { args[g] = a[g]; args[T->k + g] = b[g]; }
+  for (int g = 0; g < T->k; g++) {
+    if (T->pass[g] >= 0) r[g] = args[T->pass[g]];
+    else if (!apply_words(T->plans[g], T->scs[g], T->caps, T->ncaps, args, 2 * T->k, &r[g])) return 0;
+  }
+  for (int g = 0; g < T->k; g++) out[g] = r[g];
+  return 1;
+}
+
+int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
+                                         const uint64_t *caps, int64_t ncaps, const uint64_t *z, const uint8_t *s0,
+                                         const uint8_t *s1, const uint8_t *s2, const uint8_t *s3,
+                                         const int64_t *offs, int64_t n, uint64_t *res) {
+  if (k < 1 || k > 4 || 2 * k + ncaps > MAXARGS) return 0;
+  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps}, *T = &T0;
+  const uint8_t *srcs[4] = {s0, s1, s2, s3};
+  const uint64_t *x[4];
+  for (int g = 0; g < k; g++) x[g] = (const uint64_t *)(srcs[g] + 8) + offs[g];
+  uint64_t acc[8][4], v[8][4], stack[5][8][4];
+  for (int l = 0; l < 8; l++)
+    for (int g = 0; g < k; g++) acc[l][g] = z[g];
+  int64_t nv = n / 8;
+  int sp = 0;
+  for (int64_t c = 0; c < nv; c++) {
+    for (int l = 0; l < 8; l++)
+      for (int g = 0; g < k; g++) v[l][g] = x[g][c * 8 + l];
+    int64_t cnt = (c & 15) + 1;
+    while ((cnt & 1) == 0) {
+      sp--;
+      for (int l = 0; l < 8; l++)
+        if (!tcombine(T, stack[sp][l], v[l], v[l])) return 0;
+      cnt >>= 1;
+    }
+    if ((c & 15) == 15) {
+      for (int l = 0; l < 8; l++)
+        if (!tcombine(T, acc[l], v[l], acc[l])) return 0;
+    } else {
+      memcpy(stack[sp++], v, sizeof v);
+    }
+  }
+  for (int d = 0; d < sp; d++)
+    for (int l = 0; l < 8; l++)
+      if (!tcombine(T, acc[l], stack[d][l], acc[l])) return 0;
+  uint64_t p04[4], p26[4], p15[4], p37[4], p0[4], p1[4], sres[4];
+  if (!(tcombine(T, acc[0], acc[4], p04) && tcombine(T, acc[2], acc[6], p26) && tcombine(T, acc[1], acc[5], p15) &&
+        tcombine(T, acc[3], acc[7], p37) && tcombine(T, p04, p26, p0) && tcombine(T, p15, p37, p1) &&
+        tcombine(T, p0, p1, sres)))
+    return 0;
+  for (int64_t i = nv * 8; i < n; i++) {
+    uint64_t e[4];
+    for (int g = 0; g < k; g++) e[g] = x[g][i];
+    if (!tcombine(T, sres, e, sres)) return 0;
+  }
+  for (int g = 0; g < k; g++) res[g] = sres[g];
+  return 1;
+}
+
+// scan over values that are tuples of k words, in numeric.md's order (as
+// unison_numeric_loop_scan_plan), from *carry (k words), which it leaves
+// as the last output: n elements of the sources into the destinations
+// (which may be the sources). 1, or 0 if a step refused.
+int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
+                                       const uint64_t *caps, int64_t ncaps, uint64_t *carry, const uint8_t *s0,
+                                       const uint8_t *s1, const uint8_t *s2, const uint8_t *s3,
+                                       const int64_t *soffs, uint8_t *d0, uint8_t *d1, uint8_t *d2, uint8_t *d3,
+                                       const int64_t *doffs, int64_t n) {
+  if (k < 1 || k > 4 || 2 * k + ncaps > MAXARGS) return 0;
+  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps}, *T = &T0;
+  const uint8_t *srcs[4] = {s0, s1, s2, s3};
+  uint8_t *dsts[4] = {d0, d1, d2, d3};
+  const uint64_t *x[4];
+  uint64_t *o[4];
+  for (int g = 0; g < k; g++) {
+    x[g] = (const uint64_t *)(srcs[g] + 8) + soffs[g];
+    o[g] = (uint64_t *)(dsts[g] + 8) + doffs[g];
+  }
+  uint64_t c[4], p[8][4];
+  for (int g = 0; g < k; g++) c[g] = carry[g];
+  int64_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    for (int l = 0; l < 8; l++)
+      for (int g = 0; g < k; g++) p[l][g] = x[g][i + l];
+    for (int l = 1; l < 8; l += 2)
+      if (!tcombine(T, p[l - 1], p[l], p[l])) return 0;
+    if (!(tcombine(T, p[1], p[2], p[2]) && tcombine(T, p[1], p[3], p[3]) && tcombine(T, p[5], p[6], p[6]) &&
+          tcombine(T, p[5], p[7], p[7])))
+      return 0;
+    for (int l = 4; l < 8; l++)
+      if (!tcombine(T, p[3], p[l], p[l])) return 0;
+    for (int l = 0; l < 8; l++) {
+      if (!tcombine(T, c, p[l], p[l])) return 0;
+      for (int g = 0; g < k; g++) o[g][i + l] = p[l][g];
+    }
+    for (int g = 0; g < k; g++) c[g] = p[7][g];
+  }
+  for (; i < n; i++) {
+    uint64_t e[4];
+    for (int g = 0; g < k; g++) e[g] = x[g][i];
+    if (!tcombine(T, c, e, c)) return 0;
+    for (int g = 0; g < k; g++) o[g][i] = c[g];
+  }
+  for (int g = 0; g < k; g++) carry[g] = c[g];
+  return 1;
+}
+
 // As unison_numeric_loop_fold, the elements' fields from src1 and src2
 // (nx of them, 1 or 2).
 int64_t unison_numeric_loop_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc,

@@ -1505,6 +1505,72 @@ there does, and writes nothing.
              (Left "Loop.read: array index out of bounds", true)
 ```
 
+## Tuples reduced and scanned
+
+`reduce` and `scan` over values that are tuples of numbers, in `numeric.md`'s orders (the
+models above, which combine whatever they are given): by a function that is neither
+associative nor commutative, so that every order gives a different answer; `fibsByMatrix`,
+a scan of 2 by 2 matrices; and each window of an array reduced as pairs. With some slots
+filtered out, at lengths on both sides of the vectors, the rounds and the blocks.
+
+``` unison :hide
+tupleSums : Nat -> Boolean
+tupleSums n = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 1000) (List.range 0 n)
+  arr = nats xs
+  src = Loop.fromArray arr 0 n
+  keep x = Nat.neq (Nat.mod x 3) 0
+  mixes = cases (a, b), (c, d) -> (mix a c, mix d b)
+  pairs = Loop.map (x -> (x, x + 1)) src
+  mpairs = List.map (x -> (x, x + 1)) xs
+  kept = Loop.map (x -> (x, x + 1)) (Loop.filter keep src)
+  mkept = List.map (x -> if keep x then (x, x + 1) else (7, 9)) xs
+  boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+  seconds l = boxed (Loop.map at2 l)
+  mfibs = List.map (cases (_, f, _, _) -> f) (scanModel (1, 0, 0, 1) matMul (List.map (_ -> (1, 1, 1, 0)) (List.range 0 n)))
+  (Loop.run (Loop.reduce (7, 9) mixes pairs) Universal.== reduceModel (7, 9) mixes mpairs)
+    && (Loop.run (Loop.reduce (7, 9) mixes kept) Universal.== reduceModel (7, 9) mixes mkept)
+    && (seconds (Loop.scan (7, 9) mixes pairs) Universal.== List.map at2 (scanModel (7, 9) mixes mpairs))
+    && (boxed (fibsByMatrix n) Universal.== mfibs)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad n -> if tupleSums n then bad else bad :+ n) [] (List.range 0 20 List.++ [127, 128, 129, 255, 256, 300, 4095, 4096, 4100])
+> try do Scope.run do
+    use Nat + *
+    -- each window of an array reduced as pairs
+    xs = List.map (i -> Nat.mod (i * 7919) 1000) (List.range 0 700)
+    arr = nats xs
+    n = 40
+    len i = Nat.mod (i * 37) 300
+    mixes = cases (a, b), (c, d) -> (mix a c, mix d b)
+    i = Loop.range n
+    j = Loop.expand (Loop.map len i)
+    vs = Loop.map (x -> (x, x + 1)) (Loop.read arr (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j))
+    got = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map (cases (a, b) -> mix a b) (Loop.reduce (7, 9) mixes vs))))
+    model = List.map (p -> match reduceModel (7, 9) mixes (List.map (x -> (x, x + 1)) (List.take (len p) (List.drop p xs))) with (a, b) -> mix a b) (List.range 0 n)
+    got Universal.== model
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad n -> if tupleSums n then bad else bad :+ n) [] (List.range 0 20 List.++ [127, 128, 129, 255, 256, 300, 4095, 4096, 4100])
+          ⧩
+          Right []
+
+    2 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Scans within long segments
 
 `scan` and `scanLeft` restart in each segment. Windows of an array up to 300 long, scanned
