@@ -422,11 +422,28 @@ are superseded.
   at n = 64, 200, 500, 1000, 2000: the fold by `Float.mulAdd` 0.08, 0.10, 0.12, 0.13,
   0.16 before and 0.09, 0.07, 0.07, 0.10, 0.12 now; `reduce (+) (zipWith (*))` 0.16,
   0.17, 0.21, 0.17, 0.21 before and 0.18, 0.15, 0.18, 0.17, 0.19 now (its stack in
-  memory is most of its cost, which strips don't touch; at 64, where there are no
-  strips, it is a tenth slower than it was and why isn't known). Left: at 1000 and up
-  a strip of `b` (a slot every n) is past the first level cache and a page a step;
-  that needs the inner index in blocks as well, a fold's accumulators kept between
-  them, or the strip copied together first. Threads aren't done.
+  memory is most of its cost, which strips don't touch). At 1000 and up a strip of
+  `b` (a slot every n) was still past the first level cache and a page a step: the
+  next entry.
+- **Long segments a stretch at a time** (2026-12-02; `Loop.Across`, `stretchSlots`).
+  Under strips, when the segments are 256 slots or longer, each strip is done 128
+  slots of the segments at a time: every row of the block through one stretch before
+  any goes on to the next, so the strip's part of a stretch (128 slots of sixteen
+  columns) is in the cache for all of them. A row's accumulators are kept between
+  its stretches in a buffer the driver gives the loop: a fold's word for each parent,
+  a reduction's eight (128 is a round of `reduce`, where its trees are whole; the
+  call's own copy is filled from the buffer and written back, since pointing the loop
+  at the buffer cost a third in the reduction's speed: the compiler then can't tell
+  what its stores touch). Each parent's order over its own slots is as it was. The
+  loop tells the driver the segments' length and what a row keeps when it finds the
+  rows' length. Stretches of 512 and 256 were faster below n = 1000 by a few percent
+  and slower at 2000; 128 is level. The product, ns a multiply-add, at n = 64, 100,
+  128, 200, 500, 1000, 2000: the fold by `Float.mulAdd` 0.088, 0.086, 0.074, 0.065,
+  0.068, 0.067, 0.068 (numpy's `einsum` 0.10 to 0.13; `a @ b`, Accelerate, 0.003 to
+  0.009); `reduce (+) (zipWith (*))` 0.19, 0.18, 0.18, 0.16, 0.16, 0.16, 0.16. The
+  reduction at 64 was 0.16 before strips and stretches, neither of which it takes at
+  that size: the loop's other paths cost it a fifth there, and why isn't known. Left:
+  the reduction's trees in memory, which is most of its cost; threads.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 
