@@ -557,6 +557,21 @@ are superseded.
     of two words over one 22 to 14, of six over five 45 to 28, a reduction of values
     of six words 80 to 38. Tried and not kept: the accumulator kept in the plans'
     tables between elements (the fold of two words 14 to 11, of six 28 to 31).
+- **Against the reference implementation** (2026-12-02). The tests compared the runtime
+  with the reference's examples (their results copied from it) and with models written for
+  them over lists, one for each operation, which share their author's reading of the
+  design. `numeric-loops.md`'s last section has the reference itself, under `ref` (its basis
+  as written, `MutablePrimitiveArray` for base's arrays, the depth a phantom of `ref.Loop`
+  where the reference indexes its slots by it), and 200 random pipelines built both ways
+  from one seed: a root of 0 to 300 slots or on both sides of the blocks, nodes of it, child
+  spaces (expands, broadcasts, a child zipped with an expand of its own, of its shape or
+  not), reductions and folds up to the root and the scalar, scalars spread back down, some
+  lambdas the generic path's and some capturing values. Every node's slots, holes
+  included, must agree, and the last nodes' writes, scatter, collects and a run of several
+  results together; where one side raises the other must. All agree. Checked by breaking
+  the reference: the lanes' tree in another order, `scanLeft`'s accumulator reset at a
+  hole, `index` a hole at a hole, `reduce` skipping holes, `broadcast` and `spread` filling
+  holes: each made seeds disagree. It adds about 13 s to the transcript without the JIT.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

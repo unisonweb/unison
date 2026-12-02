@@ -2,7 +2,8 @@
 
 Loops over packed arrays (`docs/design/numeric-loops.md`). Each example is one of the
 reference implementation's (`docs/design/numeric-loops.u`), with the result the reference
-gives, and a few more. The transcript is run with the JIT off and on, and the output must be
+gives, and a few more; the last section runs the reference itself, beside the runtime, on
+random pipelines. The transcript is run with the JIT off and on, and the output must be
 the same (`scripts/proofs/transcripts.sh`).
 
 This transcript uses only builtins, so it runs in an empty codebase.
@@ -3016,4 +3017,542 @@ short n = match try do Scope.run do
     81 | > try do Scope.run do
            ⧩
            Right (2, [5, 6])
+```
+
+## Against the reference implementation
+
+The reference implementation (`docs/design/numeric-loops.u`) itself, under `ref`: its basis,
+as written there, with `MutablePrimitiveArray` in place of base's boxed arrays and the few
+list functions it takes from base defined here. A loop is a thunk of its slots, each segment a
+function from an index to a value or a hole, so it is as plain as a definition can be and
+nothing like the runtime.
+
+``` unison :hide
+(Nat.<=) : Nat -> Nat -> Boolean
+(Nat.<=) a b = Nat.lteq a b
+
+(Nat.>=) : Nat -> Nat -> Boolean
+(Nat.>=) a b = Nat.gteq a b
+
+ref.flatMap : (a ->{g} [b]) -> [a] ->{g} [b]
+ref.flatMap f xs = List.foldLeft (acc x -> acc ++ f x) [] xs
+
+ref.somes : [Optional a] -> [a]
+ref.somes = List.foldLeft (acc -> cases
+  Some x -> acc :+ x
+  None -> acc) []
+
+ref.any : (a ->{g} Boolean) -> [a] ->{g} Boolean
+ref.any p = cases
+  [] -> false
+  x +: rest -> if p x then true else ref.any p rest
+
+ref.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
+ref.zipWith f xs ys =
+  go acc i = match (List.at i xs, List.at i ys) with
+    (Some x, Some y) -> go (acc :+ f x y) (i Nat.+ 1)
+    _ -> acc
+  go [] 0
+
+ref.slice : Nat -> Nat -> [a] -> [a]
+ref.slice lo hi xs = List.take (hi Nat.- lo) (List.drop lo xs)
+
+ref.replicate : Nat -> '{g} a ->{g} [a]
+ref.replicate n x = List.map (_ -> x()) (List.range 0 n)
+
+ref.map2 : (a ->{g} b ->{g} c) -> Optional a -> Optional b ->{g} Optional c
+ref.map2 f a b = match (a, b) with
+  (Some x, Some y) -> Some (f x y)
+  _ -> None
+
+ref.filter : (a ->{g} Boolean) -> Optional a ->{g} Optional a
+ref.filter p = cases
+  Some x | p x -> Some x
+  _ -> None
+
+ref.flatten : Optional (Optional a) -> Optional a
+ref.flatten = cases
+  Some o -> o
+  None -> None
+
+ref.getOrElse : a -> Optional a -> a
+ref.getOrElse z = cases
+  Some x -> x
+  None -> z
+
+ref.failure : Text ->{Exception} x
+ref.failure msg = Exception.raise (Failure (typeLink Text) msg (Any ()))
+
+-- One level of slots: n of them, each a value or a hole (None).
+type ref.Seg a = Seg Nat (Nat ->{Exception} Optional a)
+
+-- A loop's slots: Scalar is the one slot of the scalar space; More is the slots of a space
+-- one level shallower, each a segment of the deepest level, a hole there a parent hole. (The
+-- reference indexes Slots by the depth; here the depth is a phantom of Loop, the builtin
+-- Scalar and Nest, and the slots' depth is the nesting of More.)
+type ref.Slots a = Scalar (Optional a) | More (ref.Slots (ref.Seg a))
+
+type ref.Loop g d a = Loop ('{g, Exception} (ref.Slots a, ['{g, Exception} ()]))
+
+ref.Loop.eval : ref.Loop g d a ->{g, Exception} (ref.Slots a, ['{g, Exception} ()])
+ref.Loop.eval = cases ref.Loop.Loop l -> l()
+
+ref.Loop.lift : (ref.Slots a ->{g, Exception} ref.Slots b) -> ref.Loop g d a -> ref.Loop g e b
+ref.Loop.lift f l =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    (f s, ws)
+
+ref.Loop.lift2 : (ref.Slots a ->{g, Exception} ref.Slots b ->{g, Exception} ref.Slots x) -> ref.Loop g d a -> ref.Loop g e b -> ref.Loop g c x
+ref.Loop.lift2 f l m =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    (t, vs) = ref.Loop.eval m
+    (f s t, ws ++ vs)
+
+ref.Seg.toList : ref.Seg a ->{Exception} [Optional a]
+ref.Seg.toList = cases ref.Seg.Seg n f -> List.map f (List.range 0 n)
+
+ref.Seg.map : (Optional a ->{Exception} Optional b) -> ref.Seg a -> ref.Seg b
+ref.Seg.map f = cases ref.Seg.Seg n g -> ref.Seg.Seg n (i -> f (g i))
+
+ref.Seg.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> ref.Seg a -> ref.Seg b -> ref.Seg c
+ref.Seg.zipWith f s t = match (s, t) with
+  (ref.Seg.Seg n g, ref.Seg.Seg _ h) -> ref.Seg.Seg n (i -> f (g i) (h i))
+
+ref.Seg.size : ref.Seg a -> Nat
+ref.Seg.size = cases ref.Seg.Seg n _ -> n
+
+-- The slots, in path order.
+ref.Slots.toList : ref.Slots a ->{Exception} [Optional a]
+ref.Slots.toList = cases
+  ref.Slots.Scalar o -> [o]
+  ref.Slots.More n ->
+    ref.flatMap (cases
+      Some s -> ref.Seg.toList s
+      None -> []) (ref.Slots.toList n)
+
+ref.Slots.map : (Optional a ->{Exception} Optional b) -> ref.Slots a ->{Exception} ref.Slots b
+ref.Slots.map f = cases
+  ref.Slots.Scalar o -> ref.Slots.Scalar (f o)
+  ref.Slots.More n -> ref.Slots.More (ref.Slots.map (Optional.map (ref.Seg.map f)) n)
+
+ref.Slots.scalar : ref.Slots a ->{Exception} Optional a
+ref.Slots.scalar = cases
+  ref.Slots.Scalar o -> o
+  _ -> ref.failure "not a scalar"
+
+ref.Slots.parent : ref.Slots a ->{Exception} ref.Slots (ref.Seg a)
+ref.Slots.parent = cases
+  ref.Slots.More p -> p
+  _ -> ref.failure "no parent"
+
+ref.Slots.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> ref.Slots a -> ref.Slots b ->{Exception} ref.Slots c
+ref.Slots.zipWith f m n = match m with
+  ref.Slots.Scalar o -> ref.Slots.Scalar (f o (ref.Slots.scalar n))
+  ref.Slots.More p -> ref.Slots.More (ref.Slots.zipWith (ref.map2 (ref.Seg.zipWith f)) p (ref.Slots.parent n))
+
+ref.Slots.shape : ref.Slots a ->{Exception} [[Optional Nat]]
+ref.Slots.shape = cases
+  ref.Slots.Scalar _ -> []
+  ref.Slots.More p -> ref.Slots.shape p :+ List.map (Optional.map ref.Seg.size) (ref.Slots.toList p)
+
+ref.Slots.sameShape : ref.Slots a -> ref.Slots b ->{Exception} Boolean
+ref.Slots.sameShape m n = Universal.eq (ref.Slots.shape m) (ref.Slots.shape n)
+
+ref.Slots.depth : ref.Slots a -> Nat
+ref.Slots.depth = cases
+  ref.Slots.Scalar _ -> 0
+  ref.Slots.More p -> Nat.increment (ref.Slots.depth p)
+
+ref.Slots.mapSegments : (ref.Seg a ->{Exception} ref.Seg b) -> ref.Slots a ->{Exception} ref.Slots b
+ref.Slots.mapSegments f = cases
+  ref.Slots.Scalar o -> ref.Slots.Scalar (ref.flatten (List.at 0 (ref.Seg.toList (f (ref.Seg.Seg 1 (_ -> o))))))
+  ref.Slots.More p -> ref.Slots.More (ref.Slots.map (Optional.map f) p)
+
+ref.rangeSeg : Nat -> ref.Seg Nat
+ref.rangeSeg n = ref.Seg.Seg n (i -> if Nat.lt i n then Some i else None)
+
+ref.Loop.scalar : a -> ref.Loop g Scalar a
+ref.Loop.scalar x = ref.Loop.Loop do (ref.Slots.Scalar (Some x), [])
+
+ref.Loop.expand : ref.Loop g d Nat -> ref.Loop g (Nest d) Nat
+ref.Loop.expand = ref.Loop.lift (s -> ref.Slots.More (ref.Slots.map (Optional.map ref.rangeSeg) s))
+
+-- (the reference reads a frozen copy: here, a copy of the array as the run finds it)
+ref.Loop.read : MutablePrimitiveArray g a -> ref.Loop g d Nat -> ref.Loop g d a
+ref.Loop.read src =
+  ref.Loop.lift cases s ->
+    xs = MutablePrimitiveArray.thaw (MutablePrimitiveArray.freeze src)
+    ref.Slots.map (Optional.map (MutablePrimitiveArray.read xs)) s
+
+ref.Loop.map : (a -> b) -> ref.Loop g d a -> ref.Loop g d b
+ref.Loop.map f = ref.Loop.lift (ref.Slots.map (Optional.map f))
+
+ref.Loop.filter : (a -> Boolean) -> ref.Loop g d a -> ref.Loop g d a
+ref.Loop.filter keep = ref.Loop.lift (ref.Slots.map (ref.filter keep))
+
+ref.Loop.zipWith : (a -> b -> c) -> ref.Loop g d a -> ref.Loop g d b -> ref.Loop g d c
+ref.Loop.zipWith f =
+  ref.Loop.lift2 cases a, b ->
+    if ref.Slots.sameShape a b then ref.Slots.zipWith (ref.map2 f) a b
+    else ref.failure "zipWith: different spaces"
+
+ref.Loop.broadcast : ref.Loop g d a -> ref.Loop g (Nest d) b -> ref.Loop g (Nest d) a
+ref.Loop.broadcast =
+  ref.Loop.lift2 cases a, c ->
+    segs = ref.Slots.parent c
+    if ref.Slots.sameShape a segs then
+      spread x = Optional.map (ref.Seg.map (y -> ref.map2 (v _ -> v) x y))
+      ref.Slots.More (ref.Slots.zipWith spread a segs)
+    else ref.failure "broadcast: not a child of the first loop's space"
+
+ref.Loop.spread : ref.Loop g Scalar a -> ref.Loop g d b -> ref.Loop g d a
+ref.Loop.spread =
+  ref.Loop.lift2 cases v, t ->
+    x = ref.Slots.scalar v
+    ref.Slots.map (y -> ref.map2 (a _ -> a) x y) t
+
+ref.Loop.reduce : a -> (a -> a -> a) -> ref.Loop g (Nest d) a -> ref.Loop g d a
+ref.Loop.reduce z f =
+  ref.Loop.lift cases s ->
+    group seg = ref.reduceList z f (List.map (ref.getOrElse z) (ref.Seg.toList seg))
+    ref.Slots.map (Optional.map group) (ref.Slots.parent s)
+
+ref.Loop.fold : b -> (b -> a -> b) -> ref.Loop g (Nest d) a -> ref.Loop g d b
+ref.Loop.fold z f =
+  ref.Loop.lift cases s ->
+    fold seg = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None -> acc) z (ref.Seg.toList seg)
+    ref.Slots.map (Optional.map fold) (ref.Slots.parent s)
+
+ref.Loop.index : ref.Loop g d a -> ref.Loop g d Nat
+ref.Loop.index = ref.Loop.lift (ref.Slots.mapSegments (cases ref.Seg.Seg n _ -> ref.Seg.Seg n (i -> Some i)))
+
+ref.Loop.scan : a -> (a -> a -> a) -> ref.Loop g d a -> ref.Loop g d a
+ref.Loop.scan z f =
+  scanSeg : ref.Seg a ->{Exception} ref.Seg a
+  scanSeg s =
+    sums = ref.scanList z f (List.map (ref.getOrElse z) (ref.Seg.toList s))
+    match s with
+      ref.Seg.Seg k h -> ref.Seg.Seg k (j -> Optional.map (_ -> List.at! j sums) (h j))
+  ref.Loop.lift (ref.Slots.mapSegments scanSeg)
+
+ref.Loop.scanLeft : b -> (b -> a -> b) -> ref.Loop g d a -> ref.Loop g d b
+ref.Loop.scanLeft z f =
+  scanSeg : ref.Seg a ->{Exception} ref.Seg b
+  scanSeg s =
+    step = cases
+      (acc, out), Some x ->
+        acc' = f acc x
+        (acc', out :+ Some acc')
+      (acc, out), None -> (acc, out :+ None)
+    (_, outs) = List.foldLeft step (z, []) (ref.Seg.toList s)
+    ref.Seg.Seg (ref.Seg.size s) (j -> ref.flatten (List.at j outs))
+  ref.Loop.lift (ref.Slots.mapSegments scanSeg)
+
+ref.Loop.write : MutablePrimitiveArray g a -> Nat -> ref.Loop g d a -> ref.Loop g Scalar Nat
+ref.Loop.write dst off l =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    slots = ref.Slots.toList s
+    n = List.size slots
+    if Nat.lteq (ref.Slots.depth s) 1 && Nat.gt (off Nat.+ n) (MutablePrimitiveArray.size dst) then
+      ref.failure "write: out of bounds"
+    else
+      go i = cases
+        [] -> ()
+        o +: rest ->
+          match o with
+            Some x -> MutablePrimitiveArray.write dst (off Nat.+ i) x
+            None -> ()
+          go (Nat.increment i) rest
+      (ref.Slots.Scalar (Some n), ws :+ do go 0 slots)
+
+ref.Loop.scatterWith : (a ->{} b ->{} a) -> MutablePrimitiveArray g a -> ref.Loop g d Nat -> ref.Loop g d b -> ref.Loop g Scalar ()
+ref.Loop.scatterWith f dst idx vals =
+  ref.Loop.Loop do
+    (is, ws) = ref.Loop.eval idx
+    (vs, us) = ref.Loop.eval vals
+    if ref.Slots.sameShape is vs then
+      pairs = ref.somes (ref.Slots.toList (ref.Slots.zipWith (ref.map2 Tuple.pair) is vs))
+      if ref.any (cases (i, _) -> Nat.gteq i (MutablePrimitiveArray.size dst)) pairs then
+        ref.failure "scatterWith: out of bounds"
+      else
+        go ps = match ps with
+          [] -> ()
+          (i, v) +: rest ->
+            MutablePrimitiveArray.write dst i (f (MutablePrimitiveArray.read dst i) v)
+            go rest
+        (ref.Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
+    else ref.failure "scatterWith: different spaces"
+
+ref.Loop.collectBoxed : ref.Loop g d a -> ref.Loop g Scalar [a]
+ref.Loop.collectBoxed = ref.Loop.lift (s -> ref.Slots.Scalar (Some (ref.somes (ref.Slots.toList s))))
+
+ref.Loop.run : ref.Loop g Scalar r ->{g, Exception} r
+ref.Loop.run l =
+  (s, ws) = ref.Loop.eval l
+  go us = match us with
+    [] -> ()
+    w +: rest ->
+      w()
+      go rest
+  go ws
+  match ref.Slots.scalar s with
+    Some r -> r
+    None -> ref.failure "run: the result is a hole"
+
+ref.Loop.range : Nat -> ref.Loop g (Nest Scalar) Nat
+ref.Loop.range n = ref.Loop.expand (ref.Loop.scalar n)
+
+-- the slots of a loop, in path order
+ref.toSlots : ref.Loop g d a ->{g, Exception} [Optional a]
+ref.toSlots l =
+  (s, _) = ref.Loop.eval l
+  ref.Slots.toList s
+
+ref.reduceList : a -> (a -> a -> a) -> [a] -> a
+ref.reduceList z f xs =
+  use Nat * + / <= ==
+  n = List.size xs
+  lanes a b = ref.zipWith f a b
+  tree k i =
+    if k == 1 then ref.slice i (i + 8) xs
+    else lanes (tree (k / 2) i) (tree (k / 2) (i + 8 * (k / 2)))
+  rounds a i = if i + 128 <= n then rounds (lanes a (tree 16 i)) (i + 128) else (a, i)
+  stepDown = cases
+    (a, i), k -> if i + 8 * k <= n then (lanes a (tree k i), i + 8 * k) else (a, i)
+  (a, i) = List.foldLeft stepDown (rounds (ref.replicate 8 '(z)) 0) [8, 4, 2, 1]
+  at j = List.at! j a
+  s = f (f (f (at 0) (at 4)) (f (at 2) (at 6))) (f (f (at 1) (at 5)) (f (at 3) (at 7)))
+  List.foldLeft f s (List.drop i xs)
+
+ref.scanList : a -> (a -> a -> a) -> [a] -> [a]
+ref.scanList z f xs =
+  use Nat + - <= == >= mod
+  n = List.size xs
+  block p0 =
+    at p j = List.at! j p
+    lanes = List.range 0 8
+    p1 = List.map (j -> if mod j 2 == 1 then f (at p0 (j - 1)) (at p0 j) else at p0 j) lanes
+    p2 =
+      List.map
+        (j ->
+          if (j == 2) || (j == 3) then f (at p1 1) (at p1 j)
+          else if (j == 6) || (j == 7) then f (at p1 5) (at p1 j)
+          else at p1 j)
+        lanes
+    List.map (j -> if j >= 4 then f (at p2 3) (at p2 j) else at p2 j) lanes
+  serial c out rest =
+    match rest with
+      [] -> out
+      x +: t ->
+        c' = f c x
+        serial c' (out :+ c') t
+  go c i out =
+    if i + 8 <= n then
+      outs = List.map (f c) (block (ref.slice i (i + 8) xs))
+      go (List.at! 7 outs) (i + 8) (out ++ outs)
+    else serial c out (List.drop i xs)
+  go z 0 []
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+Random pipelines, each node built twice, by the runtime and by the reference, from the same
+seed: a root space (a range, at small lengths and on both sides of the runner's blocks), nodes
+of it, child spaces under it (expands of a root node's values, a broadcast of a root node),
+nodes of those, reductions and folds back up to the root and to the scalar, a scalar spread
+back down over either. Some lambdas call a function (the generic path), some capture values.
+Every node's slots, holes included, are compared, and the last root and child nodes' results:
+a write, a scatter, a collect, and a run of several results together. Where one side raises (a
+zip of two child spaces of different shapes) the other must too.
+
+``` unison :hide
+-- a node, both ways
+type Both g d = Both (builtin.Loop g d Nat) (ref.Loop g d Nat)
+
+bMap : (Nat -> Nat) -> Both g d -> Both g d
+bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
+
+bFilter : (Nat -> Boolean) -> Both g d -> Both g d
+bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
+
+bZip : (Nat -> Nat -> Nat) -> Both g d -> Both g d -> Both g d
+bZip f a b = match (a, b) with
+  (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
+
+bIndex : Both g d -> Both g d
+bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
+
+bScan : Both g d -> Both g d
+bScan = cases Both l r -> Both (builtin.Loop.scan 0 (Nat.+) l) (ref.Loop.scan 0 (Nat.+) r)
+
+bScanMix : Both g d -> Both g d
+bScanMix = cases Both l r -> Both (builtin.Loop.scan 7 mix l) (ref.Loop.scan 7 mix r)
+
+bScanLeft : (Nat -> Nat -> Nat) -> Both g d -> Both g d
+bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
+
+bGather : Nat -> MutablePrimitiveArray g Nat -> Both g d -> Both g d
+bGather k arr b = match bMap (i -> Nat.mod i k) b with
+  Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read arr r)
+
+bSpread : Both g Scalar -> Both g d -> Both g d
+bSpread v t = match (v, t) with
+  (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loop.spread r s)
+
+bExpand : Both g d -> Both g (Nest d)
+bExpand b = match bMap (x -> Nat.mod x 9) b with
+  Both l r -> Both (builtin.Loop.expand l) (ref.Loop.expand r)
+
+bBroadcast : Both g d -> Both g (Nest d) -> Both g (Nest d)
+bBroadcast p c = match (p, c) with
+  (Both l r, Both m s) -> Both (builtin.Loop.broadcast l m) (ref.Loop.broadcast r s)
+
+bReduce : Both g (Nest d) -> Both g d
+bReduce = cases Both l r -> Both (builtin.Loop.reduce 7 mix l) (ref.Loop.reduce 7 mix r)
+
+bSum : Both g (Nest d) -> Both g d
+bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce 0 (Nat.+) r)
+
+bFold : (Nat -> Nat -> Nat) -> Both g (Nest d) -> Both g d
+bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
+
+-- whether two outcomes agree: the same value, or both a failure (the messages differ)
+agree : Either Text a -> Either Text a -> Boolean
+agree a b = match (a, b) with
+  (Right x, Right y) -> x Universal.== y
+  (Left _, Left _) -> true
+  _ -> false
+
+-- a node's slots both ways
+sameSlots : Both g d ->{g} Boolean
+sameSlots = cases Both l r -> agree (try do toSlots l) (try do ref.toSlots r)
+
+-- the last root node's and child node's results both ways, each into arrays of its own
+sameResults k root child = match (root, child) with
+  (Both l r, Both m s) ->
+    use builtin.Loop zipWith
+    -- (a loop that raises has no slots to write)
+    size x = match try do List.size (ref.toSlots x) with
+      Right c -> c
+      Left _ -> 0
+    arrays _ = (nats (List.map (_ -> 5) (List.range 0 (size r))), nats (List.map (_ -> 5) (List.range 0 (size s))), nats (List.map (_ -> 0) (List.range 0 k)))
+    -- several results of one run: writes of both levels, a scatter, reductions
+    (d1, e1, h1) = arrays ()
+    together = try do
+      builtin.Loop.run (zipWith Tuple.pair
+        (zipWith Tuple.pair (builtin.Loop.write d1 0 l) (builtin.Loop.write e1 0 m))
+        (zipWith Tuple.pair
+          (zipWith Tuple.pair (builtin.Loop.reduce 7 mix l) (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.fold 1 mix m)))
+          (builtin.Loop.scatterWith (Nat.+) h1 (builtin.Loop.map (i -> Nat.mod i k) m) m)))
+    (d2, e2, h2) = arrays ()
+    refTogether = try do
+      ref.Loop.run (ref.Loop.zipWith Tuple.pair
+        (ref.Loop.zipWith Tuple.pair (ref.Loop.write d2 0 r) (ref.Loop.write e2 0 s))
+        (ref.Loop.zipWith Tuple.pair
+          (ref.Loop.zipWith Tuple.pair (ref.Loop.reduce 7 mix r) (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s)))
+          (ref.Loop.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
+    lists d e h = (MutablePrimitiveArray.toList d, MutablePrimitiveArray.toList e, MutablePrimitiveArray.toList h)
+    agree together refTogether
+      && (lists d1 e1 h1 Universal.== lists d2 e2 h2)
+      && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (try do ref.Loop.run (ref.Loop.collectBoxed s))
+      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.run (builtin.Loop.collect Nats.new l))) (try do ref.Loop.run (ref.Loop.collectBoxed r))
+
+-- filters that leave holes at any length (and those of the pipelines above, which call a
+-- function or keep everything below a bound)
+refFilters : [Nat -> Boolean]
+refFilters = filters List.++ [x -> Nat.neq (Nat.mod x 3) 1, x -> Nat.lt (Nat.mod (x Nat.* 7) 4) 2, x -> Nat.neq (Nat.mod x 2) 0]
+
+refLengths : [Nat]
+refLengths = [127, 128, 129, 1023, 1024, 1025, 4095, 4096, 4097]
+
+-- A random pipeline of the three depths from the seed, both ways: whether every node's
+-- slots and the last nodes' results agree.
+againstRef : Nat -> Boolean
+againstRef seed = Scope.run do
+  s0 = rnd (rnd (rnd (seed Nat.* 2654435761 Nat.+ 5000)))
+  n = match below s0 3 with
+    0 -> below (rnd s0) 20
+    1 -> below (rnd s0) 300
+    _ -> List.at! (below (rnd s0) (List.size refLengths)) refLengths
+  k = Nat.increment (below (rnd (rnd s0)) 500)
+  arr = nats (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
+  -- the nodes so far: scalars, roots, children
+  grow s steps ss rs cs =
+    if steps Nat.== 0 then (ss, rs, cs)
+    else
+      s1 = rnd s
+      s2 = rnd s1
+      s3 = rnd s2
+      c1 = below s2 1000
+      c2 = below s3 7
+      pick xs s = List.at! (below s (List.size xs)) xs
+      root s = pick rs s
+      kid s = pick cs s
+      next = match below s1 23 with
+        0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
+        1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
+        2 -> (ss, rs :+ bZip (pick zips s2) (root s3) (root (rnd s3)), cs)
+        3 -> (ss, rs :+ bScan (root s3), cs)
+        4 -> (ss, rs :+ bScanLeft (pick zips s2) (root s3), cs)
+        5 -> (ss, rs :+ bGather k arr (root s3), cs)
+        6 -> (ss, rs :+ bMap (x -> x Nat.* c2 Nat.+ c1) (bIndex (root s3)), cs)
+        7 -> (ss :+ bReduce (root s3), rs, cs)
+        8 -> (ss :+ bSum (root s3), rs, cs)
+        9 | Nat.gt (List.size ss) 0 -> (ss, rs :+ bZip (pick zips s2) (root s3) (bSpread (pick ss s2) (root s3)), cs)
+        10 | List.size cs Nat.< 3 -> (ss, rs, cs :+ bExpand (root s3))
+        _ | List.size cs Nat.== 0 -> (ss, rs, cs :+ bExpand (root s3))
+        11 -> (ss, rs, cs :+ bMap (pick maps s2) (kid s3))
+        12 -> (ss, rs, cs :+ bFilter (pick refFilters s2) (kid s3))
+        13 -> (ss, rs, cs :+ bZip (pick zips s2) (kid s3) (kid (rnd s3)))
+        14 -> (ss, rs, cs :+ bScanMix (kid s3))
+        15 -> (ss, rs, cs :+ bScanLeft (pick zips s2) (kid s3))
+        16 -> (ss, rs, cs :+ bGather k arr (kid s3))
+        17 -> (ss, rs, cs :+ bBroadcast (root s2) (kid s3))
+        18 -> (ss, rs, cs :+ bZip (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (kid s3) (bIndex (kid (rnd s3))))
+        19 -> (ss, rs :+ bReduce (kid s3), cs)
+        20 -> (ss, rs :+ bFold (pick zips s2) (kid s3), cs)
+        -- a child and a child space of its own: of the same shape or not
+        21 -> (ss, rs, cs :+ bZip (pick zips s2) (kid s3) (bExpand (root s2)))
+        _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
+        _ -> (ss, rs :+ bSum (kid s3), cs)
+      match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'
+  start = Both (builtin.Loop.expand (builtin.Loop.scalar n)) (ref.Loop.range n)
+  roots = [start, bFilter (List.at! (below (rnd (rnd s0)) (List.size refFilters)) refFilters) start]
+  (ss, rs, cs) = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 14)) [] roots []
+  child = match List.at (List.size cs Nat.- 1) cs with
+    Some c -> c
+    None -> bExpand (List.at! (List.size rs Nat.- 1) rs)
+  List.all sameSlots ss
+    && List.all sameSlots rs
+    && List.all sameSlots cs
+    && (match try do sameResults k (List.at! (List.size rs Nat.- 1) rs) child with
+          Right b -> b
+          Left _ -> false)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+The seeds whose pipelines the runtime and the reference disagree on: none.
+
+``` unison
+> try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 200)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 200)
+          ⧩
+          Right []
 ```
