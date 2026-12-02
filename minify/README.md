@@ -6,7 +6,7 @@ This package and these docs were built with Claude Fable 5.1, with minimal overs
 
 - `--verify` analyzes the written file again and checks that every reference survived. Releases and CI always use it.
 - CI's bundle check runs programs on a minified `unisonrt`, with the JIT off and on, on macOS arm64, macOS x86-64 and Linux arm64.
-- A minified `unison` gave the same output as the original on every transcript of the suite, on macOS arm64, macOS x86-64 and Linux arm64. That was checked by hand, not in CI (see [Results](#results)).
+- A minified `unison` gave the same output as the original on every transcript of the suite, on macOS arm64, macOS x86-64 and Linux arm64. That was checked by hand (see [Results](#results)). CI's macOS transcripts job now runs the `unison transcript` steps with a minified ucm, and the rest of the suite with a minified `transcripts` runner ([test.yaml](../.github/workflows/test.yaml)).
 
 A bug in minify can break a minified executable in ways these checks miss, so run a minified executable before relying on it.
 
@@ -110,8 +110,12 @@ relative timestamp.
 C code is never moved or removed. Dead bytes that do not fill a page stay
 in the file as zeros (about 4 MB for unison on macOS arm64, 2 MB of it in
 `__data`, which can only be cut into 12 pieces). A Mach-O output has one
-segment per run of dropped pages (about 90 for unison); dyld and lldb are
-fine with that, Apple's `dyld_info` tool is not. The extra `__TEXT` pieces
+segment per run of dropped pages (about 90 for unison). dyld and lldb were
+fine with that on the macOS versions tried; Apple's `dyld_info` tool is not.
+macOS 27's dyld requires the segments in file-offset order, which the
+default layout is not: there, use `--text-in-order`, which keeps them in
+address order (and so limits the holes to 11), or the executable does not
+load (`segment '__DATA_1' file offset out of order`). The extra `__TEXT` pieces
 are named `__TEXT_1` and so on, so the unwinder does not find unwind
 information for C code in them. An ELF output may have at most 73 program
 headers, the one page the kernel reads them from, so at most about 64 runs

@@ -106,6 +106,13 @@ jobs:
             whole="unison-runtime/$(cd unison-runtime && stack path --dist-dir)/build/unisonrt/unisonrt"
             ucm-bin/minify "$whole" -o ucm-bin/unisonrt-min --strip --verify
             mv ucm-bin/unisonrt-min ucm-bin/unisonrt
+            # macOS minifies ucm too, the largest executable in the bundle,
+            # from its build directory for the same reason.
+            if [[ ${{runner.os}} = 'macOS' ]]; then
+              whole="unison-cli-main/$(cd unison-cli-main && stack path --dist-dir)/build/unison/unison"
+              ucm-bin/minify "$whole" -o ucm-bin/unison-min --strip --verify
+              mv ucm-bin/unison-min ucm-bin/unison
+            fi
             rm ucm-bin/minify
           fi
 
