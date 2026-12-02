@@ -254,6 +254,19 @@ jobs:
       - name: set built binaries permissions
         run: chmod +x ${{env.ucm_local_bin}}/*
 
+      - name: minify ucm and the transcript runner
+        # The macOS release ships ucm minified (bundle-ucm.yaml). Run the
+        # transcripts with minified binaries too, so minify is exercised on
+        # every macOS transcripts run: ucm by the `unison transcript` steps,
+        # and the transcript runner by the suite it runs in-process.
+        if: runner.os == 'macOS'
+        run: |
+          for exe in unison transcripts; do
+            time "${{env.ucm_local_bin}}/minify" "${{env.ucm_local_bin}}/$exe" \
+              -o "${{env.ucm_local_bin}}/$exe-min" --strip --verify
+            mv "${{env.ucm_local_bin}}/$exe-min" "${{env.ucm_local_bin}}/$exe"
+          done
+
       - name: set git user info
         run: |
           git config --global user.name "GitHub Actions"

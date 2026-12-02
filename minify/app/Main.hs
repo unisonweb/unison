@@ -73,7 +73,7 @@ args =
     <*> option auto (long "top" <> value 25 <> showDefault <> metavar "N" <> help "How many packages to list in the report")
     <*> option auto (long "holes" <> value 200 <> showDefault <> metavar "N" <> help "At most this many runs of dead pages are dropped from the file (each adds a segment)")
     <*> optional (strOption (long "dump" <> metavar "NAME" <> help "Print the references of the definition with this decoded name and stop"))
-    <*> switch (long "text-in-order" <> help "Keep the segments in address order in the load commands, which limits the holes to 11 (the extra __TEXT pieces otherwise come after the data segments)")
+    <*> switch (long "text-in-order" <> help "Force the segments in address order in the load commands (automatic for inputs built with SDK 27 or later, whose dyld requires it), which limits the holes to 11 (the extra __TEXT pieces otherwise come after the data segments)")
     <*> switch (long "force" <> help "Write the output even after anomalies in the analysis")
     <*> switch (long "keep-haskell-exports" <> help "Keep Haskell definitions in the export trie (dlsym by name); by default only the other symbols stay exported")
     <*> switch (long "strip" <> help "Drop the symbol table and function starts from the output (the output then cannot be minified again)")

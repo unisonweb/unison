@@ -212,10 +212,12 @@ dyld allows one segment named `__TEXT` (the one holding the header), so the
 later pieces are `__TEXT_1`, `__TEXT_2` and so on, and `__DATA_1` for data.
 Its rebase and bind opcodes name a segment with a four-bit immediate, which
 would allow 16 segments in all, but only the data segments ever hold a
-pointer slot, so the extra `__TEXT` pieces are listed after the data
-segments in the load commands and the data segments keep small indices
-however many pieces `__TEXT` is cut into. dyld does not require the load
-commands to be in address order. The holes in the data segments are
+pointer slot, so for a binary built with an SDK older than 27 the extra
+`__TEXT` pieces are listed after the data segments in the load commands and
+the data segments keep small indices however many pieces `__TEXT` is cut
+into. SDK 27's dyld requires the load commands in address order for a binary
+built with SDK 27 or later, so there the pieces stay in address order and
+the holes share the 16-segment budget. The holes in the data segments are
 limited by the budget that remains; the largest are taken.
 
 Classification is by name: a symbol of the form `package_Module_name_kind`
