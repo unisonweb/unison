@@ -1691,6 +1691,87 @@ scratch/main> update
           Right []
 ```
 
+## Rows of parents in strips
+
+Parents that are taken together are often in rows: along a row what they read moves on a
+slot at a time, and at the next row it starts again (a matrix product's outputs, row by
+row). Then a block of them is done in strips, sixteen parents of each row before the next
+sixteen along, so that a strip's reads stay in the cache; a row whose length isn't a
+multiple of sixteen ends with its last sixteen. The order parents are done in changes no
+answer. That is for rows whose parents read more between them than the first level cache
+holds. Against a loop written out over `read`: rows shorter and longer than sixteen and
+not multiples of it, more parents than one block holds, collected and written (to a fresh
+array, and to the array the loop reads, which sees its old values throughout), a
+reduction of the results, and a read past the end in each row's last parent, which fails
+with nothing written.
+
+``` unison :hide
+stripsModel a b c len q =
+  use Nat + * /
+  go h t = if Nat.eq t len then h else
+    go (h * 31 + MutablePrimitiveArray.read a (q / c * len + t) * MutablePrimitiveArray.read b (t * c + Nat.mod q c)) (t + 1)
+  go 7 0
+
+stripsLoop a b r c len =
+  use Nat + * /
+  p = Loop.range (r * c)
+  k = Loop.expand (Loop.map (_ -> len) p)
+  as = Loop.read a (Loop.zipWith (s t -> s + t) (Loop.broadcast (Loop.map (q -> q / c * len) p) k) k)
+  bs = Loop.read b (Loop.zipWith (j t -> t * c + j) (Loop.broadcast (Loop.map (q -> Nat.mod q c) p) k) k)
+  Loop.fold 7 (h -> cases (x, y) -> h * 31 + x * y) (Loop.zipWith (x y -> (x, y)) as bs)
+
+strips : (Nat, Nat, Nat) -> Boolean
+strips = cases (r, c, len) -> Scope.run do
+  use Nat + * -
+  xa = List.map (i -> Nat.mod (i * 7919 + r) 1000 + 1) (List.range 0 (r * len))
+  xb = List.map (i -> Nat.mod (i * 104729 + c) 1000 + 1) (List.range 0 (len * c))
+  a = nats xa
+  b = nats xb
+  outs = List.range 0 (r * c)
+  model = List.map (stripsModel a b c len) outs
+  collected = MutablePrimitiveArray.toList (Loop.run (Loop.collect MutablePrimitiveArray.Nats.new (stripsLoop a b r c len)))
+  d = MutablePrimitiveArray.Nats.new (r * c)
+  written = Loop.run (Loop.write d 0 (stripsLoop a b r c len))
+  -- into the array it reads, which has room for the results after what is read
+  both = nats (xa List.++ List.map (_ -> 0) outs)
+  written2 = Loop.run (Loop.write both 0 (stripsLoop both b r c len))
+  reduced =
+    if Nat.lt (r * c) 3000 then Loop.run (Loop.reduce 7 mix (stripsLoop a b r c len)) Universal.== reduceModel 7 mix model
+    else true
+  -- b one slot short: the last parent of every row reads past its end
+  short = nats (List.take (len * c - 1) xb)
+  e = MutablePrimitiveArray.Nats.new (r * c)
+  failed = handle Loop.run (Loop.write e 0 (stripsLoop a short r c len)) with cases
+    { _ } -> false
+    { Exception.raise _ -> _ } -> true
+  (collected Universal.== model)
+    && (written Universal.== r * c)
+    && (MutablePrimitiveArray.toList d Universal.== model)
+    && (written2 Universal.== r * c)
+    && (List.take (r * c) (MutablePrimitiveArray.toList both) Universal.== model)
+    && reduced
+    && failed
+    && (MutablePrimitiveArray.toList e Universal.== List.map (_ -> 0) outs)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (3, 17, 1000), (40, 64, 9), (40, 64, 260), (7, 100, 170), (33, 40, 420), (5, 16400, 1), (5, 16401, 1), (9, 8200, 2), (2, 40000, 3)]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (3, 17, 1000), (40, 64, 9), (40, 64, 260), (7, 100, 170), (33, 40, 420), (5, 16400, 1), (5, 16401, 1), (9, 8200, 2), (2, 40000, 3)]
+          ⧩
+          Right []
+```
+
 ## Random nested pipelines
 
 The same, one level down: a random root pipeline, a child space under it (`expand` of

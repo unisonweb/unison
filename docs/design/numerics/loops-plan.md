@@ -396,8 +396,37 @@ are superseded.
   0.50, 0.65 on the other loop). numpy: `einsum('ik,kj->ij')` 0.10; `a @ b`
   (Accelerate) 0.004. What is left is not in the inner loop: every row of outputs
   sweeps all of `b` (the time grows with n), and the order of parents within a call is
-  fixed, so there is no blocking for the cache; a reduction's stack in memory costs
-  about as much again as its arithmetic.
+  fixed, so there is no blocking for the cache (see the next entry); a reduction's
+  stack in memory costs about as much again as its arithmetic.
+- **Rows of parents in strips** (2026-12-02; `Loop.Across.runAcross`). The parents the
+  loop above takes together are often in rows: along a row the first indices of what
+  they read go up by one or stay the same, and at the next row those that go up start
+  again (a matrix product's outputs). Taken in their own order, each row of outputs
+  sweeps all of `b`. A block is now done in strips: sixteen parents of each row of the
+  block before the next sixteen along, so a strip's part of `b` (sixteen columns)
+  stays in the cache for every row. A parent's result is its own, so the order
+  changes no answer; the loop refuses when it writes an array it also reads. The loop
+  finds the rows' length itself (a call with -3: the first parent at which a read's
+  first index stops going up by one, if those are back where they began), and only
+  when a row's parents read at least 16,384 slots between them (less is in the first
+  level cache in any order). A call still does only so many child slots: it says
+  where it stopped (-2: the block's words hold the strip and the row) and is called
+  again, and the block's results count when every strip is done. A row whose length
+  isn't a multiple of sixteen ends with its last sixteen parents, some for the second
+  time. A group that doesn't fit (lengths differ, a read not together) gives the
+  block back to be done in order. Results that are only copied out (a staged write,
+  a collect) now come in blocks of up to 65,536 parents (`acrossBlock`) under this
+  loop, of whole rows; otherwise the rows taken make the block a multiple of 128.
+  Found on the way: `copyMask` took a block's base to be a multiple of 64, which
+  whole rows aren't; it goes bit by bit then. The n by n product, ns a multiply-add,
+  at n = 64, 200, 500, 1000, 2000: the fold by `Float.mulAdd` 0.08, 0.10, 0.12, 0.13,
+  0.16 before and 0.09, 0.07, 0.07, 0.10, 0.12 now; `reduce (+) (zipWith (*))` 0.16,
+  0.17, 0.21, 0.17, 0.21 before and 0.18, 0.15, 0.18, 0.17, 0.19 now (its stack in
+  memory is most of its cost, which strips don't touch; at 64, where there are no
+  strips, it is a tenth slower than it was and why isn't known). Left: at 1000 and up
+  a strip of `b` (a slot every n) is past the first level cache and a page a step;
+  that needs the inner index in blocks as well, a fold's accumulators kept between
+  them, or the strip copied together first. Threads aren't done.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

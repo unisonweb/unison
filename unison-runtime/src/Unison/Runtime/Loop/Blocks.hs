@@ -46,6 +46,7 @@ module Unison.Runtime.Loop.Blocks
     preparedRecipe,
     Recipe (..),
     walkBlock,
+    acrossBlock,
     nestedBlock,
     copyWords,
     copyMask,
@@ -75,7 +76,7 @@ import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import Unison.Runtime.Loop.Across (Across (..), fuseAcross, probeAcross)
+import Unison.Runtime.Loop.Across (Across (..), fuseAcross, probeAcross, runAcross)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, ScanTupleLoop, Src (..), W (..), plain, foldLoop, fuse, fusedParts, runFoldLoop, runFused, runScanLoop, runScanTupleLoop, runTupleLoop, scanLoop, scanTupleLoop, tupleLoop)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.Nest (childRoom, fuseNested, nestedParts, runNested)
@@ -227,7 +228,10 @@ data Recipe = Recipe
     -- parents read ('Unison.Runtime.Loop.Across'): the loop kept for the
     -- shape is the first run's, which another run's analysis needn't
     -- agree with
-    rcEither :: Bool
+    rcEither :: Bool,
+    -- | the loop is the one that takes parents together, whose blocks
+    -- 'Unison.Runtime.Loop.Across.runAcross' runs
+    rcAcross :: Bool
   }
 
 -- | How results write: 'Staged', to be done after every node, or
@@ -434,14 +438,20 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               fmap (zsh,zs,) <$> tupleReduceLoop n f zsh zs descs (map (pos . iidx) (leavesOf x))
         _ -> pure Nothing
       twoLoops <- newIORef False
+      across <- newIORef False
+      -- results that are only copied out, block by block, can come in
+      -- blocks of any length: as many parents as
+      -- 'Unison.Runtime.Loop.Across.runAcross' has rows to take together
+      let copied = nested && null views && IS.null packed && all (\sk -> case nodeOp sk of Write {} -> True; Collect {} -> True; _ -> False) sinks
+          oblk = if copied then max 1 (min acrossBlock n) else blk
       fused <- case descsOf of
         Just descs | jit, any computes fnodes, isNothing rootTuple -> do
           -- what the results read: a block for each leaf
           scratchOut <- fmap concat . forM (filter ((/= 2) . depthOf) computed) $ \c ->
             forM (leavesOf c) \l -> do
-              v <- P.newPinnedUninit Nats blk
+              v <- P.newPinnedUninit Nats oblk
               -- (a reduction in rounds has z in its holes already)
-              mm <- if iholes l && isNothing (roundOf c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+              mm <- if iholes l && isNothing (roundOf c) then Just <$> P.newPinnedUninit Bits oblk else pure Nothing
               pure (c, iidx l, v, mm)
           -- of the child space: every child slot under a call's parents,
           -- its holes a word a slot (made a mask after the call)
@@ -480,7 +490,14 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                   AcrossReady f -> do
                     writeIORef twoLoops True
                     suits <- if n >= 8 then probeAcross f else pure False
-                    if suits then pure (Just (runNested f, nestedParts f)) else aParent
+                    if suits
+                      then do
+                        writeIORef across True
+                        -- (nothing kept per block: the blocks needn't be
+                        -- multiples of 128)
+                        r <- runAcross f (copied || null scratchOut && null childOut && null views && all retargeted sinks)
+                        pure (Just (r, nestedParts f))
+                      else aParent
               else fmap (\f -> (\base m -> (\ok -> if ok then m else -1) <$> runFused f base m, fusedParts f)) <$> fuse descs exports
           pure ((\(r, parts) -> (r, scratchOut, parts)) <$> loop)
         _ -> pure Nothing
@@ -539,9 +556,14 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Just (_, [], _) -> null views && all retargeted sinks
             _ -> False
           flat = nested && isNothing fused && not (or [child | (_, child, _) <- passes])
-          stride = if inPlace then inPlaceBlock else if flat then walkBlock else wb
       slices <- readIORef (fSlices flds)
       either' <- readIORef twoLoops
+      across' <- readIORef across
+      let stride
+            | inPlace = inPlaceBlock
+            | across', copied = acrossBlock
+            | flat = walkBlock
+            | otherwise = wb
       -- (the loops kept by shape store words: not for results of Booleans)
       let boolSink = any (\sk -> any (any ibits . leavesOf) (children (nodeOp sk))) sinks
       let lenIds = [nodeId s | Node _ (Expand s) <- roots, depthOf s == 0]
@@ -550,7 +572,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               | null views,
                 IS.null packed,
                 not boolSink ->
-                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices] either')
+                  let rc direct = Just (Recipe nested fp arrs (map wSrc srcs) (map wVal srcs) direct [isJust mm | (_, _, _, mm) <- outs] lenIds [(i, wSrc w) | (i, w) <- slices] either' across')
                       -- (each a node of one leaf)
                       stores cs = map (\(c, _, _, _) -> key c) outs == map key cs && all ((== 1) . length . leavesOf) cs
                    in case nodeOp sk of
@@ -2192,6 +2214,12 @@ foldFields e c bvs m = case bvs of
 walkBlock :: Int
 walkBlock = 4096
 
+-- | The parents in a block of a walk whose loop takes them together and
+-- whose results are only copied out: enough rows for the strips of
+-- 'Unison.Runtime.Loop.Across.runAcross' to be worth their while.
+acrossBlock :: Int
+acrossBlock = 65536
+
 -- | The slots a fused loop that writes in place does in one call: about
 -- 30 microseconds of work, which is as long as the unsafe foreign call
 -- should hold off the collector.
@@ -2234,11 +2262,17 @@ copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao k
 maskedCopy :: MPrimArr -> Int -> MPrimArr -> MPrimArr -> Int -> IO ()
 maskedCopy dst o src mask n = c_masked_copy (arrOf dst) (i64 o) (arrOf src) 0 (arrOf mask) (i64 n)
 
--- | The block's mask into a space-long mask at base (a multiple of 64).
+-- | The block's mask into a space-long mask at base: by words when the
+-- base is a multiple of 64 (as a block's is, but for one of
+-- 'Unison.Runtime.Loop.Across.runAcross', whose blocks are whole rows of
+-- parents), else bit by bit.
 copyMask :: MPrimArr -> Int -> Maybe MPrimArr -> Int -> IO ()
-copyMask sm base mk m = forM_ [0 .. (m - 1) `div` 64] \w -> do
-  x <- maybe (pure maxBound) (\a -> P.readWord a w) mk
-  P.writeWord sm (base `div` 64 + w) x
+copyMask sm base mk m
+  | base `mod` 64 == 0 = forM_ [0 .. (m - 1) `div` 64] \w -> do
+      x <- maybe (pure maxBound) (\a -> P.readWord a w) mk
+      P.writeWord sm (base `div` 64 + w) x
+  | Just a <- mk = c_mask_put (arrOf sm) (i64 base) (arrOf a) (i64 m)
+  | otherwise = forM_ [0, childCap .. m - 1] \q -> c_mask_put (arrOf sm) (i64 (base + q)) (maskOf Nothing) (i64 (min childCap (m - q)))
 
 sameTag :: Closure -> Closure -> Bool
 sameTag a b = isJust (unboxedTag a) && unboxedTag a == unboxedTag b

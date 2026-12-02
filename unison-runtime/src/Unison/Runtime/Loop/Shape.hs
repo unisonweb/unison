@@ -44,6 +44,7 @@ import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Blocks (Recipe (..))
 import Unison.Runtime.Loop.Fuse (Src (..), bindFused, runFused)
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.Across (runAcross)
 import Unison.Runtime.Loop.Nest (bindNested, runNested)
 import Unison.Runtime.MCode (CombIx, GCombInfo (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
@@ -78,7 +79,10 @@ data Entry = Entry
     -- | for each node the loop stores, whether it has holes
     eMasks :: [Bool],
     eLens :: [Int],
-    eSlices :: [(Int, Src)]
+    eSlices :: [(Int, Src)],
+    -- | the loop takes parents together
+    -- ('Unison.Runtime.Loop.Across.runAcross')
+    eAcross :: Bool
   }
 
 -- | A shape: the operations and how they are joined, as numbers, and the
@@ -339,7 +343,12 @@ data Outcome = Value Val | Collected MPrimArr Int
 
 run :: Entry -> Node Val -> Bound -> IO (Maybe Outcome)
 run e root (Bound n arrays table) = do
-  let wb = if eNested e then Blocks.nestedBlock else Blocks.walkBlock
+  let wb
+        | eNested e, eAcross e, copied = Blocks.acrossBlock
+        | eNested e = Blocks.nestedBlock
+        | otherwise = Blocks.walkBlock
+      -- (results only copied out, which come in blocks of any length)
+      copied = case nodeOp root of Write {} -> True; Collect {} -> True; _ -> False
       blk = max 1 (min wb n)
       stride = if eDirect e then Blocks.inPlaceBlock else wb
   -- the scratch the loop stores into, a block and its mask for each node
@@ -360,7 +369,9 @@ run e root (Bound n arrays table) = do
       table' = map fill (zip (eTable e) table)
   loop <-
     if eNested e
-      then runNested <$> bindNested (eFun e) arrays table'
+      then
+        bindNested (eFun e) arrays table' >>= \f ->
+          if eAcross e then runAcross f (eDirect e || copied) else pure (runNested f)
       else (\f base m -> (\ok -> if ok then m else -1) <$> runFused f base m) <$> bindFused (eFun e) arrays table'
   let blocks each base
         | base >= n = pure True
@@ -469,6 +480,7 @@ store root rc
                   <*> pure (rcMasks rc)
                   <*> traverse at (rcLens rc)
                   <*> traverse (\(i, s) -> (,) <$> at i <*> src s) (rcSlices rc)
+                  <*> pure (rcAcross rc)
           case entry of
             Nothing -> pure ()
             Just e -> do

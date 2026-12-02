@@ -27,9 +27,11 @@ module Unison.Runtime.Loop.Across
   ( Across (..),
     fuseAcross,
     probeAcross,
+    runAcross,
   )
 where
 
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intercalate, nub, nubBy)
 import Data.Maybe (fromMaybe)
@@ -55,6 +57,74 @@ data Across = NotAcross | AcrossPending | AcrossReady Nested
 probeAcross :: Nested -> IO Bool
 probeAcross f = (== 1) <$> runNested f 0 (-1)
 
+-- | The loop over a block of parents (from a base, so many: the number it
+-- did, or -1), in the order that keeps what the parents read in the
+-- cache.
+--
+-- The parents often lie in rows (a matrix product's outputs do): the
+-- first indices of what they read go up by one along a row, or stay the
+-- same, and start again at the next row. Taken in their own order, each
+-- row of parents reads the whole of the other array. So a block is taken
+-- in strips instead: sixteen parents of a row, then the sixteen under them
+-- in the next row, and so on down the block, and only then the next
+-- sixteen along. A strip reads the same slots for every row, which stay
+-- in the cache. Each parent's result is its own, so the order the parents
+-- are done in changes nothing (the loop refuses to take them so when it
+-- writes an array it also reads).
+--
+-- The loop finds the rows' length itself, from the first parents of the
+-- run (and finds none when a row's parents read too little for the order
+-- to matter). A call of the loop does only so many child slots, as ever, and
+-- says where it stopped: the block's results count once every strip is
+-- done. The last strip of a row whose length isn't a multiple of sixteen
+-- is its last sixteen parents, some for the second time.
+--
+-- A block's length is the caller's; when the caller needs the number done
+-- to be a multiple of 128 (a reduction or a scan of the results goes by
+-- such blocks) the rows taken are fewer, to make it so.
+runAcross :: Nested -> Bool -> IO (Int -> Int -> IO Int)
+runAcross f free = do
+  -- the rows' length (0: none; -1: not looked for yet) and a parent that
+  -- starts a row
+  rowLen <- newIORef (-1 :: Int)
+  rowAt <- newIORef (0 :: Int)
+  ctl <- mallocForeignPtrArray 5
+  let ask ws m = withForeignPtr ctl \c -> do
+        pokeArray c (map fromIntegral ws :: [Int64])
+        runNested f (fromIntegral (ptrToWordPtr c)) m
+      strips base rows r = do
+        let go =
+              ask' >>= \case
+                0 -> go
+                1 -> pure (rows * r)
+                -2 -> writeIORef rowLen 0 >> runNested f base (rows * r)
+                _ -> pure (-1)
+            -- (the loop keeps its place in the block's words)
+            ask' = withForeignPtr ctl \c -> runNested f (fromIntegral (ptrToWordPtr c)) (-2)
+        withForeignPtr ctl \c -> pokeArray c (map fromIntegral [base, r, rows, 0, 0] :: [Int64])
+        go
+  pure \base m -> do
+    r0 <- readIORef rowLen
+    r <-
+      if r0 >= 0 || m < 32
+        then pure r0
+        else do
+          found <- ask [base, min m 65536] (-3)
+          let r' = if found >= 16 then found else 0
+          writeIORef rowLen r'
+          writeIORef rowAt base
+          pure r'
+    at <- readIORef rowAt
+    let rows0 = if r > 0 then m `div` r else 0
+        -- so that the number done is a multiple of 128, or all of them
+        unit = 128 `div` gcd r 128
+        rows
+          | free || rows0 * r == m = rows0
+          | otherwise = rows0 - rows0 `mod` unit
+    if r > 0 && rows >= 2 && (base - at) `mod` r == 0
+      then strips base rows r
+      else runNested f base m
+
 -- | Which copy of the nodes: for eight parents (a vector) or one; the
 -- group it is in, which names the loop over the segments (thirty-two
 -- parents are four copies in one group, so that four accumulators are in
@@ -70,15 +140,23 @@ data Md = Md {vecM :: Bool, fastM :: Bool, ctl :: String, pre :: String, lane0 :
 mW :: [Md]
 mW = [Md True True "w" ("w" ++ show u) (8 * u) | u <- [0 .. wide - 1]]
 
+-- | The child slots under a row of parents from which a block is taken
+-- in strips ('runAcross'): the first level cache's worth of words.
+stripSlots :: Int
+stripSlots = 16384
+
 -- | How many vectors of eight parents a wide group is.
 wide :: Int
 wide = 2
 
-mU, mV, mS, mQ :: Md
+mU, mV, mS, mQ, mY :: Md
 mU = Md True True "u" "u" 0
 mV = Md True False "v" "v" 0
 mS = Md False False "s" "s" 0
 mQ = Md True False "q" "q" 0
+
+-- | One parent, to find the rows' length.
+mY = Md False False "y" "y" 0
 
 fuseAcross :: [Desc] -> [Export] -> IO Across
 fuseAcross descs exports
@@ -370,7 +448,8 @@ fuseAcross descs exports
             ( concat [fst (planIR (piPlan p) "x") | (_, p) <- planNodes]
                 ++ [ "declare <8 x i64> @llvm.masked.gather.v8i64.v8p0(<8 x ptr>, i32, <8 x i1>, <8 x i64>)",
                      "declare i1 @llvm.vector.reduce.and.v8i1(<8 x i1>)",
-                     "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)"
+                     "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)",
+                     "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)"
                    ]
             )
         planFns = concat [snd (planIR (piPlan p) (fnName sym i)) | (i, p) <- planNodes]
@@ -756,9 +835,10 @@ fuseAcross descs exports
         -- eight) %<p>vss that in every lane
         slotsOf md =
           let p = pre md
-           in ( if ctl md == "q"
-                  then ["  %" ++ p ++ "vs = add i64 %base, 0"]
-                  else ["  %" ++ p ++ "vs0 = add i64 %base, %i", "  %" ++ p ++ "vs = add i64 %" ++ p ++ "vs0, " ++ show (lane0 md)]
+           in ( case ctl md of
+                  "q" -> ["  %" ++ p ++ "vs = add i64 %base0, 0"]
+                  "y" -> ["  %" ++ p ++ "vs = add i64 %ybase, %yp"]
+                  _ -> ["  %" ++ p ++ "vs0 = add i64 %base, %i", "  %" ++ p ++ "vs = add i64 %" ++ p ++ "vs0, " ++ show (lane0 md)]
               )
                 ++ (if isVec md then splat ("%" ++ p ++ "vs") ("%" ++ p ++ "vss") else [])
         -- a group's nodes before the segments, and the segments' length
@@ -872,6 +952,82 @@ fuseAcross descs exports
                      "  ret i64 0"
                    ]
 
+        -- whether a block's parents can be taken in strips: every read
+        -- has a first index that is a group's, and nothing the loop
+        -- writes is read
+        tileable =
+          fastOk
+            && not (null together)
+            && and [not (P.sameMPrimArr a b) | ToArray _ a _ <- exports, b <- [x | DSlice x _ <- descs] ++ [x | DGather x _ _ <- descs] ++ [x | DSegSlice x _ _ _ <- descs]]
+        -- the rows' length: the parents from the first (of the block at
+        -- %base0: its base, and how many to look at) whose reads' first
+        -- indices each go up by one a parent or stay the same; a row's
+        -- length if those that go up are back where they began at the
+        -- parent after, else 0
+        period
+          | not tileable = ["  ret i64 0"]
+          | otherwise =
+              let rd = zip [0 :: Int ..] together
+                  phis (j, _) =
+                    [ "  %yf" ++ show j ++ " = phi i64 [ 0, %period ], [ %yf" ++ show j ++ "n, %ynext ]",
+                      "  %yk" ++ show j ++ " = phi i64 [ 0, %period ], [ %yk" ++ show j ++ "n, %ynext ]"
+                    ]
+                  chk (j, i) =
+                    let x = show j
+                        b = "%yb" ++ show i
+                     in [ "  %yd" ++ x ++ " = sub i64 " ++ b ++ ", %yf" ++ x,
+                          "  %yf" ++ x ++ "n = select i1 %yis0, i64 " ++ b ++ ", i64 %yf" ++ x,
+                          "  %yk" ++ x ++ "n = select i1 %yis1, i64 %yd" ++ x ++ ", i64 %yk" ++ x,
+                          "  %ye" ++ x ++ " = mul i64 %yk" ++ x ++ "n, %yp",
+                          "  %yo" ++ x ++ " = icmp eq i64 %yd" ++ x ++ ", %ye" ++ x,
+                          "  %ys" ++ x ++ " = icmp ult i64 %yk" ++ x ++ "n, 2",
+                          "  %yg" ++ x ++ " = and i1 %yo" ++ x ++ ", %ys" ++ x,
+                          "  %yz" ++ x ++ " = icmp eq i64 %yd" ++ x ++ ", 0",
+                          "  %yc" ++ x ++ " = icmp eq i64 %yk" ++ x ++ "n, 0",
+                          "  %yr" ++ x ++ " = or i1 %yz" ++ x ++ ", %yc" ++ x
+                        ]
+                  allOf' nm name = foldl (\(prev, ls) (j, _) -> let r = "%" ++ name ++ show j in (r, ls ++ ["  " ++ r ++ " = and i1 " ++ prev ++ ", %" ++ nm ++ show j])) ("true", []) rd
+                  goes = allOf' "yg" "yga"
+                  back = allOf' "yr" "yra"
+               in [ "  %ycb = inttoptr i64 %base0 to ptr",
+                    "  %ybase = load i64, ptr %ycb",
+                    "  %ylp = getelementptr i64, ptr %ycb, i64 1",
+                    "  %ylim = load i64, ptr %ylp",
+                    "  br label %yloop",
+                    "yloop:",
+                    "  %yp = phi i64 [ 0, %period ], [ %yp1, %ynext ]"
+                  ]
+                    ++ concatMap phis rd
+                    ++ [ "  %yend = icmp sge i64 %yp, %ylim",
+                         "  br i1 %yend, label %ynone, label %ybody",
+                         "ybody:"
+                       ]
+                    ++ before [mY]
+                    ++ setups [mY]
+                    ++ [ "  %yis0 = icmp eq i64 %yp, 0",
+                         "  %yis1 = icmp eq i64 %yp, 1"
+                       ]
+                    ++ concatMap chk rd
+                    ++ snd goes
+                    ++ snd back
+                    ++ [ "  %ygo = or i1 %yis0, " ++ fst goes,
+                         "  br i1 %ygo, label %ynext, label %ybreak",
+                         "ynext:",
+                         "  %yp1 = add i64 %yp, 1",
+                         "  br label %yloop",
+                         "ybreak:",
+                         -- (what a row's parents read in all is at least
+                         -- so many slots: less is in the first level
+                         -- cache whatever the order)
+                         "  %yfoot = mul i64 %yp, %ylen",
+                         "  %ybig = icmp uge i64 %yfoot, " ++ show stripSlots,
+                         "  %yper = and i1 " ++ fst back ++ ", %ybig",
+                         "  %yres = select i1 %yper, i64 %yp, i64 0",
+                         "  ret i64 %yres",
+                         "ynone:",
+                         "  ret i64 0"
+                       ]
+
         hoisted =
           concat
             [ concat
@@ -907,55 +1063,119 @@ fuseAcross descs exports
               ]
 
         mainFn =
-          [ "define i64 @" ++ sym ++ "(" ++ intercalate ", " ["ptr %a" ++ show j | j <- [0 .. maxArrays - 1]] ++ ", ptr noalias readonly %k, i64 %base, i64 %m) {",
+          [ "define i64 @" ++ sym ++ "(" ++ intercalate ", " ["ptr %a" ++ show j | j <- [0 .. maxArrays - 1]] ++ ", ptr noalias readonly %k, i64 %base0, i64 %m) {",
             "entry:"
           ]
             ++ allocas
             ++ ["  %d" ++ show j ++ " = getelementptr i8, ptr %a" ++ show j ++ ", i64 8" | j <- [0 .. maxArrays - 1]]
             ++ hoisted
-            ++ [ "  %isprobe = icmp eq i64 %m, -1",
-                 "  br i1 %isprobe, label %probe, label %ploop",
+            -- what is asked: the probe (-1), a block in strips (-2: its
+            -- words are at %base0), the rows' length (-3), or so many
+            -- parents from the base in their order
+            ++ [ "  switch i64 %m, label %plain [ i64 -1, label %probe i64 -2, label %tin i64 -3, label %period ]",
                  "probe:"
                ]
             ++ probe
-            ++ [ "ploop:",
-                 "  %i = phi i64 [ 0, %entry ], [ %iw, %wdone ], [ %iu, %udone ], [ %iv, %vdone ], [ %is, %sdone ]",
-                 "  %used = phi i64 [ 0, %entry ], [ %usedw, %wdone ], [ %usedu, %udone ], [ %usedv, %vdone ], [ %useds, %sdone ]",
-                 "  %pend = icmp sge i64 %i, %m",
+            ++ ["period:"]
+            ++ period
+            -- a block in strips: its base, its rows' length, how many
+            -- rows, and where the call before stopped (a strip's first
+            -- parent in a row, and the row)
+            ++ [ "tin:",
+                 "  %cbp = inttoptr i64 %base0 to ptr",
+                 "  %cbb = load i64, ptr %cbp",
+                 "  %cbRp = getelementptr i64, ptr %cbp, i64 1",
+                 "  %cbR = load i64, ptr %cbRp",
+                 "  %cbrowsp = getelementptr i64, ptr %cbp, i64 2",
+                 "  %cbrows = load i64, ptr %cbrowsp",
+                 "  %cbcp = getelementptr i64, ptr %cbp, i64 3",
+                 "  %cbc = load i64, ptr %cbcp",
+                 "  %cbrp = getelementptr i64, ptr %cbp, i64 4",
+                 "  %cbr = load i64, ptr %cbrp",
+                 "  br label %pstart",
+                 "plain:",
+                 "  br label %pstart",
+                 -- (parents in their order are one row)
+                 "pstart:",
+                 "  %base = phi i64 [ %base0, %plain ], [ %cbb, %tin ]",
+                 "  %R = phi i64 [ %m, %plain ], [ %cbR, %tin ]",
+                 "  %rows = phi i64 [ 1, %plain ], [ %cbrows, %tin ]",
+                 "  %c0 = phi i64 [ 0, %plain ], [ %cbc, %tin ]",
+                 "  %r0 = phi i64 [ 0, %plain ], [ %cbr, %tin ]",
+                 "  %tiled = phi i1 [ false, %plain ], [ true, %tin ]",
+                 "  br label %ploop",
+                 "ploop:",
+                 "  %c = phi i64 [ %c0, %pstart ], [ %cw, %wdone ], [ %iu, %udone ], [ %iv, %vdone ], [ %is, %sdone ]",
+                 "  %r = phi i64 [ %r0, %pstart ], [ %rw, %wdone ], [ 0, %udone ], [ 0, %vdone ], [ 0, %sdone ]",
+                 "  %used = phi i64 [ 0, %pstart ], [ %usedw, %wdone ], [ %usedu, %udone ], [ %usedv, %vdone ], [ %useds, %sdone ]",
+                 "  %pend = icmp sge i64 %c, %R",
                  "  br i1 %pend, label %done, label %pchk",
                  "pchk:",
-                 -- a call does so many child slots, then stops at the next
-                 -- multiple of 128 parents
+                 -- a call does so many child slots, then stops: in the
+                 -- parents' order at the next multiple of 128 parents, in
+                 -- strips anywhere
                  "  %over = icmp sge i64 %used, " ++ show budget,
-                 "  %al = and i64 %i, 127",
+                 "  %al = and i64 %c, 127",
                  "  %al0 = icmp eq i64 %al, 0",
-                 "  %stop = and i1 %over, %al0",
+                 "  %al1 = or i1 %al0, %tiled",
+                 "  %stop = and i1 %over, %al1",
                  "  br i1 %stop, label %early, label %pgo",
                  "early:",
-                 "  ret i64 %i",
+                 "  br i1 %tiled, label %tearly, label %pearly",
+                 "tearly:",
+                 "  %tep = inttoptr i64 %base0 to ptr",
+                 "  %tecp = getelementptr i64, ptr %tep, i64 3",
+                 "  store i64 %c, ptr %tecp",
+                 "  %terp = getelementptr i64, ptr %tep, i64 4",
+                 "  store i64 %r, ptr %terp",
+                 "  ret i64 0",
+                 "pearly:",
+                 "  ret i64 %c",
                  "pgo:",
-                 "  %rem = sub i64 %m, %i",
+                 "  %ri = mul i64 %r, %R",
+                 "  %i = add i64 %ri, %c",
+                 "  %rem = sub i64 %R, %c",
                  "  %can32 = icmp sge i64 %rem, " ++ show (8 * wide),
-                 "  %a32 = and i64 %i, " ++ show (8 * wide - 1),
+                 "  %a32 = and i64 %c, " ++ show (8 * wide - 1),
                  "  %a320 = icmp eq i64 %a32, 0",
-                 "  %try32 = and i1 %can32, %a320",
-                 "  br i1 %try32, label %" ++ (if fastOk then "wgrp" else "p8") ++ ", label %p8"
+                 "  %a321 = or i1 %a320, %tiled",
+                 "  %try32 = and i1 %can32, %a321",
+                 "  br i1 %try32, label %" ++ (if fastOk then "wgrp" else "wfb") ++ ", label %wfb",
+                 -- strips are all of the wide groups: else the block is
+                 -- to be done in the parents' order
+                 "wfb:",
+                 "  br i1 %tiled, label %tno, label %p8",
+                 "tno:",
+                 "  ret i64 -2"
                ]
-            -- 32 parents, their lengths the same and their reads together
+            -- 16 parents, their lengths the same and their reads together
             ++ ( if fastOk
                    then
                      ["wgrp:"]
                        ++ before mW
                        ++ sameLen mW
-                       ++ ["  br i1 %wsame, label %wset, label %p8", "wset:"]
+                       ++ ["  br i1 %wsame, label %wset, label %wfb", "wset:"]
                        ++ setups mW
-                       ++ ["  br i1 %wpat, label %wrun, label %p8", "wrun:"]
+                       ++ ["  br i1 %wpat, label %wrun, label %wfb", "wrun:"]
                        ++ segments mW
                        ++ ["  br label %wdone"]
                    else []
                )
+            -- the next row's; after the last row the next strip along,
+            -- which in strips is the row's last 16 when fewer are left
             ++ [ "wdone:",
-                 "  %iw = add i64 %i, " ++ show (8 * wide),
+                 "  %r1 = add i64 %r, 1",
+                 "  %rlast = icmp sge i64 %r1, %rows",
+                 "  %rw = select i1 %rlast, i64 0, i64 %r1",
+                 "  %cn = add i64 %c, " ++ show (8 * wide),
+                 "  %remn = sub i64 %R, %cn",
+                 "  %short = icmp slt i64 %remn, " ++ show (8 * wide),
+                 "  %some = icmp sgt i64 %remn, 0",
+                 "  %cl0 = and i1 %short, %some",
+                 "  %cl = and i1 %cl0, %tiled",
+                 "  %clast = sub i64 %R, " ++ show (8 * wide),
+                 "  %cn1 = select i1 %cl, i64 %clast, i64 %cn",
+                 "  %cw = select i1 %rlast, i64 %cn1, i64 %c",
                  "  %wslots = mul i64 " ++ (if fastOk then "%wlen" else "0") ++ ", " ++ show (8 * wide),
                  "  %usedw = add i64 %used, %wslots",
                  "  br label %ploop",
@@ -1011,6 +1231,18 @@ fuseAcross descs exports
                  "fail:",
                  "  ret i64 -1",
                  "done:",
+                 "  br i1 %tiled, label %tdone, label %pdone",
+                 -- every slot of a block done in strips is a value (the
+                 -- strips' own stores of that were by parents out of
+                 -- order)
+                 "tdone:",
+                 "  %tall = mul i64 %R, %rows",
+                 "  %tall7 = add i64 %tall, 7",
+                 "  %tbytes = lshr i64 %tall7, 3"
+               ]
+            ++ ["  call void @llvm.memset.p0.i64(ptr %em" ++ show j ++ ", i8 -1, i64 %tbytes, i1 false)" | (j, ToScratch _ _ (Just _)) <- zip [0 :: Int ..] exports]
+            ++ [ "  ret i64 1",
+                 "pdone:",
                  "  ret i64 %m",
                  "}"
                ]
