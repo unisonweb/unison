@@ -195,7 +195,6 @@ library core
       Unison.Runtime.Loop.Graph
       Unison.Runtime.Loop.Nest
       Unison.Runtime.Loop.Shape
-      Unison.Runtime.Loop.Verify
       Unison.Runtime.Machine
       Unison.Runtime.Machine.Primops
       Unison.Runtime.Machine.Types
@@ -288,7 +287,6 @@ library core
     , directory
     , exceptions
     , filepath
-    , ghc-heap
     , hashable
     , inspection-testing
     , iproute

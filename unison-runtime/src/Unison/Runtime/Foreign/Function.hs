@@ -181,8 +181,6 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Unison.Runtime.Loop qualified as Loop
 import Unison.Runtime.Loop.Fast qualified as LoopFast
 import Unison.Runtime.Loop.Graph qualified as G
-import Unison.Runtime.Loop.Verify qualified as V
-import System.Mem (performMajorGC)
 import Unison.Runtime.ANF.MurmurHash.Untyped as ANFH
 import Unison.Runtime.ANF.Rehash (checkGroupHashes)
 import Unison.Runtime.ANF.Serialize qualified as ANF
@@ -3658,7 +3656,6 @@ foreign import ccall unsafe "math.h fma"
 -- @Left@ result raises.
 mkForeignVals :: ([Val] -> IO (Either Failure Val)) -> Args -> Stack -> IO (Bool, Stack)
 mkForeignVals f args stk = do
-  when V.verifyEnabled $ V.verifyStack "a foreign call" stk
   vs <- traverse (peekOff stk) (argsToLists args)
   r <- f vs
   stk <- bump stk
@@ -3677,11 +3674,6 @@ natResult m = fmap NatVal <$> (Ops.runCheck =<< m)
 
 loopNode :: G.Op Val -> IO (Either Failure Val)
 loopNode op = do
-  -- debugging (Unison.Runtime.Loop.Verify): check what the node is given,
-  -- then collect, so that a malformed value shows up here
-  when V.verifyEnabled $ do
-    forM_ (zip [0 :: Int ..] (G.opVals op)) \(i, v) -> V.verifyVal (G.opName op ++ " argument " ++ show i) v
-    performMajorGC
   Right . BoxedVal . wrapBuiltin <$> G.node op
 
 loopArity :: String -> [Val] -> IO a

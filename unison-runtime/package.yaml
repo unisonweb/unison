@@ -102,7 +102,6 @@ internal-libraries:
       - cbits/numeric/plan.c
 
     dependencies:
-    - ghc-heap
     - asn1-encoding
     - asn1-types
     - atomic-primops

@@ -28,9 +28,9 @@ The fix passes no argument on the C stack on arm64: the pairs past the third go 
 JIT's context (`regPairs` and `passArgs` in Unison.Runtime.JIT.Codegen; design.md, "The
 register entry"; development.md has the way the bug was found).
 
-What made it hard to see: every heap object was well formed (`LOOP_VERIFY=1`,
-Unison.Runtime.Loop.Verify, checks the values at each loop builder and the boxed stack at
-foreign calls, and found nothing), the debug RTS's sanity checks passed, and it went away
+What made it hard to see: every heap object was well formed (a verifier that
+walked the values at each loop builder and the boxed stack at foreign calls found nothing;
+it has since been removed), the debug RTS's sanity checks passed, and it went away
 under `UNISON_JIT_DISABLE=worker` and `UNISON_JIT_STRESS=callee=1`, and when `grow` captured
 its three variables in one tuple (fewer pairs, another register allocation).
 

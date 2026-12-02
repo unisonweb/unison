@@ -185,7 +185,8 @@ are superseded.
   a word a field, by two plans of (first, second, element): a loop of its own under the
   JIT (`Fuse.pairLoop`), a plan run a field per element without it. `fibs` written
   into an array: 0.65 ns an element; a count and a sum in one fold 0.46, a single sum's
-  fold 0.45. Plans take three arguments, so a pair and one element is what fits; a
+  fold 0.45. Plans took three arguments then, so a pair and one element was what fit (eight
+  and any tuple since 2026-12-02, below); a
   function that captures numbers has them in its plan. And the planner now takes a let
   whose binding plans (an `if` whose value is used further on, as in a pair of two
   ifs), which under the JIT's wide convention it refused: `x -> (if ... ) + 1` mapped
@@ -208,6 +209,34 @@ are superseded.
   - **`map (x -> Nat.mod x 7 + 1)`** is 630 against 433, not looked into.
   At 1,000 elements the fixed cost of a run shows (map 331 / 950, zipWith 361 / 1,164,
   scan 375 / 647, scatterWith 641 / 980); left as it is.
+- **Plans of eight words; tuples of any nesting; calls seen through** (2026-12-02). A
+  plan took three word arguments, in plan.c's runner and in the parameters of a plan's
+  function in a loop's IR; eight now. On that: a `fold` or `scanLeft` keeps a word for
+  each number of its accumulator, a tuple nested as deep as it likes, over elements
+  that may be tuples too (a plan for each word: `Fuse.tupleLoop` under the JIT,
+  `unison_numeric_loop_fold_tuple` without); an argument's or result's shape is a tree
+  (`Lambda.ArgShape`), and a node whose values are tuples carries its shape, so nested
+  tuples flow between operations. And the planner sees through a call of a known
+  function, to a depth, which a lambda calling a helper needs. Nanoseconds an element,
+  100,000 elements, JIT on (was): a triple of count, sum and a mixed sum, 0.94 (276, the
+  generic path, for its call of a helper); a pair in a pair with a captured number, 0.95
+  (280); the greatest element and its index over pairs, 0.81; a nested accumulator over
+  nested elements, 1.4 (1,388). Without the JIT these are a plan run a word per element,
+  85 to 163.
+- **Tuples in fused loops** (2026-12-02): a node whose values are tuples is a description
+  for each leaf to a fused loop, flat or nested (a leaf that is one of the function's
+  arguments an alias of it), where a walk with one ran in blocks.
+- **Booleans into `Bits` arrays** (2026-12-02): a loop whose values are Booleans (a
+  comparison mapped, two arrays compared) is a word a slot in the walks, written into a
+  `Bits` array or collected into one packed a word of the mask at a time, and a `Bits`
+  array is read by a loop the same way. A mask of a comparison over 100,000 floats: 0.32
+  ns an element (the generic path since the builtin `map` went).
+- **The rest of the child space, fused** (2026-12-02): within segments, elements that
+  are tuples, a fold into a tuple, and `scan` and `scanLeft` (each a running value
+  beside the reduction or fold that reads it; `scan` in its order, the three-step tree
+  within each eight as shuffles). Per child slot, windows of 5 and 64: a fold into a
+  pair 0.57 and 0.16 ns, a fold over pairs of tap and input by a word 0.45 and 0.16
+  (it was 3: the passes in C).
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -236,53 +265,51 @@ are superseded.
 ### What is left (2026-12-01)
 
 L0 to L7 are built as far as the sections below say: the builtins the loops replace are
-deleted (2026-12-01).
+deleted (2026-12-01), and the gaps that left were taken up on 2026-12-02 (Booleans, the
+planner's three arguments, tuples, the rest of the child space under the JIT).
 
-**Known gaps** (2026-12-01), none of them in that order; each is correct today and slow,
-on the path named:
+**Known gaps** (2026-12-02); each is correct today and slow, on the path named:
 
-- **Accumulators beyond a flat pair of numbers** (L6). A `fold` or `scanLeft` keeps a word
-  a field only for a pair of unboxed numbers over elements that are single numbers, at a
-  root. A triple or wider (`fibsByMatrix`'s four), a nested tuple, tuple elements under a
-  pair (an argmax over value and index), and anything boxed in the accumulator
-  (`minIndex`'s `Optional`) run on the generic path. The limit is the planner's: a plan
-  takes three word arguments, in the C runner and in the compiled bodies. Raising that is
-  the work; the fold then generalizes to a word and a plan for each leaf.
-- **Captured values past three arguments** (L6). A lambda whose captured numbers and
-  arguments are more than three has the numbers in its plan as constants: planned on
-  every run, and under the JIT a loop compiled for each distinct value.
-- **Inside a child space** (L5). `scan` and `scanLeft` within segments, tuples in the
-  child space, and pair folds per segment run the C passes, not the fused nested loop: a
-  fold over pairs of tap and input that isn't the recognized `convolve` is 15.8 ns an
-  output, where the recognized one is 0.58. A long segment's reduction costs about twice
-  a flat reduce (its trees are in memory). Short segments eight parents at once isn't
-  built.
+- **Plans take eight words** (L6): a lambda's captured numbers and the leaves of its
+  arguments. A fold whose accumulator and element together have more leaves than fit
+  runs on the generic path; a lambda with more captured numbers than fit beside its
+  arguments has them in its plan as constants, planned on every run, and under the JIT a
+  loop compiled for each distinct value.
+- **Tuples as the values of `reduce` and `scan`** (L6): `fibsByMatrix`'s scan of
+  4-tuples by `matMul`. Tuples are the accumulators of `fold` and `scanLeft` and the
+  elements of anything; a reduction's or scan's trees over tuples aren't built.
+- **Anything boxed in an accumulator** (L6): `minIndex`'s `Optional`. And a lambda that
+  takes a Boolean (a fold of Booleans, `not` of an element): the planner's arguments are
+  words.
+- **Inside a child space** (L5). A write or collect from a child space (other than the
+  packed form) is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
+  a fold, and a `scanLeft` whose accumulator is a tuple, within segments, are in blocks
+  or generic. A long segment's reduction costs about twice a flat reduce (its trees are
+  in memory). Short segments eight parents at once isn't built. Without the JIT a fold
+  of segments into a tuple goes a parent at a time, and is the generic path's when the
+  segments have holes.
 - **More than one child space in a walk, or a deeper one** (L5): the generic path.
-- **`scatterWith` by a function with no kernel**: the generic path. (The arithmetic ones
-  and `scatter`'s "keep the value" have kernels.)
-- **The cache by shape** (L2) doesn't keep runs with more than one result, a pair
-  accumulator, a `collectBoxed`, a result from a child space, or a computed scalar: they
-  pay the analysis each run, 1 to 2 µs, and 5 to 9 when nested.
+- **`scatterWith` by a function with no kernel**, and a scatter into a `Bits` array: the
+  generic path. (The arithmetic ones and `scatter`'s "keep the value" have kernels.)
+- **The cache by shape** (L2) doesn't keep runs with more than one result, a tuple
+  accumulator, Booleans, a `collectBoxed`, a result from a child space, or a computed
+  scalar: they pay the analysis each run, 1 to 2 µs, and 5 to 9 when nested.
 - **The fixed cost of a run** at small sizes: about 55 ns for each node built (35 to 85
   under the JIT, below), and 0.2 to 0.6 µs a run for the simple operations, so at 1,000
   elements a kernel `map` is 965 ps an element where the builtin was 331. Left as it is
   (decided 2026-12-01).
 - **`map (x -> Nat.mod x 7 + 1)`** is 630 ps an element where the builtin's loop was 433;
   the other maps are level.
-- **`Bits` arrays in loops.** A walk refuses a read of a `Bits` array or a write into
-  one, so a comparison mapped into a mask, which the builtin `map` had kernels for, runs
-  on the generic path as a loop. (`compress`, `Bits.indices`, `Bits.count` and the sorts
-  are builtins still.)
 - **A destination the run reads** is staged whole unless it is read at the slots it is
-  written at by a flat map or zip (which the short way runs in place).
+  written at by a flat map or zip (which the short way runs in place). A write of
+  Booleans is always staged.
 - **x86-64:** CI checks the answers; nothing has measured the speed. SVE, and the rest of
   [plan.md](plan.md)'s list.
 - **Loose ends.** One run of `numeric-loops.md` under `UNISON_JIT=on` failed when eight
   transcripts were started in the same instant, and ten after it passed (two alone, eight
   staggered): taken to be the race between `transcript.fork` runs, without the log to show
-  it. The verifier (`Unison.Runtime.Loop.Verify`, `LOOP_VERIFY=1`) and the `ghc-heap`
-  dependency it brought are still in, from the hunt for the JIT crash. The transcripts
-  proof was run in full after the builtins' deletion (2026-12-01, `a9d8e8d59`).
+  it. (The verifier from the hunt for the JIT crash, and its `ghc-heap` dependency, are
+  removed.)
 
 Measurements behind two of these:
 
@@ -374,7 +401,7 @@ fused loop stores, which then takes them block by block as it does in a walk), a
 scalars were all numbers given outright, that is kept under the graph's shape:
 
 - **The shape** is the graph in order: each operation and how the nodes are joined, each
-  function's code and whether its captured values are numbers (up to the three arguments
+  function's code and whether its captured values are numbers (up to the eight arguments
   a plan takes) or functions that capture nothing (their codes), each array's kind and
   which arrays are the same array, and the types of the starting values and scalars. It
   leaves out every number.
@@ -554,8 +581,10 @@ and the walk's blocks carry on from there.
   a parent and its slots are loads, eight at a time. Other reads are gathers.
 - **Parents' holes** (a length that is a hole) give a segment of no slots and a hole for
   the reduction; a `broadcast` of a parent node carries the parent's mask.
-- **What it doesn't take,** which the C passes still run: `scan` and `scanLeft` within
-  segments, tuples in the child space, the recognized `convolve` (which has its own loop).
+- **Within segments too** (2026-12-02): tuples, folds into tuples, `scan` and `scanLeft`.
+- **What it doesn't take,** which the C passes still run: a write or collect from the
+  child space, a `scan` in `scan`'s order under a fold, the recognized `convolve` (which
+  has its own loop).
 
 Picoseconds per child slot, windows of an array reduced by `Float.+` (`reduce`) or folded:
 
@@ -613,8 +642,12 @@ A sliding mean of 5 (`Loop.slidingMean`, a nested reduce, not recognized) was 14
 output at large sizes, each child slot going through several passes; the fused nested loop
 (L5) makes it 2.0. A nested walk's analysis still costs 5 to 9 µs a run.
 
-**Left:** `minIndex` (a reduce over `Optional` pairs), folds and scans whose accumulator is a
-tuple (`fibs`).
+**Since** (2026-12-02): plans of eight words; accumulators that are tuples of any nesting,
+at a root and within segments; tuples in fused loops; an `if` whose value is used; calls of
+known functions; Booleans as a loop's values. See Status.
+
+**Left:** `minIndex` (a reduce over `Optional` pairs); tuples as the values of `reduce`
+and `scan` (`fibsByMatrix`); lambdas that take Booleans.
 
 ### L7: Removing the higher-order builtins
 
