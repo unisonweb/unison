@@ -237,6 +237,26 @@ are superseded.
   within each eight as shuffles). Per child slot, windows of 5 and 64: a fold into a
   pair 0.57 and 0.16 ns, a fold over pairs of tap and input by a word 0.45 and 0.16
   (it was 3: the passes in C).
+- **`reduce` and `scan` over tuples** (2026-12-02): their values may be tuples of
+  numbers, up to four words (a plan for each word, of the words of two values, so eight
+  arguments), in `numeric.md`'s orders. The fused nested loop's reduction is generalized
+  to values of several leaves (`DReduceLeaf`: a stack of trees a leaf), within segments
+  and at a root, where the root space is the one segment of one parent
+  (`Blocks.tupleReduceLoop`, one call for the whole reduction); a scan has a loop of
+  its own (`Fuse.scanTupleLoop`). Without the JIT both run the plans an element at a
+  time (`unison_numeric_loop_reduce_tuple`, `scan_tuple`). Nanoseconds an element at
+  100,000, JIT on / off: a reduction of pairs 0.26 / 39; a scan of pairs 1.3 / 94;
+  `fibsByMatrix`, a scan of 2 by 2 matrices, 4.2.
+- **Child slots stored by the fused nested loop** (2026-12-02): a write or collect from
+  a child space (not only the packed form) is the fused loop's under the JIT: after a
+  parent's nodes, a loop over its segment stores the child nodes the results read, the
+  call's slots one after another in scratch with room for 65,536 (a hole a word beside
+  it, made a mask after the call). A segment that doesn't fit ends the call before it;
+  one longer than the room is the generic path's. The results then take each call's
+  slots as they took the blocks' passes. With scans within the segments too. Per child
+  slot, windows of 5 and of 64 written flat: 0.82 and 0.49 ns (3.2 and 2.8 in blocks);
+  running sums within windows written: 0.79 and 0.54 (3.7 and 3.2); filtered and
+  collected: 0.93 and 0.83 (3.3 and 3.0).
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
@@ -275,14 +295,14 @@ planner's three arguments, tuples, the rest of the child space under the JIT).
   runs on the generic path; a lambda with more captured numbers than fit beside its
   arguments has them in its plan as constants, planned on every run, and under the JIT a
   loop compiled for each distinct value.
-- **Tuples as the values of `reduce` and `scan`** (L6): `fibsByMatrix`'s scan of
-  4-tuples by `matMul`. Tuples are the accumulators of `fold` and `scanLeft` and the
-  elements of anything; a reduction's or scan's trees over tuples aren't built.
+- **Tuples wider than four words as the values of `reduce` and `scan`** (L6: two
+  values' words are a plan's eight arguments), and a `scan` of tuples within segments.
+  A root reduction of tuples under the JIT is one call for the whole space.
 - **Anything boxed in an accumulator** (L6): `minIndex`'s `Optional`. And a lambda that
   takes a Boolean (a fold of Booleans, `not` of an element): the planner's arguments are
   words.
-- **Inside a child space** (L5). A write or collect from a child space (other than the
-  packed form) is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
+- **Inside a child space** (L5). A walk with results both from the child space and
+  from the root is in blocks, not the fused nested loop. A `scan` in `scan`'s order under
   a fold, and a `scanLeft` whose accumulator is a tuple, within segments, are in blocks
   or generic. A long segment's reduction costs about twice a flat reduce (its trees are
   in memory). Short segments eight parents at once isn't built. Without the JIT a fold
@@ -581,10 +601,11 @@ and the walk's blocks carry on from there.
   a parent and its slots are loads, eight at a time. Other reads are gathers.
 - **Parents' holes** (a length that is a hole) give a segment of no slots and a hole for
   the reduction; a `broadcast` of a parent node carries the parent's mask.
-- **Within segments too** (2026-12-02): tuples, folds into tuples, `scan` and `scanLeft`.
-- **What it doesn't take,** which the C passes still run: a write or collect from the
-  child space, a `scan` in `scan`'s order under a fold, the recognized `convolve` (which
-  has its own loop).
+- **Within segments too** (2026-12-02): tuples, folds and reductions into tuples, `scan`
+  and `scanLeft`; and the child slots themselves, stored for a write or collect.
+- **What it doesn't take,** which the C passes still run: results from the child space
+  and the root in one walk, a `scan` in `scan`'s order under a fold, the recognized
+  `convolve` (which has its own loop).
 
 Picoseconds per child slot, windows of an array reduced by `Float.+` (`reduce`) or folded:
 
@@ -646,8 +667,8 @@ output at large sizes, each child slot going through several passes; the fused n
 at a root and within segments; tuples in fused loops; an `if` whose value is used; calls of
 known functions; Booleans as a loop's values. See Status.
 
-**Left:** `minIndex` (a reduce over `Optional` pairs); tuples as the values of `reduce`
-and `scan` (`fibsByMatrix`); lambdas that take Booleans.
+**Left:** `minIndex` (a reduce over `Optional` pairs); lambdas that take Booleans.
+(`reduce` and `scan` over tuples, `fibsByMatrix`: 2026-12-02, see Status.)
 
 ### L7: Removing the higher-order builtins
 

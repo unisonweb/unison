@@ -2074,6 +2074,71 @@ scratch/main> update
             )
 ```
 
+## Child slots stored by a compiled loop
+
+Under the JIT a write or collect from a child space is the fused nested loop's: it stores
+each call's child slots one after another, as many as it has room for. More slots than one
+call holds (400 windows of 300), with running sums within each window (`scan` and
+`scanLeft`), some slots filtered out, written and collected, against their models; and a
+segment longer than a call has room for, which the generic path takes.
+
+``` unison :hide
+flattened : Nat -> Boolean
+flattened seed = Scope.run do
+  use Nat + *
+  xs = List.map (i -> Nat.mod (i * 7919 + seed) 1000) (List.range 0 800)
+  arr = nats xs
+  n = 400
+  len i = Nat.mod (i * 37 + seed) 300
+  keep x = Nat.neq (Nat.mod x 3) 0
+  i = Loop.range n
+  j = Loop.expand (Loop.map len i)
+  vs = Loop.read arr (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j)
+  window p = List.take (len p) (List.drop p xs)
+  running z f ys = at2 (List.foldLeft (acc y -> match acc with (s, out) -> (f s y, out :+ f s y)) (z, []) ys)
+  flat f = List.foldLeft (acc p -> acc List.++ f p) [] (List.range 0 n)
+  total = List.size (flat window)
+  -- the windows as they are, collected
+  c1 = MutablePrimitiveArray.toList (Loop.run (Loop.collect MutablePrimitiveArray.Nats.new vs))
+  -- running sums within each window, written
+  d2 = MutablePrimitiveArray.Nats.new (total + 2)
+  n2 = Loop.run (Loop.write d2 1 (Loop.scan 0 (Nat.+) vs))
+  m2 = [0] List.++ flat (p -> running 0 (Nat.+) (window p)) List.++ [0]
+  -- scanLeft by mix of the slots that pass, collected
+  c3 = MutablePrimitiveArray.toList (Loop.run (Loop.collect MutablePrimitiveArray.Nats.new (Loop.scanLeft 5 mix (Loop.filter keep vs))))
+  m3 = flat (p -> running 5 mix (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] (window p)))
+  (c1 Universal.== flat window)
+    && (MutablePrimitiveArray.toList d2 Universal.== m2)
+    && Nat.eq n2 total
+    && (c3 Universal.== m3)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 3)
+> try do Scope.run do
+    -- one segment of 70,000 slots
+    out = Loop.run (Loop.collect MutablePrimitiveArray.Nats.new (Loop.map (t -> t Nat.* 2) (Loop.expand (Loop.map (_ -> 70000) (Loop.range 1)))))
+    (MutablePrimitiveArray.size out, MutablePrimitiveArray.read out 69999)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 3)
+          ⧩
+          Right []
+
+    2 | > try do Scope.run do
+          ⧩
+          Right (70000, 139998)
+```
+
 ## The short way
 
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a

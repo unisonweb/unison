@@ -21,6 +21,7 @@
 -- for its shape, with arrays its arguments and numbers read from a table.
 module Unison.Runtime.Loop.Nest
   ( Nested,
+    childRoom,
     nestedParts,
     bindNested,
     fuseNested,
@@ -64,6 +65,11 @@ bindNested f arrays table = do
 -- multiple of 128 parents (see 'Unison.Runtime.Loop.Blocks.inPlaceBlock').
 budget :: Int
 budget = 262144
+
+-- | The child slots a call of a loop that stores them has room for
+-- ('Unison.Runtime.Loop.Blocks.childCap').
+childRoom :: Int
+childRoom = 65536
 
 -- | The longest segment the loop takes.
 longest :: Int
@@ -168,10 +174,18 @@ fuseNested descs exports =
         && length arrays <= maxArrays
         && and (zipWith nodeOk [0 ..] descs)
         && not (child !! lp)
-        && and [n < length descs && not (child !! n) | n <- map exportNode exports]
-    exportNode = \case
-      ToScratch n _ _ -> n
-      ToArray n _ _ -> n
+        && and [n < length descs && not (child !! n) | ToScratch n _ _ <- exports]
+        && and [n < length descs && not (child !! n) | ToArray n _ _ <- exports]
+        && and [n < length descs && child !! n | (n, _, _) <- childOuts]
+        -- child slots are stored only by a loop that stores nothing of
+        -- the parents (it stops wherever its room runs out), and says how
+        -- many
+        && (null childOuts || (length exports == length childOuts + 1 && length countOuts == 1))
+        && (null countOuts || not (null childOuts))
+    -- the child nodes stored (with their exports' places), and where the
+    -- count goes
+    childOuts = [(n, j, m) | (j, ToChild n _ m) <- zip [0 :: Int ..] exports]
+    countOuts = [j | (j, ToChildCount _) <- zip [0 :: Int ..] exports]
     nodeOk i d =
       shapeOk i d
         -- the child space's nodes come after the lengths
@@ -231,6 +245,8 @@ fuseNested descs exports =
     exportWords (j, e) = case e of
       ToScratch _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
       ToArray _ _ off -> [off]
+      ToChild _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
+      ToChildCount v -> [W (addr v) (SScratch j False)]
     addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
     perNode = map nodeWords descs
     perExport = map exportWords (zip [0 :: Int ..] exports)
@@ -265,6 +281,8 @@ fuseNested descs exports =
     exportKey = \case
       ToScratch n _ m -> [1, int n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, int n, int (argOf a)]
+      ToChild n _ m -> [3, int n, maybe 0 (const 1) m]
+      ToChildCount _ -> [4]
     -- the child nodes a reduction of x computes, in order
     depsOf xs = sort (nub (concatMap reach xs))
     reach x = x : concatMap reach (childRefs (descs !! x))
@@ -311,6 +329,19 @@ fuseNested descs exports =
               emit (kw i o ++ "p = getelementptr i64, ptr %k, i64 " ++ show (nodeSlot i + o))
               emit (kw i o ++ " = load i64, ptr " ++ kw i o ++ "p")
             emit (kp i ++ " = getelementptr i64, ptr %k, i64 " ++ show (nodeSlot i + own))
+          -- where child slots go, and their count
+          forM_ childOuts \(_, j, m) -> do
+            emit ("%cvk" ++ show j ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j))
+            emit ("%cvb" ++ show j ++ " = load ptr, ptr %cvk" ++ show j)
+            emit ("%cv" ++ show j ++ " = getelementptr i8, ptr %cvb" ++ show j ++ ", i64 8")
+            forM_ m \_ -> do
+              emit ("%cmk" ++ show j ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j + 1))
+              emit ("%cmb" ++ show j ++ " = load ptr, ptr %cmk" ++ show j)
+              emit ("%cm" ++ show j ++ " = getelementptr i8, ptr %cmb" ++ show j ++ ", i64 8")
+          forM_ countOuts \j -> do
+            emit ("%cntk = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j))
+            emit "%cntb = load ptr, ptr %cntk"
+            emit "%cntd = getelementptr i8, ptr %cntb, i64 8"
           -- a reduction's stack, and what a segment shorter than eight
           -- starts from: z's eight lanes combined
           forM_ idescs \(i, d) -> case d of
@@ -334,6 +365,7 @@ fuseNested descs exports =
           emit "%ss = add i64 %base, %i"
           forM_ idescs \(i, d) -> unless (child !! i) (parentNode i d)
           zipWithM_ exportG [0 ..] exports
+          unless (null childOuts) childG
           emit "br label %pnext"
           block "pnext"
           emit "%i1 = add i64 %i, 1"
@@ -344,11 +376,89 @@ fuseNested descs exports =
           emit "%pstop = and i1 %pedge, %pover"
           emit "br i1 %pstop, label %early, label %ploop"
           block "early"
+          count "%tot1"
           emit "ret i64 %i1"
           block "fail"
           emit "ret i64 -1"
           block "done"
+          count "%tot"
           emit "ret i64 %m"
+        -- the number of child slots stored, where the caller reads it
+        count v = forM_ countOuts \_ -> emit ("store i64 " ++ v ++ ", ptr %cntd")
+        -- the parent's child slots, stored after the ones before: the
+        -- nodes over the segment, eight slots at a time and then the rest
+        childG = do
+          let e = length descs
+              lb s' = "r" ++ show e ++ "_" ++ s'
+              r s' = "%" ++ lb s'
+              (lvV, lvS) = childLvs e
+              xs = [n | (n, _, _) <- childOuts]
+              ds = depsOf xs
+              v8 = "<8 x i64>"
+              store vec lv at =
+                forM_ childOuts \(n, j, m) -> do
+                  let t s' = r ((if vec then "v" else "s") ++ "e" ++ show j ++ "_" ++ s')
+                      ty = if vec then v8 else "i64"
+                      val = "%" ++ lvPre lv ++ "n" ++ show n
+                      msk = "%" ++ lvPre lv ++ "m" ++ show n
+                  emit (t "p" ++ " = getelementptr i64, ptr %cv" ++ show j ++ ", i64 " ++ at)
+                  emit ("store " ++ ty ++ " " ++ val ++ ", ptr " ++ t "p" ++ ", align 8")
+                  forM_ m \_ -> do
+                    emit (t "w" ++ " = zext " ++ (if vec then "<8 x i1> " else "i1 ") ++ (if holes !! n then msk else if vec then "splat (i1 true)" else "true") ++ " to " ++ ty)
+                    emit (t "q" ++ " = getelementptr i64, ptr %cm" ++ show j ++ ", i64 " ++ at)
+                    emit ("store " ++ ty ++ " " ++ t "w" ++ ", ptr " ++ t "q" ++ ", align 8")
+          -- the room left: a segment that doesn't fit ends the call
+          -- before it (the next starts with it), or fails it if it is the
+          -- call's first
+          emit (r "end" ++ " = add i64 %tot, %L")
+          emit (r "full" ++ " = icmp ugt i64 " ++ r "end" ++ ", " ++ show childRoom)
+          emit ("br i1 " ++ r "full" ++ ", label %" ++ lb "stop" ++ ", label %" ++ lb "go")
+          block (lb "stop")
+          emit (r "first" ++ " = icmp eq i64 %i, 0")
+          emit ("br i1 " ++ r "first" ++ ", label %fail, label %" ++ lb "ret")
+          block (lb "ret")
+          count "%tot"
+          emit "ret i64 %i"
+          block (lb "go")
+          segChecksOf e xs
+          emit (r "nv" ++ " = lshr i64 %L, 3")
+          pre <- here
+          emit ("br label %" ++ lb "vloop")
+          block (lb "vloop")
+          emit (r "c" ++ " = phi i64 [ 0, %" ++ pre ++ " ], [ " ++ r "c1" ++ ", %" ++ lb "vlatch" ++ " ]")
+          forM_ (scansOf ds) \j ->
+            emit (lvState lvV j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ pre ++ " ], [ " ++ lvNext lvV j ++ ", %" ++ lb "vlatch" ++ " ]")
+          emit (r "vend" ++ " = icmp uge i64 " ++ r "c" ++ ", " ++ r "nv")
+          emit ("br i1 " ++ r "vend" ++ ", label %" ++ lb "tailpre" ++ ", label %" ++ lb "vbody")
+          block (lb "vbody")
+          emit (r "j0" ++ " = shl i64 " ++ r "c" ++ ", 3")
+          splatG (r "j0") (r "j0s")
+          emit (r "vl" ++ " = add " ++ v8 ++ " " ++ r "j0s" ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
+          forM_ ds \j -> nodeG lvV j (descs !! j)
+          emit (r "vat" ++ " = add i64 %tot, " ++ r "j0")
+          store True lvV (r "vat")
+          emit ("br label %" ++ lb "vlatch")
+          block (lb "vlatch")
+          emit (r "c1" ++ " = add i64 " ++ r "c" ++ ", 1")
+          emit ("br label %" ++ lb "vloop")
+          block (lb "tailpre")
+          emit (r "jst" ++ " = shl i64 " ++ r "nv" ++ ", 3")
+          emit ("br label %" ++ lb "tloop")
+          block (lb "tloop")
+          emit (r "j" ++ " = phi i64 [ " ++ r "jst" ++ ", %" ++ lb "tailpre" ++ " ], [ " ++ r "j1" ++ ", %" ++ lb "tlatch" ++ " ]")
+          forM_ (scansOf ds) \j ->
+            emit (lvState lvS j ++ " = phi i64 [ " ++ lvState lvV j ++ ", %" ++ lb "tailpre" ++ " ], [ " ++ lvNext lvS j ++ ", %" ++ lb "tlatch" ++ " ]")
+          emit (r "tend" ++ " = icmp uge i64 " ++ r "j" ++ ", %L")
+          emit ("br i1 " ++ r "tend" ++ ", label %" ++ lb "done" ++ ", label %" ++ lb "tbody")
+          block (lb "tbody")
+          forM_ ds \j -> nodeG lvS j (descs !! j)
+          emit (r "sat" ++ " = add i64 %tot, " ++ r "j")
+          store False lvS (r "sat")
+          emit ("br label %" ++ lb "tlatch")
+          block (lb "tlatch")
+          emit (r "j1" ++ " = add i64 " ++ r "j" ++ ", 1")
+          emit ("br label %" ++ lb "tloop")
+          block (lb "done")
         parentLv = Lv False "p" "%ss" "%ss" (const "0") (const "0") (const "0")
         parentNode i d = do
           case d of
@@ -813,6 +923,8 @@ fuseNested descs exports =
                 emit (t "sh" ++ " = shl i64 " ++ t "mb" ++ ", " ++ t "bit")
                 emit (t "new" ++ " = or i64 " ++ t "cl" ++ ", " ++ t "sh")
                 emit ("store i64 " ++ t "new" ++ ", ptr " ++ t "wp")
+            ToChild {} -> pure ()
+            ToChildCount {} -> pure ()
             ToArray n a _ -> do
               emit (t "kp" ++ " = getelementptr i64, ptr %k, i64 " ++ show (exportSlot j))
               emit (t "off" ++ " = load i64, ptr " ++ t "kp")

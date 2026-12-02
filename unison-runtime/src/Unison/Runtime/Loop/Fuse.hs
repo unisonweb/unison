@@ -148,6 +148,14 @@ data Desc
 data Export
   = ToScratch Int MPrimArr (Maybe MPrimArr)
   | ToArray Int MPrimArr W
+  | -- | (a nested walk's, "Unison.Runtime.Loop.Nest") a node of the child
+    -- space: every child slot under the call's parents, one after
+    -- another, into a pinned array; and whether each is a value (a word
+    -- a slot, 0 for a hole), if the node has holes
+    ToChild Int MPrimArr (Maybe MPrimArr)
+  | -- | where the call leaves the number of child slots it stored (the
+    -- first word of a pinned array)
+    ToChildCount MPrimArr
 
 -- | A walk's loop, bound to a run's arrays and numbers (and where the
 -- numbers came from).
@@ -173,6 +181,7 @@ fuse :: [Desc] -> [Export] -> IO (Maybe Fused)
 fuse descs exports
   | not (all planOk descs) = pure Nothing
   | length arrays > maxArrays = pure Nothing
+  | or [True | ToChild {} <- exports] || or [True | ToChildCount {} <- exports] = pure Nothing
   | otherwise =
       fusedLoop shapeKey ir >>= \case
         Nothing -> pure Nothing
@@ -230,6 +239,7 @@ fuse descs exports
           exportWords (j, e) = case e of
             ToScratch _ v m -> [W (addr v) (SScratch j False), maybe (konst 0) (\a -> W (addr a) (SScratch j True)) m]
             ToArray _ _ off -> [off]
+            _ -> []
           addr (MPrimArr a) = fromIntegral (ptrToWordPtr (mutableByteArrayContents a))
           starts = scanl (+) 0 (map length (perNode ++ perExport))
        in (starts, concat (perNode ++ perExport))
@@ -256,6 +266,7 @@ fuse descs exports
     exportKey = \case
       ToScratch n _ m -> [1, fromIntegral n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, fromIntegral n, fromIntegral (argOf a)]
+      _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
         planDecls = [fst (planIR (piPlan p) "x") | p <- plans]
@@ -488,6 +499,7 @@ fuse descs exports
                     "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "o2"
                   ]
                     ++ storeV vec ty (val n) (t "p") (t "h")
+                _ -> []
     nubStr = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
 
 -- | Stores a value: on arm64 eight lanes as four stores of two, in order,

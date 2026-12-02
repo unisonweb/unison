@@ -66,7 +66,7 @@ import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, ScanTupleLoop, Src (..), W (..), plain, foldLoop, fuse, fusedParts, runFoldLoop, runFused, runScanLoop, runScanTupleLoop, runTupleLoop, scanLoop, scanTupleLoop, tupleLoop)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.Nest (fuseNested, nestedParts, runNested)
+import Unison.Runtime.Loop.Nest (childRoom, fuseNested, nestedParts, runNested)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
@@ -376,6 +376,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Fold {} -> True
             _ -> False
       jit <- fusedAvailable
+      childOuts <- newIORef (dead, [])
       -- a reduction of tuples at the root, under the JIT: the nested
       -- loop's reduction, with the root space the one segment of one
       -- parent
@@ -392,16 +393,31 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       fused <- case traverse descOf fnodes of
         Just descs | jit, any computes fnodes, isNothing rootTuple -> do
           -- what the results read: a block for each leaf
-          scratchOut <- fmap concat . forM computed $ \c -> do
+          scratchOut <- fmap concat . forM (filter ((/= 2) . depthOf) computed) $ \c -> do
             let slots = IM.findWithDefault [iidx (info IM.! key c)] (key c) leafSlots
             forM (zip [0 ..] slots) \(j, slot) -> do
               v <- P.newPinnedUninit Nats blk
               mm <- if iholes (info IM.! key c) then Just <$> P.newPinnedUninit Bits blk else pure Nothing
               pure (c, (j :: Int, slot), v, mm)
+          -- of the child space: every child slot under a call's parents,
+          -- its holes a word a slot (made a mask after the call)
+          childOut <- fmap concat . forM (filter ((== 2) . depthOf) computed) $ \c -> do
+            let slots = IM.findWithDefault [iidx (info IM.! key c)] (key c) leafSlots
+            forM (zip [0 ..] slots) \(j, slot) -> do
+              v <- P.newPinnedUninit Nats childRoom
+              mm <-
+                if iholes (info IM.! key c)
+                  then (\w b -> Just (w, b)) <$> P.newPinnedUninit Nats childRoom <*> P.newUninit Bits childRoom
+                  else pure Nothing
+              pure (c, (j :: Int, slot), v, mm)
+          countCell <- P.newPinnedUninit Nats 1
+          writeIORef childOuts (countCell, [(slot, v, mm) | (_, (_, slot), v, mm) <- childOut])
           let mk = [const d | d <- concat descs]
               exports =
                 [ToScratch (posL c j) v mm | (c, (j, _), v, mm) <- scratchOut]
                   ++ [ToArray (pos c) dst (W off SWriteOff) | sk@(Node _ (Write dst off c)) <- sinks, retargeted sk]
+                  ++ [ToChild (posL c j) v (fst <$> mm) | (c, (j, _), v, mm) <- childOut]
+                  ++ [ToChildCount countCell | not (null childOut)]
           -- the loop over a block: the slots it did, or -1
           loop <-
             if nested
@@ -439,6 +455,16 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               done <- f base m
               unless (done > 0 || m == 0) refuse
               forM_ outs \(_, (_, slot), v, mm) -> writeArray vs' slot (BV v 0 mm)
+              -- the child slots the call stored
+              (cell, cos') <- readIORef childOuts
+              unless (null cos') do
+                t <- fromIntegral <$> P.readWord cell 0
+                writeIORef (ctxT ctx) t
+                forM_ cos' \(slot, v, mm) -> case mm of
+                  Nothing -> writeArray vs' slot (BV v 0 Nothing)
+                  Just (w, b) -> do
+                    c_words_to_bits (arrOf b) 0 (arrOf w) 0 (arrOf w) 0 (i64 t)
+                    writeArray vs' slot (BV v 0 (Just b))
               forM_ views \c -> let inf = info IM.! key c in writeArray vs' (iidx inf) =<< ipass inf vs' base done
               pure done
       -- a fused loop that only writes arrays in place keeps nothing per
@@ -1288,21 +1314,33 @@ consumer flds mode retarget packed encode scratch n parentHole info childOf chil
     stage <- newGrow Nats (max 64 n)
     smask <- newGrow Bits (max 64 n)
     total <- newIORef 0
+    -- whether any slot so far is a hole: the mask is kept from the first
+    holey <- newIORef False
     let step vs _ _ = do
           t <- childCount
           BV xa xo xm <- at vs x
           p' <- readIORef total
           sv <- room stage p' (p' + t)
           copyWords sv p' xa xo t
-          sm <- room smask p' (p' + t)
-          c_mask_put (arrOf sm) (i64 p') (maskOf xm) (i64 t)
+          had <- readIORef holey
+          when (had || isJust xm) do
+            sm <- room smask p' (p' + t)
+            -- every slot before the first mask is a value
+            unless had do
+              forM_ [0, childCap .. p' - 1] \q -> c_mask_put (arrOf sm) (i64 q) (maskOf Nothing) (i64 (min childCap (p' - q)))
+              writeIORef holey True
+            c_mask_put (arrOf sm) (i64 p') (maskOf xm) (i64 t)
           writeIORef total (p' + t)
     pure . Consumer step $ do
       c <- readIORef total
       unless (o >= 0 && o <= size && c <= size - o) refuse
       sv <- room stage c c
       sm <- room smask c c
-      pure (RWrite (fromIntegral c) (c_masked_copy (arrOf dst) (i64 o) (arrOf sv) 0 (arrOf sm) (i64 c)))
+      had <- readIORef holey
+      pure . RWrite (fromIntegral c) $
+        if had
+          then c_masked_copy (arrOf dst) (i64 o) (arrOf sv) 0 (arrOf sm) (i64 c)
+          else copyWords dst o sv 0 c
   Collect _ x | childOf x -> do
     buf <- newGrow Nats (max 64 n)
     count <- newIORef 0
