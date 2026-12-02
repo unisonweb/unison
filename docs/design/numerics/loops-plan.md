@@ -257,6 +257,16 @@ are superseded.
   slot, windows of 5 and of 64 written flat: 0.82 and 0.49 ns (3.2 and 2.8 in blocks);
   running sums within windows written: 0.79 and 0.54 (3.7 and 3.2); filtered and
   collected: 0.93 and 0.83 (3.3 and 3.0).
+- **A loop of tuples is a tuple of loops** (2026-12-02): tuples were a side structure in
+  the walk compiler (a node's extra blocks, their shape, their tags, their descriptions
+  for a fused loop, each in a table of its own), which each operation was taught about
+  separately. Now each node of the graph is lowered once (`Blocks.Low`) to a leaf for
+  each word of its values, and everything after (the passes, both fused loops, the
+  results) sees leaves only: a leaf has its pass, its holes, its tag, whether it is
+  Booleans, and its description by the positions of other leaves. `map`, `zipWith` and
+  `filter` are one case for any shapes of arguments and result; a fold's, scan's or
+  reduction's leaves are the words of its state. Same answers and the same speeds; the
+  tables are gone (`Blocks.hs` is some thirty lines shorter with it).
 - **L5 has begun** (2026-11-30): nested spaces in blocks, in C; see L5's section.
 - **The fused nested loop** (2026-12-01): under the JIT a walk with a child space is one
   loop over the parents with each segment's loop inside it
