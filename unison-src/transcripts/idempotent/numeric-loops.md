@@ -3033,9 +3033,10 @@ short n = match try do Scope.run do
 
 The reference implementation itself, `docs/design/numeric-loops.u`, loaded as it is. It is
 written against base, so it gets a branch of its own, with base's few names it uses defined
-there, and comes into this one as `lib.ref`. A loop there is a thunk of its slots, each segment
-a function from an index to a value or a hole, so it is as plain as a definition can be and
-nothing like the runtime. (Loading it also runs its examples.)
+there, and comes into this one as `lib.ref`. A loop there is its slots, each segment a
+function from an index to a value or a hole, so it is as plain as a definition can be and
+nothing like the runtime. Nothing in it raises: what the runtime raises is a bug there. (Loading
+it also runs its examples.)
 
 ``` ucm :hide
 scratch/ref> builtins.mergeio lib.builtins
@@ -3056,16 +3057,6 @@ scratch/ref> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
 ```
 
 ``` unison :hide
-unique type Generic =
-
-Generic.failure : Text -> a -> Failure
-Generic.failure msg a = Failure (typeLink Generic) msg (Any a)
-
-catch : '{g, Exception} a ->{g} Either Failure a
-catch f = handle f() with cases
-  { a } -> Right a
-  { Exception.raise e -> _ } -> Left e
-
 (Nat.-) : Nat -> Nat -> Nat
 (Nat.-) a b = Nat.drop a b
 
@@ -3095,11 +3086,6 @@ at1 = cases (a, _) -> a
 
 at2 : (a, b) -> b
 at2 = cases (_, b) -> b
-
-Either.isLeft : Either a b -> Boolean
-Either.isLeft = cases
-  Left _ -> true
-  Right _ -> false
 
 Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
 Optional.map f = cases
@@ -3197,8 +3183,12 @@ List.scanLeft f z xs =
 mutable.Array.freeze : mutable.Array g a ->{g} data.Array a
 mutable.Array.freeze a = MutableArray.freeze a 0 (MutableArray.size a)
 
-data.Array.toList : data.Array a ->{Exception} [a]
-data.Array.toList a = List.map (ImmutableArray.read a) (List.range 0 (ImmutableArray.size a))
+data.Array.toList : data.Array a -> [a]
+data.Array.toList a =
+  at i = handle ImmutableArray.read a i with cases
+    { x } -> x
+    { Exception.raise e -> _ } -> bug e
+  List.map at (List.range 0 (ImmutableArray.size a))
 ```
 
 ``` ucm :hide
@@ -3217,8 +3207,9 @@ of it, child spaces under it (expands of a root node's values, a broadcast of a 
 nodes of those, reductions and folds back up to the root and to the scalar, a scalar spread
 back down over either. Some lambdas call a function (the generic path), some capture values.
 Every node's slots, holes included, are compared, and the last root and child nodes' results:
-a write, a scatter, a collect, and a run of several results together. Where one side raises (a
-zip of two child spaces of different shapes) the other must too.
+a write, a scatter, a collect, and a run of several results together. Only nodes the runtime
+accepts are built: a zip of two child spaces, or a broadcast to a child, only where the
+spaces match.
 
 ``` unison :hide
 -- a node, both ways
@@ -3272,25 +3263,33 @@ bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce
 bFold : (Nat -> Nat -> Nat) -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
 bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
 
--- whether two outcomes agree: the same value, or both a failure (the messages differ)
-agree : Either Text a -> Either Text a -> Boolean
-agree a b = match (a, b) with
-  (Right x, Right y) -> x Universal.== y
-  (Left _, Left _) -> true
-  _ -> false
+-- whether the runtime gives the reference's value
+agree : Either Text a -> a -> Boolean
+agree a b = a Universal.== Right b
 
 -- a node's slots both ways
 sameSlots : Both d e ->{g} Boolean
-sameSlots = cases Both l r -> agree (try do toSlots l) (try do ref.toSlots r)
+sameSlots = cases Both l r -> agree (try do toSlots l) (ref.toSlots r)
+
+-- the shape of a node's space, from the reference
+shape : Both d e -> [[Optional Nat]]
+shape = cases Both _ r -> ref.Loop.shape r
+
+-- a zip of two nodes, or the first if their spaces differ
+bZipIf : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
+bZipIf f a b = if shape a Universal.== shape b then bZip f a b else a
+
+-- a broadcast of a root node to a child, or the child if it is not one of the root's
+bBroadcastIf : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bBroadcastIf p c = match c with
+  Both _ r ->
+    if shape p Universal.== ref.Loop.shape (ref.Loop.parent r) then bBroadcast p c else c
 
 -- the last root node's and child node's results both ways, each into arrays of its own
 sameResults : Nat -> Both (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
 sameResults k root child = match (root, child) with
   (Both l r, Both m s) ->
-    -- (a loop that raises has no slots to write)
-    size x = match try do List.size (ref.toSlots x) with
-      Right c -> c
-      Left _ -> 0
+    size x = List.size (ref.toSlots x)
     fives c = List.map (_ -> 5) (List.range 0 c)
     zeros = List.map (_ -> 0) (List.range 0 k)
     -- several results of one run: writes of both levels, a scatter, reductions
@@ -3306,7 +3305,7 @@ sameResults k root child = match (root, child) with
     d2 = ref.arrayOf 5 (fives (size r))
     e2 = ref.arrayOf 5 (fives (size s))
     h2 = ref.arrayOf 0 zeros
-    refTogether = try do
+    refTogether =
       use ref.Loop.Sink map2 value
       ref.Loop.Sink.run (map2 Tuple.pair
         (map2 Tuple.pair (ref.Loop.Sink.into d2 0 r) (ref.Loop.Sink.into e2 0 s))
@@ -3317,8 +3316,8 @@ sameResults k root child = match (root, child) with
     boxed a = ImmutableArray.toList (MutableArray.freeze a 0 (MutableArray.size a))
     agree together refTogether
       && (lists d1 e1 h1 Universal.== (boxed d2, boxed e2, boxed h2))
-      && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (try do ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
-      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.new l))) (try do ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
+      && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
+      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.new l))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
 
 -- filters that leave holes at any length (and those of the pipelines above, which call a
 -- function or keep everything below a bound)
@@ -3355,7 +3354,7 @@ againstRef seed = (try do Scope.run do
       next = match below s1 23 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
-        2 -> (ss, rs :+ bZip (pick zips s2) (root s3) (root (rnd s3)), cs)
+        2 -> (ss, rs :+ bZipIf (pick zips s2) (root s3) (root (rnd s3)), cs)
         3 -> (ss, rs :+ bScan (root s3), cs)
         4 -> (ss, rs :+ bScanLeft (pick zips s2) (root s3), cs)
         5 -> (ss, rs :+ bGather k arr rarr (root s3), cs)
@@ -3367,16 +3366,16 @@ againstRef seed = (try do Scope.run do
         _ | List.size cs Nat.== 0 -> (ss, rs, cs :+ bExpand (root s3))
         11 -> (ss, rs, cs :+ bMap (pick maps s2) (kid s3))
         12 -> (ss, rs, cs :+ bFilter (pick refFilters s2) (kid s3))
-        13 -> (ss, rs, cs :+ bZip (pick zips s2) (kid s3) (kid (rnd s3)))
+        13 -> (ss, rs, cs :+ bZipIf (pick zips s2) (kid s3) (kid (rnd s3)))
         14 -> (ss, rs, cs :+ bScanMix (kid s3))
         15 -> (ss, rs, cs :+ bScanLeft (pick zips s2) (kid s3))
         16 -> (ss, rs, cs :+ bGather k arr rarr (kid s3))
-        17 -> (ss, rs, cs :+ bBroadcast (root s2) (kid s3))
-        18 -> (ss, rs, cs :+ bZip (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (kid s3) (bIndex (kid (rnd s3))))
+        17 -> (ss, rs, cs :+ bBroadcastIf (root s2) (kid s3))
+        18 -> (ss, rs, cs :+ bZipIf (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (kid s3) (bIndex (kid (rnd s3))))
         19 -> (ss, rs :+ bReduce (kid s3), cs)
         20 -> (ss, rs :+ bFold (pick zips s2) (kid s3), cs)
-        -- a child and a child space of its own: of the same shape or not
-        21 -> (ss, rs, cs :+ bZip (pick zips s2) (kid s3) (bExpand (root s2)))
+        -- a child and a child space of its own, where they are of the same shape
+        21 -> (ss, rs, cs :+ bZipIf (pick zips s2) (kid s3) (bExpand (root s2)))
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'
