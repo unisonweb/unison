@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | Loops over blocks (docs/design/numerics/loops-plan.md, L3): the
@@ -91,6 +92,12 @@ import Unison.Runtime.PrimArray.Lambda
   ( Arg (..),
     ArgShape (..),
     Carried (..),
+    VShape (..),
+    WTy (..),
+    eraseV,
+    joinV,
+    lambdaTypedR,
+    sumLayout,
     CarriedT (..),
     Encoded (..),
     FoldLeaf (..),
@@ -122,13 +129,21 @@ import Unison.Runtime.PrimArray.Lambda
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Stack
   ( Closure,
+    UnboxedTypeTag (..),
     Val (..),
+    charTypeTag,
     floatTypeTag,
     intTypeTag,
     natTypeTag,
     unitClosure,
+    pattern BoolVal,
     pattern BoxedVal,
+    pattern Data1,
     pattern Data2,
+    pattern Data3,
+    pattern Data4,
+    pattern Data5,
+    pattern Data6,
     pattern Enum,
     pattern UnboxedTypeTag,
   )
@@ -326,7 +341,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       -- after this sees
       let compileNode m (i, nd)
             | depthOf nd == 2 || isNestedReduce nd = do
-                Low sh ls <-
+                low@(Low _ ls) <-
                   compileNested flds depthOf scalar encode scratch scratchC ctx m i nd >>= \case
                     Just low -> pure low
                     Nothing -> compile flds scalar encode scratchC dead n m i nd
@@ -334,7 +349,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                 -- slice of the array under each parent, to the fused loop
                 seg <- segSlice depthOf scalar m nd
                 let leaf inf = inf {idesc = case (seg, ls) of (Just d, [_]) -> Just d; _ -> idesc inf, itarget = Nothing, iiota = False}
-                pure (IM.insert (key nd) (Low sh (map leaf ls)) m)
+                pure (IM.insert (key nd) low {lowLeaves = map leaf ls} m)
             | otherwise = (\low -> IM.insert (key nd) low m) <$> compile flds scalar encode scratch dead n m i nd
           isNestedReduce nd = case nodeOp nd of
             Reduce _ _ x -> depthOf x == 2
@@ -428,6 +443,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Map {} -> True
             ZipWith {} -> True
             OrElse {} -> True
+            Somes {} -> True
             Filter {} -> True
             Read {} -> not (islice (info IM.! key nd)) || isJust (roundOf nd)
             Reduce {} -> True
@@ -711,7 +727,108 @@ sibling gaps tag safe slot desc = mkLeaf (\vs _ _ -> readArray vs slot) gaps tag
 
 -- | What a node of the graph is lowered to: the shape of its values, and
 -- a leaf for each word of the shape, in order.
-data Low = Low {lowShape :: ArgShape, lowLeaves :: [Info]}
+data Low = LowV
+  { lowShape :: ArgShape,
+    lowLeaves :: [Info],
+    -- | the shape with its words' types, where the leaves' tags don't
+    -- say them all (a sum's fields, whose types depend on the
+    -- constructor)
+    lowTyped :: Maybe VShape
+  }
+
+pattern Low :: ArgShape -> [Info] -> Low
+pattern Low sh ls <- LowV sh ls _
+  where
+    Low sh ls = LowV sh ls Nothing
+
+{-# COMPLETE Low #-}
+
+-- | What a word of a leaf is, as its tag says.
+leafTy :: Info -> Maybe WTy
+leafTy i
+  | ibits i = Just WBool
+  | otherwise = case itag i of
+      Just (UnboxedTypeTag t) -> case t of
+        NatTag -> Just WNat
+        IntTag -> Just WInt
+        FloatTag -> Just WFloat
+        CharTag -> Just WChar
+        _ -> Nothing
+      _ -> Nothing
+
+-- | The tag of a word of a type.
+tyTag :: WTy -> Maybe Closure
+tyTag = \case
+  WNat -> Just natTypeTag
+  WInt -> Just intTypeTag
+  WFloat -> Just floatTypeTag
+  WChar -> Just charTypeTag
+  WBool -> Nothing
+
+-- | A node's values' shape with their words' types.
+typedLow :: Low -> VShape
+typedLow low = case lowTyped low of
+  Just v -> v
+  Nothing -> fst (go (lowShape low) (lowLeaves low))
+  where
+    go sh ls = case sh of
+      AWord -> (VWord (leafTy =<< listToMaybe ls), drop 1 ls)
+      ATuple cs ->
+        let (vs, rest) = foldl (\(acc, l) c -> let (v, l') = go c l in (acc ++ [v], l')) ([], ls) cs
+         in (VTuple vs, rest)
+      ASum fs -> (VWord Nothing, drop (shapeWidth (ASum fs)) ls)
+
+-- | The types of a shape's words, in order, where one type says it (a
+-- sum's fields: not).
+wordTys :: VShape -> [Maybe WTy]
+wordTys = \case
+  VWord t -> [t]
+  VTuple vs -> concatMap wordTys vs
+  v@(VSum {}) -> Just WNat : replicate (shapeWidth (eraseV v) - 1) Nothing
+
+-- | A value from its words, by its typed shape, with the words left
+-- over; Nothing where a word's type isn't known.
+boxV :: VShape -> [Word64] -> Maybe (Val, [Word64])
+boxV v ws = case (v, ws) of
+  (VWord (Just t), w : rest) -> Just (wordVal t w, rest)
+  (VWord Nothing, _) -> Nothing
+  (VTuple [], _) -> Just (BoxedVal unitClosure, ws)
+  (VTuple (c : cs), _) -> do
+    (a, ws') <- boxV c ws
+    (b, ws'') <- boxV (VTuple cs) ws'
+    Just (BoxedVal (Data2 TT.pairTag a b), ws'')
+  (VSum r cs, tag : rest) -> do
+    let lay = sumLayout' cs
+        widths = map (shapeWidth . eraseV) lay
+        (here, after) = splitAt (sum widths) rest
+        starts = scanl (+) 0 widths
+    fs <- lookup tag cs
+    vals <- sequence [fst <$> boxV f (drop st here) | (f, st) <- zip fs starts]
+    let t = TT.packTags (toEnum (fromIntegral r)) (toEnum (fromIntegral tag))
+    c <- case vals of
+      [] -> Just (Enum t)
+      [a] -> Just (Data1 t a)
+      [a, b] -> Just (Data2 t a b)
+      [a, b, c] -> Just (Data3 t a b c)
+      [a, b, c, d] -> Just (Data4 t a b c d)
+      [a, b, c, d, e] -> Just (Data5 t a b c d e)
+      [a, b, c, d, e, g] -> Just (Data6 t a b c d e g)
+      _ -> Nothing
+    Just (BoxedVal c, after)
+  _ -> Nothing
+  where
+    wordVal t w = case t of
+      WBool -> BoolVal (w /= 0)
+      _ -> maybe (BoxedVal unitClosure) (Val (fromIntegral w)) (tyTag t)
+    sumLayout' = sumLayout
+
+-- | Whether every value of a shape can be built from its words.
+boxable :: VShape -> Bool
+boxable = \case
+  VWord t -> isJust t
+  VTuple vs -> all boxable vs
+  VSum _ cs -> all (\(_, fs) -> length fs <= 6 && all boxable fs) cs
+
 
 -- | A node of words.
 one :: Info -> Low
@@ -810,17 +927,53 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
             r : _ -> pure r
             [] -> refuse
         gaps = igaps (get a) && igaps (get b)
-    pure . Low (shape a) $
+    let typed = joinV (typedLow (lows IM.! key a)) (typedLow (lows IM.! key b))
+    pure . (\(Low sh ls) -> LowV sh ls typed) . Low (shape a) $
       [ (if j == (0 :: Int) then mkLeaf pass gaps tag False safe slot Nothing False Nothing else sibling gaps tag safe slot Nothing) {ibits = ibits xl}
       | (j, (slot, xl, yl)) <- zip [0 ..] (zip3 slots as bs),
         let tag = itag xl <|> itag yl
             -- (a write of Booleans is staged, never direct)
             safe = not (ibits xl)
       ]
+  -- an Optional's Some field, where its tag is Some: the field's leaves
+  -- as they are, under a mask of the tag
+  Somes x
+    | VSum r cs <- typedLow (lows IM.! key x),
+      r == TT.typeTag TT.someTag,
+      Just [fv] <- lookup someC cs,
+      tl : fls <- leaves x -> do
+        let width = shapeWidth (eraseV fv)
+            fields = take width fls
+        unless (length fields == width) refuse
+        mk <- scratch Bits
+        slots <- newSlots flds idx width
+        let pass vs _ m = do
+              BV ta to tm <- readArray vs (iidx tl)
+              c_tag_mask (arrOf mk) (arrOf ta) (i64 to) someC (maskOf tm) (i64 m)
+              ins <- mapM (readArray vs . iidx) fields
+              let bvs = [BV a o (Just mk) | BV a o _ <- ins]
+              forM_ (zip (drop 1 slots) (drop 1 bvs)) (uncurry (writeArray vs))
+              case bvs of
+                bv : _ -> pure bv
+                [] -> refuse
+            tys = wordTys fv
+            tagOf j = case drop j tys of
+              Just t : _ -> tyTag t
+              _ -> Nothing
+        when (width == 0) refuse
+        pure $
+          LowV
+            (eraseV fv)
+            [ (if j == (0 :: Int) then mkLeaf pass True (tagOf j) False True slot Nothing False Nothing else sibling True (tagOf j) True slot Nothing) {ibits = ibits xl}
+            | (j, (slot, xl)) <- zip [0 ..] (zip slots fields)
+            ]
+            (Just fv)
+    where
+      someC = TT.maskTags TT.someTag
   Filter p x -> do
     let xs = leaves x
         xf = map iidx xs
-    l <- maybe refuse pure =<< (lambdaShaped [shape x] p <&> \case Just [l] -> Just l; _ -> Nothing)
+    l <- maybe refuse pure =<< (lambdaTypedR [typedLow (lows IM.! key x)] p <&> \case Just (_, [l]) -> Just l; _ -> Nothing)
     unless (planBits (lamPlan l)) refuse
     e <- encode l
     let ok = not (planChecked (lamPlan l))
@@ -843,7 +996,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         desc xl = case xs of
           [_] -> Just \pos -> DFilter (lamInfo l) (capsOf nd0 l) (pos (iidx xl))
           _ -> Just \pos -> DFilterOf (lamInfo l) (capsOf nd0 l) (map pos xf) (pos (iidx xl))
-    pure . Low (shape x) $
+    pure . (\(Low sh ls) -> LowV sh ls (lowTyped (lows IM.! key x))) . Low (shape x) $
       [ (if j == (0 :: Int) then mkLeaf pass True (itag xl) False ok slot Nothing False (desc xl) else sibling True (itag xl) ok slot (desc xl)) {ibits = ibits xl}
       | (j, (slot, xl)) <- zip [0 ..] (zip slots xs)
       ]
@@ -953,7 +1106,12 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
           slotsIn = map iidx inLeaves
           firsts = map sl ins
           gaps = any (igaps . get) ins
-      (rsh, ls) <- maybe refuse pure =<< lambdaShapedR (map shape ins) f
+      (rv, ls) <- maybe refuse pure =<< lambdaTypedR (map (typedLow . (lows IM.!) . key) ins) f
+      let rsh = eraseV rv
+          -- the tag of each word of the result, where its type is known
+          rtag j = case drop j (wordTys rv) of
+            Just t : _ -> tyTag t
+            _ -> Nothing
       mk <- scratch Bits
       -- the gaps of every argument
       let mask vs m = case firsts of
@@ -976,7 +1134,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               out <- scratch Nats
               let into d o vs m = args vs >>= \as -> run e as d o m
                   pass vs _ m = into out 0 vs m >> (BV out 0 <$> mask vs m)
-              pure (one (mkLeaf pass gaps Nothing False (not (planChecked (lamPlan l))) idx (Just into) False (plan l)))
+              pure (one (mkLeaf pass gaps (rtag 0) False (not (planChecked (lamPlan l))) idx (Just into) False (plan l)))
         -- a Boolean for each slot: the plan's bits, each as a word
         [l]
           | rsh == AWord,
@@ -1018,8 +1176,8 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
                   let src = inLeaves !! a
                       desc = Just \pos -> DAlias (pos (iidx src)) (map pos firsts)
                    in (if j == (0 :: Int) then mkLeaf pass gaps (itag src) False safe slot Nothing False desc else sibling gaps (itag src) safe slot desc) {ibits = ibits src}
-                Nothing -> if j == 0 then mkLeaf pass gaps Nothing False safe slot Nothing False (plan l) else sibling gaps Nothing safe slot (plan l)
-          pure (Low rsh (zipWith3 leafOf [0 ..] slots ls))
+                Nothing -> if j == 0 then mkLeaf pass gaps (rtag j) False safe slot Nothing False (plan l) else sibling gaps (rtag j) safe slot (plan l)
+          pure (LowV rsh (zipWith3 leafOf [0 ..] slots ls) (Just rv))
     -- the leaves of a node whose first leaf's pass computes them all
     multi shape' pass gaps safe slots tags descs =
       Low shape' $
@@ -1565,8 +1723,8 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
             Just mk -> compressWords buf c mk 0 xa xo m
           writeIORef count (c + k)
     pure . Consumer step $ RCollectBits buf <$> readIORef count
-  -- (anything else of Booleans is the generic path's)
-  _ | any boolean (children op) -> refuse
+  -- (anything else of Booleans but a boxed collect is the generic path's)
+  _ | not (isBoxed op), any boolean (children op) -> refuse
   -- the slots that aren't gaps, packed from the offset
   Write dst off x | packed -> do
     k <- P.kind dst
@@ -1756,10 +1914,11 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
           stepS iv xv m
     pure (Consumer step (pure (RWrite 0 end)))
   CollectBoxed x -> do
-    -- a value that is a tuple is built from its words
-    tags <- mapM (maybe refuse pure . itag) (leaves x)
-    let sx = shape x
+    -- a value is built from its words, by the types its shape gives
+    -- them (a sum's constructor by its tag)
+    let vx = typedLow (lows IM.! key x)
         xf = map iidx (leaves x)
+    unless (boxable vx) refuse
     out <- newIORef []
     let step vs _ m0 = do
           m <- if childOf x then childCount else pure m0
@@ -1771,13 +1930,11 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
             ok <- case xm of
               Nothing -> pure True
               Just mk -> P.readBit mk i
-            when ok $ case (sx, bvs, tags) of
-              (AWord, [BV xa xo _], [tag]) -> do
-                w <- P.readWord xa (xo + i)
-                modifyIORef' out (Val (fromIntegral w) tag :)
-              _ -> do
-                ws <- forM bvs \(BV xa xo _) -> P.readWord xa (xo + i)
-                modifyIORef' out (tupleVal sx (zip ws tags) :)
+            when ok do
+              ws <- forM bvs \(BV xa xo _) -> P.readWord xa (xo + i)
+              case boxV vx ws of
+                Just (v, _) -> modifyIORef' out (v :)
+                Nothing -> error "Loop.Blocks: a value whose words don't build it"
     pure . Consumer step $ RBoxed . reverse <$> readIORef out
   _ -> refuse
   where
@@ -1787,6 +1944,9 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
     at vs nd = readArray vs (iidx (get nd))
     -- a node of Booleans
     boolean nd = any ibits (leaves nd)
+    isBoxed = \case
+      CollectBoxed _ -> True
+      _ -> False
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f
       when (planBits (lamPlan l)) refuse
@@ -1976,6 +2136,8 @@ tupleVal shape = fst . go shape
     go AWord ((w, t) : rest) = (Val (fromIntegral w) t, rest)
     go AWord [] = (BoxedVal unitClosure, [])
     go (ATuple []) ws = (BoxedVal unitClosure, ws)
+    -- (an accumulator's shape is a z's, never a sum)
+    go (ASum _) _ = error "Loop.Blocks.tupleVal: a sum"
     go (ATuple (c : cs)) ws =
       let (a, ws') = go c ws
           (b, ws'') = go (ATuple cs) ws'
@@ -2440,6 +2602,9 @@ foreign import ccall unsafe "unison_numeric_loop_mask_and"
 
 foreign import ccall unsafe "unison_numeric_loop_or_else"
   c_or_else :: Arr -> Arr -> Int64 -> Arr -> Arr -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_tag_mask"
+  c_tag_mask :: Arr -> Arr -> Int64 -> Word64 -> Arr -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_loop_mask_or"
   c_mask_or :: Arr -> Arr -> Arr -> Int64 -> IO ()

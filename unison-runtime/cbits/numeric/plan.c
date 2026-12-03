@@ -780,6 +780,22 @@ void unison_numeric_loop_mask_or(uint8_t *dst, const uint8_t *a, const uint8_t *
   for (int64_t i = 0; i < w; i++) o[i] = x[i] | y[i];
 }
 
+// The slots whose tag (a word) is k and that are live in mask, n of them,
+// as a mask into dst: a sum's slots of one constructor (Loop.somes).
+void unison_numeric_loop_tag_mask(uint8_t *dst, const uint8_t *tag, int64_t toff, uint64_t k,
+                                  const uint8_t *mask, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *t = (const uint64_t *)(tag + 8) + toff;
+  const uint64_t *mk = (const uint64_t *)(mask + 8);
+  int64_t w = (n + 63) / 64;
+  for (int64_t i = 0; i < w; i++) {
+    uint64_t bits = 0;
+    int64_t lim = n - i * 64 < 64 ? n - i * 64 : 64;
+    for (int64_t j = 0; j < lim; j++) bits |= (uint64_t)(t[i * 64 + j] == k) << j;
+    o[i] = bits & mk[i];
+  }
+}
+
 // The words of mask a and b, n bits of each (either null: no gaps), into
 // dst.
 void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {

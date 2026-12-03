@@ -33,7 +33,10 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.List (tails)
-import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
+import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Unsafe (unsafePerformIO)
 import Data.Primitive.Array qualified as PA
 import Data.Vector qualified as V
 import Data.Word (Word64)
@@ -283,6 +286,18 @@ scalarInputs run sink = go IS.empty (children (nodeOp sink))
 -- that are ready; False if the walk refused it.
 walkFor :: Run -> Node Val -> M Bool
 walkFor run sink = do
+  ok <- walkFor' run sink
+  when (loopTrace && not ok) . io $ hPutStrLn stderr ("loop: the walk for " ++ opName (nodeOp sink) ++ " refused; the generic path runs it")
+  pure ok
+
+-- | With UNISON_LOOP_TRACE set, each result a walk refuses (so the
+-- generic path computes it) is printed.
+loopTrace :: Bool
+loopTrace = unsafePerformIO (isJust <$> lookupEnv "UNISON_LOOP_TRACE")
+{-# NOINLINE loopTrace #-}
+
+walkFor' :: Run -> Node Val -> M Bool
+walkFor' run sink = do
   mapM_ (eval run) (scalarInputs run sink)
   done0 <- io (readIORef (memo run))
   let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0

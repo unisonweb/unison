@@ -1373,6 +1373,69 @@ type Shape = Circle Float | Rect Float Float | Blank
           Right true
 ```
 
+## Boxed results and sums between nodes
+
+Plans know the type of each word they compute, so a compiled loop builds any result whole:
+a `collectBoxed` of computed numbers, tuples, Booleans, and sums, a sum's constructor by its
+tag and each field by its constructor's type. A node's values can be a sum, which the next
+node matches, filters or merges, and `somes` turns an `Optional`'s tag into the gaps. Each is
+checked against the same functions over a list, with gaps from a filter first.
+
+``` unison
+type Shape = Circle Float | Rect Float Float | Blank
+
+> try do Scope.run do
+    use Nat + *
+    half x = if Nat.eq (Nat.mod x 2) 0 then Some (x * 10) else None
+    eith x = if Nat.lt x 6 then Left x else Right (Nat.toFloat x Float.* 0.25)
+    shapeOf x = match Nat.mod x 3 with
+      0 -> Shape.Circle (Nat.toFloat x)
+      1 -> Shape.Rect (Nat.toFloat x) 2.0
+      _ -> Shape.Blank
+    bump = cases
+      Some y -> y + 1
+      None -> 0
+    isSome = cases
+      Some _ -> true
+      None -> false
+    keep x = Nat.neq (Nat.mod x 5) 4
+    addSome acc = cases
+      Some y -> acc :+ y
+      None -> acc
+    List.somes xs = List.foldLeft addSome [] xs
+    List.filter p xs = List.foldLeft (acc x -> if p x then acc :+ x else acc) [] xs
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
+      kept = List.filter keep xs
+      src = Loop.filter keep (Loop.fromArray (natsI xs) 0 n)
+      boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+      same l ys = boxed l Universal.== ys
+      same (Loop.map (x -> x * 3) src) (List.map (x -> x * 3) kept)
+        && same (Loop.map (x -> (x, Nat.toFloat x Float.* 0.5)) src) (List.map (x -> (x, Nat.toFloat x Float.* 0.5)) kept)
+        && same (Loop.map (x -> Nat.gt x 6) src) (List.map (x -> Nat.gt x 6) kept)
+        && same (Loop.map half src) (List.map half kept)
+        && same (Loop.map eith src) (List.map eith kept)
+        && same (Loop.map shapeOf src) (List.map shapeOf kept)
+        && same (Loop.somes (Loop.map half src)) (List.somes (List.map half kept))
+        && same (Loop.map bump (Loop.map half src)) (List.map (x -> bump (half x)) kept)
+        && same (Loop.filter isSome (Loop.map half src)) (List.filter isSome (List.map half kept))
+        && same (Loop.orElse (Loop.map half (Loop.filter (x -> Nat.lt x 7) src)) (Loop.map (x -> Some x) src))
+             (List.map (x -> if Nat.lt x 7 then half x else Some x) kept)
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + type Shape
+
+  Run `update` to apply these changes to your codebase.
+
+    3 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Folds and scans whose accumulator is a tuple
 
 A `fold` or `scanLeft` whose accumulator is a tuple of numbers, nested as deep as it likes,

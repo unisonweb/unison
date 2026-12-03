@@ -999,7 +999,10 @@ are now.
   per word of the result; a checked step in an arm counts failures only in the lanes that
   take it. An arm for a constructor that no producer builds is dropped. Accumulators of a
   sum type (a state machine in a `scanLeft`) are a tag and fields carried the same way. A
-  sum that reaches a result whole (`collectBoxed`) is built there. Whether an expensive arm
+  sum that reaches a result whole (`collectBoxed`) is built there: plans know each word's
+  type (from literals, captured values, the builtins' results and the arguments' types),
+  and a sum's shape has each constructor's fields' types, so any value a compiled loop
+  computes can be built, at any node. Whether an expensive arm
   taken by few lanes is better compacted, run densely and scattered back is the compiler's
   choice, invisible to the program; at first every arm is computed.
 - **Nested loops** have two vector strategies, chosen per vector of eight parent slots at run

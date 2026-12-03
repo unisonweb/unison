@@ -1239,6 +1239,26 @@ first every arm is computed. The basis changes only by `somes`.
    zips, filters, `orElse` and results take them; `somes` makes the tag the mask;
    `collectBoxed` builds the values. The constructors a node can hold come from its
    producer's plan.
+
+   **Built** (2026-12-03), with **types in plans** (decided: plans track types, so that a
+   `collectBoxed` works at any point). The planner gives each word a type (`WTy`: Nat, Int,
+   Float, Char, Boolean, or not known), from literals, captured numbers, the builtins'
+   results, and the types of the arguments' words; a select of two keeps a type both
+   share. A lambda's shapes are typed (`VShape`), and a sum's is its constructors, each
+   with its fields' shapes, so a word shared by two constructors' fields has a type for
+   each. Plans are cached by the typed shapes of their arguments. In the walks a node keeps
+   its typed shape (`lowTyped`) where its leaves' tags don't say it all, and
+   `collectBoxed` builds each value from its words: numbers, tuples, Booleans, and sums of
+   up to six fields (a constructor by its tag). So a boxed collect of a map, which refused
+   before for want of the words' tags, now runs in the walk. Sums between nodes: a map or
+   zip gives one (a leaf for the tag, then the fields by position) and takes one, a filter
+   or `orElse` keeps one (`orElse` joining the two's constructors), and `somes` masks the
+   `Some` field's leaves by the tag (`unison_numeric_loop_tag_mask`), a pass without a
+   fused description yet. A Boolean result built of literals (`cases Some _ -> true; ...`)
+   becomes a computed Boolean, its tag compared with false's. Folds, scans and reductions
+   of sums refuse (step 4). `UNISON_LOOP_TRACE` prints each result a walk refuses. Tested
+   in `numeric-loops` (Boxed results and sums between nodes), and by the random pipelines
+   against the reference, whose `somes` nodes now run in the walks.
 4. **Accumulators of a sum type** in `scanLeft`, `fold`, `reduce` and `scan` (state
    machines), the constructors found by a fixpoint from `z` through the combining function.
 5. **Casts of arrays** (agreed 2026-12-03): `PrimitiveArray.Floats.toRepresentation`,

@@ -42,6 +42,12 @@ module Unison.Runtime.PrimArray.Lambda
     lambda,
     lambdaShaped,
     ArgShape (..),
+    WTy (..),
+    VShape (..),
+    eraseV,
+    joinV,
+    sumLayout,
+    lambdaTypedR,
     pattern AFields,
     shapeWidth,
     lambdaShapedR,
@@ -75,7 +81,7 @@ module Unison.Runtime.PrimArray.Lambda
   )
 where
 
-import Control.Monad (foldM)
+import Control.Monad (foldM, zipWithM)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
@@ -135,7 +141,7 @@ import Unison.Runtime.PrimArray.Kernels
     shift,
     unary,
   )
-import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Wide (wideWidth)
 import Unison.Util.EnumContainers (mapToList)
@@ -243,9 +249,11 @@ lit = \case
 
 -- | The kernel of a one-argument primitive, by the builtin it implements.
 prim1 :: Prim1 -> Maybe (FunPtr ())
-prim1 p = (\(_, _, _, k) -> castFunPtr k) <$> (name >>= unary)
-  where
-    name = case p of
+prim1 p = (\(_, _, _, k) -> castFunPtr k) <$> (prim1Name p >>= unary)
+
+-- | The builtin a one-argument primitive implements.
+prim1Name :: Prim1 -> Maybe Text
+prim1Name p = case p of
       SQRT -> Just "Float.sqrt"
       ABSF -> Just "Float.abs"
       EXPF -> Just "Float.exp"
@@ -279,6 +287,16 @@ prim1 p = (\(_, _, _, k) -> castFunPtr k) <$> (name >>= unary)
       TZRO -> Just "Nat.trailingZeros"
       TRNC -> Just "Int.truncate0"
       _ -> Nothing
+
+-- | What a builtin of numbers gives.
+resultTy :: Text -> WTy
+resultTy name
+  | name `elem` ["Float.truncate", "Float.round", "Float.ceiling", "Float.floor"] = WInt
+  | name `elem` ["Nat.toFloat", "Int.toFloat"] = WFloat
+  | name == "Int.truncate0" = WNat
+  | "Float." `T.isPrefixOf` name = WFloat
+  | "Int." `T.isPrefixOf` name = WInt
+  | otherwise = WNat
 
 -- | The builtin a two-argument primitive implements.
 prim2Name :: Prim2 -> Maybe Text
@@ -417,13 +435,13 @@ planInfo p =
 
 -- | The plans of lambdas by their code and number of arguments, or
 -- Nothing for code that doesn't plan.
-lamCache :: IORef (Map.Map (CombIx, [ArgShape]) (Maybe (ArgShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
+lamCache :: IORef (Map.Map (CombIx, [VShape], [Maybe WTy]) (Maybe (VShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
 -- | The same for lambdas whose captured values are functions that capture
 -- nothing: by the lambda's code and theirs.
-funCache :: IORef (Map.Map (CombIx, [ArgShape], [CombIx]) (Maybe (ArgShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
+funCache :: IORef (Map.Map (CombIx, [VShape], [CombIx]) (Maybe (VShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
 funCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE funCache #-}
 
@@ -437,8 +455,70 @@ lambda nargs f =
 -- a tuple of these, nested as deep as it likes (the unit is the tuple of
 -- none; @(a, b)@ is the pair of @a@ and @(b, ())@ underneath). Each word
 -- in it, a leaf, is a value of its own to a plan.
-data ArgShape = AWord | ATuple [ArgShape]
+data ArgShape = AWord | ATuple [ArgShape] | ASum [ArgShape]
   deriving (Eq, Ord, Show)
+
+-- | What a word of a value is, for building the value back: a number of
+-- one of the four kinds, or a Boolean (a word of 0 or 1).
+data WTy = WNat | WInt | WFloat | WChar | WBool
+  deriving (Eq, Ord, Show)
+
+-- | A value's shape with the types of its words (Nothing: not known), as
+-- a lambda takes it or gives it. A sum is its type's number and the
+-- constructors it can be, each with its fields; its words are the tag,
+-- then the fields by position, field j of every constructor sharing the
+-- words at j (so a word's type depends on the constructor).
+data VShape = VWord (Maybe WTy) | VTuple [VShape] | VSum !Word64 [(Word64, [VShape])]
+  deriving (Eq, Ord, Show)
+
+-- | The shape without the types: a sum is its tag and the fields by
+-- position, each as the first constructor that has it lays it out.
+eraseV :: VShape -> ArgShape
+eraseV = \case
+  VWord _ -> AWord
+  VTuple vs -> ATuple (map eraseV vs)
+  VSum _ cs -> ASum (map eraseV (sumLayout cs))
+
+-- | The fields of a sum by position: for each, the first constructor's
+-- that has it.
+sumLayout :: [(Word64, [VShape])] -> [VShape]
+sumLayout cs = [v | j <- [0 .. maximum (0 : map (length . snd) cs) - 1], v : _ <- [[fs !! j | (_, fs) <- cs, length fs > j]]]
+
+-- | Of two types a word can have, as two branches give it: the one, or
+-- not known.
+joinTy :: Maybe WTy -> Maybe WTy -> Maybe WTy
+joinTy a b = if a == b then a else Nothing
+
+joinV :: VShape -> VShape -> Maybe VShape
+joinV (VWord a) (VWord b) = Just (VWord (joinTy a b))
+joinV (VTuple as) (VTuple bs) | length as == length bs = VTuple <$> zipWithM joinV as bs
+joinV (VSum r cs) (VSum r' cs') | r == r' = VSum r <$> joinCons cs cs'
+joinV _ _ = Nothing
+
+-- | The constructors of either of two sums, each with its fields' types
+-- from both where both have it.
+joinCons :: [(Word64, [VShape])] -> [(Word64, [VShape])] -> Maybe [(Word64, [VShape])]
+joinCons cs cs' = do
+  both <- traverse (\(c, fs) -> maybe (Just (c, fs)) (\gs -> if length fs == length gs then (c,) <$> zipWithM joinV fs gs else Nothing) (lookup c cs')) cs
+  pure (both ++ [(c, gs) | (c, gs) <- cs', c `notElem` map fst cs])
+
+-- | A shape with no types known.
+untyped :: ArgShape -> Maybe VShape
+untyped = \case
+  AWord -> Just (VWord Nothing)
+  ATuple as -> VTuple <$> traverse untyped as
+  ASum _ -> Nothing
+
+-- | The type of a captured number.
+valTy :: Val -> Maybe WTy
+valTy = \case
+  Val _ (UnboxedTypeTag t) -> case t of
+    NatTag -> Just WNat
+    IntTag -> Just WInt
+    FloatTag -> Just WFloat
+    CharTag -> Just WChar
+    _ -> Nothing
+  _ -> Nothing
 
 -- | A tuple of so many words.
 pattern AFields :: Int -> ArgShape
@@ -456,17 +536,32 @@ shapeWidth :: ArgShape -> Int
 shapeWidth = \case
   AWord -> 1
   ATuple cs -> sum (map shapeWidth cs)
+  ASum fs -> 1 + sum (map shapeWidth fs)
 
 -- | 'lambdaShapedR', without the result's shape.
 lambdaShaped :: [ArgShape] -> Val -> IO (Maybe [Lam])
 lambdaShaped shapes f = fmap snd <$> lambdaShapedR shapes f
 
+-- | 'lambdaTypedR' with no types known, for a result that isn't a sum.
+lambdaShapedR :: [ArgShape] -> Val -> IO (Maybe (ArgShape, [Lam]))
+lambdaShapedR shapes f = case traverse untyped shapes of
+  Nothing -> pure Nothing
+  Just vs ->
+    lambdaTypedR vs f <&> \case
+      Just (v, ls) | not (hasSumV v) -> Just (eraseV v, ls)
+      _ -> Nothing
+  where
+    hasSumV = \case
+      VSum {} -> True
+      VTuple vs -> any hasSumV vs
+      _ -> False
+
 -- | A lambda whose arguments have the given shapes, as one plan for each
 -- field of its result (one for a word; a tuple's fields otherwise), all
 -- over the same arguments: the captured values, then each argument's
 -- leaves. Cached by the code and the shapes. With the shape of the result.
-lambdaShapedR :: [ArgShape] -> Val -> IO (Maybe (ArgShape, [Lam]))
-lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
+lambdaTypedR :: [VShape] -> Val -> IO (Maybe (VShape, [Lam]))
+lambdaTypedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
   | arity == ncaps + length shapes,
     Nothing <- traverse number caps,
     Just cs <- traverse capture caps =
@@ -489,18 +584,19 @@ lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
                   atomicModifyIORef' funCache \m -> (Map.insert (cix, shapes, fs) e m, ())
                   pure e
   | arity == ncaps + length shapes,
-    Just ws <- traverse number caps =
+    Just ws <- traverse number caps,
+    capTys <- map valTy caps =
       -- (the captured numbers are the plan's first arguments, however
       -- many: one plan for the code, whatever they are)
       do
         cache <- readIORef lamCache
-        entry <- case Map.lookup (cix, shapes) cache of
+        entry <- case Map.lookup (cix, shapes, capTys) cache of
           Just e -> pure e
           Nothing -> do
-            e <- case planShaped (map (SW . OArg) [0 .. ncaps - 1]) sect of
+            e <- case planShaped (zipWith (\k t -> SW (OArg k) t) [0 .. ncaps - 1] capTys) sect of
               Nothing -> pure Nothing
               Just (sh, ps) -> Just . (sh,) <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
-            atomicModifyIORef' lamCache \m -> (Map.insert (cix, shapes) e m, ())
+            atomicModifyIORef' lamCache \m -> (Map.insert (cix, shapes, capTys) e m, ())
             pure e
         pure (fmap (map (\(p, prog, inf) -> Lam p prog ws inf)) <$> entry)
   where
@@ -514,7 +610,7 @@ lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
       Val _ (PAp c (LamI {}) sg) | null (segToList sg) -> Just c
       _ -> Nothing
     capture v = case number v of
-      Just w -> Just (SW (OConst w))
+      Just w -> Just (SW (OConst w) (valTy v))
       Nothing -> case v of
         Val _ (PAp _ (LamI {}) _) -> Just (SC v)
         _ -> Nothing
@@ -523,23 +619,35 @@ lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
     planShaped capOps code =
       -- the arguments come after the captured values that are arguments
       -- too (none, when they are in the plan)
-      let start = length [() | SW (OArg _) <- capOps]
-          (_, argOps) = foldl (\(k, acc) sh -> let w = shapeWidth sh in (k + w, acc ++ [argOp sh [k .. k + w - 1]])) (start, []) shapes
-          -- a tuple is its first component paired with the rest's tuple
+      let start = length [() | SW (OArg _) _ <- capOps]
+          (_, argOps) = foldl (\(k, acc) sh -> let w = shapeWidth (eraseV sh) in (k + w, acc ++ [argOp sh [k .. k + w - 1]])) (start, []) shapes
+          -- a tuple is its first component paired with the rest's tuple;
+          -- a sum is its tag, then its fields by position
           argOp sh ks = case sh of
-            AWord -> SW (OArg (head ks))
-            ATuple cs ->
-              let starts = scanl (+) 0 (map shapeWidth cs)
+            VWord t -> SW (OArg (head ks)) t
+            VTuple cs ->
+              let starts = scanl (+) 0 (map (shapeWidth . eraseV) cs)
                in foldr (\(c, st) t -> SP [argOp c (drop st ks), t]) (SP []) (zip cs starts)
-       in case bodyS (capOps ++ argOps) [] code of
-            -- (a sum as a result: not yet)
-            Just (_, r) | hasSum r -> Nothing
-            Just (acc, r) ->
+            VSum r cs ->
+              let lay = sumLayout cs
+                  starts = scanl (+) 1 (map (shapeWidth . eraseV) lay)
+               in SS r (OArg (head ks)) cs [argOp c (drop st ks) | (c, st) <- zip lay starts]
+       in case bodyS (capOps ++ argOps) [] code >>= booleanResult of
+            Just (acc, r) | Just v <- soV r ->
               let steps = reverse acc
                   os = leaves r
-               in Just (fromMaybe (AFields (length os)) (soShape r), [pruned (Plan steps o (tyIn steps o)) | o <- os])
-            Nothing -> Nothing
-lambdaShapedR _ _ = pure Nothing
+               in Just (v, [pruned (Plan steps o (tyIn steps o)) | o <- os])
+            _ -> Nothing
+lambdaTypedR _ _ = pure Nothing
+
+-- | A result that is a Boolean built as a constructor (a literal, or a
+-- choice of them) as a Boolean computed: whether its tag isn't false's.
+booleanResult :: ([Step], SO) -> Maybe ([Step], SO)
+booleanResult (acc, r) = case r of
+  SS rt t _ _ | rt == TT.typeTag TT.trueTag -> do
+    ne <- prim2 NEQN
+    Just (Step ne [t, OConst (TT.maskTags TT.falseTag)] : acc, SW (OStep (length acc)) (Just WBool))
+  _ -> Just (acc, r)
 
 -- | The plan without the steps its result doesn't need: a function that
 -- gives a tuple has a plan for each word, and each was planned with the
@@ -562,17 +670,28 @@ pruned p@(Plan steps r ty)
       OStep i -> OStep (IM.findWithDefault i i live)
       o -> o
 
--- | The shape of a planned value, if it is a word or a tuple of them.
-soShape :: SO -> Maybe ArgShape
-soShape = \case
-  SW _ -> Just AWord
-  SP [] -> Just (ATuple [])
+-- | The shape of a planned value, with its words' types, if it is made
+-- of words.
+soV :: SO -> Maybe VShape
+soV = \case
+  SW _ t -> Just (VWord t)
+  SP [] -> Just (VTuple [])
   SP [h, t] -> do
-    hs <- soShape h
-    soShape t >>= \case
-      ATuple ts -> Just (ATuple (hs : ts))
-      AWord -> Nothing
+    hs <- soV h
+    soV t >>= \case
+      VTuple ts -> Just (VTuple (hs : ts))
+      _ -> Nothing
+  SS r _ cs _ -> Just (VSum r cs)
   _ -> Nothing
+
+-- | A planned value with its words' types as a shape gives them: a
+-- sum's field in the arm of one constructor has that constructor's.
+retype :: VShape -> SO -> SO
+retype v o = case (v, o) of
+  (VWord t, SW x _) -> SW x t
+  (VTuple (h : vs), SP [a, b]) -> SP [retype h a, retype (VTuple vs) b]
+  (VSum _ cs, SS r t _ fs) -> SS r t cs fs
+  _ -> o
 
 -- | With UNISON_PLAN_TRACE set, each code a lambda's plan stops at is
 -- printed, with the planned values on the stack: why a lambda runs on the
@@ -583,17 +702,11 @@ planTrace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_PLAN
 
 soName :: SO -> String
 soName = \case
-  SW _ -> "w"
+  SW _ _ -> "w"
   SP fs -> "(" ++ unwords (map soName fs) ++ ")"
-  SS _ _ cs fs -> "<" ++ show cs ++ " " ++ unwords (map soName fs) ++ ">"
+  SS _ _ cs fs -> "<" ++ show (map fst cs) ++ " " ++ unwords (map soName fs) ++ ">"
   SC _ -> "fn"
   SJ -> "_"
-
-hasSum :: SO -> Bool
-hasSum = \case
-  SS {} -> True
-  SP fs -> any hasSum fs
-  _ -> False
 
 -- | An operand during planning: a word, a tuple (its fields), a sum, or
 -- a captured function.
@@ -603,11 +716,11 @@ hasSum = \case
 -- field j of every constructor shares the value at j (overlapped). Where
 -- one constructor has a field that another doesn't, the value there means
 -- nothing on the other's lanes, which only that constructor's arm reads.
-data SO = SW Opnd | SP [SO] | SS !Word64 Opnd [Word64] [SO] | SC Val | SJ
+data SO = SW Opnd (Maybe WTy) | SP [SO] | SS !Word64 Opnd [(Word64, [VShape])] [SO] | SC Val | SJ
 
 leaves :: SO -> [Opnd]
 leaves = \case
-  SW o -> [o]
+  SW o _ -> [o]
   SP fs -> concatMap leaves fs
   SS _ t _ fs -> t : concatMap leaves fs
   SC _ -> [OArg (-1)]
@@ -628,27 +741,27 @@ bodyS = bodyD 0
 
 bodyD :: Int -> [SO] -> [Step] -> GSection (RComb Val) -> Maybe ([Step], SO)
 bodyD depth stk acc = \case
-  Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) : stk) acc k
+  Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) (litTy l) : stk) acc k
   Ins (Prim1 NOTB i) k -> do
     a <- atW i
     typed TBits [a]
-    push (Step OpNot [a]) k
+    push WBool (Step OpNot [a]) k
   Ins (Prim1 p i) k -> do
     m <- prim1 p
     a <- atW i
     typed TWord [a]
-    push (Step (Op1 m) [a]) k
+    push (maybe WNat resultTy (prim1Name p)) (Step (Op1 m) [a]) k
   Ins (Prim2 p i j) k -> do
     op <- prim2 p
     a <- atW i
     b <- atW j
     typed TWord [a, b]
-    push (Step op [a, b]) k
+    push (case cmpName p of Just _ -> WBool; Nothing -> maybe WNat resultTy (prim2Name p)) (Step op [a, b]) k
   Ins (ForeignCall _ Float_mulAdd (VArgN is)) k
     | [i, j, l] <- primArrayToList is -> do
         os <- traverse atW [i, j, l]
         typed TWord os
-        push (Step OpFma os) k
+        push WFloat (Step OpFma os) k
   Ins (Pack t args) k
     | t == TT.pairTag || t == TT.unitTag -> do
         fs <- traverse at (argList args)
@@ -656,16 +769,15 @@ bodyD depth stk acc = \case
     -- any other constructor: a sum, known to be this one
     | otherwise -> do
         fs <- traverse at (argList args)
-        if all value fs
-          then go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [TT.maskTags t] fs : stk) acc k
-          else Nothing
+        vs <- if all value fs then traverse soV fs else Nothing
+        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] fs : stk) acc k
   DMatch _ i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
       length fs == n ->
         go (fs ++ stk) acc arm
     | Test1 0 (Arm 0 no) yes <- br,
-      Just (SW c) <- atM i,
+      Just (SW c _) <- atM i,
       ty c == TBits -> do
         (accT, rT) <- go stk acc yes
         (accF, rF) <- go stk accT no
@@ -674,19 +786,22 @@ bodyD depth stk acc = \case
     -- by its tag
     | Just (SS _ t cs fs) <- atM i,
       Just (def, arms) <- branchArms br -> do
-        let armOf c = [(n, code) | (u, Arm n code) <- arms, u == c]
-            covered = [c | c <- cs, not (null (armOf c))]
+        let ctags = map fst cs
+            armOf c = [(n, code) | (u, Arm n code) <- arms, u == c]
+            covered = [c | c <- ctags, not (null (armOf c))]
+            -- an arm's fields, with its constructor's types
+            fieldsOf u n = zipWith retype (fromMaybe [] (lookup u cs)) (take n fs)
             alts =
-              [(Just u, take n fs, code) | (u, Arm n code) <- arms, u `elem` cs]
-                ++ [(Nothing, [], d) | Just d <- [def], length covered < length cs]
+              [(Just u, fieldsOf u n, code) | (u, Arm n code) <- arms, u `elem` ctags]
+                ++ [(Nothing, [], d) | Just d <- [def], length covered < length ctags]
         -- each arm binds the fields of its constructor, which it has
-        if and [n <= length fs | (u, Arm n _) <- arms, u `elem` cs]
+        if and [n <= length fs && Just n == (length <$> lookup u cs) | (u, Arm n _) <- arms, u `elem` ctags]
           then choose t alts
           else Nothing
   -- a match of a number: each arm where it is that number, the default
   -- elsewhere
   NMatch _ i br
-    | Just (SW x) <- atM i,
+    | Just (SW x _) <- atM i,
       ty x == TWord,
       Just (Just def, arms) <- branchArms br ->
         choose x ([(Just u, [], code) | (u, Arm 0 code) <- arms] ++ [(Nothing, [], def)])
@@ -714,7 +829,7 @@ bodyD depth stk acc = \case
       Just fcaps <- traverse num (segToList seg),
       Just as <- traverse at (argList args),
       arity == length fcaps + length as ->
-        go (map (SW . OConst) fcaps ++ as) acc code
+        go (zipWith (\w v -> SW (OConst w) (valTy v)) fcaps (segToList seg) ++ as) acc code
   Yield (VArg1 i) -> (acc,) <$> at i
   Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
   Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
@@ -729,13 +844,17 @@ bodyD depth stk acc = \case
     at = atM
     atW i =
       atM i >>= \case
-        SW o -> Just o
+        SW o _ -> Just o
         _ -> Nothing
     num = \case
       Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
       _ -> Nothing
     -- (plan.c runs at most 64 steps)
-    push st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) : stk) (st : acc) k
+    push t st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
+    litTy = \case
+      MI _ -> Just WInt
+      MD _ -> Just WFloat
+      _ -> Just WNat
     ty = tyIn (reverse acc)
     typed t os = if all ((== t) . ty) os then Just () else Nothing
     argList = \case
@@ -746,7 +865,7 @@ bodyD depth stk acc = \case
       _ -> [-1]
     -- a value a field can hold
     value = \case
-      SW _ -> True
+      SW o _ -> ty o == TWord
       SP fs -> all value fs
       SS _ _ _ fs -> all value fs
       _ -> False
@@ -789,9 +908,9 @@ bodyD depth stk acc = \case
       TestW _ m | [(0, Arm n arm)] <- mapToList m -> Just (n, arm)
       _ -> Nothing
     -- a select of each field of the two results
-    joinSel c (SW a) (SW b) acc'
+    joinSel c (SW a ta) (SW b tb) acc'
       | all ((== TWord) . tyIn (reverse acc')) [a, b] =
-          Just (Step OpSelect [c, a, b] : acc', SW (OStep (length acc')))
+          Just (Step OpSelect [c, a, b] : acc', SW (OStep (length acc')) (joinTy ta tb))
     joinSel c (SP as) (SP bs) acc'
       | length as == length bs =
           foldM (\(ac, outs) (a, b) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac) (acc', []) (zip as bs)
@@ -799,8 +918,8 @@ bodyD depth stk acc = \case
     joinSel c (SS r ta cs fa) (SS r' tb cs' fb) acc'
       | r == r' = do
           (ac1, t) <- case (ta, tb) of
-            (OConst a, OConst b) | a == b -> Just (acc', SW ta)
-            _ -> joinSel c (SW ta) (SW tb) acc'
+            (OConst a, OConst b) | a == b -> Just (acc', SW ta (Just WNat))
+            _ -> joinSel c (SW ta (Just WNat)) (SW tb (Just WNat)) acc'
           (ac2, fs) <-
             foldM
               ( \(ac, outs) j -> case (drop j fa, drop j fb) of
@@ -811,8 +930,9 @@ bodyD depth stk acc = \case
               )
               (ac1, [])
               [0 .. max (length fa) (length fb) - 1]
+          cons <- joinCons cs cs'
           case t of
-            SW t' -> Just (ac2, SS r t' (cs ++ filter (`notElem` cs) cs') fs)
+            SW t' _ -> Just (ac2, SS r t' cons fs)
             _ -> Nothing
     joinSel _ _ _ _ = Nothing
 
