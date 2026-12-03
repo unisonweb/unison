@@ -139,6 +139,33 @@ test =
         expect (Text.length (fst (Text.breakOn "Shape.check" contents)) < Text.length (fst (Text.breakOn "Shape.twice : " contents)))
         expect (Text.length (fst (Text.breakOn "Shape.twice : " contents)) < Text.length (fst (Text.breakOn "---- below" contents)))
         io (removeDirectoryRecursive dir),
+      scope "a unique type defined after a codebase change doesn't get the GUID of one defined before it" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ Text.unlines
+                [ "``` ucm",
+                  "scratch/main> builtins.merge lib.builtins",
+                  "```",
+                  "",
+                  "``` unison",
+                  "unique type A = A",
+                  "```",
+                  "",
+                  "``` ucm",
+                  "scratch/main> update",
+                  "```"
+                ],
+              Text.unlines
+                [ "``` unison",
+                  "unique type B = B",
+                  "",
+                  "> typeLink A == typeLink B",
+                  "```"
+                ]
+            ]
+        traverse_ (either (crash . show) (const (pure ()))) results
+        either (crash . show) (expectTextContaining ["false"] . Text.pack . renderOutput) (last results),
       scope "a transcript test keeps the files UCM writes in memory" do
         (dir, file) <- workFile
         result <- runTranscriptWith testConfig (definition "foo" <> ucm ["scratch/main> edit.to " <> Text.pack file <> " foo"])

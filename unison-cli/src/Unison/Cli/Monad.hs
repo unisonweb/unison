@@ -16,6 +16,12 @@ module Unison.Cli.Monad
     loopState0,
     getProjectPathIds,
 
+    -- * Unique names
+    UniqueNameSeed (..),
+    newRandomUniqueNameSeed,
+    uniqueNameForFingerprint,
+    generateUniqueName,
+
     -- * Lifting IO actions
     ioE,
 
@@ -62,6 +68,7 @@ import Control.Lens
 import Control.Monad.Reader (MonadReader (..))
 import Control.Monad.State.Strict (MonadState)
 import Control.Monad.State.Strict qualified as State
+import Crypto.Random qualified as Random
 import Data.List.NonEmpty qualified as List (NonEmpty)
 import Data.List.NonEmpty qualified as List.NonEmpty
 import Data.List.NonEmpty qualified as NonEmpty
@@ -161,8 +168,6 @@ data Env = Env
   { authHTTPClient :: AuthenticatedHttpClient,
     codebase :: Codebase IO Symbol Ann,
     credentialManager :: CredentialManager,
-    -- | Generate a unique name.
-    generateUniqueName :: IO Parser.UniqueName,
     -- | How to load source code.
     loadSource :: SourceName -> IO LoadSourceResult,
     -- | Notify the LSP that this ProjectPathIds might be different from the last (e.g. on branch update, switch, etc).
@@ -194,6 +199,14 @@ data Env = Env
   }
   deriving stock (Generic)
 
+-- | The source of unique names for parsing, which determines the GUIDs of new unique types.
+data UniqueNameSeed
+  = -- | A random seed, regenerated when the codebase's branches change. The second field is a fingerprint of the
+    -- branches the seed was generated for.
+    RandomUniqueNameSeed !Parser.UniqueName !(Maybe Text)
+  | -- | A deterministic sequence, for transcript tests.
+    DeterministicUniqueNameSeed !Int
+
 -- | The command-line app monad mutable state.
 --
 -- There's an additional pseudo @"currentPath"@ field lens, for convenience.
@@ -220,21 +233,60 @@ data LoopState = LoopState
     numberedArgs :: NumberedArgs,
     -- The result of the last run, along with a unison file that
     -- captures the state of dependencies when the last run occurred
-    lastRunResult :: Maybe (Term Symbol Ann, Type Symbol Ann, UF.TypecheckedUnisonFile Symbol Ann)
+    lastRunResult :: Maybe (Term Symbol Ann, Type Symbol Ann, UF.TypecheckedUnisonFile Symbol Ann),
+    -- | The source of unique names for parsing.
+    uniqueNameSeed :: UniqueNameSeed
   }
   deriving stock (Generic)
 
 -- | Create an initial loop state given a root branch and the current path.
 loopState0 :: PP.ProjectPathIds -> LoopState
-loopState0 p = do
+loopState0 p =
   LoopState
     { projectPathStack = pure p,
       latestFile = Nothing,
       latestTypecheckedFile = Nothing,
       lastInput = Nothing,
       numberedArgs = [],
-      lastRunResult = Nothing
+      lastRunResult = Nothing,
+      uniqueNameSeed = DeterministicUniqueNameSeed 0
     }
+
+-- | A fresh random source of unique names.
+newRandomUniqueNameSeed :: IO UniqueNameSeed
+newRandomUniqueNameSeed = do
+  uniqueName <- Parser.uniqueBase32Namegen <$> Random.getSystemDRG
+  pure (RandomUniqueNameSeed uniqueName Nothing)
+
+-- | Generate a unique name from the given seed, and the seed to use next. A random seed is reused until the
+-- codebase fingerprint changes, so that repeatedly typechecking a file gives its unique types the same GUIDs, while
+-- a new type added after a codebase change can't collide with one that was added before it.
+uniqueNameForFingerprint :: Maybe Text -> UniqueNameSeed -> IO (Parser.UniqueName, UniqueNameSeed)
+uniqueNameForFingerprint fingerprint = \case
+  DeterministicUniqueNameSeed i ->
+    pure (deterministicUniqueName i, DeterministicUniqueNameSeed (i + 1))
+  RandomUniqueNameSeed uniqueName seedFingerprint
+    | fingerprint == seedFingerprint ->
+        pure (uniqueName, RandomUniqueNameSeed uniqueName seedFingerprint)
+    | Nothing <- seedFingerprint ->
+        pure (uniqueName, RandomUniqueNameSeed uniqueName fingerprint)
+    | otherwise -> do
+        uniqueName' <- Parser.uniqueBase32Namegen <$> Random.getSystemDRG
+        pure (uniqueName', RandomUniqueNameSeed uniqueName' fingerprint)
+  where
+    deterministicUniqueName i =
+      Parser.uniqueBase32Namegen (Random.drgNewSeed (Random.seedFromInteger (fromIntegral i)))
+
+-- | Generate a unique name for parsing, refreshing the random seed first if any branch in the codebase has changed.
+generateUniqueName :: Cli Parser.UniqueName
+generateUniqueName = do
+  seed <- use #uniqueNameSeed
+  fingerprint <- case seed of
+    DeterministicUniqueNameSeed _ -> pure Nothing
+    RandomUniqueNameSeed _ _ -> Just <$> runTransaction Q.projectBranchHeadsFingerprint
+  (uniqueName, seed') <- liftIO (uniqueNameForFingerprint fingerprint seed)
+  #uniqueNameSeed .= seed'
+  pure uniqueName
 
 -- | Run a @Cli@ action down to @IO@.
 runCli :: Env -> LoopState -> Cli a -> IO (ReturnType a, LoopState)

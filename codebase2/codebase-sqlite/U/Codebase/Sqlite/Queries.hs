@@ -139,6 +139,7 @@ module U.Codebase.Sqlite.Queries
     loadProjectBranchHead,
     expectProjectBranchHead,
     expectProjectBranchHeadHash,
+    projectBranchHeadsFingerprint,
     setMostRecentBranch,
     loadMostRecentBranch,
     loadProjectBranchParent,
@@ -3498,6 +3499,20 @@ setProjectBranchHead description projectId branchId causalHashId = do
 loadProjectBranchHead :: ProjectId -> ProjectBranchId -> Transaction (Maybe CausalHashId)
 loadProjectBranchHead projectId branchId =
   queryMaybeCol (loadProjectBranchHeadSql projectId branchId)
+
+-- | A fingerprint of all project branches and their heads. It changes whenever any branch is created, deleted, or
+-- has its head changed, so it can be used to notice that the codebase was modified.
+projectBranchHeadsFingerprint :: Transaction Text
+projectBranchHeadsFingerprint =
+  queryOneCol
+    [sql|
+      SELECT COALESCE(group_concat(project_id || ':' || branch_id || ':' || causal_hash_id, ','), '')
+      FROM (
+        SELECT project_id, branch_id, causal_hash_id
+        FROM project_branch
+        ORDER BY project_id, branch_id
+      )
+    |]
 
 expectProjectBranchHead :: (HasCallStack) => ProjectId -> ProjectBranchId -> Transaction CausalHashId
 expectProjectBranchHead projectId branchId =
