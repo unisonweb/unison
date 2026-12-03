@@ -12,11 +12,11 @@
 -- caller, "Unison.Runtime.Loop", computes those first; a reduction spread
 -- back into its own loop is computed by an earlier walk). A node's value in
 -- a block is a slice of words, its own scratch or a view of an array, and a
--- mask of its holes (none when it has none).
+-- mask of its gaps (none when it has none).
 --
 -- Tuples are gone after the first step. Each node of the graph is lowered
 -- ('Low') to a leaf for each word of its values ('Info'): a loop of tuples
--- is a tuple of loops of words, sharing their holes. A function of tuples
+-- is a tuple of loops of words, sharing their gaps. A function of tuples
 -- is planned as a plan for each word of its result, each of all the words
 -- of its arguments, so an elementwise node's leaves are plans (or one of
 -- the arguments' leaves as it is), and a fold's, a scan's or a
@@ -161,8 +161,8 @@ refuse :: IO a
 refuse = throwIO Refused
 
 -- | A node's value in a block: m words of an array from an offset, and
--- the mask of its holes (a Bits array from bit 0; none when there are no
--- holes).
+-- the mask of its gaps (a Bits array from bit 0; none when there are no
+-- gaps).
 data BV = BV !MPrimArr !Int !(Maybe MPrimArr)
 
 -- | A pass: the node's value in the block from base, m slots, given the
@@ -178,7 +178,7 @@ data Consumer = Consumer (Vals -> Int -> Int -> IO ()) (IO Result)
 
 -- | The walk of a root space for the given results (each a node of the
 -- scalar space reading a node of a root space), the scalars they read
--- given by @scalar@ (a value or a hole; Nothing if not known); Nothing if
+-- given by @scalar@ (a value or a gap; Nothing if not known); Nothing if
 -- it refuses.
 walk :: Mode -> (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
 walk mode depthOf scalar sinks = fmap fst <$> walkWith mode depthOf scalar sinks
@@ -221,7 +221,7 @@ data Recipe = Recipe
     -- | the loop writes the destination itself; otherwise it stores in
     -- scratch the blocks of the nodes the result reads
     rcDirect :: Bool,
-    -- | for each node stored, in the result's order, whether it has holes
+    -- | for each node stored, in the result's order, whether it has gaps
     rcMasks :: [Bool],
     -- | the scalars (their nodes' ids) that give the space's length, which
     -- agree
@@ -273,8 +273,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
   where
     go frees = do
       -- a result that reads a root node packed (the reference's @compact@:
-      -- a child slot under each slot that isn't a hole) reads the root
-      -- node, leaving out its holes: no child space
+      -- a child slot under each slot that isn't a gap) reads the root
+      -- node, leaving out its gaps: no child space
       unpacked <- forM sinks0 \sk -> case nodeOp sk of
         Write dst off x -> packedOf x <&> maybe (sk, False) (\l -> (Node (nodeId sk) (Write dst off l), True))
         Collect new x -> packedOf x <&> maybe (sk, False) (\l -> (Node (nodeId sk) (Collect new l), False))
@@ -300,7 +300,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
         Just (Just (Val u (UnboxedTypeTag _))) -> pure (Just (fromIntegral u :: Int))
         Just Nothing -> pure Nothing
         _ -> refuse
-      (n, parentHole) <- case nub lens of
+      (n, parentGap) <- case nub lens of
         [Just k] -> pure (k, False)
         [Nothing] -> pure (0, True)
         _ -> refuse
@@ -356,7 +356,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             Broadcast p t | depthOf p == 0 -> [t]
             op -> children op
           -- a write in place that is the only reader of a pass with no
-          -- holes has the pass write into the destination
+          -- gaps has the pass write into the destination
           uses = IM.fromListWith (+) [(key c, 1 :: Int) | nd <- roots, c <- deps nd] `IM.union` IM.empty
           sinkUses = IM.fromListWith (+) [(key c, 1 :: Int) | sk <- sinks, c <- children (nodeOp sk)]
           retargeted sk = case (mode, nodeOp sk) of
@@ -364,7 +364,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               | not (isPacked sk),
                 inf <- info IM.! key c,
                 isJust (itarget inf),
-                not (iholes inf),
+                not (igaps inf),
                 IM.findWithDefault 0 (key c) uses == 0,
                 IM.findWithDefault 0 (key c) sinkUses == 1 ->
                   True
@@ -386,7 +386,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
       -- node: the node reduced, the function, z and its tag, and the
       -- accumulators.
       roundsOf <-
-        if not jit0 || nested || parentHole
+        if not jit0 || nested || parentGap
           then pure IM.empty
           else fmap (IM.fromList . catMaybes) . forM sinks $ \sk -> case nodeOp sk of
             Reduce z f x
@@ -440,7 +440,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
         [Node _ (Reduce z f x)]
           | jit,
             not nested,
-            not parentHole,
+            not parentGap,
             Just (zsh, zs) <- tupleOf z,
             zsh /= AWord,
             Just descs <- descsOf ->
@@ -462,16 +462,16 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               scratchOut <- fmap concat . forM (filter ((/= 2) . depthOf) computed) $ \c ->
                 forM (leavesOf c) \l -> do
                   v <- P.newPinnedUninit Nats oblk
-                  -- (a reduction in rounds has z in its holes already)
-                  mm <- if iholes l && isNothing (roundOf c) then Just <$> P.newPinnedUninit Bits oblk else pure Nothing
+                  -- (a reduction in rounds has z in its gaps already)
+                  mm <- if igaps l && isNothing (roundOf c) then Just <$> P.newPinnedUninit Bits oblk else pure Nothing
                   pure (c, iidx l, v, mm)
               -- of the child space: every child slot under a call's parents,
-              -- its holes a word a slot (made a mask after the call)
+              -- its gaps a word a slot (made a mask after the call)
               childOut <- fmap concat . forM (filter ((== 2) . depthOf) computed) $ \c ->
                 forM (leavesOf c) \l -> do
                   v <- P.newPinnedUninit Nats childRoom
                   mm <-
-                    if iholes l
+                    if igaps l
                       then (\w b -> Just (w, b)) <$> P.newPinnedUninit Nats childRoom <*> P.newUninit Bits childRoom
                       else pure Nothing
                   pure (c, iidx l, v, mm)
@@ -541,7 +541,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
               unless (o >= 0 && o <= size && n <= size - o) refuse
             _ -> refuse
           pure (Consumer (\_ _ _ -> pure ()) (pure (RWrite (fromIntegral n) (pure ()))))
-        _ -> consumer mode (retargeted sk) (isPacked sk) encode scratch n parentHole lows (\nd -> depthOf nd == 2) (readIORef (ctxT ctx)) sk
+        _ -> consumer mode (retargeted sk) (isPacked sk) encode scratch n parentGap lows (\nd -> depthOf nd == 2) (readIORef (ctxT ctx)) sk
       -- the slots of the block it did: all, but for a fused loop over
       -- long segments, which stops at a multiple of 128
       let run' vs' base m = case fused of
@@ -596,8 +596,8 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
                         Write _ _ c
                           | null outs, inPlace -> rc True
                           | stores [c], mode == Staged, not (retargeted sk) -> rc False
-                        Reduce _ _ x | stores [x], not parentHole -> rc False
-                        Fold z _ x | stores [x], not parentHole, isJust (unboxed z) -> rc False
+                        Reduce _ _ x | stores [x], not parentGap -> rc False
+                        Fold z _ x | stores [x], not parentGap, isJust (unboxed z) -> rc False
                         Collect _ x | stores [x] -> rc False
                         Scatter _ _ i x | stores [i, x] -> rc False
                         _ -> Nothing
@@ -678,10 +678,10 @@ topo depthOf = reverse . snd . foldl visit (IM.empty, [])
 -- are words is one; a node whose values are tuples is lowered ('Low') to
 -- a leaf for each word in them, so that everything after (the passes, the
 -- fused loops, the results) sees only words. Its pass, whether it can
--- have holes, and the tag of its values when known (for collectBoxed).
+-- have gaps, and the tag of its values when known (for collectBoxed).
 data Info = Info
   { ipass :: Pass,
-    iholes :: Bool,
+    igaps :: Bool,
     itag :: Maybe Closure,
     iiota :: Bool,
     isafe :: Bool,
@@ -705,7 +705,7 @@ mkLeaf p h t io s ix tg sl d = Info p h t io s ix tg sl d False
 -- | A leaf whose block another leaf's pass leaves at its place (the pass
 -- of a node's first leaf computes them all).
 sibling :: Bool -> Maybe Closure -> Bool -> Int -> Maybe ((Int -> Int) -> Desc) -> Info
-sibling holes tag safe slot desc = mkLeaf (\vs _ _ -> readArray vs slot) holes tag False safe slot Nothing False desc
+sibling gaps tag safe slot desc = mkLeaf (\vs _ _ -> readArray vs slot) gaps tag False safe slot Nothing False desc
 
 -- | What a node of the graph is lowered to: the shape of its values, and
 -- a leaf for each word of the shape, in order.
@@ -778,7 +778,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               r <- c_gather (arrOf out) (arrOf arr) (fromIntegral size) (arrOf xa) (i64 xo) (maskOf xm) (i64 m)
               when (r >= 0) refuse
               pure (BV out 0 xm)
-        pure (one (mkLeaf pass (iholes xi) (kindTag k) False False idx Nothing False (Just \pos -> DGather arr (W (fromIntegral size) (SSizeOf (nodeId nd0))) (pos (sl x)))))
+        pure (one (mkLeaf pass (igaps xi) (kindTag k) False False idx Nothing False (Just \pos -> DGather arr (W (fromIntegral size) (SSizeOf (nodeId nd0))) (pos (sl x)))))
   Map f x -> elementwise f [x]
   ZipWith f a b -> elementwise f [a, b]
   Filter p x -> do
@@ -828,13 +828,13 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         carry <- newIORef (map fst zs)
         let pass vs _ m = do
               bvs@(BV _ _ xm : _) <- mapM (readArray vs) xf
-              -- z in the holes
+              -- z in the gaps
               srcs <- forM (zip3 bvs sels zs) \(BV a o _, sel, (zw, _)) -> selected sel zw (BV a o xm) m
               c <- readIORef carry
               writeIORef carry =<< scanTuple tf sl' c srcs [(o, 0) | o <- outs] m
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
               pure (BV (head outs) 0 xm)
-        pure (multi zsh pass (iholes (get x)) (tfOk tf) slots (map (Just . snd) zs) (map (const Nothing) zs))
+        pure (multi zsh pass (igaps (get x)) (tfOk tf) slots (map (Just . snd) zs) (map (const Nothing) zs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (scanK, ok) <- case recognize f of
@@ -868,7 +868,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
           into out 0 vs m
           BV _ _ xm <- at vs x
           pure (BV out 0 xm)
-    pure (one (mkLeaf pass (iholes (get x)) (Just ztag) False ok idx (Just into) False Nothing))
+    pure (one (mkLeaf pass (igaps (get x)) (Just ztag) False ok idx (Just into) False Nothing))
   -- the accumulator a tuple of words, however nested: a leaf for each
   ScanLeft z f x
     | Just (zsh, zs) <- tupleOf z,
@@ -884,7 +884,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               writeIORef acc =<< step c bvs m (Just outs)
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
               pure (BV (head outs) 0 xm)
-        pure (multi zsh pass (iholes (get x)) ok slots (map (Just . snd) zs) (map (const Nothing) zs))
+        pure (multi zsh pass (igaps (get x)) ok slots (map (Just . snd) zs) (map (const Nothing) zs))
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (e, ok, l) <- planned 2 f
@@ -901,7 +901,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
             _ -> fold e c xa xo xm m (Just out)
           writeIORef acc c'
           pure (BV out 0 xm)
-    pure (one (mkLeaf pass (iholes (get x)) (Just ztag) False ok idx Nothing False Nothing))
+    pure (one (mkLeaf pass (igaps (get x)) (Just ztag) False ok idx Nothing False Nothing))
   _ -> refuse
   where
     leaves nd = lowLeaves (lows IM.! key nd)
@@ -916,10 +916,10 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
       let inLeaves = concatMap leaves ins
           slotsIn = map iidx inLeaves
           firsts = map sl ins
-          holes = any (iholes . get) ins
+          gaps = any (igaps . get) ins
       (rsh, ls) <- maybe refuse pure =<< lambdaShapedR (map shape ins) f
       mk <- scratch Bits
-      -- the holes of every argument
+      -- the gaps of every argument
       let mask vs m = case firsts of
             [a] -> readArray vs a <&> \(BV _ _ am) -> am
             [a, b] -> do
@@ -940,7 +940,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               out <- scratch Nats
               let into d o vs m = args vs >>= \as -> run e as d o m
                   pass vs _ m = into out 0 vs m >> (BV out 0 <$> mask vs m)
-              pure (one (mkLeaf pass holes Nothing False (not (planChecked (lamPlan l))) idx (Just into) False (plan l)))
+              pure (one (mkLeaf pass gaps Nothing False (not (planChecked (lamPlan l))) idx (Just into) False (plan l)))
         -- a Boolean for each slot: the plan's bits, each as a word
         [l]
           | rsh == AWord,
@@ -954,7 +954,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
                     c_bits_to_words (arrOf out) 0 (arrOf bits) 0 (i64 m)
                     BV out 0 <$> mask vs m
               -- (not safe: a write of Booleans is staged, never direct)
-              pure (one (mkLeaf pass holes Nothing False False idx Nothing False (plan l)) {ibits = True})
+              pure (one (mkLeaf pass gaps Nothing False False idx Nothing False (plan l)) {ibits = True})
         _ -> do
           outs <- forM ls \l -> case lamPassthrough l of
             Just j -> pure (Left j, True)
@@ -976,18 +976,18 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               safe = all snd outs
               -- a leaf that is one of the arguments' keeps what that one
               -- is (its tag, that it is Booleans), under every argument's
-              -- holes
+              -- gaps
               leafOf j slot l = case lamPassthrough l of
                 Just a ->
                   let src = inLeaves !! a
                       desc = Just \pos -> DAlias (pos (iidx src)) (map pos firsts)
-                   in (if j == (0 :: Int) then mkLeaf pass holes (itag src) False safe slot Nothing False desc else sibling holes (itag src) safe slot desc) {ibits = ibits src}
-                Nothing -> if j == 0 then mkLeaf pass holes Nothing False safe slot Nothing False (plan l) else sibling holes Nothing safe slot (plan l)
+                   in (if j == (0 :: Int) then mkLeaf pass gaps (itag src) False safe slot Nothing False desc else sibling gaps (itag src) safe slot desc) {ibits = ibits src}
+                Nothing -> if j == 0 then mkLeaf pass gaps Nothing False safe slot Nothing False (plan l) else sibling gaps Nothing safe slot (plan l)
           pure (Low rsh (zipWith3 leafOf [0 ..] slots ls))
     -- the leaves of a node whose first leaf's pass computes them all
-    multi shape' pass holes safe slots tags descs =
+    multi shape' pass gaps safe slots tags descs =
       Low shape' $
-        [ if j == (0 :: Int) then mkLeaf pass holes tag False safe slot Nothing False desc else sibling holes tag safe slot desc
+        [ if j == (0 :: Int) then mkLeaf pass gaps tag False safe slot Nothing False desc else sibling gaps tag safe slot desc
         | (j, (slot, (tag, desc))) <- zip [0 ..] (zip slots (zip tags descs))
         ]
     iota = do
@@ -1006,7 +1006,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         Just (Just v) | Just (w, tag) <- unboxed v -> do
           out <- scratch Nats
           P.fill out 0 (max 1 (min walkBlock n)) w
-          pure (mkLeaf (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes ti) (Just tag) False True idx Nothing False (Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))))
+          pure (mkLeaf (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (igaps ti) (Just tag) False True idx Nothing False (Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))))
         _ -> refuse
 
 -- | What compiling a walk's nodes keeps beside them.
@@ -1032,7 +1032,7 @@ newSlots fs idx k = do
 
 -- | The child space under the current block (L5): its number of slots,
 -- the number of parents in the block, each parent's segment size (0 for a
--- parent hole), and the parents' holes.
+-- parent gap), and the parents' gaps.
 data Ctx = Ctx
   { ctxT :: IORef Int,
     ctxM :: IORef Int,
@@ -1100,7 +1100,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
             (Nothing, Nothing) -> pure Nothing
             _ -> Just mk <$ c_seg_mask (arrOf mk) (maskOf pm) (maskOf cm) (arrOf (ctxLens ctx)) (i64 m)
           pure (BV out 0 mask)
-    pure (Just (one ((info0 pass (iholes (get p) || iholes (get c)) (itag (get p)) True) {idesc = if depthOf p == 1 then Just \pos -> DBroadcast (pos (sl p)) (pos (sl c)) else Nothing})))
+    pure (Just (one ((info0 pass (igaps (get p) || igaps (get c)) (itag (get p)) True) {idesc = if depthOf p == 1 then Just \pos -> DBroadcast (pos (sl p)) (pos (sl c)) else Nothing})))
   Spread s t -> case scalar s of
     Just Nothing -> do
       dead <- P.new Bits childCap
@@ -1108,7 +1108,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
     Just (Just v) | Just (w, tag) <- unboxed v -> do
       out <- scratchC Nats
       P.fill out 0 childCap w
-      pure (Just (one ((info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (iholes (get t)) (Just tag) True) {idesc = Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))})))
+      pure (Just (one ((info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (igaps (get t)) (Just tag) True) {idesc = Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))})))
     _ -> refuse
   -- within segments, running values that are tuples: the fused nested
   -- loop's (without it, the generic path's)
@@ -1123,7 +1123,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
               [ Just \pos -> DSegScan False (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip (tfLams tf) zs)
               ]
-        pure (Just (childMulti zsh (iholes (get x)) slots (map (Just . snd) zs) descs))
+        pure (Just (childMulti zsh (igaps (get x)) slots (map (Just . snd) zs) descs))
   ScanLeft z f x
     | Just (zsh, zs) <- tupleOf z,
       zsh /= AWord -> do
@@ -1137,7 +1137,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
               [ Just \pos -> DSegScan True (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
               ]
-        pure (Just (childMulti zsh (iholes (get x)) slots (map (Just . snd) zs) descs))
+        pure (Just (childMulti zsh (igaps (get x)) slots (map (Just . snd) zs) descs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     f64 <- case recognize f of
@@ -1154,7 +1154,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
           pure (BV out 0 xm)
     -- to the fused loop: the function's plan
     desc <- lambda 2 f <&> fmap \l pos -> DSegScan False (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]
-    pure (Just (one ((info0 pass (iholes (get x)) (Just ztag) True) {idesc = desc})))
+    pure (Just (one ((info0 pass (igaps (get x)) (Just ztag) True) {idesc = desc})))
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (e, ok, l) <- planned f
@@ -1167,7 +1167,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
           r <- c_seg_fold (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) (arrOf xa) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) zw (arrOf parents) 1 (arrOf out)
           when (r == 0) refuse
           pure (BV out 0 xm)
-    pure (Just (one ((info0 pass (iholes (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
+    pure (Just (one ((info0 pass (igaps (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
   -- each segment reduced into a tuple of words: a block for each
   Reduce z f x
     | Just (zsh, zs) <- tupleOf z,
@@ -1185,7 +1185,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
         let pass vs _ _ = do
               m <- readIORef (ctxM ctx)
               bvs <- mapM (readArray vs) xf
-              -- (holes within the segments are the generic path's here)
+              -- (gaps within the segments are the generic path's here)
               when (any (\(BV _ _ mm) -> isJust mm) bvs) refuse
               let go i start
                     | i >= m = pure ()
@@ -1264,7 +1264,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
             pass vs _ _ = do
               m <- readIORef (ctxM ctx)
               bvs <- mapM (readArray vs) xf
-              -- (holes within the segments are the generic path's here)
+              -- (gaps within the segments are the generic path's here)
               when (any (\(BV _ _ mm) -> isJust mm) bvs) refuse
               let go i start
                     | i >= m = pure ()
@@ -1346,16 +1346,16 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
     sl nd = iidx (get nd)
     at vs nd = readArray vs (sl nd)
     -- the leaves of a parent node whose first leaf's pass computes them
-    -- all (a hole where the parent has no segment)
+    -- all (a gap where the parent has no segment)
     multi shape' pass safe slots tags descs =
       Low shape' $
         [ if j == (0 :: Int) then (info0 pass True tag safe) {iidx = slot, idesc = desc} else sibling True tag safe slot desc
         | (j, (slot, (tag, desc))) <- zip [0 ..] (zip slots (zip tags descs))
         ]
     -- the leaves of a child node that only the fused loop computes
-    childMulti shape' holes slots tags descs =
+    childMulti shape' gaps slots tags descs =
       Low shape' $
-        [ (info0 (\_ _ _ -> refuse) holes tag False) {iidx = slot, idesc = desc}
+        [ (info0 (\_ _ _ -> refuse) gaps tag False) {iidx = slot, idesc = desc}
         | (slot, (tag, desc)) <- zip slots (zip tags descs)
         ]
     nestedFold zw ztag f x = do
@@ -1389,7 +1389,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
             BV out 0 <$> readIORef (ctxMask ctx)
       -- to a fused loop: of the elements' leaves
       pure (info0 pass True (Just ztag) ok) {idesc = Just \pos -> DFoldLeaf (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 (map pos xf)}
-    info0 pass holes tag safe = mkLeaf pass holes tag False safe idx Nothing False Nothing
+    info0 pass gaps tag safe = mkLeaf pass gaps tag False safe idx Nothing False Nothing
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f
       when (planBits (lamPlan l)) refuse
@@ -1397,7 +1397,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
       pure (e, not (planChecked (lamPlan l)), l)
 
 -- | A read of the child space at a number plus the child index, plus a
--- parent's value if it has one (a node of the root space without holes,
+-- parent's value if it has one (a node of the root space without gaps,
 -- or a scalar): what the fused loop reads as a slice of the array under
 -- each parent, checked once a parent.
 segSlice :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> IM.IntMap Low -> Node Val -> IO (Maybe ((Int -> Int) -> Desc))
@@ -1414,7 +1414,7 @@ segSlice depthOf scalar lows nd = case nodeOp nd of
         -- a parent's value over the segments: the number, or the node
         parent p = case nodeOp p of
           Broadcast q _
-            | depthOf q == 1, IM.member (key q) lows, not (iholes (leaf1 lows q)) -> Just (W 0 (SConst 0), Just q)
+            | depthOf q == 1, IM.member (key q) lows, not (igaps (leaf1 lows q)) -> Just (W 0 (SConst 0), Just q)
             | depthOf q == 0, Just (Just v) <- scalar q, Just (w, _) <- unboxed v -> Just (W w (SScalar (nodeId q)), Nothing)
           Spread q _ | Just (Just v) <- scalar q, Just (w, _) <- unboxed v -> Just (W w (SScalar (nodeId q)), Nothing)
           _ -> Nothing
@@ -1501,16 +1501,16 @@ recognizeWindow iota x = case nodeOp x of
 
 -- | The consumer of a result.
 consumer :: Mode -> Bool -> Bool -> (Lam -> IO Encoded) -> (Kind -> IO MPrimArr) -> Int -> Bool -> IM.IntMap Low -> (Node Val -> Bool) -> IO Int -> Node Val -> IO Consumer
-consumer mode retarget packed encode scratch n parentHole lows childOf childCount (Node _ op) = case op of
+consumer mode retarget packed encode scratch n parentGap lows childOf childCount (Node _ op) = case op of
   -- Booleans (a word each in the walk) into a Bits array: staged, then
-  -- packed where they aren't holes
+  -- packed where they aren't gaps
   Write dst off x | boolean x || bitsArray dst -> do
     unless (boolean x && bitsArray dst && not packed && not (childOf x)) refuse
     size <- P.size dst
     let o = fromIntegral off
     unless (o >= 0 && o <= size && n <= size - o) refuse
     stage <- P.newUninit Nats n
-    smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
+    smask <- if igaps (get x) then Just <$> P.new Bits n else pure Nothing
     let step vs base m = do
           BV xa xo xm <- at vs x
           copyWords stage base xa xo m
@@ -1531,7 +1531,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
     pure . Consumer step $ RCollectBits buf <$> readIORef count
   -- (anything else of Booleans is the generic path's)
   _ | any boolean (children op) -> refuse
-  -- the slots that aren't holes, packed from the offset
+  -- the slots that aren't gaps, packed from the offset
   Write dst off x | packed -> do
     k <- P.kind dst
     when (k == Bits) refuse
@@ -1563,21 +1563,21 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
     stage <- newGrow Nats (max 64 n)
     smask <- newGrow Bits (max 64 n)
     total <- newIORef 0
-    -- whether any slot so far is a hole: the mask is kept from the first
-    holey <- newIORef False
+    -- whether any slot so far is a gap: the mask is kept from the first
+    gappy <- newIORef False
     let step vs _ _ = do
           t <- childCount
           BV xa xo xm <- at vs x
           p' <- readIORef total
           sv <- room stage p' (p' + t)
           copyWords sv p' xa xo t
-          had <- readIORef holey
+          had <- readIORef gappy
           when (had || isJust xm) do
             sm <- room smask p' (p' + t)
             -- every slot before the first mask is a value
             unless had do
               forM_ [0, childCap .. p' - 1] \q -> c_mask_put (arrOf sm) (i64 q) (maskOf Nothing) (i64 (min childCap (p' - q)))
-              writeIORef holey True
+              writeIORef gappy True
             c_mask_put (arrOf sm) (i64 p') (maskOf xm) (i64 t)
           writeIORef total (p' + t)
     pure . Consumer step $ do
@@ -1585,7 +1585,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
       unless (o >= 0 && o <= size && c <= size - o) refuse
       sv <- room stage c c
       sm <- room smask c c
-      had <- readIORef holey
+      had <- readIORef gappy
       pure . RWrite (fromIntegral c) $
         if had
           then c_masked_copy (arrOf dst) (i64 o) (arrOf sv) 0 (arrOf sm) (i64 c)
@@ -1606,7 +1606,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
       c <- readIORef count
       b <- room buf c c
       pure (RCollect b c)
-  -- values that are tuples of words: staged whole, z in the holes, then
+  -- values that are tuples of words: staged whole, z in the gaps, then
   -- reduced by plan runs (under the JIT a loop does it: 'prepare')
   Reduce z f x
     | Just (zsh, zs) <- tupleOf z,
@@ -1623,7 +1623,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
                 (a', o') <- selected sel zw (BV a o xm) m
                 copyWords st base a' o' m
         pure . Consumer step $
-          if parentHole
+          if parentGap
             then pure (RScalar Nothing)
             else (\ws -> RScalar (Just (tupleVal zsh (zip ws (map snd zs))))) <$> reduceTupleC tf (map fst zs) [(st, 0) | st <- stages] n
   Reduce z f x -> do
@@ -1633,7 +1633,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
     (stepB, finish) <- reduceBlocks e zw sel
     let step vs _ m = at vs x >>= \xv -> stepB xv m
     pure . Consumer step $
-      if parentHole
+      if parentGap
         then pure (RScalar Nothing)
         else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> finish
   -- the accumulator a tuple of words, however nested
@@ -1649,7 +1649,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
               c <- readIORef acc
               writeIORef acc =<< stepT c bvs m Nothing
         pure . Consumer step $
-          if parentHole
+          if parentGap
             then pure (RScalar Nothing)
             else (\ws -> RScalar (Just (tupleVal zsh (zip ws (map snd zs))))) <$> readIORef acc
   Fold z f x -> do
@@ -1664,7 +1664,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
           bvs <- mapM (readArray vs) xf
           foldBlock e fl pl acc bvs m
     pure . Consumer step $
-      if parentHole
+      if parentGap
         then pure (RScalar Nothing)
         else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> readIORef acc
   Write dst off x -> do
@@ -1689,7 +1689,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
       Staged -> do
         -- not cleared: every block's step fills its slots
         stage <- P.newUninit Nats n
-        smask <- if iholes (get x) then Just <$> P.new Bits n else pure Nothing
+        smask <- if igaps (get x) then Just <$> P.new Bits n else pure Nothing
         let step vs base m = do
               BV xa xo xm <- at vs x
               copyWords stage base xa xo m
@@ -1762,7 +1762,7 @@ consumer mode retarget packed encode scratch n parentHole lows childOf childCoun
 
 -- | A reduction over a walk's blocks, in reduce's order, from z: a step
 -- for each block's values (every block but the last a multiple of 128
--- slots), then the result. With scratch a block long, for the holes.
+-- slots), then the result. With scratch a block long, for the gaps.
 reduceBlocks :: Encoded -> Word64 -> MPrimArr -> IO (BV -> Int -> IO (), IO Word64)
 reduceBlocks e zw sel = do
   acc <- P.new Nats 8
@@ -1779,7 +1779,7 @@ reduceBlocks e zw sel = do
 
 -- | The end of a reduction whose whole rounds are in the eight
 -- accumulators: what takes the slots after the last whole round (an
--- array from an offset, so many; z already in the holes), and the
+-- array from an offset, so many; z already in the gaps), and the
 -- result.
 reduceEnds :: Encoded -> MPrimArr -> IO (MPrimArr -> Int -> Int -> IO (), IO Word64)
 reduceEnds e acc = do
@@ -1910,7 +1910,7 @@ reduceOver f zw blk =
     _ -> pure Nothing
 
 -- | @l@, when the node is @l@ packed: @broadcast l (expand (map (_ -> 1)
--- l))@, a child slot under each slot of @l@ that isn't a hole.
+-- l))@, a child slot under each slot of @l@ that isn't a gap.
 packedOf :: Node Val -> IO (Maybe (Node Val))
 packedOf nd = case nodeOp nd of
   Broadcast l (Node _ (Expand (Node _ (Map one l'))))
@@ -2127,7 +2127,7 @@ withTFun (TFun ls es _) act =
         act plans scs pass (i64 (length ls)) (encCaps (head es)) (i64 (encNCaps (head es)))
 
 -- | reduce over n values of tuples (a word of each from an array and its
--- offset, no holes) from z, in reduce's order, by plan runs.
+-- offset, no gaps) from z, in reduce's order, by plan runs.
 reduceTupleC :: TFun -> [Word64] -> [(MPrimArr, Int)] -> Int -> IO [Word64]
 reduceTupleC tf zs srcs n =
   withTFun tf \plans scs pass k caps ncaps ->
@@ -2242,7 +2242,7 @@ foldFused loop c bvs m outs = do
   pure c'
 
 -- | A left fold over a block whose elements are words or tuples of two (a
--- field per block), from c, skipping holes.
+-- field per block), from c, skipping gaps.
 foldFields :: Encoded -> Word64 -> [BV] -> Int -> IO Word64
 foldFields e c bvs m = case bvs of
   [BV xa xo xm] -> fold e c xa xo xm m Nothing
@@ -2271,13 +2271,13 @@ acrossBlock = 65536
 inPlaceBlock :: Int
 inPlaceBlock = 262144
 
--- | The block's values with z in the holes: the values themselves when
+-- | The block's values with z in the gaps: the values themselves when
 -- there are none.
 selected :: MPrimArr -> Word64 -> BV -> Int -> IO (MPrimArr, Int)
 selected _ _ (BV xa xo Nothing) _ = pure (xa, xo)
 selected sel z (BV xa xo mk) m = (sel, 0) <$ c_select (arrOf sel) (arrOf xa) (i64 xo) (maskOf mk) z (i64 m)
 
--- | A left fold over a block from c, skipping holes; with outs, each slot's
+-- | A left fold over a block from c, skipping gaps; with outs, each slot's
 -- accumulator.
 fold :: Encoded -> Word64 -> MPrimArr -> Int -> Maybe MPrimArr -> Int -> Maybe MPrimArr -> IO Word64
 fold e c xa xo xm m outs = do
@@ -2334,7 +2334,7 @@ i64 = fromIntegral
 arrOf :: MPrimArr -> MutableByteArray# RealWorld
 arrOf (MPrimArr (MutableByteArray a)) = a
 
--- | A mask's array: every slot live when there are no holes.
+-- | A mask's array: every slot live when there are no gaps.
 maskOf :: Maybe MPrimArr -> MutableByteArray# RealWorld
 maskOf m = arrOf (fromMaybe allLive m)
 

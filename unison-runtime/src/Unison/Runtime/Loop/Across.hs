@@ -928,7 +928,7 @@ fuseAcross descs exports
                     "  " ++ t "p" ++ " = getelementptr i64, ptr %ed" ++ show j ++ ", i64 " ++ t "i"
                   ]
                     ++ storeV (isVec md) ty (val md x) (t "p") (t "h")
-                    -- (no node here has holes: every slot is a value)
+                    -- (no node here has gaps: every slot is a value)
                     ++ case m of
                       Nothing -> []
                       Just _

@@ -29,7 +29,7 @@ Computing*, and NESL). Futhark's `segmented` library has `expand` as `expandWith
 with `expand_reduce`, `segmented_iota` and the rest; on GPUs the same pattern is moderngpu's
 interval expand. What this design adds:
 
-- **Holes keep alignment.** A filter does not renumber, so loops stay position-aligned
+- **Gaps keep alignment.** A filter does not renumber, so loops stay position-aligned
   across it.
 - **Spaces nest by construction,** with the depth in the types: `reduce` returns to
   its parent's space, rather than a segment descriptor kept alongside the data by hand.
@@ -40,17 +40,17 @@ interval expand. What this design adds:
 ### Segments and slots
 
 A loop's slots come in levels. One level is a *segment*: some number of slots, each a value
-or a *hole*.
+or a *gap*.
 
 ```unison
--- One level of slots: n of them, each a value or a hole (None).
+-- One level of slots: n of them, each a value or a gap (None).
 type Seg a = Seg Nat (Nat -> Optional a)
 ```
 
 Levels nest. At the top is the *scalar* space, with exactly one slot. Below any space is a
-space whose slots are segments, one under each slot of the space above, or none under a hole.
+space whose slots are segments, one under each slot of the space above, or none under a gap.
 A loop is these slots. Its type is indexed by the depth (a GADT), so `Scalar` makes only the
-scalar and `More` only a nested level. The depths are phantom types:
+scalar and `Nest` only a nested level. The depths are phantom types:
 
 ```unison
 -- Depths, as phantom types: the scalar space at the top, with one path, [], and one level
@@ -59,12 +59,12 @@ type Scalar =
 type Nest d =
 
 -- A loop: its slots, indexed by their depth. Scalar is the one slot of the scalar space;
--- More is the slots of a space one level shallower, each a segment of the deepest level. A
--- hole there (None) is a parent hole, with no segment under it. A loop is pure: it reads
+-- Nest is the slots of a space one level shallower, each a segment of the deepest level. A
+-- gap there (None) is a parent gap, with no segment under it. A loop is pure: it reads
 -- immutable arrays and gives its slots.
 type Loop d a where
   Loop.Scalar : Optional a -> Loop Scalar a
-  Loop.More : Loop d (Seg a) -> Loop (Nest d) a
+  Loop.Nest : Loop d (Seg a) -> Loop (Nest d) a
 ```
 
 - **A path** names a slot: its index in each segment from the top. The scalar's one path is
@@ -72,7 +72,7 @@ type Loop d a where
   Paths are ordered by index, parent first.
 - **The depth** is the number of levels below the scalar, so every path has that many
   indices. The type rules out anything else.
-- **A hole above the deepest level** is a *parent hole*: there is no segment under it. An
+- **A gap above the deepest level** is a *parent gap*: there is no segment under it. An
   empty segment, `Seg 0 _`, is something else, and the two stay apart.
 
 A root of three slots holding segments of 1, 4 and 2 slots has depth 2 and these paths:
@@ -91,7 +91,7 @@ are not loops but [sinks](#results-and-sinks), which `Loop.Sink.run` runs once.
   levels say which, so using one at the wrong depth is a type error, and a function on
   nested slots needs no case for the scalar.
 - **A loop's *space*** is its shape: the size of each segment, level by level, and where the
-  parent holes are. Loops in the same space line up.
+  parent gaps are. Loops in the same space line up.
 - **A run's result is a scalar.** Reductions end there; `Loop.run` gives its value, and is
   pure. A sink gives a value too: what it wrote, or the array it made.
 
@@ -108,7 +108,7 @@ bounds) is a bug in the program, and here a call to `bug`.
 The helpers on slots, used throughout. A segment is a function, so a level that an
 operation examines twice is computed twice; `materialize` computes each level once, into an
 array, for an operation that looks twice (`scan`, which reads a segment for its sums and
-again for its holes):
+again for its gaps):
 
 ```unison
 Seg.toList : Seg a -> [Optional a]
@@ -128,7 +128,7 @@ Seg.size = cases Seg n _ -> n
 Loop.slots : Loop d a -> [Optional a]
 Loop.slots = cases
   Loop.Scalar o -> [o]
-  Loop.More n ->
+  Loop.Nest n ->
     List.flatMap (cases
       Some s -> Seg.toList s
       None   -> []) (Loop.slots n)
@@ -137,40 +137,40 @@ Loop.slots = cases
 Loop.mapSlots : (Optional a -> Optional b) -> Loop d a -> Loop d b
 Loop.mapSlots f = cases
   Loop.Scalar o -> Loop.Scalar (f o)
-  Loop.More n   -> Loop.More (Loop.mapSlots (Optional.map (Seg.map f)) n)
+  Loop.Nest n   -> Loop.Nest (Loop.mapSlots (Optional.map (Seg.map f)) n)
 
 -- The scalar space's one slot. Only Scalar makes a Loop Scalar.
 Loop.scalarSlot : Loop Scalar a -> Optional a
 Loop.scalarSlot = cases Loop.Scalar o -> o
 
--- A nested space's parent, whose slots are its segments. Only More makes a Loop (Nest d).
+-- A nested space's parent, whose slots are its segments. Only Nest makes a Loop (Nest d).
 Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
-Loop.parent = cases Loop.More p -> p
+Loop.parent = cases Loop.Nest p -> p
 
--- Two loops' slots, slot by slot: at each level, a parent hole where either has one and
+-- Two loops' slots, slot by slot: at each level, a parent gap where either has one and
 -- a segment the length of the shorter. Loops in the same space line up exactly.
 Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
-  Loop.More p   -> Loop.More (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
+  Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
 
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
--- hole. Holes in the deepest level are slots, so they are not part of it.
+-- gap. Gaps in the deepest level are slots, so they are not part of it.
 Loop.shape : Loop d a -> [[Optional Nat]]
 Loop.shape = cases
   Loop.Scalar _ -> []
-  Loop.More p   -> Loop.shape p :+ List.map (Optional.map Seg.size) (Loop.slots p)
+  Loop.Nest p   -> Loop.shape p :+ List.map (Optional.map Seg.size) (Loop.slots p)
 
 Loop.depth : Loop d a -> Nat
 Loop.depth = cases
   Loop.Scalar _ -> 0
-  Loop.More p   -> Nat.increment (Loop.depth p)
+  Loop.Nest p   -> Nat.increment (Loop.depth p)
 
 -- f applied to each segment of the deepest level; the scalar's one slot is a segment of one.
 Loop.mapSegments : (Seg a -> Seg b) -> Loop d a -> Loop d b
 Loop.mapSegments f = cases
   Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg 1 (_ -> o))))))
-  Loop.More p   -> Loop.More (Loop.mapSlots (Optional.map f) p)
+  Loop.Nest p   -> Loop.Nest (Loop.mapSlots (Optional.map f) p)
 
 -- A read or write of an array, whose failure (an index out of bounds) is a bug.
 orBug : '{g, Exception} a ->{g} a
@@ -189,7 +189,7 @@ Seg.materialize s =
 Loop.materialize : Loop d a -> Loop d a
 Loop.materialize = cases
   Loop.Scalar o -> Loop.Scalar o
-  Loop.More p   -> Loop.More (Loop.materialize (Loop.mapSlots (Optional.map Seg.materialize) p))
+  Loop.Nest p   -> Loop.Nest (Loop.materialize (Loop.mapSlots (Optional.map Seg.materialize) p))
 ```
 
 **`scalar`** is a loop of one slot, in the scalar space:
@@ -201,7 +201,7 @@ Loop.scalar x = Loop.Scalar (Some x)
 ```
 
 **`expand`** nests. It puts a segment of `L` slots under each slot holding a length `L`, and
-none under a hole, so a path `p` gains the paths `p :+ 0`, ..., `p :+ (L - 1)`, and the
+none under a gap, so a path `p` gains the paths `p :+ 0`, ..., `p :+ (L - 1)`, and the
 depth goes up by one. Each new slot holds its index in its segment. `range n` is `expand` of
 a scalar holding `n`; the example above is `expand` of a `range 3` holding 1, 4 and 2. Which
 paths it makes depends on the lengths, so on what the loop read:
@@ -210,12 +210,12 @@ paths it makes depends on the lengths, so on what the loop read:
 rangeSeg : Nat -> Seg Nat
 rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
 
--- A segment under each slot holding a length, none under a hole.
+-- A segment under each slot holding a length, none under a gap.
 Loop.expand : Loop d Nat -> Loop (Nest d) Nat
-Loop.expand l = Loop.More (Loop.mapSlots (Optional.map rangeSeg) l)
+Loop.expand l = Loop.Nest (Loop.mapSlots (Optional.map rangeSeg) l)
 ```
 
-**`map`, `filter` and `read`** change each slot of the deepest level. `filter` makes holes
+**`map`, `filter` and `read`** change each slot of the deepest level. `filter` makes gaps
 rather than removing slots, so a value never changes path. `read` reads an immutable array;
 to read a mutable one, `unsafeFreeze` it (see [Reads and writes](#reads-and-writes)):
 
@@ -232,29 +232,29 @@ Loop.read : data.Array a -> Loop d Nat -> Loop d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 ```
 
-**`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a hole
+**`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a gap
 where either has one. Matching one side's slots fixes the depth of both, so `Loop.scalarSlot`
 and `Loop.parent` take the other apart with no case for a mismatch. Nothing is checked, so
-the zip is lazy: at each level a parent hole where either has one, and a segment the length
+the zip is lazy: at each level a parent gap where either has one, and a segment the length
 of the shorter, which for loops in the same space is both:
 
 ```unison
--- Two loops in the same space, slot by slot; a hole where either has one. Loops in different
+-- Two loops in the same space, slot by slot; a gap where either has one. Loops in different
 -- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 ```
 
-**`broadcast`** gives each slot of a nested space its parent's slot, with a hole where either
+**`broadcast`** gives each slot of a nested space its parent's slot, with a gap where either
 has one. The child's segments are the slots of a space of the parent's depth, so the two are
 zipped:
 
 ```unison
--- Each child slot gets its parent's slot; a hole where either has one.
+-- Each child slot gets its parent's slot; a gap where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast a c =
   spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-  Loop.More (Loop.zipSlots spread a (Loop.parent c))
+  Loop.Nest (Loop.zipSlots spread a (Loop.parent c))
 ```
 
 **`spread`** gives every slot of a loop of any depth the scalar's value. The scalar space is
@@ -262,7 +262,7 @@ above every space, so there is nothing to check. With `reduce` it expresses a va
 from a whole loop and used back in it, such as subtracting the mean:
 
 ```unison
--- Every slot of a loop of any depth gets the scalar's slot; a hole where either has one.
+-- Every slot of a loop of any depth gets the scalar's slot; a gap where either has one.
 -- The scalar space is above every space, so there is nothing to check.
 Loop.spread : Loop Scalar a -> Loop d b -> Loop d a
 Loop.spread v t =
@@ -271,26 +271,26 @@ Loop.spread v t =
 ```
 
 **`reduce`** combines each segment of the deepest level into its parent's slot: in
-`reduce`'s order with `z` in the holes, `z` for an empty segment, and a hole for a parent
-hole. Reducing a root gives a scalar:
+`reduce`'s order with `z` in the gaps, `z` for an empty segment, and a gap for a parent
+gap. Reducing a root gives a scalar:
 
 ```unison
--- Each segment combined into the parent's slot: in reduce's order with z in the holes,
--- z for an empty segment, a hole for a parent hole.
+-- Each segment combined into the parent's slot: in reduce's order with z in the gaps,
+-- z for an empty segment, a gap for a parent gap.
 Loop.reduce : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
 Loop.reduce z f l =
   group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 ```
 
-**`fold`** folds each segment left, in path order, from `z`, skipping holes; a parent hole
-gives a hole. Unlike `reduce`, its accumulator can be of another type and its order is
+**`fold`** folds each segment left, in path order, from `z`, skipping gaps; a parent gap
+gives a gap. Unlike `reduce`, its accumulator can be of another type and its order is
 serial, so it gives `convolve`'s and `foldLeft`'s bits. It is serial within a segment and
 parallel across segments:
 
 ```unison
--- Each segment folded left, in path order, from z, skipping holes; a parent hole gives a
--- hole.
+-- Each segment folded left, in path order, from z, skipping gaps; a parent gap gives a
+-- gap.
 Loop.fold : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
 Loop.fold z f l =
   fold seg = List.foldLeft (acc -> cases
@@ -300,7 +300,7 @@ Loop.fold z f l =
 ```
 
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
-hole a hole:
+gap a gap:
 
 ```unison
 -- Within each segment, in scan's order.
@@ -308,7 +308,7 @@ Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a -> Seg a
   scanSeg s0 =
-    -- the segment is read for the sums and again for its holes
+    -- the segment is read for the sums and again for its gaps
     s = Seg.materialize s0
     sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
     match s with
@@ -317,13 +317,13 @@ Loop.scan z f =
 ```
 
 **`scanLeft`** gives each slot of a segment its running fold, left to right from `z`, with
-an accumulator of any type; a hole gives a hole and passes the accumulator on. It is to
+an accumulator of any type; a gap gives a gap and passes the accumulator on. It is to
 `scan` what `fold` is to `reduce`: serial within a segment, parallel across segments, for
 recurrences whose step is not associative:
 
 ```unison
--- Each segment's running fold, left to right from z, one result per slot; a hole gives a
--- hole and passes the accumulator on. Serial within a segment, parallel across segments.
+-- Each segment's running fold, left to right from z, one result per slot; a gap gives a
+-- gap and passes the accumulator on. Serial within a segment, parallel across segments.
 Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
 Loop.scanLeft z f =
   scanSeg : Seg a -> Seg b
@@ -338,12 +338,12 @@ Loop.scanLeft z f =
   Loop.mapSegments scanSeg
 ```
 
-**`index`** gives each slot its index in its segment, holes included, so it does not depend
-on which slots are holes. It is what the [indexed operations](#the-array-operations) zip
+**`index`** gives each slot its index in its segment, gaps included, so it does not depend
+on which slots are gaps. It is what the [indexed operations](#the-array-operations) zip
 with:
 
 ```unison
--- Each slot's index in its segment, holes included.
+-- Each slot's index in its segment, gaps included.
 Loop.index : Loop d a -> Loop d Nat
 Loop.index = Loop.mapSegments (cases Seg n _ -> Seg n (i -> Some i))
 ```
@@ -361,7 +361,7 @@ Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.s
 Loop.run : Loop Scalar r -> r
 Loop.run l = match Loop.scalarSlot l with
   Some r -> r
-  None   -> bug "run: the result is a hole"
+  None   -> bug "run: the result is a gap"
 ```
 
 **Sinks** write a loop's results into existing arrays. A sink has an ability, the arrays',
@@ -398,12 +398,12 @@ Loop.Sink.map2 f s t =
 ```
 
 **`into`** puts the slot at rank `i` in `dst[off + i]`, leaves the destination alone at a
-hole, and gives the number of slots. In the runtime, for a scalar or a root, whose length is
+gap, and gives the number of slots. In the runtime, for a scalar or a root, whose length is
 known before the loop, the bounds are checked before anything is written; from a nested
 space, writes stop where they fail (see [Lengths and bounds](#lengths-and-bounds)):
 
 ```unison
--- The slot at rank i goes to dst[off + i]; a hole leaves it alone. Gives the number of
+-- The slot at rank i goes to dst[off + i]; a gap leaves it alone. Gives the number of
 -- slots.
 Loop.Sink.into : mutable.Array g a -> Nat -> Loop d a -> Loop.Sink g Nat
 Loop.Sink.into dst off l =
@@ -496,11 +496,11 @@ running it on eight consecutive paths at once.
 ### Equal spaces
 
 Two loops are in the same space when their shapes are equal (`Loop.shape`, above): the
-size of each segment, level by level, and where the parent holes are. Their depths are
+size of each segment, level by level, and where the parent gaps are. Their depths are
 already equal, by their types, and every scalar space is the same. Equality is by shape,
 however the loops were computed: two `range n` loops zip, and `expand (map (x -> x)
-lengths)` lines up with `expand lengths`. A parent hole and an empty segment are different
-shapes, which is how `reduce` gives a hole for one and `z` for the other. Combining loops
+lengths)` lines up with `expand lengths`. A parent gap and an empty segment are different
+shapes, which is how `reduce` gives a gap for one and `z` for the other. Combining loops
 from different spaces raises when they run (in the reference, which checks nothing, it is a
 bug). The implementation compares the subgraphs that
 compute the lengths first (their shapes and arguments), and compares the lengths themselves,
@@ -509,7 +509,7 @@ during the loop, only where those differ.
 ## The basis
 
 ```unison
-builtin type Loop d a       -- a slot at each path of a space of depth d: an `a`, or a hole
+builtin type Loop d a       -- a slot at each path of a space of depth d: an `a`, or a gap
 builtin type Scalar         -- the depth of the scalar space (a phantom type)
 builtin type Nest d         -- one level below a space of depth d
 builtin type Loop.Sink g r  -- a loop's results written into arrays of g, giving r
@@ -517,10 +517,10 @@ builtin type Loop.Sink g r  -- a loop's results written into arrays of g, giving
 Loop.scalar : a -> Loop Scalar a
               -- one slot
 Loop.expand : Loop d Nat -> Loop (Nest d) Nat
-              -- a segment of L slots under each slot holding L, none under a hole; each
+              -- a segment of L slots under each slot holding L, none under a gap; each
               -- slot holds its index in its segment
 Loop.index  : Loop d a -> Loop d Nat
-              -- each slot's index in its segment, holes included
+              -- each slot's index in its segment, gaps included
 
 -- Reading arrays
 Loop.read : PrimitiveArray a -> Loop d Nat -> Loop d a
@@ -531,7 +531,7 @@ Loop.map     : (a -> b) -> Loop d a -> Loop d b
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
                -- two loops in the same space
 Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
-               -- makes holes
+               -- makes gaps
 Loop.scan    : a -> (a -> a -> a) -> Loop d a -> Loop d a
                -- inclusive, within each segment, in scan's order
 Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
@@ -570,13 +570,13 @@ Fifteen operations on loops and eight on sinks, and two types. Six look at more 
 `fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
-- **What each operation means** is defined in [The operations](#the-operations), holes and
-  orders included. In short, a hole stays a hole through `map`, `filter` and `read`;
-  `zipWith`, `broadcast` and `spread` give a hole where either side has one; `expand` puts no
-  segment under a hole; `scan` and `scanLeft` pass their accumulators past a hole; `reduce` gives `z` for an
-  empty segment and a hole for a parent hole; `fold` skips holes.
+- **What each operation means** is defined in [The operations](#the-operations), gaps and
+  orders included. In short, a gap stays a gap through `map`, `filter` and `read`;
+  `zipWith`, `broadcast` and `spread` give a gap where either side has one; `expand` puts no
+  segment under a gap; `scan` and `scanLeft` pass their accumulators past a gap; `reduce` gives `z` for an
+  empty segment and a gap for a parent gap; `fold` skips gaps.
 - **Orders:** `reduce` and `scan` combine each segment's slots in path order, with `z` in the
-  holes, in [`reduce`'s](numeric.md#the-order-of-reduce) and
+  gaps, in [`reduce`'s](numeric.md#the-order-of-reduce) and
   [`scan`'s](numeric.md#the-order-of-scan) orders. As for those, `z` should be an identity
   for `f`. `fold` and `scanLeft` are left to right. The order is by path, so it is the same however the loop
   is scheduled.
@@ -586,7 +586,7 @@ Fifteen operations on loops and eight on sinks, and two types. Six look at more 
 - **Loops are pure, and writes are sinks.** A loop reads immutable arrays, so it has no
   ability, and `Loop.run` is pure. Only a sink, which writes into existing arrays, has the
   arrays' ability.
-- **A filtered reduction** combines over the loop's paths with `z` in the holes, which
+- **A filtered reduction** combines over the loop's paths with `z` in the gaps, which
   vectorizes with one select per vector. There is no order over the occupied slots alone:
   `compact` puts each in a segment of its own, so reducing it only hands each value back up
   a level. An order over the survivors would need an operation that merges levels, which
@@ -668,7 +668,7 @@ Loop.range n = Loop.expand (Loop.scalar n)
 Loop.fromArray : data.Array a -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
--- The occupied slots, one level down: a segment of one under each, none under a hole. They
+-- The occupied slots, one level down: a segment of one under each, none under a gap. They
 -- are contiguous in path order, so written or collected they come out packed; each keeps
 -- its parent's path, with index 0 in its segment.
 Loop.compact : Loop d a -> Loop (Nest d) a
@@ -700,7 +700,7 @@ Loop.gather : data.Array a -> data.Array Nat -> Nat -> Nat -> Loop (Nest Scalar)
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 -- The slots before index k (take) or from k on (drop) of each segment; the others become
--- holes, so the loop stays in its space. A dropped loop is not shifted: its first value
+-- gaps, so the loop stays in its space. A dropped loop is not shifted: its first value
 -- keeps its path.
 Loop.take : Nat -> Loop d a -> Loop d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
@@ -709,7 +709,7 @@ Loop.drop : Nat -> Loop d a -> Loop d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
 -- The first k occupied slots of each segment: a running count of the occupied slots (scan
--- passes its accumulator over holes), kept while it is at most k.
+-- passes its accumulator over gaps), kept while it is at most k.
 Loop.takeOccupied : Nat -> Loop d a -> Loop d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
@@ -736,7 +736,7 @@ Loop.slidingMean w x off n =
   Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
 
 -- The sum of the window of w ending at each element, in one pass of O(n) work: a running
--- sum of x[k] - x[k - w], with a hole for the first w - 1. For integers it equals the direct
+-- sum of x[k] - x[k - w], with a gap for the first w - 1. For integers it equals the direct
 -- sums; for floats it does not, since it adds in another order and cancels.
 Loop.slidingSum : Nat -> data.Array Int -> Nat -> Nat -> Loop (Nest Scalar) Int
 Loop.slidingSum w x off n =
@@ -765,8 +765,8 @@ centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 ```
 
-- **take and drop** (above) make holes and keep the loop in its space, so it still zips
-  with everything aligned to it; written or collected, the holes drop out. A dropped loop
+- **take and drop** (above) make gaps and keep the loop in its space, so it still zips
+  with everything aligned to it; written or collected, the gaps drop out. A dropped loop
   is not shifted: its first value keeps its path, and lining it up with something that
   starts at 0 would need a shift, which the basis does not have. Dropping at the source is
   free: `fromArray a (off + k) (n - k)`. On the occupied slots (`takeOccupied`) the position
@@ -820,7 +820,7 @@ included:
 Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
--- The index of the first smallest slot of each segment, or None if every slot is a hole.
+-- The index of the first smallest slot of each segment, or None if every slot is a gap.
 Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
 Loop.minIndex l =
   pick = cases
@@ -922,7 +922,7 @@ are now.
 - **Vectors of eight with a lane mask.** A `filter` clears lanes. Nodes after it compute all
   eight lanes, which is safe because they are pure.
 - **Checked operations count only live lanes:** a failure check reduces `fail & mask`, so a
-  division by zero in a hole does not raise. A real failure stops at the start of its vector
+  division by zero in a gap does not raise. A real failure stops at the start of its vector
   and reruns that vector one lane at a time, for the exact error and the exact writes.
 - **Results use the mask.** `reduce` selects `z` into dead lanes. `into` is a masked store.
   `collect` is a compress-store: `vpcompressq` on AVX-512; on NEON a table lookup, or
@@ -938,7 +938,7 @@ are now.
   reaches a result whole (`collectBoxed` of pairs) is built.
 - **A pure `if` is a select.** Both branches are computed and the condition picks lane by
   lane, which is safe because lambdas are pure. A branch with a checked operation counts its
-  failures only in the lanes that take it, as for holes. Today a branch sends the whole
+  failures only in the lanes that take it, as for gaps. Today a branch sends the whole
   lambda to the generic loop; `minIndex`'s `pick` needs it.
 - **Nested loops** have two vector strategies, chosen per vector of eight parent slots at run
   time, by the sum of their lengths:
@@ -962,7 +962,7 @@ are now.
 - **Primitives** (`Float`, `Int`, `Nat`, `Boolean`) through recognized lambdas run in the
   vector loop.
 - **Tuples and records of primitives** run there too, split into their fields, as above.
-- **`Optional`** results followed by a filter on them could compile as holes. An
+- **`Optional`** results followed by a filter on them could compile as gaps. An
   optimization; the basis does not need it.
 - **Everything else** (`Text`, lists, closures, other sum types), and any lambda that is not
   recognized, runs the graph one slot at a time through the closures: slow, but still with

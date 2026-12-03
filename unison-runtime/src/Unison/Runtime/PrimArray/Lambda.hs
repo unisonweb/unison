@@ -809,7 +809,7 @@ foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
           s : _ | i >= 0 -> Just s
           _ -> Nothing
         -- the steps a value needs, if the accumulator is in none of them
-        -- and none can fail (a hole's garbage would fail it)
+        -- and none can fail (a gap's garbage would fail it)
         free :: Opnd -> Maybe (IM.IntMap ())
         free = go IM.empty
           where

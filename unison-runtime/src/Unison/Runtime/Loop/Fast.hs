@@ -151,7 +151,7 @@ reduceOf z@(Val _ ztag@(UnboxedTypeTag _)) f x
       (c, n) <- slice st arr ix
       when (n > filterMost) give
       k <- lift (P.kind arr)
-      -- a reduction has z in its holes, at their slots: packing the
+      -- a reduction has z in its gaps, at their slots: packing the
       -- elements that pass gives the same only for an operation of
       -- whole numbers that is associative and commutative, from its
       -- identity

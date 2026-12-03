@@ -150,9 +150,9 @@ fuseNested descs exports =
       DReduceLeaf {} -> False
       DFoldLeaf {} -> False
       DSegScan {} -> True
-    -- whether each node can have holes
-    holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
-    holey hs = \case
+    -- whether each node can have gaps
+    gaps = foldl (\hs d -> hs ++ [gappy hs d]) [] descs
+    gappy hs = \case
       DIota -> False
       DSlice {} -> False
       DGather _ _ x -> hs !! x
@@ -166,7 +166,7 @@ fuseNested descs exports =
       DChildIota -> False
       DBroadcast p c -> hs !! p || hs !! c
       DSegSlice {} -> False
-      -- a parent with no segment (its length a hole) has no value
+      -- a parent with no segment (its length a gap) has no value
       DReduceLeaf {} -> hs !! lp
       DFoldLeaf {} -> hs !! lp
       DSegScan _ _ _ _ _ _ xs -> any (hs !!) xs
@@ -203,7 +203,7 @@ fuseNested descs exports =
       DExpand p -> p < i
       DChildIota -> True
       DBroadcast p c -> p < i && c < i && not (child !! p) && child !! c
-      DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (holes !! p)) mp
+      DSegSlice _ _ _ mp -> maybe True (\p -> p < i && not (child !! p) && not (gaps !! p)) mp
       DReduceLeaf _ p _ k f xs -> piFusable p && all (< i) xs && all (child !!) xs && length xs == k && k >= 1 && f < k && f <= i
       DSegScan left _ p _ k g xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && g < k && g <= i && (left || length xs == k)
       -- (a fold's loop is a slot at a time: no scan in scan's order under it)
@@ -294,7 +294,7 @@ fuseNested descs exports =
     rowRead :: Int -> Maybe (Int, Maybe (Either Int Int), Int)
     rowRead j = case drop j descs of
       DGather _ _ x : _
-        | not (holes !! x),
+        | not (gaps !! x),
           DPlan p caps [u, v] : _ <- drop x descs,
           Just (xi, mk) <- planScaledSum (length caps) (piPlan p) ->
             let isK y = case drop y descs of
@@ -302,7 +302,7 @@ fuseNested descs exports =
                   DExpand _ : _ -> True
                   _ -> False
                 parentOf y = case drop y descs of
-                  DBroadcast q _ : _ | q < j, not (child !! q), not (holes !! q) -> Just q
+                  DBroadcast q _ : _ | q < j, not (child !! q), not (gaps !! q) -> Just q
                   _ -> Nothing
                 (scaledArg, otherArg) = if xi == 0 then (u, v) else (v, u)
              in case mk of
@@ -438,7 +438,7 @@ fuseNested descs exports =
                   emit (t "p" ++ " = getelementptr i64, ptr %cv" ++ show j ++ ", i64 " ++ at)
                   emit ("store " ++ ty ++ " " ++ val ++ ", ptr " ++ t "p" ++ ", align 8")
                   forM_ m \_ -> do
-                    emit (t "w" ++ " = zext " ++ (if vec then "<8 x i1> " else "i1 ") ++ (if holes !! n then msk else if vec then "splat (i1 true)" else "true") ++ " to " ++ ty)
+                    emit (t "w" ++ " = zext " ++ (if vec then "<8 x i1> " else "i1 ") ++ (if gaps !! n then msk else if vec then "splat (i1 true)" else "true") ++ " to " ++ ty)
                     emit (t "q" ++ " = getelementptr i64, ptr %cm" ++ show j ++ ", i64 " ++ at)
                     emit ("store " ++ ty ++ " " ++ t "w" ++ ", ptr " ++ t "q" ++ ", align 8")
           -- the room left: a segment that doesn't fit ends the call
@@ -502,7 +502,7 @@ fuseNested descs exports =
             DFoldLeaf {} -> pure ()
             _ -> nodeG parentLv i d
           when (i == lp) do
-            if holes !! lp
+            if gaps !! lp
               then emit ("%L = select i1 " ++ pm lp ++ ", i64 " ++ pn lp ++ ", i64 0")
               else emit ("%L = add i64 " ++ pn lp ++ ", 0")
             emit ("%Lbig = icmp ugt i64 %L, " ++ show longest)
@@ -563,7 +563,7 @@ fuseNested descs exports =
               false = if vec then "zeroinitializer" else "false"
               zero = if vec then "zeroinitializer" else "0"
               spl x r = if vec then splatG x r else emit (r ++ " = add i64 " ++ x ++ ", 0")
-              same x = when (holes !! i) (emit (mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x))
+              same x = when (gaps !! i) (emit (mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x))
               caps n = [kw i c | c <- [0 .. n - 1]]
               -- the node's mask: all of these
               andOf = \case
@@ -588,7 +588,7 @@ fuseNested descs exports =
             DGather a _ x -> do
               spl (kw i 0) (t "size")
               emit (t "ok" ++ " = icmp ult " ++ ty ++ " " ++ val x ++ ", " ++ t "size")
-              if holes !! x
+              if gaps !! x
                 then do
                   emit (t "live" ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x)
                   emit (t "bad0" ++ " = xor " ++ mty ++ " " ++ t "ok" ++ ", " ++ true)
@@ -617,7 +617,7 @@ fuseNested descs exports =
             DPlan _ cs xs -> do
               v <- planCall vec i (lbl "ok") (t "") (caps (length cs)) (map val xs)
               emit (me ++ " = add " ++ ty ++ " " ++ v ++ ", " ++ zero)
-              when (holes !! i) case [msk x | x <- xs, holes !! x] of
+              when (gaps !! i) case [msk x | x <- xs, gaps !! x] of
                 [] -> pure ()
                 (m0 : ms) -> do
                   let go prev (n, y) = do
@@ -630,15 +630,15 @@ fuseNested descs exports =
               v <- planCall vec i (lbl "ok") (t "") (caps (length cs)) [val x]
               emit (t "b" ++ " = trunc " ++ ty ++ " " ++ v ++ " to " ++ mty)
               emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
-              emit (mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else true))
+              emit (mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if gaps !! x then msk x else true))
             DAlias x ms -> do
               emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
-              when (holes !! i) (andOf [msk c | c <- x : ms, holes !! c])
+              when (gaps !! i) (andOf [msk c | c <- x : ms, gaps !! c])
             DFilterOf _ cs xs x -> do
               v <- planCall vec i (lbl "ok") (t "") (caps (length cs)) (map val xs)
               emit (t "b" ++ " = trunc " ++ ty ++ " " ++ v ++ " to " ++ mty)
               emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
-              andOf (t "b" : [msk c | c <- xs, holes !! c])
+              andOf (t "b" : [msk c | c <- xs, gaps !! c])
             DSpread Nothing _ -> do
               emit (me ++ " = add " ++ ty ++ " " ++ zero ++ ", " ++ zero)
               emit (mm ++ " = and " ++ mty ++ " " ++ false ++ ", " ++ false)
@@ -649,9 +649,9 @@ fuseNested descs exports =
             DChildIota -> emit (me ++ " = add " ++ ty ++ " " ++ lvLanes lv ++ ", " ++ zero)
             DBroadcast p c -> do
               spl (pn p) me
-              when (holes !! i) do
-                let cm = if holes !! c then msk c else true
-                if holes !! p
+              when (gaps !! i) do
+                let cm = if gaps !! c then msk c else true
+                if gaps !! p
                   then
                     if vec
                       then emit (mm ++ " = select i1 " ++ pm p ++ ", <8 x i1> " ++ cm ++ ", <8 x i1> zeroinitializer")
@@ -674,7 +674,7 @@ fuseNested descs exports =
                   -- the function, a leaf's plan each, of the running value
                   -- (or a first value) and the next
                   apply vec' tag as bs = forM gs \g -> planCall vec' (i + g) (lbl (tag ++ "_" ++ show g ++ "ok")) (t (tag ++ "_" ++ show g)) (capsS g) (as ++ bs)
-                  holey = [msk x | x <- xs, holes !! x]
+                  gappy = [msk x | x <- xs, gaps !! x]
               if left
                 then
                   if vec
@@ -688,7 +688,7 @@ fuseNested descs exports =
                                 emit (tl ("x" ++ show q ++ "_") ++ " = extractelement <8 x i64> " ++ val x ++ ", i64 " ++ show l)
                                 pure (tl ("x" ++ show q ++ "_"))
                               rs <- apply False ("l" ++ show l) sPrev xl
-                              ss <- case holey of
+                              ss <- case gappy of
                                 m0 : _ -> do
                                   emit (tl "lv" ++ " = extractelement <8 x i1> " ++ m0 ++ ", i64 " ++ show l)
                                   forM (zip3 gs rs sPrev) \(g, r, sp) -> do
@@ -708,7 +708,7 @@ fuseNested descs exports =
                     else do
                       rs <- apply False "c" (map st gs) (map val xs)
                       forM_ (zip gs rs) \(g, r) -> do
-                        case holey of
+                        case gappy of
                           m0 : _ -> emit (next g ++ " = select i1 " ++ m0 ++ ", i64 " ++ r ++ ", i64 " ++ st g)
                           [] -> emit (next g ++ " = add i64 " ++ r ++ ", 0")
                         emit (out g ++ " = add i64 " ++ next g ++ ", 0")
@@ -716,13 +716,13 @@ fuseNested descs exports =
                   if vec
                     then do
                       -- scan's order: a three-step tree within the eight,
-                      -- then each with the running value; z in the holes
+                      -- then each with the running value; z in the gaps
                       let v8 = "<8 x i64>"
                           shuffle r a b ixs = forM gs \g -> do
                             emit (tg r g ++ " = shufflevector " ++ v8 ++ " " ++ (a !! g) ++ ", " ++ v8 ++ " " ++ (if null b then "poison" else b !! g) ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show (q :: Int) | q <- ixs] ++ ">")
                             pure (tg r g)
                       p0 <- forM (zip gs xs) \(g, x) -> do
-                        case holey of
+                        case gappy of
                           m0 : _ -> do
                             splatG (z g) (tg "zs" g)
                             emit (tg "p0" g ++ " = select <8 x i1> " ++ m0 ++ ", " ++ v8 ++ " " ++ val x ++ ", " ++ v8 ++ " " ++ tg "zs" g)
@@ -744,7 +744,7 @@ fuseNested descs exports =
                         emit (next g ++ " = extractelement " ++ v8 ++ " " ++ o ++ ", i64 7")
                     else do
                       xz <- forM (zip gs xs) \(g, x) -> do
-                        case holey of
+                        case gappy of
                           m0 : _ -> emit (tg "xz" g ++ " = select i1 " ++ m0 ++ ", i64 " ++ val x ++ ", i64 " ++ z g)
                           [] -> emit (tg "xz" g ++ " = add i64 " ++ val x ++ ", 0")
                         pure (tg "xz" g)
@@ -752,8 +752,8 @@ fuseNested descs exports =
                       forM_ (zip gs rs) \(g, r) -> do
                         emit (next g ++ " = add i64 " ++ r ++ ", 0")
                         emit (out g ++ " = add i64 " ++ r ++ ", 0")
-              -- every leaf has the elements' holes
-              forM_ gs \g -> when (holes !! (i + g)) case holey of
+              -- every leaf has the elements' gaps
+              forM_ gs \g -> when (gaps !! (i + g)) case gappy of
                 m0 : _ -> emit (msk (i + g) ++ " = and " ++ mty ++ " " ++ m0 ++ ", " ++ m0)
                 [] -> pure ()
             DReduceLeaf {} -> pure ()
@@ -806,7 +806,7 @@ fuseNested descs exports =
         scansOf ds = [j | j <- ds, DSegScan {} <- [descs !! j]]
         result i s = do
           emit (pn i ++ " = add i64 " ++ s ++ ", 0")
-          when (holes !! i) (emit (pm i ++ " = and i1 " ++ pm lp ++ ", " ++ pm lp))
+          when (gaps !! i) (emit (pm i ++ " = and i1 " ++ pm lp ++ ", " ++ pm lp))
         -- a parent's segment reduced, in reduce's order: values of k
         -- leaves (the child nodes xs; the results the leaves at i to
         -- i + k - 1, each with its starting word and its plan)
@@ -820,7 +820,7 @@ fuseNested descs exports =
               rg s' g = r (s' ++ show g)
               all' s' = map (rg s') gs
               lastOk tag = lb (tag ++ show (k - 1) ++ "ok")
-              holey = [x | x <- xs, holes !! x]
+              gappy = [x | x <- xs, gaps !! x]
           segChecksOf i xs
           emit (r "nv" ++ " = lshr i64 %L, 3")
           emit (r "short" ++ " = icmp eq i64 " ++ r "nv" ++ ", 0")
@@ -836,7 +836,7 @@ fuseNested descs exports =
           -- vectors of a tree are written in their order).
           let scs = scansOf ds
               -- the vector `u` on from the vector c: its nodes; the values
-              -- reduced, z in the holes
+              -- reduced, z in the gaps
               leaf tag c u sts = do
                 let nm s' = r (tag ++ s' ++ "_" ++ show (u :: Int))
                     lv =
@@ -855,7 +855,7 @@ fuseNested descs exports =
                 emit (nm "vl" ++ " = add " ++ v8 ++ " " ++ nm "j0s" ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
                 forM_ ds \j -> nodeG lv j (descs !! j)
                 vs <- forM (zip gs xs) \(g, x) -> do
-                  case holey of
+                  case gappy of
                     h : _ -> emit (nm ("x" ++ show g) ++ " = select <8 x i1> " ++ xm h ++ ", " ++ v8 ++ " " ++ xv x ++ ", " ++ v8 ++ " " ++ rg "zs" g)
                     [] -> emit (nm ("x" ++ show g) ++ " = add " ++ v8 ++ " " ++ xv x ++ ", zeroinitializer")
                   pure (nm ("x" ++ show g))
@@ -945,7 +945,7 @@ fuseNested descs exports =
           forM_ ds \j -> nodeG lvS j (descs !! j)
           let sv x = "%" ++ lvPre lvS ++ "n" ++ show x
               sm x = "%" ++ lvPre lvS ++ "m" ++ show x
-          forM_ (zip gs xs) \(g, x) -> case holey of
+          forM_ (zip gs xs) \(g, x) -> case gappy of
             h : _ -> emit (rg "xs" g ++ " = select i1 " ++ sm h ++ ", i64 " ++ sv x ++ ", i64 " ++ kw (i + g) 0)
             [] -> emit (rg "xs" g ++ " = add i64 " ++ sv x ++ ", 0")
           _ <- apply2 False i ncaps k "tl" (all' "s") (all' "xs")
@@ -953,7 +953,7 @@ fuseNested descs exports =
           emit ("br label %" ++ lb "tloop")
           block (lb "end")
           forM_ gs \g -> result (i + g) (rg "s" g)
-        -- a parent's segment folded from the left, skipping holes: an
+        -- a parent's segment folded from the left, skipping gaps: an
         -- accumulator of k words (the leaves at i to i + k - 1, each with
         -- its starting word and its plan), over the words of the elements
         foldG i ncaps k xs = do
@@ -967,7 +967,7 @@ fuseNested descs exports =
               ty g = if fl g then "double" else "i64"
               acc g = r ("a" ++ show g)
               accW g = if fl g then r ("aw" ++ show g) else acc g
-              holey = [x | x <- xs, holes !! x]
+              gappy = [x | x <- xs, gaps !! x]
           segChecksOf i xs
           forM_ gs \g -> emit (r ("a0_" ++ show g) ++ " = bitcast i64 " ++ kw (i + g) 0 ++ " to " ++ ty g)
           p0 <- here
@@ -985,7 +985,7 @@ fuseNested descs exports =
           let sv x = "%" ++ lvPre lvS ++ "n" ++ show x
               sm x = "%" ++ lvPre lvS ++ "m" ++ show x
           bodyEnd <- here
-          case holey of
+          case gappy of
             x : _ -> emit ("br i1 " ++ sm x ++ ", label %" ++ lb "fstep" ++ ", label %" ++ lb "flatch")
             [] -> emit ("br label %" ++ lb "fstep")
           block (lb "fstep")
@@ -1009,7 +1009,7 @@ fuseNested descs exports =
                   ++ ", %"
                   ++ stepEnd
                   ++ " ]"
-                  ++ (if null holey then "" else ", [ " ++ acc g ++ ", %" ++ bodyEnd ++ " ]")
+                  ++ (if null gappy then "" else ", [ " ++ acc g ++ ", %" ++ bodyEnd ++ " ]")
               )
           emit (r "j1" ++ " = add i64 " ++ r "j" ++ ", 1")
           emit ("br label %" ++ lb "floop")
@@ -1038,7 +1038,7 @@ fuseNested descs exports =
                 emit (t "one" ++ " = shl i64 1, " ++ t "bit")
                 emit (t "inv" ++ " = xor i64 " ++ t "one" ++ ", -1")
                 emit (t "cl" ++ " = and i64 " ++ t "old" ++ ", " ++ t "inv")
-                emit (t "mb" ++ " = zext i1 " ++ (if holes !! n then pm n else "true") ++ " to i64")
+                emit (t "mb" ++ " = zext i1 " ++ (if gaps !! n then pm n else "true") ++ " to i64")
                 emit (t "sh" ++ " = shl i64 " ++ t "mb" ++ ", " ++ t "bit")
                 emit (t "new" ++ " = or i64 " ++ t "cl" ++ ", " ++ t "sh")
                 emit ("store i64 " ++ t "new" ++ ", ptr " ++ t "wp")

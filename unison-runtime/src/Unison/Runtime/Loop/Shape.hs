@@ -75,7 +75,7 @@ data Entry = Entry
     eArrays :: [Int],
     eTable :: [Src],
     eDirect :: Bool,
-    -- | for each node the loop stores, whether it has holes
+    -- | for each node the loop stores, whether it has gaps
     eMasks :: [Bool],
     eLens :: [Int],
     eSlices :: [(Int, Src)],
@@ -350,9 +350,9 @@ run e root (Bound n arrays table) = do
       stride = if eDirect e then Blocks.inPlaceBlock else wb
   -- the scratch the loop stores into, a block and its mask for each node
   -- the result reads (none when the loop writes the destination itself)
-  scratch <- forM (eMasks e) \holes -> do
+  scratch <- forM (eMasks e) \gaps -> do
     v <- P.newPinnedUninit Nats blk
-    mk <- if holes then Just <$> P.newPinnedUninit Bits blk else pure Nothing
+    mk <- if gaps then Just <$> P.newPinnedUninit Bits blk else pure Nothing
     pure (v, mk)
   -- a reduction the loop does in rounds ('Fuse.ToRounds') keeps its
   -- accumulators where a scratch's mask would be

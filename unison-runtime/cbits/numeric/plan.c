@@ -495,8 +495,8 @@ static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int 
 // (Unison.Runtime.Loop.Blocks) walks a root space block by block; these are
 // its passes that are not a plan over a block: reductions in numeric.md's
 // orders for any planned function, the serial folds, and the masks of
-// holes. A mask is a Bits array, bit i for the block's slot i, set where the
-// slot holds a value; a null mask has no holes.
+// gaps. A mask is a Bits array, bit i for the block's slot i, set where the
+// slot holds a value; a null mask has no gaps.
 
 // A lambda's plan, its scratch, and the values it captured: the plan's
 // first arguments (at most one, for a function of two arguments), before
@@ -704,7 +704,7 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const u
   return 1;
 }
 
-// A left fold over n elements of src from *acc, skipping holes; with outs,
+// A left fold over n elements of src from *acc, skipping gaps; with outs,
 // scanLeft: each slot's accumulator to outs[ooff + i]. 1, or 0 if a step
 // refused.
 int64_t unison_numeric_loop_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc, const uint8_t *src, int64_t soff,
@@ -729,7 +729,7 @@ void unison_numeric_loop_iota(uint8_t *dst, int64_t base, int64_t n) {
   for (int64_t i = 0; i < n; i++) o[i] = (uint64_t)(base + i);
 }
 
-// dst[i] = arr[idx[ioff + i]] where slot i holds a value, 0 in a hole.
+// dst[i] = arr[idx[ioff + i]] where slot i holds a value, 0 in a gap.
 // -1, or the first slot whose index is out of bounds.
 int64_t unison_numeric_loop_gather(uint8_t *dst, const uint8_t *arr, int64_t asize, const uint8_t *idx, int64_t ioff,
                                    const uint8_t *mask, int64_t n) {
@@ -752,7 +752,7 @@ void unison_numeric_loop_masked_copy(uint8_t *dst, int64_t doff, const uint8_t *
     if (live(mask, i)) o[i] = x[i];
 }
 
-// dst[i] = src[soff + i] where slot i holds a value, z in a hole.
+// dst[i] = src[soff + i] where slot i holds a value, z in a gap.
 void unison_numeric_loop_select(uint8_t *dst, const uint8_t *src, int64_t soff, const uint8_t *mask, uint64_t z,
                                 int64_t n) {
   uint64_t *o = (uint64_t *)(dst + 8);
@@ -760,7 +760,7 @@ void unison_numeric_loop_select(uint8_t *dst, const uint8_t *src, int64_t soff, 
   for (int64_t i = 0; i < n; i++) o[i] = live(mask, i) ? x[i] : z;
 }
 
-// The words of mask a and b, n bits of each (either null: no holes), into
+// The words of mask a and b, n bits of each (either null: no gaps), into
 // dst.
 void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {
   uint64_t *o = (uint64_t *)(dst + 8);
@@ -929,7 +929,7 @@ uint64_t unison_numeric_loop_sum_words(const uint8_t *src, int64_t off, const ui
 // ---------------------------------------------------------------------------
 // Nested spaces (L5): the child slots under a block of parents, segment
 // after segment. lens holds each parent's segment size (0 for a parent
-// hole, which has no segment); the segments are consecutive in the child
+// gap, which has no segment); the segments are consecutive in the child
 // slots, in parent order.
 
 // The number of child slots under m parents, or -1 if more than cap.
@@ -1003,7 +1003,7 @@ void unison_numeric_loop_mask_put(uint8_t *dst, int64_t pos, const uint8_t *src,
 }
 
 // The child slots' mask: the child's own (cmask) where the parent's value
-// (pmask) is live, a hole where it is a hole.
+// (pmask) is live, a gap where it is a gap.
 void unison_numeric_loop_seg_mask(uint8_t *dst, const uint8_t *pmask, const uint8_t *cmask, const uint8_t *lens,
                                   int64_t m) {
   uint64_t *o = (uint64_t *)(dst + 8);
@@ -1015,7 +1015,7 @@ void unison_numeric_loop_seg_mask(uint8_t *dst, const uint8_t *pmask, const uint
   }
 }
 
-// Each segment of src (holes already z) reduced in reduce's order into
+// Each segment of src (gaps already z) reduced in reduce's order into
 // out[i]. 1, or 0 if a step refused.
 int64_t unison_numeric_loop_seg_reduce(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
                                        const uint8_t *src, const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out) {
@@ -1057,7 +1057,7 @@ int64_t unison_numeric_loop_seg_reduce(const int64_t *plan, void *sc, const uint
   return 1;
 }
 
-// Each segment folded left from z, skipping holes, into out[i]; with
+// Each segment folded left from z, skipping gaps, into out[i]; with
 // souts, scanLeft: each slot's accumulator. 1, or 0 if a step refused.
 int64_t unison_numeric_loop_seg_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
                                      const uint8_t *src, const uint8_t *mask, const uint8_t *lens, int64_t m,
@@ -1082,7 +1082,7 @@ void unison_numeric_scan_add_f64(uint8_t *darr, int64_t doff, const uint8_t *sar
 void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n,
                                  uint64_t z);
 
-// Each segment of src (holes already z) scanned by Float.+ (f64) or Nat.+
+// Each segment of src (gaps already z) scanned by Float.+ (f64) or Nat.+
 // / Int.+, from z, into dst.
 void unison_numeric_loop_seg_scan_add(int64_t f64, uint8_t *dst, const uint8_t *src, const uint8_t *lens, int64_t m,
                                       uint64_t z) {
@@ -1155,7 +1155,7 @@ int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint6
 // plans of (the accumulator's words, the element's words), after the
 // captured values: plan f gives the accumulator's next word f. A plan
 // that is one of its arguments (pass[f] >= 0) gives that argument. Skips
-// holes; with outs, scanLeft: each slot's accumulator, a word to an array.
+// gaps; with outs, scanLeft: each slot's accumulator, a word to an array.
 // 1, or 0 if a step refused.
 int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
                                        const uint64_t *caps, int64_t ncaps, uint64_t *acc, StgArrBytes **srcs,

@@ -137,9 +137,9 @@ ImmutableArray.toList arr =
 MutablePrimitiveArray.toList : MutablePrimitiveArray g a ->{g} [a]
 MutablePrimitiveArray.toList arr = PrimitiveArray.toList (MutablePrimitiveArray.freeze arr)
 
--- The slots of a loop, in path order, a hole as None. A loop's holes can't be seen from
+-- The slots of a loop, in path order, a gap as None. A loop's gaps can't be seen from
 -- outside, so this asks the loop itself: a segment of one under every slot (index has no
--- holes), each holding the slot's value or a hole, reduced back up with None for the hole.
+-- gaps), each holding the slot's value or a gap, reduced back up with None for the gap.
 toSlots : Loop d a ->{Exception} [Optional a]
 toSlots l =
   one = Loop.expand (Loop.map (_ -> 1) (Loop.index l))
@@ -305,7 +305,7 @@ scratch/main> update
 ## Segments
 
 `expand` puts a segment under each slot holding a length; `reduce` brings each segment back
-up. A hole has no segment under it, and its reduction is a hole; an empty segment reduces to
+up. A gap has no segment under it, and its reduction is a gap; an empty segment reduces to
 `z`.
 
 ``` unison
@@ -505,7 +505,7 @@ expands of the same lengths, a reduction and its parent. Different shapes raise.
 
 ## Folds, spreads and windows
 
-`fold` goes left to right from `z`, skipping holes. `spread` puts the scalar's value in every
+`fold` goes left to right from `z`, skipping gaps. `spread` puts the scalar's value in every
 slot; `centered` spreads a reduction back over its own loop.
 
 ``` unison
@@ -620,7 +620,7 @@ Fibonacci, by `scanLeft`'s serial step and by `scan` of matrix products; they ag
 
 ## Writes and results
 
-A hole leaves its element alone; a root's bounds are checked before anything is written;
+A gap leaves its element alone; a root's bounds are checked before anything is written;
 `scatter` (which is `scatterWith` keeping the value) checks every index first.
 
 ``` unison
@@ -740,11 +740,11 @@ before anything is written. A sink reached twice is one write.
 
     19 | > try do Loop.run (Loop.filter (_ -> false) (Loop.scalar 1))
            ⧩
-           Left "Loop.run: the result is a hole"
+           Left "Loop.run: the result is a gap"
 ```
 
 `scatterWith` combines each value into the element at its index, in path order: a histogram,
-an order that shows (`acc * 10 + x`), a hole in the indices or the values skipped, an index
+an order that shows (`acc * 10 + x`), a gap in the indices or the values skipped, an index
 checked before anything is written, and the destination read by the same run, through a
 view (the reads see it as it was).
 
@@ -879,7 +879,7 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
 `scan` by a function that isn't one of the sums with a loop of their own, in `numeric.md`'s
 order (the model above): by `mix`, for which every order gives a different answer, over an
 array at every length to 70 and on both sides of the blocks, with a captured number, and
-over a filtered loop (a hole takes the starting value, and stays a hole).
+over a filtered loop (a gap takes the starting value, and stays a gap).
 
 ``` unison :hide
 scanned : Nat -> Boolean
@@ -894,13 +894,13 @@ scanned n = Scope.run do
   d = MutablePrimitiveArray.Nats.new n
   c = Loop.Sink.run (Loop.Sink.into d 0 (Loop.scan 7 mix src))
   withK = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 f src)))
-  holes = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 mix (Loop.filter keep src))))
+  gaps = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 mix (Loop.filter keep src))))
   sm = scanModel 7 mix (List.map (x -> if keep x then x else 7) xs)
-  mholes = List.foldLeft (acc i -> if keep (List.at! i xs) then acc :+ List.at! i sm else acc) [] (List.range 0 n)
+  mgaps = List.foldLeft (acc i -> if keep (List.at! i xs) then acc :+ List.at! i sm else acc) [] (List.range 0 n)
   (MutablePrimitiveArray.toList d Universal.== scanModel 7 mix xs)
     && Nat.eq c n
     && (withK Universal.== scanModel 7 f xs)
-    && (holes Universal.== mholes)
+    && (gaps Universal.== mgaps)
 ```
 
 ``` ucm :hide
@@ -924,9 +924,9 @@ scratch/main> update
 ## Random pipelines
 
 Pipelines over a root space chosen at random, each built together with a model of its slots
-(a list, a hole as `None`), at lengths on both sides of the runner's blocks of 4096 slots.
+(a list, a gap as `None`), at lengths on both sides of the runner's blocks of 4096 slots.
 Each pipeline's results, all from one run, must equal the model's: a reduction, a fold, a
-write (a hole leaves its element alone), a collect and a collectBoxed. Some lambdas call a
+write (a gap leaves its element alone), a collect and a collectBoxed. Some lambdas call a
 function, which a walk can't compile, so those results come from the generic path; some
 capture values.
 
@@ -951,7 +951,7 @@ getOrElse z = cases
   Some x -> x
   None -> z
 
--- a running fold over the slots, the hole's slot a hole
+-- a running fold over the slots, the gap's slot a gap
 runningModel : b -> (b -> a -> b) -> [Optional a] -> [Optional b]
 runningModel z f xs =
   step = cases
@@ -1258,7 +1258,7 @@ one it only adds a word of the element to is a sum; neither takes a step for eac
 when no other word reads it (the count comes from the number of elements, the sum from a
 sum of each block, which wraps the same in any order). The other words are folded
 together as before. Against the models, at lengths on both sides of the blocks, with
-numbers that wrap past 2^64, and over loops with holes: a count and a sum; a count by a
+numbers that wrap past 2^64, and over loops with gaps: a count and a sum; a count by a
 captured number; both beside a word that depends on the elements' order; a sum that
 another word reads (so it is not split off); nested tuples with elements that are pairs;
 and folds of one word, of Nats and of Ints.
@@ -1337,7 +1337,7 @@ for each block as a map is, and is then carried through the block in order by a 
 the operation; so are `acc * c + t` and a comparison that chooses between the accumulator
 and the value (a least or greatest). Words that don't read each other each have their
 own. The answers are the fold's, to the bit, in every mode. Against the models, at
-lengths on both sides of the blocks and over loops with holes: each form with its
+lengths on both sides of the blocks and over loops with gaps: each form with its
 operands both ways round, on Nats, Ints and Floats (a NaN among them); captured numbers;
 elements that are pairs; tuples of several such words beside one that isn't; the same as
 `scanLeft`; and the forms that are not carried (the accumulator through two operations,
@@ -1536,7 +1536,7 @@ than a vector, keeps each output's accumulator in a register across its window, 
 outputs at once. All in `reduce`'s order and the fold's: against the models, by
 functions that aren't associative and by Floats' least and greatest with a NaN among
 them, at lengths on both sides of the rounds, over arrays as they are, computed nodes
-and nodes with holes; two reductions in one run; and windows of several lengths.
+and nodes with gaps; two reductions in one run; and windows of several lengths.
 
 ``` unison :hide
 rounded : Nat -> Boolean
@@ -1549,11 +1549,11 @@ rounded n = Scope.run do
   keep x = Nat.neq (Nat.mod x 3) 0
   c = n + 3
   bits = Float.toRepresentation
-  holes z ys = List.map (x -> if keep x then x else z) ys
+  gaps z ys = List.map (x -> if keep x then x else z) ys
   nat f z =
     (Loop.run (Loop.reduce z f src) Universal.== reduceModel z f xs)
       && (Loop.run (Loop.reduce z f (Loop.map (x -> x * c + 1) src)) Universal.== reduceModel z f (List.map (x -> x * c + 1) xs))
-      && (Loop.run (Loop.reduce z f (Loop.filter keep src)) Universal.== reduceModel z f (holes z xs))
+      && (Loop.run (Loop.reduce z f (Loop.filter keep src)) Universal.== reduceModel z f (gaps z xs))
       && (Loop.run (Loop.reduce z f (Loop.zipWith (x i -> x + i) (Loop.filter keep src) (Loop.index src))) Universal.== reduceModel z f (List.map (i -> if keep (List.at! i xs) then List.at! i xs + i else z) (List.range 0 n)))
   flt f z =
     (bits (Loop.run (Loop.reduce z f fsrc)) Universal.== bits (reduceModel z f fs))
@@ -1950,7 +1950,7 @@ The same, one level down: a random root pipeline, a child space under it (`expan
 lengths taken from a root node), random nodes of the child space (elementwise, a `broadcast`
 of a root node, segment by segment `scan` and `scanLeft`, a gather), and the child space
 reduced and folded back up, each segment in its order. The model of a child node is, for
-each parent, its segment (a list of slots) or nothing for a parent hole.
+each parent, its segment (a list of slots) or nothing for a parent gap.
 
 ``` unison :hide
 -- a loop of a child space, and the model of its slots: a segment per parent, or None
@@ -2278,7 +2278,7 @@ scratch/main> update
 
 `scan` and `scanLeft` restart in each segment. Windows of an array up to 300 long, scanned
 and then reduced or folded, against the models: `scanLeft` by `mix` (each slot from the one
-before, skipping holes), and `scan` by `Float.+`, whose order within a segment shows in the
+before, skipping gaps), and `scan` by `Float.+`, whose order within a segment shows in the
 bits of the sums.
 
 ``` unison :hide
@@ -2359,7 +2359,7 @@ segTupleScans seed = Scope.run do
   step = cases (k, s), x -> (k + 1, mix s x)
   lefts = Loop.map (cases (k, s) -> mix k s) (Loop.scanLeft (0, 7) step (Loop.filter keep vs))
   mlefts p = List.map (cases (k, s) -> mix k s) (running (0, 7) step (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] (window p)))
-  -- (a reduction has its starting value where a slot is a hole)
+  -- (a reduction has its starting value where a slot is a gap)
   mleftsZ p = at2 (List.foldLeft (acc x -> match acc with (st, out) -> if keep x then (step st x, out :+ (match step st x with (k, s) -> mix k s)) else (st, out :+ 7)) ((0, 7), []) (window p))
   -- scan over pairs, in scan's order
   mixes = cases (a, b), (c, d) -> (mix a c, mix d b)
@@ -2632,7 +2632,7 @@ read still comes before any write.
 A loop of Booleans (a comparison mapped over an array, two arrays compared) written into a
 `Bits` array or collected into one, and a `Bits` array read by a loop: against their models,
 at lengths and offsets on both sides of the words of a mask and of the blocks. A slot that
-is a hole leaves the array's bit as it was.
+is a gap leaves the array's bit as it was.
 
 ``` unison :hide
 masked : Nat -> Boolean
@@ -2767,7 +2767,7 @@ scratch/main> update
 A result can take its values from the child space under a root: every child slot in path
 order. `positions` (the indices of the elements that pass, each in a segment of one),
 segments of several slots with some filtered out, written into an array (a slot that is a
-hole keeps what the array had) and collected, and the elements that pass packed into an
+gap keeps what the array had) and collected, and the elements that pass packed into an
 array, against their models at lengths on both sides of the blocks. Then a write that runs past the end of its array, which writes what
 fits and raises.
 
@@ -3039,7 +3039,7 @@ short n = match try do Scope.run do
 The reference implementation itself, `docs/design/numeric-loops.u`, loaded as it is. It is
 written against base, so it gets a branch of its own, with base's few names it uses defined
 there, and comes into this one as `lib.ref`. A loop there is its slots, each segment a
-function from an index to a value or a hole, so it is as plain as a definition can be and
+function from an index to a value or a gap, so it is as plain as a definition can be and
 nothing like the runtime. Nothing in it raises: what the runtime raises is a bug there. (Loading
 it also runs its examples.)
 
@@ -3214,7 +3214,7 @@ seed: a root space (a range, at small lengths and on both sides of the runner's 
 of it, child spaces under it (expands of a root node's values, a broadcast of a root node),
 nodes of those, reductions and folds back up to the root and to the scalar, a scalar spread
 back down over either. Some lambdas call a function (the generic path), some capture values.
-Every node's slots, holes included, are compared, and the last root and child nodes' results:
+Every node's slots, gaps included, are compared, and the last root and child nodes' results:
 a write, a scatter, a collect, and a run of several results together. Only nodes the runtime
 accepts are built: a zip of two child spaces, or a broadcast to a child, only where the
 spaces match.
@@ -3327,7 +3327,7 @@ sameResults k root child = match (root, child) with
       && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
       && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.new l))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
 
--- filters that leave holes at any length (and those of the pipelines above, which call a
+-- filters that leave gaps at any length (and those of the pipelines above, which call a
 -- function or keep everything below a bound)
 refFilters : [Nat -> Boolean]
 refFilters = filters List.++ [x -> Nat.neq (Nat.mod x 3) 1, x -> Nat.lt (Nat.mod (x Nat.* 7) 4) 2, x -> Nat.neq (Nat.mod x 2) 0]

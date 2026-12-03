@@ -5,9 +5,9 @@
 -- implementation (docs/design/numeric-loops.u) defines each operation.
 -- Every faster path is checked against this one.
 --
--- A node's slots are a value or a hole at each path of its space. The
+-- A node's slots are a value or a gap at each path of its space. The
 -- space is kept level by level: for each slot of a level, the size of the
--- segment under it, or nothing for a hole (a parent hole, with no segment).
+-- segment under it, or nothing for a gap (a parent gap, with no segment).
 --
 -- The structural work is Haskell. Applying a Unison function is not
 -- something Haskell can do, so a run is a coroutine: it runs until it
@@ -68,7 +68,7 @@ instance Exception LoopFailure
 -- slot down, and the deepest level's values.
 data Slots = Slots
   { -- | for each slot of each level, the size of its segment, or Nothing
-    -- for a hole; empty for the scalar space
+    -- for a gap; empty for the scalar space
     shape :: [V.Vector (Maybe Int)],
     -- | each slot of the deepest level, in path order
     vals :: V.Vector (Maybe Val)
@@ -92,7 +92,7 @@ withSegments :: Slots -> [Maybe (V.Vector (Maybe Val))] -> Slots
 withSegments s segs = s {vals = V.concat (catMaybes segs)}
 
 -- | The space one level up: the slots of the level above, each its
--- segment's result, a hole for a parent hole.
+-- segment's result, a gap for a parent gap.
 up :: Slots -> [Maybe Val] -> Slots
 up (Slots sh _) xs = Slots (init sh) (V.fromList xs)
 
@@ -234,7 +234,7 @@ runLoop run root = do
   io (readIORef (recipe run) >>= mapM_ (Shape.store root))
   case V.toList (vals s) of
     [Just r] -> pure r
-    _ -> failWith "Loop.run: the result is a hole"
+    _ -> failWith "Loop.run: the result is a gap"
 
 -- | Two writes to one array whose indices meet raise, before anything is
 -- written.

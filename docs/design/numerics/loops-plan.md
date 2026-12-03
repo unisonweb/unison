@@ -174,7 +174,7 @@ are superseded.
   `collect` or `collectBoxed` whose values are in the child space under a root ran on
   the generic path. Two things now. A result that reads a root node packed (the
   reference's `compact`, which `positions` ends in: a child slot under each slot that
-  isn't a hole) reads the root node itself and leaves out its holes, so there is no
+  isn't a gap) reads the root node itself and leaves out its gaps, so there is no
   child space and the walk is a flat one, fused under the JIT: `positions` collected is
   464 ps an element at 100,000, where a plain filter collected is 354. Any other child
   space is taken by the walk in blocks (C): each block's child slots onto the end of a
@@ -250,7 +250,7 @@ are superseded.
 - **Child slots stored by the fused nested loop** (2026-12-02): a write or collect from
   a child space (not only the packed form) is the fused loop's under the JIT: after a
   parent's nodes, a loop over its segment stores the child nodes the results read, the
-  call's slots one after another in scratch with room for 65,536 (a hole a word beside
+  call's slots one after another in scratch with room for 65,536 (a gap a word beside
   it, made a mask after the call). A segment that doesn't fit ends the call before it;
   one longer than the room is the generic path's. The results then take each call's
   slots as they took the blocks' passes. With scans within the segments too. Per child
@@ -262,7 +262,7 @@ are superseded.
   for a fused loop, each in a table of its own), which each operation was taught about
   separately. Now each node of the graph is lowered once (`Blocks.Low`) to a leaf for
   each word of its values, and everything after (the passes, both fused loops, the
-  results) sees leaves only: a leaf has its pass, its holes, its tag, whether it is
+  results) sees leaves only: a leaf has its pass, its gaps, its tag, whether it is
   Booleans, and its description by the positions of other leaves. `map`, `zipWith` and
   `filter` are one case for any shapes of arguments and result; a fold's, scan's or
   reduction's leaves are the words of its state. Same answers and the same speeds; the
@@ -333,7 +333,7 @@ are superseded.
 - **After that** (2026-12-02). *Folds within segments* whose words are each carried by
   one operation: the other operands for all a block's child slots at once, then a serial
   loop over the segments for each word (`unison_numeric_loop_seg_fold_serial`); a tuple
-  of such words no longer goes a parent at a time, and takes holes. *A block of parents
+  of such words no longer goes a parent at a time, and takes gaps. *A block of parents
   in passes* (a child space without the fused loop) is sized by the block before, from
   128 parents, so that its child slots half fill their scratch: it was 1,024 parents
   whatever the segments, and a mean segment over 64 slots sent the run to the generic
@@ -370,7 +370,7 @@ are superseded.
   `reduce (+) (zipWith (*))` may not), and on the sliding mean written as a reduce and
   a divide against `np.convolve` (0.63 to 0.49). Found on the way and fixed: the short
   way's filter-then-reduce without the JIT packed the elements before reducing, which
-  is the reduction (z in the holes, at their slots) only for an associative,
+  is the reduction (z in the gaps, at their slots) only for an associative,
   commutative operation of whole numbers from its identity; it now takes only those.
   The build recompiles kernels.c only when its own text changes (not vector.inc's).
 - **Eight parents at once** (2026-12-02; `Unison.Runtime.Loop.Across`, beside
@@ -569,12 +569,12 @@ are superseded.
   from one seed: a root of 0 to 300 slots or on both sides of the blocks, nodes of it, child
   spaces (expands, broadcasts, a child zipped with an expand of its own, of its shape or
   not), reductions and folds up to the root and the scalar, scalars spread back down, some
-  lambdas the generic path's and some capturing values. Every node's slots, holes
+  lambdas the generic path's and some capturing values. Every node's slots, gaps
   included, must agree, and the last nodes' writes, scatter, collects and a run of several
   results together; where one side raises the other must. All agree. Checked by breaking
   the reference: the lanes' tree in another order, `scanLeft`'s accumulator reset at a
-  hole, `index` a hole at a hole, `reduce` skipping holes, `broadcast` and `spread` filling
-  holes: each made seeds disagree (rechecked on the loaded file for the tree, `scanLeft`
+  gap, `index` a gap at a gap, `reduce` skipping gaps, `broadcast` and `spread` filling
+  gaps: each made seeds disagree (rechecked on the loaded file for the tree, `scanLeft`
   and `broadcast`; a break that swaps two lanes `mix` weighs alike goes unseen). It adds
   about 13 s to the transcript without the JIT.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
@@ -640,7 +640,7 @@ after anything that touches code other transcripts run.
   a fold, within segments, is in blocks or generic. Short segments whose lengths differ go a parent at a time (those of one
   length are taken together: `Loop.Across`). Without the JIT a fold
   of segments into a tuple goes a parent at a time, and is the generic path's when the
-  segments have holes.
+  segments have gaps.
 - **More than one child space in a walk, or a deeper one** (L5): the generic path.
 - **`scatterWith` by a function with no kernel**, and a scatter into a `Bits` array: the
   generic path. (The arithmetic ones and `scatter`'s "keep the value" have kernels.)
@@ -683,7 +683,7 @@ Measurements behind two of these:
     a compiler that copied a `write`'s construction would make it two writes.
 - **Where a nested walk's time went in the C passes, measured** (2026-12-01, before the
   fused nested loop): the sliding mean of 5 cost 13 ns an output, spread evenly over five passes over the child slots (the segments'
-  reduce, the gather, the select of the holes, the child indices, the broadcast), so no
+  reduce, the gather, the select of the gaps, the child indices, the broadcast), so no
   one pass was worth a kernel of its own: the fused nested loop fixed it (2.0 ns).
 
 ### L0: Tests from the reference
@@ -692,7 +692,7 @@ Measurements behind two of these:
   builtins, run with the JIT off and on, the outputs required to be the same and to equal
   the reference's (in `scripts/proofs/transcripts.sh`, as for `numeric-arrays.md`).
 - **A graph generator** in the Haskell tests: random graphs over the basis (depths up to 3,
-  holes, empty segments, duplicate indices, checked operations that fail), run through every
+  gaps, empty segments, duplicate indices, checked operations that fail), run through every
   available runner and compared slot by slot, and by the exception raised.
 - **Done when** the transcript runs against the generic path (L1). (Done; the generator
   moved to L3.)
@@ -717,7 +717,7 @@ Measurements behind two of these:
   any write (copy an input that a `write` destination aliases away from its position), a
   `collect`'s new array readable in the same run, overlapping `write`s raise, bounds checked
   first from a scalar or a root and partial from a nested space, `scatter`'s indices checked
-  first, `run` raising on a hole, which exception is raised (decided; see Decisions).
+  first, `run` raising on a gap, which exception is raised (decided; see Decisions).
 - **How it was built** (`Unison.Runtime.Loop.Graph`, `Unison.Runtime.Loop`): a loop is a
   graph node in a foreign value. `Loop.run` is intermediate code that drives a coroutine:
   the Haskell evaluator runs until it needs a Unison function applied, returns the call, and
@@ -785,16 +785,16 @@ and 0.6 outside it (the nodes built, the call). CSR's (12 nodes, 3.8 µs for 100
 The runner without the JIT: the graph over blocks of 1,024 slots of one root space.
 
 - **The graph generator** (moved from L0): random graphs over the basis (depths up to 3,
-  holes, empty segments, duplicate indices, checked operations that fail), run through every
+  gaps, empty segments, duplicate indices, checked operations that fail), run through every
   available runner and compared slot by slot, and by the exception raised.
 
 - **Each node is a pass** over the block, from the kernel library: elementwise steps as
   today; `filter` a mask byte per slot; `read` a gather; `index` the block's offsets;
   `spread` a constant, the scalar from an earlier walk or a literal.
-- **Holes** are a mask beside each value block; elementwise passes compute every lane, and
+- **Gaps** are a mask beside each value block; elementwise passes compute every lane, and
   a checked step counts failures only in live lanes.
 - **Reductions and writes:** `reduce` carries `numeric.md`'s accumulator across blocks (1,024 is a multiple
-  of 128, so the rounds line up), with `z` selected into holes; `write` a masked store;
+  of 128, so the rounds line up), with `z` selected into gaps; `write` a masked store;
   `collect` a compress into a growing buffer, or one allocation when bounded; `scatter`
   in order after its index check; `scan` carries its running value across blocks; `fold`
   and `scanLeft`, serial, carry their accumulator across blocks.
@@ -819,7 +819,7 @@ The runner without the JIT: the graph over blocks of 1,024 slots of one root spa
   goes to the generic path. **fold** and **scanLeft** are serial, one plan run per slot.
 - **Writes** are done in place when the walk can't fail once started (every read a slice, no
   checked step) and the run doesn't read the array: that walk is deferred to the end of the
-  run, and a hole-free `map`, `zipWith` or `scan` that only it reads writes straight into the
+  run, and a gap-free `map`, `zipWith` or `scan` that only it reads writes straight into the
   destination. Other writes are staged and done with the run's other writes. Walks are off
   when an array is written twice, so the generic path checks overlaps.
 - **Tests:** `numeric-loops.md` has random pipelines over a root space, checked against list
@@ -928,11 +928,11 @@ and the walk's blocks carry on from there.
   is left on the stack at the end is the trees of 8, 4, 2 and 1 in order. Then the lanes'
   fixed tree and the last slots in order. A segment shorter than 8 starts from z's eight
   lanes combined, computed once a call, and is a scalar loop.
-- **A fold** is a scalar loop over the segment, skipping holes.
+- **A fold** is a scalar loop over the segment, skipping gaps.
 - **A read at the parent's number plus the child index** (`start + j`, a window or a CSR
   row) is recognized as a slice of the array under each parent: its bounds are checked once
   a parent and its slots are loads, eight at a time. Other reads are gathers.
-- **Parents' holes** (a length that is a hole) give a segment of no slots and a hole for
+- **Parents' gaps** (a length that is a gap) give a segment of no slots and a gap for
   the reduction; a `broadcast` of a parent node carries the parent's mask.
 - **Within segments too** (2026-12-02): tuples, folds and reductions into tuples, `scan`
   and `scanLeft`; and the child slots themselves, stored for a write or collect.
@@ -952,7 +952,7 @@ Picoseconds per child slot, windows of an array reduced by `Float.+` (`reduce`) 
 A flat `reduce` by `Float.+` is 57: the long segments' stack of trees is in memory, where
 the flat kernel's sixteen vectors are in registers. A long fold is bound by the latency of
 its one chain of additions. `numeric-loops.md`'s "Long segments" checks windows up to 300
-long against models, with holes in the windows and in the parents, sums of floats by their
+long against models, with gaps in the windows and in the parents, sums of floats by their
 bits, more slots than one call takes, and a window out of bounds.
 
 **Left:** short segments eight parents at once (above); the long reduction's trees in
@@ -968,7 +968,7 @@ for CSR. Kept, 2.1 and 3.8, so CSR of 100 rows is 3.8 ns a nonzero and of 1,000 
   one accumulator per field. A tuple that reaches a result whole is built.
 - **A pure `if` as a select,** both branches computed, the condition choosing per lane; a
   checked step in a branch counts failures only in the lanes that take it.
-- **`Optional` results** filtered on `isSome` as holes (optional).
+- **`Optional` results** filtered on `isSome` as gaps (optional).
 - **Done when** `minIndex`, `positions`, `zipWith3`, `convolve` (its pairs of tap and
   input) and `fibs` (its pair of state in `scanLeft`) compile with no tuple built, checked
   by the generator and by the IR.

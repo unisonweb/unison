@@ -103,9 +103,9 @@ data Desc
     DPlan PlanInfo [W] [Int]
   | -- | a predicate's plan, its captured values, and the node it filters
     DFilter PlanInfo [W] Int
-  | -- | the scalar's value (Nothing: a hole), over the node's slots
+  | -- | the scalar's value (Nothing: a gap), over the node's slots
     DSpread (Maybe W) Int
-  | -- | a node's value as it is, a hole where any of the given nodes has
+  | -- | a node's value as it is, a gap where any of the given nodes has
     -- one (a leaf of a tuple that is one of a function's arguments)
     DAlias Int [Int]
   | -- | a predicate's plan, its captured values and the nodes of its
@@ -115,15 +115,15 @@ data Desc
     -- "Unison.Runtime.Loop.Nest" compiles.
 
     -- | the child space's index: a segment of slots under each parent, as
-    -- long as the number the parent node holds (none under a hole)
+    -- long as the number the parent node holds (none under a gap)
     DExpand Int
   | -- | the child space's index again
     DChildIota
-  | -- | a parent node's value over its segment, with the holes of a node
+  | -- | a parent node's value over its segment, with the gaps of a node
     -- of the child space
     DBroadcast Int Int
   | -- | the array (and its size) read at a number, plus the parent node's
-    -- value (which has no holes) if there is one, plus the child index
+    -- value (which has no gaps) if there is one, plus the child index
     DSegSlice MPrimArr W W (Maybe Int)
   | -- | each segment reduced into its parent's slot, in reduce's order:
     -- one leaf of the result (the values tuples of so many leaves, this
@@ -136,10 +136,10 @@ data Desc
     -- one after another), with its starting word and its plan, of the
     -- captured values, the running value's words and the words of the
     -- elements (the child nodes given). From the left one slot at a time,
-    -- skipping holes (True: scanLeft), or in scan's order with z in the
-    -- holes (the elements then the running value's shape)
+    -- skipping gaps (True: scanLeft), or in scan's order with z in the
+    -- gaps (the elements then the running value's shape)
     DSegScan Bool W PlanInfo [W] Int Int [Int]
-  | -- | each segment folded from the left, skipping holes: one word of
+  | -- | each segment folded from the left, skipping gaps: one word of
     -- the accumulator (so many words, this the one of that index; the
     -- leaves of the fold's node, one after another), with its starting
     -- word and its plan, of the captured values, the accumulator's words
@@ -147,27 +147,27 @@ data Desc
     DFoldLeaf W PlanInfo [W] Int Int [Int]
 
 -- | A value the loop stores: the node, and where. Into scratch (a pinned
--- array, from the block's first slot; its mask, if the node has holes,
+-- array, from the block's first slot; its mask, if the node has gaps,
 -- into a pinned Bits array), or into an array a write writes, from an
--- offset plus the block's first slot (a node without holes).
+-- offset plus the block's first slot (a node without gaps).
 data Export
   = ToScratch Int MPrimArr (Maybe MPrimArr)
   | ToArray Int MPrimArr W
   | -- | (a nested walk's, "Unison.Runtime.Loop.Nest") a node of the child
     -- space: every child slot under the call's parents, one after
     -- another, into a pinned array; and whether each is a value (a word
-    -- a slot, 0 for a hole), if the node has holes
+    -- a slot, 0 for a gap), if the node has gaps
     ToChild Int MPrimArr (Maybe MPrimArr)
   | -- | where the call leaves the number of child slots it stored (the
     -- first word of a pinned array)
     ToChildCount MPrimArr
   | -- | a node reduced in reduce's order, by a plan of two values (with
     -- its captured values) from a starting value that also stands in the
-    -- holes: each whole round of 128 slots of a block (sixteen vectors
+    -- gaps: each whole round of 128 slots of a block (sixteen vectors
     -- combined in their tree, then into the eight accumulators) is done
     -- in registers, the accumulators kept in a pinned array of 8 between
     -- calls; the slots after the block's last whole round are stored
-    -- (the starting value in the holes) into a pinned array, at their
+    -- (the starting value in the gaps) into a pinned array, at their
     -- slots, for the reduction's end (plan.c's reduce_finish)
     ToRounds Int PlanInfo [W] W MPrimArr MPrimArr
 
@@ -209,9 +209,9 @@ fuse descs exports
           withForeignPtr tbl \p -> pokeArray p (map wVal table)
           pure (Just (Fused f arrays tbl table))
   where
-    -- whether each node can have holes
-    holes = foldl (\hs d -> hs ++ [holey hs d]) [] descs
-    holey hs = \case
+    -- whether each node can have gaps
+    gaps = foldl (\hs d -> hs ++ [gappy hs d]) [] descs
+    gappy hs = \case
       DIota -> False
       DSlice {} -> False
       DGather _ _ x -> hs !! x
@@ -270,7 +270,7 @@ fuse descs exports
     -- (1000: a walk's key, apart from the keys of the builtins' loops)
     shapeKey =
       [1000, fromIntegral (length descs), fromIntegral (length arrays)]
-        -- (which nodes have holes follows from these)
+        -- (which nodes have gaps follows from these)
         ++ concat (zipWith descKey [0 ..] descs)
         ++ concatMap exportKey exports
     descKey (_ :: Int) = \case
@@ -470,8 +470,8 @@ fuse descs exports
                 MV -> "%vlane"
                 MS -> "%ss"
                 MR u -> "%r" ++ show u ++ "vlane"
-              -- the mask of a node of children, when any has holes
-              andMasks cs = case [msk c | c <- cs, holes !! c] of
+              -- the mask of a node of children, when any has gaps
+              andMasks cs = case [msk c | c <- cs, gaps !! c] of
                 [] -> []
                 [x] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ x ++ ", " ++ x]
                 (x : rest) -> snd (foldl (\(prev, ls) (k, y) -> let r = if k == length rest then mm else t ("ma" ++ show k) in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (x, []) (zip [1 ..] rest))
@@ -501,7 +501,7 @@ fuse descs exports
                   loadK 0
                     ++ splat (slot 0) (t "size")
                     ++ ["  " ++ t "ok" ++ " = icmp ult " ++ ty ++ " " ++ val x ++ ", " ++ t "size"]
-                    ++ ( if holes !! x
+                    ++ ( if gaps !! x
                            then
                              [ "  " ++ t "live" ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x,
                                "  " ++ t "bad0" ++ " = xor " ++ mty ++ " " ++ t "ok" ++ ", " ++ (if vec then "splat (i1 true)" else "true"),
@@ -532,7 +532,7 @@ fuse descs exports
                                "  " ++ me ++ " = phi i64 [ " ++ t "lv" ++ ", %" ++ nm "ld" ++ " ], [ 0, %" ++ nm "g" ++ " ]"
                              ]
                        )
-                    ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+                    ++ (if gaps !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
                 DPlan p caps xs ->
                   callPlan p caps (map val xs)
                     ++ ["  " ++ me ++ " = add " ++ ty ++ " " ++ t "v" ++ ", " ++ (if vec then "zeroinitializer" else "0")]
@@ -542,7 +542,7 @@ fuse descs exports
                     ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
                          "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
                        ]
-                    ++ ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else if vec then "splat (i1 true)" else "true")]
+                    ++ ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if gaps !! x then msk x else if vec then "splat (i1 true)" else "true")]
                 DSpread Nothing _ ->
                   [ "  " ++ me ++ " = add " ++ ty ++ " " ++ (if vec then "zeroinitializer" else "0") ++ ", " ++ (if vec then "zeroinitializer" else "0"),
                     "  " ++ mm ++ " = and " ++ mty ++ " " ++ (if vec then "zeroinitializer" else "false") ++ ", " ++ (if vec then "zeroinitializer" else "false")
@@ -550,7 +550,7 @@ fuse descs exports
                 DSpread (Just _) x ->
                   loadK 0
                     ++ splat (slot 0) me
-                    ++ (if holes !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
+                    ++ (if gaps !! i then ["  " ++ mm ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x] else [])
                 DAlias x ms ->
                   ["  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")]
                     ++ andMasks (x : ms)
@@ -559,7 +559,7 @@ fuse descs exports
                     ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
                          "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
                        ]
-                    ++ case [msk c | c <- xs, holes !! c] of
+                    ++ case [msk c | c <- xs, gaps !! c] of
                       [] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ t "b"]
                       cs ->
                         snd (foldl (\(prev, ls) (n', y) -> let r = if n' == length cs then mm else t ("fa" ++ show n') in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (t "b", []) (zip [1 :: Int ..] cs))
@@ -620,11 +620,11 @@ fuse descs exports
                     "  " ++ t "p" ++ " = getelementptr i64, ptr %d" ++ show (argOf a) ++ ", i64 " ++ t "o2"
                   ]
                     ++ storeV vec ty (val n) (t "p") (t "h")
-                -- the value with the starting value in its holes: one of a
+                -- the value with the starting value in its gaps: one of a
                 -- round's sixteen, or stored for the reduction's end
                 ToRounds n _ _ _ _ _ ->
                   let z = "%" ++ rname j (if vec then "zv" else "z")
-                   in [ if holes !! n
+                   in [ if gaps !! n
                           then "  " ++ t "x" ++ " = select " ++ mty ++ " " ++ msk n ++ ", " ++ ty ++ " " ++ val n ++ ", " ++ ty ++ " " ++ z
                           else "  " ++ t "x" ++ " = add " ++ ty ++ " " ++ val n ++ ", " ++ (if vec then "zeroinitializer" else "0")
                       ]
