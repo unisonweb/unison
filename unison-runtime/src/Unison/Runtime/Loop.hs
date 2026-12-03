@@ -576,6 +576,7 @@ natOf = \case
 optionalOf :: Val -> M (Maybe Val)
 optionalOf = \case
   BoxedVal (F.Enum t) | t == TT.noneTag -> pure Nothing
+  Val u (F.UnboxedTypeTag (F.WitnessTag 0)) | TT.PackedTag (fromIntegral u) == TT.noneTag -> pure Nothing
   BoxedVal (F.Data1 t v) | t == TT.someTag -> pure (Just v)
   _ -> failWith "Loop.somes: expected an Optional"
 

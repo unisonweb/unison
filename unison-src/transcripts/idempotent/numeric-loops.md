@@ -1411,6 +1411,7 @@ type Shape = Circle Float | Rect Float Float | Blank
       boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
       same l ys = boxed l Universal.== ys
       same (Loop.map (x -> x * 3) src) (List.map (x -> x * 3) kept)
+        && same (Loop.map (x -> Nat.sub x 6) src) (List.map (x -> Nat.sub x 6) kept)
         && same (Loop.map (x -> (x, Nat.toFloat x Float.* 0.5)) src) (List.map (x -> (x, Nat.toFloat x Float.* 0.5)) kept)
         && same (Loop.map (x -> Nat.gt x 6) src) (List.map (x -> Nat.gt x 6) kept)
         && same (Loop.map half src) (List.map half kept)
@@ -1428,6 +1429,64 @@ type Shape = Circle Float | Rect Float Float | Blank
   Loading changes detected in scratch.u.
 
   + type Shape
+
+  Run `update` to apply these changes to your codebase.
+
+    3 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
+## Accumulators of a sum type
+
+A fold, scan or reduce whose accumulator is a sum (a state machine's state, an `Optional`
+best so far) runs as one of tuples does: the accumulator is its tag and its fields, and its
+constructors are z's and the ones the function gives, found by planning the function until
+they don't grow. Checked against the same functions over lists, at the root and within
+segments, with gaps.
+
+``` unison
+type St = Idle | Run Nat
+
+> try do Scope.run do
+    use Nat + *
+    step st x = if Nat.eq x 0 then St.Idle else match st with
+      St.Idle -> St.Run 1
+      St.Run n -> St.Run (n + 1)
+    maxO acc x = match acc with
+      None -> Some x
+      Some m -> Some (if Nat.lt m x then x else m)
+    bothMax a b = match a with
+      None -> b
+      Some x -> match b with
+        None -> a
+        Some y -> Some (if Nat.lt x y then y else x)
+    keep x = Nat.neq (Nat.mod x 5) 4
+    -- each running value, after z
+    scanSt xs = at2 (List.foldLeft (acc x -> match acc with (st, out) -> (step st x, out :+ step st x)) (St.Idle, []) xs)
+    scanO xs = at2 (List.foldLeft (acc x -> match acc with (o, out) -> (maxO o x, out :+ maxO o x)) (None, []) xs)
+    List.flatMap f xs = List.foldLeft (acc x -> acc List.++ f x) [] xs
+    List.filter p xs = List.foldLeft (acc x -> if p x then acc :+ x else acc) [] xs
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
+      kept = List.filter keep xs
+      src = Loop.filter keep (Loop.fromArray (natsI xs) 0 n)
+      boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+      lens = List.map (x -> Nat.mod x 4) kept
+      segs = List.map (k -> List.range 0 k) lens
+      boxed (Loop.scanLeft St.Idle step src) Universal.== scanSt kept
+        && Loop.run (Loop.fold None maxO src) Universal.== List.foldLeft maxO None kept
+        && Loop.run (Loop.reduce None bothMax (Loop.map Some src)) Universal.== List.foldLeft maxO None kept
+        && boxed (Loop.scan None bothMax (Loop.map Some src)) Universal.== scanO kept
+        && boxed (Loop.fold None maxO (Loop.expand (Loop.map (x -> Nat.mod x 4) src))) Universal.== List.map (List.foldLeft maxO None) segs
+        && boxed (Loop.scanLeft St.Idle step (Loop.expand (Loop.map (x -> Nat.mod x 4) src))) Universal.== List.flatMap scanSt segs
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + type St
 
   Run `update` to apply these changes to your codebase.
 

@@ -79,6 +79,9 @@ import Foreign.Ptr (FunPtr, Ptr)
 import Foreign.Storable (peek, poke)
 import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import GHC.Float (castWord64ToDouble)
+import GHC.Stack (HasCallStack, callStack, prettyCallStack)
+import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 import Unison.Runtime.Loop.Across (Across (..), fuseAcross, probeAcross, runAcross)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), FoldLoop, ScanTupleLoop, Src (..), W (..), foldLoop, fuse, fusedParts, plain, runFoldLoop, runFused, runScanLoop, runScanTupleLoop, runTupleLoop, scanLoop, scanTupleLoop, tupleLoop)
@@ -96,6 +99,8 @@ import Unison.Runtime.PrimArray.Lambda
     WTy (..),
     eraseV,
     joinV,
+    unifyV,
+    resultShape,
     lambdaTypedR,
     sumLayout,
     CarriedT (..),
@@ -118,7 +123,6 @@ import Unison.Runtime.PrimArray.Lambda
     lambda,
     lambdaScatterWith,
     lambdaShaped,
-    lambdaShapedR,
     passPlan,
     planBits,
     planChecked,
@@ -173,8 +177,16 @@ data Refused = Refused
 
 instance Exception Refused
 
-refuse :: IO a
-refuse = throwIO Refused
+refuse :: (HasCallStack) => IO a
+refuse = do
+  when refuseTrace (hPutStrLn stderr ("loop: refused at " ++ prettyCallStack callStack))
+  throwIO Refused
+
+-- | With UNISON_LOOP_TRACE=where set, each refusal of a walk's compile
+-- prints where it happened.
+refuseTrace :: Bool
+refuseTrace = unsafePerformIO ((== Just "where") <$> lookupEnv "UNISON_LOOP_TRACE")
+{-# NOINLINE refuseTrace #-}
 
 -- | A node's value in a block: m words of an array from an offset, and
 -- the mask of its gaps (a Bits array from bit 0; none when there are no
@@ -459,10 +471,10 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
           | jit,
             not nested,
             not parentGap,
-            Just (zsh, zs) <- tupleOf z,
+            Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
             zsh /= AWord,
             Just descs <- descsOf ->
-              fmap (zsh,zs,) <$> tupleReduceLoop n f zsh zs descs (map (pos . iidx) (leavesOf x))
+              fmap (zv,zs,) <$> tupleReduceLoop n f zv zs descs (map (pos . iidx) (leavesOf x))
         _ -> pure Nothing
       twoLoops <- newIORef False
       across <- newIORef False
@@ -537,9 +549,9 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
         _ -> pure Nothing
       consumers <- forM sinks \sk -> case fused of
         _
-          | Just (zsh, zs, loop) <- rootTuple ->
+          | Just (zv, _, loop) <- rootTuple ->
               pure . Consumer (\_ _ _ -> pure ()) $
-                loop >>= maybe refuse (\ws -> pure (RScalar (Just (tupleVal zsh (zip ws (map snd zs))))))
+                loop >>= maybe refuse (\ws -> pure (RScalar (Just (boxAcc zv ws))))
         Just (_, outs, _)
           | Just (_, l, _, ztag, acc, _) <- IM.lookup (key sk) roundsOf,
             v : _ <- [v | (c, _, v, _) <- outs, Just (x, _, _, _, _, _) <- [roundOf c], x == key (case nodeOp sk of Reduce _ _ x' -> x'; _ -> sk)] -> do
@@ -849,6 +861,8 @@ kindTag = \case
 
 -- | The word and tag of an unboxed value.
 unboxed :: Val -> Maybe (Word64, Closure)
+-- (a constructor of no fields can be unboxed too: its tag in the word)
+unboxed (Val _ (UnboxedTypeTag (WitnessTag _))) = Nothing
 unboxed v@(Val u (UnboxedTypeTag _)) = Just (fromIntegral u, getBoxedVal v)
 unboxed _ = Nothing
 
@@ -1004,11 +1018,11 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
   Broadcast s t -> one <$> spread s t
   -- values that are tuples of words: a leaf for each
   Scan z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f True (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
         unless (shape x == zsh) refuse
-        tf <- tupleFun encode f zsh
+        tf <- tupleFun encode f zv
         jit <- fusedAvailable
         sl' <- if jit then scanTupleLoop (map lamPlan (tfLams tf)) (lamCaps (head (tfLams tf))) else pure Nothing
         outs <- mapM (const (scratch Nats)) zs
@@ -1023,7 +1037,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               writeIORef carry =<< scanTuple tf sl' c srcs [(o, 0) | o <- outs] m
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
               pure (BV (head outs) 0 xm)
-        pure (multi zsh pass (igaps (get x)) (tfOk tf) slots (map (Just . snd) zs) (map (const Nothing) zs))
+        pure (typedAs zv $ multi zsh pass (igaps (get x)) (tfOk tf) slots (map snd zs) (map (const Nothing) zs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (scanK, ok) <- case recognize f of
@@ -1060,10 +1074,10 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
     pure (one (mkLeaf pass (igaps (get x)) (Just ztag) False ok idx (Just into) False Nothing))
   -- the accumulator a tuple of words, however nested: a leaf for each
   ScanLeft z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
-        (step, ok) <- tupleFolder False True encode f zsh (shape x)
+        (step, ok) <- tupleFolder False True encode f zv (typedLow (lows IM.! key x))
         outs <- mapM (const (scratch Nats)) zs
         slots <- newSlots flds idx (length zs)
         acc <- newIORef (map fst zs)
@@ -1073,7 +1087,7 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
               writeIORef acc =<< step c bvs m (Just outs)
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
               pure (BV (head outs) 0 xm)
-        pure (multi zsh pass (igaps (get x)) ok slots (map (Just . snd) zs) (map (const Nothing) zs))
+        pure (typedAs zv $ multi zsh pass (igaps (get x)) ok slots (map snd zs) (map (const Nothing) zs))
   ScanLeft z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     (e, ok, l) <- planned 2 f
@@ -1307,31 +1321,31 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
   -- within segments, running values that are tuples: the fused nested
   -- loop's (without it, the generic path's)
   Scan z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f True (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
         unless (shape x == zsh) refuse
-        tf <- tupleFun encode f zsh
+        tf <- tupleFun encode f zv
         slots <- newSlots flds idx (length zs)
         let descs =
               [ Just \pos -> DSegScan False (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip (tfLams tf) zs)
               ]
-        pure (Just (childMulti zsh (igaps (get x)) slots (map (Just . snd) zs) descs))
+        pure (Just (typedAs zv $ childMulti zsh (igaps (get x)) slots (map snd zs) descs))
   ScanLeft z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
         ls <-
-          lambdaShapedR [zsh, shape x] f >>= \case
-            Just (rsh, ls@(_ : _)) | rsh == zsh, length ls == length zs, not (any (planBits . lamPlan) ls) -> pure ls
+          lambdaTypedR [zv, typedLow (lows IM.! key x)] f >>= \case
+            Just (rv, ls@(_ : _)) | eraseV rv == zsh, length ls == length zs, not (any (planBits . lamPlan) ls) -> pure ls
             _ -> refuse
         slots <- newSlots flds idx (length zs)
         let descs =
               [ Just \pos -> DSegScan True (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
               ]
-        pure (Just (childMulti zsh (igaps (get x)) slots (map (Just . snd) zs) descs))
+        pure (Just (typedAs zv $ childMulti zsh (igaps (get x)) slots (map snd zs) descs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     f64 <- case recognize f of
@@ -1364,11 +1378,11 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
     pure (Just (one ((info0 pass (igaps (get x)) (Just ztag) ok) {idesc = Just \pos -> DSegScan True (W zw (SZ (nodeId nd0))) (lamInfo l) (capsOf nd0 l) 1 0 [pos (sl x)]})))
   -- each segment reduced into a tuple of words: a block for each
   Reduce z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f True (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
         unless (shape x == zsh) refuse
-        tf <- tupleFun encode f zsh
+        tf <- tupleFun encode f zv
         outs <- mapM (const (scratch Nats)) zs
         slots <- newSlots flds idx (length zs)
         let descs =
@@ -1392,7 +1406,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
               mask <- readIORef (ctxMask ctx)
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 mask)
               pure (BV (head outs) 0 mask)
-        pure (Just (multi zsh pass (tfOk tf) slots (map (Just . snd) zs) descs))
+        pure (Just (typedAs zv $ multi zsh pass (tfOk tf) slots (map snd zs) descs))
   -- a window shorter than a vector: reduce's order is the lanes' tree
   -- of z, then the window's slots in order, which is a fold
   Reduce z f x
@@ -1423,16 +1437,16 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
   -- each segment folded into a tuple of words, however nested: a block
   -- for each word
   Fold z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
         ls <-
-          lambdaShapedR [zsh, shape x] f >>= \case
-            Just (rsh, ls) | rsh == zsh, length ls == length zs -> pure ls
+          lambdaTypedR [zv, typedLow (lows IM.! key x)] f >>= \case
+            Just (rv, ls) | eraseV rv == zsh, length ls == length zs -> pure ls
             _ -> refuse
         -- (a carried step's other operand is worked out for a whole block,
         -- not for each segment: see below)
-        (step, ok) <- tupleFolder False False encode f zsh (shape x)
+        (step, ok) <- tupleFolder False False encode f zv (typedLow (lows IM.! key x))
         outs <- mapM (const (scratch Nats)) zs
         slots <- newSlots flds idx (length zs)
         let descs =
@@ -1471,7 +1485,7 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
               mask <- readIORef (ctxMask ctx)
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 mask)
               pure (BV (head outs) 0 mask)
-        pure (Just (multi zsh pass ok slots (map (Just . snd) zs) descs))
+        pure (Just (typedAs zv $ multi zsh pass ok slots (map snd zs) descs))
   Fold z f x
     | Just (zw, ztag) <- unboxed z ->
         recognizeConvolve (\nd -> IM.member (key nd) lows && iiota (leaf1 lows nd)) x f >>= \case
@@ -1803,12 +1817,12 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
   -- values that are tuples of words: staged whole, z in the gaps, then
   -- reduced by plan runs (under the JIT a loop does it: 'prepare')
   Reduce z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f True (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
             sx = shape x
         unless (sx == zsh) refuse
-        tf <- tupleFun encode f zsh
+        tf <- tupleFun encode f zv
         stages <- mapM (const (P.newUninit Nats n)) zs
         sel <- scratch Nats
         let step vs base m = do
@@ -1819,7 +1833,7 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
         pure . Consumer step $
           if parentGap
             then pure (RScalar Nothing)
-            else (\ws -> RScalar (Just (tupleVal zsh (zip ws (map snd zs))))) <$> reduceTupleC tf (map fst zs) [(st, 0) | st <- stages] n
+            else (\ws -> RScalar (Just (boxAcc zv ws))) <$> reduceTupleC tf (map fst zs) [(st, 0) | st <- stages] n
   Reduce z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     e <- planned f
@@ -1832,11 +1846,10 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
         else (\w -> RScalar (Just (Val (fromIntegral w) ztag))) <$> finish
   -- the accumulator a tuple of words, however nested
   Fold z f x
-    | Just (zsh, zs) <- tupleOf z,
+    | Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
         let xf = map iidx (leaves x)
-            sx = shape x
-        (stepT, _) <- tupleFolder True True encode f zsh sx
+        (stepT, _) <- tupleFolder True True encode f zv (typedLow (lows IM.! key x))
         acc <- newIORef (map fst zs)
         let step vs _ m = do
               bvs <- mapM (readArray vs) xf
@@ -1845,7 +1858,7 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
         pure . Consumer step $
           if parentGap
             then pure (RScalar Nothing)
-            else (\ws -> RScalar (Just (tupleVal zsh (zip ws (map snd zs))))) <$> readIORef acc
+            else (\ws -> RScalar (Just (boxAcc zv ws))) <$> readIORef acc
   Fold z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     let xf = map iidx (leaves x)
@@ -2116,32 +2129,93 @@ packedOf nd = case nodeOp nd of
           _ -> Nothing
   _ -> pure Nothing
 
--- | The shape of a value that is a number or a tuple of numbers, nested
--- as deep as it likes, and its words with their tags, in order.
-tupleOf :: Val -> Maybe (ArgShape, [(Word64, Closure)])
-tupleOf v = case v of
-  _ | Just x <- unboxed v -> Just (AWord, [x])
-  BoxedVal (Enum t) | t == TT.unitTag -> Just (ATuple [], [])
-  BoxedVal (Data2 t a rest) | t == TT.pairTag -> do
-    (sa, la) <- tupleOf a
-    tupleOf rest >>= \case
-      (ATuple ss, lr) -> Just (ATuple (sa : ss), la ++ lr)
-      _ -> Nothing
-  _ -> Nothing
+-- | A node's values as the accumulator's typed shape says.
+typedAs :: VShape -> Low -> Low
+typedAs v low = low {lowTyped = Just v}
 
--- | The value of a shape, from its words and their tags.
-tupleVal :: ArgShape -> [(Word64, Closure)] -> Val
-tupleVal shape = fst . go shape
+-- | An accumulator's value from its words.
+boxAcc :: VShape -> [Word64] -> Val
+boxAcc v ws = maybe (error "Loop.Blocks: an accumulator whose words don't build it") fst (boxV v ws)
+
+-- | An accumulator of words: the shape of its leaves, z's words with
+-- their tags (where one tag says a word's type), and its typed shape.
+data Acc = Acc {_accShape :: ArgShape, _accZs :: [(Word64, Maybe Closure)], _accV :: VShape}
+
+-- | The accumulator of a fold, scan or reduce from z, by its function and
+-- the elements' typed shape (for reduce and scan, whose elements are
+-- accumulators too: same): a tuple of numbers, or a sum, however nested.
+-- A sum's constructors are z's and those the function gives, planned
+-- again until they don't grow.
+accOf :: Val -> Bool -> VShape -> Val -> Maybe Acc
+accOf f same xv z = do
+  v0 <- valueV z
+  start <- if same then unifyV v0 xv else Just v0
+  v <- grow (8 :: Int) start
+  ws <- wordsIn v z
+  if boxable v then Just () else Nothing
+  Just (Acc (eraseV v) (zip ws (map (>>= tyTag) (wordTys v))) v)
   where
-    go AWord ((w, t) : rest) = (Val (fromIntegral w) t, rest)
-    go AWord [] = (BoxedVal unitClosure, [])
-    go (ATuple []) ws = (BoxedVal unitClosure, ws)
-    -- (an accumulator's shape is a z's, never a sum)
-    go (ASum _) _ = error "Loop.Blocks.tupleVal: a sum"
-    go (ATuple (c : cs)) ws =
-      let (a, ws') = go c ws
-          (b, ws'') = go (ATuple cs) ws'
-       in (BoxedVal (Data2 TT.pairTag a b), ws'')
+    grow 0 _ = Nothing
+    grow k v = do
+      r <- resultShape [v, if same then v else xv] f
+      v' <- unifyV v r
+      if v' == v then Just v else grow (k - 1) v'
+
+-- | The typed shape of a value made of numbers, tuples and constructors.
+valueV :: Val -> Maybe VShape
+valueV v = case v of
+  _ | Just (_, c) <- unboxed v -> VWord . Just <$> closureTy c
+  BoxedVal (Enum t) | t == TT.unitTag -> Just (VTuple [])
+  BoxedVal (Data2 t a rest) | t == TT.pairTag -> do
+    av <- valueV a
+    valueV rest >>= \case
+      VTuple vs -> Just (VTuple (av : vs))
+      _ -> Nothing
+  Val u (UnboxedTypeTag (WitnessTag 0)) -> valueV (BoxedVal (Enum (TT.PackedTag (fromIntegral u))))
+  BoxedVal c | Just (t, fs) <- dataOf c -> do
+    fvs <- traverse valueV fs
+    Just (VSum (TT.typeTag t) [(TT.maskTags t, fvs)])
+  _ -> Nothing
+  where
+    closureTy = \case
+      UnboxedTypeTag t -> case t of
+        NatTag -> Just WNat
+        IntTag -> Just WInt
+        FloatTag -> Just WFloat
+        CharTag -> Just WChar
+        _ -> Nothing
+      _ -> Nothing
+
+-- | A constructor's tag and fields (not a pair's or the unit's).
+dataOf :: Closure -> Maybe (TT.PackedTag, [Val])
+dataOf = \case
+  Enum t | ok t -> Just (t, [])
+  Data1 t a | ok t -> Just (t, [a])
+  Data2 t a b | ok t -> Just (t, [a, b])
+  Data3 t a b c | ok t -> Just (t, [a, b, c])
+  Data4 t a b c d | ok t -> Just (t, [a, b, c, d])
+  Data5 t a b c d e | ok t -> Just (t, [a, b, c, d, e])
+  Data6 t a b c d e g | ok t -> Just (t, [a, b, c, d, e, g])
+  _ -> Nothing
+  where
+    ok t = t /= TT.pairTag && t /= TT.unitTag
+
+-- | A value's words in a shape: a sum's tag, then each field position,
+-- its constructor's field there or zeros.
+wordsIn :: VShape -> Val -> Maybe [Word64]
+wordsIn sh v = case sh of
+  VWord _ -> (\(w, _) -> [w]) <$> unboxed v
+  VTuple [] -> Just []
+  VTuple (c : cs) -> case v of
+    BoxedVal (Data2 _ a rest) -> (++) <$> wordsIn c a <*> wordsIn (VTuple cs) rest
+    _ -> Nothing
+  VSum _ cs -> case v of
+    Val u (UnboxedTypeTag (WitnessTag 0)) -> wordsIn sh (BoxedVal (Enum (TT.PackedTag (fromIntegral u))))
+    BoxedVal c | Just (t, fs) <- dataOf c -> do
+      let lay = sumLayout cs
+      parts <- sequence [if j < length fs then wordsIn l (fs !! j) else Just (replicate (shapeWidth (eraseV l)) 0) | (j, l) <- zip [0 ..] lay]
+      Just (TT.maskTags t : concat parts)
+    _ -> Nothing
 
 -- | A fold whose accumulator is a tuple of words, of the given shape
 -- (L6), over elements of a shape, by a function planned as a plan for
@@ -2157,11 +2231,11 @@ tupleVal shape = fst . go shape
 -- number of live slots and sums from a sum of the block; and without the
 -- JIT a word that is carried by one operation has its other operand
 -- worked out for the block as a map is, then a loop of its own.
-tupleFolder :: Bool -> Bool -> (Lam -> IO Encoded) -> Val -> ArgShape -> ArgShape -> IO ([Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64], Bool)
-tupleFolder peel serial encode f zsh sx =
-  lambdaShapedR [zsh, sx] f >>= \case
-    Just (rsh, ls@(l0 : _))
-      | rsh == zsh,
+tupleFolder :: Bool -> Bool -> (Lam -> IO Encoded) -> Val -> VShape -> VShape -> IO ([Word64] -> [BV] -> Int -> Maybe [MPrimArr] -> IO [Word64], Bool)
+tupleFolder peel serial encode f zv xv =
+  lambdaTypedR [zv, xv] f >>= \case
+    Just (rv, ls@(l0 : _))
+      | eraseV rv == zsh,
         length ls == k,
         not (any (planBits . lamPlan) ls) -> do
           es <- mapM encode ls
@@ -2199,8 +2273,9 @@ tupleFolder peel serial encode f zsh sx =
           pure (step, not (any (planChecked . lamPlan) ls))
     _ -> refuse
   where
+    zsh = eraseV zv
     k = shapeWidth zsh
-    nx = shapeWidth sx
+    nx = shapeWidth (eraseV xv)
 
 -- | A word's step over a block ('foldLeaves'), from its value to its
 -- next: the block's elements (a word each) and length, and with an out
@@ -2303,17 +2378,18 @@ packBits dst src n = c_words_to_bits (arrOf dst) 0 (arrOf src) 0 (arrOf src) 0 (
 -- captured values and the words of the two values.
 data TFun = TFun {tfLams :: [Lam], _tfEncs :: [Encoded], tfOk :: Bool}
 
-tupleFun :: (Lam -> IO Encoded) -> Val -> ArgShape -> IO TFun
-tupleFun encode f zsh =
-  lambdaShapedR [zsh, zsh] f >>= \case
-    Just (rsh, ls@(_ : _))
-      | rsh == zsh,
+tupleFun :: (Lam -> IO Encoded) -> Val -> VShape -> IO TFun
+tupleFun encode f zv =
+  lambdaTypedR [zv, zv] f >>= \case
+    Just (rv, ls@(_ : _))
+      | eraseV rv == zsh,
         length ls == k,
         not (any (planBits . lamPlan) ls) -> do
           es <- mapM encode ls
           pure (TFun ls es (not (any (planChecked . lamPlan) ls)))
     _ -> refuse
   where
+    zsh = eraseV zv
     k = shapeWidth zsh
 
 -- | The function's plans as plan.c takes them.
@@ -2361,11 +2437,11 @@ scanTuple tf sl carry srcs dsts n =
 -- space, reduced by the function into the leaves xs. The loop, ready to
 -- run: the result's words, or nothing if a step would fail. Nothing if
 -- the JIT doesn't have it yet or it isn't a shape the loop takes.
-tupleReduceLoop :: Int -> Val -> ArgShape -> [(Word64, Closure)] -> [Desc] -> [Int] -> IO (Maybe (IO (Maybe [Word64])))
-tupleReduceLoop n f zsh zs descs xs =
-  lambdaShapedR [zsh, zsh] f >>= \case
-    Just (rsh, ls)
-      | rsh == zsh,
+tupleReduceLoop :: Int -> Val -> VShape -> [(Word64, Maybe Closure)] -> [Desc] -> [Int] -> IO (Maybe (IO (Maybe [Word64])))
+tupleReduceLoop n f zv zs descs xs =
+  lambdaTypedR [zv, zv] f >>= \case
+    Just (rv, ls)
+      | eraseV rv == eraseV zv,
         length ls == length zs -> do
           shifted <- mapM child descs
           case sequence shifted of

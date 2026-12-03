@@ -1229,8 +1229,11 @@ first every arm is computed. The basis changes only by `somes`.
    arms' results are joined by a chain of selects on `tag == k`, a select per word, a sum's
    tag one of them, a field only one side has taken as it is. No bitcast step was needed:
    plan steps are on words, and the fused loop's float steps already cast their operands.
-   A failure in an arm not taken was already safe (a failing block reruns a slot at a
-   time). A lambda whose result is a sum still refuses (step 3). On 3,000,000 elements, three
+   A checked step in an arm that would fail on lanes not taking it (a division by a zero
+   the other arm guards against) has its operand that can fail made safe there (a divisor
+   of 1, a shift of 0), by a select on the arm's guard: the conditions of every arm it is
+   in, a match's computed before its arms. So a plan fails only where the code would, for
+   `if`s too, where before the walk refused and the generic path ran it (2026-12-03). A lambda whose result is a sum still refuses (step 3). On 3,000,000 elements, three
    lambdas of this kind (an `Optional` helper, a three-constructor type built by a match of
    a number, `Either Nat Float`) take 0.65 s for the whole transcript, 5.3 s before.
    `UNISON_PLAN_TRACE` prints the code each refused plan stops at. Tested in
@@ -1261,6 +1264,21 @@ first every arm is computed. The basis changes only by `somes`.
    against the reference, whose `somes` nodes now run in the walks.
 4. **Accumulators of a sum type** in `scanLeft`, `fold`, `reduce` and `scan` (state
    machines), the constructors found by a fixpoint from `z` through the combining function.
+
+   **Built** (2026-12-03). An accumulator is typed (`Blocks.accOf`): z's typed shape (a
+   number, a tuple, a constructor, however nested), grown by the shape of what the function
+   gives for it (`Lambda.resultShape`, planning without encoding) until it doesn't change,
+   a word's type taken from whichever side knows it (`unifyV`: z and the result have one
+   type). z's words are its tag and its fields at their positions, zeros elsewhere. Every
+   tuple path (folds, scans and reductions, at the root, within segments, and the fused
+   root reduction) now takes the typed accumulator, and boxes the result by its shape. Two
+   fixes the JIT needed: a constructor of no fields can come unboxed (its tag in the word,
+   under a witness of no fields), as z or as an `Optional` the generic `somes` reads; and
+   under the wide convention a constructor is a `PackWide`, which the planner now takes
+   (before, a lambda that built a constructor planned only with the JIT off). Within
+   segments, results from the child space still aren't the fused nested loop's, for sums as
+   for tuples. `UNISON_LOOP_TRACE=where` prints where each refusal happened. Tested in
+   `numeric-loops` (Accumulators of a sum type).
 5. **Casts of arrays** (agreed 2026-12-03): `PrimitiveArray.Floats.toRepresentation`,
    `fromRepresentation` and the `Ints` pair, between arrays of words, sharing the buffer
    (immutable arrays only; a mutable one viewed as two types would alias its writes). From
