@@ -63,7 +63,7 @@ where
 import Control.Applicative ((<|>))
 import Control.Exception (Exception, finally, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Data.Functor ((<&>))
+import Data.Functor (void, (<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
@@ -1320,8 +1320,9 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
       P.fill out 0 childCap w
       pure (Just (one ((info0 (\vs _ _ -> at vs t <&> \(BV _ _ tm) -> BV out 0 tm) (igaps (get t)) (Just tag) True) {idesc = Just \pos -> DSpread (Just (W w (SScalar (nodeId s)))) (pos (sl t))})))
     _ -> refuse
-  -- within segments, running values that are tuples: the fused nested
-  -- loop's (without it, the generic path's)
+  -- within segments, running values that are tuples (or sums): the fused
+  -- nested loop's; without it (or while it compiles), each segment scanned
+  -- from z by the root's tuple scan, z in the gaps
   Scan z f x
     | Just (Acc zsh zs zv) <- accOf f True (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
@@ -1329,11 +1330,32 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
         unless (shape x == zsh) refuse
         tf <- tupleFun encode f zv
         slots <- newSlots flds idx (length zs)
+        sels <- mapM (const (scratchC Nats)) zs
+        outs <- mapM (const (scratchC Nats)) zs
         let descs =
               [ Just \pos -> DSegScan False (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip (tfLams tf) zs)
               ]
-        pure (Just (typedAs zv $ childMulti zsh (igaps (get x)) slots (map snd zs) descs))
+            pass vs _ t = do
+              m <- readIORef (ctxM ctx)
+              bvs <- mapM (readArray vs) xf
+              let xm = case bvs of
+                    BV _ _ mm : _ -> mm
+                    [] -> Nothing
+              srcs <- forM (zip3 bvs sels zs) \(BV a o _, sel, (zw, _)) -> selected sel zw (BV a o xm) t
+              let go i start
+                    | i >= m = pure ()
+                    | otherwise = do
+                        len <- fromIntegral <$> P.readWord (ctxLens ctx) i
+                        when (len > 0) . void $
+                          scanTuple tf Nothing (map fst zs) [(a, o + start) | (a, o) <- srcs] [(o, start) | o <- outs] len
+                        go (i + 1) (start + len)
+              go (0 :: Int) (0 :: Int)
+              forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
+              case outs of
+                o : _ -> pure (BV o 0 xm)
+                [] -> refuse
+        pure (Just (typedAs zv $ childPassed zsh pass (igaps (get x)) (tfOk tf) slots (map snd zs) descs))
   ScanLeft z f x
     | Just (Acc zsh zs zv) <- accOf f False (typedLow (lows IM.! key x)) z,
       zsh /= AWord -> do
@@ -1343,11 +1365,38 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
             Just (rv, ls@(_ : _)) | eraseV rv == zsh, length ls == length zs, not (any (planBits . lamPlan) ls) -> pure ls
             _ -> refuse
         slots <- newSlots flds idx (length zs)
+        es <- mapM encode ls
+        outs <- mapM (const (scratchC Nats)) zs
         let descs =
               [ Just \pos -> DSegScan True (W zw SUnknown) (lamInfo l) (capsOf nd0 l) (length zs) g (map pos xf)
               | (g, (l, (zw, _))) <- zip [0 ..] (zip ls zs)
               ]
-        pure (Just (typedAs zv $ childMulti zsh (igaps (get x)) slots (map snd zs) descs))
+            k = length zs
+            passes = [maybe (-1) fromIntegral (lamPassthrough l) | l <- ls] :: [Int64]
+            -- without the fused loop (or while it compiles): each segment
+            -- folded from z by plan runs, each slot's accumulator kept
+            pass vs _ _ = do
+              m <- readIORef (ctxM ctx)
+              bvs <- mapM (readArray vs) xf
+              let xm = case bvs of
+                    BV _ _ mm : _ -> mm
+                    [] -> Nothing
+              e0 <- maybe refuse pure (listToMaybe es)
+              ok <-
+                withArray (map fst zs) \zp ->
+                  withArray (map encProg es) \plans ->
+                    withArray (map encScratch es) \scs ->
+                      withArray passes \pp ->
+                        withArray [i64 o | BV _ o _ <- bvs] \offs -> do
+                          P.ArrList ss <- P.arrList allLive [a | BV a _ _ <- bvs]
+                          P.ArrList os <- P.arrList allLive outs
+                          c_seg_fold_tuple plans scs pp (i64 k) (encCaps e0) (i64 (encNCaps e0)) zp ss offs (i64 (length bvs)) (maskOf xm) (arrOf (ctxLens ctx)) (i64 m) os
+              when (ok == 0) refuse
+              forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
+              case outs of
+                o : _ -> pure (BV o 0 xm)
+                [] -> refuse
+        pure (Just (typedAs zv $ childPassed zsh pass (igaps (get x)) (not (any (planChecked . lamPlan) ls)) slots (map snd zs) descs))
   Scan z f x -> do
     (zw, ztag) <- maybe refuse pure (unboxed z)
     f64 <- case recognize f of
@@ -1562,11 +1611,11 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
         [ if j == (0 :: Int) then (info0 pass True tag safe) {iidx = slot, idesc = desc} else sibling True tag safe slot desc
         | (j, (slot, (tag, desc))) <- zip [0 ..] (zip slots (zip tags descs))
         ]
-    -- the leaves of a child node that only the fused loop computes
-    childMulti shape' gaps slots tags descs =
+    -- the leaves of a child node whose first leaf's pass computes them all
+    childPassed shape' pass gaps safe slots tags descs =
       Low shape' $
-        [ (info0 (\_ _ _ -> refuse) gaps tag False) {iidx = slot, idesc = desc}
-        | (slot, (tag, desc)) <- zip slots (zip tags descs)
+        [ if j == (0 :: Int) then (info0 pass gaps tag safe) {iidx = slot, idesc = desc} else sibling gaps tag safe slot desc
+        | (j, (slot, (tag, desc))) <- zip [0 ..] (zip slots (zip tags descs))
         ]
     nestedFold zw ztag f x = do
       let xf = map iidx (leaves x)
@@ -2720,6 +2769,9 @@ foreign import ccall unsafe "unison_numeric_loop_reduce_tuple"
 
 foreign import ccall unsafe "unison_numeric_loop_scan_tuple"
   c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_fold_tuple"
+  c_seg_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Arr -> Int64 -> Arrs -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_tuple"
   c_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arrs -> IO Int64

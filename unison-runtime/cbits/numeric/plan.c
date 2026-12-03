@@ -1219,6 +1219,42 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
   return 1;
 }
 
+// unison_numeric_loop_fold_tuple within segments (scanLeft of a tuple or
+// a sum in a child space): the block's child slots are the segments of m
+// parents, lens[i] slots each; each segment is folded from z (k words),
+// skipping gaps, and each live slot's accumulator goes to outs. 1, or 0 if
+// a step refused.
+int64_t unison_numeric_loop_seg_fold_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass,
+                                           int64_t k, const uint64_t *caps, int64_t ncaps, const uint64_t *z,
+                                           StgArrBytes **srcs, const int64_t *offs, int64_t nx, const uint8_t *mask,
+                                           const uint8_t *lens, int64_t m, StgArrBytes **outs) {
+  if (k < 1 || nx < 0) return 0;
+  uint64_t acc[k], args[k + nx], next[k];
+  const uint64_t *src[nx > 0 ? nx : 1];
+  uint64_t *out[k];
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  for (int64_t j = 0; j < nx; j++) src[j] = (const uint64_t *)((uint8_t *)srcs[j]->payload + 8) + offs[j];
+  for (int64_t f = 0; f < k; f++) out[f] = (uint64_t *)((uint8_t *)outs[f]->payload + 8);
+  int64_t t = 0;
+  for (int64_t p = 0; p < m; p++) {
+    for (int64_t f = 0; f < k; f++) acc[f] = z[f];
+    for (uint64_t q = 0; q < l[p]; q++, t++) {
+      if (!live(mask, t)) continue;
+      for (int64_t f = 0; f < k; f++) args[f] = acc[f];
+      for (int64_t j = 0; j < nx; j++) args[k + j] = src[j][t];
+      for (int64_t f = 0; f < k; f++) {
+        if (pass[f] >= 0) next[f] = args[pass[f]];
+        else if (!apply_words(plans[f], scs[f], caps, (int)ncaps, args, (int)(k + nx), &next[f])) return 0;
+      }
+      for (int64_t f = 0; f < k; f++) {
+        acc[f] = next[f];
+        out[f][t] = next[f];
+      }
+    }
+  }
+  return 1;
+}
+
 // reduce over values that are tuples of k words (each word from its own
 // array, from its offset), from z (k words), in numeric.md's order: eight
 // lanes, each sixteen vectors combined in a tree and then into the lanes,

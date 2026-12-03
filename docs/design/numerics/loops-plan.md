@@ -1285,8 +1285,13 @@ first every arm is computed. The basis changes only by `somes`.
    under a witness of no fields), as z or as an `Optional` the generic `somes` reads; and
    under the wide convention a constructor is a `PackWide`, which the planner now takes
    (before, a lambda that built a constructor planned only with the JIT off). Within
-   segments, results from the child space still aren't the fused nested loop's, for sums as
-   for tuples. `UNISON_LOOP_TRACE=where` prints where each refusal happened. Tested in
+   segments, a `scan` or `scanLeft` of a tuple or a sum had only the fused nested loop, so
+   without the JIT, and on the first run of a shape while its loop compiled, the generic
+   path ran it. Now (2026-12-03) each has a pass: `scanLeft` folds each segment of the
+   block from z in C (`unison_numeric_loop_seg_fold_tuple`, the root's tuple fold with the
+   accumulator reset at each segment, gaps skipped, each slot's accumulator kept), and
+   `scan` runs the root's tuple scan on each segment from z, z in the gaps. A call per
+   segment for `scan`: short segments could take several at once, later. `UNISON_LOOP_TRACE=where` prints where each refusal happened. Tested in
    `numeric-loops` (Accumulators of a sum type).
 5. **Casts of arrays** (agreed 2026-12-03): `PrimitiveArray.Floats.toRepresentation`,
    `fromRepresentation` and the `Ints` pair, between arrays of words, sharing the buffer
