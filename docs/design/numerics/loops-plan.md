@@ -1083,8 +1083,8 @@ Loop.Sink.scatterWith : (a -> b -> a) -> MutablePrimitiveArray g a -> Loop d Nat
 Loop.Sink.collect     : (Nat ->{g} MutablePrimitiveArray g a) -> Loop d a -> Loop.Sink g (MutablePrimitiveArray g a)
 Loop.Sink.value       : Loop Scalar r -> Loop.Sink g r
 Loop.Sink.pure        : r -> Loop.Sink g r
-Loop.Sink.map         : (a -> b) -> Loop.Sink g a -> Loop.Sink g b
-Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map         : (a ->{g} b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map2        : (a ->{g} b ->{g} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
 Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
 ```
 
@@ -1093,16 +1093,18 @@ Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
 filtered or nested loop is known only after the run, so without it a caller counts first
 (two passes) or writes into an upper bound and copies; its constructor is the evidence
 that `a` is primitive, and allocating is an effect, which `Sink` has. `collectBoxed`
-needs neither and stays pure. `Sink.run`'s rules are today's `run`'s: every loop
-evaluated and every bound it can check checked before any write, writes in the order
-the sinks were combined, and overlapping writes raise first (a runtime check; the
-reference cannot see array identity).
+needs neither and stays pure. `Sink.run` has three phases: every loop evaluated and every bound it can check
+checked; the writes, in the order the sinks were combined (overlapping writes raise
+before any, a runtime check: the reference cannot see array identity); then the result,
+where `map`'s and `map2`'s functions run, with `g`, in the same order, so they see the
+arrays after the writes (`map (_ -> freeze dst) (into dst 0 l)` gives what was written).
+In the reference a sink is three nested thunks, one per phase.
 
 **Steps.**
 
-1. **The reference** (done, 2026-12-02): `numeric-loops.u` rewritten to this API. Its 48
-   examples give the results noted (one changed: `twoWrites` also gives a sum through
-   `Sink.value`), and the transcript runs it against today's runtime, whose meaning is
+1. **The reference** (done, 2026-12-02): `numeric-loops.u` rewritten to this API. Its 49
+   examples give the results noted (`twoWrites` now also gives a sum through
+   `Sink.value`; `mapAfter` is new), and the transcript runs it against today's runtime, whose meaning is
    the same: all 200 pipelines agree, and a broken `scanLeft` is caught.
 2. **The design doc**: `numeric-loops.md`'s type, the operations' signatures and the
    embedded reference code, a section on sinks, and one on reading and writing one array
@@ -1114,8 +1116,12 @@ reference cannot see array identity).
    (`unison-runtime/scripts/gen-builtin-decls.sh`, which the runtime test checks).
 4. **The runtime**, mostly unchanged: it never saw `g`. A sink is a node of the scalar
    space, as a write is now: `into` is `Write`, `scatterWith` is `Scatter`, `collect` is
-   `Collect`, `value` is the node itself, `pure` is `Scalar`, `map` is `Map`, `map2` is
-   `ZipWith`, and `Sink.run` and the pure `Loop.run` are both today's `loopRunE`. New
+   `Collect`, `value` is the node itself, and the pure `Loop.run` is today's `loopRunE`.
+   `map`'s and `map2`'s functions are not nodes: they use `g` and run after the writes,
+   so a sink is its outputs' nodes (zipped into one scalar node, as a run's outputs are
+   now) and a tree of functions over their results; `Sink.run` runs the graph, then
+   applies the tree in order, in intermediate code, as `loopRunE` calls a loop's
+   functions. New
    foreign function names for the `Sink` terms (`Foreign/Function/Type.hs`,
    `Builtin.hs`'s `declareForeign`, `Foreign/Function.hs`). `Loop.read` takes a
    `PrimArr` and holds it as an `MPrimArr` of the same `ByteArray#` (an unsafe thaw, no
@@ -1141,9 +1147,9 @@ reference cannot see array identity).
    the builtins' listing and the term counts in many transcripts change.
 7. **The plan and the doc's Status** brought up to date.
 
-**Open.** Whether `Sink.map` and `Sink.map2` take pure functions (the reference's do, like
-`Loop.map`'s); whether there should be `Sink.into` variants that also give a scalar
-loop's value (`map2` with `value` does it, at no cost in passes).
+**Decided.** `Sink.map` and `Sink.map2` take functions with `g`. No `into` variants that
+also give a value: `map2` with `value` does it in the same pass, and anything else is
+library code.
 
 ## Testing summary
 
