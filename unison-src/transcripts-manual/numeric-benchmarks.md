@@ -102,19 +102,19 @@ handScale d a n =
 opaque : Float -> Float
 opaque x = x
 
-range : Nat -> Loop g (Nest Scalar) Nat
+range : Nat -> Loop (Nest Scalar) Nat
 range n = Loop.expand (Loop.scalar n)
 
-fromArray : MutablePrimitiveArray g a -> Nat -> Loop g (Nest Scalar) a
+fromArray : PrimitiveArray a -> Nat -> Loop (Nest Scalar) a
 fromArray a n = Loop.read a (range n)
 
 -- the slots that aren't holes, each in a child space of one
-compact : Loop g d a -> Loop g (Nest d) a
+compact : Loop d a -> Loop (Nest d) a
 compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- the reference's convolve (docs/design/numeric-loops.u): a fold over pairs of tap and
 -- input under each output, which the runtime recognizes
-convolve : (b -> k -> a -> b) -> b -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> Loop g (Nest Scalar) b
+convolve : (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
 convolve step z kernel kOff kLen x xOff len =
   i = range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
@@ -123,14 +123,14 @@ convolve step z kernel kOff kLen x xOff len =
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (k v -> (k, v)) ks xs)
 
 -- a fold over each window that isn't the reference's convolve: a child space of pairs
-dots : MutablePrimitiveArray g Float -> Nat -> MutablePrimitiveArray g Float -> Nat -> Loop g (Nest Scalar) Float
+dots : PrimitiveArray Float -> Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
 dots kernel kLen x len =
   i = range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
   xs = Loop.read x (Loop.zipWith (o t -> o + t) (Loop.broadcast i j) j)
   Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read kernel j) xs)
 
-slidingMean : Nat -> MutablePrimitiveArray g Float -> Nat -> Loop g (Nest Scalar) Float
+slidingMean : Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
 slidingMean w x n =
   i = range (n - w + 1)
   j = Loop.expand (Loop.map (_ -> w) i)
@@ -139,46 +139,51 @@ slidingMean w x n =
 
 rows : Nat ->{IO, Exception} [(Text, Nat, Nat)]
 rows n =
-  use Loop run write reduce fold map zipWith scan filter scatterWith
-  a = floats n
-  b = floats n
+  use Loop reduce fold map zipWith scan filter
+  use Loop.Sink into scatterWith
+  view = MutablePrimitiveArray.unsafeFreeze
+  am = floats n
+  a = view am
+  b = view (floats n)
   d = MutablePrimitiveArray.Floats.new n
   is = MutablePrimitiveArray.Ints.new n
-  ks = floats 5
+  ks = view (floats 5)
   idx = MutablePrimitiveArray.Nats.new n
-  _ = run (write idx 0 (map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) (fromArray a n)))
+  _ = Loop.Sink.run (into idx 0 (map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) (fromArray a n)))
   e = floats n
+  ev = view e
+  idxv = view idx
   nd = MutablePrimitiveArray.Nats.new n
   hist = MutablePrimitiveArray.Nats.new 64
   c = 3.0
-  [ bench "reduce Float.+" n do sink (run (reduce -0.0 (Float.+) (fromArray a n))),
-    bench "reduce Float.+, generic" n do sink (run (reduce -0.0 (x y -> opaque x Float.+ y) (fromArray a n))),
-    bench "fold Float.+" n do sink (run (fold 0.0 (Float.+) (fromArray a n))),
-    bench "sum, by hand" n do sink (handSum a n),
-    bench "dot product" n do sink (run (reduce -0.0 (Float.+) (zipWith (Float.*) (fromArray a n) (fromArray b n)))),
-    bench "map (2.0 *)" n do sink (run (write d 0 (map ((Float.*) 2.0) (fromArray a n)))),
-    bench "map (x -> 2.0 * x)" n do sink (run (write d 0 (map (x -> 2.0 Float.* x) (fromArray a n)))),
-    bench "map (x -> 2.0 * x + c)" n do sink (run (write d 0 (map (x -> 2.0 Float.* x Float.+ c) (fromArray a n)))),
-    bench "map (x -> 2.0 * x + c) in place" n do sink (run (write e 0 (map (x -> 2.0 Float.* x Float.+ c) (fromArray e n)))),
-    bench "map (x -> Nat.mod x 7 + 1)" n do sink (run (write nd 0 (map (x -> Nat.mod x 7 Nat.+ 1) (fromArray idx n)))),
-    bench "map (x -> if x > c then c else x)" n do sink (run (write d 0 (map (x -> if Float.gt x c then c else x) (fromArray a n)))),
-    bench "map (2.0 *), generic" n do sink (run (write d 0 (map (x -> 2.0 Float.* opaque x) (fromArray a n)))),
-    bench "map (2.0 *), by hand" n do handScale d a n,
-    bench "map Float.truncate" n do sink (run (write is 0 (map Float.truncate (fromArray a n)))),
-    bench "zipWith Float.+" n do sink (run (write d 0 (zipWith (Float.+) (fromArray a n) (fromArray b n)))),
-    bench "zipWith (x y -> x * y + c)" n do sink (run (write d 0 (zipWith (x y -> x Float.* y Float.+ c) (fromArray a n) (fromArray b n)))),
-    bench "zipWith Float.+, generic" n do sink (run (write d 0 (zipWith (x y -> opaque x Float.+ y) (fromArray a n) (fromArray b n)))),
-    bench "scan Float.+" n do sink (run (write d 0 (scan -0.0 (Float.+) (fromArray a n)))),
-    bench "scan Float.+, generic" n do sink (run (write d 0 (scan -0.0 (x y -> opaque x Float.+ y) (fromArray a n)))),
-    bench "filter (x -> x < c), packed into an array" n do sink (run (write d 0 (compact (filter (x -> Float.lt x c) (fromArray a n))))),
-    bench "filter (x -> x < c), collected" n do sink (run (Loop.collect MutablePrimitiveArray.Floats.new (filter (x -> Float.lt x c) (fromArray a n)))),
-    bench "filter, map, reduce" n do sink (run (reduce -0.0 (Float.+) (map (x -> 2.0 Float.* x) (filter (x -> Float.lt x c) (fromArray a n))))),
-    bench "convolve mulAdd 5 taps" n do sink (run (write d 0 (convolve (acc k x -> Float.mulAdd k x acc) 0.0 ks 0 5 a 0 (n Nat.- 4)))),
-    bench "windows of 5 times 5 taps, summed" n do sink (run (write d 0 (dots ks 5 a (n Nat.- 4)))),
-    bench "sliding mean of 5" n do sink (run (write d 0 (slidingMean 5 a n))),
-    bench "scatterWith Float.+ into 64" n do sink (run (scatterWith (Float.+) d (fromArray idx n) (fromArray a n))),
-    bench "histogram of 64 bins computed" n do sink (run (scatterWith (Nat.+) hist (map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) (fromArray a n)) (map (_ -> 1) (range n)))),
-    bench "sort Floats" n do MutablePrimitiveArray.Floats.sort d 0 a 0 n ]
+  [ bench "reduce Float.+" n do sink (Loop.run (reduce -0.0 (Float.+) (fromArray a n))),
+    bench "reduce Float.+, generic" n do sink (Loop.run (reduce -0.0 (x y -> opaque x Float.+ y) (fromArray a n))),
+    bench "fold Float.+" n do sink (Loop.run (fold 0.0 (Float.+) (fromArray a n))),
+    bench "sum, by hand" n do sink (handSum am n),
+    bench "dot product" n do sink (Loop.run (reduce -0.0 (Float.+) (zipWith (Float.*) (fromArray a n) (fromArray b n)))),
+    bench "map (2.0 *)" n do sink (Loop.Sink.run (into d 0 (map ((Float.*) 2.0) (fromArray a n)))),
+    bench "map (x -> 2.0 * x)" n do sink (Loop.Sink.run (into d 0 (map (x -> 2.0 Float.* x) (fromArray a n)))),
+    bench "map (x -> 2.0 * x + c)" n do sink (Loop.Sink.run (into d 0 (map (x -> 2.0 Float.* x Float.+ c) (fromArray a n)))),
+    bench "map (x -> 2.0 * x + c) in place" n do sink (Loop.Sink.run (into e 0 (map (x -> 2.0 Float.* x Float.+ c) (fromArray ev n)))),
+    bench "map (x -> Nat.mod x 7 + 1)" n do sink (Loop.Sink.run (into nd 0 (map (x -> Nat.mod x 7 Nat.+ 1) (fromArray idxv n)))),
+    bench "map (x -> if x > c then c else x)" n do sink (Loop.Sink.run (into d 0 (map (x -> if Float.gt x c then c else x) (fromArray a n)))),
+    bench "map (2.0 *), generic" n do sink (Loop.Sink.run (into d 0 (map (x -> 2.0 Float.* opaque x) (fromArray a n)))),
+    bench "map (2.0 *), by hand" n do handScale d am n,
+    bench "map Float.truncate" n do sink (Loop.Sink.run (into is 0 (map Float.truncate (fromArray a n)))),
+    bench "zipWith Float.+" n do sink (Loop.Sink.run (into d 0 (zipWith (Float.+) (fromArray a n) (fromArray b n)))),
+    bench "zipWith (x y -> x * y + c)" n do sink (Loop.Sink.run (into d 0 (zipWith (x y -> x Float.* y Float.+ c) (fromArray a n) (fromArray b n)))),
+    bench "zipWith Float.+, generic" n do sink (Loop.Sink.run (into d 0 (zipWith (x y -> opaque x Float.+ y) (fromArray a n) (fromArray b n)))),
+    bench "scan Float.+" n do sink (Loop.Sink.run (into d 0 (scan -0.0 (Float.+) (fromArray a n)))),
+    bench "scan Float.+, generic" n do sink (Loop.Sink.run (into d 0 (scan -0.0 (x y -> opaque x Float.+ y) (fromArray a n)))),
+    bench "filter (x -> x < c), packed into an array" n do sink (Loop.Sink.run (into d 0 (compact (filter (x -> Float.lt x c) (fromArray a n))))),
+    bench "filter (x -> x < c), collected" n do sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (filter (x -> Float.lt x c) (fromArray a n)))),
+    bench "filter, map, reduce" n do sink (Loop.run (reduce -0.0 (Float.+) (map (x -> 2.0 Float.* x) (filter (x -> Float.lt x c) (fromArray a n))))),
+    bench "convolve mulAdd 5 taps" n do sink (Loop.Sink.run (into d 0 (convolve (acc k x -> Float.mulAdd k x acc) 0.0 ks 0 5 a 0 (n Nat.- 4)))),
+    bench "windows of 5 times 5 taps, summed" n do sink (Loop.Sink.run (into d 0 (dots ks 5 a (n Nat.- 4)))),
+    bench "sliding mean of 5" n do sink (Loop.Sink.run (into d 0 (slidingMean 5 a n))),
+    bench "scatterWith Float.+ into 64" n do sink (Loop.Sink.run (scatterWith (Float.+) d (fromArray idxv n) (fromArray a n))),
+    bench "histogram of 64 bins computed" n do sink (Loop.Sink.run (scatterWith (Nat.+) hist (map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) (fromArray a n)) (map (_ -> 1) (range n)))),
+    bench "sort Floats" n do MutablePrimitiveArray.Floats.sort d 0 am 0 n ]
 
 main : '{IO, Exception} [(Text, Nat, Nat)]
 main = do rows 1000 List.++ rows 100000

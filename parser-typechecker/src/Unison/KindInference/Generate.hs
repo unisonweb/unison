@@ -440,9 +440,9 @@ builtinConstraintTree =
         [Type.mbytearrayType, Type.pinnedByteArrayType],
       traverse
         (constrain (Ability :-> Type :-> Type))
-        [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType],
+        [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType, Type.loopSinkType],
       traverse
-        (constrain (Ability :-> Type :-> Type :-> Type))
+        (constrain (Type :-> Type :-> Type))
         [Type.loopType]
     ]
   where

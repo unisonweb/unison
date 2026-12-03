@@ -82,48 +82,40 @@ A root of three slots holding segments of 1, 4 and 2 slots has depth 2 and these
 
 ### Loops
 
-A loop is a computation that reads the arrays once, as they are when the run starts, and
-gives its slots and the writes it asks for. `Loop.run` does the writes after every read:
+A loop is pure: it reads immutable arrays and gives its slots. Writes into existing arrays
+are not loops but [sinks](#results-and-sinks), which `Loop.Sink.run` runs once:
 
 ```unison
--- A loop reads the arrays once, as they are when the run starts, and gives its slots and the
--- writes it asks for. Loop.run does the writes after every read.
-type Loop g d a = Loop ('{g, Exception} (Slots d a, ['{g, Exception} ()]))
+-- A loop is pure: it reads immutable arrays and gives its slots. Its failures (spaces that
+-- do not match, a read out of bounds) are raised when it is run, not when it is built.
+type Loop d a = Loop ('{Exception} Slots d a)
 
-Loop.eval : Loop g d a ->{g, Exception} (Slots d a, ['{g, Exception} ()])
+Loop.eval : Loop d a ->{Exception} Slots d a
 Loop.eval = cases Loop l -> l()
 
--- A loop from another's slots, its writes carried along.
-Loop.lift : (Slots d a ->{g, Exception} Slots e b) -> Loop g d a -> Loop g e b
-Loop.lift f l =
-  Loop do
-    (s, ws) = Loop.eval l
-    (f s, ws)
+Loop.lift : (Slots d a ->{Exception} Slots e b) -> Loop d a -> Loop e b
+Loop.lift f l = Loop do f (Loop.eval l)
 
-Loop.lift2 : (Slots d a ->{g, Exception} Slots e b ->{g, Exception} Slots c x) -> Loop g d a -> Loop g e b -> Loop g c x
-Loop.lift2 f l m =
-  Loop do
-    (s, ws) = Loop.eval l
-    (t, vs) = Loop.eval m
-    (f s t, ws ++ vs)
+Loop.lift2 : (Slots d a ->{Exception} Slots e b ->{Exception} Slots c x) -> Loop d a -> Loop e b -> Loop c x
+Loop.lift2 f l m = Loop do f (Loop.eval l) (Loop.eval m)
 ```
 
-- **Its depth is in its type:** `Loop g Scalar a` for a single value, `Loop g (Nest Scalar)
-  a` for a root, `Loop g (Nest d) a` for one level below depth `d`. Operations that cross
+- **Its depth is in its type:** `Loop Scalar a` for a single value, `Loop (Nest Scalar)
+  a` for a root, `Loop (Nest d) a` for one level below depth `d`. Operations that cross
   levels say which, so using one at the wrong depth is a type error, and a function on
   nested slots needs no case for the scalar.
 - **A loop's *space*** is its shape: the size of each segment, level by level, and where the
   parent holes are. Loops in the same space line up.
-- **A run's result is a scalar.** Reductions end there, and so do writes and new arrays,
-  which give a scalar holding what they wrote or made.
+- **A run's result is a scalar.** Reductions end there; `Loop.run` gives its value, and is
+  pure. A sink gives a value too: what it wrote, or the array it made.
 
 ### The operations
 
 Each operation is defined below, as Unison code. With the orders of `reduce` and `scan`
 (`reduceList` and `scanList`) and examples, the definitions make up
 [numeric-loops.u](numeric-loops.u), a reference implementation that typechecks against
-`@unison/base`; the examples' results are noted in the file. Base's `mutable.Array` stands
-in for `MutablePrimitiveArray`.
+`@unison/base`; the examples' results are noted in the file. Base's `data.Array` stands
+in for `PrimitiveArray` and its `mutable.Array` for `MutablePrimitiveArray`.
 
 The helpers on slots, used throughout:
 
@@ -199,8 +191,8 @@ loopFailure msg = Exception.raise (Generic.failure msg ())
 
 ```unison
 -- A loop of one slot, in the scalar space.
-Loop.scalar : a -> Loop g Scalar a
-Loop.scalar x = Loop do (Slots.Scalar (Some x), [])
+Loop.scalar : a -> Loop Scalar a
+Loop.scalar x = Loop do Slots.Scalar (Some x)
 ```
 
 **`expand`** nests. It puts a segment of `L` slots under each slot holding a length `L`, and
@@ -214,26 +206,25 @@ rangeSeg : Nat -> Seg Nat
 rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
 
 -- A segment under each slot holding a length, none under a hole.
-Loop.expand : Loop g d Nat -> Loop g (Nest d) Nat
+Loop.expand : Loop d Nat -> Loop (Nest d) Nat
 Loop.expand = Loop.lift (s -> Slots.More (Slots.map (Optional.map rangeSeg) s))
 ```
 
 **`map`, `filter` and `read`** change each slot of the deepest level. `filter` makes holes
-rather than removing slots, so a value never changes path. `read` freezes the array first,
-so it reads the array as it is when the run starts:
+rather than removing slots, so a value never changes path. `read` reads an immutable array;
+to read a mutable one, `unsafeFreeze` it (see [Reads and writes](#reads-and-writes)):
 
 ```unison
-Loop.map : (a -> b) -> Loop g d a -> Loop g d b
+Loop.map : (a -> b) -> Loop d a -> Loop d b
 Loop.map f = Loop.lift (Slots.map (Optional.map f))
 
-Loop.filter : (a -> Boolean) -> Loop g d a -> Loop g d a
+Loop.filter : (a -> Boolean) -> Loop d a -> Loop d a
 Loop.filter keep = Loop.lift (Slots.map (Optional.filter keep))
 
-Loop.read : mutable.Array g a -> Loop g d Nat -> Loop g d a
-Loop.read src =
-  Loop.lift cases s ->
-    xs = mutable.Array.freeze src
-    Slots.map (Optional.map (data.Array.read xs)) s
+-- To read a mutable array without copying it, unsafeFreeze it: the run reads it before any
+-- of its writes, so a loop may read the array a sink writes.
+Loop.read : data.Array a -> Loop d Nat -> Loop d a
+Loop.read xs = Loop.lift (Slots.map (Optional.map (data.Array.read xs)))
 ```
 
 **`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a hole
@@ -241,7 +232,7 @@ where either has one. Matching one side's slots fixes the depth of both, so `Slo
 and `Slots.parent` take the other apart with no case for a mismatch:
 
 ```unison
-Loop.zipWith : (a -> b -> c) -> Loop g d a -> Loop g d b -> Loop g d c
+Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f =
   Loop.lift2 cases a, b ->
     if Slots.sameShape a b then Slots.zipWith (Optional.map2 f) a b
@@ -254,7 +245,7 @@ zipped:
 
 ```unison
 -- Each child slot gets its parent's slot; a hole where either has one.
-Loop.broadcast : Loop g d a -> Loop g (Nest d) b -> Loop g (Nest d) a
+Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast =
   Loop.lift2 cases a, c ->
     segs = Slots.parent c
@@ -271,7 +262,7 @@ from a whole loop and used back in it, such as subtracting the mean:
 ```unison
 -- Every slot of a loop of any depth gets the scalar's slot; a hole where either has one.
 -- The scalar space is above every space, so there is nothing to check.
-Loop.spread : Loop g Scalar a -> Loop g d b -> Loop g d a
+Loop.spread : Loop Scalar a -> Loop d b -> Loop d a
 Loop.spread =
   Loop.lift2 cases v, t ->
     x = Slots.scalar v
@@ -285,7 +276,7 @@ hole. Reducing a root gives a scalar:
 ```unison
 -- Each segment combined into the parent's slot: in reduce's order with z in the holes,
 -- z for an empty segment, a hole for a parent hole.
-Loop.reduce : a -> (a -> a -> a) -> Loop g (Nest d) a -> Loop g d a
+Loop.reduce : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
 Loop.reduce z f =
   Loop.lift cases s ->
     group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
@@ -300,7 +291,7 @@ parallel across segments:
 ```unison
 -- Each segment folded left, in path order, from z, skipping holes; a parent hole gives a
 -- hole.
-Loop.fold : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+Loop.fold : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
 Loop.fold z f =
   Loop.lift cases s ->
     fold seg = List.foldLeft (acc -> cases
@@ -314,7 +305,7 @@ hole a hole:
 
 ```unison
 -- Within each segment, in scan's order.
-Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
+Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a ->{Exception} Seg a
   scanSeg s =
@@ -332,7 +323,7 @@ recurrences whose step is not associative:
 ```unison
 -- Each segment's running fold, left to right from z, one result per slot; a hole gives a
 -- hole and passes the accumulator on. Serial within a segment, parallel across segments.
-Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
 Loop.scanLeft z f =
   scanSeg : Seg a ->{Exception} Seg b
   scanSeg s =
@@ -352,13 +343,74 @@ with:
 
 ```unison
 -- Each slot's index in its segment, holes included.
-Loop.index : Loop g d a -> Loop g d Nat
+Loop.index : Loop d a -> Loop d Nat
 Loop.index = Loop.lift (Slots.mapSegments (cases Seg n _ -> Seg n (i -> Some i)))
 ```
 
-### Writes and results
+### Results and sinks
 
-**`write`** puts the slot at rank `i` in `dst[off + i]`, leaves the destination alone at a
+**`collectBoxed`** makes a new boxed array of the occupied slots, in order, and **`run`**
+gives the scalar's value. Both are pure:
+
+```unison
+Loop.collectBoxed : Loop d a -> Loop Scalar (data.Array a)
+Loop.collectBoxed = Loop.lift (s -> Slots.Scalar (Some (data.Array.fromList (List.somes (Slots.toList s)))))
+
+-- The scalar's value.
+Loop.run : Loop Scalar r ->{Exception} r
+Loop.run l = match Slots.scalar (Loop.eval l) with
+  Some r -> r
+  None   -> loopFailure "run: the result is a hole"
+```
+
+**Sinks** write a loop's results into existing arrays. A sink has an ability, the arrays',
+and gives a value; sinks combine applicatively, with `map2`, so several outputs (writes,
+scatters, new arrays, and loops' values through `value`) are one run, and one walk. Running
+a sink has two phases: every loop is evaluated and every bound checked that can be, then
+the writes are made in the order the sinks were combined. So a failure found first writes
+nothing, and every read sees the arrays as they were before the run. `map`'s and `map2`'s
+functions are pure; effects on the results can follow the run.
+
+```unison
+-- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
+-- of several is one pass. Running one has two phases: it evaluates every loop and checks
+-- every bound it can, then makes the writes, in the order the sinks were combined, and
+-- gives the result. So a failure found first writes nothing, and every read sees the
+-- arrays as they were before the run.
+type Loop.Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
+
+-- The first phase, giving the second.
+Loop.Sink.eval : Loop.Sink g r ->{g, Exception} ('{g, Exception} r)
+Loop.Sink.eval = cases Loop.Sink.Sink s -> s()
+
+Loop.Sink.pure : r -> Loop.Sink g r
+Loop.Sink.pure r = Loop.Sink.Sink do do r
+
+-- A loop's result, written nowhere. The loop runs in the first phase, so its failure
+-- prevents the writes.
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l =
+  Loop.Sink.Sink do
+    r = Loop.run l
+    do r
+
+Loop.Sink.map : (a ->{} b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map f s =
+  Loop.Sink.Sink do
+    writes = Loop.Sink.eval s
+    do f writes()
+
+Loop.Sink.map2 : (a ->{} b ->{} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map2 f s t =
+  Loop.Sink.Sink do
+    writes1 = Loop.Sink.eval s
+    writes2 = Loop.Sink.eval t
+    do
+      x = writes1()
+      f x writes2()
+```
+
+**`into`** puts the slot at rank `i` in `dst[off + i]`, leaves the destination alone at a
 hole, and gives the number of slots. For a scalar or a root, whose length is known before
 the loop, the bounds are checked before anything is written; from a nested space, writes
 stop where they fail (see [Lengths and bounds](#lengths-and-bounds)):
@@ -367,10 +419,10 @@ stop where they fail (see [Lengths and bounds](#lengths-and-bounds)):
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. Gives the number of
 -- slots. For a scalar or a root, whose length is known before the loop, the bounds are
 -- checked before anything is written; from a nested space, writes stop where they fail.
-Loop.write : mutable.Array g a -> Nat -> Loop g d a -> Loop g Scalar Nat
-Loop.write dst off l =
-  Loop do
-    (s, ws) = Loop.eval l
+Loop.Sink.into : mutable.Array g a -> Nat -> Loop d a -> Loop.Sink g Nat
+Loop.Sink.into dst off l =
+  Loop.Sink.Sink do
+    s = Loop.eval l
     slots = Slots.toList s
     n = List.size slots
     if Nat.lteq (Slots.depth s) 1 && Nat.gt (off Nat.+ n) (mutable.Array.size dst) then
@@ -383,54 +435,59 @@ Loop.write dst off l =
             Some x -> mutable.Array.write dst (off Nat.+ i) x
             None   -> ()
           go (Nat.increment i) rest
-      (Slots.Scalar (Some n), ws :+ do go 0 slots)
+      do
+        go 0 slots
+        n
 ```
 
 **`scatterWith`** combines each value into the element at the index beside it,
 `dst[i] = f dst[i] v`, in path order, so values that land on one index combine in that
 order (a histogram is `scatterWith (Nat.+)`), as for `numeric.md`'s `scatterWith`. The
-indices are computed when the loop reads, so every one is checked before anything is
-written; the elements of `dst` are read as the writes happen, after every read of the run.
-**`scatter`** is the case that keeps the value, so a later duplicate wins:
+indices are computed in the first phase, so every one is checked before anything is
+written; the elements of `dst` are read as the writes happen. **`scatter`** is the case
+that keeps the value, so a later duplicate wins:
 
 ```unison
 -- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
 -- order, so values that land on one index combine in that order. Every index is checked
 -- before anything is written.
-Loop.scatterWith : (a -> b -> a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
-Loop.scatterWith f dst idx vals =
-  Loop do
-    (is, ws) = Loop.eval idx
-    (vs, us) = Loop.eval vals
+Loop.Sink.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop d Nat -> Loop d b -> Loop.Sink g ()
+Loop.Sink.scatterWith f dst idx vals =
+  Loop.Sink.Sink do
+    is = Loop.eval idx
+    vs = Loop.eval vals
     if Slots.sameShape is vs then
       pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
       if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
         loopFailure "scatterWith: out of bounds"
       else
-        go = cases
+        go ps = match ps with
           [] -> ()
           (i, v) +: rest ->
             mutable.Array.write dst i (f (mutable.Array.read dst i) v)
             go rest
-        (Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
+        do go pairs
     else loopFailure "scatterWith: different spaces"
 
 -- dst[i] = v: a later duplicate wins.
-Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
-Loop.scatter dst idx vals = Loop.scatterWith (_ v -> v) dst idx vals
+Loop.Sink.scatter : mutable.Array g a -> Loop d Nat -> Loop d a -> Loop.Sink g ()
+Loop.Sink.scatter dst idx vals = Loop.Sink.scatterWith (_ v -> v) dst idx vals
 ```
 
-**`collect` and `collectBoxed`** make a new array of the occupied slots, in order. The array
-is new, so making it is not one of the run's writes. `collect` takes one of the four
-constructors, since nothing else in its type could say which arrays it can make:
+**`collect`** makes a new array of the occupied slots, in order. The array is new, so
+making it is not one of the run's writes. It takes one of the four constructors, which is
+the evidence that the elements are primitive, and allocating is an effect, which a sink
+has. Without it, a caller would need the number of occupied slots before the run (a count
+first, two walks) or an upper bound and a copy:
 
 ```unison
--- A new array of the occupied slots, in order; new is one of the four constructors. The
--- array is new, so making it is not one of the run's writes.
-Loop.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Loop g Scalar (mutable.Array g a)
-Loop.collect new =
-  Loop.lift cases s ->
-    xs = List.somes (Slots.toList s)
+-- A new array of the occupied slots, in order; new is one of the four constructors, which
+-- is also the evidence that a is primitive. The array is new, so making it is not one of
+-- the run's writes.
+Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop d a -> Loop.Sink g (mutable.Array g a)
+Loop.Sink.collect new l =
+  Loop.Sink.Sink do
+    xs = List.somes (Slots.toList (Loop.eval l))
     arr = new (List.size xs)
     go i = cases
       [] -> ()
@@ -438,32 +495,20 @@ Loop.collect new =
         mutable.Array.write arr i x
         go (Nat.increment i) rest
     go 0 xs
-    Slots.Scalar (Some arr)
-
-Loop.collectBoxed : Loop g d a -> Loop g Scalar (data.Array a)
-Loop.collectBoxed = Loop.lift (s -> Slots.Scalar (Some (data.Array.fromList (List.somes (Slots.toList s)))))
+    do arr
 ```
 
-**`run`** does every read, then every write, and gives the scalar's value. Several results
-come from one run by zipping their scalars:
+**`run`** runs a sink:
 
 ```unison
--- Every read, then every write, then the scalar's value.
-Loop.run : Loop g Scalar r ->{g, Exception} r
-Loop.run l =
-  (s, ws) = Loop.eval l
-  go = cases
-    [] -> ()
-    w +: rest ->
-      w()
-      go rest
-  go ws
-  match Slots.scalar s with
-    Some r -> r
-    None   -> loopFailure "run: the result is a hole"
+-- Every loop evaluated, then every write.
+Loop.Sink.run : Loop.Sink g r ->{g, Exception} r
+Loop.Sink.run s =
+  writes = Loop.Sink.eval s
+  writes()
 ```
 
-The definitions leave out one rule: two `write`s in one run whose destinations overlap raise
+The definitions leave out one rule: two `into`s in one run whose destinations overlap raise
 (see [Reads and writes](#reads-and-writes)). And they raise a failure in the slots before
 anything is written, where the compiled loop may have written some of them (see
 [Open questions](#open-questions)).
@@ -500,56 +545,64 @@ during the loop, only where those differ.
 ## The basis
 
 ```unison
-builtin type Loop g d a     -- a slot at each path of a space of depth d: an `a`, or a hole
+builtin type Loop d a       -- a slot at each path of a space of depth d: an `a`, or a hole
 builtin type Scalar         -- the depth of the scalar space (a phantom type)
 builtin type Nest d         -- one level below a space of depth d
+builtin type Loop.Sink g r  -- a loop's results written into arrays of g, giving r
 
-Loop.scalar : a -> Loop g Scalar a
+Loop.scalar : a -> Loop Scalar a
               -- one slot
-Loop.expand : Loop g d Nat -> Loop g (Nest d) Nat
+Loop.expand : Loop d Nat -> Loop (Nest d) Nat
               -- a segment of L slots under each slot holding L, none under a hole; each
               -- slot holds its index in its segment
-Loop.index  : Loop g d a -> Loop g d Nat
+Loop.index  : Loop d a -> Loop d Nat
               -- each slot's index in its segment, holes included
 
 -- Reading arrays
-Loop.read : MPA g a -> Loop g d Nat -> Loop g d a
+Loop.read : PrimitiveArray a -> Loop d Nat -> Loop d a
             -- a slot holding i becomes src[i] (a gather)
 
 -- Within a space
-Loop.map     : (a -> b) -> Loop g d a -> Loop g d b
-Loop.zipWith : (a -> b -> c) -> Loop g d a -> Loop g d b -> Loop g d c
+Loop.map     : (a -> b) -> Loop d a -> Loop d b
+Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
                -- two loops in the same space
-Loop.filter  : (a -> Boolean) -> Loop g d a -> Loop g d a
+Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
                -- makes holes
-Loop.scan    : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
+Loop.scan    : a -> (a -> a -> a) -> Loop d a -> Loop d a
                -- inclusive, within each segment, in scan's order
-Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
                -- each segment's running fold, left to right
 
 -- Between levels
-Loop.broadcast : Loop g d a -> Loop g (Nest d) b -> Loop g (Nest d) a
+Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
                  -- each child slot gets its parent's
-Loop.spread    : Loop g Scalar a -> Loop g d b -> Loop g d a
+Loop.spread    : Loop Scalar a -> Loop d b -> Loop d a
                  -- every slot gets the scalar's
-Loop.reduce    : a -> (a -> a -> a) -> Loop g (Nest d) a -> Loop g d a
+Loop.reduce    : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
                  -- each segment combined into its parent's slot, in reduce's order
-Loop.fold      : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+Loop.fold      : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
                  -- each segment folded left into its parent's slot
 
--- Writes and results
-Loop.write        : MPA g a -> Nat -> Loop g d a -> Loop g Scalar Nat
-                    -- the slot at rank i goes to dst[dOff + i]; gives the number of slots
-Loop.scatterWith  : (a -> b -> a) -> MPA g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
-                    -- dst[i] = f dst[i] v at each path, in path order; indices checked first
-Loop.collect      : (Nat ->{g} MPA g a) -> Loop g d a -> Loop g Scalar (MPA g a)
-                    -- a new array of the occupied slots, in order; the argument is one of
-                    -- the four constructors, e.g. MPA.Floats.new
-Loop.collectBoxed : Loop g d a -> Loop g Scalar (ImmutableArray a)
-Loop.run          : Loop g Scalar r ->{g, Exception} r
+-- Results
+Loop.collectBoxed : Loop d a -> Loop Scalar (ImmutableArray a)
+Loop.run          : Loop Scalar r ->{Exception} r
+
+-- Sinks: writes into existing arrays, combined applicatively, run once
+Loop.Sink.into        : MPA g a -> Nat -> Loop d a -> Loop.Sink g Nat
+                        -- the slot at rank i goes to dst[off + i]; gives the number of slots
+Loop.Sink.scatterWith : (a -> b -> a) -> MPA g a -> Loop d Nat -> Loop d b -> Loop.Sink g ()
+                        -- dst[i] = f dst[i] v at each path, in path order; indices checked first
+Loop.Sink.collect     : (Nat ->{g} MPA g a) -> Loop d a -> Loop.Sink g (MPA g a)
+                        -- a new array of the occupied slots, in order; the argument is one of
+                        -- the four constructors, e.g. MPA.Floats.new
+Loop.Sink.value       : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.pure        : r -> Loop.Sink g r
+Loop.Sink.map         : (a -> b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
 ```
 
-Eighteen operations, and one type. Six look at more than one path (`expand`, `reduce`,
+Fifteen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
 `fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
@@ -564,9 +617,11 @@ Eighteen operations, and one type. Six look at more than one path (`expand`, `re
   for `f`. `fold` and `scanLeft` are left to right. The order is by path, so it is the same however the loop
   is scheduled.
 - **Lambdas are pure,** as in `numeric.md`, so nodes can be reordered and vectorized.
-  Reading an array is effectful (`MPA.read` is `{g, Exception}`), which is why reading is a
-  node, `read`, rather than something a lambda does, and why `scalar` and `expand` produce
-  only values and indices.
+  Reading an array is a node, `read`, rather than something a lambda does, so the compiler
+  sees every access; `scalar` and `expand` produce only values and indices.
+- **Loops are pure, and writes are sinks.** A loop reads immutable arrays, so it has no
+  ability, and `Loop.run` is pure. Only a sink, which writes into existing arrays, has the
+  arrays' ability.
 - **A filtered reduction** combines over the loop's paths with `z` in the holes, which
   vectorizes with one select per vector. There is no order over the occupied slots alone:
   `compact` puts each in a segment of its own, so reducing it only hands each value back up
@@ -578,16 +633,16 @@ Eighteen operations, and one type. Six look at more than one path (`expand`, `re
   untyped version. A depth known only at run time still works by polymorphic recursion, as
   long as the result does not mention it (a recursive function that nests until a condition
   holds and ends in a result); a function returning a loop of run-time depth needs an
-  existential, `(∀ e. Loop g e a -> r) -> r`. Two loops of the same depth whose shapes differ
+  existential, `(∀ e. Loop e a -> r) -> r`. Two loops of the same depth whose shapes differ
   are still a run-time error.
 - **`zipWith` takes one space;** `broadcast` and `spread` are the only ways slots cross
   between levels, so replication is always visible in the code and zipping the wrong loop is
   an error rather than a silent broadcast. (A userland library could check spaces
   statically, the same way the `Scope` ability does.)
-- **Element types:** `Loop g d a` takes any `a`; what is compiled depends on it (see
-  [What runs fast](#what-runs-fast)). `write` and `collect` need an `MPA`, so they take only
-  the four primitives: `collect` takes the constructor because nothing else in the type
-  could say so. Other types go to `collectBoxed`.
+- **Element types:** `Loop d a` takes any `a`; what is compiled depends on it (see
+  [What runs fast](#what-runs-fast)). `read`, `Sink.into` and `Sink.collect` need a
+  packed array, so they take only the four primitives: `collect` takes the constructor
+  because nothing else in the type could say so. Other types go to `collectBoxed`.
 
 ### `expand` and `reduce`
 
@@ -610,7 +665,7 @@ long it is), `expand` that walks the run, and `reduce` that summarizes it:
 -- Sparse matrix times vector, the matrix in compressed sparse row form: row r's nonzeros
 -- are vals[rowPtr[r]], ..., vals[rowPtr[r + 1] - 1], in columns cols[...].
 Loop.csrTimes :
-  mutable.Array g Nat -> mutable.Array g Float -> mutable.Array g Nat -> mutable.Array g Float -> Nat -> Loop g (Nest Scalar) Float
+  data.Array Nat -> data.Array Float -> data.Array Nat -> data.Array Float -> Nat -> Loop (Nest Scalar) Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -620,7 +675,7 @@ Loop.csrTimes rowPtr vals cols x nrows =
   prods = Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k))
   Loop.reduce -0.0 (Float.+) prods                    -- back to rows
 
-Loop.run (Loop.write out 0 (Loop.csrTimes rowPtr vals cols x nrows))
+Loop.Sink.run (Loop.Sink.into out 0 (Loop.csrTimes rowPtr vals cols x nrows))
 ```
 
 which compiles to the loop one would write by hand, with nothing materialized:
@@ -643,55 +698,55 @@ their own from the compiler. These are in the [reference](numeric-loops.u), with
 
 ```unison
 -- A root space of n slots, slot [i] holding i: a segment of n under a scalar holding n.
-Loop.range : Nat -> Loop g (Nest Scalar) Nat
+Loop.range : Nat -> Loop (Nest Scalar) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.fromArray : data.Array a -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
 -- The occupied slots, one level down: a segment of one under each, none under a hole. They
 -- are contiguous in path order, so written or collected they come out packed; each keeps
 -- its parent's path, with index 0 in its segment.
-Loop.compact : Loop g d a -> Loop g (Nest d) a
+Loop.compact : Loop d a -> Loop (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- Each slot k times.
-Loop.replicate : Nat -> Loop g d a -> Loop g (Nest d) a
+Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
 -- A segment of len x slots under each x, holding elem x j.
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop g d a -> Loop g (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
 -- The pair is taken apart by the next node, so a compiled loop never builds it.
-Loop.zipWith3 : (a -> b -> c -> e) -> Loop g d a -> Loop g d b -> Loop g d c -> Loop g d e
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop d a -> Loop d b -> Loop d c -> Loop d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
 -- A three-point stencil over a[0], ..., a[n + 1].
-Loop.stencil : mutable.Array g Float -> Nat -> Loop g (Nest Scalar) Float
+Loop.stencil : data.Array Float -> Nat -> Loop (Nest Scalar) Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
 -- a[idx[off]], ..., a[idx[off + n - 1]]
-Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.gather : data.Array a -> data.Array Nat -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 -- The slots before index k (take) or from k on (drop) of each segment; the others become
 -- holes, so the loop stays in its space. A dropped loop is not shifted: its first value
 -- keeps its path.
-Loop.take : Nat -> Loop g d a -> Loop g d a
+Loop.take : Nat -> Loop d a -> Loop d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
 
-Loop.drop : Nat -> Loop g d a -> Loop g d a
+Loop.drop : Nat -> Loop d a -> Loop d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
 -- The first k occupied slots of each segment: a running count of the occupied slots (scan
 -- passes its accumulator over holes), kept while it is at most k.
-Loop.takeOccupied : Nat -> Loop g d a -> Loop g d a
+Loop.takeOccupied : Nat -> Loop d a -> Loop d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
@@ -699,7 +754,7 @@ Loop.takeOccupied k l =
 -- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
 -- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> mutable.Array g k -> Nat -> Nat -> mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> data.Array k -> Nat -> Nat -> data.Array a -> Nat -> Nat -> Loop (Nest Scalar) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
@@ -709,7 +764,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
 
 -- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
 -- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
-Loop.slidingMean : Nat -> mutable.Array g Float -> Nat -> Nat -> Loop g (Nest Scalar) Float
+Loop.slidingMean : Nat -> data.Array Float -> Nat -> Nat -> Loop (Nest Scalar) Float
 Loop.slidingMean w x off n =
   i = Loop.range (n Nat.- w Nat.+ 1)                          -- the windows
   j = Loop.expand (Loop.map (_ -> w) i)                       -- the taps of each
@@ -719,7 +774,7 @@ Loop.slidingMean w x off n =
 -- The sum of the window of w ending at each element, in one pass of O(n) work: a running
 -- sum of x[k] - x[k - w], with a hole for the first w - 1. For integers it equals the direct
 -- sums; for floats it does not, since it adds in another order and cancels.
-Loop.slidingSum : Nat -> mutable.Array g Int -> Nat -> Nat -> Loop g (Nest Scalar) Int
+Loop.slidingSum : Nat -> data.Array Int -> Nat -> Nat -> Loop (Nest Scalar) Int
 Loop.slidingSum w x off n =
   k = Loop.range n
   enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
@@ -729,20 +784,20 @@ Loop.slidingSum w x off n =
   Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
 ```
 
-With writes and results. `mean` reduces any level; `centered` spreads a root's mean back over it, in one run of two walks:
+With sinks and results. `mean` reduces any level; `centered` spreads a root's mean back over it, in one run of two walks:
 
 ```unison
 -- Filter into an array; returns how many were written.
-filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Loop g Scalar Nat
-filterInto keep dst src n = Loop.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
+filterInto : (a -> Boolean) -> mutable.Array g a -> data.Array a -> Nat -> Loop.Sink g Nat
+filterInto keep dst src n = Loop.Sink.into dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- The mean of each segment, from two reductions of one pass.
-mean : Loop g (Nest d) Float -> Loop g d Float
+mean : Loop (Nest d) Float -> Loop d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- Each slot less the mean of the whole loop: the mean is a scalar, spread back over the
 -- loop. It needs the mean before the subtraction, so a run makes two passes.
-centered : Loop g (Nest Scalar) Float -> Loop g (Nest Scalar) Float
+centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 ```
 
@@ -768,12 +823,12 @@ matMul = cases
     use Nat + *
     (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
 
-fibsByMatrix : Nat -> Loop g (Nest Scalar) Nat
+fibsByMatrix : Nat -> Loop (Nest Scalar) Nat
 fibsByMatrix n =
   ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
   Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
 
-fibs : Nat -> Loop g (Nest Scalar) Nat
+fibs : Nat -> Loop (Nest Scalar) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 ```
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
@@ -798,11 +853,11 @@ included:
 
 ```unison
 -- The indices of the slots that pass, one child slot under each.
-Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 -- The index of the first smallest slot of each segment, or None if every slot is a hole.
-Loop.minIndex : Loop g (Nest d) Nat -> Loop g d (Optional Nat)
+Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
 Loop.minIndex l =
   pick = cases
     None, b -> b
@@ -814,8 +869,8 @@ Loop.minIndex l =
 
 `gather` is `read` with computed indices (`Loop.gather`, above).
 
-**A write of its own.** A scatter cannot be derived, since `write` only writes by position,
-so it is in the basis, as `Loop.scatterWith`: `scatter` is `scatterWith (_ v -> v)`, where
+**A write of its own.** A scatter cannot be derived, since `into` only writes by position,
+so it is in the basis, as `Loop.Sink.scatterWith`: `scatter` is `scatterWith (_ v -> v)`, where
 the other way round would need the values that share an index grouped first.
 
 **Not fused.** `sort` and `search.indices` need all of their input before they give any
@@ -835,10 +890,10 @@ A loop is a value, and sharing is a `let`:
 y   = Loop.map (x -> x Float.* 2.0) xs                      -- used three times
 pos = Loop.filter (v -> v Float.> 0.0) y
 d   = Loop.zipWith (Float.-) y (Loop.map Float.sqrt pos)
-Loop.run (Loop.zipWith Tuple.pair (Loop.reduce -0.0 (Float.+) d) (Loop.collect MPA.Floats.new pos))
+Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.value (Loop.reduce -0.0 (Float.+) d)) (Loop.Sink.collect MPA.Floats.new pos))
 ```
 
-- **Every combinator allocates a node with an identity.** `Loop.run` walks the graph back
+- **Every combinator allocates a node with an identity.** A run walks the graph back
   from its result, merges nodes it reaches more than once, and orders them topologically.
   Each node is computed once per path.
 - **Fan-out** is a node used more than once, including by several results zipped into one
@@ -852,12 +907,16 @@ Loop.run (Loop.zipWith Tuple.pair (Loop.reduce -0.0 (Float.+) d) (Loop.collect M
 
 ## Reads and writes
 
-- **Every read sees the heap as it was when `run` started,** and every write happens after.
-  A read of the element being written (an in-place map) needs nothing. Any other read of a
-  destination, such as a stencil written in place, reads the old values: the runtime copies
-  such an input first, unless it can see that every read of an element comes before its
-  write.
-- **Two `write`s in one `run` whose destinations overlap raise,** before anything is
+- **A loop reads immutable arrays.** To read a mutable one without a copy,
+  `unsafeFreeze` it; keeping that safe is the caller's job. Within one `Loop.Sink.run`, a
+  view of an array the run writes is safe: every read sees the array as it was when the run
+  started, and every write happens after. A read of the element being written (an in-place
+  map) needs nothing; any other read of a destination, such as a stencil written in place,
+  reads the old values: the runtime copies such an input first, unless it can see that
+  every read of an element comes before its write. After the run the view sees the writes,
+  so it should not be used as the old values; and writing an array while a view of it is
+  still read by a later run changes what that run reads.
+- **Two `into`s in one `run` whose destinations overlap raise,** before anything is
   written. The loop interleaves them, so no order of the two writes would describe the
   result. This is `numeric.md`'s rule that a partial overlap raises.
 - **A run may make several walks.** A reduction spread back into its own loop (`centered`)
@@ -876,10 +935,10 @@ depends on what is known before it runs:
 - **A child space's length is the sum of its lengths,** known only by running the part of
   the graph that computes them, which may be most of it (the lengths of a `compact` are the
   survivors of its `filter`). So nothing runs it twice:
-  - **`collect`** owns its destination, so there is nothing to check. Where a bound is
+  - **`Sink.collect`** owns its destination, so there is nothing to check. Where a bound is
     known (a compaction, or any `expand` whose lengths are 0 or 1, is at most its parent's
     length) it allocates once; otherwise it grows by doubling.
-  - **`write` from a known-length space** checks the destination before the loop.
+  - **`Sink.into` from a known-length space** checks the destination before the loop.
     **From a child space** it writes until the destination is full, then raises, leaving
     what it wrote, as a loop of `MPA.write` would.
 - **Reads:** an index that is affine in a `range` (`off + i`, `i + d`) is checked once,
@@ -890,7 +949,7 @@ depends on what is known before it runs:
 
 ## Compiling
 
-`Loop.run` turns the graph into a *shape*: the nodes, their spaces, their edges, and each
+A run turns the graph into a *shape*: the nodes, their spaces, their edges, and each
 lambda's plan (as for compiled lambdas today), with the literals and captured values taken
 out as arguments. Shapes are cached, so a loop is compiled once and shared by every graph of
 the same shape; under the JIT it is LLVM IR, compiled for the host CPU, as the fused loops
@@ -901,12 +960,12 @@ are now.
 - **Checked operations count only live lanes:** a failure check reduces `fail & mask`, so a
   division by zero in a hole does not raise. A real failure stops at the start of its vector
   and reruns that vector one lane at a time, for the exact error and the exact writes.
-- **Results use the mask.** `reduce` selects `z` into dead lanes. `write` is a masked store.
+- **Results use the mask.** `reduce` selects `z` into dead lanes. `into` is a masked store.
   `collect` is a compress-store: `vpcompressq` on AVX-512; on NEON a table lookup, or
   advancing the output by a population count.
 - **A node that only moves values within a space** (`map` after `compact`) is computed
   before the compaction, on masked lanes, since `map f . compact = compact . map f`; the
-  compaction becomes the compress-store at the write or `collect`.
+  compaction becomes the compress-store at the `into` or `collect`.
 - **Several reductions** keep one accumulator vector each.
 - **Tuples are split into their fields.** A tuple or record of primitives that a later node,
   or a reduction's combining function, takes apart is never built: each field is its own

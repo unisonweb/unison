@@ -7,8 +7,10 @@ copies, sorts, searches and gathers, which are builtins, and the higher-order op
 that replaced it (`L.map` and the rest, below; `docs/design/numeric-loops.md`). The answers
 are the ones the builtins gave, except in "Checks before writing", where a loop's rules
 differ: a destination that partly overlaps an input is not an error (a run reads
-everything before it writes anything), and a failure names `Loop.read`, `Loop.write` or
-`Loop.scatterWith`.
+everything before it writes anything), and a failure names `Loop.read`, `Loop.Sink.into` or
+`Loop.Sink.scatterWith`. A loop reads immutable arrays, so each operation reads its inputs
+through `unsafeFreeze` views of them: the run reads every element before it writes any, so
+a view of an array the run writes is safe within the run.
 
 This transcript uses only builtins, so it runs in an empty codebase.
 
@@ -48,6 +50,11 @@ toList arr = PrimitiveArray.toList (MutablePrimitiveArray.freeze arr)
 
 ignore : a -> ()
 ignore _ = ()
+
+-- the array as an immutable one, without a copy: safe while nothing writes it but the run
+-- that reads it
+view : MutablePrimitiveArray g a ->{g} PrimitiveArray a
+view a = MutablePrimitiveArray.unsafeFreeze a
 ```
 
 ``` ucm :hide
@@ -58,20 +65,20 @@ The higher-order builtins as loops (the derived operations are the reference's,
 `docs/design/numeric-loops.u`).
 
 ``` unison :hide
-Loop.range : Nat -> Loop g (Nest Scalar) Nat
+Loop.range : Nat -> Loop (Nest Scalar) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : MutablePrimitiveArray g a -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop g d a -> Loop g (Nest d) a
+Loop.compact : Loop d a -> Loop (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
-Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> Loop g (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
@@ -80,41 +87,41 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (x y -> (x, y)) ks xs)
 
 L.map : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
-L.map f d dOff a aOff n = ignore (Loop.run (Loop.write d dOff (Loop.map f (Loop.fromArray a aOff n))))
+L.map f d dOff a aOff n = ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.map f (Loop.fromArray (view a) aOff n))))
 
 L.zipWith : (a -> b -> c) -> MutablePrimitiveArray g c -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> Nat ->{g, Exception} ()
 L.zipWith f d dOff a aOff b bOff n =
-  ignore (Loop.run (Loop.write d dOff (Loop.zipWith f (Loop.fromArray a aOff n) (Loop.fromArray b bOff n))))
+  ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.zipWith f (Loop.fromArray (view a) aOff n) (Loop.fromArray (view b) bOff n))))
 
 L.zipWith3 : (a -> b -> c -> e) -> MutablePrimitiveArray g e -> Nat -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g c -> Nat -> Nat ->{g, Exception} ()
 L.zipWith3 f d dOff a aOff b bOff c cOff n =
-  ab = Loop.zipWith (x y -> (x, y)) (Loop.fromArray a aOff n) (Loop.fromArray b bOff n)
-  ignore (Loop.run (Loop.write d dOff (Loop.zipWith (cases (x, y) -> z -> f x y z) ab (Loop.fromArray c cOff n))))
+  ab = Loop.zipWith (x y -> (x, y)) (Loop.fromArray (view a) aOff n) (Loop.fromArray (view b) bOff n)
+  ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.zipWith (cases (x, y) -> z -> f x y z) ab (Loop.fromArray (view c) cOff n))))
 
 L.filter : (a -> Boolean) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} Nat
-L.filter p d dOff a aOff n = Loop.run (Loop.write d dOff (Loop.compact (Loop.filter p (Loop.fromArray a aOff n))))
+L.filter p d dOff a aOff n = Loop.Sink.run (Loop.Sink.into d dOff (Loop.compact (Loop.filter p (Loop.fromArray (view a) aOff n))))
 
 L.filter.indices : (a -> Boolean) -> MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} Nat
-L.filter.indices p d dOff a aOff n = Loop.run (Loop.write d dOff (Loop.positions p (Loop.fromArray a aOff n)))
+L.filter.indices p d dOff a aOff n = Loop.Sink.run (Loop.Sink.into d dOff (Loop.positions p (Loop.fromArray (view a) aOff n)))
 
 L.foldLeft : b -> (b -> a -> b) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} b
-L.foldLeft z f a off n = Loop.run (Loop.fold z f (Loop.fromArray a off n))
+L.foldLeft z f a off n = Loop.run (Loop.fold z f (Loop.fromArray (view a) off n))
 
 L.reduce : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} a
-L.reduce z f a off n = Loop.run (Loop.reduce z f (Loop.fromArray a off n))
+L.reduce z f a off n = Loop.run (Loop.reduce z f (Loop.fromArray (view a) off n))
 
 L.scan : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
-L.scan z f d dOff a aOff n = ignore (Loop.run (Loop.write d dOff (Loop.scan z f (Loop.fromArray a aOff n))))
+L.scan z f d dOff a aOff n = ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.scan z f (Loop.fromArray (view a) aOff n))))
 
 -- the builtin checks each index against the window's length
 L.scatterWith : (a -> b -> a) -> MutablePrimitiveArray g a -> Nat -> Nat -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g Nat -> Nat -> Nat ->{g, Exception} ()
 L.scatterWith f dst dOff dLen src sOff idx iOff n =
   at i = if Nat.lt i dLen then dOff Nat.+ i else MutablePrimitiveArray.size dst
-  Loop.run (Loop.scatterWith f dst (Loop.map at (Loop.fromArray idx iOff n)) (Loop.fromArray src sOff n))
+  Loop.Sink.run (Loop.Sink.scatterWith f dst (Loop.map at (Loop.fromArray (view idx) iOff n)) (Loop.fromArray (view src) sOff n))
 
 L.convolve : (b -> k -> a -> b) -> b -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g k -> Nat -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
 L.convolve step z d dOff kernel kOff kLen x xOff len =
-  ignore (Loop.run (Loop.write d dOff (Loop.convolve step z kernel kOff kLen x xOff len)))
+  ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.convolve step z (view kernel) kOff kLen (view x) xOff len)))
 ```
 
 ``` ucm :hide
@@ -1557,9 +1564,10 @@ refusals = do
            [ Right [1, 1, 2, 3, 4, 6]
            , Right [2, 4, 6, 8, 10, 12]
            , Right [1, 2, 1, 3, 6, 6]
-           , Left "Loop.write: array index out of bounds"
+           , Left "Loop.Sink.into: array index out of bounds"
            , Left "Loop.read: array index out of bounds"
-           , Left "Loop.scatterWith: array index out of bounds"
+           , Left
+               "Loop.Sink.scatterWith: array index out of bounds"
            , Left
                "MutablePrimitiveArray.gather: array index out of bounds"
            , Right [4, 6, 3, 4, 5, 6]

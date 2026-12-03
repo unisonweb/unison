@@ -41,6 +41,7 @@ import Data.ByteString.Lazy qualified as L
 import Data.Char (chr, digitToInt, isDigit, ord)
 import Data.Default (def)
 import Data.Digest.Murmur64 (asWord64, hash64)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.IP (IP)
 import Data.Map.Strict qualified as Map
 import Data.Map.Strict.Internal qualified as Map
@@ -177,10 +178,6 @@ import Unison.Prelude hiding (Text, some)
 import Unison.Reference
 import Unison.Referent (Referent, pattern Ref)
 import Unison.Runtime.ANF qualified as ANF
-import Data.IORef (newIORef, readIORef, writeIORef)
-import Unison.Runtime.Loop qualified as Loop
-import Unison.Runtime.Loop.Fast qualified as LoopFast
-import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.ANF.MurmurHash.Untyped as ANFH
 import Unison.Runtime.ANF.Rehash (checkGroupHashes)
 import Unison.Runtime.ANF.Serialize qualified as ANF
@@ -198,6 +195,9 @@ import Unison.Runtime.Foreign.Function.Type
     foreignFuncBuiltinName,
   )
 import Unison.Runtime.JIT.Config qualified as JIT
+import Unison.Runtime.Loop qualified as Loop
+import Unison.Runtime.Loop.Fast qualified as LoopFast
+import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.MCode
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Ops qualified as Ops
@@ -1296,6 +1296,9 @@ foreignCallHelper = \case
   PrimitiveArray_Bits_fromList -> mkForeign $ primFromList P.Bits
   PrimitiveArray_toList -> mkForeign $ \(a :: P.PrimArr) -> pure (Sq.fromList (primArrVals a))
   PrimitiveArray_size -> mkForeign $ \(a :: P.PrimArr) -> pure (fromIntegral @Int @Word64 (P.isize a))
+  PrimitiveArray_read -> mkForeignExn $ \(a :: P.PrimArr, i :: Word64) ->
+    checkBounds "PrimitiveArray.read" (P.isize a) i $
+      Right <$> (P.unsafeThaw a >>= \m -> primRead m (fromIntegral i))
   MutablePrimitiveArray_internal_read -> mkForeign $ \(a :: P.MPrimArr, i :: Word64) ->
     primRead a (fromIntegral i)
   MutablePrimitiveArray_internal_write -> mkForeign $ \(a :: P.MPrimArr, i :: Word64, v :: Val) ->
@@ -1313,8 +1316,11 @@ foreignCallHelper = \case
   Loop_index -> mkForeignVals \case
     [n] -> loopNode . G.Index =<< dv n
     vs -> loopArity "index" vs
+  -- a read holds its immutable array as a mutable one of the same bytes
+  -- (no copy), as the shape cache and the aliasing checks compare arrays by
+  -- identity with the arrays a sink writes
   Loop_read -> mkForeignVals \case
-    [a, n] -> loopNode =<< (G.Read <$> dv a <*> dv n)
+    [a, n] -> loopNode =<< (G.Read <$> (P.unsafeThaw =<< dv a) <*> dv n)
     vs -> loopArity "read" vs
   Loop_map -> mkForeignVals \case
     [f, n] -> loopNode . G.Map f =<< dv n
@@ -1343,18 +1349,32 @@ foreignCallHelper = \case
   Loop_fold -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Fold z f =<< dv n
     vs -> loopArity "fold" vs
-  Loop_write -> mkForeignVals \case
-    [a, off, n] -> loopNode =<< (G.Write <$> dv a <*> dv off <*> dv n)
-    vs -> loopArity "write" vs
-  Loop_scatterWith -> mkForeignVals \case
-    [f, a, ix, n] -> loopNode =<< (G.Scatter f <$> dv a <*> dv ix <*> dv n)
-    vs -> loopArity "scatterWith" vs
-  Loop_collect -> mkForeignVals \case
-    [new, n] -> loopNode . G.Collect new =<< dv n
-    vs -> loopArity "collect" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs
+  -- A sink is a node of the scalar space, as its outputs' results; its
+  -- writes are nodes the run makes after every read.
+  Loop_Sink_into -> mkForeignVals \case
+    [a, off, n] -> loopNode =<< (G.Write <$> dv a <*> dv off <*> dv n)
+    vs -> loopArity "Sink.into" vs
+  Loop_Sink_scatterWith -> mkForeignVals \case
+    [f, a, ix, n] -> loopNode =<< (G.Scatter f <$> dv a <*> dv ix <*> dv n)
+    vs -> loopArity "Sink.scatterWith" vs
+  Loop_Sink_collect -> mkForeignVals \case
+    [new, n] -> loopNode . G.Collect new =<< dv n
+    vs -> loopArity "Sink.collect" vs
+  Loop_Sink_value -> mkForeignVals \case
+    [n] -> pure (Right n)
+    vs -> loopArity "Sink.value" vs
+  Loop_Sink_pure -> mkForeignVals \case
+    [x] -> loopNode (G.Scalar x)
+    vs -> loopArity "Sink.pure" vs
+  Loop_Sink_map -> mkForeignVals \case
+    [f, n] -> loopNode . G.Map f =<< dv n
+    vs -> loopArity "Sink.map" vs
+  Loop_Sink_map2 -> mkForeignVals \case
+    [f, a, b] -> loopNode =<< (G.ZipWith f <$> dv a <*> dv b)
+    vs -> loopArity "Sink.map2" vs
   -- The generic run (Unison.Runtime.Loop), driven by Loop.run's code:
   -- start a run; step it with the last function's result, giving 0 when it
   -- has finished and otherwise the number of arguments of the function to
@@ -3705,4 +3725,3 @@ primSortForeign name op = mkForeignVals \vs -> do
     arg v = case v of
       BoxedVal (Foreign (WrapMutablePrimArray a)) -> pure (Left a)
       _ -> Right <$> decodeVal v
-

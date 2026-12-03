@@ -39,8 +39,8 @@ import Data.Word (Word64)
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Fast qualified as Fast
-import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.Stack
@@ -139,9 +139,11 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root = pure . Start $ Fast.fastStep (startGeneral root) root >>= \case
-  Just r -> pure r
-  Nothing -> startGeneral root
+start root =
+  pure . Start $
+    Fast.fastStep (startGeneral root) root >>= \case
+      Just r -> pure r
+      Nothing -> startGeneral root
 
 -- | The general path: every node, by walks where they apply.
 startGeneral :: Node Val -> IO (Step Val)
@@ -337,9 +339,11 @@ walkStaged run sink = do
     _ -> pure ()
   let r = fst <$> r0
   r' <- case r of
-    Nothing | length batch > 1 -> fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk Blocks.Staged depthOf lookupScalar [sink]) >>= \case
-      Just x -> pure (Just [x])
-      Nothing -> pure Nothing
+    Nothing
+      | length batch > 1 ->
+          fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk Blocks.Staged depthOf lookupScalar [sink]) >>= \case
+            Just x -> pure (Just [x])
+            Nothing -> pure Nothing
     Nothing -> pure Nothing
     Just rs -> pure (Just (zip batch rs))
   case r' of
@@ -361,18 +365,18 @@ record run nd r = do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
-        _ -> failWith "Loop.collect: the constructor did not give an array"
+        _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
-      when (size < count) . io $ outOfBounds "Loop.collect" size
+      when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
       io (Blocks.copyInto arr buf count)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (Collect new _, Blocks.RCollectBits buf count) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
-        _ -> failWith "Loop.collect: the constructor did not give an array"
+        _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
-      when (size < count) . io $ outOfBounds "Loop.collect" size
+      when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
       io (Blocks.packBits arr buf count)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (_, Blocks.RBoxed xs) -> do
@@ -481,16 +485,16 @@ evalOp run = \case
         -- space the writes stop where they fail
         known = depth s <= 1
     when (known && (off > fromIntegral size || count > size - o)) . io $
-      outOfBounds "Loop.write" (o + count)
+      outOfBounds "Loop.Sink.into" (o + count)
     let targets = [(o + j, x) | (j, Just x) <- zip [0 ..] (V.toList (vals s))]
         write = forM_ targets \(j, x) -> do
-          when (j >= size) $ outOfBounds "Loop.write" j
+          when (j >= size) $ outOfBounds "Loop.Sink.into" j
           primWrite dst j x
     addWrite run dst (IS.fromList [j | (j, _) <- targets, j < size]) (io write)
     pure (Slots [] (V.singleton (Just (NatVal (fromIntegral count)))))
   Scatter f dst ix vs -> do
     let name :: Text
-        name = "Loop.scatterWith"
+        name = "Loop.Sink.scatterWith"
     is <- eval run ix
     s <- eval run vs
     sameShape (name <> ": different spaces") is s
@@ -514,9 +518,9 @@ evalOp run = \case
     r <- apply new [NatVal (fromIntegral (length xs))]
     arr <- case r of
       BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
-      _ -> failWith "Loop.collect: the constructor did not give an array"
+      _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
     size <- io (P.size arr)
-    when (size < length xs) . io $ outOfBounds "Loop.collect" size
+    when (size < length xs) . io $ outOfBounds "Loop.Sink.collect" size
     io (forM_ (zip [0 ..] xs) \(j, x) -> primWrite arr j x)
     pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
   CollectBoxed n -> do

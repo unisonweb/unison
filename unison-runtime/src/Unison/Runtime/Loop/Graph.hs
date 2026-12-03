@@ -107,9 +107,9 @@ opName = \case
   Spread _ _ -> "Loop.spread"
   Reduce {} -> "Loop.reduce"
   Fold {} -> "Loop.fold"
-  Write {} -> "Loop.write"
-  Scatter {} -> "Loop.scatterWith"
-  Collect _ _ -> "Loop.collect"
+  Write {} -> "Loop.Sink.into"
+  Scatter {} -> "Loop.Sink.scatterWith"
+  Collect _ _ -> "Loop.Sink.collect"
   CollectBoxed _ -> "Loop.collectBoxed"
 
 nextId :: IORef Word64

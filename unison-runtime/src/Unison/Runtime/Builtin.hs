@@ -1381,6 +1381,7 @@ declareForeigns = do
   declareForeign Untracked 1 PrimitiveArray_Bits_fromList
   declareForeign Untracked 1 PrimitiveArray_toList
   declareForeign Untracked 1 PrimitiveArray_size
+  declareForeign Untracked 2 PrimitiveArray_read
   declareForeign Untracked 7 MutablePrimitiveArray_compress
   declareForeign Untracked 1 Loop_scalar
   declareForeign Untracked 1 Loop_expand
@@ -1395,10 +1396,14 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_spread
   declareForeign Untracked 3 Loop_reduce
   declareForeign Untracked 3 Loop_fold
-  declareForeign Untracked 3 Loop_write
-  declareForeign Untracked 4 Loop_scatterWith
-  declareForeign Untracked 2 Loop_collect
   declareForeign Untracked 1 Loop_collectBoxed
+  declareForeign Untracked 3 Loop_Sink_into
+  declareForeign Untracked 4 Loop_Sink_scatterWith
+  declareForeign Untracked 2 Loop_Sink_collect
+  declareForeign Untracked 1 Loop_Sink_value
+  declareForeign Untracked 1 Loop_Sink_pure
+  declareForeign Untracked 2 Loop_Sink_map
+  declareForeign Untracked 3 Loop_Sink_map2
   declareForeign Untracked 8 MutablePrimitiveArray_gather
   declareForeign Untracked 9 MutablePrimitiveArray_gatherOr
   declareForeign Untracked 5 MutablePrimitiveArray_Bits_indices

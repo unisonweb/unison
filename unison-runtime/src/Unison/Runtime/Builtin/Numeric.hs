@@ -117,6 +117,7 @@ ifTrue b t f = do
 numericBuiltins :: [(Text, SuperNormal Reference Symbol)]
 numericBuiltins =
   [ ("Loop.run", loopRunE),
+    ("Loop.Sink.run", loopRunE),
     ("Loop.internal.drive", loopDrive)
   ]
 
@@ -161,4 +162,3 @@ loopDrive = lam 2 \[r, v] -> do
           y <- call f [a, b]
           tailB "Loop.internal.drive" [r, y]
       )
-

@@ -260,6 +260,7 @@ builtinTypesSrc =
     B' "Loop" CT.Data,
     B' "Loop.Scalar" CT.Data,
     B' "Loop.Nest" CT.Data,
+    B' "Loop.Sink" CT.Data,
     B' "Integer" CT.Data,
     B' "Natural" CT.Data,
     B' "FFI.Type" CT.Data,
@@ -790,6 +791,7 @@ builtinsSrc =
     B "PrimitiveArray.Bits.fromList" $ list boolean --> iprimarrayt boolean,
     B "PrimitiveArray.toList" . forall1 "a" $ \a -> iprimarrayt a --> list a,
     B "PrimitiveArray.size" . forall1 "a" $ \a -> iprimarrayt a --> nat,
+    B "PrimitiveArray.read" . forall1 "a" $ \a -> iprimarrayt a --> nat --> Type.effect () [DD.exceptionType ()] a,
     B "MutablePrimitiveArray.compress" . forall2 "g" "a" $ \g a ->
       mprimarrayt g a --> nat --> mprimarrayt g boolean --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
     B "MutablePrimitiveArray.gather" . forall2 "g" "a" $ \g a ->
@@ -841,39 +843,47 @@ builtinsSrc =
     B "MutablePrimitiveArray.Bits.count" . forall1 "g" $ \g ->
       mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
     -- Loops over packed arrays (docs/design/numeric-loops.md)
-    B "Loop.scalar" . forall2 "g" "a" $ \g a -> a --> loopt g scalart a,
-    B "Loop.expand" . forall2 "g" "d" $ \g d -> loopt g d nat --> loopt g (nestt d) nat,
-    B "Loop.index" . forall3 "g" "d" "a" $ \g d a -> loopt g d a --> loopt g d nat,
-    B "Loop.read" . forall3 "g" "d" "a" $ \g d a ->
-      mprimarrayt g a --> loopt g d nat --> loopt g d a,
-    B "Loop.map" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      (a --> b) --> loopt g d a --> loopt g d b,
-    B "Loop.zipWith" . forall5 "g" "d" "a" "b" "c" $ \g d a b c ->
-      (a --> b --> c) --> loopt g d a --> loopt g d b --> loopt g d c,
-    B "Loop.filter" . forall3 "g" "d" "a" $ \g d a ->
-      (a --> boolean) --> loopt g d a --> loopt g d a,
-    B "Loop.scan" . forall3 "g" "d" "a" $ \g d a ->
-      a --> (a --> a --> a) --> loopt g d a --> loopt g d a,
-    B "Loop.scanLeft" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      b --> (b --> a --> b) --> loopt g d a --> loopt g d b,
-    B "Loop.broadcast" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      loopt g d a --> loopt g (nestt d) b --> loopt g (nestt d) a,
-    B "Loop.spread" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      loopt g scalart a --> loopt g d b --> loopt g d a,
-    B "Loop.reduce" . forall3 "g" "d" "a" $ \g d a ->
-      a --> (a --> a --> a) --> loopt g (nestt d) a --> loopt g d a,
-    B "Loop.fold" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      b --> (b --> a --> b) --> loopt g (nestt d) a --> loopt g d b,
-    B "Loop.write" . forall3 "g" "d" "a" $ \g d a ->
-      mprimarrayt g a --> nat --> loopt g d a --> loopt g scalart nat,
-    B "Loop.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      (a --> b --> a) --> mprimarrayt g a --> loopt g d nat --> loopt g d b --> loopt g scalart unit,
-    B "Loop.collect" . forall3 "g" "d" "a" $ \g d a ->
-      (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt g d a --> loopt g scalart (mprimarrayt g a),
-    B "Loop.collectBoxed" . forall3 "g" "d" "a" $ \g d a ->
-      loopt g d a --> loopt g scalart (iarrayt a),
-    B "Loop.run" . forall2 "g" "r" $ \g r ->
-      loopt g scalart r --> Type.effect () [g, DD.exceptionType ()] r,
+    B "Loop.scalar" . forall1 "a" $ \a -> a --> loopt scalart a,
+    B "Loop.expand" . forall1 "d" $ \d -> loopt d nat --> loopt (nestt d) nat,
+    B "Loop.index" . forall2 "d" "a" $ \d a -> loopt d a --> loopt d nat,
+    B "Loop.read" . forall2 "d" "a" $ \d a ->
+      iprimarrayt a --> loopt d nat --> loopt d a,
+    B "Loop.map" . forall3 "d" "a" "b" $ \d a b ->
+      (a --> b) --> loopt d a --> loopt d b,
+    B "Loop.zipWith" . forall4 "d" "a" "b" "c" $ \d a b c ->
+      (a --> b --> c) --> loopt d a --> loopt d b --> loopt d c,
+    B "Loop.filter" . forall2 "d" "a" $ \d a ->
+      (a --> boolean) --> loopt d a --> loopt d a,
+    B "Loop.scan" . forall2 "d" "a" $ \d a ->
+      a --> (a --> a --> a) --> loopt d a --> loopt d a,
+    B "Loop.scanLeft" . forall3 "d" "a" "b" $ \d a b ->
+      b --> (b --> a --> b) --> loopt d a --> loopt d b,
+    B "Loop.broadcast" . forall3 "d" "a" "b" $ \d a b ->
+      loopt d a --> loopt (nestt d) b --> loopt (nestt d) a,
+    B "Loop.spread" . forall3 "d" "a" "b" $ \d a b ->
+      loopt scalart a --> loopt d b --> loopt d a,
+    B "Loop.reduce" . forall2 "d" "a" $ \d a ->
+      a --> (a --> a --> a) --> loopt (nestt d) a --> loopt d a,
+    B "Loop.fold" . forall3 "d" "a" "b" $ \d a b ->
+      b --> (b --> a --> b) --> loopt (nestt d) a --> loopt d b,
+    B "Loop.collectBoxed" . forall2 "d" "a" $ \d a ->
+      loopt d a --> loopt scalart (iarrayt a),
+    B "Loop.run" . forall1 "r" $ \r ->
+      loopt scalart r --> Type.effect () [DD.exceptionType ()] r,
+    B "Loop.Sink.into" . forall3 "g" "d" "a" $ \g d a ->
+      mprimarrayt g a --> nat --> loopt d a --> sinkt g nat,
+    B "Loop.Sink.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
+      (a --> b --> a) --> mprimarrayt g a --> loopt d nat --> loopt d b --> sinkt g unit,
+    B "Loop.Sink.collect" . forall3 "g" "d" "a" $ \g d a ->
+      (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt d a --> sinkt g (mprimarrayt g a),
+    B "Loop.Sink.value" . forall2 "g" "r" $ \g r -> loopt scalart r --> sinkt g r,
+    B "Loop.Sink.pure" . forall2 "g" "r" $ \g r -> r --> sinkt g r,
+    B "Loop.Sink.map" . forall3 "g" "a" "b" $ \g a b ->
+      (a --> b) --> sinkt g a --> sinkt g b,
+    B "Loop.Sink.map2" . forall4 "g" "a" "b" "c" $ \g a b c ->
+      (a --> b --> c) --> sinkt g a --> sinkt g b --> sinkt g c,
+    B "Loop.Sink.run" . forall2 "g" "r" $ \g r ->
+      sinkt g r --> Type.effect () [g, DD.exceptionType ()] r,
     B "Scope.array" . forall2 "s" "a" $ \s a ->
       nat --> Type.effect1 () (scopet s) (marrayt (scopet s) a),
     B "Scope.arrayOf" . forall2 "s" "a" $ \s a ->
@@ -1450,23 +1460,6 @@ forall4 na nb nc nd body = Type.foralls () [a, b, c, d] (body ta tb tc td)
     tc = Type.var () c
     td = Type.var () d
 
-forall5 ::
-  Text ->
-  Text ->
-  Text ->
-  Text ->
-  Text ->
-  (Type -> Type -> Type -> Type -> Type -> Type) ->
-  Type
-forall5 na nb nc nd ne body = Type.foralls () [a, b, c, d, e] (body (v a) (v b) (v c) (v d) (v e))
-  where
-    a = Var.named na
-    b = Var.named nb
-    c = Var.named nc
-    d = Var.named nd
-    e = Var.named ne
-    v = Type.var ()
-
 app :: Type -> Type -> Type
 app = Type.app ()
 
@@ -1534,8 +1527,11 @@ iarrayt a = Type.iarrayType () `app` a
 iprimarrayt :: Type -> Type
 iprimarrayt a = Type.iprimarrayType () `app` a
 
-loopt :: Type -> Type -> Type -> Type
-loopt g d a = Type.loopType () `app` g `app` d `app` a
+loopt :: Type -> Type -> Type
+loopt d a = Type.loopType () `app` d `app` a
+
+sinkt :: Type -> Type -> Type
+sinkt g r = Type.loopSinkType () `app` g `app` r
 
 scalart :: Type
 scalart = Type.loopScalarType ()

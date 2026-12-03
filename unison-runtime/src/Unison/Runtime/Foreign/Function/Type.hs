@@ -502,6 +502,7 @@ data ForeignFunc
   | PrimitiveArray_Bits_fromList
   | PrimitiveArray_toList
   | PrimitiveArray_size
+  | PrimitiveArray_read
   | MutablePrimitiveArray_internal_read
   | MutablePrimitiveArray_internal_write
   | MutablePrimitiveArray_internal_newLike
@@ -560,10 +561,14 @@ data ForeignFunc
   | Loop_spread
   | Loop_reduce
   | Loop_fold
-  | Loop_write
-  | Loop_scatterWith
-  | Loop_collect
   | Loop_collectBoxed
+  | Loop_Sink_into
+  | Loop_Sink_scatterWith
+  | Loop_Sink_collect
+  | Loop_Sink_value
+  | Loop_Sink_pure
+  | Loop_Sink_map
+  | Loop_Sink_map2
   | Loop_internal_fast
   | Loop_internal_start
   | Loop_internal_step
@@ -981,6 +986,7 @@ foreignFuncBuiltinName = \case
   PrimitiveArray_Bits_fromList -> "PrimitiveArray.Bits.fromList"
   PrimitiveArray_toList -> "PrimitiveArray.toList"
   PrimitiveArray_size -> "PrimitiveArray.size"
+  PrimitiveArray_read -> "PrimitiveArray.read"
   MutablePrimitiveArray_internal_read -> "MutablePrimitiveArray.internal.read"
   MutablePrimitiveArray_internal_write -> "MutablePrimitiveArray.internal.write"
   MutablePrimitiveArray_internal_newLike -> "MutablePrimitiveArray.internal.newLike"
@@ -1039,10 +1045,14 @@ foreignFuncBuiltinName = \case
   Loop_spread -> "Loop.spread"
   Loop_reduce -> "Loop.reduce"
   Loop_fold -> "Loop.fold"
-  Loop_write -> "Loop.write"
-  Loop_scatterWith -> "Loop.scatterWith"
-  Loop_collect -> "Loop.collect"
   Loop_collectBoxed -> "Loop.collectBoxed"
+  Loop_Sink_into -> "Loop.Sink.into"
+  Loop_Sink_scatterWith -> "Loop.Sink.scatterWith"
+  Loop_Sink_collect -> "Loop.Sink.collect"
+  Loop_Sink_value -> "Loop.Sink.value"
+  Loop_Sink_pure -> "Loop.Sink.pure"
+  Loop_Sink_map -> "Loop.Sink.map"
+  Loop_Sink_map2 -> "Loop.Sink.map2"
   Loop_internal_fast -> "Loop.internal.fast"
   Loop_internal_start -> "Loop.internal.start"
   Loop_internal_step -> "Loop.internal.step"

@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+
 -- | The short way for the commonest run (docs/design/numerics/loops-plan.md,
 -- L2): one write of a flat elementwise pipeline, the loop that replaces
 -- @MutablePrimitiveArray.map@ and @zipWith@.
@@ -36,8 +37,8 @@ import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray.Kernels (Fn (..), kernelFilter, kernelReduce, kernelScan, kernelScatterWith, recognize)
+import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), convolveRunner, lamAddConst, lamConst, lambda, lambdaFilter, lambdaMap, lambdaScatterWith, lambdaShaped, planBits, planChecked)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
-import Unison.Runtime.PrimArray.Lambda (ArgShape (..), Lam (..), lamAddConst, convolveRunner, lamConst, lambda, lambdaFilter, lambdaMap, lambdaScatterWith, lambdaShaped, planBits, planChecked)
 import Unison.Runtime.Stack (BuiltinForeign (..), Val (..), unitClosure, pattern BoxedVal, pattern NatVal, pattern UnboxedTypeTag)
 
 -- | The run's result, if the graph is one of the shapes this handles
@@ -69,7 +70,7 @@ scatterOf f dst (Node _ (Read ixs ii)) (Node _ (Read src si)) = do
   -- is the loop's order only when it isn't one of the inputs
   when (P.sameMPrimArr dst ixs || P.sameMPrimArr dst src) give
   size <- lift (P.size dst)
-  inside <- lift (Ops.runCheck (Ops.indicesBelow "Loop.scatterWith" ixs (fromIntegral io) (fromIntegral n) (fromIntegral size)))
+  inside <- lift (Ops.runCheck (Ops.indicesBelow "Loop.Sink.scatterWith" ixs (fromIntegral io) (fromIntegral n) (fromIntegral size)))
   either (const give) pure inside
   ok <-
     lift (kernelScatterWith f dst 0 src s ixs io n) >>= \case
