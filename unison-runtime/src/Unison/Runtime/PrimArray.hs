@@ -45,6 +45,9 @@ module Unison.Runtime.PrimArray
     thaw,
     unsafeFreeze,
     unsafeThaw,
+    recast,
+    fromWordBytes,
+    toWordBytes,
     elemsWords,
     fromWords,
     sameMPrimArr,
@@ -54,11 +57,17 @@ module Unison.Runtime.PrimArray
   )
 where
 
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Control.Monad.Primitive (RealWorld)
 import Data.Bits
+import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BSI
+import Data.ByteString.Unsafe qualified as BS
 import Data.Primitive.ByteArray
-import Data.Word (Word64)
+import Data.Word (Word64, Word8, byteSwap64)
+import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Storable (pokeByteOff)
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Exts (Int (..), MutableArray#, newArray#, writeArray#)
 import GHC.IO (IO (..))
 import System.IO.Unsafe (unsafePerformIO)
@@ -245,6 +254,39 @@ unsafeFreeze (MPrimArr arr) = PrimArr <$> unsafeFreezeByteArray arr
 
 unsafeThaw :: PrimArr -> IO MPrimArr
 unsafeThaw (PrimArr arr) = MPrimArr <$> unsafeThawByteArray arr
+
+-- | The words of an array of Floats, Ints or Nats as an array of another
+-- of those kinds: a copy, since the kind is in the array's header.
+recast :: Kind -> PrimArr -> IO PrimArr
+recast k a@(PrimArr arr) = do
+  let n = isize a
+  m@(MPrimArr out) <- newUninit k n
+  copyByteArray out 8 arr 8 (8 * n)
+  unsafeFreeze m
+
+-- | Nats from bytes, 8 to each, the most significant first (big-endian)
+-- or last; Nothing for a length that isn't a multiple of 8.
+fromWordBytes :: Bool -> BS.ByteString -> IO (Maybe PrimArr)
+fromWordBytes big bs
+  | BS.length bs `mod` 8 /= 0 = pure Nothing
+  | otherwise = do
+      let n = BS.length bs `div` 8
+      m@(MPrimArr out) <- newUninit Nats n
+      BS.unsafeUseAsCString bs \p -> copyPtrToMutableByteArray out 8 (castPtr p :: Ptr Word8) (8 * n)
+      when (big /= (targetByteOrder == BigEndian)) $
+        forM_ [1 .. n] \i -> readByteArray out i >>= writeByteArray out i . byteSwap64
+      Just <$> unsafeFreeze m
+
+-- | The bytes of Nats, 8 to each, the most significant first (big-endian)
+-- or last.
+toWordBytes :: Bool -> PrimArr -> IO BS.ByteString
+toWordBytes big a@(PrimArr arr) = do
+  let n = isize a
+      swap = big /= (targetByteOrder == BigEndian)
+  BSI.create (8 * n) \p ->
+    forM_ [0 .. n - 1] \i ->
+      let w = indexByteArray arr (1 + i) :: Word64
+       in pokeByteOff p (8 * i) (if swap then byteSwap64 w else w)
 
 -- | The data words of an immutable array, for serialization and hashing:
 -- @size@ words for Floats, Ints and Nats, @ceil(size / 64)@ for Bits.

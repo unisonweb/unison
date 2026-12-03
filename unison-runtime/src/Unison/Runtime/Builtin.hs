@@ -1381,6 +1381,14 @@ declareForeigns = do
   declareForeign Untracked 1 PrimitiveArray_Bits_fromList
   declareForeign Untracked 1 PrimitiveArray_toList
   declareForeign Untracked 1 PrimitiveArray_size
+  declareForeign Untracked 1 PrimitiveArray_Floats_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64be
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64le
+  declareForeign Untracked 1 Bytes_fromNats64be
+  declareForeign Untracked 1 Bytes_fromNats64le
   declareForeign Untracked 2 PrimitiveArray_read
   declareForeign Untracked 7 MutablePrimitiveArray_compress
   declareForeign Untracked 1 Loop_scalar

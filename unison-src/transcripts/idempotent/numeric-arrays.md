@@ -716,6 +716,98 @@ bitsWritten k = Scope.run do
            Right 2760450
 ```
 
+## Casts and bytes
+
+`Floats.toRepresentation` and the rest give an array's words as another kind (the bits of
+each `Float`, `Int` or `Nat`), as `Float.toRepresentation` does for one; a copy, since an
+array's kind is in its header. `Nats.fromBytes64be` and `le` read 8 bytes to a `Nat`, the
+most significant first or last, as `Bytes.decodeNat64be` does, and fail on a length that
+isn't a multiple of 8; `Bytes.fromNats64be` and `le` go back.
+
+``` unison
+fs2 = PrimitiveArray.Floats.fromList [1.0, -2.5, 0.0]
+is2 = PrimitiveArray.Ints.fromList [+1, -1]
+raw = Bytes.fromList [0, 0, 0, 0, 0, 0, 1, 2, 255, 0, 0, 0, 0, 0, 0, 0]
+
+> PrimitiveArray.Floats.toRepresentation fs2
+> PrimitiveArray.toList (PrimitiveArray.Floats.toRepresentation fs2) Universal.== [Float.toRepresentation 1.0, Float.toRepresentation -2.5, Float.toRepresentation 0.0]
+> PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
+> PrimitiveArray.Ints.toRepresentation is2
+> PrimitiveArray.Ints.fromRepresentation (PrimitiveArray.Ints.toRepresentation is2) Universal.== is2
+> try do PrimitiveArray.Nats.fromBytes64be raw
+> try do PrimitiveArray.Nats.fromBytes64le raw
+> try do Bytes.fromNats64be (PrimitiveArray.Nats.fromBytes64be raw) Universal.== raw
+> try do Bytes.fromNats64le (PrimitiveArray.Nats.fromBytes64le raw) Universal.== raw
+> Bytes.fromNats64be (PrimitiveArray.Nats.fromList [258, 7]) Universal.== (Bytes.encodeNat64be 258 Bytes.++ Bytes.encodeNat64be 7)
+> Bytes.fromNats64le (PrimitiveArray.Nats.fromList [258, 7]) Universal.== (Bytes.encodeNat64le 258 Bytes.++ Bytes.encodeNat64le 7)
+> try do PrimitiveArray.Nats.fromBytes64be (Bytes.fromList [1, 2, 3])
+> try do PrimitiveArray.Nats.fromBytes64le Bytes.empty
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + fs2 : PrimitiveArray Float
+  + is2 : PrimitiveArray Int
+  + raw : Bytes
+
+  Run `update` to apply these changes to your codebase.
+
+    5 | > PrimitiveArray.Floats.toRepresentation fs2
+          ⧩
+          Nats.fromList
+            [4607182418800017408, 13836183955189006336, 0]
+
+    6 | > PrimitiveArray.toList (PrimitiveArray.Floats.toRepresentation fs2) Universal.== [Float.toRepresentation 1.0, Float.toRepresentation -2.5, Float.toRepresentation 0.0]
+          ⧩
+          true
+
+    7 | > PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
+          ⧩
+          true
+
+    8 | > PrimitiveArray.Ints.toRepresentation is2
+          ⧩
+          Nats.fromList [1, 18446744073709551615]
+
+    9 | > PrimitiveArray.Ints.fromRepresentation (PrimitiveArray.Ints.toRepresentation is2) Universal.== is2
+          ⧩
+          true
+
+    10 | > try do PrimitiveArray.Nats.fromBytes64be raw
+           ⧩
+           Right (Nats.fromList [258, 18374686479671623680])
+
+    11 | > try do PrimitiveArray.Nats.fromBytes64le raw
+           ⧩
+           Right (Nats.fromList [144396663052566528, 255])
+
+    12 | > try do Bytes.fromNats64be (PrimitiveArray.Nats.fromBytes64be raw) Universal.== raw
+           ⧩
+           Right true
+
+    13 | > try do Bytes.fromNats64le (PrimitiveArray.Nats.fromBytes64le raw) Universal.== raw
+           ⧩
+           Right true
+
+    14 | > Bytes.fromNats64be (PrimitiveArray.Nats.fromList [258, 7]) Universal.== (Bytes.encodeNat64be 258 Bytes.++ Bytes.encodeNat64be 7)
+           ⧩
+           true
+
+    15 | > Bytes.fromNats64le (PrimitiveArray.Nats.fromList [258, 7]) Universal.== (Bytes.encodeNat64le 258 Bytes.++ Bytes.encodeNat64le 7)
+           ⧩
+           true
+
+    16 | > try do PrimitiveArray.Nats.fromBytes64be (Bytes.fromList [1, 2, 3])
+           ⧩
+           Left
+             "PrimitiveArray.Nats.fromBytes64be: the length isn't a multiple of 8"
+
+    17 | > try do PrimitiveArray.Nats.fromBytes64le Bytes.empty
+           ⧩
+           Right (Nats.fromList [])
+```
+
 ## Float.mulAdd
 
 `Float.mulAdd a b c` is `a * b + c` with one rounding.

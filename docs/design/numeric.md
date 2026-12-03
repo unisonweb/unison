@@ -62,6 +62,18 @@ MPA.unsafeThaw   : PrimitiveArray a ->{g} MPA g a      -- shares
 -- how many bits are true in mask[mOff], ..., mask[mOff + len - 1]
 MPA.Bits.count : MPA g Boolean -> Nat -> Nat ->{g, Exception} Nat
                  -- mask mOff len
+
+-- an array's words as another kind (a copy: the kind is in the header)
+PrimitiveArray.Floats.toRepresentation   : PrimitiveArray Float -> PrimitiveArray Nat
+PrimitiveArray.Floats.fromRepresentation : PrimitiveArray Nat -> PrimitiveArray Float
+PrimitiveArray.Ints.toRepresentation     : PrimitiveArray Int -> PrimitiveArray Nat
+PrimitiveArray.Ints.fromRepresentation   : PrimitiveArray Nat -> PrimitiveArray Int
+
+-- 8 bytes to a Nat, most significant first (be) or last (le); the length a multiple of 8
+PrimitiveArray.Nats.fromBytes64be : Bytes ->{Exception} PrimitiveArray Nat
+PrimitiveArray.Nats.fromBytes64le : Bytes ->{Exception} PrimitiveArray Nat
+Bytes.fromNats64be                : PrimitiveArray Nat -> Bytes
+Bytes.fromNats64le                : PrimitiveArray Nat -> Bytes
 ```
 
 - **Only the four constructors create an array,** so the element type is always a primitive.

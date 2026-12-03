@@ -1269,6 +1269,12 @@ first every arm is computed. The basis changes only by `somes`.
    named as `Bytes.decodeNat64be` is. Narrower widths, which widen each element, when a use
    wants them.
 
+   **Built** (2026-12-03), with one change: an array's kind is in its header, so a cast
+   can't share the buffer, and is a copy of the words under a new header (`P.recast`, a
+   `memcpy`). `fromBytes64be`/`le` copy the bytes in and swap each word where the byte order
+   isn't the host's; `Bytes.fromNats64be`/`le` the reverse. Tested in `numeric-arrays`
+   (Casts and bytes).
+
 ## Testing summary
 
 | Path | Checked against |

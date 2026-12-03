@@ -502,6 +502,14 @@ data ForeignFunc
   | PrimitiveArray_Bits_fromList
   | PrimitiveArray_toList
   | PrimitiveArray_size
+  | PrimitiveArray_Floats_toRepresentation
+  | PrimitiveArray_Floats_fromRepresentation
+  | PrimitiveArray_Ints_toRepresentation
+  | PrimitiveArray_Ints_fromRepresentation
+  | PrimitiveArray_Nats_fromBytes64be
+  | PrimitiveArray_Nats_fromBytes64le
+  | Bytes_fromNats64be
+  | Bytes_fromNats64le
   | PrimitiveArray_read
   | MutablePrimitiveArray_internal_read
   | MutablePrimitiveArray_internal_write
@@ -988,6 +996,14 @@ foreignFuncBuiltinName = \case
   PrimitiveArray_Bits_fromList -> "PrimitiveArray.Bits.fromList"
   PrimitiveArray_toList -> "PrimitiveArray.toList"
   PrimitiveArray_size -> "PrimitiveArray.size"
+  PrimitiveArray_Floats_toRepresentation -> "PrimitiveArray.Floats.toRepresentation"
+  PrimitiveArray_Floats_fromRepresentation -> "PrimitiveArray.Floats.fromRepresentation"
+  PrimitiveArray_Ints_toRepresentation -> "PrimitiveArray.Ints.toRepresentation"
+  PrimitiveArray_Ints_fromRepresentation -> "PrimitiveArray.Ints.fromRepresentation"
+  PrimitiveArray_Nats_fromBytes64be -> "PrimitiveArray.Nats.fromBytes64be"
+  PrimitiveArray_Nats_fromBytes64le -> "PrimitiveArray.Nats.fromBytes64le"
+  Bytes_fromNats64be -> "Bytes.fromNats64be"
+  Bytes_fromNats64le -> "Bytes.fromNats64le"
   PrimitiveArray_read -> "PrimitiveArray.read"
   MutablePrimitiveArray_internal_read -> "MutablePrimitiveArray.internal.read"
   MutablePrimitiveArray_internal_write -> "MutablePrimitiveArray.internal.write"

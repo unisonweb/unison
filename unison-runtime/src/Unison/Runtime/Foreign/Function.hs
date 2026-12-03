@@ -1296,6 +1296,14 @@ foreignCallHelper = \case
   PrimitiveArray_Bits_fromList -> mkForeign $ primFromList P.Bits
   PrimitiveArray_toList -> mkForeign $ \(a :: P.PrimArr) -> pure (Sq.fromList (primArrVals a))
   PrimitiveArray_size -> mkForeign $ \(a :: P.PrimArr) -> pure (fromIntegral @Int @Word64 (P.isize a))
+  PrimitiveArray_Floats_toRepresentation -> mkForeign $ P.recast P.Nats
+  PrimitiveArray_Floats_fromRepresentation -> mkForeign $ P.recast P.Floats
+  PrimitiveArray_Ints_toRepresentation -> mkForeign $ P.recast P.Nats
+  PrimitiveArray_Ints_fromRepresentation -> mkForeign $ P.recast P.Ints
+  PrimitiveArray_Nats_fromBytes64be -> mkForeignExn $ wordsOfBytes "PrimitiveArray.Nats.fromBytes64be" True
+  PrimitiveArray_Nats_fromBytes64le -> mkForeignExn $ wordsOfBytes "PrimitiveArray.Nats.fromBytes64le" False
+  Bytes_fromNats64be -> mkForeign $ fmap Bytes.fromByteString . P.toWordBytes True
+  Bytes_fromNats64le -> mkForeign $ fmap Bytes.fromByteString . P.toWordBytes False
   PrimitiveArray_read -> mkForeignExn $ \(a :: P.PrimArr, i :: Word64) ->
     checkBounds "PrimitiveArray.read" (P.isize a) i $
       Right <$> (P.unsafeThaw a >>= \m -> primRead m (fromIntegral i))
@@ -3660,6 +3668,14 @@ primRead a i =
     P.Nats -> NatVal <$> P.readWord a i
     P.Bits -> BoolVal <$> P.readBit a i
 {-# INLINE primRead #-}
+
+-- | Nats from bytes, 8 to each; a failure for a length that isn't a
+-- multiple of 8.
+wordsOfBytes :: Text -> Bool -> Bytes.Bytes -> IO (Either Failure P.PrimArr)
+wordsOfBytes name big b =
+  P.fromWordBytes big (Bytes.toByteString b) <&> \case
+    Just a -> Right a
+    Nothing -> Left (F.Failure Ty.arrayFailureRef (name <> ": the length isn't a multiple of 8") (natValue (fromIntegral (Bytes.size b))))
 
 primFromList :: P.Kind -> USeq -> IO P.PrimArr
 primFromList k vs = do
