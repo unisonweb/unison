@@ -96,6 +96,19 @@ orBug f = handle f() with cases
   { a } -> a
   { Exception.raise e -> _ } -> bug e
 
+-- The same slots, computed once: each level's slots go into an array, and the segment
+-- reads them back. For an operation that examines a level more than once.
+Seg.materialize : Seg a -> Seg a
+Seg.materialize s =
+  n = Seg.size s
+  arr = data.Array.fromList (Seg.toList s)
+  Seg n (i -> if Nat.lt i n then orBug do data.Array.read arr i else None)
+
+Loop.materialize : Loop d a -> Loop d a
+Loop.materialize = cases
+  Loop.Scalar o -> Loop.Scalar o
+  Loop.More p   -> Loop.More (Loop.materialize (Loop.mapSlots (Optional.map Seg.materialize) p))
+
 rangeSeg : Nat -> Seg Nat
 rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
 
@@ -120,13 +133,17 @@ Loop.filter keep = Loop.mapSlots (Optional.filter keep)
 
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f a b =
-  if Loop.sameShape a b then Loop.zipSlots (Optional.map2 f) a b
+  -- the shapes are compared, then the slots zipped: each side's levels are read twice
+  a' = Loop.materialize a
+  b' = Loop.materialize b
+  if Loop.sameShape a' b' then Loop.zipSlots (Optional.map2 f) a' b'
   else loopFailure "zipWith: different spaces"
 
 -- Each child slot gets its parent's slot; a hole where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
-Loop.broadcast a c =
-  segs = Loop.parent c
+Loop.broadcast a0 c =
+  a = Loop.materialize a0
+  segs = Loop.parent (Loop.materialize c)
   if Loop.sameShape a segs then
     spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
     Loop.More (Loop.zipSlots spread a segs)
@@ -163,7 +180,9 @@ Loop.index = Loop.mapSegments (cases Seg n _ -> Seg n (i -> Some i))
 Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a -> Seg a
-  scanSeg s =
+  scanSeg s0 =
+    -- the segment is read for the sums and again for its holes
+    s = Seg.materialize s0
     sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
     match s with
       Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
@@ -586,6 +605,11 @@ test.nested =
   js = Loop.expand (fromList [2, 1])
   ks = Loop.expand (Loop.map Nat.increment js)
   toSlots (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) ks))
+-- the same slots, holes and parent holes included
+test.materialize =
+  l = Loop.expand (Loop.filter (k -> Nat.neq k 3) (fromList [1, 0, 3, 2]))
+  m = Loop.materialize (Loop.filter (x -> Nat.neq x 1) l)
+  (toSlots m, Universal.eq (Loop.shape m) (Loop.shape l))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -674,6 +698,8 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some ">a", None, Some ">ab"]
 > test.nested
   -- [Some 1, Some 0]
+> test.materialize
+  -- ([Some 0, Some 0, None], true)
 > test.reduceOrder
   -- true
 > test.scanOrder

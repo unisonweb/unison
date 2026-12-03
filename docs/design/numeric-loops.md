@@ -105,7 +105,9 @@ in for `PrimitiveArray` and its `mutable.Array` for `MutablePrimitiveArray`. Not
 definitions raises: what the runtime raises (loops in different spaces, an index out of
 bounds) is a bug in the program, and here a call to `bug`.
 
-The helpers on slots, used throughout:
+The helpers on slots, used throughout. A segment is a function, so a level that an
+operation examines twice (its shape, then its slots) is computed twice; `materialize`
+computes each level once, into an array, and the operations that look twice use it:
 
 ```unison
 Seg.toList : Seg a -> [Optional a]
@@ -179,6 +181,19 @@ orBug : '{g, Exception} a ->{g} a
 orBug f = handle f() with cases
   { a } -> a
   { Exception.raise e -> _ } -> bug e
+
+-- The same slots, computed once: each level's slots go into an array, and the segment
+-- reads them back. For an operation that examines a level more than once.
+Seg.materialize : Seg a -> Seg a
+Seg.materialize s =
+  n = Seg.size s
+  arr = data.Array.fromList (Seg.toList s)
+  Seg n (i -> if Nat.lt i n then orBug do data.Array.read arr i else None)
+
+Loop.materialize : Loop d a -> Loop d a
+Loop.materialize = cases
+  Loop.Scalar o -> Loop.Scalar o
+  Loop.More p   -> Loop.More (Loop.materialize (Loop.mapSlots (Optional.map Seg.materialize) p))
 ```
 
 **`scalar`** is a loop of one slot, in the scalar space:
@@ -228,7 +243,10 @@ and `Loop.parent` take the other apart with no case for a mismatch:
 ```unison
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f a b =
-  if Loop.sameShape a b then Loop.zipSlots (Optional.map2 f) a b
+  -- the shapes are compared, then the slots zipped: each side's levels are read twice
+  a' = Loop.materialize a
+  b' = Loop.materialize b
+  if Loop.sameShape a' b' then Loop.zipSlots (Optional.map2 f) a' b'
   else loopFailure "zipWith: different spaces"
 ```
 
@@ -239,8 +257,9 @@ zipped:
 ```unison
 -- Each child slot gets its parent's slot; a hole where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
-Loop.broadcast a c =
-  segs = Loop.parent c
+Loop.broadcast a0 c =
+  a = Loop.materialize a0
+  segs = Loop.parent (Loop.materialize c)
   if Loop.sameShape a segs then
     spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
     Loop.More (Loop.zipSlots spread a segs)
@@ -297,7 +316,9 @@ hole a hole:
 Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a -> Seg a
-  scanSeg s =
+  scanSeg s0 =
+    -- the segment is read for the sums and again for its holes
+    s = Seg.materialize s0
     sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
     match s with
       Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
