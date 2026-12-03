@@ -51,8 +51,8 @@ import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.Marshal.Array (pokeArray, withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, ptrToWordPtr)
 import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
-import System.Info (arch)
 import System.IO.Unsafe (unsafePerformIO)
+import System.Info (arch)
 import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
@@ -500,7 +500,7 @@ fuse descs exports
                 DGather a _ x ->
                   loadK 0
                     ++ splat (slot 0) (t "size")
-                    ++ [ "  " ++ t "ok" ++ " = icmp ult " ++ ty ++ " " ++ val x ++ ", " ++ t "size"]
+                    ++ ["  " ++ t "ok" ++ " = icmp ult " ++ ty ++ " " ++ val x ++ ", " ++ t "size"]
                     ++ ( if holes !! x
                            then
                              [ "  " ++ t "live" ++ " = and " ++ mty ++ " " ++ msk x ++ ", " ++ msk x,
@@ -542,7 +542,7 @@ fuse descs exports
                     ++ [ "  " ++ t "b" ++ " = trunc " ++ ty ++ " " ++ t "v" ++ " to " ++ mty,
                          "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0")
                        ]
-                    ++ [ "  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else if vec then "splat (i1 true)" else "true")]
+                    ++ ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ (if holes !! x then msk x else if vec then "splat (i1 true)" else "true")]
                 DSpread Nothing _ ->
                   [ "  " ++ me ++ " = add " ++ ty ++ " " ++ (if vec then "zeroinitializer" else "0") ++ ", " ++ (if vec then "zeroinitializer" else "0"),
                     "  " ++ mm ++ " = and " ++ mty ++ " " ++ (if vec then "zeroinitializer" else "false") ++ ", " ++ (if vec then "zeroinitializer" else "false")

@@ -965,4 +965,3 @@ kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableBy
           CmpU kd _ _ k _ _ | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
           _ -> pure Nothing
       _ -> pure Nothing
-

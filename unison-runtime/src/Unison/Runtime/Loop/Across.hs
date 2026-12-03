@@ -40,10 +40,10 @@ import Data.Primitive.ByteArray (mutableByteArrayContents)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
-import Foreign.Storable (peekElemOff)
-import GHC.ForeignPtr (mallocForeignPtrAlignedBytes)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (ptrToWordPtr)
+import Foreign.Storable (peekElemOff)
+import GHC.ForeignPtr (mallocForeignPtrAlignedBytes)
 import Unison.Runtime.Loop.Fuse (Desc (..), Export (..), Src (..), W (..), maxArrays, storeV)
 import Unison.Runtime.Loop.Nest (Nested (..), budget, runNested)
 import Unison.Runtime.PrimArray (MPrimArr (..))
@@ -173,6 +173,7 @@ data Md = Md {vecM :: Bool, fastM :: Bool, ctl :: String, pre :: String, lane0 :
 -- (eight slots in a row) or of one slot for every parent, where the code
 -- is for one of the two and doesn't ask.
 --
+
 -- | A group of 32 parents' four copies, fast; of eight, fast; of eight,
 -- with gathers; one parent; and the probe's eight.
 mW :: [Md]

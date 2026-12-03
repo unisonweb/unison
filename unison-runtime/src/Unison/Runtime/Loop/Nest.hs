@@ -870,54 +870,54 @@ fuseNested descs exports =
                 pure (vs, sts2)
               stn s' j = r (s' ++ "st" ++ show j)
           finalAcc <- do
-                emit ("br label %" ++ lb "rl")
-                block (lb "rl")
-                emit (r "rc" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "rc1" ++ ", %" ++ lb "rlatch" ++ " ]")
-                forM_ gs \g ->
-                  emit (rg "racc" g ++ " = phi " ++ v8 ++ " [ " ++ rg "zs" g ++ ", %" ++ lb "vpre" ++ " ], [ " ++ rg "racn" g ++ ", %" ++ lb "rlatch" ++ " ]")
-                forM_ scs \j ->
-                  emit (stn "r" j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ lb "vpre" ++ " ], [ " ++ stn "rn" j ++ ", %" ++ lb "rlatch" ++ " ]")
-                emit (r "rn" ++ " = add i64 " ++ r "rc" ++ ", 16")
-                emit (r "rfit" ++ " = icmp ule i64 " ++ r "rn" ++ ", " ++ r "nv")
-                emit ("br i1 " ++ r "rfit" ++ ", label %" ++ lb "rbody" ++ ", label %" ++ lb "d8")
-                block (lb "rbody")
-                (tv, rsts) <- tree "R" (r "rc") 16 0 [(j, stn "r" j) | j <- scs]
-                ra <- apply2 True i ncaps k "Ra" (all' "racc") tv
-                emit ("br label %" ++ lb "rlatch")
-                block (lb "rlatch")
-                forM_ rsts \(j, sn) -> emit (stn "rn" j ++ " = add i64 " ++ sn ++ ", 0")
-                forM_ (zip gs ra) \(g, a) -> emit (rg "racn" g ++ " = add " ++ v8 ++ " " ++ a ++ ", zeroinitializer")
-                emit (r "rc1" ++ " = add i64 " ++ r "rc" ++ ", 16")
-                emit ("br label %" ++ lb "rl")
-                -- what is left, the largest tree first
-                let stage (c, accs, sts) m = do
-                      let tag = "D" ++ show (m :: Int)
-                          dl s' = lb ("d" ++ show m ++ s')
-                          dr s' = r ("d" ++ show m ++ s')
-                      block (lb ("d" ++ show m))
-                      emit (dr "n" ++ " = add i64 " ++ c ++ ", " ++ show m)
-                      emit (dr "fit" ++ " = icmp ule i64 " ++ dr "n" ++ ", " ++ r "nv")
-                      emit ("br i1 " ++ dr "fit" ++ ", label %" ++ dl "b" ++ ", label %" ++ dl "x")
-                      block (dl "b")
-                      (tv', sts') <- tree tag c m 0 sts
-                      da <- apply2 True i ncaps k (tag ++ "a") accs tv'
-                      emit ("br label %" ++ dl "l")
-                      block (dl "l")
-                      emit ("br label %" ++ dl "x")
-                      block (dl "x")
-                      emit (dr "c" ++ " = phi i64 [ " ++ c ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ dr "n" ++ ", %" ++ dl "l" ++ " ]")
-                      outs <- forM (zip3 gs accs da) \(g, a0, a1) -> do
-                        let o = r ("d" ++ show m ++ "acc" ++ show g)
-                        emit (o ++ " = phi " ++ v8 ++ " [ " ++ a0 ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ a1 ++ ", %" ++ dl "l" ++ " ]")
-                        pure o
-                      souts <- forM (zip sts sts') \((j, s0'), (_, s1')) -> do
-                        let o = stn ("d" ++ show m) j
-                        emit (o ++ " = phi i64 [ " ++ s0' ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ s1' ++ ", %" ++ dl "l" ++ " ]")
-                        pure (j, o)
-                      emit ("br label %" ++ (if m == 1 then lb "comb" else lb ("d" ++ show (m `div` 2))))
-                      pure (dr "c", outs, souts)
-                (_, accs, fsts) <- foldlM' stage (r "rc", all' "racc", [(j, stn "r" j) | j <- scs]) [8, 4, 2, 1]
-                pure (accs, fsts)
+            emit ("br label %" ++ lb "rl")
+            block (lb "rl")
+            emit (r "rc" ++ " = phi i64 [ 0, %" ++ lb "vpre" ++ " ], [ " ++ r "rc1" ++ ", %" ++ lb "rlatch" ++ " ]")
+            forM_ gs \g ->
+              emit (rg "racc" g ++ " = phi " ++ v8 ++ " [ " ++ rg "zs" g ++ ", %" ++ lb "vpre" ++ " ], [ " ++ rg "racn" g ++ ", %" ++ lb "rlatch" ++ " ]")
+            forM_ scs \j ->
+              emit (stn "r" j ++ " = phi i64 [ " ++ kw j 0 ++ ", %" ++ lb "vpre" ++ " ], [ " ++ stn "rn" j ++ ", %" ++ lb "rlatch" ++ " ]")
+            emit (r "rn" ++ " = add i64 " ++ r "rc" ++ ", 16")
+            emit (r "rfit" ++ " = icmp ule i64 " ++ r "rn" ++ ", " ++ r "nv")
+            emit ("br i1 " ++ r "rfit" ++ ", label %" ++ lb "rbody" ++ ", label %" ++ lb "d8")
+            block (lb "rbody")
+            (tv, rsts) <- tree "R" (r "rc") 16 0 [(j, stn "r" j) | j <- scs]
+            ra <- apply2 True i ncaps k "Ra" (all' "racc") tv
+            emit ("br label %" ++ lb "rlatch")
+            block (lb "rlatch")
+            forM_ rsts \(j, sn) -> emit (stn "rn" j ++ " = add i64 " ++ sn ++ ", 0")
+            forM_ (zip gs ra) \(g, a) -> emit (rg "racn" g ++ " = add " ++ v8 ++ " " ++ a ++ ", zeroinitializer")
+            emit (r "rc1" ++ " = add i64 " ++ r "rc" ++ ", 16")
+            emit ("br label %" ++ lb "rl")
+            -- what is left, the largest tree first
+            let stage (c, accs, sts) m = do
+                  let tag = "D" ++ show (m :: Int)
+                      dl s' = lb ("d" ++ show m ++ s')
+                      dr s' = r ("d" ++ show m ++ s')
+                  block (lb ("d" ++ show m))
+                  emit (dr "n" ++ " = add i64 " ++ c ++ ", " ++ show m)
+                  emit (dr "fit" ++ " = icmp ule i64 " ++ dr "n" ++ ", " ++ r "nv")
+                  emit ("br i1 " ++ dr "fit" ++ ", label %" ++ dl "b" ++ ", label %" ++ dl "x")
+                  block (dl "b")
+                  (tv', sts') <- tree tag c m 0 sts
+                  da <- apply2 True i ncaps k (tag ++ "a") accs tv'
+                  emit ("br label %" ++ dl "l")
+                  block (dl "l")
+                  emit ("br label %" ++ dl "x")
+                  block (dl "x")
+                  emit (dr "c" ++ " = phi i64 [ " ++ c ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ dr "n" ++ ", %" ++ dl "l" ++ " ]")
+                  outs <- forM (zip3 gs accs da) \(g, a0, a1) -> do
+                    let o = r ("d" ++ show m ++ "acc" ++ show g)
+                    emit (o ++ " = phi " ++ v8 ++ " [ " ++ a0 ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ a1 ++ ", %" ++ dl "l" ++ " ]")
+                    pure o
+                  souts <- forM (zip sts sts') \((j, s0'), (_, s1')) -> do
+                    let o = stn ("d" ++ show m) j
+                    emit (o ++ " = phi i64 [ " ++ s0' ++ ", %" ++ lb ("d" ++ show m) ++ " ], [ " ++ s1' ++ ", %" ++ dl "l" ++ " ]")
+                    pure (j, o)
+                  emit ("br label %" ++ (if m == 1 then lb "comb" else lb ("d" ++ show (m `div` 2))))
+                  pure (dr "c", outs, souts)
+            (_, accs, fsts) <- foldlM' stage (r "rc", all' "racc", [(j, stn "r" j) | j <- scs]) [8, 4, 2, 1]
+            pure (accs, fsts)
           -- the lanes
           block (lb "comb")
           forM_ gs \g -> forM_ [0 .. 7 :: Int] \l ->
@@ -1001,7 +1001,14 @@ fuseNested descs exports =
           block (lb "flatch")
           forM_ (zip gs vs) \(g, v) ->
             emit
-              ( r ("b" ++ show g) ++ " = phi " ++ ty g ++ " [ " ++ v ++ ", %" ++ stepEnd ++ " ]"
+              ( r ("b" ++ show g)
+                  ++ " = phi "
+                  ++ ty g
+                  ++ " [ "
+                  ++ v
+                  ++ ", %"
+                  ++ stepEnd
+                  ++ " ]"
                   ++ (if null holey then "" else ", [ " ++ acc g ++ ", %" ++ bodyEnd ++ " ]")
               )
           emit (r "j1" ++ " = add i64 " ++ r "j" ++ ", 1")

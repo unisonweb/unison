@@ -1,9 +1,9 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnliftedFFITypes #-}
+{-# LANGUAGE ViewPatterns #-}
 
 -- | Compiled lambdas (numeric.md, "Compiling lambdas"): a function given to
 -- a numeric array operation whose body is a straight line of numeric
@@ -75,22 +75,20 @@ module Unison.Runtime.PrimArray.Lambda
   )
 where
 
+import Control.Monad (foldM)
+import Data.Functor ((<&>))
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, mapAccumL)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import Foreign.C.String (CString, peekCString)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Control.Monad (foldM)
-import Data.Functor ((<&>))
-import Data.IntMap.Strict qualified as IM
-import Unison.Runtime.TypeTags qualified as TT
-import Unison.Util.EnumContainers (mapToList)
-import Data.Map.Strict qualified as Map
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
 import Foreign.Marshal.Array (pokeArray, withArray)
@@ -106,17 +104,16 @@ import Unison.Runtime.MCode
     CombIx,
     GBranch (..),
     GComb (Comb),
-    RComb (..),
-    GRef (..),
     GCombInfo (..),
     GInstr (..),
+    GRef (..),
     GSection (..),
     MLit (..),
     Prim1 (..),
     Prim2 (..),
+    RComb (..),
   )
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
-import Unison.Runtime.Wide (wideWidth)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedLoop)
@@ -137,6 +134,9 @@ import Unison.Runtime.PrimArray.Kernels
     unary,
   )
 import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.TypeTags qualified as TT
+import Unison.Runtime.Wide (wideWidth)
+import Unison.Util.EnumContainers (mapToList)
 
 -- * Plans
 
@@ -668,9 +668,10 @@ bodyD depth stk acc = \case
       o : _ | i >= 0 -> Just o
       _ -> Nothing
     at = atM
-    atW i = atM i >>= \case
-      SW o -> Just o
-      _ -> Nothing
+    atW i =
+      atM i >>= \case
+        SW o -> Just o
+        _ -> Nothing
     num = \case
       Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
       _ -> Nothing
@@ -824,15 +825,17 @@ foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
         -- t, when the steps it needs and the carried ones are all the plan
         tOf :: Int -> Opnd -> IO (Maybe CarriedT)
         tOf ncarried o = case free o of
-          Just need | IM.size need + ncarried == nsteps, tyIn ss o == TWord -> case o of
-            OConst c -> pure (Just (TConst c))
-            OArg i
-              | i < nc -> pure (Just (TConst (ws !! i)))
-              | otherwise -> pure (Just (TElem (i - nc - k)))
-            OStep _ -> do
-              let p = pruned (Plan ss o TWord)
-              prog <- encodeProg p
-              pure (Just (TPlan (Lam p prog ws (planInfo p))))
+          Just need
+            | IM.size need + ncarried == nsteps,
+              tyIn ss o == TWord -> case o of
+                OConst c -> pure (Just (TConst c))
+                OArg i
+                  | i < nc -> pure (Just (TConst (ws !! i)))
+                  | otherwise -> pure (Just (TElem (i - nc - k)))
+                OStep _ -> do
+                  let p = pruned (Plan ss o TWord)
+                  prog <- encodeProg p
+                  pure (Just (TPlan (Lam p prog ws (planInfo p))))
           _ -> pure Nothing
         same a b = case (a, b) of
           (OArg x, OArg y) -> x == y
@@ -871,9 +874,28 @@ foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
         -- the operations plan.c has serial loops for
         serialOp op =
           fst (stepOp op)
-            `elem` [ "add_f64", "sub_f64", "mul_f64", "div_f64", "min_f64", "max_f64", "pow_f64", "logbase_f64",
-                     "add_u64", "sub_u64", "mul_u64", "drop_u64", "and_u64", "or_u64", "xor_u64",
-                     "div_u64", "mod_u64", "div_i64", "mod_i64", "shl_u64", "shr_u64", "shr_i64"
+            `elem` [ "add_f64",
+                     "sub_f64",
+                     "mul_f64",
+                     "div_f64",
+                     "min_f64",
+                     "max_f64",
+                     "pow_f64",
+                     "logbase_f64",
+                     "add_u64",
+                     "sub_u64",
+                     "mul_u64",
+                     "drop_u64",
+                     "and_u64",
+                     "or_u64",
+                     "xor_u64",
+                     "div_u64",
+                     "mod_u64",
+                     "div_i64",
+                     "mod_i64",
+                     "shl_u64",
+                     "shr_u64",
+                     "shr_i64"
                    ]
         -- step m as acc * c: mul's kernel and name, whether acc is first, c
         mulOf m = case stepAt m of
@@ -1001,11 +1023,15 @@ scratchPool = unsafePerformIO (newIORef IM.empty)
 
 takeScratch :: Int -> IO (ForeignPtr ())
 takeScratch k =
-  atomicModifyIORef' scratchPool (\m -> case IM.lookup k m of
-    Just (s : rest) -> (IM.insert k rest m, Just s)
-    _ -> (m, Nothing)) >>= \case
-    Just s -> pure s
-    Nothing -> newForeignPtr p_plan_scratch_free =<< c_plan_scratch (fromIntegral k)
+  atomicModifyIORef'
+    scratchPool
+    ( \m -> case IM.lookup k m of
+        Just (s : rest) -> (IM.insert k rest m, Just s)
+        _ -> (m, Nothing)
+    )
+    >>= \case
+      Just s -> pure s
+      Nothing -> newForeignPtr p_plan_scratch_free =<< c_plan_scratch (fromIntegral k)
 
 putScratch :: Int -> ForeignPtr () -> IO ()
 putScratch k s = do
@@ -1095,9 +1121,9 @@ runEncoded :: Ptr Int64 -> Ptr () -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
 runEncoded prog sc args dst@(MPrimArr (MutableByteArray d)) dOff n = do
   -- (a number's place in the list holds the destination, unused)
   P.ArrList arrs <- P.arrList dst [case a of AVec x _ -> x; AScalar _ -> dst | a <- args]
-  withArray [case a of AVec _ o -> i64 o; AScalar _ -> 0 | a <- args] \offs ->
-    withArray [case a of AVec _ _ -> 0; AScalar w -> w | a <- args] \ws ->
-      withArray [case a of AVec _ _ -> 1; AScalar _ -> 0 | a <- args] \isvec ->
+  withArray [case a of { AVec _ o -> i64 o; AScalar _ -> 0 } | a <- args] \offs ->
+    withArray [case a of { AVec _ _ -> 0; AScalar w -> w } | a <- args] \ws ->
+      withArray [case a of { AVec _ _ -> 1; AScalar _ -> 0 } | a <- args] \isvec ->
         fromIntegral <$> c_run_plan_list prog sc d (i64 dOff) arrs offs ws isvec (i64 (length args)) (i64 n)
 
 i64 :: Int -> Int64
@@ -1797,14 +1823,14 @@ lambdaMap f dst d src s n =
 -- passes over blocks of outputs. How many outputs were written.
 convolveWith :: Plan -> Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int
 convolveWith p zu dst d kern ko kl x xo n =
-          loopFor Convolve p >>= \case
-            Just (f, ws)
-              | MPrimArr (MutableByteArray dd) <- dst,
-                MPrimArr (MutableByteArray kk) <- kern,
-                MPrimArr (MutableByteArray xx) <- x ->
-                  withArray (ws ++ [0]) $ \kp ->
-                    fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
-            _ -> convolveBlocks
+  loopFor Convolve p >>= \case
+    Just (f, ws)
+      | MPrimArr (MutableByteArray dd) <- dst,
+        MPrimArr (MutableByteArray kk) <- kern,
+        MPrimArr (MutableByteArray xx) <- x ->
+          withArray (ws ++ [0]) $ \kp ->
+            fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
+    _ -> convolveBlocks
   where
     convolveBlocks = withArray (encode p) $ \prog -> do
       let Plan ss _ _ = p
@@ -1902,4 +1928,3 @@ lambdaFilter p dst d src s n = do
         then pure Nothing
         else Just <$> compressWords dst d mask 0 src s n
     Nothing -> pure Nothing
-

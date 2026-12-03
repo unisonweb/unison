@@ -30,6 +30,7 @@ import Control.Exception (throwIO)
 import Control.Monad (forM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..))
+import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
@@ -40,18 +41,17 @@ import Data.Word (Word64)
 import Foreign.Ptr (FunPtr, ptrToWordPtr)
 import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.Blocks qualified as Blocks
+import Unison.Runtime.Loop.Across (runAcross)
 import Unison.Runtime.Loop.Blocks (Recipe (..))
+import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Fuse (Src (..), bindFused, runFused)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.Across (runAcross)
 import Unison.Runtime.Loop.Nest (bindNested, runNested)
 import Unison.Runtime.MCode (CombIx, GCombInfo (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (compressWords)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unitClosure, pattern BoxedVal, pattern NatVal, pattern PAp, pattern UnboxedTypeTag)
-import Data.Functor ((<&>))
 
 data Setting = Off | On | Verify
   deriving (Eq)
@@ -397,15 +397,16 @@ run e root (Bound n arrays table) = do
             Nothing -> Blocks.copyWords dst o stage 0 n
             Just sm -> Blocks.maskedCopy dst o stage sm n
           pure (Just (Value (NatVal (fromIntegral n))))
-    (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, _)]) | rounds ->
-      -- (the accumulators are filled before the first block)
-      Blocks.reduceRoundsOver f (fromIntegral zu) accs >>= \case
-        Nothing -> pure Nothing
-        Just (step, end, release) -> do
-          ok <- blocks (\_ done -> step v done) 0
-          w <- if ok then end else pure Nothing
-          release
-          pure ((`value` ztag) <$> w)
+    (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, _)])
+      | rounds ->
+          -- (the accumulators are filled before the first block)
+          Blocks.reduceRoundsOver f (fromIntegral zu) accs >>= \case
+            Nothing -> pure Nothing
+            Just (step, end, release) -> do
+              ok <- blocks (\_ done -> step v done) 0
+              w <- if ok then end else pure Nothing
+              release
+              pure ((`value` ztag) <$> w)
     (Reduce (Val zu ztag@(UnboxedTypeTag _)) f _, [(v, mk)]) ->
       Blocks.reduceOver f (fromIntegral zu) blk >>= \case
         Nothing -> pure Nothing
@@ -496,13 +497,13 @@ store root rc
                             -- the first run's)
                             rcEither rc
                               || eFun e0 == rcFun rc
-                              && eDirect e0 == rcDirect rc
-                              && eMasks e0 == rcMasks rc
-                              && length arrays == length (rcArrays rc)
-                              && and (zipWith P.sameMPrimArr arrays (rcArrays rc))
-                              && and (zipWith P.sameMPrimArr arrays' (rcArrays rc))
-                              && known table == known (rcValues rc)
-                              && known table' == known (rcValues rc)
+                                && eDirect e0 == rcDirect rc
+                                && eMasks e0 == rcMasks rc
+                                && length arrays == length (rcArrays rc)
+                                && and (zipWith P.sameMPrimArr arrays (rcArrays rc))
+                                && and (zipWith P.sameMPrimArr arrays' (rcArrays rc))
+                                && known table == known (rcValues rc)
+                                && known table' == known (rcValues rc)
                           Nothing -> False
                         known ws = [w | (s, w) <- zip (rcTable rc) ws, not (scratchy s)]
                     unless same (mismatch "the cache's loop differs from the analysis's")

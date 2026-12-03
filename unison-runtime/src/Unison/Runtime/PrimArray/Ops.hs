@@ -377,4 +377,3 @@ foreign import ccall unsafe "unison_numeric_search"
 -- | 0, 1, ..., n - 1
 upTo :: Word64 -> [Word64]
 upTo n = if n == 0 then [] else [0 .. n - 1]
-
