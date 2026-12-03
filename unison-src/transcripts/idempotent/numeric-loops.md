@@ -3021,16 +3021,184 @@ short n = match try do Scope.run do
 
 ## Against the reference implementation
 
-The reference implementation (`docs/design/numeric-loops.u`) itself, under `ref`, loaded from
-`numeric-loops-reference.u`: its basis, as written there, with `MutablePrimitiveArray` in place
-of base's boxed arrays and the few list functions it takes from base defined there. A loop
-is a thunk of its slots, each segment a function from an index to a value or a hole, so it is
-as plain as a definition can be and nothing like the runtime.
+The reference implementation itself, `docs/design/numeric-loops.u`, loaded as it is. It is
+written against base, so it gets a branch of its own, with base's few names it uses defined
+there, and comes into this one as `lib.ref`. A loop there is a thunk of its slots, each segment
+a function from an index to a value or a hole, so it is as plain as a definition can be and
+nothing like the runtime. (Loading it also runs its examples.)
 
 ``` ucm :hide
-scratch/main> load unison-src/transcripts/idempotent/numeric-loops-reference.u
+scratch/ref> builtins.mergeio lib.builtins
 
-scratch/main> update
+scratch/ref> alias.type lib.builtins.MutableArray mutable.Array
+
+scratch/ref> alias.type lib.builtins.ImmutableArray data.Array
+
+scratch/ref> alias.term lib.builtins.MutableArray.read mutable.Array.read
+
+scratch/ref> alias.term lib.builtins.MutableArray.write mutable.Array.write
+
+scratch/ref> alias.term lib.builtins.MutableArray.size mutable.Array.size
+
+scratch/ref> alias.term lib.builtins.ImmutableArray.read data.Array.read
+
+scratch/ref> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
+```
+
+``` unison :hide
+unique type Generic =
+
+Generic.failure : Text -> a -> Failure
+Generic.failure msg a = Failure (typeLink Generic) msg (Any a)
+
+catch : '{g, Exception} a ->{g} Either Failure a
+catch f = handle f() with cases
+  { a } -> Right a
+  { Exception.raise e -> _ } -> Left e
+
+(Nat.-) : Nat -> Nat -> Nat
+(Nat.-) a b = Nat.drop a b
+
+(Nat.==) : Nat -> Nat -> Boolean
+(Nat.==) a b = Nat.eq a b
+
+(Nat.<=) : Nat -> Nat -> Boolean
+(Nat.<=) a b = Nat.lteq a b
+
+(Nat.>=) : Nat -> Nat -> Boolean
+(Nat.>=) a b = Nat.gteq a b
+
+Nat.neq : Nat -> Nat -> Boolean
+Nat.neq a b = not (Nat.eq a b)
+
+Text.neq : Text -> Text -> Boolean
+Text.neq a b = not (Text.eq a b)
+
+Universal.eq : a -> a -> Boolean
+Universal.eq a b = a Universal.== b
+
+Tuple.pair : a -> b -> (a, b)
+Tuple.pair a b = (a, b)
+
+at1 : (a, b) -> a
+at1 = cases (a, _) -> a
+
+at2 : (a, b) -> b
+at2 = cases (_, b) -> b
+
+Either.isLeft : Either a b -> Boolean
+Either.isLeft = cases
+  Left _ -> true
+  Right _ -> false
+
+Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
+Optional.map f = cases
+  Some a -> Some (f a)
+  None -> None
+
+Optional.map2 : (a ->{g} b ->{g} c) -> Optional a -> Optional b ->{g} Optional c
+Optional.map2 f a b = match (a, b) with
+  (Some x, Some y) -> Some (f x y)
+  _ -> None
+
+Optional.filter : (a ->{g} Boolean) -> Optional a ->{g} Optional a
+Optional.filter p = cases
+  Some x | p x -> Some x
+  _ -> None
+
+Optional.flatten : Optional (Optional a) -> Optional a
+Optional.flatten = cases
+  Some o -> o
+  None -> None
+
+Optional.getOrElse : a -> Optional a -> a
+Optional.getOrElse z = cases
+  Some x -> x
+  None -> z
+
+List.foldLeft : (b -> a ->{g} b) -> b -> [a] ->{g} b
+List.foldLeft f z xs =
+  go acc i = match List.at i xs with
+    Some x -> go (f acc x) (Nat.increment i)
+    None -> acc
+  go z 0
+
+List.range : Nat -> Nat -> [Nat]
+List.range lo hi =
+  go acc i = if Nat.lt i hi then go (acc :+ i) (Nat.increment i) else acc
+  go [] lo
+
+List.map : (a ->{g} b) -> [a] ->{g} [b]
+List.map f xs = List.foldLeft (acc x -> acc :+ f x) [] xs
+
+List.flatMap : (a ->{g} [b]) -> [a] ->{g} [b]
+List.flatMap f xs = List.foldLeft (acc x -> acc ++ f x) [] xs
+
+List.all : (a ->{g} Boolean) -> [a] ->{g} Boolean
+List.all p = cases
+  [] -> true
+  x +: rest -> if p x then List.all p rest else false
+
+List.any : (a ->{g} Boolean) -> [a] ->{g} Boolean
+List.any p = cases
+  [] -> false
+  x +: rest -> if p x then true else List.any p rest
+
+List.somes : [Optional a] -> [a]
+List.somes = List.foldLeft (acc -> cases
+  Some x -> acc :+ x
+  None -> acc) []
+
+List.head : [a] -> Optional a
+List.head = List.at 0
+
+List.unsafeAt : Nat -> [a] -> a
+List.unsafeAt i xs = match List.at i xs with
+  Some x -> x
+  None -> bug "List.unsafeAt: out of bounds"
+
+List.slice : Nat -> Nat -> [a] -> [a]
+List.slice lo hi xs = List.take (hi Nat.- lo) (List.drop lo xs)
+
+List.replicate : Nat -> '{g} a ->{g} [a]
+List.replicate n x = List.map (_ -> x()) (List.range 0 n)
+
+List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
+List.zipWith f xs ys =
+  go acc i = match (List.at i xs, List.at i ys) with
+    (Some x, Some y) -> go (acc :+ f x y) (Nat.increment i)
+    _ -> acc
+  go [] 0
+
+type Nonempty a = Nonempty a [a]
+
+Nonempty.tail : Nonempty a -> [a]
+Nonempty.tail = cases Nonempty _ t -> t
+
+List.scanLeft : (b -> a ->{g} b) -> b -> [a] ->{g} Nonempty b
+List.scanLeft f z xs =
+  go acc out = cases
+    [] -> out
+    x +: rest ->
+      acc' = f acc x
+      go acc' (out :+ acc') rest
+  Nonempty z (go z [] xs)
+
+mutable.Array.freeze : mutable.Array g a ->{g} data.Array a
+mutable.Array.freeze a = MutableArray.freeze a 0 (MutableArray.size a)
+
+data.Array.toList : data.Array a ->{Exception} [a]
+data.Array.toList a = List.map (ImmutableArray.read a) (List.range 0 (ImmutableArray.size a))
+```
+
+``` ucm :hide
+scratch/ref> update
+
+scratch/ref> load docs/design/numeric-loops.u
+
+scratch/ref> update
+
+scratch/main> fork /ref: lib.ref
 ```
 
 Random pipelines, each node built twice, by the runtime and by the reference, from the same
@@ -3044,53 +3212,54 @@ zip of two child spaces of different shapes) the other must too.
 
 ``` unison :hide
 -- a node, both ways
-type Both g d = Both (builtin.Loop g d Nat) (ref.Loop g d Nat)
+-- (the reference's arrays are boxed, made in a Scope, hence an ability of its own)
+type Both g h d e = Both (builtin.Loop g d Nat) (ref.Loop h e Nat)
 
-bMap : (Nat -> Nat) -> Both g d -> Both g d
+bMap : (Nat -> Nat) -> Both g h d e -> Both g h d e
 bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
 
-bFilter : (Nat -> Boolean) -> Both g d -> Both g d
+bFilter : (Nat -> Boolean) -> Both g h d e -> Both g h d e
 bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
 
-bZip : (Nat -> Nat -> Nat) -> Both g d -> Both g d -> Both g d
+bZip : (Nat -> Nat -> Nat) -> Both g h d e -> Both g h d e -> Both g h d e
 bZip f a b = match (a, b) with
   (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
 
-bIndex : Both g d -> Both g d
+bIndex : Both g h d e -> Both g h d e
 bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
 
-bScan : Both g d -> Both g d
+bScan : Both g h d e -> Both g h d e
 bScan = cases Both l r -> Both (builtin.Loop.scan 0 (Nat.+) l) (ref.Loop.scan 0 (Nat.+) r)
 
-bScanMix : Both g d -> Both g d
+bScanMix : Both g h d e -> Both g h d e
 bScanMix = cases Both l r -> Both (builtin.Loop.scan 7 mix l) (ref.Loop.scan 7 mix r)
 
-bScanLeft : (Nat -> Nat -> Nat) -> Both g d -> Both g d
+bScanLeft : (Nat -> Nat -> Nat) -> Both g h d e -> Both g h d e
 bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
 
-bGather : Nat -> MutablePrimitiveArray g Nat -> Both g d -> Both g d
-bGather k arr b = match bMap (i -> Nat.mod i k) b with
-  Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read arr r)
+bGather : Nat -> MutablePrimitiveArray g Nat -> MutableArray h Nat -> Both g h d e -> Both g h d e
+bGather k arr rarr b = match bMap (i -> Nat.mod i k) b with
+  Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read rarr r)
 
-bSpread : Both g Scalar -> Both g d -> Both g d
+bSpread : Both g h builtin.Loop.Scalar ref.Scalar -> Both g h d e -> Both g h d e
 bSpread v t = match (v, t) with
   (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loop.spread r s)
 
-bExpand : Both g d -> Both g (Nest d)
+bExpand : Both g h d e -> Both g h (builtin.Loop.Nest d) (ref.Nest e)
 bExpand b = match bMap (x -> Nat.mod x 9) b with
   Both l r -> Both (builtin.Loop.expand l) (ref.Loop.expand r)
 
-bBroadcast : Both g d -> Both g (Nest d) -> Both g (Nest d)
+bBroadcast : Both g h d e -> Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h (builtin.Loop.Nest d) (ref.Nest e)
 bBroadcast p c = match (p, c) with
   (Both l r, Both m s) -> Both (builtin.Loop.broadcast l m) (ref.Loop.broadcast r s)
 
-bReduce : Both g (Nest d) -> Both g d
+bReduce : Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
 bReduce = cases Both l r -> Both (builtin.Loop.reduce 7 mix l) (ref.Loop.reduce 7 mix r)
 
-bSum : Both g (Nest d) -> Both g d
+bSum : Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
 bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce 0 (Nat.+) r)
 
-bFold : (Nat -> Nat -> Nat) -> Both g (Nest d) -> Both g d
+bFold : (Nat -> Nat -> Nat) -> Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
 bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
 
 -- whether two outcomes agree: the same value, or both a failure (the messages differ)
@@ -3101,10 +3270,11 @@ agree a b = match (a, b) with
   _ -> false
 
 -- a node's slots both ways
-sameSlots : Both g d ->{g} Boolean
+sameSlots : Both g h d e ->{g, h} Boolean
 sameSlots = cases Both l r -> agree (try do toSlots l) (try do ref.toSlots r)
 
 -- the last root node's and child node's results both ways, each into arrays of its own
+sameResults : Nat -> Both {} {Scope s} (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both {} {Scope s} (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
 sameResults k root child = match (root, child) with
   (Both l r, Both m s) ->
     use builtin.Loop zipWith
@@ -3112,16 +3282,21 @@ sameResults k root child = match (root, child) with
     size x = match try do List.size (ref.toSlots x) with
       Right c -> c
       Left _ -> 0
-    arrays _ = (nats (List.map (_ -> 5) (List.range 0 (size r))), nats (List.map (_ -> 5) (List.range 0 (size s))), nats (List.map (_ -> 0) (List.range 0 k)))
+    fives c = List.map (_ -> 5) (List.range 0 c)
+    zeros = List.map (_ -> 0) (List.range 0 k)
     -- several results of one run: writes of both levels, a scatter, reductions
-    (d1, e1, h1) = arrays ()
+    d1 = nats (fives (size r))
+    e1 = nats (fives (size s))
+    h1 = nats zeros
     together = try do
       builtin.Loop.run (zipWith Tuple.pair
         (zipWith Tuple.pair (builtin.Loop.write d1 0 l) (builtin.Loop.write e1 0 m))
         (zipWith Tuple.pair
           (zipWith Tuple.pair (builtin.Loop.reduce 7 mix l) (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.fold 1 mix m)))
           (builtin.Loop.scatterWith (Nat.+) h1 (builtin.Loop.map (i -> Nat.mod i k) m) m)))
-    (d2, e2, h2) = arrays ()
+    d2 = ref.arrayOf 5 (fives (size r))
+    e2 = ref.arrayOf 5 (fives (size s))
+    h2 = ref.arrayOf 0 zeros
     refTogether = try do
       ref.Loop.run (ref.Loop.zipWith Tuple.pair
         (ref.Loop.zipWith Tuple.pair (ref.Loop.write d2 0 r) (ref.Loop.write e2 0 s))
@@ -3129,10 +3304,11 @@ sameResults k root child = match (root, child) with
           (ref.Loop.zipWith Tuple.pair (ref.Loop.reduce 7 mix r) (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s)))
           (ref.Loop.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
     lists d e h = (MutablePrimitiveArray.toList d, MutablePrimitiveArray.toList e, MutablePrimitiveArray.toList h)
+    boxed a = ImmutableArray.toList (MutableArray.freeze a 0 (MutableArray.size a))
     agree together refTogether
-      && (lists d1 e1 h1 Universal.== lists d2 e2 h2)
-      && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (try do ref.Loop.run (ref.Loop.collectBoxed s))
-      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.run (builtin.Loop.collect Nats.new l))) (try do ref.Loop.run (ref.Loop.collectBoxed r))
+      && (lists d1 e1 h1 Universal.== (boxed d2, boxed e2, boxed h2))
+      && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (try do ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
+      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.run (builtin.Loop.collect Nats.new l))) (try do ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
 
 -- filters that leave holes at any length (and those of the pipelines above, which call a
 -- function or keep everything below a bound)
@@ -3145,7 +3321,7 @@ refLengths = [127, 128, 129, 1023, 1024, 1025, 4095, 4096, 4097]
 -- A random pipeline of the three depths from the seed, both ways: whether every node's
 -- slots and the last nodes' results agree.
 againstRef : Nat -> Boolean
-againstRef seed = Scope.run do
+againstRef seed = (try do Scope.run do
   s0 = rnd (rnd (rnd (seed Nat.* 2654435761 Nat.+ 5000)))
   n = match below s0 3 with
     0 -> below (rnd s0) 20
@@ -3153,6 +3329,7 @@ againstRef seed = Scope.run do
     _ -> List.at! (below (rnd s0) (List.size refLengths)) refLengths
   k = Nat.increment (below (rnd (rnd s0)) 500)
   arr = nats (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
+  rarr = ref.arrayOf 0 (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
   -- the nodes so far: scalars, roots, children
   grow s steps ss rs cs =
     if steps Nat.== 0 then (ss, rs, cs)
@@ -3171,7 +3348,7 @@ againstRef seed = Scope.run do
         2 -> (ss, rs :+ bZip (pick zips s2) (root s3) (root (rnd s3)), cs)
         3 -> (ss, rs :+ bScan (root s3), cs)
         4 -> (ss, rs :+ bScanLeft (pick zips s2) (root s3), cs)
-        5 -> (ss, rs :+ bGather k arr (root s3), cs)
+        5 -> (ss, rs :+ bGather k arr rarr (root s3), cs)
         6 -> (ss, rs :+ bMap (x -> x Nat.* c2 Nat.+ c1) (bIndex (root s3)), cs)
         7 -> (ss :+ bReduce (root s3), rs, cs)
         8 -> (ss :+ bSum (root s3), rs, cs)
@@ -3183,7 +3360,7 @@ againstRef seed = Scope.run do
         13 -> (ss, rs, cs :+ bZip (pick zips s2) (kid s3) (kid (rnd s3)))
         14 -> (ss, rs, cs :+ bScanMix (kid s3))
         15 -> (ss, rs, cs :+ bScanLeft (pick zips s2) (kid s3))
-        16 -> (ss, rs, cs :+ bGather k arr (kid s3))
+        16 -> (ss, rs, cs :+ bGather k arr rarr (kid s3))
         17 -> (ss, rs, cs :+ bBroadcast (root s2) (kid s3))
         18 -> (ss, rs, cs :+ bZip (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (kid s3) (bIndex (kid (rnd s3))))
         19 -> (ss, rs :+ bReduce (kid s3), cs)
@@ -3204,7 +3381,7 @@ againstRef seed = Scope.run do
     && List.all sameSlots cs
     && (match try do sameResults k (List.at! (List.size rs Nat.- 1) rs) child with
           Right b -> b
-          Left _ -> false)
+          Left _ -> false)) Universal.== Right true
 ```
 
 ``` ucm :hide

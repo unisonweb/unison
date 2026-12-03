@@ -560,9 +560,12 @@ are superseded.
 - **Against the reference implementation** (2026-12-02). The tests compared the runtime
   with the reference's examples (their results copied from it) and with models written for
   them over lists, one for each operation, which share their author's reading of the
-  design. `numeric-loops.md`'s last section has the reference itself, under `ref` (its basis
-  as written, `MutablePrimitiveArray` for base's arrays, the depth a phantom of `ref.Loop`
-  where the reference indexes its slots by it), and 200 random pipelines built both ways
+  design. `numeric-loops.md`'s last section loads the reference itself,
+  `docs/design/numeric-loops.u`, unchanged, into a branch of its own with the few base
+  names it uses defined there, and brings it in as `lib.ref` (so there is one reference,
+  and its 48 examples run too). Making it load took two changes that still typecheck
+  against base: `scatterWith`'s function annotated pure, and its loop a `match`. Then 200
+  random pipelines built both ways
   from one seed: a root of 0 to 300 slots or on both sides of the blocks, nodes of it, child
   spaces (expands, broadcasts, a child zipped with an expand of its own, of its shape or
   not), reductions and folds up to the root and the scalar, scalars spread back down, some
@@ -571,7 +574,9 @@ are superseded.
   results together; where one side raises the other must. All agree. Checked by breaking
   the reference: the lanes' tree in another order, `scanLeft`'s accumulator reset at a
   hole, `index` a hole at a hole, `reduce` skipping holes, `broadcast` and `spread` filling
-  holes: each made seeds disagree. It adds about 13 s to the transcript without the JIT.
+  holes: each made seeds disagree (rechecked on the loaded file for the tree, `scanLeft`
+  and `broadcast`; a break that swaps two lanes `mix` weighs alike goes unseen). It adds
+  about 13 s to the transcript without the JIT.
 - **Names:** the depths are the builtin types `Loop.Scalar` and `Loop.Nest`; code can write
   `Scalar` and `Nest`, as the design does.
 

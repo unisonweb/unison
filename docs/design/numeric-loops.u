@@ -2,6 +2,9 @@
 -- implementation. It typechecks against @unison/base, and the examples at the end give
 -- the results noted next to them. Base's mutable.Array stands in for
 -- MutablePrimitiveArray: the reads are the same.
+--
+-- unison-src/transcripts/idempotent/numeric-loops.md loads this file as it is, with the few
+-- base names it uses defined there, and runs it beside the runtime on random pipelines.
 
 -- One level of slots: n of them, each a value or a hole (None).
 type Seg a = Seg Nat (Nat ->{Exception} Optional a)
@@ -223,7 +226,7 @@ Loop.write dst off l =
 -- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
 -- order, so values that land on one index combine in that order. Every index is checked
 -- before anything is written.
-Loop.scatterWith : (a -> b -> a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
+Loop.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
 Loop.scatterWith f dst idx vals =
   Loop do
     (is, ws) = Loop.eval idx
@@ -233,7 +236,7 @@ Loop.scatterWith f dst idx vals =
       if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
         loopFailure "scatterWith: out of bounds"
       else
-        go = cases
+        go ps = match ps with
           [] -> ()
           (i, v) +: rest ->
             mutable.Array.write dst i (f (mutable.Array.read dst i) v)
