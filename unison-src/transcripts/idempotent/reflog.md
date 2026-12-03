@@ -78,9 +78,9 @@ scratch/main> reflog
        history.
 
        Branch         Hash          Description
-  1.   scratch/main   #15n3c4ircl   update
-  2.   scratch/main   #lisl6paohr   update
-  3.   scratch/main   #72ikolnopf   builtins.merge scratch/main:lib.builtins
+  1.   scratch/main   #s4ek7e01nr   update
+  2.   scratch/main   #gfd651rrls   update
+  3.   scratch/main   #rev65vqqmo   builtins.merge scratch/main:lib.builtins
   4.   scratch/main   #sg60bvjo91   Project Created
 ```
 
@@ -97,11 +97,11 @@ scratch/main> project.reflog
        history.
 
        Branch          Hash          Description
-  1.   scratch/other   #sp62hr3jfm   alias.term y scratch/other:z
-  2.   scratch/other   #15n3c4ircl   Branch created from scratch/main
-  3.   scratch/main    #15n3c4ircl   update
-  4.   scratch/main    #lisl6paohr   update
-  5.   scratch/main    #72ikolnopf   builtins.merge scratch/main:lib.builtins
+  1.   scratch/other   #9907vknj76   alias.term y scratch/other:z
+  2.   scratch/other   #s4ek7e01nr   Branch created from scratch/main
+  3.   scratch/main    #s4ek7e01nr   update
+  4.   scratch/main    #gfd651rrls   update
+  5.   scratch/main    #rev65vqqmo   builtins.merge scratch/main:lib.builtins
   6.   scratch/main    #sg60bvjo91   Project Created
 ```
 
@@ -118,13 +118,13 @@ scratch/main> reflog.global
        history.
 
        Branch            Hash          Description
-  1.   newproject/main   #r1ccr79jo1   alias.type lib.builtins.Nat .MyNat
-  2.   newproject/main   #72ikolnopf   builtins.merge newproject/main:lib.builtins
+  1.   newproject/main   #5pri227rio   alias.type lib.builtins.Nat .MyNat
+  2.   newproject/main   #rev65vqqmo   builtins.merge newproject/main:lib.builtins
   3.   newproject/main   #sg60bvjo91   Branch Created
-  4.   scratch/other     #sp62hr3jfm   alias.term y scratch/other:z
-  5.   scratch/other     #15n3c4ircl   Branch created from scratch/main
-  6.   scratch/main      #15n3c4ircl   update
-  7.   scratch/main      #lisl6paohr   update
-  8.   scratch/main      #72ikolnopf   builtins.merge scratch/main:lib.builtins
+  4.   scratch/other     #9907vknj76   alias.term y scratch/other:z
+  5.   scratch/other     #s4ek7e01nr   Branch created from scratch/main
+  6.   scratch/main      #s4ek7e01nr   update
+  7.   scratch/main      #gfd651rrls   update
+  8.   scratch/main      #rev65vqqmo   builtins.merge scratch/main:lib.builtins
   9.   scratch/main      #sg60bvjo91   Project Created
 ```

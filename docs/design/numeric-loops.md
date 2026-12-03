@@ -7,7 +7,7 @@ graphs need more than one loop; [Compiling](#compiling) lists them. It builds on
 [numeric arrays](numeric.md): the same types, the same recognized lambdas, the same rule
 that every result is the same bits on every target.
 
-Status: design. Nothing here is implemented.
+Status: implemented; [numerics/loops-plan.md](numerics/loops-plan.md) has what is built and what is left.
 
 ## Why
 

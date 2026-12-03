@@ -1052,7 +1052,7 @@ known functions; Booleans as a loop's values. See Status.
 - x86-64 runs (CI), SVE vector width, and the remaining items in [plan.md](plan.md)'s list
   that loops make easier (call-site recognition becomes recognizing graphs).
 
-### L9: Pure loops, and Loop.Sink for the writes (planned 2026-12-02)
+### L9: Pure loops, and Loop.Sink for the writes (built 2026-12-02)
 
 `Loop` loses its ability parameter. A loop reads immutable arrays and is pure; its writes
 into existing arrays move to a separate type, `Loop.Sink g r`, which combines
@@ -1141,6 +1141,23 @@ reference a sink is two nested thunks, one per phase.
    `numeric-benchmarks.md` and `jit-loops-crash.md`. Then the full transcripts proof, since
    the builtins' listing and the term counts in many transcripts change.
 7. **The plan and the doc's Status** brought up to date.
+
+**Built** (2026-12-02), as above, with these notes:
+
+- **`PrimitiveArray.read`** is new: with loops reading immutable arrays, code needs to
+  read one too (`numeric-loops.md`'s strip model does). It is a foreign call; the JIT's
+  inline read (`NRead`) is only for the mutable one.
+- **Compiled code addresses** a read's array through `mutableByteArrayContents` of the
+  view, as it addresses a mutable array; nothing new.
+- **The transcripts' answers are unchanged.** `numeric-loops.md` and `numeric-arrays.md`
+  give the same output in the five modes; only error messages name the new builtins
+  (`Loop.Sink.into: …`, `Loop.Sink.scatterWith: …`). `numeric-arrays.md`'s operations
+  keep their mutable signatures and read through `unsafeFreeze` views, so its in-place
+  cases (a destination that partly overlaps an input) are step 5's tests, through
+  every path, and give the answers they gave; `numeric-loops.md` has shifts both ways, a
+  scatter reading its destination, a gather written over the array it reads, and the
+  nested strips written into the array they read, all through views.
+- **Not done:** the `Loop.Sink.update` helper (step 5), left for when a use wants it.
 
 **Decided.** `Sink.map` and `Sink.map2` take pure functions: allowing `g` adds nothing,
 since effects on the results can follow the run. No `into` variants that
