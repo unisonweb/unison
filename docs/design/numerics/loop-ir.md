@@ -41,83 +41,111 @@ each a counted loop, and every value is a word per slot with a Boolean beside it
 
 ## The IR
 
+The IR is an abstract binding tree over `Unison.ABT.Normalized`, the representation the
+runtime's ANF already uses (`Unison.Runtime.ANF`). Its base functor takes the type of
+variables as well as the type of subterms, so "an operand is a variable or a number, never
+an expression" is in the types, and a binder is an `Abs`, not a number someone has to keep
+unique. Scoping, free variables (kept at every node), renaming and alpha-equivalence come
+from the library.
+
 ```haskell
--- | A value bound in a block: one word, or one Boolean, per slot of the block.
-newtype V = V Int
+import Unison.ABT.Normalized qualified as ABTN
+
+-- | A loop program, or a part of one. A variable is a value of the block that binds it:
+-- one word, or one Boolean, per slot.
+type Loop v = ABTN.Term LoopF v
 
 data Ty = TNat | TInt | TFloat | TChar | TBool
 
-data Atom
-  = Var V              -- bound in this block (not an enclosing one: see Outer)
+data Atom v
+  = Var v
   | Lit Ty Word64
   | Param Ty Int       -- a number of the run, from its table: a captured value, a size, an offset
 
 -- | Pure and total. Every slot of a block computes every Let, live or not.
-data Exp
-  = Op Prim [Atom]     -- arithmetic, comparisons, conversions, and/or/not, select
+data Exp v
+  = Op Prim [Atom v]   -- arithmetic, comparisons, conversions, and/or/not, select
   | Index              -- the slot's index in its segment
-  | Outer V            -- the enclosing slot's value (a V of the enclosing block)
-  | Load Arr Atom      -- arr[i], where a Check has said i is in bounds
-  | Slice Arr Atom     -- arr[base + Index], base a Var bound by Outer, a Lit or a Param
+  | Load Arr (Atom v)  -- arr[i], where a Check has said i is in bounds
+  | Slice Arr (Atom v) -- arr[base + Index], base free in the segment's body
 
--- | A combining function: parameters, pure statements (Let and Check only), results.
-data Fn = Fn [V] [Stmt] [Atom]
+-- | v at operands, e at subterms. A subterm that binds is an Abs (or several: TAbss).
+data LoopF v e
+  -- statements: each ends in the rest of its block
+  = Let Ty (Exp v) e
+      -- ^ rest binds the value
+  | Check {live :: Atom v, ok :: Atom v, failure :: Fail, rest :: e}
+      -- ^ the run fails if some slot has live and not ok
+  | Scan {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v, rest :: e}
+      -- ^ running values along the segment in scan's order (numeric.md), z where not
+      -- live; rest binds them
+  | ScanLeft {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v, rest :: e}
+      -- ^ left to right, skipping slots not live; rest binds them
+  | Seg {len :: Atom v, open :: Atom v, form :: Form, body :: e, rest :: e}
+      -- ^ under each slot, a segment of len slots running body (none where open is
+      -- false: a parent gap); body ends in Closes, whose values rest binds, in order
+  | Emit {sink :: Sink e, vals :: [Atom v], live :: Atom v, rest :: e}
+      -- ^ a slot's words to a sink, in path order, where live
+  -- endings
+  | Closes [Close v e]   -- of a Seg's body
+  | Ret [Atom v]         -- of a combining function
+  | Results [Result v]   -- of the program: the scalar level's block
 
-data Stmt
-  = Let V Ty Exp
-    -- | The run fails with f if some slot has live and not ok.
-  | Check {live :: Atom, ok :: Atom, failure :: Fail}
-    -- | Running values along the segment, in scan's order (numeric.md), z where not live.
-  | Scan {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
-    -- | Running values along the segment, left to right, skipping slots not live.
-  | ScanLeft {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
-    -- | A segment of the next level under each slot.
-  | Seg SegLoop
-    -- | A slot's words to a sink, in path order, where live.
-  | Emit Sink [Atom] {live :: Atom}
-
-data SegLoop = SegLoop
-  { len :: Atom,            -- the segment's length, a Var of this block
-    open :: Atom,           -- TBool: where false (a parent gap), no segment
-    form :: Form,           -- how the loop runs; never what it means
-    body :: [Stmt],         -- the next level's block
-    closes :: [Close] }     -- values of this block, from the segment
-
-data Close
-    -- | The segment combined in reduce's order (numeric.md), z where not live.
-  = Reduce {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
-    -- | The segment folded left to right, skipping slots not live.
-  | Fold {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
+-- | A segment's value in its parent's slot. fn binds its parameters (the accumulator's
+-- words, then the element's) and ends in Ret.
+data Close v e
+  = Reduce {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v}
+      -- ^ in reduce's order (numeric.md), z where not live
+  | Fold {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v}
+      -- ^ left to right, skipping slots not live
 
 data Form
   = PerParent               -- a parent at a time, vectors along its segment (the default)
   | Across                  -- eight parents at once, step k of each
-  | Adaptive Int            -- Across where eight parents' lengths sum to at most this, else PerParent
+  | Adaptive Int            -- Across where eight parents' lengths sum to at most this
   | Unrolled Int            -- len is this constant: the body that many times, in the parent's block
 
-data Sink
+data Sink e
   = Append Buf              -- the next place of a buffer (collect, into, collectBoxed's words)
-  | Scatter Arr Fn          -- dst[i] = f dst[i] v: the atoms are i then v's words
-  
-data Program = Program
+  | Scatter Arr e           -- dst[i] = f dst[i] v: vals are i then v's words; e is f
+
+data Program v = Program
   { arrays :: [ArrDecl],    -- the run's arrays, each with its kind and whether it is written
     bufs :: [BufDecl],      -- where Appends go: a new array, or an array from an offset
                             -- (directly, or staged and copied when the run ends)
-    top :: [Stmt],          -- the scalar level: a block of one slot
-    results :: [Result] }   -- values of top and counts of buffers, each with its typed shape
+    top :: Loop v }         -- the scalar level: a block of one slot, ending in Results
 ```
 
-**Well-formed** means: each `V` is bound once, before its uses, in the block that uses it;
-types agree; in a `Seg`, `xs` and `live` of a `Close` are atoms of `body` and its `outs`
-are bound in the enclosing block; a `Fn`'s statements are `Let` and `Check`; an `Outer v`
-names a `V` of the enclosing block. `validate :: Program -> Either Text ()` checks it, and
-runs on every program the lowering or a rewrite produces, in tests.
+So `let x = a + b` in a block is `TTm (Let TNat (Op Add [Var a, Var b]) (TAbs x rest))`,
+and a root loop that sums is
 
-**What it means** is given by an evaluator in Haskell, `eval :: Program -> Run -> Either
+```haskell
+Seg {len = n, open = true, form = PerParent,
+     body = Let TNat Index (TAbs i (... (Closes [Reduce {fn = add, zs = [zero], xs = [Var y], live = true}]))),
+     rest = TAbs s (Results [...Var s...])}
+```
+
+**Scope is the nesting.** A variable bound in a block is in scope in the segments under it,
+and used there it means the enclosing slot's value: that is `broadcast` and `spread`, with no
+constructor. A segment's body can't leak a variable to its parent except through `Closes`.
+The free variables of `body`, which the library keeps on the term, are exactly the values
+that cross into the loop.
+
+**Well-formed** is then little more than well-typed: `validate :: Program v -> Either Text
+()` checks the types of atoms, that each block ends in the ending its place requires
+(`Closes` in a `Seg`'s body, `Ret` in a function, `Results` at the top), that binders are as
+many as the values bound, and that a function's statements are `Let` and `Check`. It runs
+on every program the lowering or a rewrite produces, in tests.
+
+**What it means** is given by an evaluator in Haskell, `eval :: Program v -> Run -> Either
 Fail [Value]`, a few hundred lines, one slot at a time with no cleverness: a block is a loop
 over its slots, a `Seg` is a nested loop, `Reduce` and `Scan` follow numeric.md's orders
 literally. It is never used to run programs. It is what the two backends and every rewrite
 are tested against.
+
+**Alpha-equivalence** (`ABTN.alpha`, through an `Align` instance) is when two programs are
+the same loop. The shape cache is keyed by a program up to renaming and up to its `Param`s'
+values, which replaces today's hand-written shape keys (the `descKey`s of each engine).
 
 Three things the IR deliberately lacks:
 
@@ -136,11 +164,12 @@ The lowering walks the graph once and gives each node a *value*: the block it is
 words, and a `TBool` atom that is true where it holds a value.
 
 ```haskell
-data Val = Val {space :: Space, leaves :: [Atom], live :: Atom, shape :: VShape}
+data Val v = Val {space :: Space, leaves :: [Atom v], live :: Atom v, shape :: VShape}
 ```
 
 One equation per operation. A lambda is the planner's typed plan for its arguments' shapes,
 whose steps are already `Let`s and `Check`s (`plan f args` below gives the result's atoms).
+Fresh variables are the library's (`ABTN.freshen`); nothing in the lowering numbers them.
 
 | Operation | Statements | The node's value |
 | --- | --- | --- |
@@ -153,7 +182,7 @@ whose steps are already `Let`s and `Check`s (`plan f args` below gives the resul
 | `filter p l` | `plan p [l]` giving `b`; `Let m (and l.live b)` | `l.leaves`, live `m` |
 | `orElse a b` | `Let w (select a.live x y)` for each pair of leaves; `Let m (or a.live b.live)` | the `w`s, live `m` |
 | `somes l` | `Let t (eq l.tag someTag)`; `Let m (and l.live t)` | `l`'s `Some` field, live `m` |
-| `broadcast p c`, `spread s t` | `Let v (Outer x)` for each leaf, once per level down; `Let m (and v_live c.live)` | the `v`s, live `m` |
+| `broadcast p c`, `spread s t` | `Let m (and p.live c.live)` (the parent's variables, used in the child's block) | `p.leaves`, live `m` |
 | `scan z f l` | `Scan {outs, fn = plan f, zs, xs = l.leaves, live = l.live}` | `outs`, live `l.live` |
 | `scanLeft z f l` | `ScanLeft {...}` likewise | `outs`, live `l.live` |
 | `reduce z f l` | `Reduce {...}` added to the `closes` of `l`'s `Seg` | `outs`, in the enclosing block, live the `Seg`'s `open` |
@@ -184,7 +213,8 @@ node's lambda or values, never a combination of operations, a depth, or a mode.
 ## The backends
 
 A backend is a function of a well-formed `Program`, by cases on its constructors. It does
-no analysis. If two programs differ only in a `Form`, they give the same results.
+no analysis: the one fact it reads beyond the constructor in hand is a body's free
+variables, which the term carries. If two programs differ only in a `Form`, they give the same results.
 
 ### C: an interpreter over batches
 
@@ -196,7 +226,7 @@ block runs over a *batch*: all the slots of some consecutive segments, at most `
 | --- | --- |
 | `Let v (Op p as)` | the kernel of `p` over the batch (the kernels of `plan.c` and `ops.h`) |
 | `Let v Index` | counts up, restarting at each segment of the batch |
-| `Let v (Outer u)` | repeats the enclosing batch's `u` by its segments' lengths |
+| a free variable `u` of a `Seg`'s `body` | at the `Seg`: the enclosing batch's `u` repeated by its segments' lengths |
 | `Let v (Load a i)`, `Slice` | a gather; a copy, restarting at each segment |
 | `Check` | any slot `live` and not `ok`: stop, with the failure |
 | `Scan`, `ScanLeft` | the order's loop over each segment of the batch, the running values kept in the frame when a segment continues in the next batch |
@@ -215,7 +245,7 @@ A block is a loop over vectors of 8 slots; a `V` is an SSA value of `<8 x i64>` 
 | --- | --- |
 | `Let v (Op p as)` | `p`'s instructions |
 | `Let v Index` | the loop counter plus `<0, ..., 7>` |
-| `Let v (Outer u)` | under `PerParent`, lane `p` of `u` splatted; under `Across`, `u` |
+| a free variable `u` of a `Seg`'s `body` | under `PerParent`, lane `p` of `u` splatted; under `Across`, `u` |
 | `Load`, `Slice` | a masked gather; a load at the counter |
 | `Check` | `or`-reduce of `live & ~ok`, a branch to the failure exit |
 | `Scan`, `ScanLeft` | the order's code, the running value in a phi |
@@ -232,21 +262,24 @@ inside a loop is the same rule three times.
 
 ## Rewrites
 
-Every optimization is a function `Program -> Program` with a condition under which `eval`
-gives the same result, to the bit. None is needed for a program to run.
+Every optimization is a function `Program v -> Program v` with a condition under which
+`eval` gives the same result, to the bit. None is needed for a program to run. Most
+conditions are about free variables, which are on the terms; moving a statement out of a
+loop is moving its binder, and unrolling is substitution (`Index` by a literal) with the
+library's renaming, so a rewrite can't capture a variable or leave one dangling.
 
 | Rewrite | Condition |
 | --- | --- |
 | **Dead code, common subexpressions** | always (statements are pure, or named by what they affect) |
-| **Checks hoisted**: a `Check` whose atoms don't vary in the segment moves to the enclosing block | `live` and `ok` are built from `Outer`s, `Lit`s and `Param`s |
-| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` doesn't vary in the segment |
+| **Checks hoisted**: a `Check` whose atoms don't vary in the segment moves to the enclosing block | its variables are free in the segment's body |
+| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` is free in the segment's body, a `Lit` or a `Param` |
 | **Fold to reduce**: `Fold` with step `acc ⊕ g(x)` becomes `Reduce ⊕` over `g(x)`, the identity where not live | `⊕` is associative and commutative on words (wrapping `+`, `and`, `or`, `xor`, `min`, `max`; not `Float.+`) |
 | **ScanLeft to scan** | the same |
 | **`Across`, `Adaptive`** | the body has no `Emit` and no `Seg`; its `Scan`s and `Close`s are per segment already |
 | **`Unrolled n`** | `len` is the literal `n`, small; `Fold` closes become `n` applications of `fn`, `Reduce` closes the order's tree for `n` |
 | **Writes in place**: a staged buffer writes its array directly | no `Load` or `Slice` of the array reads a place after it is written |
 | **Segments joined**: two `Seg`s over one space become one | neither reads the other's `closes` |
-| **Loop-invariant `Let`s hoisted** | built from `Outer`s, `Lit`s and `Param`s |
+| **Loop-invariant `Let`s hoisted** | its variables are free in the segment's body, and it isn't `Index` |
 
 Today's special machinery is these, applied: eight parents at once and strips are `Across`
 and `Adaptive`; the convolve runner and windows shorter than a vector are `Unrolled`; counts
@@ -267,8 +300,8 @@ to both backend tables and its case to `eval`, or it doesn't compile.
 So a graph compiles exactly when each of its lambdas plans and its values are words,
 whatever the operations, their combination or the depth, with the JIT off or on. Adding an
 operation to the basis is one row of the lowering table; adding a constructor to the IR is
-a case of `eval`, `validate`, and each backend, all checked by the compiler for
-exhaustiveness.
+a case of `eval`, `validate`, the `Align` instance and each backend, all checked by the
+compiler for exhaustiveness.
 
 ## Testing
 
@@ -305,8 +338,8 @@ keyed by the program.
 
 - **Speed of the tuned paths.** Each piece of tuning in today's engines has to reappear as
   a rewrite, or be shown unnecessary. Phase 5 waits for the benchmarks.
-- **The interpreter's `Outer`** copies a parent's value across its segment, where `Blocks`
-  sometimes shares; hoisting and slices should cover it, to be measured.
+- **A parent's value used in a segment** is copied across the segment by the interpreter,
+  where `Blocks` sometimes shares; hoisting and slices should cover it, to be measured.
 - **Failures.** Today a failing block is rerun on the generic path for the exact failure and
   writes. `Check` gives a failure directly; whether partial writes before a failure match
   today's has to be pinned down in `eval` first.
