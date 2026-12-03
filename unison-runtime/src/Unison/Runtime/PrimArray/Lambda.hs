@@ -146,6 +146,7 @@ import Unison.Runtime.PrimArray.Kernels
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Wide (wideWidth)
+import Unison.Type qualified as Rf
 import Unison.Util.EnumContainers (mapToList)
 
 -- * Plans
@@ -794,9 +795,13 @@ bodyD :: Int -> [(Opnd, Bool)] -> [SO] -> [Step] -> GSection (RComb Val) -> Mayb
 bodyD depth guard stk acc = \case
   Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) (litTy l) : stk) acc k
   Ins (Prim1 NOTB i) k -> do
-    a <- atW i
-    typed TBits [a]
-    push WBool (Step OpNot [a]) k
+    a0 <- atW i
+    -- (a Boolean held as a word, 0 or 1: as a bit first)
+    (acc1, a) <-
+      if ty a0 == TBits
+        then Just (acc, a0)
+        else prim2 NEQN <&> \ne -> (Step ne [a0, OConst 0] : acc, OStep (length acc))
+    pushAt acc1 WBool (Step OpNot [a]) k
   Ins (Prim1 p i) k -> do
     m <- prim1 p
     a <- atW i
@@ -832,14 +837,14 @@ bodyD depth guard stk acc = \case
         fs <- traverse at (argList args)
         vs <- if all value fs then traverse soV fs else Nothing
         go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] fs : stk) acc k
-  DMatch _ i br
+  DMatch ref i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
       length fs == n ->
         go (fs ++ stk) acc arm
     | Just (no, yes) <- boolArms br,
       Just (SW c0 ct) <- atM i,
-      ty c0 == TBits || ct == Just WBool -> do
+      ty c0 == TBits || ct == Just WBool || ref == Just Rf.booleanRef -> do
         -- (a Boolean held as a word, 0 or 1: as a bit)
         (acc0, c) <-
           if ty c0 == TBits

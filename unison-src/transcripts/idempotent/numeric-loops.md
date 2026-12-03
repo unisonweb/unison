@@ -1495,6 +1495,44 @@ type St = Idle | Run Nat
           Right true
 ```
 
+## Lambdas that take Booleans
+
+A loop's Booleans are words of 0 or 1, which a lambda takes as Booleans: matched (an `if`,
+`&&`, `||`), negated, or chosen between, and folded over. Checked against the same functions
+over lists.
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    List.filter p xs = List.foldLeft (acc x -> if p x then acc :+ x else acc) [] xs
+    keep x = Nat.neq (Nat.mod x 5) 4
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
+      kept = List.filter keep xs
+      src = Loop.filter keep (Loop.fromArray (natsI xs) 0 n)
+      bs = Loop.map (x -> Nat.lt x 5) src
+      lbs = List.map (x -> Nat.lt x 5) kept
+      boxed l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
+      boxed (Loop.map (b -> if b then 1 else 0) bs) Universal.== List.map (b -> if b then 1 else 0) lbs
+        && boxed (Loop.map Boolean.not bs) Universal.== List.map Boolean.not lbs
+        && boxed (Loop.zipWith (b x -> if b then x else 99) bs src) Universal.== List.map (x -> if Nat.lt x 5 then x else 99) kept
+        && boxed (Loop.filter (b -> b) bs) Universal.== List.filter (b -> b) lbs
+        && boxed (Loop.zipWith (a b -> a && b) bs (Loop.map (x -> Nat.gt x 1) src)) Universal.== List.map (x -> Nat.lt x 5 && Nat.gt x 1) kept
+        && boxed (Loop.zipWith (a b -> a || b) bs (Loop.map (x -> Nat.gt x 10) src)) Universal.== List.map (x -> Nat.lt x 5 || Nat.gt x 10) kept
+        && Loop.run (Loop.fold 0 (acc b -> if b then acc + 1 else acc) bs) Universal.== List.size (List.filter (b -> b) lbs)
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Folds and scans whose accumulator is a tuple
 
 A `fold` or `scanLeft` whose accumulator is a tuple of numbers, nested as deep as it likes,

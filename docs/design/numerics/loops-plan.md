@@ -1000,7 +1000,9 @@ output at large sizes, each child slot going through several passes; the fused n
 at a root and within segments; tuples in fused loops; an `if` whose value is used; calls of
 known functions; Booleans as a loop's values. See Status.
 
-**Left:** lambdas that take Booleans. (`minIndex`, a reduce over `Optional` pairs:
+**Left:** nothing. (Lambdas that take Booleans, 2026-12-03: a loop's Booleans are words
+of 0 or 1, which a match whose reference is `Boolean` tests as a bit, and `not` makes one
+first; root folds and reductions of Booleans are the walk's now. `minIndex`, a reduce over `Optional` pairs:
 2026-12-03, with sum accumulators (L10), a Boolean match of two arms (`&&` and `||`), a
 Boolean joined from a computed one and a literal (both as words of 0 or 1), and a
 primitive's result yielded within a `let`.)

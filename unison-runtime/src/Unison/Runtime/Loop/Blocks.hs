@@ -1959,8 +1959,12 @@ consumer mode retarget packed encode scratch n parentGap lows childOf childCount
     at vs nd = readArray vs (iidx (get nd))
     -- a node of Booleans
     boolean nd = any ibits (leaves nd)
+    -- (a fold or reduce of Booleans: its function takes them as words of
+    -- 0 or 1, which the plans know for Booleans by their matches)
     isBoxed = \case
       CollectBoxed _ -> True
+      Fold {} -> True
+      Reduce {} -> True
       _ -> False
     planned f = do
       l <- maybe refuse pure =<< lambda 2 f
