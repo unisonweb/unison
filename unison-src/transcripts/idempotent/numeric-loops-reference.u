@@ -1,0 +1,332 @@
+-- The reference implementation of loops (docs/design/numeric-loops.u), ported to builtins
+-- only, and loaded by numeric-loops.md, which runs it beside the runtime on random pipelines.
+
+(Nat.<=) : Nat -> Nat -> Boolean
+(Nat.<=) a b = Nat.lteq a b
+
+(Nat.>=) : Nat -> Nat -> Boolean
+(Nat.>=) a b = Nat.gteq a b
+
+ref.flatMap : (a ->{g} [b]) -> [a] ->{g} [b]
+ref.flatMap f xs = List.foldLeft (acc x -> acc ++ f x) [] xs
+
+ref.somes : [Optional a] -> [a]
+ref.somes = List.foldLeft (acc -> cases
+  Some x -> acc :+ x
+  None -> acc) []
+
+ref.any : (a ->{g} Boolean) -> [a] ->{g} Boolean
+ref.any p = cases
+  [] -> false
+  x +: rest -> if p x then true else ref.any p rest
+
+ref.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
+ref.zipWith f xs ys =
+  go acc i = match (List.at i xs, List.at i ys) with
+    (Some x, Some y) -> go (acc :+ f x y) (i Nat.+ 1)
+    _ -> acc
+  go [] 0
+
+ref.slice : Nat -> Nat -> [a] -> [a]
+ref.slice lo hi xs = List.take (hi Nat.- lo) (List.drop lo xs)
+
+ref.replicate : Nat -> '{g} a ->{g} [a]
+ref.replicate n x = List.map (_ -> x()) (List.range 0 n)
+
+ref.map2 : (a ->{g} b ->{g} c) -> Optional a -> Optional b ->{g} Optional c
+ref.map2 f a b = match (a, b) with
+  (Some x, Some y) -> Some (f x y)
+  _ -> None
+
+ref.filter : (a ->{g} Boolean) -> Optional a ->{g} Optional a
+ref.filter p = cases
+  Some x | p x -> Some x
+  _ -> None
+
+ref.flatten : Optional (Optional a) -> Optional a
+ref.flatten = cases
+  Some o -> o
+  None -> None
+
+ref.getOrElse : a -> Optional a -> a
+ref.getOrElse z = cases
+  Some x -> x
+  None -> z
+
+ref.failure : Text ->{Exception} x
+ref.failure msg = Exception.raise (Failure (typeLink Text) msg (Any ()))
+
+-- One level of slots: n of them, each a value or a hole (None).
+type ref.Seg a = Seg Nat (Nat ->{Exception} Optional a)
+
+-- A loop's slots: Scalar is the one slot of the scalar space; More is the slots of a space
+-- one level shallower, each a segment of the deepest level, a hole there a parent hole. (The
+-- reference indexes Slots by the depth; here the depth is a phantom of Loop, the builtin
+-- Scalar and Nest, and the slots' depth is the nesting of More.)
+type ref.Slots a = Scalar (Optional a) | More (ref.Slots (ref.Seg a))
+
+type ref.Loop g d a = Loop ('{g, Exception} (ref.Slots a, ['{g, Exception} ()]))
+
+ref.Loop.eval : ref.Loop g d a ->{g, Exception} (ref.Slots a, ['{g, Exception} ()])
+ref.Loop.eval = cases ref.Loop.Loop l -> l()
+
+ref.Loop.lift : (ref.Slots a ->{g, Exception} ref.Slots b) -> ref.Loop g d a -> ref.Loop g e b
+ref.Loop.lift f l =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    (f s, ws)
+
+ref.Loop.lift2 : (ref.Slots a ->{g, Exception} ref.Slots b ->{g, Exception} ref.Slots x) -> ref.Loop g d a -> ref.Loop g e b -> ref.Loop g c x
+ref.Loop.lift2 f l m =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    (t, vs) = ref.Loop.eval m
+    (f s t, ws ++ vs)
+
+ref.Seg.toList : ref.Seg a ->{Exception} [Optional a]
+ref.Seg.toList = cases ref.Seg.Seg n f -> List.map f (List.range 0 n)
+
+ref.Seg.map : (Optional a ->{Exception} Optional b) -> ref.Seg a -> ref.Seg b
+ref.Seg.map f = cases ref.Seg.Seg n g -> ref.Seg.Seg n (i -> f (g i))
+
+ref.Seg.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> ref.Seg a -> ref.Seg b -> ref.Seg c
+ref.Seg.zipWith f s t = match (s, t) with
+  (ref.Seg.Seg n g, ref.Seg.Seg _ h) -> ref.Seg.Seg n (i -> f (g i) (h i))
+
+ref.Seg.size : ref.Seg a -> Nat
+ref.Seg.size = cases ref.Seg.Seg n _ -> n
+
+-- The slots, in path order.
+ref.Slots.toList : ref.Slots a ->{Exception} [Optional a]
+ref.Slots.toList = cases
+  ref.Slots.Scalar o -> [o]
+  ref.Slots.More n ->
+    ref.flatMap (cases
+      Some s -> ref.Seg.toList s
+      None -> []) (ref.Slots.toList n)
+
+ref.Slots.map : (Optional a ->{Exception} Optional b) -> ref.Slots a ->{Exception} ref.Slots b
+ref.Slots.map f = cases
+  ref.Slots.Scalar o -> ref.Slots.Scalar (f o)
+  ref.Slots.More n -> ref.Slots.More (ref.Slots.map (Optional.map (ref.Seg.map f)) n)
+
+ref.Slots.scalar : ref.Slots a ->{Exception} Optional a
+ref.Slots.scalar = cases
+  ref.Slots.Scalar o -> o
+  _ -> ref.failure "not a scalar"
+
+ref.Slots.parent : ref.Slots a ->{Exception} ref.Slots (ref.Seg a)
+ref.Slots.parent = cases
+  ref.Slots.More p -> p
+  _ -> ref.failure "no parent"
+
+ref.Slots.zipWith : (Optional a ->{Exception} Optional b ->{Exception} Optional c) -> ref.Slots a -> ref.Slots b ->{Exception} ref.Slots c
+ref.Slots.zipWith f m n = match m with
+  ref.Slots.Scalar o -> ref.Slots.Scalar (f o (ref.Slots.scalar n))
+  ref.Slots.More p -> ref.Slots.More (ref.Slots.zipWith (ref.map2 (ref.Seg.zipWith f)) p (ref.Slots.parent n))
+
+ref.Slots.shape : ref.Slots a ->{Exception} [[Optional Nat]]
+ref.Slots.shape = cases
+  ref.Slots.Scalar _ -> []
+  ref.Slots.More p -> ref.Slots.shape p :+ List.map (Optional.map ref.Seg.size) (ref.Slots.toList p)
+
+ref.Slots.sameShape : ref.Slots a -> ref.Slots b ->{Exception} Boolean
+ref.Slots.sameShape m n = Universal.eq (ref.Slots.shape m) (ref.Slots.shape n)
+
+ref.Slots.depth : ref.Slots a -> Nat
+ref.Slots.depth = cases
+  ref.Slots.Scalar _ -> 0
+  ref.Slots.More p -> Nat.increment (ref.Slots.depth p)
+
+ref.Slots.mapSegments : (ref.Seg a ->{Exception} ref.Seg b) -> ref.Slots a ->{Exception} ref.Slots b
+ref.Slots.mapSegments f = cases
+  ref.Slots.Scalar o -> ref.Slots.Scalar (ref.flatten (List.at 0 (ref.Seg.toList (f (ref.Seg.Seg 1 (_ -> o))))))
+  ref.Slots.More p -> ref.Slots.More (ref.Slots.map (Optional.map f) p)
+
+ref.rangeSeg : Nat -> ref.Seg Nat
+ref.rangeSeg n = ref.Seg.Seg n (i -> if Nat.lt i n then Some i else None)
+
+ref.Loop.scalar : a -> ref.Loop g Scalar a
+ref.Loop.scalar x = ref.Loop.Loop do (ref.Slots.Scalar (Some x), [])
+
+ref.Loop.expand : ref.Loop g d Nat -> ref.Loop g (Nest d) Nat
+ref.Loop.expand = ref.Loop.lift (s -> ref.Slots.More (ref.Slots.map (Optional.map ref.rangeSeg) s))
+
+-- (the reference reads a frozen copy: here, a copy of the array as the run finds it)
+ref.Loop.read : MutablePrimitiveArray g a -> ref.Loop g d Nat -> ref.Loop g d a
+ref.Loop.read src =
+  ref.Loop.lift cases s ->
+    xs = MutablePrimitiveArray.thaw (MutablePrimitiveArray.freeze src)
+    ref.Slots.map (Optional.map (MutablePrimitiveArray.read xs)) s
+
+ref.Loop.map : (a -> b) -> ref.Loop g d a -> ref.Loop g d b
+ref.Loop.map f = ref.Loop.lift (ref.Slots.map (Optional.map f))
+
+ref.Loop.filter : (a -> Boolean) -> ref.Loop g d a -> ref.Loop g d a
+ref.Loop.filter keep = ref.Loop.lift (ref.Slots.map (ref.filter keep))
+
+ref.Loop.zipWith : (a -> b -> c) -> ref.Loop g d a -> ref.Loop g d b -> ref.Loop g d c
+ref.Loop.zipWith f =
+  ref.Loop.lift2 cases a, b ->
+    if ref.Slots.sameShape a b then ref.Slots.zipWith (ref.map2 f) a b
+    else ref.failure "zipWith: different spaces"
+
+ref.Loop.broadcast : ref.Loop g d a -> ref.Loop g (Nest d) b -> ref.Loop g (Nest d) a
+ref.Loop.broadcast =
+  ref.Loop.lift2 cases a, c ->
+    segs = ref.Slots.parent c
+    if ref.Slots.sameShape a segs then
+      spread x = Optional.map (ref.Seg.map (y -> ref.map2 (v _ -> v) x y))
+      ref.Slots.More (ref.Slots.zipWith spread a segs)
+    else ref.failure "broadcast: not a child of the first loop's space"
+
+ref.Loop.spread : ref.Loop g Scalar a -> ref.Loop g d b -> ref.Loop g d a
+ref.Loop.spread =
+  ref.Loop.lift2 cases v, t ->
+    x = ref.Slots.scalar v
+    ref.Slots.map (y -> ref.map2 (a _ -> a) x y) t
+
+ref.Loop.reduce : a -> (a -> a -> a) -> ref.Loop g (Nest d) a -> ref.Loop g d a
+ref.Loop.reduce z f =
+  ref.Loop.lift cases s ->
+    group seg = ref.reduceList z f (List.map (ref.getOrElse z) (ref.Seg.toList seg))
+    ref.Slots.map (Optional.map group) (ref.Slots.parent s)
+
+ref.Loop.fold : b -> (b -> a -> b) -> ref.Loop g (Nest d) a -> ref.Loop g d b
+ref.Loop.fold z f =
+  ref.Loop.lift cases s ->
+    fold seg = List.foldLeft (acc -> cases
+      Some x -> f acc x
+      None -> acc) z (ref.Seg.toList seg)
+    ref.Slots.map (Optional.map fold) (ref.Slots.parent s)
+
+ref.Loop.index : ref.Loop g d a -> ref.Loop g d Nat
+ref.Loop.index = ref.Loop.lift (ref.Slots.mapSegments (cases ref.Seg.Seg n _ -> ref.Seg.Seg n (i -> Some i)))
+
+ref.Loop.scan : a -> (a -> a -> a) -> ref.Loop g d a -> ref.Loop g d a
+ref.Loop.scan z f =
+  scanSeg : ref.Seg a ->{Exception} ref.Seg a
+  scanSeg s =
+    sums = ref.scanList z f (List.map (ref.getOrElse z) (ref.Seg.toList s))
+    match s with
+      ref.Seg.Seg k h -> ref.Seg.Seg k (j -> Optional.map (_ -> List.at! j sums) (h j))
+  ref.Loop.lift (ref.Slots.mapSegments scanSeg)
+
+ref.Loop.scanLeft : b -> (b -> a -> b) -> ref.Loop g d a -> ref.Loop g d b
+ref.Loop.scanLeft z f =
+  scanSeg : ref.Seg a ->{Exception} ref.Seg b
+  scanSeg s =
+    step = cases
+      (acc, out), Some x ->
+        acc' = f acc x
+        (acc', out :+ Some acc')
+      (acc, out), None -> (acc, out :+ None)
+    (_, outs) = List.foldLeft step (z, []) (ref.Seg.toList s)
+    ref.Seg.Seg (ref.Seg.size s) (j -> ref.flatten (List.at j outs))
+  ref.Loop.lift (ref.Slots.mapSegments scanSeg)
+
+ref.Loop.write : MutablePrimitiveArray g a -> Nat -> ref.Loop g d a -> ref.Loop g Scalar Nat
+ref.Loop.write dst off l =
+  ref.Loop.Loop do
+    (s, ws) = ref.Loop.eval l
+    slots = ref.Slots.toList s
+    n = List.size slots
+    if Nat.lteq (ref.Slots.depth s) 1 && Nat.gt (off Nat.+ n) (MutablePrimitiveArray.size dst) then
+      ref.failure "write: out of bounds"
+    else
+      go i = cases
+        [] -> ()
+        o +: rest ->
+          match o with
+            Some x -> MutablePrimitiveArray.write dst (off Nat.+ i) x
+            None -> ()
+          go (Nat.increment i) rest
+      (ref.Slots.Scalar (Some n), ws :+ do go 0 slots)
+
+ref.Loop.scatterWith : (a ->{} b ->{} a) -> MutablePrimitiveArray g a -> ref.Loop g d Nat -> ref.Loop g d b -> ref.Loop g Scalar ()
+ref.Loop.scatterWith f dst idx vals =
+  ref.Loop.Loop do
+    (is, ws) = ref.Loop.eval idx
+    (vs, us) = ref.Loop.eval vals
+    if ref.Slots.sameShape is vs then
+      pairs = ref.somes (ref.Slots.toList (ref.Slots.zipWith (ref.map2 Tuple.pair) is vs))
+      if ref.any (cases (i, _) -> Nat.gteq i (MutablePrimitiveArray.size dst)) pairs then
+        ref.failure "scatterWith: out of bounds"
+      else
+        go ps = match ps with
+          [] -> ()
+          (i, v) +: rest ->
+            MutablePrimitiveArray.write dst i (f (MutablePrimitiveArray.read dst i) v)
+            go rest
+        (ref.Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
+    else ref.failure "scatterWith: different spaces"
+
+ref.Loop.collectBoxed : ref.Loop g d a -> ref.Loop g Scalar [a]
+ref.Loop.collectBoxed = ref.Loop.lift (s -> ref.Slots.Scalar (Some (ref.somes (ref.Slots.toList s))))
+
+ref.Loop.run : ref.Loop g Scalar r ->{g, Exception} r
+ref.Loop.run l =
+  (s, ws) = ref.Loop.eval l
+  go us = match us with
+    [] -> ()
+    w +: rest ->
+      w()
+      go rest
+  go ws
+  match ref.Slots.scalar s with
+    Some r -> r
+    None -> ref.failure "run: the result is a hole"
+
+ref.Loop.range : Nat -> ref.Loop g (Nest Scalar) Nat
+ref.Loop.range n = ref.Loop.expand (ref.Loop.scalar n)
+
+-- the slots of a loop, in path order
+ref.toSlots : ref.Loop g d a ->{g, Exception} [Optional a]
+ref.toSlots l =
+  (s, _) = ref.Loop.eval l
+  ref.Slots.toList s
+
+ref.reduceList : a -> (a -> a -> a) -> [a] -> a
+ref.reduceList z f xs =
+  use Nat * + / <= ==
+  n = List.size xs
+  lanes a b = ref.zipWith f a b
+  tree k i =
+    if k == 1 then ref.slice i (i + 8) xs
+    else lanes (tree (k / 2) i) (tree (k / 2) (i + 8 * (k / 2)))
+  rounds a i = if i + 128 <= n then rounds (lanes a (tree 16 i)) (i + 128) else (a, i)
+  stepDown = cases
+    (a, i), k -> if i + 8 * k <= n then (lanes a (tree k i), i + 8 * k) else (a, i)
+  (a, i) = List.foldLeft stepDown (rounds (ref.replicate 8 '(z)) 0) [8, 4, 2, 1]
+  at j = List.at! j a
+  s = f (f (f (at 0) (at 4)) (f (at 2) (at 6))) (f (f (at 1) (at 5)) (f (at 3) (at 7)))
+  List.foldLeft f s (List.drop i xs)
+
+ref.scanList : a -> (a -> a -> a) -> [a] -> [a]
+ref.scanList z f xs =
+  use Nat + - <= == >= mod
+  n = List.size xs
+  block p0 =
+    at p j = List.at! j p
+    lanes = List.range 0 8
+    p1 = List.map (j -> if mod j 2 == 1 then f (at p0 (j - 1)) (at p0 j) else at p0 j) lanes
+    p2 =
+      List.map
+        (j ->
+          if (j == 2) || (j == 3) then f (at p1 1) (at p1 j)
+          else if (j == 6) || (j == 7) then f (at p1 5) (at p1 j)
+          else at p1 j)
+        lanes
+    List.map (j -> if j >= 4 then f (at p2 3) (at p2 j) else at p2 j) lanes
+  serial c out rest =
+    match rest with
+      [] -> out
+      x +: t ->
+        c' = f c x
+        serial c' (out :+ c') t
+  go c i out =
+    if i + 8 <= n then
+      outs = List.map (f c) (block (ref.slice i (i + 8) xs))
+      go (List.at! 7 outs) (i + 8) (out ++ outs)
+    else serial c out (List.drop i xs)
+  go z 0 []
