@@ -3212,54 +3212,54 @@ zip of two child spaces of different shapes) the other must too.
 
 ``` unison :hide
 -- a node, both ways
--- (the reference's arrays are boxed, made in a Scope, hence an ability of its own)
-type Both g h d e = Both (builtin.Loop g d Nat) (ref.Loop h e Nat)
+-- (the reference's loops are pure, and have depth types of their own)
+type Both g d e = Both (builtin.Loop g d Nat) (ref.Loop e Nat)
 
-bMap : (Nat -> Nat) -> Both g h d e -> Both g h d e
+bMap : (Nat -> Nat) -> Both g d e -> Both g d e
 bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
 
-bFilter : (Nat -> Boolean) -> Both g h d e -> Both g h d e
+bFilter : (Nat -> Boolean) -> Both g d e -> Both g d e
 bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
 
-bZip : (Nat -> Nat -> Nat) -> Both g h d e -> Both g h d e -> Both g h d e
+bZip : (Nat -> Nat -> Nat) -> Both g d e -> Both g d e -> Both g d e
 bZip f a b = match (a, b) with
   (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
 
-bIndex : Both g h d e -> Both g h d e
+bIndex : Both g d e -> Both g d e
 bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
 
-bScan : Both g h d e -> Both g h d e
+bScan : Both g d e -> Both g d e
 bScan = cases Both l r -> Both (builtin.Loop.scan 0 (Nat.+) l) (ref.Loop.scan 0 (Nat.+) r)
 
-bScanMix : Both g h d e -> Both g h d e
+bScanMix : Both g d e -> Both g d e
 bScanMix = cases Both l r -> Both (builtin.Loop.scan 7 mix l) (ref.Loop.scan 7 mix r)
 
-bScanLeft : (Nat -> Nat -> Nat) -> Both g h d e -> Both g h d e
+bScanLeft : (Nat -> Nat -> Nat) -> Both g d e -> Both g d e
 bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
 
-bGather : Nat -> MutablePrimitiveArray g Nat -> MutableArray h Nat -> Both g h d e -> Both g h d e
+bGather : Nat -> MutablePrimitiveArray g Nat -> ImmutableArray Nat -> Both g d e -> Both g d e
 bGather k arr rarr b = match bMap (i -> Nat.mod i k) b with
   Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read rarr r)
 
-bSpread : Both g h builtin.Loop.Scalar ref.Scalar -> Both g h d e -> Both g h d e
+bSpread : Both g builtin.Loop.Scalar ref.Scalar -> Both g d e -> Both g d e
 bSpread v t = match (v, t) with
   (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loop.spread r s)
 
-bExpand : Both g h d e -> Both g h (builtin.Loop.Nest d) (ref.Nest e)
+bExpand : Both g d e -> Both g (builtin.Loop.Nest d) (ref.Nest e)
 bExpand b = match bMap (x -> Nat.mod x 9) b with
   Both l r -> Both (builtin.Loop.expand l) (ref.Loop.expand r)
 
-bBroadcast : Both g h d e -> Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h (builtin.Loop.Nest d) (ref.Nest e)
+bBroadcast : Both g d e -> Both g (builtin.Loop.Nest d) (ref.Nest e) -> Both g (builtin.Loop.Nest d) (ref.Nest e)
 bBroadcast p c = match (p, c) with
   (Both l r, Both m s) -> Both (builtin.Loop.broadcast l m) (ref.Loop.broadcast r s)
 
-bReduce : Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
+bReduce : Both g (builtin.Loop.Nest d) (ref.Nest e) -> Both g d e
 bReduce = cases Both l r -> Both (builtin.Loop.reduce 7 mix l) (ref.Loop.reduce 7 mix r)
 
-bSum : Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
+bSum : Both g (builtin.Loop.Nest d) (ref.Nest e) -> Both g d e
 bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce 0 (Nat.+) r)
 
-bFold : (Nat -> Nat -> Nat) -> Both g h (builtin.Loop.Nest d) (ref.Nest e) -> Both g h d e
+bFold : (Nat -> Nat -> Nat) -> Both g (builtin.Loop.Nest d) (ref.Nest e) -> Both g d e
 bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
 
 -- whether two outcomes agree: the same value, or both a failure (the messages differ)
@@ -3270,11 +3270,11 @@ agree a b = match (a, b) with
   _ -> false
 
 -- a node's slots both ways
-sameSlots : Both g h d e ->{g, h} Boolean
+sameSlots : Both g d e ->{g} Boolean
 sameSlots = cases Both l r -> agree (try do toSlots l) (try do ref.toSlots r)
 
 -- the last root node's and child node's results both ways, each into arrays of its own
-sameResults : Nat -> Both {} {Scope s} (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both {} {Scope s} (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
+sameResults : Nat -> Both {} (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both {} (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
 sameResults k root child = match (root, child) with
   (Both l r, Both m s) ->
     use builtin.Loop zipWith
@@ -3298,11 +3298,12 @@ sameResults k root child = match (root, child) with
     e2 = ref.arrayOf 5 (fives (size s))
     h2 = ref.arrayOf 0 zeros
     refTogether = try do
-      ref.Loop.run (ref.Loop.zipWith Tuple.pair
-        (ref.Loop.zipWith Tuple.pair (ref.Loop.write d2 0 r) (ref.Loop.write e2 0 s))
-        (ref.Loop.zipWith Tuple.pair
-          (ref.Loop.zipWith Tuple.pair (ref.Loop.reduce 7 mix r) (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s)))
-          (ref.Loop.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
+      use ref.Loop.Sink map2 value
+      ref.Loop.Sink.run (map2 Tuple.pair
+        (map2 Tuple.pair (ref.Loop.Sink.into d2 0 r) (ref.Loop.Sink.into e2 0 s))
+        (map2 Tuple.pair
+          (map2 Tuple.pair (value (ref.Loop.reduce 7 mix r)) (value (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s))))
+          (ref.Loop.Sink.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
     lists d e h = (MutablePrimitiveArray.toList d, MutablePrimitiveArray.toList e, MutablePrimitiveArray.toList h)
     boxed a = ImmutableArray.toList (MutableArray.freeze a 0 (MutableArray.size a))
     agree together refTogether
@@ -3329,7 +3330,7 @@ againstRef seed = (try do Scope.run do
     _ -> List.at! (below (rnd s0) (List.size refLengths)) refLengths
   k = Nat.increment (below (rnd (rnd s0)) 500)
   arr = nats (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
-  rarr = ref.arrayOf 0 (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
+  rarr = ImmutableArray.fromList (List.map (i -> i Nat.* 7 Nat.+ 3) (List.range 0 k))
   -- the nodes so far: scalars, roots, children
   grow s steps ss rs cs =
     if steps Nat.== 0 then (ss, rs, cs)

@@ -1,7 +1,7 @@
 -- The meaning of the Loop operations in docs/design/numeric-loops.md, as a reference
 -- implementation. It typechecks against @unison/base, and the examples at the end give
--- the results noted next to them. Base's mutable.Array stands in for
--- MutablePrimitiveArray: the reads are the same.
+-- the results noted next to them. Base's data.Array stands in for PrimitiveArray and its
+-- mutable.Array for MutablePrimitiveArray: the reads and writes are the same.
 --
 -- unison-src/transcripts/idempotent/numeric-loops.md loads this file as it is, with the few
 -- base names it uses defined there, and runs it beside the runtime on random pipelines.
@@ -21,26 +21,18 @@ type Slots d a where
   Slots.Scalar : Optional a -> Slots Scalar a
   Slots.More : Slots d (Seg a) -> Slots (Nest d) a
 
--- A loop reads the arrays once, as they are when the run starts, and gives its slots and the
--- writes it asks for. Loop.run does the writes after every read.
-type Loop g d a = Loop ('{g, Exception} (Slots d a, ['{g, Exception} ()]))
+-- A loop is pure: it reads immutable arrays and gives its slots. Its failures (spaces that
+-- do not match, a read out of bounds) are raised when it is run, not when it is built.
+type Loop d a = Loop ('{Exception} Slots d a)
 
-Loop.eval : Loop g d a ->{g, Exception} (Slots d a, ['{g, Exception} ()])
+Loop.eval : Loop d a ->{Exception} Slots d a
 Loop.eval = cases Loop l -> l()
 
--- A loop from another's slots, its writes carried along.
-Loop.lift : (Slots d a ->{g, Exception} Slots e b) -> Loop g d a -> Loop g e b
-Loop.lift f l =
-  Loop do
-    (s, ws) = Loop.eval l
-    (f s, ws)
+Loop.lift : (Slots d a ->{Exception} Slots e b) -> Loop d a -> Loop e b
+Loop.lift f l = Loop do f (Loop.eval l)
 
-Loop.lift2 : (Slots d a ->{g, Exception} Slots e b ->{g, Exception} Slots c x) -> Loop g d a -> Loop g e b -> Loop g c x
-Loop.lift2 f l m =
-  Loop do
-    (s, ws) = Loop.eval l
-    (t, vs) = Loop.eval m
-    (f s t, ws ++ vs)
+Loop.lift2 : (Slots d a ->{Exception} Slots e b ->{Exception} Slots c x) -> Loop d a -> Loop e b -> Loop c x
+Loop.lift2 f l m = Loop do f (Loop.eval l) (Loop.eval m)
 
 Seg.toList : Seg a ->{Exception} [Optional a]
 Seg.toList = cases Seg n f -> List.map f (List.range 0 n)
@@ -112,33 +104,32 @@ rangeSeg : Nat -> Seg Nat
 rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
 
 -- A loop of one slot, in the scalar space.
-Loop.scalar : a -> Loop g Scalar a
-Loop.scalar x = Loop do (Slots.Scalar (Some x), [])
+Loop.scalar : a -> Loop Scalar a
+Loop.scalar x = Loop do Slots.Scalar (Some x)
 
 -- A segment under each slot holding a length, none under a hole.
-Loop.expand : Loop g d Nat -> Loop g (Nest d) Nat
+Loop.expand : Loop d Nat -> Loop (Nest d) Nat
 Loop.expand = Loop.lift (s -> Slots.More (Slots.map (Optional.map rangeSeg) s))
 
-Loop.read : mutable.Array g a -> Loop g d Nat -> Loop g d a
-Loop.read src =
-  Loop.lift cases s ->
-    xs = mutable.Array.freeze src
-    Slots.map (Optional.map (data.Array.read xs)) s
+-- To read a mutable array without copying it, unsafeFreeze it: the run reads it before any
+-- of its writes, so a loop may read the array a sink writes.
+Loop.read : data.Array a -> Loop d Nat -> Loop d a
+Loop.read xs = Loop.lift (Slots.map (Optional.map (data.Array.read xs)))
 
-Loop.map : (a -> b) -> Loop g d a -> Loop g d b
+Loop.map : (a -> b) -> Loop d a -> Loop d b
 Loop.map f = Loop.lift (Slots.map (Optional.map f))
 
-Loop.filter : (a -> Boolean) -> Loop g d a -> Loop g d a
+Loop.filter : (a -> Boolean) -> Loop d a -> Loop d a
 Loop.filter keep = Loop.lift (Slots.map (Optional.filter keep))
 
-Loop.zipWith : (a -> b -> c) -> Loop g d a -> Loop g d b -> Loop g d c
+Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f =
   Loop.lift2 cases a, b ->
     if Slots.sameShape a b then Slots.zipWith (Optional.map2 f) a b
     else loopFailure "zipWith: different spaces"
 
 -- Each child slot gets its parent's slot; a hole where either has one.
-Loop.broadcast : Loop g d a -> Loop g (Nest d) b -> Loop g (Nest d) a
+Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast =
   Loop.lift2 cases a, c ->
     segs = Slots.parent c
@@ -149,7 +140,7 @@ Loop.broadcast =
 
 -- Every slot of a loop of any depth gets the scalar's slot; a hole where either has one.
 -- The scalar space is above every space, so there is nothing to check.
-Loop.spread : Loop g Scalar a -> Loop g d b -> Loop g d a
+Loop.spread : Loop Scalar a -> Loop d b -> Loop d a
 Loop.spread =
   Loop.lift2 cases v, t ->
     x = Slots.scalar v
@@ -157,7 +148,7 @@ Loop.spread =
 
 -- Each segment combined into the parent's slot: in reduce's order with z in the holes,
 -- z for an empty segment, a hole for a parent hole.
-Loop.reduce : a -> (a -> a -> a) -> Loop g (Nest d) a -> Loop g d a
+Loop.reduce : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
 Loop.reduce z f =
   Loop.lift cases s ->
     group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
@@ -165,7 +156,7 @@ Loop.reduce z f =
 
 -- Each segment folded left, in path order, from z, skipping holes; a parent hole gives a
 -- hole.
-Loop.fold : b -> (b -> a -> b) -> Loop g (Nest d) a -> Loop g d b
+Loop.fold : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
 Loop.fold z f =
   Loop.lift cases s ->
     fold seg = List.foldLeft (acc -> cases
@@ -174,11 +165,11 @@ Loop.fold z f =
     Slots.map (Optional.map fold) (Slots.parent s)
 
 -- Each slot's index in its segment, holes included.
-Loop.index : Loop g d a -> Loop g d Nat
+Loop.index : Loop d a -> Loop d Nat
 Loop.index = Loop.lift (Slots.mapSegments (cases Seg n _ -> Seg n (i -> Some i)))
 
 -- Within each segment, in scan's order.
-Loop.scan : a -> (a -> a -> a) -> Loop g d a -> Loop g d a
+Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a ->{Exception} Seg a
   scanSeg s =
@@ -189,7 +180,7 @@ Loop.scan z f =
 
 -- Each segment's running fold, left to right from z, one result per slot; a hole gives a
 -- hole and passes the accumulator on. Serial within a segment, parallel across segments.
-Loop.scanLeft : b -> (b -> a -> b) -> Loop g d a -> Loop g d b
+Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
 Loop.scanLeft z f =
   scanSeg : Seg a ->{Exception} Seg b
   scanSeg s =
@@ -202,13 +193,52 @@ Loop.scanLeft z f =
     Seg (Seg.size s) (j -> Optional.flatten (List.at j outs))
   Loop.lift (Slots.mapSegments scanSeg)
 
+Loop.collectBoxed : Loop d a -> Loop Scalar (data.Array a)
+Loop.collectBoxed = Loop.lift (s -> Slots.Scalar (Some (data.Array.fromList (List.somes (Slots.toList s)))))
+
+-- The scalar's value.
+Loop.run : Loop Scalar r ->{Exception} r
+Loop.run l = match Slots.scalar (Loop.eval l) with
+  Some r -> r
+  None   -> loopFailure "run: the result is a hole"
+
+-- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
+-- of several is one pass. Running one evaluates every loop and checks every bound it can
+-- first, giving its result and the writes to make; then it makes them, in the order the
+-- sinks were combined. So a failure found first writes nothing, and every read sees the
+-- arrays as they were before the run.
+type Loop.Sink g r = Sink ('{g, Exception} (r, ['{g, Exception} ()]))
+
+Loop.Sink.eval : Loop.Sink g r ->{g, Exception} (r, ['{g, Exception} ()])
+Loop.Sink.eval = cases Loop.Sink.Sink s -> s()
+
+Loop.Sink.pure : r -> Loop.Sink g r
+Loop.Sink.pure r = Loop.Sink.Sink do (r, [])
+
+-- A loop's result, written nowhere.
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l = Loop.Sink.Sink do (Loop.run l, [])
+
+Loop.Sink.map : (a ->{} b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map f s =
+  Loop.Sink.Sink do
+    (r, ws) = Loop.Sink.eval s
+    (f r, ws)
+
+Loop.Sink.map2 : (a ->{} b ->{} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map2 f s t =
+  Loop.Sink.Sink do
+    (a, ws) = Loop.Sink.eval s
+    (b, vs) = Loop.Sink.eval t
+    (f a b, ws ++ vs)
+
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. Gives the number of
 -- slots. For a scalar or a root, whose length is known before the loop, the bounds are
 -- checked before anything is written; from a nested space, writes stop where they fail.
-Loop.write : mutable.Array g a -> Nat -> Loop g d a -> Loop g Scalar Nat
-Loop.write dst off l =
-  Loop do
-    (s, ws) = Loop.eval l
+Loop.Sink.into : mutable.Array g a -> Nat -> Loop d a -> Loop.Sink g Nat
+Loop.Sink.into dst off l =
+  Loop.Sink.Sink do
+    s = Loop.eval l
     slots = Slots.toList s
     n = List.size slots
     if Nat.lteq (Slots.depth s) 1 && Nat.gt (off Nat.+ n) (mutable.Array.size dst) then
@@ -221,16 +251,16 @@ Loop.write dst off l =
             Some x -> mutable.Array.write dst (off Nat.+ i) x
             None   -> ()
           go (Nat.increment i) rest
-      (Slots.Scalar (Some n), ws :+ do go 0 slots)
+      (n, [do go 0 slots])
 
 -- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
 -- order, so values that land on one index combine in that order. Every index is checked
 -- before anything is written.
-Loop.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop g d Nat -> Loop g d b -> Loop g Scalar ()
-Loop.scatterWith f dst idx vals =
-  Loop do
-    (is, ws) = Loop.eval idx
-    (vs, us) = Loop.eval vals
+Loop.Sink.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop d Nat -> Loop d b -> Loop.Sink g ()
+Loop.Sink.scatterWith f dst idx vals =
+  Loop.Sink.Sink do
+    is = Loop.eval idx
+    vs = Loop.eval vals
     if Slots.sameShape is vs then
       pairs = List.somes (Slots.toList (Slots.zipWith (Optional.map2 Tuple.pair) is vs))
       if List.any (cases (i, _) -> Nat.gteq i (mutable.Array.size dst)) pairs then
@@ -241,19 +271,20 @@ Loop.scatterWith f dst idx vals =
           (i, v) +: rest ->
             mutable.Array.write dst i (f (mutable.Array.read dst i) v)
             go rest
-        (Slots.Scalar (Some ()), (ws ++ us) :+ do go pairs)
+        ((), [do go pairs])
     else loopFailure "scatterWith: different spaces"
 
 -- dst[i] = v: a later duplicate wins.
-Loop.scatter : mutable.Array g a -> Loop g d Nat -> Loop g d a -> Loop g Scalar ()
-Loop.scatter dst idx vals = Loop.scatterWith (_ v -> v) dst idx vals
+Loop.Sink.scatter : mutable.Array g a -> Loop d Nat -> Loop d a -> Loop.Sink g ()
+Loop.Sink.scatter dst idx vals = Loop.Sink.scatterWith (_ v -> v) dst idx vals
 
--- A new array of the occupied slots, in order; new is one of the four constructors. The
--- array is new, so making it is not one of the run's writes.
-Loop.collect : (Nat ->{g} mutable.Array g a) -> Loop g d a -> Loop g Scalar (mutable.Array g a)
-Loop.collect new =
-  Loop.lift cases s ->
-    xs = List.somes (Slots.toList s)
+-- A new array of the occupied slots, in order; new is one of the four constructors, which
+-- is also the evidence that a is primitive. The array is new, so making it is not one of
+-- the run's writes.
+Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop d a -> Loop.Sink g (mutable.Array g a)
+Loop.Sink.collect new l =
+  Loop.Sink.Sink do
+    xs = List.somes (Slots.toList (Loop.eval l))
     arr = new (List.size xs)
     go i = cases
       [] -> ()
@@ -261,69 +292,64 @@ Loop.collect new =
         mutable.Array.write arr i x
         go (Nat.increment i) rest
     go 0 xs
-    Slots.Scalar (Some arr)
+    (arr, [])
 
-Loop.collectBoxed : Loop g d a -> Loop g Scalar (data.Array a)
-Loop.collectBoxed = Loop.lift (s -> Slots.Scalar (Some (data.Array.fromList (List.somes (Slots.toList s)))))
-
--- Every read, then every write, then the scalar's value.
-Loop.run : Loop g Scalar r ->{g, Exception} r
-Loop.run l =
-  (s, ws) = Loop.eval l
+-- Every loop evaluated, then every write, then the result.
+Loop.Sink.run : Loop.Sink g r ->{g, Exception} r
+Loop.Sink.run s =
+  (r, ws) = Loop.Sink.eval s
   go = cases
     [] -> ()
     w +: rest ->
       w()
       go rest
   go ws
-  match Slots.scalar s with
-    Some r -> r
-    None   -> loopFailure "run: the result is a hole"
+  r
 
 -- Derived operations: a line or two over the basis each.
 
 -- A root space of n slots, slot [i] holding i: a segment of n under a scalar holding n.
-Loop.range : Nat -> Loop g (Nest Scalar) Nat
+Loop.range : Nat -> Loop (Nest Scalar) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.fromArray : data.Array a -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
 -- The occupied slots, one level down: a segment of one under each, none under a hole. They
 -- are contiguous in path order, so written or collected they come out packed; each keeps
 -- its parent's path, with index 0 in its segment.
-Loop.compact : Loop g d a -> Loop g (Nest d) a
+Loop.compact : Loop d a -> Loop (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- Each slot k times.
-Loop.replicate : Nat -> Loop g d a -> Loop g (Nest d) a
+Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
 -- A segment of len x slots under each x, holding elem x j.
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop g d a -> Loop g (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
 -- The pair is taken apart by the next node, so a compiled loop never builds it.
-Loop.zipWith3 : (a -> b -> c -> e) -> Loop g d a -> Loop g d b -> Loop g d c -> Loop g d e
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop d a -> Loop d b -> Loop d c -> Loop d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
 -- A three-point stencil over a[0], ..., a[n + 1].
-Loop.stencil : mutable.Array g Float -> Nat -> Loop g (Nest Scalar) Float
+Loop.stencil : data.Array Float -> Nat -> Loop (Nest Scalar) Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
 -- a[idx[off]], ..., a[idx[off + n - 1]]
-Loop.gather : mutable.Array g a -> mutable.Array g Nat -> Nat -> Nat -> Loop g (Nest Scalar) a
+Loop.gather : data.Array a -> data.Array Nat -> Nat -> Nat -> Loop (Nest Scalar) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 -- Sparse matrix times vector, the matrix in compressed sparse row form: row r's nonzeros
 -- are vals[rowPtr[r]], ..., vals[rowPtr[r + 1] - 1], in columns cols[...].
 Loop.csrTimes :
-  mutable.Array g Nat -> mutable.Array g Float -> mutable.Array g Nat -> mutable.Array g Float -> Nat -> Loop g (Nest Scalar) Float
+  data.Array Nat -> data.Array Float -> data.Array Nat -> data.Array Float -> Nat -> Loop (Nest Scalar) Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -334,22 +360,22 @@ Loop.csrTimes rowPtr vals cols x nrows =
   Loop.reduce -0.0 (Float.+) prods                    -- back to rows
 
 -- Filter into an array; returns how many were written.
-filterInto : (a -> Boolean) -> mutable.Array g a -> mutable.Array g a -> Nat -> Loop g Scalar Nat
-filterInto keep dst src n = Loop.write dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
+filterInto : (a -> Boolean) -> mutable.Array g a -> data.Array a -> Nat -> Loop.Sink g Nat
+filterInto keep dst src n = Loop.Sink.into dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- The mean of each segment, from two reductions of one pass.
-mean : Loop g (Nest d) Float -> Loop g d Float
+mean : Loop (Nest d) Float -> Loop d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- Each slot less the mean of the whole loop: the mean is a scalar, spread back over the
 -- loop. It needs the mean before the subtraction, so a run makes two passes.
-centered : Loop g (Nest Scalar) Float -> Loop g (Nest Scalar) Float
+centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 
 -- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
 -- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> mutable.Array g k -> Nat -> Nat -> mutable.Array g a -> Nat -> Nat -> Loop g (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> data.Array k -> Nat -> Nat -> data.Array a -> Nat -> Nat -> Loop (Nest Scalar) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
@@ -359,7 +385,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
 
 -- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
 -- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
-Loop.slidingMean : Nat -> mutable.Array g Float -> Nat -> Nat -> Loop g (Nest Scalar) Float
+Loop.slidingMean : Nat -> data.Array Float -> Nat -> Nat -> Loop (Nest Scalar) Float
 Loop.slidingMean w x off n =
   i = Loop.range (n Nat.- w Nat.+ 1)                          -- the windows
   j = Loop.expand (Loop.map (_ -> w) i)                       -- the taps of each
@@ -369,7 +395,7 @@ Loop.slidingMean w x off n =
 -- The sum of the window of w ending at each element, in one pass of O(n) work: a running
 -- sum of x[k] - x[k - w], with a hole for the first w - 1. For integers it equals the direct
 -- sums; for floats it does not, since it adds in another order and cancels.
-Loop.slidingSum : Nat -> mutable.Array g Int -> Nat -> Nat -> Loop g (Nest Scalar) Int
+Loop.slidingSum : Nat -> data.Array Int -> Nat -> Nat -> Loop (Nest Scalar) Int
 Loop.slidingSum w x off n =
   k = Loop.range n
   enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
@@ -381,15 +407,15 @@ Loop.slidingSum w x off n =
 -- The slots before index k (take) or from k on (drop) of each segment; the others become
 -- holes, so the loop stays in its space. A dropped loop is not shifted: its first value
 -- keeps its path.
-Loop.take : Nat -> Loop g d a -> Loop g d a
+Loop.take : Nat -> Loop d a -> Loop d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
 
-Loop.drop : Nat -> Loop g d a -> Loop g d a
+Loop.drop : Nat -> Loop d a -> Loop d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
 -- The first k occupied slots of each segment: a running count of the occupied slots (scan
 -- passes its accumulator over holes), kept while it is at most k.
-Loop.takeOccupied : Nat -> Loop g d a -> Loop g d a
+Loop.takeOccupied : Nat -> Loop d a -> Loop d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
@@ -403,20 +429,20 @@ matMul = cases
     use Nat + *
     (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
 
-fibsByMatrix : Nat -> Loop g (Nest Scalar) Nat
+fibsByMatrix : Nat -> Loop (Nest Scalar) Nat
 fibsByMatrix n =
   ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
   Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
 
-fibs : Nat -> Loop g (Nest Scalar) Nat
+fibs : Nat -> Loop (Nest Scalar) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 
 -- The indices of the slots that pass, one child slot under each.
-Loop.positions : (a -> Boolean) -> Loop g d a -> Loop g (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 -- The index of the first smallest slot of each segment, or None if every slot is a hole.
-Loop.minIndex : Loop g (Nest d) Nat -> Loop g d (Optional Nat)
+Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
 Loop.minIndex l =
   pick = cases
     None, b -> b
@@ -477,10 +503,9 @@ scanList z f xs =
 -- Examples
 
 -- the slots of a loop, in path order
-toSlots : Loop g d a ->{g, Exception} [Optional a]
+toSlots : Loop d a ->{Exception} [Optional a]
 toSlots l =
-  (s, _) = Loop.eval l
-  Slots.toList s
+  Slots.toList (Loop.eval l)
 
 arrayOf : a -> [a] ->{Scope s, Exception} mutable.Array {Scope s} a
 arrayOf z xs =
@@ -493,117 +518,119 @@ arrayOf z xs =
   go 0 xs
   arr
 
-fromList : a -> [a] ->{Scope s, Exception} Loop {Scope s} (Nest Scalar) a
-fromList z xs = Loop.fromArray (arrayOf z xs) 0 (List.size xs)
+fromList : [a] -> Loop (Nest Scalar) a
+fromList xs = Loop.fromArray (data.Array.fromList xs) 0 (List.size xs)
 
-test.expand = catch do Scope.run do toSlots (Loop.expand (fromList 0 [1, 4, 2]))
-test.groups = catch do Scope.run do toSlots (Loop.reduce 0 (Nat.+) (Loop.expand (fromList 0 [1, 4, 2])))
-test.holes = catch do Scope.run do
-  lens = Loop.filter (k -> Nat.neq k 3) (fromList 0 [1, 0, 3, 2])
+test.expand = catch do toSlots (Loop.expand (fromList [1, 4, 2]))
+test.groups = catch do toSlots (Loop.reduce 0 (Nat.+) (Loop.expand (fromList [1, 4, 2])))
+test.holes = catch do
+  lens = Loop.filter (k -> Nat.neq k 3) (fromList [1, 0, 3, 2])
   toSlots (Loop.reduce 0 (Nat.+) (Loop.expand lens))
-test.csr = catch do Scope.run do
+test.csr = catch do
   -- [5 0 0 2; 0 0 0 0; 0 3 0 0] times [1, 2, 3, 4]
-  rowPtr = arrayOf 0 [0, 2, 2, 3]
-  vals = arrayOf 0.0 [5.0, 2.0, 3.0]
-  cols = arrayOf 0 [0, 3, 1]
-  x = arrayOf 0.0 [1.0, 2.0, 3.0, 4.0]
+  rowPtr = data.Array.fromList [0, 2, 2, 3]
+  vals = data.Array.fromList [5.0, 2.0, 3.0]
+  cols = data.Array.fromList [0, 3, 1]
+  x = data.Array.fromList [1.0, 2.0, 3.0, 4.0]
   toSlots (Loop.csrTimes rowPtr vals cols x 3)
-test.compact = catch do Scope.run do
-  s = Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])
+test.compact = catch do
+  s = Loop.filter (x -> Nat.gt x 2) (fromList [1, 5, 2, 7])
   toSlots (Loop.compact s)
-test.replicate = catch do Scope.run do toSlots (Loop.replicate 3 (fromList 0 [1, 2]))
-test.expandWith = catch do Scope.run do
-  toSlots (Loop.expandWith (x -> x) (x j -> x Nat.* 10 Nat.+ j) (fromList 0 [2, 1]))
-test.stencil = catch do Scope.run do toSlots (Loop.stencil (arrayOf 0.0 [1.0, 2.0, 3.0, 4.0, 5.0]) 3)
-test.gather = catch do Scope.run do toSlots (Loop.gather (arrayOf 0 [10, 20, 30]) (arrayOf 0 [2, 0, 2]) 0 3)
-test.zipWith3 = catch do Scope.run do
-  toSlots (Loop.zipWith3 (x y z -> x Nat.+ y Nat.* z) (fromList 0 [1, 2]) (fromList 0 [3, 4]) (fromList 0 [5, 6]))
-test.scan = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.expand (fromList 0 [3, 2])))
-test.scanHoles = catch do Scope.run do toSlots (Loop.scan 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3, 4])))
-test.mismatch = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 4))
-test.sameRoots = catch do Scope.run do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 3))
-test.mean = catch do Scope.run do Loop.run (mean (fromList 0.0 [1.0, 2.0, 6.0]))
+test.replicate = catch do toSlots (Loop.replicate 3 (fromList [1, 2]))
+test.expandWith = catch do
+  toSlots (Loop.expandWith (x -> x) (x j -> x Nat.* 10 Nat.+ j) (fromList [2, 1]))
+test.stencil = catch do toSlots (Loop.stencil (data.Array.fromList [1.0, 2.0, 3.0, 4.0, 5.0]) 3)
+test.gather = catch do toSlots (Loop.gather (data.Array.fromList [10, 20, 30]) (data.Array.fromList [2, 0, 2]) 0 3)
+test.zipWith3 = catch do
+  toSlots (Loop.zipWith3 (x y z -> x Nat.+ y Nat.* z) (fromList [1, 2]) (fromList [3, 4]) (fromList [5, 6]))
+test.scan = catch do toSlots (Loop.scan 0 (Nat.+) (Loop.expand (fromList [3, 2])))
+test.scanHoles = catch do toSlots (Loop.scan 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3, 4])))
+test.mismatch = catch do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 4))
+test.sameRoots = catch do toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 3))
+test.mean = catch do Loop.run (mean (fromList [1.0, 2.0, 6.0]))
 test.filterInto = catch do Scope.run do
   dst = Scope.arrayOf 0 4
-  n = Loop.run (filterInto (x -> Nat.gt x 2) dst (arrayOf 0 [1, 5, 2, 7]) 4)
+  n = Loop.Sink.run (filterInto (x -> Nat.gt x 2) dst (data.Array.fromList [1, 5, 2, 7]) 4)
   (n, data.Array.toList (mutable.Array.freeze dst))
 test.writeHoles = catch do Scope.run do
   dst = arrayOf 9 [9, 9, 9]
-  n = Loop.run (Loop.write dst 0 (Loop.filter (x -> Nat.neq x 2) (fromList 0 [1, 2, 3])))
+  n = Loop.Sink.run (Loop.Sink.into dst 0 (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3])))
   (n, data.Array.toList (mutable.Array.freeze dst))
 test.writeBounds = catch do Scope.run do
   dst = arrayOf 9 [9, 9]
-  Loop.run (Loop.write dst 0 (fromList 0 [1, 2, 3]))
+  Loop.Sink.run (Loop.Sink.into dst 0 (fromList [1, 2, 3]))
 test.collect = catch do Scope.run do
-  arr = Loop.run (Loop.collect (n -> Scope.arrayOf 0 n) (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
+  arr = Loop.Sink.run (Loop.Sink.collect (n -> Scope.arrayOf 0 n) (Loop.filter (x -> Nat.gt x 2) (fromList [1, 5, 2, 7])))
   data.Array.toList (mutable.Array.freeze arr)
-test.index = catch do Scope.run do toSlots (Loop.index (Loop.filter (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7])))
-test.positions = catch do Scope.run do toSlots (Loop.positions (x -> Nat.gt x 2) (fromList 0 [1, 5, 2, 7]))
-test.minIndex = catch do Scope.run do Loop.run (Loop.minIndex (fromList 0 [5, 2, 7, 2]))
+test.index = catch do toSlots (Loop.index (Loop.filter (x -> Nat.gt x 2) (fromList [1, 5, 2, 7])))
+test.positions = catch do toSlots (Loop.positions (x -> Nat.gt x 2) (fromList [1, 5, 2, 7]))
+test.minIndex = catch do Loop.run (Loop.minIndex (fromList [5, 2, 7, 2]))
 test.scatter = catch do Scope.run do
   dst = arrayOf 0 [0, 0, 0]
-  Loop.run (Loop.scatter dst (fromList 0 [2, 0, 2]) (fromList 0 [10, 20, 30]))
+  Loop.Sink.run (Loop.Sink.scatter dst (fromList [2, 0, 2]) (fromList [10, 20, 30]))
   data.Array.toList (mutable.Array.freeze dst)
 test.scatterBounds = catch do Scope.run do
   dst = arrayOf 0 [0, 0, 0]
-  r = catch do Loop.run (Loop.scatter dst (fromList 0 [1, 5]) (fromList 0 [10, 20]))
+  r = catch do Loop.Sink.run (Loop.Sink.scatter dst (fromList [1, 5]) (fromList [10, 20]))
   (Either.isLeft r, data.Array.toList (mutable.Array.freeze dst))
-test.convolve = catch do Scope.run do
-  toSlots (Loop.convolve (acc k v -> acc Nat.+ k Nat.* v) 0 (arrayOf 0 [1, 2]) 0 2 (arrayOf 0 [1, 2, 3, 4]) 0 3)
+test.convolve = catch do
+  toSlots (Loop.convolve (acc k v -> acc Nat.+ k Nat.* v) 0 (data.Array.fromList [1, 2]) 0 2 (data.Array.fromList [1, 2, 3, 4]) 0 3)
 -- left to right, from z, skipping holes
-test.fold = catch do Scope.run do
-  ts = Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b", "c"])
+test.fold = catch do
+  ts = Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b", "c"])
   toSlots (Loop.fold ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
-test.foldRoot = catch do Scope.run do
-  Loop.run (Loop.fold ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b"])))
-test.centered = catch do Scope.run do toSlots (centered (fromList 0.0 [1.0, 2.0, 6.0]))
+test.foldRoot = catch do
+  Loop.run (Loop.fold ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b"])))
+test.centered = catch do toSlots (centered (fromList [1.0, 2.0, 6.0]))
 -- a scalar spread into a nested loop, every slot
-test.spread = catch do Scope.run do
-  toSlots (Loop.zipWith (Nat.+) (Loop.expand (fromList 0 [2, 1])) (Loop.spread (Loop.scalar 10) (Loop.expand (fromList 0 [2, 1]))))
--- every read sees the array as it was before the run
+test.spread = catch do
+  toSlots (Loop.zipWith (Nat.+) (Loop.expand (fromList [2, 1])) (Loop.spread (Loop.scalar 10) (Loop.expand (fromList [2, 1]))))
+-- every read sees the array as it was before the run (here a copy; an unsafeFreeze view of
+-- the array written gives the same)
 test.readsFirst = catch do Scope.run do
   a = arrayOf 0 [1, 2, 3]
-  _ = Loop.run (Loop.write a 1 (Loop.fromArray a 0 2))
+  _ = Loop.Sink.run (Loop.Sink.into a 1 (Loop.fromArray (mutable.Array.freeze a) 0 2))
   data.Array.toList (mutable.Array.freeze a)
--- two writes in one run, joined by zipWith on the scalar space
+-- two writes and a result in one run, the sinks joined by map2
 test.twoWrites = catch do Scope.run do
   a = arrayOf 0 [0, 0]
   b = arrayOf 0 [0, 0]
-  n = Loop.run (Loop.zipWith (Nat.+) (Loop.write a 0 (fromList 0 [1, 2])) (Loop.write b 0 (fromList 0 [3, 4])))
+  ab = Loop.Sink.map2 (Nat.+) (Loop.Sink.into a 0 (fromList [1, 2])) (Loop.Sink.into b 0 (fromList [3, 4]))
+  n = Loop.Sink.run (Loop.Sink.map2 (Nat.+) ab (Loop.Sink.value (Loop.reduce 0 (Nat.+) (fromList [1, 2]))))
   (n, data.Array.toList (mutable.Array.freeze a), data.Array.toList (mutable.Array.freeze b))
-test.slidingMean = catch do Scope.run do toSlots (Loop.slidingMean 3 (arrayOf 0.0 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) 0 6)
-test.slidingSum = catch do Scope.run do toSlots (Loop.slidingSum 3 (arrayOf +0 [+1, +2, +3, +4, +5, +6]) 0 6)
-test.take = catch do Scope.run do toSlots (Loop.take 2 (fromList 0 [5, 6, 7, 8]))
-test.drop = catch do Scope.run do toSlots (Loop.drop 2 (fromList 0 [5, 6, 7, 8]))
-test.takeOccupied = catch do Scope.run do toSlots (Loop.takeOccupied 2 (Loop.filter (x -> Nat.gt x 5) (fromList 0 [5, 6, 2, 7, 8])))
+test.slidingMean = catch do toSlots (Loop.slidingMean 3 (data.Array.fromList [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) 0 6)
+test.slidingSum = catch do toSlots (Loop.slidingSum 3 (data.Array.fromList [+1, +2, +3, +4, +5, +6]) 0 6)
+test.take = catch do toSlots (Loop.take 2 (fromList [5, 6, 7, 8]))
+test.drop = catch do toSlots (Loop.drop 2 (fromList [5, 6, 7, 8]))
+test.takeOccupied = catch do toSlots (Loop.takeOccupied 2 (Loop.filter (x -> Nat.gt x 5) (fromList [5, 6, 2, 7, 8])))
 test.takeCollected = catch do Scope.run do
-  arr = Loop.run (Loop.collect (n -> Scope.arrayOf 0 n) (Loop.take 2 (fromList 0 [5, 6, 7, 8])))
+  arr = Loop.Sink.run (Loop.Sink.collect (n -> Scope.arrayOf 0 n) (Loop.take 2 (fromList [5, 6, 7, 8])))
   data.Array.toList (mutable.Array.freeze arr)
-test.fibs = catch do Scope.run do toSlots (fibs 12)
-test.fibsAgree = catch do Scope.run do Universal.eq (toSlots (fibs 40)) (toSlots (fibsByMatrix 40))
-test.scanLeft = catch do Scope.run do
-  toSlots (Loop.scanLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList "" ["a", "x", "b"])))
+test.fibs = catch do toSlots (fibs 12)
+test.fibsAgree = catch do Universal.eq (toSlots (fibs 40)) (toSlots (fibsByMatrix 40))
+test.scanLeft = catch do
+  toSlots (Loop.scanLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b"])))
 -- two levels: lengths 2, 1; then 1, 2, 1 under those; sums back up twice
 -- two expands of the same lengths are the same space
-test.sameChildren = catch do Scope.run do
-  lens = fromList 0 [1, 2]
+test.sameChildren = catch do
+  lens = fromList [1, 2]
   toSlots (Loop.zipWith (Nat.+) (Loop.expand lens) (Loop.expand lens))
 -- an empty deepest level: the depth says which level reduce collapses
-test.emptyLevels = catch do Scope.run do
+test.emptyLevels = catch do
   child = Loop.expand (Loop.map (_ -> 0) (Loop.range 2))
   grandchild = Loop.expand child
   (toSlots (Loop.reduce 0 (Nat.+) grandchild),
    toSlots (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) grandchild)))
 -- a reduce result lines up with its parent's loops
-test.backToParent = catch do Scope.run do
-  lens = fromList 0 [2, 3]
+test.backToParent = catch do
+  lens = fromList [2, 3]
   toSlots (Loop.zipWith (Nat.+) lens (Loop.reduce 0 (Nat.+) (Loop.expand lens)))
 -- spaces are equal by shape, however they were computed
-test.sameShape = catch do Scope.run do
-  lens = fromList 0 [1, 2]
+test.sameShape = catch do
+  lens = fromList [1, 2]
   toSlots (Loop.zipWith (Nat.+) (Loop.expand lens) (Loop.expand (Loop.map (x -> x) lens)))
-test.nested = catch do Scope.run do
-  js = Loop.expand (fromList 0 [2, 1])
+test.nested = catch do
+  js = Loop.expand (fromList [2, 1])
   ks = Loop.expand (Loop.map Nat.increment js)
   toSlots (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) ks))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
@@ -679,7 +706,7 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
 > test.readsFirst
   -- Right [1, 1, 2]
 > test.twoWrites
-  -- Right (4, [1, 2], [3, 4])
+  -- Right (7, [1, 2], [3, 4])
 > test.slidingMean
   -- Right [Some 2.0, Some 3.0, Some 4.0, Some 5.0]
 > test.slidingSum

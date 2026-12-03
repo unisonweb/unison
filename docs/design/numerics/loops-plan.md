@@ -1052,6 +1052,99 @@ known functions; Booleans as a loop's values. See Status.
 - x86-64 runs (CI), SVE vector width, and the remaining items in [plan.md](plan.md)'s list
   that loops make easier (call-site recognition becomes recognizing graphs).
 
+### L9: Pure loops, and Loop.Sink for the writes (planned 2026-12-02)
+
+`Loop` loses its ability parameter. A loop reads immutable arrays and is pure; its writes
+into existing arrays move to a separate type, `Loop.Sink g r`, which combines
+applicatively, so several outputs are still one pass. `Loop.run` becomes pure.
+
+**Why.** The `g` was there for the writes, not the reads: a run already reads every array
+as it was when the run started. Without it, loops are usable from pure code with no
+`Scope.run` around them, the types are simpler, and the reference loses its list of
+deferred writes on every loop (it is 30 lines shorter and its loops are plain thunks of
+their slots). Reading a mutable array costs an `unsafeFreeze`, free, and is the caller's
+responsibility, as are in-place writes; documented patterns and helpers make the common
+ones safe.
+
+**The API** ([numeric-loops.u](../numeric-loops.u) has the meaning of each):
+
+```
+builtin type Loop d a
+builtin type Loop.Sink g r
+
+Loop.read    : PrimitiveArray a -> Loop d Nat -> Loop d a
+Loop.run     : Loop Scalar r ->{Exception} r
+Loop.collectBoxed : Loop d a -> Loop Scalar (ImmutableArray a)
+-- scalar, expand, index, map, zipWith, filter, scan, scanLeft, broadcast, spread,
+-- reduce, fold: as now, without g
+
+Loop.Sink.into        : MutablePrimitiveArray g a -> Nat -> Loop d a -> Loop.Sink g Nat
+Loop.Sink.scatterWith : (a -> b -> a) -> MutablePrimitiveArray g a -> Loop d Nat -> Loop d b -> Loop.Sink g ()
+Loop.Sink.collect     : (Nat ->{g} MutablePrimitiveArray g a) -> Loop d a -> Loop.Sink g (MutablePrimitiveArray g a)
+Loop.Sink.value       : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.pure        : r -> Loop.Sink g r
+Loop.Sink.map         : (a -> b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
+```
+
+`Loop.Sink.scatter` (a later duplicate wins) is derived. `collect` is in `Sink`, not
+`Loop`: it is `into` with the allocation done for you, but the occupied count of a
+filtered or nested loop is known only after the run, so without it a caller counts first
+(two passes) or writes into an upper bound and copies; its constructor is the evidence
+that `a` is primitive, and allocating is an effect, which `Sink` has. `collectBoxed`
+needs neither and stays pure. `Sink.run`'s rules are today's `run`'s: every loop
+evaluated and every bound it can check checked before any write, writes in the order
+the sinks were combined, and overlapping writes raise first (a runtime check; the
+reference cannot see array identity).
+
+**Steps.**
+
+1. **The reference** (done, 2026-12-02): `numeric-loops.u` rewritten to this API. Its 48
+   examples give the results noted (one changed: `twoWrites` also gives a sum through
+   `Sink.value`), and the transcript runs it against today's runtime, whose meaning is
+   the same: all 200 pipelines agree, and a broken `scanLeft` is caught.
+2. **The design doc**: `numeric-loops.md`'s type, the operations' signatures and the
+   embedded reference code, a section on sinks, and one on reading and writing one array
+   (below).
+3. **The types** (`parser-typechecker/src/Unison/Builtin.hs`): `Loop` of kind
+   `Type -> Type -> Type`, a new builtin type `Loop.Sink`, the eight `Loop.Sink.*` terms,
+   `Loop.read` from `PrimitiveArray`, `Loop.run` pure; `Loop.write`, `Loop.scatterWith`
+   and `Loop.collect` removed. The runtime's reference constants
+   (`unison-runtime/scripts/gen-builtin-decls.sh`, which the runtime test checks).
+4. **The runtime**, mostly unchanged: it never saw `g`. A sink is a node of the scalar
+   space, as a write is now: `into` is `Write`, `scatterWith` is `Scatter`, `collect` is
+   `Collect`, `value` is the node itself, `pure` is `Scalar`, `map` is `Map`, `map2` is
+   `ZipWith`, and `Sink.run` and the pure `Loop.run` are both today's `loopRunE`. New
+   foreign function names for the `Sink` terms (`Foreign/Function/Type.hs`,
+   `Builtin.hs`'s `declareForeign`, `Foreign/Function.hs`). `Loop.read` takes a
+   `PrimArr` and holds it as an `MPrimArr` of the same `ByteArray#` (an unsafe thaw, no
+   copy), so `Read` nodes, the shape cache, and the checks for an array both read and
+   written (`Shape.hs`'s, `Across.hs`'s, which compare by identity) see what they see
+   now. To check: that a `PrimArr` read by compiled code is addressed the way a mutable
+   one is (pinned, or within an unsafe call).
+5. **Reading the array a sink writes.** `Sink.into a 1 (Loop.read (unsafeFreeze a) …)`
+   must read every element before the write lands, on every path (generic, blocks, the
+   fused root and nested loops, across). The checks above should already route such a
+   graph to the aliasing copy; tests in `numeric-loops.md`, in the five modes: shifts
+   right and left by one, a scatter that reads its destination, a write over the range
+   it reads. Then the doc's patterns: within one `Sink.run`, reading an `unsafeFreeze`
+   view of a destination is safe; the view must not be used after the run (it sees later
+   writes); writing an array while a loop of another run still reads a view of it is not.
+   Helpers to consider: an in-place map over a slice, `Loop.Sink.update : MutablePrimitiveArray g a
+   -> Nat -> Nat -> (Loop (Nest Scalar) a -> Loop (Nest Scalar) a) ->{g} Loop.Sink g Nat`,
+   which takes the view itself.
+6. **Transcripts**: `numeric-loops.md` (524 uses: arrays to read become immutable,
+   most `Scope.run`s go, writes become sinks; the harness's runtime side loses its `g`),
+   `numeric-arrays.md` (31), `jit-tests.md`, and the manual ones,
+   `numeric-benchmarks.md` and `jit-loops-crash.md`. Then the full transcripts proof, since
+   the builtins' listing and the term counts in many transcripts change.
+7. **The plan and the doc's Status** brought up to date.
+
+**Open.** Whether `Sink.map` and `Sink.map2` take pure functions (the reference's do, like
+`Loop.map`'s); whether there should be `Sink.into` variants that also give a scalar
+loop's value (`map2` with `value` does it, at no cost in passes).
+
 ## Testing summary
 
 | Path | Checked against |
@@ -1078,6 +1171,10 @@ known functions; Booleans as a loop's values. See Status.
   last without blocking anything.
 
 ## Decisions
+
+- **Loops are pure; writes are sinks** (2026-12-02; L9). `Loop` has no ability; reads are
+  from immutable arrays (`unsafeFreeze` to read a mutable one); `Loop.Sink g r` holds
+  the writes, `into`, `scatterWith` and `collect`, combined applicatively and run once.
 
 - **Which exception** when several slots fail: unspecified (decided in L1; numeric-loops.md,
   Open questions). Each runner raises one of the failures. The generator compares exceptions
