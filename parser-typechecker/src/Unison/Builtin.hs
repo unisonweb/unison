@@ -854,6 +854,8 @@ builtinsSrc =
       (a --> b --> c) --> loopt d a --> loopt d b --> loopt d c,
     B "Loop.orElse" . forall2 "d" "a" $ \d a ->
       loopt d a --> loopt d a --> loopt d a,
+    B "Loop.somes" . forall2 "d" "a" $ \d a ->
+      loopt d (optionalt a) --> loopt d a,
     B "Loop.filter" . forall2 "d" "a" $ \d a ->
       (a --> boolean) --> loopt d a --> loopt d a,
     B "Loop.scan" . forall2 "d" "a" $ \d a ->

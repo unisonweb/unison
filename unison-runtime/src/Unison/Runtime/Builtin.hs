@@ -1390,6 +1390,7 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_map
   declareForeign Untracked 3 Loop_zipWith
   declareForeign Untracked 2 Loop_orElse
+  declareForeign Untracked 1 Loop_somes
   declareForeign Untracked 2 Loop_filter
   declareForeign Untracked 3 Loop_scan
   declareForeign Untracked 3 Loop_scanLeft

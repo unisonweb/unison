@@ -511,7 +511,8 @@ expands of the same lengths, a reduction and its parent. Different shapes raise.
 `orElse` keeps the first loop's slot where it holds a value, else the second's: a gap only
 where both have one. Two complementary filters of one loop merge back into it. `fill` is
 derived, an `orElse` with a constant at every slot of each segment; a parent gap has no
-segment, so it stays. Loops in different spaces raise, as for `zipWith`.
+segment, so it stays. Loops in different spaces raise, as for `zipWith`. `somes` makes a
+`None` a gap and a `Some x` its `x`, the way back from `map Some`.
 
 ``` unison
 > try do Scope.run do
@@ -528,6 +529,11 @@ segment, so it stays. Loops in different spaces raise, as for `zipWith`.
     lens = Loop.filter (k -> Nat.neq k 2) (fromNats [3, 2])
     toSlots (Loop.fill 9 (Loop.filter (j -> Nat.eq j 0) (Loop.expand lens)))
 > try do Scope.run do toSlots (Loop.orElse (Loop.range 3) (Loop.range 4))
+> try do Scope.run do
+    half x = if Nat.eq (Nat.mod x 2) 0 then Some (x Nat.* 10) else None
+    toSlots (Loop.somes (Loop.map half (Loop.filter (x -> Nat.neq x 3) (fromNats [0, 1, 2, 3, 4]))))
+> try do Scope.run do
+    MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.somes (Loop.map Some (Loop.filter (x -> Nat.gt x 1) (fromNats [3, 1, 2]))))))
 ```
 
 ``` ucm :added-by-ucm
@@ -550,6 +556,14 @@ segment, so it stays. Loops in different spaces raise, as for `zipWith`.
     14 | > try do Scope.run do toSlots (Loop.orElse (Loop.range 3) (Loop.range 4))
            ⧩
            Left "Loop.orElse: different spaces"
+
+    15 | > try do Scope.run do
+           ⧩
+           Right [Some 0, None, Some 20, None, Some 40]
+
+    18 | > try do Scope.run do
+           ⧩
+           Right [3, 2]
 ```
 
 A list of `Either Nat Float` as three aligned arrays: the tags as `Bits`, the `Nat`s and the
@@ -3362,6 +3376,12 @@ bOrElse a b = match (a, b) with
 bBranches : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
 bBranches p f x = bOrElse (bFilter p x) (bMap f (bFilter (y -> Boolean.not (p y)) x))
 
+-- Somes of the mapped values the filter keeps, Nones of the rest
+bSomes : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
+bSomes p f =
+  opt y = if p y then Some (f y) else None
+  cases Both l r -> Both (builtin.Loop.somes (builtin.Loop.map opt l)) (ref.Loop.somes (ref.Loop.map opt r))
+
 bIndex : Both d e -> Both d e
 bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
 
@@ -3491,7 +3511,7 @@ againstRef seed = (try do Scope.run do
       pick xs s = List.at! (below s (List.size xs)) xs
       root s = pick rs s
       kid s = pick cs s
-      next = match below s1 27 with
+      next = match below s1 29 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
         2 -> (ss, rs :+ bZipIf (pick zips s2) (root s3) (root (rnd s3)), cs)
@@ -3520,6 +3540,8 @@ againstRef seed = (try do Scope.run do
         23 -> (ss, rs :+ bBranches (pick refFilters s2) (pick maps s3) (root s3), cs)
         24 -> (ss, rs, cs :+ bOrElseIf (kid s3) (kid (rnd s3)))
         25 -> (ss, rs, cs :+ bBranches (pick refFilters s2) (pick maps s3) (kid s3))
+        26 -> (ss, rs :+ bSomes (pick refFilters s2) (pick maps s3) (root s3), cs)
+        27 -> (ss, rs, cs :+ bSomes (pick refFilters s2) (pick maps s3) (kid s3))
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'

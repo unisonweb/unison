@@ -138,6 +138,12 @@ Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 Loop.orElse : Loop d a -> Loop d a -> Loop d a
 Loop.orElse = Loop.zipSlots Optional.orElse
 
+-- A slot holding Some x holds x; one holding None is a gap. The other way, map Some, turns
+-- gaps into Nones only where there are slots to hold them, so it is not derived: a gap needs
+-- no value of a.
+Loop.somes : Loop d (Optional a) -> Loop d a
+Loop.somes = Loop.mapSlots Optional.flatten
+
 -- Each child slot gets its parent's slot; a gap where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast a c =
@@ -623,6 +629,9 @@ test.orElseBroadcast =
 test.fill =
   lens = Loop.filter (k -> Nat.neq k 2) (fromList [3, 2])
   toSlots (Loop.fill 9 (Loop.filter (j -> Nat.eq j 0) (Loop.expand lens)))
+test.somes =
+  half x = if Nat.eq (Nat.mod x 2) 0 then Some (x Nat.* 10) else None
+  toSlots (Loop.somes (Loop.map half (Loop.filter (x -> Nat.neq x 3) (fromList [0, 1, 2, 3, 4]))))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -719,6 +728,8 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some 1, Some 10, Some 11]
 > test.fill
   -- [Some 0, Some 9, Some 9]
+> test.somes
+  -- [Some 0, None, Some 20, None, Some 40]
 > test.reduceOrder
   -- true
 > test.scanOrder

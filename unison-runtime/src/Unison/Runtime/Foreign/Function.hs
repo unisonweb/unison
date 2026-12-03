@@ -1331,6 +1331,9 @@ foreignCallHelper = \case
   Loop_orElse -> mkForeignVals \case
     [a, b] -> loopNode =<< (G.OrElse <$> dv a <*> dv b)
     vs -> loopArity "orElse" vs
+  Loop_somes -> mkForeignVals \case
+    [a] -> loopNode =<< (G.Somes <$> dv a)
+    vs -> loopArity "somes" vs
   Loop_filter -> mkForeignVals \case
     [p, n] -> loopNode . G.Filter p =<< dv n
     vs -> loopArity "filter" vs

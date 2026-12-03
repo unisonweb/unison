@@ -26,7 +26,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Exception (Exception, throwIO, try)
-import Control.Monad (foldM, forM, forM_, unless, when, zipWithM)
+import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Cont (ContT (..))
 import Data.IORef
@@ -54,6 +54,7 @@ import Unison.Runtime.Stack
     pattern NatVal,
   )
 import Unison.Runtime.Stack qualified as F
+import Unison.Runtime.TypeTags qualified as TT
 import Unison.Util.Text (Text)
 import Unison.Util.Text qualified as Util.Text
 
@@ -433,6 +434,10 @@ evalOp run = \case
     t <- eval run b
     sameShape "Loop.orElse: different spaces" s t
     pure s {vals = V.zipWith (<|>) (vals s) (vals t)}
+  Somes n -> do
+    s <- eval run n
+    vs <- traverse (fmap join . traverse optionalOf) (vals s)
+    pure s {vals = vs}
   Filter p n -> do
     s <- eval run n
     vs <- forM (vals s) \case
@@ -552,6 +557,12 @@ natOf :: Val -> M Int
 natOf = \case
   NatVal w -> pure (fromIntegral w)
   _ -> failWith "Loop: expected a Nat"
+
+optionalOf :: Val -> M (Maybe Val)
+optionalOf = \case
+  BoxedVal (F.Enum t) | t == TT.noneTag -> pure Nothing
+  BoxedVal (F.Data1 t v) | t == TT.someTag -> pure (Just v)
+  _ -> failWith "Loop.somes: expected an Optional"
 
 boolOf :: Val -> M Bool
 boolOf = \case

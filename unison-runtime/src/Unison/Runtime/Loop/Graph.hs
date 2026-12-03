@@ -41,6 +41,8 @@ data Op v
   | ZipWith v (Node v) (Node v)
   | -- | the first's slot where it holds a value, else the second's
     OrElse (Node v) (Node v)
+  | -- | a slot holding @Some x@ holds @x@; one holding @None@ is a gap
+    Somes (Node v)
   | Filter v (Node v)
   | Scan v v (Node v)
   | ScanLeft v v (Node v)
@@ -68,6 +70,7 @@ children = \case
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
   OrElse a b -> [a, b]
+  Somes n -> [n]
   Filter _ n -> [n]
   Scan _ _ n -> [n]
   ScanLeft _ _ n -> [n]
@@ -104,6 +107,7 @@ opName = \case
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"
   OrElse _ _ -> "Loop.orElse"
+  Somes _ -> "Loop.somes"
   Filter _ _ -> "Loop.filter"
   Scan {} -> "Loop.scan"
   ScanLeft {} -> "Loop.scanLeft"

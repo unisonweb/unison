@@ -263,6 +263,21 @@ Loop.orElse : Loop d a -> Loop d a -> Loop d a
 Loop.orElse = Loop.zipSlots Optional.orElse
 ```
 
+**`somes`** turns `None`s into gaps: a slot holding `Some x` holds `x`, one holding `None`
+is a gap. `map Some` goes the other way, so a `Loop d (Optional a)` and a gappy `Loop d a`
+say the same thing, but only this direction needs the basis: without it, taking the values
+out of a filter of `isSome` needs an `a` for the `None`s it never sees. Compiled, a sum's tag
+is a word beside its fields and a gap is a mask bit beside its value, so `somes` turns the
+tag into the mask, and costs nothing:
+
+```unison
+-- A slot holding Some x holds x; one holding None is a gap. The other way, map Some, turns
+-- gaps into Nones only where there are slots to hold them, so it is not derived: a gap needs
+-- no value of a.
+Loop.somes : Loop d (Optional a) -> Loop d a
+Loop.somes = Loop.mapSlots Optional.flatten
+```
+
 **`broadcast`** gives each slot of a nested space its parent's slot, with a gap where either
 has one. The child's segments are the slots of a space of the parent's depth, so the two are
 zipped:
@@ -552,6 +567,8 @@ Loop.orElse  : Loop d a -> Loop d a -> Loop d a
                -- the first's slot where it has a value, else the second's
 Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
                -- makes gaps
+Loop.somes   : Loop d (Optional a) -> Loop d a
+               -- a None becomes a gap
 Loop.scan    : a -> (a -> a -> a) -> Loop d a -> Loop d a
                -- inclusive, within each segment, in scan's order
 Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
@@ -586,12 +603,13 @@ Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.
 Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
 ```
 
-Sixteen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
+Seventeen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
 `fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
 - **What each operation means** is defined in [The operations](#the-operations), gaps and
-  orders included. In short, a gap stays a gap through `map`, `filter` and `read`;
+  orders included. In short, a gap stays a gap through `map`, `filter`, `read` and
+  `somes` (which makes one of each `None`);
   `zipWith`, `broadcast` and `spread` give a gap where either side has one, and `orElse`
   only where both do; `expand` puts no
   segment under a gap; `scan` and `scanLeft` pass their accumulators past a gap; `reduce` gives `z` for an
@@ -974,6 +992,16 @@ are now.
   lane, which is safe because lambdas are pure. A branch with a checked operation counts its
   failures only in the lanes that take it, as for gaps. Today a branch sends the whole
   lambda to the generic loop; `minIndex`'s `pick` needs it.
+- **Sums are split as tuples are.** A sum of primitives, built by a lambda in the loop, is a
+  tag word and its fields, field j of every constructor sharing word j (a `Float` field and
+  a `Nat` field in one word are a bitcast apart, as `Float.toRepresentation` is). A `match`
+  computes every arm on every lane and chooses by `tag == k`, a chain of selects, a select
+  per word of the result; a checked step in an arm counts failures only in the lanes that
+  take it. An arm for a constructor that no producer builds is dropped. Accumulators of a
+  sum type (a state machine in a `scanLeft`) are a tag and fields carried the same way. A
+  sum that reaches a result whole (`collectBoxed`) is built there. Whether an expensive arm
+  taken by few lanes is better compacted, run densely and scattered back is the compiler's
+  choice, invisible to the program; at first every arm is computed.
 - **Nested loops** have two vector strategies, chosen per vector of eight parent slots at run
   time, by the sum of their lengths:
   - **Long segments:** parent by parent, the inner loop over vectors of the segment. A
@@ -996,12 +1024,10 @@ are now.
 - **Primitives** (`Float`, `Int`, `Nat`, `Boolean`) through recognized lambdas run in the
   vector loop.
 - **Tuples and records of primitives** run there too, split into their fields, as above.
-- **`Optional`** results followed by a filter on them could compile as gaps. An
-  optimization; the basis does not need it.
-- **Sum types** could be split as tuples are: a tag vector, and a vector per field of each
-  case, aligned, so a `match` is a select. That is the layout of
-  [sums](#derived-operations) written by hand; doing it for `Either` values in a loop is an
-  optimization, later.
+- **Sum types** of primitives (`Optional`, `Either`, enums, records' sums) are split as
+  tuples are, a tag beside the fields, so a `match` is a select (see Compiling). That is the
+  layout of [sums](#derived-operations) written by hand, without writing it. `somes` of one
+  is its tag turned into the mask.
 - **Everything else** (`Text`, lists, closures, other sum types), and any lambda that is not
   recognized, runs the graph one slot at a time through the closures: slow, but still with
   no intermediate arrays, and the reference for the compiled loop's results. At first the

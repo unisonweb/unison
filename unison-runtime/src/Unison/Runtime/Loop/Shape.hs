@@ -174,6 +174,7 @@ survey root = runMaybeT do
               ZipWith f a b -> emit [6] >> lam 2 f >> visit False a >>= \d -> d <$ visit False b
               Filter f x -> emit [7] >> lam 1 f >> visit False x
               OrElse a b -> emit [17] >> visit False a >>= \d -> d <$ visit False b
+              Somes n -> emit [18] >> visit False n
               Broadcast q c -> emit [8] >> visit False q >> visit False c
               Spread q t -> emit [9] >> visit False q >> visit False t
               Reduce z f x | isRoot -> emit [13] >> tagOf z >> lam 2 f >> (0 <$ visit False x)

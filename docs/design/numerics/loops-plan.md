@@ -1197,6 +1197,43 @@ since effects on the results can follow the run. No `into` variants that
 also give a value: `map2` with `value` does it in the same pass, and anything else is
 library code.
 
+### L10: Sums in loops
+
+A `match` in a loop lambda, on a sum of primitives, compiled to selects: the design is in
+numeric-loops.md, Compiling ("Sums are split as tuples are"). Decided (2026-12-03): fields
+overlap by position, field j of every constructor in word j; whether an expensive arm is
+compacted and scattered back is the compiler's choice, invisible to the program, and at
+first every arm is computed. The basis changes only by `somes`.
+
+1. **`Loop.somes`** (built 2026-12-03): `Loop d (Optional a) -> Loop d a`, a `None` becomes a
+   gap. The reference's is `mapSlots Optional.flatten`. Not derivable: a filter of `isSome`
+   leaves the values inside `Some`, and taking them out needs an `a` for the `None`s. In the
+   runtime: the builtin, a graph node (`Somes`, shape code 18) and the generic path; the
+   block walker and the fused loop refuse it until step 3, so a walk with one runs on the
+   generic path. Tested in `numeric-loops` (Merges and fills, and in the random pipelines
+   against the reference, at the root and in child spaces).
+2. **Within one lambda:** the planner's values gain a sum (a tag and the words of its
+   fields). A `Pack` of a constructor whose fields plan gives one with a constant tag; a
+   `match` on one plans every arm, reading the fields, and joins the results by selects
+   keyed on `tag == k` (a chain for more than two arms; a select per word, the tag one of
+   them); an arm with a checked step counts failures only where the arm is taken. Joins
+   accept words of different types through a bitcast step, which `Float.toRepresentation`
+   and its kin plan to as well. Done when helpers returning `Optional` or `Either` no longer
+   send a lambda to the generic path, checked by the generator and the IR.
+3. **Across nodes:** `ArgShape` gains a sum, lowered to a tag leaf and field leaves; maps,
+   zips, filters, `orElse` and results take them; `somes` makes the tag the mask;
+   `collectBoxed` builds the values. The constructors a node can hold come from its
+   producer's plan.
+4. **Accumulators of a sum type** in `scanLeft`, `fold`, `reduce` and `scan` (state
+   machines), the constructors found by a fixpoint from `z` through the combining function.
+5. **Casts of arrays** (agreed 2026-12-03): `PrimitiveArray.Floats.toRepresentation`,
+   `fromRepresentation` and the `Ints` pair, between arrays of words, sharing the buffer
+   (immutable arrays only; a mutable one viewed as two types would alias its writes). From
+   bytes, `PrimitiveArray.Nats.fromBytes64be` and `le` (raising when the length is not a
+   multiple of 8; a copy, or a byte-swapping pass) and `Bytes.fromNats64be` and `le` back,
+   named as `Bytes.decodeNat64be` is. Narrower widths, which widen each element, when a use
+   wants them.
+
 ## Testing summary
 
 | Path | Checked against |
