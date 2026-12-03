@@ -63,7 +63,7 @@ where
 import Control.Applicative ((<|>))
 import Control.Exception (Exception, finally, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Data.Functor (void, (<&>))
+import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
@@ -1343,14 +1343,15 @@ compileNested flds depthOf scalar encode scratch scratchC ctx lows idx nd0@(Node
                     BV _ _ mm : _ -> mm
                     [] -> Nothing
               srcs <- forM (zip3 bvs sels zs) \(BV a o _, sel, (zw, _)) -> selected sel zw (BV a o xm) t
-              let go i start
-                    | i >= m = pure ()
-                    | otherwise = do
-                        len <- fromIntegral <$> P.readWord (ctxLens ctx) i
-                        when (len > 0) . void $
-                          scanTuple tf Nothing (map fst zs) [(a, o + start) | (a, o) <- srcs] [(o, start) | o <- outs] len
-                        go (i + 1) (start + len)
-              go (0 :: Int) (0 :: Int)
+              -- (every segment of the block in one call)
+              ok <-
+                withTFun tf \plans scs pass k caps ncaps ->
+                  withArray (map fst zs) \zp ->
+                    withArray (map (i64 . snd) srcs) \soffs -> do
+                      P.ArrList ss <- P.arrList allLive (map fst srcs)
+                      P.ArrList ds <- P.arrList allLive outs
+                      c_seg_scan_tuple plans scs pass k caps ncaps zp ss soffs ds (arrOf (ctxLens ctx)) (i64 m)
+              when (ok == 0) refuse
               forM_ (drop 1 (zip slots outs)) \(s', o) -> writeArray vs s' (BV o 0 xm)
               case outs of
                 o : _ -> pure (BV o 0 xm)
@@ -2769,6 +2770,9 @@ foreign import ccall unsafe "unison_numeric_loop_reduce_tuple"
 
 foreign import ccall unsafe "unison_numeric_loop_scan_tuple"
   c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_seg_scan_tuple"
+  c_seg_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Arr -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_seg_fold_tuple"
   c_seg_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Arr -> Int64 -> Arrs -> IO Int64

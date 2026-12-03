@@ -1333,17 +1333,10 @@ int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *cons
 // unison_numeric_loop_scan_plan), from *carry (k words), which it leaves
 // as the last output: n elements of the sources into the destinations
 // (which may be the sources). 1, or 0 if a step refused.
-int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
-                                       const uint64_t *caps, int64_t ncaps, uint64_t *carry, StgArrBytes **srcs,
-                                       const int64_t *soffs, StgArrBytes **dsts, const int64_t *doffs, int64_t n) {
-  if (k < 1) return 0;
-  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps}, *T = &T0;
-  const uint64_t *x[k];
-  uint64_t *o[k];
-  for (int g = 0; g < k; g++) {
-    x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + soffs[g];
-    o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + doffs[g];
-  }
+// n elements of x (k words each) scanned from carry into o, in
+// numeric.md's order; the carry left as the last output.
+static int scan_tuple_run(const tlam *T, uint64_t *carry, const uint64_t *const *x, uint64_t *const *o, int64_t n) {
+  int k = T->k;
   uint64_t c[k], p[8][k];
   for (int g = 0; g < k; g++) c[g] = carry[g];
   int64_t i = 0;
@@ -1370,6 +1363,47 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
     for (int g = 0; g < k; g++) o[g][i] = c[g];
   }
   for (int g = 0; g < k; g++) carry[g] = c[g];
+  return 1;
+}
+
+int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
+                                       const uint64_t *caps, int64_t ncaps, uint64_t *carry, StgArrBytes **srcs,
+                                       const int64_t *soffs, StgArrBytes **dsts, const int64_t *doffs, int64_t n) {
+  if (k < 1) return 0;
+  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps};
+  const uint64_t *x[k];
+  uint64_t *o[k];
+  for (int g = 0; g < k; g++) {
+    x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + soffs[g];
+    o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + doffs[g];
+  }
+  return scan_tuple_run(&T0, carry, x, o, n);
+}
+
+// unison_numeric_loop_scan_tuple within segments: the block's slots are
+// the segments of m parents, lens[i] slots each, each scanned from z (k
+// words; the sources have z in their gaps) into the destinations at the
+// same places, in one call (a short segment costs its steps, not a call).
+// 1, or 0 if a step refused.
+int64_t unison_numeric_loop_seg_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass,
+                                           int64_t k, const uint64_t *caps, int64_t ncaps, const uint64_t *z,
+                                           StgArrBytes **srcs, const int64_t *soffs, StgArrBytes **dsts,
+                                           const uint8_t *lens, int64_t m) {
+  if (k < 1) return 0;
+  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps};
+  const uint64_t *l = (const uint64_t *)(lens + 8);
+  const uint64_t *x[k];
+  uint64_t *o[k], c[k];
+  int64_t t = 0;
+  for (int64_t i = 0; i < m; i++) {
+    for (int g = 0; g < k; g++) {
+      x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + soffs[g] + t;
+      o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + t;
+      c[g] = z[g];
+    }
+    if (!scan_tuple_run(&T0, c, x, o, (int64_t)l[i])) return 0;
+    t += (int64_t)l[i];
+  }
   return 1;
 }
 

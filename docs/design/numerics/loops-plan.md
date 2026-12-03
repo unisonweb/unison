@@ -1290,8 +1290,11 @@ first every arm is computed. The basis changes only by `somes`.
    path ran it. Now (2026-12-03) each has a pass: `scanLeft` folds each segment of the
    block from z in C (`unison_numeric_loop_seg_fold_tuple`, the root's tuple fold with the
    accumulator reset at each segment, gaps skipped, each slot's accumulator kept), and
-   `scan` runs the root's tuple scan on each segment from z, z in the gaps. A call per
-   segment for `scan`: short segments could take several at once, later. `UNISON_LOOP_TRACE=where` prints where each refusal happened. Tested in
+   `scan` runs the root's tuple scan on each segment from z, z in the gaps, every segment
+   of the block in one C call (`unison_numeric_loop_seg_scan_tuple`; a segment shorter
+   than 8 is scan's order's serial tail), so a short segment costs its steps, not a
+   foreign call. JIT off, a sum-state `scan` over 200,000 segments of 0 to 3 slots: about
+   0.08 s, 0.77 s on the generic path. `UNISON_LOOP_TRACE=where` prints where each refusal happened. Tested in
    `numeric-loops` (Accumulators of a sum type).
 5. **Casts of arrays** (agreed 2026-12-03): `PrimitiveArray.Floats.toRepresentation`,
    `fromRepresentation` and the `Ints` pair, between arrays of words, sharing the buffer
