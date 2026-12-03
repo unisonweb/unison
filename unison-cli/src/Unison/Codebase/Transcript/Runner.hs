@@ -14,7 +14,6 @@ where
 
 import CMark qualified
 import Control.Lens (use, (?~))
-import Crypto.Random qualified as Random
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Encode.Pretty qualified as Aeson
 import Data.ByteString.Char8 qualified as BSC
@@ -68,13 +67,19 @@ import Unison.Server.Backend qualified as Backend
 import Unison.Server.CodebaseServer qualified as Server
 import Unison.Sqlite qualified as Sqlite
 import Unison.Symbol (Symbol)
-import Unison.Syntax.Parser qualified as Parser
 import Unison.UnisonFile qualified as UF
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.TQueue qualified as Q
 import UnliftIO qualified
 import UnliftIO.STM
 import Prelude hiding (readFile, writeFile)
+
+-- | Where the unique names generated while parsing come from.
+data UniqueNameSeedMode
+  = -- | A deterministic sequence, reset for each transcript, so transcript tests are reproducible.
+    DeterministicUniqueNameSeed
+  | -- | A random seed shared by all transcripts the runner runs, refreshed when the codebase changes.
+    RandomUniqueNameSeed
 
 data Config = Config
   { terminalWidth :: Pretty.Width,
@@ -98,7 +103,9 @@ data Config = Config
     writeFiles :: Bool,
     -- | Whether the last file loaded (and typechecked) carries over to the next transcript the runner runs, so that a `load`
     -- in one call and an `update` in the next work as they would at the command line.
-    rememberFiles :: Bool
+    rememberFiles :: Bool,
+    -- | Where the unique names generated while parsing come from.
+    uniqueNameSeedMode :: UniqueNameSeedMode
   }
 
 -- | What carries over between transcripts when 'rememberFiles' is on: the latest file and the latest typechecked file.
@@ -119,7 +126,8 @@ defaultConfig =
       outputIsNumberedFailure = Output.isNumberedFailure,
       createMissingContexts = True,
       writeFiles = False,
-      rememberFiles = False
+      rememberFiles = False,
+      uniqueNameSeedMode = DeterministicUniqueNameSeed
     }
 
 -- | What the MCP server uses: an agent is driving UCM, so an empty result is not an error that stops the transcript, and a command
@@ -136,7 +144,10 @@ mcpConfig =
       -- An agent works across many transcripts, so a file it asks for has to be there for the next one, and a file it
       -- loaded in one is what `update` saves in the next.
       writeFiles = True,
-      rememberFiles = True
+      rememberFiles = True,
+      -- An agent's types must not collide with types it added earlier, so the seed is random, but shared across
+      -- transcripts until the codebase changes.
+      uniqueNameSeedMode = RandomUniqueNameSeed
     }
 
 testConfig :: FilePath -> Config
@@ -168,6 +179,11 @@ withRunner ::
 withRunner jit config verbosity ucmVersion action = do
   credMan <- liftIO . AuthN.newCredentialManager $ credentialsFile config
   carried <- liftIO (newIORef (Nothing, Nothing))
+  sharedUniqueNameSeed <- case uniqueNameSeedMode config of
+    DeterministicUniqueNameSeed -> pure Nothing
+    RandomUniqueNameSeed -> do
+      uniqueNameSeed <- liftIO Cli.newRandomUniqueNameSeed
+      Just <$> liftIO (newIORef uniqueNameSeed)
   authenticatedHTTPClient <- initTranscriptAuthenticatedHTTPClient credMan
 
   withRuntimes \runtime sbRuntime ->
@@ -187,6 +203,7 @@ withRunner jit config verbosity ucmVersion action = do
                   authenticatedHTTPClient
                   credMan
                   (if rememberFiles config then Just carried else Nothing)
+                  sharedUniqueNameSeed
                   transcript'
                   & catchExceptions
           -- The codebase server is only for `api` blocks, so don't start one (and take a port) for transcripts without them.
@@ -259,9 +276,11 @@ run ::
   AuthN.CredentialManager ->
   -- | The files carried over from the previous transcript, when 'rememberFiles' is on
   Maybe CarriedFiles ->
+  -- | The unique-name seed shared across transcripts, when the config uses a random seed
+  Maybe (IORef Cli.UniqueNameSeed) ->
   Transcript ->
   IO (Either Error Transcript)
-run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticatedHTTPClient credMan carried transcript = UnliftIO.try do
+run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticatedHTTPClient credMan carried sharedUniqueNameSeed transcript = UnliftIO.try do
   let behaviors = extractBehaviors $ settings transcript
   let stanzas' = stanzas transcript
   httpManager <- HTTP.newManager HTTP.defaultManagerSettings
@@ -632,16 +651,11 @@ run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticated
               \issues."
           (_, _, _) -> pure ()
 
-  seedRef <- newIORef (0 :: Int)
-
   let env =
         Cli.Env
           { authHTTPClient = authenticatedHTTPClient,
             codebase,
             credentialManager = credMan,
-            generateUniqueName = do
-              i <- atomicModifyIORef' seedRef \i -> let !i' = i + 1 in (i', i)
-              pure (Parser.uniqueBase32Namegen (Random.drgNewSeed (Random.seedFromInteger (fromIntegral i)))),
             loadSource = loadPreviousUnisonBlock,
             lspCheckForChanges = \_ -> pure (),
             writeSource,
@@ -665,18 +679,24 @@ run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticated
           (Cli.Success input, s1) ->
             let next s = do
                   for_ carried \ref -> writeIORef ref (s ^. #latestFile, s ^. #latestTypecheckedFile)
+                  saveUniqueNameSeed s
                   loop $ either (const s) (\inp -> s & #lastInput ?~ inp) input
              in Cli.runCli env s1 (HandleInput.loop input) >>= \case
                   (Cli.Success (), s2) -> next s2
                   (Cli.Continue, s2) -> next s2
-                  (Cli.HaltRepl, _) -> onHalt
-          (Cli.Continue, s1) -> loop s1
-          (Cli.HaltRepl, _) -> onHalt
+                  (Cli.HaltRepl, s2) -> saveUniqueNameSeed s2 *> onHalt
+          (Cli.Continue, s1) -> saveUniqueNameSeed s1 *> loop s1
+          (Cli.HaltRepl, s1) -> saveUniqueNameSeed s1 *> onHalt
         where
           onHalt = readIORef out
+          saveUniqueNameSeed s = for_ sharedUniqueNameSeed \ref -> writeIORef ref (Cli.uniqueNameSeed s)
 
   (latestFile, latestTypecheckedFile) <- maybe (pure (Nothing, Nothing)) readIORef carried
-  let state0 = (Cli.loopState0 (PP.toIds initialPP)) {Cli.latestFile, Cli.latestTypecheckedFile}
+  state0 <- case sharedUniqueNameSeed of
+    Nothing -> pure (Cli.loopState0 (PP.toIds initialPP)) {Cli.latestFile, Cli.latestTypecheckedFile, Cli.uniqueNameSeed = Cli.DeterministicUniqueNameSeed 0}
+    Just ref -> do
+      uniqueNameSeed <- liftIO (readIORef ref)
+      pure (Cli.loopState0 (PP.toIds initialPP)) {Cli.latestFile, Cli.latestTypecheckedFile, Cli.uniqueNameSeed = uniqueNameSeed}
   Transcript (frontmatter transcript) . toList <$> loop state0
 
 transcriptFailure :: Aeson.Value -> IORef (Seq Stanza) -> Text -> Maybe Text -> IO b

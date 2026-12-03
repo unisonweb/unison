@@ -569,8 +569,8 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
     loopState
       & (#latestFile .~ Just (Text.unpack sourceName, False))
       & (#latestTypecheckedFile .~ Nothing)
-  Cli.Env {codebase, generateUniqueName} <- ask
-  uniqueName <- liftIO generateUniqueName
+  Cli.Env {codebase} <- ask
+  uniqueName <- Cli.generateUniqueName
   let parsingEnv =
         Parser.ParsingEnv
           { uniqueNames = uniqueName,
