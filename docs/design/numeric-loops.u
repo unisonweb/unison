@@ -67,6 +67,20 @@ Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
   Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
 
+-- Two loops' slots, slot by slot, keeping what either has: at each level, a segment where
+-- either has one (the shorter where both do), and a parent gap only where both have one.
+Loop.unionSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.unionSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   -> Loop.Nest (Loop.unionSlots (Seg.union f) p (Loop.parent n))
+
+Seg.union : (Optional a -> Optional b -> Optional c) -> Optional (Seg a) -> Optional (Seg b) -> Optional (Seg c)
+Seg.union f s t = match (s, t) with
+  (Some s1, Some t1) -> Some (Seg.zipWith f s1 t1)
+  (Some s1, None)    -> Some (Seg.map (x -> f x None) s1)
+  (None, Some t1)    -> Some (Seg.map (y -> f None y) t1)
+  (None, None)       -> None
+
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
 Loop.shape : Loop d a -> [[Optional Nat]]
@@ -130,6 +144,11 @@ Loop.filter keep = Loop.mapSlots (Optional.filter keep)
 -- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
+
+-- The first loop's slot where it holds a value, else the second's; a gap only where both
+-- have one, at every level. Two complementary filters of one loop merge back into it.
+Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse = Loop.unionSlots Optional.orElse
 
 -- Each child slot gets its parent's slot; a gap where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
@@ -288,6 +307,11 @@ Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n)
 -- its parent's path, with index 0 in its segment.
 Loop.compact : Loop d a -> Loop (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap: index
+-- holds a value at every slot of every segment.
+Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 -- Each slot k times.
 Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
@@ -598,6 +622,19 @@ test.materialize =
   l = Loop.expand (Loop.filter (k -> Nat.neq k 3) (fromList [1, 0, 3, 2]))
   m = Loop.materialize (Loop.filter (x -> Nat.neq x 1) l)
   (toSlots m, Universal.eq (Loop.shape m) (Loop.shape l))
+test.orElse =
+  xs = fromList [1, 5, 2, 4]
+  small = Loop.filter (x -> Nat.lt x 3) xs
+  big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> Nat.gt x 4) xs)
+  toSlots (Loop.orElse small big)
+test.orElseParent =
+  lens = fromList [1, 2]
+  js = Loop.expand lens
+  firstOnly = Loop.broadcast (Loop.filter (k -> Nat.neq k 2) lens) js
+  toSlots (Loop.orElse firstOnly (Loop.map (j -> j Nat.+ 10) js))
+test.fill =
+  lens = Loop.filter (k -> Nat.neq k 2) (fromList [3, 2])
+  toSlots (Loop.fill 9 (Loop.filter (j -> Nat.eq j 0) (Loop.expand lens)))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -688,6 +725,12 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some 1, Some 0]
 > test.materialize
   -- ([Some 0, Some 0, None], true)
+> test.orElse
+  -- [Some 1, Some 50, Some 2, None]
+> test.orElseParent
+  -- [Some 1, Some 10, Some 11]
+> test.fill
+  -- [Some 0, Some 9, Some 9]
 > test.reduceOrder
   -- true
 > test.scanOrder

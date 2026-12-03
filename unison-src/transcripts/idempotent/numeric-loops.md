@@ -3115,6 +3115,11 @@ Optional.flatten = cases
   Some o -> o
   None -> None
 
+Optional.orElse : Optional a -> Optional a -> Optional a
+Optional.orElse a b = match a with
+  None -> b
+  _ -> a
+
 Optional.getOrElse : a -> Optional a -> a
 Optional.getOrElse z = cases
   Some x -> x

@@ -154,6 +154,20 @@ Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
   Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
 
+-- Two loops' slots, slot by slot, keeping what either has: at each level, a segment where
+-- either has one (the shorter where both do), and a parent gap only where both have one.
+Loop.unionSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.unionSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   -> Loop.Nest (Loop.unionSlots (Seg.union f) p (Loop.parent n))
+
+Seg.union : (Optional a -> Optional b -> Optional c) -> Optional (Seg a) -> Optional (Seg b) -> Optional (Seg c)
+Seg.union f s t = match (s, t) with
+  (Some s1, Some t1) -> Some (Seg.zipWith f s1 t1)
+  (Some s1, None)    -> Some (Seg.map (x -> f x None) s1)
+  (None, Some t1)    -> Some (Seg.map (y -> f None y) t1)
+  (None, None)       -> None
+
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
 Loop.shape : Loop d a -> [[Optional Nat]]
@@ -243,6 +257,20 @@ of the shorter, which for loops in the same space is both:
 -- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
+```
+
+**`orElse`** is the other way to combine two loops in one space: it keeps what either
+has, the first's slot where it holds a value and the second's otherwise, with a gap only
+where both have one. A zip would lose a slot where either side has a gap; this is the merge
+of two branches, each a filter of the same loop, as for a `match` (see
+[sums](#derived-operations) below), and with a constant it fills gaps (`fill`). It goes
+through every level the same way, so a parent gap on one side takes the other's segment:
+
+```unison
+-- The first loop's slot where it holds a value, else the second's; a gap only where both
+-- have one, at every level. Two complementary filters of one loop merge back into it.
+Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse = Loop.unionSlots Optional.orElse
 ```
 
 **`broadcast`** gives each slot of a nested space its parent's slot, with a gap where either
@@ -530,6 +558,8 @@ Loop.read : PrimitiveArray a -> Loop d Nat -> Loop d a
 Loop.map     : (a -> b) -> Loop d a -> Loop d b
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
                -- two loops in the same space
+Loop.orElse  : Loop d a -> Loop d a -> Loop d a
+               -- the first's slot where it has a value, else the second's
 Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
                -- makes gaps
 Loop.scan    : a -> (a -> a -> a) -> Loop d a -> Loop d a
@@ -566,13 +596,14 @@ Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.
 Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
 ```
 
-Fifteen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
+Sixteen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
 `fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
 - **What each operation means** is defined in [The operations](#the-operations), gaps and
   orders included. In short, a gap stays a gap through `map`, `filter` and `read`;
-  `zipWith`, `broadcast` and `spread` give a gap where either side has one; `expand` puts no
+  `zipWith`, `broadcast` and `spread` give a gap where either side has one, and `orElse`
+  only where both do; `expand` puts no
   segment under a gap; `scan` and `scanLeft` pass their accumulators past a gap; `reduce` gives `z` for an
   empty segment and a gap for a parent gap; `fold` skips gaps.
 - **Orders:** `reduce` and `scan` combine each segment's slots in path order, with `z` in the
@@ -673,6 +704,11 @@ Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n)
 -- its parent's path, with index 0 in its segment.
 Loop.compact : Loop d a -> Loop (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap: index
+-- holds a value at every slot of every segment.
+Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 -- Each slot k times.
 Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
@@ -795,6 +831,13 @@ fibsByMatrix n =
 fibs : Nat -> Loop (Nest Scalar) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 ```
+- **Sums** are two loops in one space, each a filter of the other's complement. An
+  `Either Nat Float` stored as three aligned arrays (`Bits` tags, `Nats`, `Floats`, with 0 in
+  the slots of the other case) is read as a tag loop and two payload loops; filtering each
+  payload by its tag gives the branches, which `map` on their own, and `orElse` merges them
+  back, a `match` with no boxes. Converting a boxed `[Either Nat Float]` to that layout is a
+  plain pass of `MPA.write`s, since a loop reads only packed arrays. `fill` is the
+  common case of a merge with a constant: what a gap becomes when it is written as a value.
 - **Segmented scans** are a `scan` in a child space, which restarts at each segment.
 - **Windows** are segments: one root slot per window and a segment of its taps, reduced or
   folded back (`slidingMean`), vectorized across windows as `convolve` is. That does `w`
@@ -964,6 +1007,10 @@ are now.
 - **Tuples and records of primitives** run there too, split into their fields, as above.
 - **`Optional`** results followed by a filter on them could compile as gaps. An
   optimization; the basis does not need it.
+- **Sum types** could be split as tuples are: a tag vector, and a vector per field of each
+  case, aligned, so a `match` is a select. That is the layout of
+  [sums](#derived-operations) written by hand; doing it for `Either` values in a loop is an
+  optimization, later.
 - **Everything else** (`Text`, lists, closures, other sum types), and any lambda that is not
   recognized, runs the graph one slot at a time through the closures: slow, but still with
   no intermediate arrays, and the reference for the compiled loop's results. At first the

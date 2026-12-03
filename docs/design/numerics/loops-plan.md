@@ -1175,6 +1175,16 @@ reference a sink is two nested thunks, one per phase.
   element type goes to the call-out. The reference's `Loop` is its slots (the `Slots`
   type is gone), a sink is one phase, and nothing raises: what the runtime raises is a
   call to `bug`, so the harness builds only zips and broadcasts whose spaces match.
+  `zipWith` is lazy (the shorter segment, parent gaps combined), and `materialize`
+  computes a level once for `scan`. The nested constructor is `Loop.Nest`, and a missing
+  slot is a *gap* everywhere it was a hole.
+- **`orElse` added to the basis** (2026-12-03), in the design and the reference only: the
+  first loop's slot where it has a value, else the second's, a gap only where both have
+  one, at every level. It merges the branches of a sum, and `fill z l = orElse l (map (_ ->
+  z) (index l))` is derived. **Not in the runtime yet:** it needs a builtin, a node in the
+  graph (the deepest level a select on the first's mask and the masks or'd; a parent level
+  the union of segments), the kernels, and the random pipelines in `numeric-loops` to
+  generate it.
 
 **Decided.** `Sink.map` and `Sink.map2` take pure functions: allowing `g` adds nothing,
 since effects on the results can follow the run. No `into` variants that
