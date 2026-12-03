@@ -106,8 +106,9 @@ definitions raises: what the runtime raises (loops in different spaces, an index
 bounds) is a bug in the program, and here a call to `bug`.
 
 The helpers on slots, used throughout. A segment is a function, so a level that an
-operation examines twice (its shape, then its slots) is computed twice; `materialize`
-computes each level once, into an array, and the operations that look twice use it:
+operation examines twice is computed twice; `materialize` computes each level once, into an
+array, for an operation that looks twice (`scan`, which reads a segment for its sums and
+again for its holes):
 
 ```unison
 Seg.toList : Seg a -> [Optional a]
@@ -118,7 +119,7 @@ Seg.map f = cases Seg n g -> Seg n (i -> f (g i))
 
 Seg.zipWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
 Seg.zipWith f s t = match (s, t) with
-  (Seg n g, Seg _ h) -> Seg n (i -> f (g i) (h i))
+  (Seg n g, Seg m h) -> Seg (Nat.min n m) (i -> f (g i) (h i))
 
 Seg.size : Seg a -> Nat
 Seg.size = cases Seg n _ -> n
@@ -146,7 +147,8 @@ Loop.scalarSlot = cases Loop.Scalar o -> o
 Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
 Loop.parent = cases Loop.More p -> p
 
--- Two loops' slots of the same shape, slot by slot.
+-- Two loops' slots, slot by slot: at each level, a parent hole where either has one and
+-- a segment the length of the shorter. Loops in the same space line up exactly.
 Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
@@ -159,9 +161,6 @@ Loop.shape = cases
   Loop.Scalar _ -> []
   Loop.More p   -> Loop.shape p :+ List.map (Optional.map Seg.size) (Loop.slots p)
 
-Loop.sameShape : Loop d a -> Loop d b -> Boolean
-Loop.sameShape m n = Universal.eq (Loop.shape m) (Loop.shape n)
-
 Loop.depth : Loop d a -> Nat
 Loop.depth = cases
   Loop.Scalar _ -> 0
@@ -172,9 +171,6 @@ Loop.mapSegments : (Seg a -> Seg b) -> Loop d a -> Loop d b
 Loop.mapSegments f = cases
   Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg 1 (_ -> o))))))
   Loop.More p   -> Loop.More (Loop.mapSlots (Optional.map f) p)
-
-loopFailure : Text -> x
-loopFailure msg = bug msg
 
 -- A read or write of an array, whose failure (an index out of bounds) is a bug.
 orBug : '{g, Exception} a ->{g} a
@@ -238,16 +234,15 @@ Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 
 **`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a hole
 where either has one. Matching one side's slots fixes the depth of both, so `Loop.scalarSlot`
-and `Loop.parent` take the other apart with no case for a mismatch:
+and `Loop.parent` take the other apart with no case for a mismatch. Nothing is checked, so
+the zip is lazy: at each level a parent hole where either has one, and a segment the length
+of the shorter, which for loops in the same space is both:
 
 ```unison
+-- Two loops in the same space, slot by slot; a hole where either has one. Loops in different
+-- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipWith f a b =
-  -- the shapes are compared, then the slots zipped: each side's levels are read twice
-  a' = Loop.materialize a
-  b' = Loop.materialize b
-  if Loop.sameShape a' b' then Loop.zipSlots (Optional.map2 f) a' b'
-  else loopFailure "zipWith: different spaces"
+Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 ```
 
 **`broadcast`** gives each slot of a nested space its parent's slot, with a hole where either
@@ -257,13 +252,9 @@ zipped:
 ```unison
 -- Each child slot gets its parent's slot; a hole where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
-Loop.broadcast a0 c =
-  a = Loop.materialize a0
-  segs = Loop.parent (Loop.materialize c)
-  if Loop.sameShape a segs then
-    spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-    Loop.More (Loop.zipSlots spread a segs)
-  else loopFailure "broadcast: not a child of the first loop's space"
+Loop.broadcast a c =
+  spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+  Loop.More (Loop.zipSlots spread a (Loop.parent c))
 ```
 
 **`spread`** gives every slot of a loop of any depth the scalar's value. The scalar space is
@@ -370,7 +361,7 @@ Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.s
 Loop.run : Loop Scalar r -> r
 Loop.run l = match Loop.scalarSlot l with
   Some r -> r
-  None   -> loopFailure "run: the result is a hole"
+  None   -> bug "run: the result is a hole"
 ```
 
 **Sinks** write a loop's results into existing arrays. A sink has an ability, the arrays',
@@ -504,13 +495,14 @@ running it on eight consecutive paths at once.
 
 ### Equal spaces
 
-Two loops are in the same space when their shapes are equal (`Loop.sameShape`, above): the
+Two loops are in the same space when their shapes are equal (`Loop.shape`, above): the
 size of each segment, level by level, and where the parent holes are. Their depths are
 already equal, by their types, and every scalar space is the same. Equality is by shape,
 however the loops were computed: two `range n` loops zip, and `expand (map (x -> x)
 lengths)` lines up with `expand lengths`. A parent hole and an empty segment are different
 shapes, which is how `reduce` gives a hole for one and `z` for the other. Combining loops
-from different spaces raises when they run. The implementation compares the subgraphs that
+from different spaces raises when they run (in the reference, which checks nothing, it is a
+bug). The implementation compares the subgraphs that
 compute the lengths first (their shapes and arguments), and compares the lengths themselves,
 during the loop, only where those differ.
 

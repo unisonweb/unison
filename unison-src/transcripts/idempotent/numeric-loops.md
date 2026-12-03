@@ -3074,6 +3074,9 @@ scratch/ref> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
 (Nat.>=) : Nat -> Nat -> Boolean
 (Nat.>=) a b = Nat.gteq a b
 
+Nat.min : Nat -> Nat -> Nat
+Nat.min a b = if Nat.lt a b then a else b
+
 Nat.neq : Nat -> Nat -> Boolean
 Nat.neq a b = not (Nat.eq a b)
 

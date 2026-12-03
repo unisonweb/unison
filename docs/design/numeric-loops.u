@@ -32,7 +32,7 @@ Seg.map f = cases Seg n g -> Seg n (i -> f (g i))
 
 Seg.zipWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
 Seg.zipWith f s t = match (s, t) with
-  (Seg n g, Seg _ h) -> Seg n (i -> f (g i) (h i))
+  (Seg n g, Seg m h) -> Seg (Nat.min n m) (i -> f (g i) (h i))
 
 Seg.size : Seg a -> Nat
 Seg.size = cases Seg n _ -> n
@@ -60,7 +60,8 @@ Loop.scalarSlot = cases Loop.Scalar o -> o
 Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
 Loop.parent = cases Loop.More p -> p
 
--- Two loops' slots of the same shape, slot by slot.
+-- Two loops' slots, slot by slot: at each level, a parent hole where either has one and
+-- a segment the length of the shorter. Loops in the same space line up exactly.
 Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
 Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
@@ -73,9 +74,6 @@ Loop.shape = cases
   Loop.Scalar _ -> []
   Loop.More p   -> Loop.shape p :+ List.map (Optional.map Seg.size) (Loop.slots p)
 
-Loop.sameShape : Loop d a -> Loop d b -> Boolean
-Loop.sameShape m n = Universal.eq (Loop.shape m) (Loop.shape n)
-
 Loop.depth : Loop d a -> Nat
 Loop.depth = cases
   Loop.Scalar _ -> 0
@@ -86,9 +84,6 @@ Loop.mapSegments : (Seg a -> Seg b) -> Loop d a -> Loop d b
 Loop.mapSegments f = cases
   Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg 1 (_ -> o))))))
   Loop.More p   -> Loop.More (Loop.mapSlots (Optional.map f) p)
-
-loopFailure : Text -> x
-loopFailure msg = bug msg
 
 -- A read or write of an array, whose failure (an index out of bounds) is a bug.
 orBug : '{g, Exception} a ->{g} a
@@ -131,23 +126,16 @@ Loop.map f = Loop.mapSlots (Optional.map f)
 Loop.filter : (a -> Boolean) -> Loop d a -> Loop d a
 Loop.filter keep = Loop.mapSlots (Optional.filter keep)
 
+-- Two loops in the same space, slot by slot; a hole where either has one. Loops in different
+-- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipWith f a b =
-  -- the shapes are compared, then the slots zipped: each side's levels are read twice
-  a' = Loop.materialize a
-  b' = Loop.materialize b
-  if Loop.sameShape a' b' then Loop.zipSlots (Optional.map2 f) a' b'
-  else loopFailure "zipWith: different spaces"
+Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 
 -- Each child slot gets its parent's slot; a hole where either has one.
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
-Loop.broadcast a0 c =
-  a = Loop.materialize a0
-  segs = Loop.parent (Loop.materialize c)
-  if Loop.sameShape a segs then
-    spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-    Loop.More (Loop.zipSlots spread a segs)
-  else loopFailure "broadcast: not a child of the first loop's space"
+Loop.broadcast a c =
+  spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+  Loop.More (Loop.zipSlots spread a (Loop.parent c))
 
 -- Every slot of a loop of any depth gets the scalar's slot; a hole where either has one.
 -- The scalar space is above every space, so there is nothing to check.
@@ -210,7 +198,7 @@ Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.s
 Loop.run : Loop Scalar r -> r
 Loop.run l = match Loop.scalarSlot l with
   Some r -> r
-  None   -> loopFailure "run: the result is a hole"
+  None   -> bug "run: the result is a hole"
 
 -- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
 -- of several is one pass. Running one makes the writes in the order the sinks were
