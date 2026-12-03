@@ -554,6 +554,7 @@ data ForeignFunc
   | Loop_read
   | Loop_map
   | Loop_zipWith
+  | Loop_orElse
   | Loop_filter
   | Loop_scan
   | Loop_scanLeft
@@ -1038,6 +1039,7 @@ foreignFuncBuiltinName = \case
   Loop_read -> "Loop.read"
   Loop_map -> "Loop.map"
   Loop_zipWith -> "Loop.zipWith"
+  Loop_orElse -> "Loop.orElse"
   Loop_filter -> "Loop.filter"
   Loop_scan -> "Loop.scan"
   Loop_scanLeft -> "Loop.scanLeft"

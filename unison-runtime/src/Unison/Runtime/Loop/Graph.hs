@@ -39,6 +39,8 @@ data Op v
   | Read MPrimArr (Node v)
   | Map v (Node v)
   | ZipWith v (Node v) (Node v)
+  | -- | the first's slot where it holds a value, else the second's
+    OrElse (Node v) (Node v)
   | Filter v (Node v)
   | Scan v v (Node v)
   | ScanLeft v v (Node v)
@@ -65,6 +67,7 @@ children = \case
   Read _ n -> [n]
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
+  OrElse a b -> [a, b]
   Filter _ n -> [n]
   Scan _ _ n -> [n]
   ScanLeft _ _ n -> [n]
@@ -100,6 +103,7 @@ opName = \case
   Read _ _ -> "Loop.read"
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"
+  OrElse _ _ -> "Loop.orElse"
   Filter _ _ -> "Loop.filter"
   Scan {} -> "Loop.scan"
   ScanLeft {} -> "Loop.scanLeft"

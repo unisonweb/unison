@@ -1178,13 +1178,19 @@ reference a sink is two nested thunks, one per phase.
   `zipWith` is lazy (the shorter segment, parent gaps combined), and `materialize`
   computes a level once for `scan`. The nested constructor is `Loop.Nest`, and a missing
   slot is a *gap* everywhere it was a hole.
-- **`orElse` added to the basis** (2026-12-03), in the design and the reference only: the
-  first loop's slot where it has a value, else the second's, a gap only where both have
-  one, at every level. It merges the branches of a sum, and `fill z l = orElse l (map (_ ->
-  z) (index l))` is derived. **Not in the runtime yet:** it needs a builtin, a node in the
-  graph (the deepest level a select on the first's mask and the masks or'd; a parent level
-  the union of segments), the kernels, and the random pipelines in `numeric-loops` to
-  generate it.
+- **`orElse` added to the basis** (2026-12-03): the first loop's slot where it has a
+  value, else the second's, a gap only where both have one. It merges the branches of a
+  sum, and `fill z l = orElse l (map (_ -> z) (index l))` is derived. Loops of one space
+  have the same parent gaps (only `expand` of a gap makes one), so it is a zip at the
+  deepest level, and the reference's is `zipSlots Optional.orElse`. In the runtime: the
+  builtin and a graph node (`OrElse`), the generic path (`<|>` slot by slot, raising for
+  different spaces as `zipWith` does), and a pass of the block walker in either space
+  (`unison_numeric_loop_or_else`, a select on the first's mask, and `mask_or`), for
+  tuples a select per leaf. It has no description for the fused loop yet, so a walk with
+  an `orElse` runs as passes (about 5x the generic path on a filter-map-merge-reduce of
+  200,000). Tested in `numeric-loops` (Merges and fills, and in the random pipelines
+  against the reference: random pairs of loops of one space, and a filter's two branches
+  merged).
 
 **Decided.** `Sink.map` and `Sink.map2` take pure functions: allowing `g` adds nothing,
 since effects on the results can follow the run. No `into` variants that

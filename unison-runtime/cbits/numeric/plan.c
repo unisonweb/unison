@@ -760,6 +760,26 @@ void unison_numeric_loop_select(uint8_t *dst, const uint8_t *src, int64_t soff, 
   for (int64_t i = 0; i < n; i++) o[i] = live(mask, i) ? x[i] : z;
 }
 
+// dst[i] = a[aoff + i] where slot i of a holds a value, else b[boff + i]
+// (Loop.orElse).
+void unison_numeric_loop_or_else(uint8_t *dst, const uint8_t *a, int64_t aoff, const uint8_t *amask,
+                                 const uint8_t *b, int64_t boff, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *x = (const uint64_t *)(a + 8) + aoff;
+  const uint64_t *y = (const uint64_t *)(b + 8) + boff;
+  for (int64_t i = 0; i < n; i++) o[i] = live(amask, i) ? x[i] : y[i];
+}
+
+// The words of mask a or b, n bits of each, into dst: a slot is a gap
+// only where it is in both.
+void unison_numeric_loop_mask_or(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {
+  uint64_t *o = (uint64_t *)(dst + 8);
+  const uint64_t *x = (const uint64_t *)(a + 8);
+  const uint64_t *y = (const uint64_t *)(b + 8);
+  int64_t w = (n + 63) / 64;
+  for (int64_t i = 0; i < w; i++) o[i] = x[i] | y[i];
+}
+
 // The words of mask a and b, n bits of each (either null: no gaps), into
 // dst.
 void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {

@@ -258,6 +258,9 @@ Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
 
+Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
+
 matMul : (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat)
 matMul = cases
   (a, b, c, d), (e, f, g, h) ->
@@ -501,6 +504,118 @@ expands of the same lengths, a reduction and its parent. Different shapes raise.
     17 | > try do Scope.run do
            ⧩
            Right [Some 1, Some 0]
+```
+
+## Merges and fills
+
+`orElse` keeps the first loop's slot where it holds a value, else the second's: a gap only
+where both have one. Two complementary filters of one loop merge back into it. `fill` is
+derived, an `orElse` with a constant at every slot of each segment; a parent gap has no
+segment, so it stays. Loops in different spaces raise, as for `zipWith`.
+
+``` unison
+> try do Scope.run do
+    xs = fromNats [1, 5, 2, 4]
+    small = Loop.filter (x -> Nat.lt x 3) xs
+    big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> Nat.gt x 4) xs)
+    toSlots (Loop.orElse small big)
+> try do Scope.run do
+    lens = fromNats [1, 2]
+    js = Loop.expand lens
+    firstOnly = Loop.broadcast (Loop.filter (k -> Nat.neq k 2) lens) js
+    toSlots (Loop.orElse firstOnly (Loop.map (j -> j Nat.+ 10) js))
+> try do Scope.run do
+    lens = Loop.filter (k -> Nat.neq k 2) (fromNats [3, 2])
+    toSlots (Loop.fill 9 (Loop.filter (j -> Nat.eq j 0) (Loop.expand lens)))
+> try do Scope.run do toSlots (Loop.orElse (Loop.range 3) (Loop.range 4))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right [Some 1, Some 50, Some 2, None]
+
+    6 | > try do Scope.run do
+          ⧩
+          Right [Some 1, Some 10, Some 11]
+
+    11 | > try do Scope.run do
+           ⧩
+           Right [Some 0, Some 9, Some 9]
+
+    14 | > try do Scope.run do toSlots (Loop.orElse (Loop.range 3) (Loop.range 4))
+           ⧩
+           Left "Loop.orElse: different spaces"
+```
+
+A list of `Either Nat Float` as three aligned arrays: the tags as `Bits`, the `Nat`s and the
+`Float`s, each with 0 in the slots of the other case. Each branch is its payload filtered by
+the tag and mapped on its own, and `orElse` merges them: a `match` over the whole list, with
+no boxes. Checked against the `match` itself, at lengths around the loop's blocks, through
+`toSlots` and through a `collect` (where a gap would drop out). `filled` is `fill` over a
+filter, collected.
+
+``` unison :hide
+sumLayout : [Either Nat Float] -> (PrimitiveArray Boolean, PrimitiveArray Nat, PrimitiveArray Float)
+sumLayout es =
+  isLeft = cases
+    Left _ -> true
+    Right _ -> false
+  nat = cases
+    Left n -> n
+    Right _ -> 0
+  float = cases
+    Left _ -> 0.0
+    Right f -> f
+  (PrimitiveArray.Bits.fromList (List.map isLeft es), natsI (List.map nat es), floatsI (List.map float es))
+
+sumBranches : [Either Nat Float] -> Loop (Nest Scalar) Float
+sumBranches es = match sumLayout es with
+  (tags, ns, fs) ->
+    i = Loop.range (List.size es)
+    t = Loop.read tags i
+    lefts = Loop.map (p -> Nat.toFloat (at2 p) Float.* 2.0) (Loop.filter at1 (Loop.zipWith Tuple.pair t (Loop.read ns i)))
+    rights = Loop.map (p -> at2 p Float.+ 0.5) (Loop.filter (p -> Boolean.not (at1 p)) (Loop.zipWith Tuple.pair t (Loop.read fs i)))
+    Loop.orElse lefts rights
+
+sumsAgree : Nat -> Boolean
+sumsAgree n =
+  es = List.map (i -> if Nat.eq (Nat.mod (i Nat.* 7) 3) 0 then Left i else Right (Nat.toFloat i Float./ 4.0)) (List.range 0 n)
+  model = List.map (cases
+    Left k -> Nat.toFloat k Float.* 2.0
+    Right f -> f Float.+ 0.5) es
+  slots = try do toSlots (sumBranches es)
+  collected = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (sumBranches es)))
+  (slots Universal.== Right (List.map Some model)) && (collected Universal.== Right model)
+
+filled : Nat -> Boolean
+filled n =
+  xs = List.map (i -> Nat.mod (i Nat.* 5) 11) (List.range 0 n)
+  model = List.map (x -> if Nat.lt x 4 then x else 99) xs
+  got = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.fill 99 (Loop.filter (x -> Nat.lt x 4) (fromNats xs)))))
+  got Universal.== Right model
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+``` unison
+> List.all (n -> sumsAgree n && filled n) [0, 1, 7, 8, 9, 63, 64, 65, 1023, 1024, 1025, 4097]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > List.all (n -> sumsAgree n && filled n) [0, 1, 7, 8, 9, 63, 64, 65, 1023, 1024, 1025, 4097]
+          ⧩
+          true
 ```
 
 ## Folds, spreads and windows
@@ -3239,6 +3354,14 @@ bZip : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bZip f a b = match (a, b) with
   (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
 
+bOrElse : Both d e -> Both d e -> Both d e
+bOrElse a b = match (a, b) with
+  (Both l r, Both m s) -> Both (builtin.Loop.orElse l m) (ref.Loop.orElse r s)
+
+-- the branches of a filter, each mapped on its own, merged back
+bBranches : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
+bBranches p f x = bOrElse (bFilter p x) (bMap f (bFilter (y -> Boolean.not (p y)) x))
+
 bIndex : Both d e -> Both d e
 bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
 
@@ -3291,6 +3414,10 @@ shape = cases Both _ r -> ref.Loop.shape r
 -- a zip of two nodes, or the first if their spaces differ
 bZipIf : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bZipIf f a b = if shape a Universal.== shape b then bZip f a b else a
+
+-- a merge of two nodes, or the first if their spaces differ
+bOrElseIf : Both d e -> Both d e -> Both d e
+bOrElseIf a b = if shape a Universal.== shape b then bOrElse a b else a
 
 -- a broadcast of a root node to a child, or the child if it is not one of the root's
 bBroadcastIf : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
@@ -3364,7 +3491,7 @@ againstRef seed = (try do Scope.run do
       pick xs s = List.at! (below s (List.size xs)) xs
       root s = pick rs s
       kid s = pick cs s
-      next = match below s1 23 with
+      next = match below s1 27 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
         2 -> (ss, rs :+ bZipIf (pick zips s2) (root s3) (root (rnd s3)), cs)
@@ -3389,6 +3516,10 @@ againstRef seed = (try do Scope.run do
         20 -> (ss, rs :+ bFold (pick zips s2) (kid s3), cs)
         -- a child and a child space of its own, where they are of the same shape
         21 -> (ss, rs, cs :+ bZipIf (pick zips s2) (kid s3) (bExpand (root s2)))
+        22 -> (ss, rs :+ bOrElseIf (root s3) (root (rnd s3)), cs)
+        23 -> (ss, rs :+ bBranches (pick refFilters s2) (pick maps s3) (root s3), cs)
+        24 -> (ss, rs, cs :+ bOrElseIf (kid s3) (kid (rnd s3)))
+        25 -> (ss, rs, cs :+ bBranches (pick refFilters s2) (pick maps s3) (kid s3))
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'

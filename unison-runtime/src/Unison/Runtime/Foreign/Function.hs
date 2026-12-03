@@ -1328,6 +1328,9 @@ foreignCallHelper = \case
   Loop_zipWith -> mkForeignVals \case
     [f, a, b] -> loopNode =<< (G.ZipWith f <$> dv a <*> dv b)
     vs -> loopArity "zipWith" vs
+  Loop_orElse -> mkForeignVals \case
+    [a, b] -> loopNode =<< (G.OrElse <$> dv a <*> dv b)
+    vs -> loopArity "orElse" vs
   Loop_filter -> mkForeignVals \case
     [p, n] -> loopNode . G.Filter p =<< dv n
     vs -> loopArity "filter" vs

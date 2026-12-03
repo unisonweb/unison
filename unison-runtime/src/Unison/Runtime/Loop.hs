@@ -24,6 +24,7 @@ module Unison.Runtime.Loop
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Exception (Exception, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
@@ -427,6 +428,11 @@ evalOp run = \case
     where
       both (Just x) (Just y) = Just <$> apply f [x, y]
       both _ _ = pure Nothing
+  OrElse a b -> do
+    s <- eval run a
+    t <- eval run b
+    sameShape "Loop.orElse: different spaces" s t
+    pure s {vals = V.zipWith (<|>) (vals s) (vals t)}
   Filter p n -> do
     s <- eval run n
     vs <- forM (vals s) \case

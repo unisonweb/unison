@@ -59,6 +59,7 @@ module Unison.Runtime.Loop.Blocks
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Exception (Exception, finally, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Functor ((<&>))
@@ -426,6 +427,7 @@ prepare ifSafe mode0 depthOf scalar sinks0 = do
             _ | length (leavesOf nd) > 1 -> True
             Map {} -> True
             ZipWith {} -> True
+            OrElse {} -> True
             Filter {} -> True
             Read {} -> not (islice (info IM.! key nd)) || isJust (roundOf nd)
             Reduce {} -> True
@@ -781,6 +783,40 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         pure (one (mkLeaf pass (igaps xi) (kindTag k) False False idx Nothing False (Just \pos -> DGather arr (W (fromIntegral size) (SSizeOf (nodeId nd0))) (pos (sl x)))))
   Map f x -> elementwise f [x]
   ZipWith f a b -> elementwise f [a, b]
+  -- each word of the first where it holds a value, else the second's; a
+  -- gap where both have one (every leaf of a node has the node's gaps)
+  OrElse a b -> do
+    let as = leaves a
+        bs = leaves b
+    unless (shape a == shape b && length as == length bs) refuse
+    outs <- mapM (const (scratch Nats)) as
+    mk <- scratch Bits
+    slots <- newSlots flds idx (length as)
+    let pass vs _ m = do
+          xs <- mapM (readArray vs . iidx) as
+          ys <- mapM (readArray vs . iidx) bs
+          rs <- case (xs, ys) of
+            (BV _ _ Nothing : _, _) -> pure xs
+            (BV _ _ (Just am) : _, BV _ _ bm : _) -> do
+              forM_ (zip3 outs xs ys) \(o, BV xa xo _, BV ya yo _) ->
+                c_or_else (arrOf o) (arrOf xa) (i64 xo) (arrOf am) (arrOf ya) (i64 yo) (i64 m)
+              mask <- case bm of
+                Nothing -> pure Nothing
+                Just bmk -> Just mk <$ c_mask_or (arrOf mk) (arrOf am) (arrOf bmk) (i64 m)
+              pure [BV o 0 mask | o <- outs]
+            _ -> refuse
+          forM_ (zip (drop 1 slots) (drop 1 rs)) (uncurry (writeArray vs))
+          case rs of
+            r : _ -> pure r
+            [] -> refuse
+        gaps = igaps (get a) && igaps (get b)
+    pure . Low (shape a) $
+      [ (if j == (0 :: Int) then mkLeaf pass gaps tag False safe slot Nothing False Nothing else sibling gaps tag safe slot Nothing) {ibits = ibits xl}
+      | (j, (slot, xl, yl)) <- zip [0 ..] (zip3 slots as bs),
+        let tag = itag xl <|> itag yl
+            -- (a write of Booleans is staged, never direct)
+            safe = not (ibits xl)
+      ]
   Filter p x -> do
     let xs = leaves x
         xf = map iidx xs
@@ -2401,6 +2437,12 @@ foreign import ccall unsafe "unison_numeric_loop_sum_words"
 
 foreign import ccall unsafe "unison_numeric_loop_mask_and"
   c_mask_and :: Arr -> Arr -> Arr -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_or_else"
+  c_or_else :: Arr -> Arr -> Int64 -> Arr -> Arr -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_numeric_loop_mask_or"
+  c_mask_or :: Arr -> Arr -> Arr -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_loop_seg_total"
   c_seg_total :: Arr -> Int64 -> Int64 -> IO Int64

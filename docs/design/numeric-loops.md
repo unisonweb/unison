@@ -154,20 +154,6 @@ Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
   Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
 
--- Two loops' slots, slot by slot, keeping what either has: at each level, a segment where
--- either has one (the shorter where both do), and a parent gap only where both have one.
-Loop.unionSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
-Loop.unionSlots f m n = match m with
-  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
-  Loop.Nest p   -> Loop.Nest (Loop.unionSlots (Seg.union f) p (Loop.parent n))
-
-Seg.union : (Optional a -> Optional b -> Optional c) -> Optional (Seg a) -> Optional (Seg b) -> Optional (Seg c)
-Seg.union f s t = match (s, t) with
-  (Some s1, Some t1) -> Some (Seg.zipWith f s1 t1)
-  (Some s1, None)    -> Some (Seg.map (x -> f x None) s1)
-  (None, Some t1)    -> Some (Seg.map (y -> f None y) t1)
-  (None, None)       -> None
-
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
 Loop.shape : Loop d a -> [[Optional Nat]]
@@ -263,14 +249,18 @@ Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 has, the first's slot where it holds a value and the second's otherwise, with a gap only
 where both have one. A zip would lose a slot where either side has a gap; this is the merge
 of two branches, each a filter of the same loop, as for a `match` (see
-[sums](#derived-operations) below), and with a constant it fills gaps (`fill`). It goes
-through every level the same way, so a parent gap on one side takes the other's segment:
+[sums](#derived-operations) below), and with a constant it fills gaps (`fill`). Parent gaps
+belong to the space (only `expand` of a gap makes one; `broadcast` puts gaps in a child's
+slots and keeps its segments), so two loops of one space have the same ones, and `orElse`
+is a zip whose combination keeps either side:
 
 ```unison
--- The first loop's slot where it holds a value, else the second's; a gap only where both
--- have one, at every level. Two complementary filters of one loop merge back into it.
+-- Two loops in the same space, slot by slot: the first's slot where it holds a value, else
+-- the second's; a gap only where both have one. Two complementary filters of one loop merge
+-- back into it. Loops of one space have the same parent gaps, so only the deepest level
+-- differs.
 Loop.orElse : Loop d a -> Loop d a -> Loop d a
-Loop.orElse = Loop.unionSlots Optional.orElse
+Loop.orElse = Loop.zipSlots Optional.orElse
 ```
 
 **`broadcast`** gives each slot of a nested space its parent's slot, with a gap where either
@@ -967,6 +957,7 @@ are now.
 - **Checked operations count only live lanes:** a failure check reduces `fail & mask`, so a
   division by zero in a gap does not raise. A real failure stops at the start of its vector
   and reruns that vector one lane at a time, for the exact error and the exact writes.
+- **`orElse` is a select** on the first loop's mask, and its mask is the two or'd.
 - **Results use the mask.** `reduce` selects `z` into dead lanes. `into` is a masked store.
   `collect` is a compress-store: `vpcompressq` on AVX-512; on NEON a table lookup, or
   advancing the output by a population count.
