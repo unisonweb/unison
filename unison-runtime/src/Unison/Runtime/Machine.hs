@@ -2876,6 +2876,8 @@ stateBuiltin = \case
         "MutableArray.",
         "MutableByteArray.",
         "MutablePrimitiveArray.",
+        -- runs a sink's writes into mutable arrays
+        "Loop.Sink.run",
         "ImmutableArray.copyTo!",
         "ImmutableByteArray.copyTo!",
         "FFI.",
