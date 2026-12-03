@@ -1310,6 +1310,16 @@ first every arm is computed. The basis changes only by `somes`.
    isn't the host's; `Bytes.fromNats64be`/`le` the reverse. Tested in `numeric-arrays`
    (Casts and bytes).
 
+### L11: One IR (proposed)
+
+The compiled paths are six engines that each implement each operation, so what compiles is
+whichever cells of operation × depth × engine × shape have been written (depth 3 is the
+generic path's; a word `scan` within segments by any function but `+` has no pass). The
+proposal in [loop-ir.md](loop-ir.md) puts one IR under them: one lowering that is the one
+place that refuses, a C interpreter and an LLVM emitter over the same IR with the same
+coverage at any depth, and today's strategies as schedules of it. No more per-engine fixes
+until it is decided (2026-12-03).
+
 ## Testing summary
 
 | Path | Checked against |
