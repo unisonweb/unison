@@ -5523,9 +5523,10 @@ data ArrayOp
   | -- | PinnedByteArray.contents
     Contents
   | -- | size, read and write of a packed numeric array (Floats, Ints and
-    -- Nats inline; Bits and an index out of range go to the call-out)
-    NSize
-  | NRead
+    -- Nats inline; Bits and an index out of range go to the call-out), of
+    -- a mutable (False) or an immutable (True) one
+    NSize Bool
+  | NRead Bool
   | NWrite
 
 arrayForeign :: ForeignFunc -> Maybe ArrayOp
@@ -5585,9 +5586,11 @@ arrayForeign = \case
   IO_pinnedByteArrayOf -> Just (BNew True True)
   PinnedByteArray_cast -> Just Cast
   PinnedByteArray_contents -> Just Contents
-  MutablePrimitiveArray_size -> Just NSize
-  MutablePrimitiveArray_read -> Just NRead
-  MutablePrimitiveArray_internal_read -> Just NRead
+  MutablePrimitiveArray_size -> Just (NSize False)
+  MutablePrimitiveArray_read -> Just (NRead False)
+  MutablePrimitiveArray_internal_read -> Just (NRead False)
+  PrimitiveArray_size -> Just (NSize True)
+  PrimitiveArray_read -> Just (NRead True)
   MutablePrimitiveArray_write -> Just NWrite
   MutablePrimitiveArray_internal_write -> Just NWrite
   _ -> Nothing
@@ -5798,12 +5801,12 @@ genArrayForeign fe d op srcs instr sect = do
     (BSize kind, ka :<| Empty) -> do
       Pair _ size <- byteArray fe slow ka kind
       result fe d (feTagNat fe) size
-    (NSize, ka :<| Empty) -> do
-      Pair _ h <- primArray fe slow ka
+    (NSize imm, ka :<| Empty) -> do
+      Pair _ h <- primArray fe slow imm ka
       len <- binop "lshr" h "2"
       result fe d (feTagNat fe) len
-    (NRead, ka :<| ki :<| Empty) -> do
-      Pair arr h <- primArray fe slow ka
+    (NRead imm, ka :<| ki :<| Empty) -> do
+      Pair arr h <- primArray fe slow imm ka
       i <- loadU ki
       kind <- primElemCheck fe slow h i
       p <- primElem fe arr i
@@ -5820,7 +5823,7 @@ genArrayForeign fe d op srcs instr sect = do
       emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
       result fe d t v
     (NWrite, ka :<| ki :<| kv :<| Empty) | Just ux <- unitIx -> do
-      Pair arr h <- primArray fe slow ka
+      Pair arr h <- primArray fe slow False ka
       i <- loadU ki
       _ <- primElemCheck fe slow h i
       v <- loadU kv
@@ -5964,9 +5967,10 @@ byteArray fe slow ka kind = do
 
 -- | A packed numeric array (Unison.Runtime.PrimArray): the address of its
 -- byte array and its header word (the kind in the low two bits, the length
--- above), or @slow@ if the value is not one.
-primArray :: FnEnv -> Text -> Int -> Gen (Pair Text Text)
-primArray fe slow ka = do
+-- above), or @slow@ if the value is not one: a mutable one, or an immutable
+-- one (@imm@), which has the same bytes.
+primArray :: FnEnv -> Text -> Bool -> Int -> Gen (Pair Text Text)
+primArray fe slow imm ka = do
   let ls = envLayouts (feEnv fe)
       rts = envRts (feEnv fe)
   p <- loadB ka
@@ -5974,7 +5978,7 @@ primArray fe slow ka = do
   emit (raw <> " = ptrtoint ptr " <> p <> " to i64")
   fo <- taggedObject "foreign" raw (lForeignInfo ls) slow
   wrapped <- loadAt fo "wrap" "i64" (lHeaderBytes ls)
-  w <- taggedObjectTag "parray" wrapped (lMutablePrimArrayWrap ls) slow
+  w <- taggedObjectTag "parray" wrapped (if imm then lPrimArrayWrap ls else lMutablePrimArrayWrap ls) slow
   arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
   h <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
   pure (Pair arr h)

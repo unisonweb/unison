@@ -610,6 +610,86 @@ scratch/main> run roundTrips
   (true, true, true)
 ```
 
+`PrimitiveArray.read` reads one element; out of range, it raises. The loops below run often
+enough for the JIT to compile them, which reads Floats, Ints and Nats inline (and Bits through
+the call-out).
+
+``` unison
+use Nat + -
+pSum : PrimitiveArray Nat ->{Exception} Nat
+pSum a =
+  go i acc = if Nat.lt i (PrimitiveArray.size a) then go (i + 1) (acc + PrimitiveArray.read a i) else acc
+  go 0 0
+
+pFSum : PrimitiveArray Float ->{Exception} Float
+pFSum a =
+  go i acc = if Nat.lt i (PrimitiveArray.size a) then go (i + 1) (acc Float.+ PrimitiveArray.read a i) else acc
+  go 0 0.0
+
+pISum : PrimitiveArray Int ->{Exception} Int
+pISum a =
+  go i acc = if Nat.lt i (PrimitiveArray.size a) then go (i + 1) (acc Int.+ PrimitiveArray.read a i) else acc
+  go 0 +0
+
+pCount : PrimitiveArray Boolean ->{Exception} Nat
+pCount a =
+  go i acc = if Nat.lt i (PrimitiveArray.size a) then go (i + 1) (if PrimitiveArray.read a i then acc + 1 else acc) else acc
+  go 0 0
+
+repeatSum : Nat -> (Nat ->{g} Nat) ->{g} Nat
+repeatSum n f = repeatFold n 0 (Nat.+) f
+
+repeatFold : Nat -> z -> (z -> z -> z) -> (Nat ->{g} z) ->{g} z
+repeatFold n z op f =
+  go k acc = if Nat.lt k n then go (k + 1) (op acc (f k)) else acc
+  go 0 z
+
+> try do repeatSum 300 (k -> pSum (PrimitiveArray.Nats.fromList [k, 1, 2, 3]))
+> try do repeatFold 300 0.0 (Float.+) (k -> pFSum (PrimitiveArray.Floats.fromList [Nat.toFloat k, 0.5, 0.25]))
+> try do repeatFold 300 +0 (Int.+) (k -> pISum (PrimitiveArray.Ints.fromList [Int.negate (Nat.toInt k), +1]))
+> try do repeatSum 300 (k -> pCount (PrimitiveArray.Bits.fromList [Nat.eq (Nat.mod k 2) 0, true, false]))
+> repeatSum 300 (k -> match try do PrimitiveArray.read (PrimitiveArray.Nats.fromList [k]) (Nat.mod k 3) with
+    Left msg -> if Text.eq msg "PrimitiveArray.read: array index out of bounds" then 1000 else 0
+    Right x -> x)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + pCount     : PrimitiveArray Boolean ->{Exception} Nat
+  + pFSum      : PrimitiveArray Float ->{Exception} Float
+  + pISum      : PrimitiveArray Int ->{Exception} Int
+  + pSum       : PrimitiveArray Nat ->{Exception} Nat
+  + repeatFold : Nat
+                 -> z
+                 -> (z -> z -> z)
+                 -> (Nat ->{g} z)
+                 ->{g} z
+  + repeatSum  : Nat -> (Nat ->{g} Nat) ->{g} Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    30 | > try do repeatSum 300 (k -> pSum (PrimitiveArray.Nats.fromList [k, 1, 2, 3]))
+           ⧩
+           Right 46650
+
+    31 | > try do repeatFold 300 0.0 (Float.+) (k -> pFSum (PrimitiveArray.Floats.fromList [Nat.toFloat k, 0.5, 0.25]))
+           ⧩
+           Right 45075.0
+
+    32 | > try do repeatFold 300 +0 (Int.+) (k -> pISum (PrimitiveArray.Ints.fromList [Int.negate (Nat.toInt k), +1]))
+           ⧩
+           Right -44550
+
+    33 | > try do repeatSum 300 (k -> pCount (PrimitiveArray.Bits.fromList [Nat.eq (Nat.mod k 2) 0, true, false]))
+           ⧩
+           Right 450
+
+    34 | > repeatSum 300 (k -> match try do PrimitiveArray.read (PrimitiveArray.Nats.fromList [k]) (Nat.mod k 3) with
+           ⧩
+           214850
+```
+
 ## Float.mulAdd
 
 `Float.mulAdd a b c` is `a * b + c` with one rounding.
