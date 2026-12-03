@@ -1220,6 +1220,21 @@ first every arm is computed. The basis changes only by `somes`.
    accept words of different types through a bitcast step, which `Float.toRepresentation`
    and its kin plan to as well. Done when helpers returning `Optional` or `Either` no longer
    send a lambda to the generic path, checked by the generator and the IR.
+
+   **Built** (2026-12-03): the planner's sum (`SS`: the type's number, the tag word, the
+   constructors it can be, the fields by position). A `Pack` of any constructor but a pair
+   or the unit gives one with a constant tag; a `DMatch` of one plans the arm of each
+   constructor it can be (and the default, if some constructor has no arm), and a known tag
+   plans only its own arm. An `NMatch` of a number is the same, keyed on the number. The
+   arms' results are joined by a chain of selects on `tag == k`, a select per word, a sum's
+   tag one of them, a field only one side has taken as it is. No bitcast step was needed:
+   plan steps are on words, and the fused loop's float steps already cast their operands.
+   A failure in an arm not taken was already safe (a failing block reruns a slot at a
+   time). A lambda whose result is a sum still refuses (step 3). On 3,000,000 elements, three
+   lambdas of this kind (an `Optional` helper, a three-constructor type built by a match of
+   a number, `Either Nat Float`) take 0.65 s for the whole transcript, 5.3 s before.
+   `UNISON_PLAN_TRACE` prints the code each refused plan stops at. Tested in
+   `numeric-loops` (Sums in compiled lambdas).
 3. **Across nodes:** `ArgShape` gains a sum, lowered to a tag leaf and field leaves; maps,
    zips, filters, `orElse` and results take them; `somes` makes the tag the mask;
    `collectBoxed` builds the values. The constructors a node can hold come from its

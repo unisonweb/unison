@@ -88,6 +88,8 @@ import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Debug.Trace (trace)
+import System.Environment (lookupEnv)
 import Foreign.C.String (CString, peekCString)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
@@ -530,6 +532,8 @@ lambdaShapedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
               let starts = scanl (+) 0 (map shapeWidth cs)
                in foldr (\(c, st) t -> SP [argOp c (drop st ks), t]) (SP []) (zip cs starts)
        in case bodyS (capOps ++ argOps) [] code of
+            -- (a sum as a result: not yet)
+            Just (_, r) | hasSum r -> Nothing
             Just (acc, r) ->
               let steps = reverse acc
                   os = leaves r
@@ -570,14 +574,42 @@ soShape = \case
       AWord -> Nothing
   _ -> Nothing
 
--- | An operand during planning: a word, a tuple (its fields), or a
--- captured function.
-data SO = SW Opnd | SP [SO] | SC Val | SJ
+-- | With UNISON_PLAN_TRACE set, each code a lambda's plan stops at is
+-- printed, with the planned values on the stack: why a lambda runs on the
+-- generic path.
+planTrace :: Bool
+planTrace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_PLAN_TRACE")
+{-# NOINLINE planTrace #-}
+
+soName :: SO -> String
+soName = \case
+  SW _ -> "w"
+  SP fs -> "(" ++ unwords (map soName fs) ++ ")"
+  SS _ _ cs fs -> "<" ++ show cs ++ " " ++ unwords (map soName fs) ++ ">"
+  SC _ -> "fn"
+  SJ -> "_"
+
+hasSum :: SO -> Bool
+hasSum = \case
+  SS {} -> True
+  SP fs -> any hasSum fs
+  _ -> False
+
+-- | An operand during planning: a word, a tuple (its fields), a sum, or
+-- a captured function.
+--
+-- A sum is its type's number, a word holding its constructor's number
+-- (the tag), the constructors it can be, and its fields by position:
+-- field j of every constructor shares the value at j (overlapped). Where
+-- one constructor has a field that another doesn't, the value there means
+-- nothing on the other's lanes, which only that constructor's arm reads.
+data SO = SW Opnd | SP [SO] | SS !Word64 Opnd [Word64] [SO] | SC Val | SJ
 
 leaves :: SO -> [Opnd]
 leaves = \case
   SW o -> [o]
   SP fs -> concatMap leaves fs
+  SS _ t _ fs -> t : concatMap leaves fs
   SC _ -> [OArg (-1)]
   SJ -> [OArg (-1)]
 
@@ -621,6 +653,12 @@ bodyD depth stk acc = \case
     | t == TT.pairTag || t == TT.unitTag -> do
         fs <- traverse at (argList args)
         go (SP fs : stk) acc k
+    -- any other constructor: a sum, known to be this one
+    | otherwise -> do
+        fs <- traverse at (argList args)
+        if all value fs
+          then go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [TT.maskTags t] fs : stk) acc k
+          else Nothing
   DMatch _ i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
@@ -632,6 +670,26 @@ bodyD depth stk acc = \case
         (accT, rT) <- go stk acc yes
         (accF, rF) <- go stk accT no
         joinSel c rT rF accF
+    -- a match of a sum: the arm of each constructor it can be, chosen
+    -- by its tag
+    | Just (SS _ t cs fs) <- atM i,
+      Just (def, arms) <- branchArms br -> do
+        let armOf c = [(n, code) | (u, Arm n code) <- arms, u == c]
+            covered = [c | c <- cs, not (null (armOf c))]
+            alts =
+              [(Just u, take n fs, code) | (u, Arm n code) <- arms, u `elem` cs]
+                ++ [(Nothing, [], d) | Just d <- [def], length covered < length cs]
+        -- each arm binds the fields of its constructor, which it has
+        if and [n <= length fs | (u, Arm n _) <- arms, u `elem` cs]
+          then choose t alts
+          else Nothing
+  -- a match of a number: each arm where it is that number, the default
+  -- elsewhere
+  NMatch _ i br
+    | Just (SW x) <- atM i,
+      ty x == TWord,
+      Just (Just def, arms) <- branchArms br ->
+        choose x ([(Just u, [], code) | (u, Arm 0 code) <- arms] ++ [(Nothing, [], def)])
   -- a binding that plans (an @if@ whose result is used further on): its
   -- result is the next value
   -- (Under the wide convention, Unison.Runtime.MCode.Wide, such a
@@ -660,6 +718,7 @@ bodyD depth stk acc = \case
   Yield (VArg1 i) -> (acc,) <$> at i
   Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
   Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
+  sec | planTrace -> trace ("plan refused: " ++ take 1500 (show sec) ++ "\n  stack: " ++ unwords (map soName stk)) Nothing
   _ -> Nothing
   where
     go = bodyD depth
@@ -685,6 +744,46 @@ bodyD depth stk acc = \case
       VArg2 i j -> [i, j]
       VArgN is -> primArrayToList is
       _ -> [-1]
+    -- a value a field can hold
+    value = \case
+      SW _ -> True
+      SP fs -> all value fs
+      SS _ _ _ fs -> all value fs
+      _ -> False
+    -- a branch's default, if it has one, and its arms by number
+    branchArms = \case
+      Test1 u a d -> Just (Just d, [(u, a)])
+      Test2 u a v b d -> Just (Just d, [(u, a), (v, b)])
+      TestW d m -> Just (Just d, mapToList m)
+      _ -> Nothing
+    -- alternatives, each with the number that chooses it (the last's is
+    -- not tested: it is what's left) and the values it pushes, all
+    -- computed and joined by selects on the tag
+    choose t alts = do
+      (accN, rs) <-
+        foldM
+          (\(ac, rs) (k, fs, sec) -> (\(ac', r) -> (ac', rs ++ [(k, r)])) <$> go (fs ++ stk) ac sec)
+          (acc, [])
+          [alt | alt@(k, _, _) <- alts, statically k]
+      (accJ, r) <- case reverse rs of
+        [] -> Nothing
+        (_, rl) : rest ->
+          foldM
+            ( \(ac, r) (k, rk) -> do
+                u <- k
+                eq <- prim2 EQLN
+                joinSel (OStep (length ac)) rk r (Step eq [t, OConst u] : ac)
+            )
+            (accN, rl)
+            rest
+      if length accJ > 60 then Nothing else Just (accJ, r)
+      where
+        -- a known tag takes only its own arm (or the default)
+        statically k = case t of
+          OConst w -> case k of
+            Just u -> u == w
+            Nothing -> w `notElem` [u | (Just u, _, _) <- alts]
+          _ -> True
     oneArm = \case
       Test1 0 (Arm n arm) _ -> Just (n, arm)
       TestW _ m | [(0, Arm n arm)] <- mapToList m -> Just (n, arm)
@@ -697,6 +796,24 @@ bodyD depth stk acc = \case
       | length as == length bs =
           foldM (\(ac, outs) (a, b) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac) (acc', []) (zip as bs)
             <&> \(ac, outs) -> (ac, SP outs)
+    joinSel c (SS r ta cs fa) (SS r' tb cs' fb) acc'
+      | r == r' = do
+          (ac1, t) <- case (ta, tb) of
+            (OConst a, OConst b) | a == b -> Just (acc', SW ta)
+            _ -> joinSel c (SW ta) (SW tb) acc'
+          (ac2, fs) <-
+            foldM
+              ( \(ac, outs) j -> case (drop j fa, drop j fb) of
+                  (a : _, b : _) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac
+                  (a : _, []) -> Just (ac, outs ++ [a])
+                  ([], b : _) -> Just (ac, outs ++ [b])
+                  _ -> Nothing
+              )
+              (ac1, [])
+              [0 .. max (length fa) (length fb) - 1]
+          case t of
+            SW t' -> Just (ac2, SS r t' (cs ++ filter (`notElem` cs) cs') fs)
+            _ -> Nothing
     joinSel _ _ _ _ = Nothing
 
 encodeProg :: Plan -> IO (ForeignPtr Int64)

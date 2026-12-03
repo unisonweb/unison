@@ -1305,6 +1305,74 @@ other branch is chosen) must not fail the run.
           Right true
 ```
 
+## Sums in compiled lambdas
+
+A lambda that builds a sum and matches on it, through helpers that return `Optional`,
+`Either` or a type of its own, computes every arm and chooses by the tag, in the blocks and
+in a loop the JIT compiles. An arm that would fail where it isn't taken (a division by an
+element that is zero only where the other constructor is built) must not fail the run, and a
+match of a number is a select too. Each is checked against the same function over a list.
+
+``` unison
+type Shape = Circle Float | Rect Float Float | Blank
+
+> try do Scope.run do
+    use Nat + *
+    half x = if Nat.eq (Nat.mod x 2) 0 then Some (x * 10) else None
+    orZero = cases
+      Some y -> y
+      None -> 0
+    safeDiv x = if Nat.eq x 0 then None else Some (1000 Nat./ x)
+    shapeOf x = match Nat.mod x 3 with
+      0 -> Shape.Circle (Nat.toFloat x)
+      1 -> Shape.Rect (Nat.toFloat x) 2.0
+      _ -> Shape.Blank
+    area = cases
+      Shape.Circle r -> 3.0 Float.* r Float.* r
+      Shape.Rect w h -> w Float.* h
+      Shape.Blank -> 0.5
+    eith x = if Nat.lt x 6 then Left x else Right (Nat.toFloat x Float.* 0.25)
+    fromE = cases
+      Left n -> Nat.toFloat n Float.* 2.0
+      Right f -> f Float.+ 0.5
+    pairs x = match (if Nat.lt x 5 then Some (x, x + 1) else None) with
+      Some (a, b) -> a * b
+      None -> 7
+    wild x = match shapeOf x with
+      Shape.Circle r -> r
+      _ -> 1.0
+    digits x = match x with
+      0 -> 100
+      3 -> 300
+      7 -> 700
+      _ -> x
+    ok n =
+      xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
+      src = Loop.fromArray (natsI xs) 0 n
+      nats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.map f src))) Universal.== List.map f xs
+      floats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (Loop.map f src))) Universal.== List.map f xs
+      nats (x -> orZero (half x))
+        && nats (x -> orZero (safeDiv x))
+        && floats (x -> area (shapeOf x))
+        && floats (x -> fromE (eith x))
+        && nats pairs
+        && floats wild
+        && nats digits
+    List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + type Shape
+
+  Run `update` to apply these changes to your codebase.
+
+    3 | > try do Scope.run do
+          ⧩
+          Right true
+```
+
 ## Folds and scans whose accumulator is a tuple
 
 A `fold` or `scanLeft` whose accumulator is a tuple of numbers, nested as deep as it likes,
