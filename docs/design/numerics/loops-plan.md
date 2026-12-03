@@ -1158,6 +1158,17 @@ reference a sink is two nested thunks, one per phase.
   scatter reading its destination, a gather written over the array it reads, and the
   nested strips written into the array they read, all through views.
 - **Not done:** the `Loop.Sink.update` helper (step 5), left for when a use wants it.
+- **Proofs** (2026-12-03): tests and formatting pass (the runtime's builtin declarations
+  were regenerated: the loop types had been missing, so `builtin-decls` failed before
+  this too; `Loop.Sink.run` joined the builtins that known code refuses; eight loop and
+  packed-array modules went through ormolu). The transcripts proof is not attested: every
+  transcript matched its committed output, and the JIT-on reruns of `jit-tests.md` and
+  `numeric-arrays.md` passed, but the JIT-on rerun of `numeric-loops.md` ran past two
+  hours. The proof uses the `--fast` build, where the transcript's last section (200
+  pipelines against the reference) takes over an hour; without it the rerun takes 111 s.
+  With the optimized build the whole transcript takes about 80 s in each of the five
+  modes, and passes in all of them. To decide: fewer seeds, or the proof on an optimized
+  build.
 
 **Decided.** `Sink.map` and `Sink.map2` take pure functions: allowing `g` adds nothing,
 since effects on the results can follow the run. No `into` variants that
