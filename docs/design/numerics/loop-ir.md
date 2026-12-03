@@ -1,239 +1,315 @@
 # One IR for loops
 
 Status: proposed (2026-12-03). Replaces the compiled paths of
-[numeric-loops.md](../numeric-loops.md) (L2 to L10 of [loops-plan.md](loops-plan.md))
-with one lowering and two backends over it. The basis, the reference implementation
-(`docs/design/numeric-loops.u`), the generic path and the orders of `reduce` and `scan`
-don't change.
+[numeric-loops.md](../numeric-loops.md) (L2 to L10 of [loops-plan.md](loops-plan.md)). The
+basis, the reference implementation (`docs/design/numeric-loops.u`), the generic path, the
+planner of lambdas and the orders of `reduce` and `scan` (numeric.md) don't change.
 
-## Why
+## The problem
 
-A `Loop` graph runs on one of six engines, about 10,000 lines between them:
+A `Loop` graph runs on one of six engines (`Loop.hs`, `Fast`, `Blocks`, `Fuse`, `Nest`,
+`Across`; about 10,000 lines), and each engine implements each operation for itself. Whether
+a graph compiles is whether its cell of operation × depth × engine × shape of value was
+written. The empty cells are the plan's limitations: depth 3 is the generic path's (`Blocks`
+and `Nest` know one child space); a word `scan` within segments by any function but `+` has a
+fused description and no pass; the nested loop stores child slots only if it stores nothing
+of the parents; `orElse` was written four times. The answers are right, because the generic
+path catches everything, but what runs fast can't be predicted from the program.
 
-| Engine | What it is |
-| --- | --- |
-| `Loop.hs` | the generic path: boxed values, node by node; right for everything |
-| `Loop/Fast.hs` | "the short way": the commonest small graphs, by hand |
-| `Loop/Blocks.hs` | the block walker: a pass per node over blocks, in C kernels driven from Haskell |
-| `Loop/Fuse.hs` | under the JIT, one LLVM loop for a root space |
-| `Loop/Nest.hs` | under the JIT, one LLVM loop for a root space and one child space |
-| `Loop/Across.hs` | under the JIT, eight parents at once |
+## The shape of the fix
 
-Each engine implements each operation for itself. A scan, for instance, is written as a word
-scan at the root, a tuple scan at the root, a word scan within segments (by `+` only), a tuple
-scan within segments (2026-12-03), and the fused loops' `DSegScan`. Whether a graph compiles
-is whether its cell of operation × depth × engine × shape of value has been written. The
-empty cells are what the plan lists as limitations:
+Strymonas ([Kiselyov et al. 2017](https://arxiv.org/abs/1612.06668),
+[2022](https://arxiv.org/abs/2211.13461), [2024](https://arxiv.org/abs/2412.15768)) fuses every
+pipeline of its combinators, with no exceptions, by construction: every pipeline has a
+normal form, the normal form is small, and code is generated from it by rules that make no
+decisions. We want the same three properties:
 
-- **Depth.** `Blocks` and `Nest` know a root and one child space (`depthOf nd == 2` is in the
-  code), so a depth of 3 or more is the generic path's, however simple the graph.
-- **Holes in one engine.** A word `scan` within segments by a function other than `+` has a
-  description for `Nest` but no pass, so without the JIT, and on a shape's first run under
-  it, it is the generic path's. A tuple scan within segments was the same until 2026-12-03.
-- **Rules that come from an engine's structure.** The nested loop stores child slots only
-  when it stores nothing of the parents.
-- **Each new operation, once per engine.** `orElse` and `somes` (2026-12-03) were written
-  as a generic case, a pass, a `Fuse` description and a `Nest` description, and `Nest`
-  needed its dependencies told separately.
+1. **A normal form**: the IR below, a typed loop nest with five kinds of statement.
+2. **A total lowering** into it: one equation per operation of the basis, none of which
+   looks at how its arguments were made.
+3. **Mechanical backends**: one rule per IR constructor for C and one for LLVM, with no
+   analysis and no choices. Everything that is a choice (how a loop runs, what is hoisted,
+   what is written in place) is an IR-to-IR rewrite that happens before, and leaving every
+   rewrite out still gives a program both backends take.
 
-The answers are right everywhere (the generic path catches everything, and the random
-pipelines check every engine against the reference), but what runs fast can't be predicted
-from the program, and every fix is a cell. The engines grew one milestone at a time, each to
-make a benchmark's shape fast. This document puts one representation under all of them.
-
-## Goals
-
-- **One lowering** from a graph to an IR, and **one place that refuses**: an operation, a
-  shape of value or a lambda the IR can't express. Everything the IR expresses runs at any
-  depth.
-- **Two backends with the same coverage,** both over the IR: a C interpreter (without the
-  JIT, and while a shape's loop compiles under it) and an LLVM emitter. Neither can accept
-  what the other doesn't.
-- **Strategies are schedules, not engines.** Long and short segments, eight parents at once,
-  strips, reductions in registers, writes in place: each a transformation of the default
-  schedule with a legality condition. The default is always valid, so a strategy changes
-  only speed.
-- **The same bits as today:** reduce's and scan's orders (numeric.md), the failures a run
-  raises, the gaps.
-- **No slower than today** on `numeric-benchmarks.md` and the timings in loops-plan.md,
-  measured before each engine is deleted.
-
-Not goals: boxed values in the compiled path (`Text`, lists, closures, recursive types: the
-generic path's, as now), a change to the basis, or to what a run means.
+Our normal form is simpler than Strymonas's, because of two facts about the basis. A
+`filter` makes gaps and never shortens a loop, so a filtered loop zips like any other (their
+hard case, zipping filtered and nested streams, needs linearization; ours doesn't arise).
+And the only iteration structure is the space: combinators take loops of one space, checked
+when the run starts or as it goes. So the normal form of a graph is the tree of its spaces,
+each a counted loop, and every value is a word per slot with a Boolean beside it.
 
 ## The IR
 
-### Levels
+```haskell
+-- | A value bound in a block: one word, or one Boolean, per slot of the block.
+newtype V = V Int
 
-A walk has levels 0 (the scalar), 1 (the root space), 2, ... down to any depth. Level `d + 1`
-is the concatenation of the segments under level `d`'s slots: a slot holding a length `L`
-opens a segment of `L` slots, a gap opens none (numeric-loops.md, parent gaps). A level is
-described by its parent level and its lengths node; its slots are numbered in path order
-within a block.
+data Ty = TNat | TInt | TFloat | TChar | TBool
 
-### Values
+data Atom
+  = Var V              -- bound in this block (not an enclosing one: see Outer)
+  | Lit Ty Word64
+  | Param Ty Int       -- a number of the run, from its table: a captured value, a size, an offset
 
-Every node has a typed shape (`VShape`, as the planner has had since 2026-12-03): a word of a
-known type (Nat, Int, Float, Char, Boolean), a tuple of shapes, or a sum (a tag word and its
-fields by position, each constructor's fields with their own types). A node is its leaves, a
-word array each, and **one mask** (its gaps). Tuples and sums are never special cases past
-this point: they are more leaves.
+-- | Pure and total. Every slot of a block computes every Let, live or not.
+data Exp
+  = Op Prim [Atom]     -- arithmetic, comparisons, conversions, and/or/not, select
+  | Index              -- the slot's index in its segment
+  | Outer V            -- the enclosing slot's value (a V of the enclosing block)
+  | Load Arr Atom      -- arr[i], where a Check has said i is in bounds
+  | Slice Arr Atom     -- arr[base + Index], base a Var bound by Outer, a Lit or a Param
 
-### Nodes
+-- | A combining function: parameters, pure statements (Let and Check only), results.
+data Fn = Fn [V] [Stmt] [Atom]
 
-Each node is at one level.
+data Stmt
+  = Let V Ty Exp
+    -- | The run fails with f if some slot has live and not ok.
+  | Check {live :: Atom, ok :: Atom, failure :: Fail}
+    -- | Running values along the segment, in scan's order (numeric.md), z where not live.
+  | Scan {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
+    -- | Running values along the segment, left to right, skipping slots not live.
+  | ScanLeft {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
+    -- | A segment of the next level under each slot.
+  | Seg SegLoop
+    -- | A slot's words to a sink, in path order, where live.
+  | Emit Sink [Atom] {live :: Atom}
 
-| Kind | Nodes | At |
+data SegLoop = SegLoop
+  { len :: Atom,            -- the segment's length, a Var of this block
+    open :: Atom,           -- TBool: where false (a parent gap), no segment
+    form :: Form,           -- how the loop runs; never what it means
+    body :: [Stmt],         -- the next level's block
+    closes :: [Close] }     -- values of this block, from the segment
+
+data Close
+    -- | The segment combined in reduce's order (numeric.md), z where not live.
+  = Reduce {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
+    -- | The segment folded left to right, skipping slots not live.
+  | Fold {outs :: [V], fn :: Fn, zs :: [Atom], xs :: [Atom], live :: Atom}
+
+data Form
+  = PerParent               -- a parent at a time, vectors along its segment (the default)
+  | Across                  -- eight parents at once, step k of each
+  | Adaptive Int            -- Across where eight parents' lengths sum to at most this, else PerParent
+  | Unrolled Int            -- len is this constant: the body that many times, in the parent's block
+
+data Sink
+  = Append Buf              -- the next place of a buffer (collect, into, collectBoxed's words)
+  | Scatter Arr Fn          -- dst[i] = f dst[i] v: the atoms are i then v's words
+  
+data Program = Program
+  { arrays :: [ArrDecl],    -- the run's arrays, each with its kind and whether it is written
+    bufs :: [BufDecl],      -- where Appends go: a new array, or an array from an offset
+                            -- (directly, or staged and copied when the run ends)
+    top :: [Stmt],          -- the scalar level: a block of one slot
+    results :: [Result] }   -- values of top and counts of buffers, each with its typed shape
+```
+
+**Well-formed** means: each `V` is bound once, before its uses, in the block that uses it;
+types agree; in a `Seg`, `xs` and `live` of a `Close` are atoms of `body` and its `outs`
+are bound in the enclosing block; a `Fn`'s statements are `Let` and `Check`; an `Outer v`
+names a `V` of the enclosing block. `validate :: Program -> Either Text ()` checks it, and
+runs on every program the lowering or a rewrite produces, in tests.
+
+**What it means** is given by an evaluator in Haskell, `eval :: Program -> Run -> Either
+Fail [Value]`, a few hundred lines, one slot at a time with no cleverness: a block is a loop
+over its slots, a `Seg` is a nested loop, `Reduce` and `Scan` follow numeric.md's orders
+literally. It is never used to run programs. It is what the two backends and every rewrite
+are tested against.
+
+Three things the IR deliberately lacks:
+
+- **No masks on statements.** A gap is a `TBool` value like any other, named where it
+  matters (`Check`, `Scan`, `Emit`, `Close`). Pure statements run on every slot, which is
+  safe because they are total; the planner already makes a checked step's operands safe
+  outside its guard (2026-12-03).
+- **No tuples or sums.** A value of a typed shape (`VShape`) is its words, an atom each.
+  The shape is kept beside a `Result`, to build values from at the end.
+- **No depth.** A block doesn't know its level. Every rule below is stated for a block and
+  the block inside it, so it holds at every depth.
+
+## Lowering
+
+The lowering walks the graph once and gives each node a *value*: the block it is in, its
+words, and a `TBool` atom that is true where it holds a value.
+
+```haskell
+data Val = Val {space :: Space, leaves :: [Atom], live :: Atom, shape :: VShape}
+```
+
+One equation per operation. A lambda is the planner's typed plan for its arguments' shapes,
+whose steps are already `Let`s and `Check`s (`plan f args` below gives the result's atoms).
+
+| Operation | Statements | The node's value |
 | --- | --- | --- |
-| Sources | `Iota` (the slot's index in its segment), `Const w` | any level |
-| Reads | `Gather arr idx`, `Slice arr off` (a read at an offset, never materialized) | the index's level |
-| Elementwise | `Plan p args` (one leaf, a planned lambda's plan for it), `Filter p x` (the mask and'd with a plan's bit), `OrElse a b`, `Tagged tag k x` (`somes`), `Alias x masks` | its arguments' level |
-| Between levels | `Up x` (a node of level `d` seen at `d + 1`: `broadcast`, and `spread` repeated) | `d + 1` |
-| Opening | `Expand lens` (opens level `d + 1` under the node `lens` at `d`) | `d + 1` |
-| Carried within a level | `Scan z f x`, `ScanLeft z f x` (running state along each segment, reset at its start) | `x`'s level |
-| Closing | `Reduce z f x`, `Fold z f x` (each segment of level `d + 1` into its parent's slot) | `d` |
-| Sinks | `Into`, `Scatter`, `Collect`, `CollectBoxed`, `Value` | any level |
+| `scalar x` | none | `Lit` or `Param`, live `true`, in `top` |
+| `expand l` | `Seg {len = l.leaf, open = l.live, body}` in `l`'s block; in `body`, `Let i TNat Index` | `i`, live `true`, in `body` |
+| `index l` | `Let i TNat Index` | `i`, live `true` |
+| `read a l` | `Check l.live (l.leaf < size a) outOfBounds`; `Let v (Load a l.leaf)` | `v`, live `l.live` |
+| `map f l` | `plan f [l]` | its atoms, live `l.live` |
+| `zipWith f a b` | `plan f [a, b]`; `Let m (and a.live b.live)` | its atoms, live `m` |
+| `filter p l` | `plan p [l]` giving `b`; `Let m (and l.live b)` | `l.leaves`, live `m` |
+| `orElse a b` | `Let w (select a.live x y)` for each pair of leaves; `Let m (or a.live b.live)` | the `w`s, live `m` |
+| `somes l` | `Let t (eq l.tag someTag)`; `Let m (and l.live t)` | `l`'s `Some` field, live `m` |
+| `broadcast p c`, `spread s t` | `Let v (Outer x)` for each leaf, once per level down; `Let m (and v_live c.live)` | the `v`s, live `m` |
+| `scan z f l` | `Scan {outs, fn = plan f, zs, xs = l.leaves, live = l.live}` | `outs`, live `l.live` |
+| `scanLeft z f l` | `ScanLeft {...}` likewise | `outs`, live `l.live` |
+| `reduce z f l` | `Reduce {...}` added to the `closes` of `l`'s `Seg` | `outs`, in the enclosing block, live the `Seg`'s `open` |
+| `fold z f l` | `Fold {...}` likewise | likewise |
+| `into`, `collect`, `collectBoxed` | `Emit (Append buf) l.leaves l.live` | a `Result`: the buffer's count, or its array |
+| `scatterWith f dst i v` | `Check m (i.leaf < size dst) outOfBounds`; `Emit (Scatter dst (plan f)) (i.leaf : v.leaves) m`, `m = and i.live v.live` | a `Result` |
+| `value l`, `run l` | none | a `Result` of `l`'s atoms |
 
-`f` is planned once for the typed shapes of its accumulator and element; the accumulator's
-shape for sums is found as `Blocks.accOf` does now. The meaning of each node is the
-reference's; the IR adds no semantics. `Fast.hs`'s short way and `Blocks`' recognizers
-(convolve, sliding windows, CSR) are not node kinds: they are subgraph patterns that a
-schedule may run by a kernel (see Strategies).
+No equation has a side condition on its arguments. What remains is where statements go:
 
-### What lowers
+- **Spaces.** Each `expand` node opens a space. `zipWith`, `orElse` and `broadcast` say two
+  spaces are one; the classes of that relation are the `Seg`s. Where a class has two
+  different length atoms, their block gets `Check (and (eq len1 len2) (eq open1 open2))
+  differentSpaces`: equality by shape, as numeric-loops.md defines it. A statement goes in
+  the block of its space.
+- **Order.** Statements of a block are in the graph's order.
+- **A value read after its own loop closes** (`centered`: a segment's mean spread back over
+  it). The class gets a second `Seg` over the same lengths after the first, and the pure
+  statements the second needs are lowered into it again. Nothing new is needed in the IR.
+- **Staging.** A buffer over an array that the program also `Load`s is staged: a run reads
+  everything before it writes anything.
 
-A graph lowers when every node's lambda plans for its typed shapes and every value is a typed
-shape of words. Otherwise the whole run is the generic path's, and `UNISON_LOOP_TRACE` says
-which node and why (the lowering is the one place that refuses). A per-node fallback, boxed
-nodes inside a compiled walk, is an open question below.
+**What doesn't lower**: a lambda the planner refuses, or a value that isn't a typed shape of
+words (`Text`, a closure, a recursive type). Then the run is the generic path's, and
+`UNISON_LOOP_TRACE` names the node. That is the only refusal there is: it concerns one
+node's lambda or values, never a combination of operations, a depth, or a mode.
 
-## The default schedule
+## The backends
 
-The schedule says in what order slots are computed and where values live. The default is
-the one `Blocks` uses for a root and one child space, generalized by recursion:
+A backend is a function of a well-formed `Program`, by cases on its constructors. It does
+no analysis. If two programs differ only in a `Form`, they give the same results.
 
-1. **The root level in blocks** of `B` slots (4,096 now; a multiple of 128, for reduce's
-   rounds). A block's nodes of level 1 are computed in graph order, each a word array per
-   leaf and a mask.
-2. **A child level under a block.** The block's slots open segments; their child slots are
-   taken in chunks that fit a budget (`childCap`, 65,536 now). Each chunk's nodes of level
-   2 are computed in graph order, then recursively its level 3 under it, and so on.
-3. **Carried state.** A `Scan` or `ScanLeft` keeps its running value per open segment,
-   reset at each segment's start; a chunk that ends inside a segment hands the value to the
-   next chunk.
-4. **Closing.** A `Reduce` keeps the open segment's partial result in reduce's order (the
-   accumulator vector and the pending trees of up to 16 vectors); a `Fold` keeps its
-   accumulator. A segment's result is its parent's slot when the segment ends, in whatever
-   chunk that is.
-5. **Sinks** take a block's (or chunk's) values in path order.
+### C: an interpreter over batches
 
-Every node kind has one way to run under this schedule at every level, so every graph that
-lowers runs. Nothing in it depends on the depth.
+`Program` is encoded as a flat array (as plans are now) and passed to C once per run. A
+block runs over a *batch*: all the slots of some consecutive segments, at most `B` of them
+(4,096). A `V` is an array of `B` words in the block's frame.
 
-## Two backends
+| Constructor | The interpreter does |
+| --- | --- |
+| `Let v (Op p as)` | the kernel of `p` over the batch (the kernels of `plan.c` and `ops.h`) |
+| `Let v Index` | counts up, restarting at each segment of the batch |
+| `Let v (Outer u)` | repeats the enclosing batch's `u` by its segments' lengths |
+| `Let v (Load a i)`, `Slice` | a gather; a copy, restarting at each segment |
+| `Check` | any slot `live` and not `ok`: stop, with the failure |
+| `Scan`, `ScanLeft` | the order's loop over each segment of the batch, the running values kept in the frame when a segment continues in the next batch |
+| `Seg` | takes the batch's slots' segments in order, as many as fit `B` at a time (a segment longer than `B` in pieces), runs `body` over each such batch, then each `Close` |
+| `Reduce`, `Fold` | per segment: the order's state (reduce's accumulator vector and pending trees; fold's accumulator) kept in the enclosing frame until the segment ends, then written to `outs` at its parent's slot |
+| `Emit (Append b)` | compress the batch by `live` onto the buffer |
+| `Emit (Scatter a f)` | a loop over the live slots, in order |
+| `Form` | ignored: a batch is already many segments at once |
 
-### The interpreter
+### LLVM: an emitter
 
-The IR, numbered and encoded as plans are now, goes to C once per run. One C function walks
-the default schedule over it and runs each node by a kernel: the plan runner and kernels of
-`plan.c` for elementwise nodes, the carried and closing loops for the rest, written once
-over a level's segments (as `unison_numeric_loop_seg_fold_tuple` and
-`unison_numeric_loop_seg_scan_tuple` are, for one child level). Haskell builds the IR and
-reads the results; it no longer drives a pass per node per block, which removes the per-node
-foreign calls that cost the short segments their time.
+A block is a loop over vectors of 8 slots; a `V` is an SSA value of `<8 x i64>` or
+`<8 x i1>`. Lanes past a segment's end are masked by the loop itself.
 
-### The emitter
+| Constructor | The emitter writes |
+| --- | --- |
+| `Let v (Op p as)` | `p`'s instructions |
+| `Let v Index` | the loop counter plus `<0, ..., 7>` |
+| `Let v (Outer u)` | under `PerParent`, lane `p` of `u` splatted; under `Across`, `u` |
+| `Load`, `Slice` | a masked gather; a load at the counter |
+| `Check` | `or`-reduce of `live & ~ok`, a branch to the failure exit |
+| `Scan`, `ScanLeft` | the order's code, the running value in a phi |
+| `Seg` with `PerParent` | for each lane `p` of the enclosing vector whose `open` is set: a loop of `len[p]` in vectors of 8 running `body`; each `Close`'s result inserted at lane `p` |
+| `Seg` with `Across` | a loop of step `k` while any lane has `k < len`: `body` with lane `p` live where `k < len[p]` and `open[p]`; each `Close` a vector accumulator |
+| `Seg` with `Adaptive t` | both, and a branch on the eight lengths' sum |
+| `Seg` with `Unrolled n` | `body` `n` times in the enclosing block, `Index` the constant |
+| `Reduce`, `Fold` | the order's state in registers (phis) |
+| `Emit (Append b)` | a compress-store and the cursor's advance |
+| `Emit (Scatter a f)` | a scalar loop over the vector's live lanes |
 
-The same IR and schedule, emitted as LLVM: a loop per level, nodes as vectors of 8 with a
-lane mask, carried state and reduce's trees in registers, as `Fuse` and `Nest` do for their
-depths. A node kind is added to the IR only with its interpreter kernel and its emitter case,
-so the two can't differ in what they accept. Under the JIT the first run of a shape is
-interpreted while its loop compiles, as now; the difference is that the interpreter takes
-everything the loop will.
+The rule for `Seg` mentions only a block and the block inside it, so a loop inside a loop
+inside a loop is the same rule three times.
 
-### What they share
+## Rewrites
 
-The IR, its encoding, the table of a run's values (today's `W` and its sources), the key a
-shape is cached by (the IR's), and the typed shapes that `collectBoxed` builds values from.
+Every optimization is a function `Program -> Program` with a condition under which `eval`
+gives the same result, to the bit. None is needed for a program to run.
 
-## Strategies
+| Rewrite | Condition |
+| --- | --- |
+| **Dead code, common subexpressions** | always (statements are pure, or named by what they affect) |
+| **Checks hoisted**: a `Check` whose atoms don't vary in the segment moves to the enclosing block | `live` and `ok` are built from `Outer`s, `Lit`s and `Param`s |
+| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` doesn't vary in the segment |
+| **Fold to reduce**: `Fold` with step `acc ⊕ g(x)` becomes `Reduce ⊕` over `g(x)`, the identity where not live | `⊕` is associative and commutative on words (wrapping `+`, `and`, `or`, `xor`, `min`, `max`; not `Float.+`) |
+| **ScanLeft to scan** | the same |
+| **`Across`, `Adaptive`** | the body has no `Emit` and no `Seg`; its `Scan`s and `Close`s are per segment already |
+| **`Unrolled n`** | `len` is the literal `n`, small; `Fold` closes become `n` applications of `fn`, `Reduce` closes the order's tree for `n` |
+| **Writes in place**: a staged buffer writes its array directly | no `Load` or `Slice` of the array reads a place after it is written |
+| **Segments joined**: two `Seg`s over one space become one | neither reads the other's `closes` |
+| **Loop-invariant `Let`s hoisted** | built from `Outer`s, `Lit`s and `Param`s |
 
-A strategy rewrites the default schedule, with a condition under which it gives the same
-bits, and a choice at run time (or by shape) when it applies:
+Today's special machinery is these, applied: eight parents at once and strips are `Across`
+and `Adaptive`; the convolve runner and windows shorter than a vector are `Unrolled`; counts
+and sums peeled out of folds are fold-to-reduce; views of arrays are slices; retargeted
+writes are in place. A rewrite that needs a new constructor (a new `Form`, say) adds its row
+to both backend tables and its case to `eval`, or it doesn't compile.
 
-- **Long segments:** a parent at a time, the inner loop over vectors of its segment.
-- **Short segments:** eight parents at once, inner step `k` live where a length exceeds `k`
-  (today's `Across`).
-- **Strips:** rows of equal length together.
-- **Reductions in rounds or registers,** **writes in place,** **views** of arrays.
-- **Kernels for patterns:** convolve, sliding windows, CSR, the short way's graphs. A
-  pattern is a subgraph a kernel computes with the same results; the subgraph also lowers
-  as ordinary nodes, so the kernel is only ever faster.
+## Why there are no gaps
 
-A strategy never decides what is supported: if its condition fails, the default runs.
+- **Lowering is total** on graphs whose lambdas plan and whose values are words: one
+  equation per operation, no conditions on arguments, and placement by the spaces'
+  equivalence, which every graph has.
+- **The backends are total** on well-formed programs: one row per constructor, each stated
+  for any block.
+- **Rewrites can't lose anything**: each returns a well-formed program with the same `eval`,
+  or leaves the program alone.
 
-## The rule that keeps it uniform
-
-A node kind exists only with all of: its reference meaning, its lowering, an interpreter
-kernel at any level, an emitter case at any level, and cases in the random pipelines at
-depths 1 to 4. The Haskell types make the first four exhaustive (a new constructor fails to
-compile until each is written); the generator makes the last one checked.
+So a graph compiles exactly when each of its lambdas plans and its values are words,
+whatever the operations, their combination or the depth, with the JIT off or on. Adding an
+operation to the basis is one row of the lowering table; adding a constructor to the IR is
+a case of `eval`, `validate`, and each backend, all checked by the compiler for
+exhaustiveness.
 
 ## Testing
 
-- **The reference** (`numeric-loops.u`) and the random pipelines against it, extended to
-  depth 4, to every node kind, and to tuples and sums of words in every position.
-- **Interpreter against emitter** on the same IR, in the `verify` mode that exists for
-  shapes.
-- **Coverage, measured:** for every graph in the generator's domain, `UNISON_LOOP_TRACE`
-  reports no refusal in any mode. A refusal inside the domain is a bug, not a limitation.
-- **Speed:** the benchmark tables in loops-plan.md and `numeric-benchmarks.md`, before and
-  after each phase.
+- **`eval` against the reference** (`numeric-loops.u`): the random pipelines, lowered and
+  evaluated, at depths 1 to 4, with tuples and sums in every position.
+- **Each backend against `eval`** on the same programs, and on random well-formed programs
+  generated directly (which reach shapes the lowering doesn't produce).
+- **Each rewrite against `eval`**: `eval (r p) == eval p` on both sets, `validate (r p)`.
+- **Coverage, measured**: with `UNISON_LOOP_TRACE`, the only refusals in the transcripts
+  are lambdas that don't plan and values that aren't words. Any other is a bug.
+- **Speed**: `numeric-benchmarks.md` and the timings in loops-plan.md, before an engine goes.
 
 ## Phases
 
-Each phase leaves the tree working, behind a switch until it replaces what it covers.
+Each behind a switch until it replaces what it covers; the old engines run until then.
 
-1. **The IR and its lowering.** Types, the lowering from `Graph`, a printer. Done when every
-   graph the current walker accepts in `numeric-loops.md` lowers, at its depth, and graphs
-   at depths 3 and 4 do too.
-2. **The interpreter, default schedule.** Done when the transcripts give their answers JIT
-   off with the interpreter in place of `Blocks` and `Fast`, the random pipelines (to depth
-   4) agree with the reference, and the JIT-off timings are no worse than `Blocks`'.
-3. **The emitter, default schedule.** Done when it agrees with the interpreter on every
-   generated graph, and the JIT-on timings for what `Fuse` and `Nest` take are no worse.
-4. **Strategies,** one at a time: long and short segments (`Across`), strips, rounds and
-   registers, in place, the pattern kernels. Each done when its benchmark is no worse.
-5. **Deletion** of `Blocks`, `Fuse`, `Nest`, `Across` and `Fast`, and of the plan's
-   per-engine caveats.
+1. **`Program`, `validate`, `eval`, the lowering.** Done when the random pipelines agree
+   with the reference through `eval`, to depth 4. No speed yet, and nothing replaced: this
+   phase is the proof that the normal form and the lowering are complete.
+2. **The C interpreter.** Done when it agrees with `eval`, the transcripts give their
+   answers with the JIT off, and timings are no worse than `Blocks`' without any rewrite
+   that phase 4 lists as needed for them.
+3. **The LLVM emitter**, `PerParent` only. Done when it agrees with `eval`.
+4. **Rewrites**, one at a time, each with its test against `eval` and the benchmark it is
+   for: slices and hoisted checks, in place, fold to reduce, `Across` and `Adaptive`,
+   `Unrolled`.
+5. **Deletion** of `Blocks`, `Fuse`, `Nest`, `Across` and `Fast`.
 
-The planner (`PrimArray/Lambda.hs`: typed plans, sums, guards), `plan.c`'s step runner and
-kernels, the orders' C code, the reference, the generator and the shape cache are kept; the
-engines' orchestration is what is replaced.
+Kept as they are: the planner (`PrimArray/Lambda.hs`), whose steps become `Let`s; the
+kernels and the orders' code in `plan.c`; the reference and the generator; the shape cache,
+keyed by the program.
 
-## Risks
+## Risks and open questions
 
-- **Speed of tuned paths.** Today's engines have per-benchmark work in them (peeled folds,
-  serial C loops, strips). Each becomes a strategy and is measured before its engine goes;
-  phase 5 waits for all of them.
-- **Exact orders.** Reduce's trees and scan's blocks must survive chunking at every level
-  (a segment split across chunks). The default schedule hands the partial state across, and
-  the generator includes segments longer than a chunk.
-- **Memory at depth.** Child slots multiply by level; chunking at every level by a budget
-  bounds what a block holds, at the cost of more state handed between chunks.
-- **Size.** It is a rewrite of the compiled paths, comparable in size to what it replaces,
-  done in phases with the old paths running until each is covered.
-
-## Open questions
-
-- **Per-node fallback.** A graph with one boxed node (a lambda over `Text`) is wholly the
-  generic path's today. Boxed nodes inside a compiled walk would need a boundary (a box per
-  element there); worth it, or later?
-- **How much of the interpreter is C.** All of the schedule in C (one call per run) is the
-  fastest and simplest to keep equal to the emitter; Haskell-driven levels are easier to
-  debug. The proposal is C.
-- **Sums of more than six fields,** which `collectBoxed` can't build yet: lift with the
-  rest, or leave.
-- **Failure handling** stays as now (a failing block refuses and the generic path reruns
-  it); whether the interpreter should rerun a block a lane at a time itself, for the exact
-  failure without the generic path.
+- **Speed of the tuned paths.** Each piece of tuning in today's engines has to reappear as
+  a rewrite, or be shown unnecessary. Phase 5 waits for the benchmarks.
+- **The interpreter's `Outer`** copies a parent's value across its segment, where `Blocks`
+  sometimes shares; hoisting and slices should cover it, to be measured.
+- **Failures.** Today a failing block is rerun on the generic path for the exact failure and
+  writes. `Check` gives a failure directly; whether partial writes before a failure match
+  today's has to be pinned down in `eval` first.
+- **A per-node fallback** (one boxed node inside a compiled walk) is not in this design; a
+  graph with such a node is the generic path's, as now.
+- **Sums of more than six fields** at a result: `Result`'s shapes should lift the limit.
