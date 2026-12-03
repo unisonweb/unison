@@ -203,19 +203,18 @@ Loop.run l = match Slots.scalar (Loop.eval l) with
   None   -> loopFailure "run: the result is a hole"
 
 -- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
--- of several is one pass. Running one has three phases: it evaluates every loop and checks
--- every bound it can; it makes the writes, in the order the sinks were combined; then it
--- computes the result, where the functions given to map and map2 run, with g, in the same
--- order. So a failure found first writes nothing, every read sees the arrays as they were
--- before the run, and the result's functions see them after its writes.
-type Loop.Sink g r = Sink ('{g, Exception} ('{g, Exception} ('{g, Exception} r)))
+-- of several is one pass. Running one has two phases: it evaluates every loop and checks
+-- every bound it can, then makes the writes, in the order the sinks were combined, and
+-- gives the result. So a failure found first writes nothing, and every read sees the
+-- arrays as they were before the run.
+type Loop.Sink g r = Sink ('{g, Exception} ('{g, Exception} r))
 
--- The first phase, giving the second, which gives the third.
-Loop.Sink.eval : Loop.Sink g r ->{g, Exception} ('{g, Exception} ('{g, Exception} r))
+-- The first phase, giving the second.
+Loop.Sink.eval : Loop.Sink g r ->{g, Exception} ('{g, Exception} r)
 Loop.Sink.eval = cases Loop.Sink.Sink s -> s()
 
 Loop.Sink.pure : r -> Loop.Sink g r
-Loop.Sink.pure r = Loop.Sink.Sink do do do r
+Loop.Sink.pure r = Loop.Sink.Sink do do r
 
 -- A loop's result, written nowhere. The loop runs in the first phase, so its failure
 -- prevents the writes.
@@ -223,27 +222,22 @@ Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
 Loop.Sink.value l =
   Loop.Sink.Sink do
     r = Loop.run l
-    do do r
+    do r
 
-Loop.Sink.map : (a ->{g, Exception} b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map : (a ->{} b) -> Loop.Sink g a -> Loop.Sink g b
 Loop.Sink.map f s =
   Loop.Sink.Sink do
     writes = Loop.Sink.eval s
-    do
-      result = writes()
-      do f result()
+    do f writes()
 
-Loop.Sink.map2 : (a ->{g, Exception} b ->{g, Exception} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map2 : (a ->{} b ->{} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
 Loop.Sink.map2 f s t =
   Loop.Sink.Sink do
     writes1 = Loop.Sink.eval s
     writes2 = Loop.Sink.eval t
     do
-      result1 = writes1()
-      result2 = writes2()
-      do
-        x = result1()
-        f x result2()
+      x = writes1()
+      f x writes2()
 
 -- The slot at rank i goes to dst[off + i]; a hole leaves it alone. Gives the number of
 -- slots. For a scalar or a root, whose length is known before the loop, the bounds are
@@ -266,7 +260,7 @@ Loop.Sink.into dst off l =
           go (Nat.increment i) rest
       do
         go 0 slots
-        do n
+        n
 
 -- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
 -- order, so values that land on one index combine in that order. Every index is checked
@@ -286,9 +280,7 @@ Loop.Sink.scatterWith f dst idx vals =
           (i, v) +: rest ->
             mutable.Array.write dst i (f (mutable.Array.read dst i) v)
             go rest
-        do
-          go pairs
-          do ()
+        do go pairs
     else loopFailure "scatterWith: different spaces"
 
 -- dst[i] = v: a later duplicate wins.
@@ -309,14 +301,13 @@ Loop.Sink.collect new l =
         mutable.Array.write arr i x
         go (Nat.increment i) rest
     go 0 xs
-    do do arr
+    do arr
 
--- Every loop evaluated, then every write, then the result.
+-- Every loop evaluated, then every write.
 Loop.Sink.run : Loop.Sink g r ->{g, Exception} r
 Loop.Sink.run s =
   writes = Loop.Sink.eval s
-  result = writes()
-  result()
+  writes()
 
 -- Derived operations: a line or two over the basis each.
 
@@ -603,10 +594,6 @@ test.readsFirst = catch do Scope.run do
   a = arrayOf 0 [1, 2, 3]
   _ = Loop.Sink.run (Loop.Sink.into a 1 (Loop.fromArray (mutable.Array.freeze a) 0 2))
   data.Array.toList (mutable.Array.freeze a)
--- a function given to map sees the arrays after the run's writes
-test.mapAfter = catch do Scope.run do
-  a = arrayOf 0 [0, 0, 0]
-  Loop.Sink.run (Loop.Sink.map (_ -> data.Array.toList (mutable.Array.freeze a)) (Loop.Sink.into a 0 (fromList [1, 2, 3])))
 -- two writes and a result in one run, the sinks joined by map2
 test.twoWrites = catch do Scope.run do
   a = arrayOf 0 [0, 0]
@@ -721,8 +708,6 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- Right [Some 10, Some 11, Some 10]
 > test.readsFirst
   -- Right [1, 1, 2]
-> test.mapAfter
-  -- Right [1, 2, 3]
 > test.twoWrites
   -- Right (7, [1, 2], [3, 4])
 > test.slidingMean
