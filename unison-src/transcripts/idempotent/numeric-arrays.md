@@ -651,21 +651,43 @@ repeatFold n z op f =
 > repeatSum 300 (k -> match try do PrimitiveArray.read (PrimitiveArray.Nats.fromList [k]) (Nat.mod k 3) with
     Left msg -> if Text.eq msg "PrimitiveArray.read: array index out of bounds" then 1000 else 0
     Right x -> x)
+
+-- writes of each kind in a compiled loop, across a Bits word boundary, read back
+bitsWritten : Nat ->{Exception} Nat
+bitsWritten k = Scope.run do
+  bs = MutablePrimitiveArray.Bits.new 130
+  ns = MutablePrimitiveArray.Nats.new 130
+  go i = if Nat.lt i 130 then
+           MutablePrimitiveArray.write bs i (Nat.eq (Nat.mod (i + k) 3) 0)
+           MutablePrimitiveArray.write ns i (i + k)
+           go (i + 1)
+         else ()
+  go 0
+  -- an element set, then cleared
+  MutablePrimitiveArray.write bs 64 true
+  MutablePrimitiveArray.write bs 64 false
+  count i acc = if Nat.lt i 130 then
+                  count (i + 1) (if MutablePrimitiveArray.read bs i then acc + MutablePrimitiveArray.read ns i else acc)
+                else acc
+  count 0 0
+
+> try do repeatSum 300 bitsWritten
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + pCount     : PrimitiveArray Boolean ->{Exception} Nat
-  + pFSum      : PrimitiveArray Float ->{Exception} Float
-  + pISum      : PrimitiveArray Int ->{Exception} Int
-  + pSum       : PrimitiveArray Nat ->{Exception} Nat
-  + repeatFold : Nat
-                 -> z
-                 -> (z -> z -> z)
-                 -> (Nat ->{g} z)
-                 ->{g} z
-  + repeatSum  : Nat -> (Nat ->{g} Nat) ->{g} Nat
+  + bitsWritten : Nat ->{Exception} Nat
+  + pCount      : PrimitiveArray Boolean ->{Exception} Nat
+  + pFSum       : PrimitiveArray Float ->{Exception} Float
+  + pISum       : PrimitiveArray Int ->{Exception} Int
+  + pSum        : PrimitiveArray Nat ->{Exception} Nat
+  + repeatFold  : Nat
+                  -> z
+                  -> (z -> z -> z)
+                  -> (Nat ->{g} z)
+                  ->{g} z
+  + repeatSum   : Nat -> (Nat ->{g} Nat) ->{g} Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -688,6 +710,10 @@ repeatFold n z op f =
     34 | > repeatSum 300 (k -> match try do PrimitiveArray.read (PrimitiveArray.Nats.fromList [k]) (Nat.mod k 3) with
            ⧩
            214850
+
+    57 | > try do repeatSum 300 bitsWritten
+           ⧩
+           Right 2760450
 ```
 
 ## Float.mulAdd

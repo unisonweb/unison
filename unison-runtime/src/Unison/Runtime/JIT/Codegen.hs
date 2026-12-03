@@ -692,24 +692,11 @@ loadB :: Int -> Gen Text
 loadB k = do
   useSlot k
   slotKind k >>= \case
-    Just c -> do
-      -- the two closures are loaded here, not at entry: most functions
-      -- only need them where they exit
-      -- (and the pool's address with them, so that it needn't be kept
-      -- across calls for this)
-      pool <- fresh "pool"
-      emit (pool <> " = load ptr, ptr %pool.a")
-      ta <- fresh "true.a"
-      emit (ta <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexTrue)
-      t <- fresh "true"
-      emit (t <> " = load ptr, ptr " <> ta)
-      fa <- fresh "false.a"
-      emit (fa <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexFalse)
-      f <- fresh "false"
-      emit (f <> " = load ptr, ptr " <> fa)
-      p <- fresh "bool"
-      emit (p <> " = select i1 " <> c <> ", ptr " <> t <> ", ptr " <> f)
-      pure p
+    -- the two closures are loaded here, not at entry: most functions
+    -- only need them where they exit
+    -- (and the pool's address with them, so that it needn't be kept
+    -- across calls for this)
+    Just c -> boolClosure c
     Nothing -> do
       v <- fresh "b"
       emit (v <> " = load ptr, ptr " <> bSlot k)
@@ -5523,7 +5510,7 @@ data ArrayOp
   | -- | PinnedByteArray.contents
     Contents
   | -- | size, read and write of a packed numeric array (Floats, Ints and
-    -- Nats inline; Bits and an index out of range go to the call-out), of
+    -- Nats and Bits inline; an index out of range goes to the call-out), of
     -- a mutable (False) or an immutable (True) one
     NSize Bool
   | NRead Bool
@@ -5808,7 +5795,14 @@ genArrayForeign fe d op srcs instr sect = do
     (NRead imm, ka :<| ki :<| Empty) -> do
       Pair arr h <- primArray fe slow imm ka
       i <- loadU ki
-      kind <- primElemCheck fe slow h i
+      kind <- primInBounds slow h i
+      wordsL <- freshLabel "pwords"
+      bitsL <- freshLabel "pbits"
+      joinL <- freshLabel "pread.done"
+      isBits <- fresh "isbits"
+      emit (isBits <> " = icmp eq i64 " <> kind <> ", 3")
+      emit ("br i1 " <> isBits <> ", label %" <> bitsL <> ", label %" <> wordsL)
+      startBlock wordsL
       p <- primElem fe arr i
       v <- fresh "elem"
       emit (v <> " = load i64, ptr " <> p <> ", align 8")
@@ -5822,13 +5816,52 @@ genArrayForeign fe d op srcs instr sect = do
       t <- fresh "tag"
       emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
       result fe d t v
+      emit ("br label %" <> joinL)
+      -- a Bits element: bit i mod 64 of word i / 64, as the boolean closure
+      startBlock bitsL
+      Pair wp sh <- primBit fe arr i
+      w <- fresh "bword"
+      emit (w <> " = load i64, ptr " <> wp <> ", align 8")
+      shifted <- binop "lshr" w sh
+      bit <- binop "and" shifted "1"
+      c <- fresh "bit"
+      emit (c <> " = icmp ne i64 " <> bit <> ", 0")
+      bc <- boolClosure c
+      storeU (d + 1) "-1"
+      storeB (d + 1) bc
+      emit ("br label %" <> joinL)
+      startBlock joinL
     (NWrite, ka :<| ki :<| kv :<| Empty) | Just ux <- unitIx -> do
       Pair arr h <- primArray fe slow False ka
       i <- loadU ki
-      _ <- primElemCheck fe slow h i
+      kind <- primInBounds slow h i
+      wordsL <- freshLabel "pwords"
+      bitsL <- freshLabel "pbits"
+      joinL <- freshLabel "pwrite.done"
+      isBits <- fresh "isbits"
+      emit (isBits <> " = icmp eq i64 " <> kind <> ", 3")
+      emit ("br i1 " <> isBits <> ", label %" <> bitsL <> ", label %" <> wordsL)
+      startBlock wordsL
       v <- loadU kv
       p <- primElem fe arr i
       emit ("store i64 " <> v <> ", ptr " <> p <> ", align 8")
+      emit ("br label %" <> joinL)
+      -- a Bits element: set or clear bit i mod 64 of word i / 64
+      startBlock bitsL
+      c <- loadBoolean fe kv slow
+      Pair wp sh <- primBit fe arr i
+      w <- fresh "bword"
+      emit (w <> " = load i64, ptr " <> wp <> ", align 8")
+      mask <- binop "shl" "1" sh
+      notMask <- binop "xor" mask "-1"
+      cleared <- binop "and" w notMask
+      one <- fresh "bitw"
+      emit (one <> " = zext i1 " <> c <> " to i64")
+      setv <- binop "shl" one sh
+      w' <- binop "or" cleared setv
+      emit ("store i64 " <> w' <> ", ptr " <> wp <> ", align 8")
+      emit ("br label %" <> joinL)
+      startBlock joinL
       poolConstant fe d ux
     (BRead width be kind, ka :<| ki :<| Empty) -> do
       Pair arr size <- byteArray fe slow ka kind
@@ -5983,19 +6016,40 @@ primArray fe slow imm ka = do
   h <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
   pure (Pair arr h)
 
--- | Index @i@ is in range and the elements are words (not Bits), else
--- @slow@; the kind.
-primElemCheck :: FnEnv -> Text -> Text -> Text -> Gen Text
-primElemCheck _fe slow h i = do
+-- | Index @i@ is in range, else @slow@; the kind (3 for Bits).
+primInBounds :: Text -> Text -> Text -> Gen Text
+primInBounds slow h i = do
   len <- binop "lshr" h "2"
   oob <- fresh "oob"
   emit (oob <> " = icmp uge i64 " <> i <> ", " <> len)
   branchIf "pinbounds" oob slow
-  kind <- binop "and" h "3"
-  bits <- fresh "isbits"
-  emit (bits <> " = icmp eq i64 " <> kind <> ", 3")
-  branchIf "pwords" bits slow
-  pure kind
+  binop "and" h "3"
+
+-- | For element @i@ of a Bits array: a pointer to the word holding it
+-- (word @i / 64@ of the elements) and its bit's position in that word.
+primBit :: FnEnv -> Text -> Text -> Gen (Pair Text Text)
+primBit fe arr i = do
+  wi <- binop "lshr" i "6"
+  wp <- primElem fe arr wi
+  sh <- binop "and" i "63"
+  pure (Pair wp sh)
+
+-- | The boolean closure for an i1, from the pool.
+boolClosure :: Text -> Gen Text
+boolClosure c = do
+  pool <- fresh "pool"
+  emit (pool <> " = load ptr, ptr %pool.a")
+  ta <- fresh "true.a"
+  emit (ta <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexTrue)
+  t <- fresh "true"
+  emit (t <> " = load ptr, ptr " <> ta)
+  fa <- fresh "false.a"
+  emit (fa <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexFalse)
+  f <- fresh "false"
+  emit (f <> " = load ptr, ptr " <> fa)
+  p <- fresh "bool"
+  emit (p <> " = select i1 " <> c <> ", ptr " <> t <> ", ptr " <> f)
+  pure p
 
 -- | A pointer to element @i@ (a word) of a packed numeric array.
 primElem :: FnEnv -> Text -> Text -> Gen Text
