@@ -59,15 +59,15 @@ data Ty = TNat | TInt | TFloat | TChar | TBool
 
 data Atom v
   = Var v
-  | Lit Ty Word64
-  | Param Ty Int       -- a number of the run, from its table: a captured value, a size, an offset
+  | Lit Ty Word64      -- a number that is part of the loop itself (a tag, an unrolled index)
 
 -- | Pure and total. Every slot of a block computes every Let, live or not.
 data Exp v
   = Op Prim [Atom v]   -- arithmetic, comparisons, conversions, and/or/not, select
   | Index              -- the slot's index in its segment
-  | Load Arr (Atom v)  -- arr[i], where a Check has said i is in bounds
-  | Slice Arr (Atom v) -- arr[base + Index], base free in the segment's body
+  | Load v (Atom v)    -- arr[i], where a Check has said i is in bounds
+  | Slice v (Atom v)   -- arr[base + Index], base free in the segment's body
+  | Size v             -- an array's length
 
 -- | v at operands, e at subterms. A subterm that binds is an Abs (or several: TAbss).
 data LoopF v e
@@ -84,7 +84,7 @@ data LoopF v e
   | Seg {len :: Atom v, open :: Atom v, form :: Form, body :: e, rest :: e}
       -- ^ under each slot, a segment of len slots running body (none where open is
       -- false: a parent gap); body ends in Closes, whose values rest binds, in order
-  | Emit {sink :: Sink e, vals :: [Atom v], live :: Atom v, rest :: e}
+  | Emit {sink :: Sink v e, vals :: [Atom v], live :: Atom v, rest :: e}
       -- ^ a slot's words to a sink, in path order, where live
   -- endings
   | Closes [Close v e]   -- of a Seg's body
@@ -105,16 +105,28 @@ data Form
   | Adaptive Int            -- Across where eight parents' lengths sum to at most this
   | Unrolled Int            -- len is this constant: the body that many times, in the parent's block
 
-data Sink e
-  = Append Buf              -- the next place of a buffer (collect, into, collectBoxed's words)
-  | Scatter Arr e           -- dst[i] = f dst[i] v: vals are i then v's words; e is f
+data Sink v e
+  = Append v                -- the next place of a buffer (collect, into, collectBoxed's words)
+  | Scatter v e             -- dst[i] = f dst[i] v: vals are i then v's words; e is f
+
+-- | What a run supplies: the program's parameters, which its outermost binders name.
+data ParamTy
+  = PWord Ty                -- a captured value, an offset, a scalar's value
+  | PArray Kind             -- an array the run reads
+  | PBuffer Kind Staging    -- where Appends go: a new array, or an array from an offset,
+                            -- written directly or staged and copied when the run ends
 
 data Program v = Program
-  { arrays :: [ArrDecl],    -- the run's arrays, each with its kind and whether it is written
-    bufs :: [BufDecl],      -- where Appends go: a new array, or an array from an offset
-                            -- (directly, or staged and copied when the run ends)
-    top :: Loop v }         -- the scalar level: a block of one slot, ending in Results
+  { params :: [ParamTy],    -- one for each of top's outermost binders, in order
+    top :: Loop v }         -- TAbss ps block: the scalar level, a block of one slot,
+                            -- ending in Results
 ```
+
+**A run's values are variables too.** A captured number, an array, a buffer: each is bound
+by the program's outermost `Abs`s and supplied when it runs. There is no table of numbered
+parameters, and nothing in the IR tells a parameter from any other variable that is free in
+a loop's body. Two runs of the same graph with different arrays and captured values give
+the same term.
 
 So `let x = a + b` in a block is `TTm (Let TNat (Op Add [Var a, Var b]) (TAbs x rest))`,
 and a root loop that sums is
@@ -144,8 +156,9 @@ literally. It is never used to run programs. It is what the two backends and eve
 are tested against.
 
 **Alpha-equivalence** (`ABTN.alpha`, through an `Align` instance) is when two programs are
-the same loop. The shape cache is keyed by a program up to renaming and up to its `Param`s'
-values, which replaces today's hand-written shape keys (the `descKey`s of each engine).
+the same loop. The shape cache is keyed by a program up to renaming; what differs between runs is
+only what its parameters are bound to. That replaces today's hand-written shape keys (the
+`descKey`s of each engine).
 
 Three things the IR deliberately lacks:
 
@@ -173,10 +186,10 @@ Fresh variables are the library's (`ABTN.freshen`); nothing in the lowering numb
 
 | Operation | Statements | The node's value |
 | --- | --- | --- |
-| `scalar x` | none | `Lit` or `Param`, live `true`, in `top` |
+| `scalar x` | none | a parameter, live `true`, in `top` |
 | `expand l` | `Seg {len = l.leaf, open = l.live, body}` in `l`'s block; in `body`, `Let i TNat Index` | `i`, live `true`, in `body` |
 | `index l` | `Let i TNat Index` | `i`, live `true` |
-| `read a l` | `Check l.live (l.leaf < size a) outOfBounds`; `Let v (Load a l.leaf)` | `v`, live `l.live` |
+| `read a l` | `Let n (Size a)`; `Check l.live (l.leaf < n) outOfBounds`; `Let v (Load a l.leaf)` | `v`, live `l.live` |
 | `map f l` | `plan f [l]` | its atoms, live `l.live` |
 | `zipWith f a b` | `plan f [a, b]`; `Let m (and a.live b.live)` | its atoms, live `m` |
 | `filter p l` | `plan p [l]` giving `b`; `Let m (and l.live b)` | `l.leaves`, live `m` |
@@ -272,7 +285,7 @@ library's renaming, so a rewrite can't capture a variable or leave one dangling.
 | --- | --- |
 | **Dead code, common subexpressions** | always (statements are pure, or named by what they affect) |
 | **Checks hoisted**: a `Check` whose atoms don't vary in the segment moves to the enclosing block | its variables are free in the segment's body |
-| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` is free in the segment's body, a `Lit` or a `Param` |
+| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` is free in the segment's body, or a `Lit` |
 | **Fold to reduce**: `Fold` with step `acc ⊕ g(x)` becomes `Reduce ⊕` over `g(x)`, the identity where not live | `⊕` is associative and commutative on words (wrapping `+`, `and`, `or`, `xor`, `min`, `max`; not `Float.+`) |
 | **ScanLeft to scan** | the same |
 | **`Across`, `Adaptive`** | the body has no `Emit` and no `Seg`; its `Scan`s and `Close`s are per segment already |
