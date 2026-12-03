@@ -143,6 +143,8 @@ fuseNested descs exports =
       DSpread _ x -> cs !! x
       DAlias x _ -> cs !! x
       DFilterOf _ _ _ x -> cs !! x
+      DOrElse a _ -> cs !! a
+      DTagged _ _ x -> cs !! x
       DExpand {} -> True
       DChildIota -> True
       DBroadcast {} -> True
@@ -162,6 +164,8 @@ fuseNested descs exports =
       DSpread (Just _) x -> hs !! x
       DAlias x ms -> any (hs !!) (x : ms)
       DFilterOf {} -> True
+      DOrElse a b -> hs !! a && hs !! b
+      DTagged {} -> True
       DExpand {} -> False
       DChildIota -> False
       DBroadcast p c -> hs !! p || hs !! c
@@ -209,6 +213,9 @@ fuseNested descs exports =
       -- (a fold's loop is a slot at a time: no scan in scan's order under it)
       DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
       DFoldLeaf _ p _ k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i
+      -- (merges and somes: the flat loop's, not yet this one's)
+      DOrElse {} -> False
+      DTagged {} -> False
     -- the user's arrays: the loop's arguments
     arrays =
       nubBy
@@ -233,6 +240,8 @@ fuseNested descs exports =
       DReduceLeaf z _ caps _ _ _ -> z : caps
       DFoldLeaf z _ caps _ _ _ -> z : caps
       DSegScan _ z _ caps _ _ _ -> z : caps
+      DOrElse {} -> []
+      DTagged {} -> []
     planOf = \case
       DPlan p _ _ -> Just p
       DFilter p _ _ -> Just p
@@ -280,6 +289,8 @@ fuseNested descs exports =
       DReduceLeaf _ p caps k f xs -> [11, int (length caps), int k, int f] ++ map int xs ++ [piId p]
       DSegScan left _ p caps k g xs -> [15, if left then 1 else 0, int (length caps), int k, int g, int (length xs)] ++ map int xs ++ [piId p]
       DFoldLeaf _ p caps k f xs -> [12, int (length caps), int k, int f, int (length xs)] ++ map int xs ++ [piId p]
+      DOrElse a b -> [16, int a, int b]
+      DTagged tg k x -> [17, int tg, fromIntegral k, int x]
     exportKey = \case
       ToScratch n _ m -> [1, int n, maybe 0 (const 1) m]
       ToArray n a _ -> [2, int n, int (argOf a)]
@@ -576,6 +587,8 @@ fuseNested descs exports =
                   final <- foldlM' go m0 (zip [0 ..] ms)
                   emit (mm ++ " = and " ++ mty ++ " " ++ final ++ ", " ++ final)
           case d of
+            DOrElse {} -> error "Loop.Nest: a merge (refused by shapeOk)"
+            DTagged {} -> error "Loop.Nest: a somes (refused by shapeOk)"
             DIota -> emit (me ++ " = add i64 %ss, 0")
             DSlice a _ -> do
               emit (t "ix" ++ " = add i64 " ++ kw i 0 ++ ", %ss")

@@ -1186,9 +1186,12 @@ reference a sink is two nested thunks, one per phase.
   builtin and a graph node (`OrElse`), the generic path (`<|>` slot by slot, raising for
   different spaces as `zipWith` does), and a pass of the block walker in either space
   (`unison_numeric_loop_or_else`, a select on the first's mask, and `mask_or`), for
-  tuples a select per leaf. It has no description for the fused loop yet, so a walk with
-  an `orElse` runs as passes (about 5x the generic path on a filter-map-merge-reduce of
-  200,000). Tested in `numeric-loops` (Merges and fills, and in the random pipelines
+  tuples a select per leaf. It had no description for the fused loop at first, so a walk
+  with an `orElse` ran as passes (about 5x the generic path on a filter-map-merge-reduce
+  of 200,000). Since (2026-12-03) it has one, `DOrElse`, a select on the first's mask and
+  the masks or'd, in the flat loop: the same pipeline over 400 million slots takes 0.10 s
+  fused against 1.44 s as passes. The nested loop doesn't take it yet (a merge in a child
+  space runs as passes). Tested in `numeric-loops` (Merges and fills, and in the random pipelines
   against the reference: random pairs of loops of one space, and a filter's two branches
   merged).
 
@@ -1210,7 +1213,8 @@ first every arm is computed. The basis changes only by `somes`.
    leaves the values inside `Some`, and taking them out needs an `a` for the `None`s. In the
    runtime: the builtin, a graph node (`Somes`, shape code 18) and the generic path; the
    block walker and the fused loop refuse it until step 3, so a walk with one runs on the
-   generic path. Tested in `numeric-loops` (Merges and fills, and in the random pipelines
+   generic path. (Since step 3 a pass, and since 2026-12-03 a description for the flat
+   fused loop, `DTagged`: the Some field's value, masked by its tag being Some's.) Tested in `numeric-loops` (Merges and fills, and in the random pipelines
    against the reference, at the root and in child spaces).
 2. **Within one lambda:** the planner's values gain a sum (a tag and the words of its
    fields). A `Pack` of a constructor whose fields plan gives one with a constant tag; a

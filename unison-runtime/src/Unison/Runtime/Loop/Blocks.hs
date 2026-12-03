@@ -943,9 +943,10 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         gaps = igaps (get a) && igaps (get b)
     let typed = joinV (typedLow (lows IM.! key a)) (typedLow (lows IM.! key b))
     pure . (\(Low sh ls) -> LowV sh ls typed) . Low (shape a) $
-      [ (if j == (0 :: Int) then mkLeaf pass gaps tag False safe slot Nothing False Nothing else sibling gaps tag safe slot Nothing) {ibits = ibits xl}
+      [ (if j == (0 :: Int) then mkLeaf pass gaps tag False safe slot Nothing False desc else sibling gaps tag safe slot desc) {ibits = ibits xl}
       | (j, (slot, xl, yl)) <- zip [0 ..] (zip3 slots as bs),
         let tag = itag xl <|> itag yl
+            desc = Just \pos -> DOrElse (pos (iidx xl)) (pos (iidx yl))
             -- (a write of Booleans is staged, never direct)
             safe = not (ibits xl)
       ]
@@ -978,8 +979,9 @@ compile flds scalar encode scratch dead n lows idx nd0@(Node _ op) = case op of
         pure $
           LowV
             (eraseV fv)
-            [ (if j == (0 :: Int) then mkLeaf pass True (tagOf j) False True slot Nothing False Nothing else sibling True (tagOf j) True slot Nothing) {ibits = ibits xl}
-            | (j, (slot, xl)) <- zip [0 ..] (zip slots fields)
+            [ (if j == (0 :: Int) then mkLeaf pass True (tagOf j) False True slot Nothing False desc else sibling True (tagOf j) True slot desc) {ibits = ibits xl}
+            | (j, (slot, xl)) <- zip [0 ..] (zip slots fields),
+              let desc = Just \pos -> DTagged (pos (iidx tl)) someC (pos (iidx xl))
             ]
             (Just fv)
     where

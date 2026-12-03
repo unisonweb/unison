@@ -230,6 +230,8 @@ fuseAcross descs exports
       DSpread _ x -> cs !! x
       DAlias x _ -> cs !! x
       DFilterOf _ _ _ x -> cs !! x
+      DOrElse a _ -> cs !! a
+      DTagged _ _ x -> cs !! x
       DExpand {} -> True
       DChildIota -> True
       DBroadcast {} -> True

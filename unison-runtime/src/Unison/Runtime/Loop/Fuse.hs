@@ -111,6 +111,12 @@ data Desc
   | -- | a predicate's plan, its captured values and the nodes of its
     -- arguments (a tuple's leaves), and the leaf it filters
     DFilterOf PlanInfo [W] [Int] Int
+  | -- | the first node's value where it has one, else the second's (a
+    -- leaf of each of two nodes of one space: Loop.orElse)
+    DOrElse Int Int
+  | -- | a node's value where another (a sum's tag) is the number, a gap
+    -- elsewhere (Loop.somes: the tag node, Some's tag, a field's leaf)
+    DTagged Int Word64 Int
   | -- The rest are of a walk with a child space, which
     -- "Unison.Runtime.Loop.Nest" compiles.
 
@@ -221,6 +227,8 @@ fuse descs exports
       DSpread (Just _) x -> hs !! x
       DAlias x ms -> any (hs !!) (x : ms)
       DFilterOf {} -> True
+      DOrElse a b -> hs !! a && hs !! b
+      DTagged {} -> True
       _ -> False
     planOk = \case
       DPlan p _ _ -> piFusable p
@@ -282,6 +290,8 @@ fuse descs exports
       DSpread v x -> [6, maybe 0 (const 1) v, fromIntegral x]
       DAlias x ms -> [13, fromIntegral x, fromIntegral (length ms)] ++ map fromIntegral ms
       DFilterOf p caps xs x -> [14, fromIntegral (length caps), fromIntegral (length xs)] ++ map fromIntegral xs ++ [fromIntegral x] ++ planKey p
+      DOrElse a b -> [15, fromIntegral a, fromIntegral b]
+      DTagged tg k x -> [16, fromIntegral tg, fromIntegral k, fromIntegral x]
       _ -> []
     planKey p = [piId p]
     exportKey = \case
@@ -563,6 +573,16 @@ fuse descs exports
                       [] -> ["  " ++ mm ++ " = and " ++ mty ++ " " ++ t "b" ++ ", " ++ t "b"]
                       cs ->
                         snd (foldl (\(prev, ls) (n', y) -> let r = if n' == length cs then mm else t ("fa" ++ show n') in (r, ls ++ ["  " ++ r ++ " = and " ++ mty ++ " " ++ prev ++ ", " ++ y])) (t "b", []) (zip [1 :: Int ..] cs))
+                DOrElse a b
+                  | gaps !! a ->
+                      ["  " ++ me ++ " = select " ++ mty ++ " " ++ msk a ++ ", " ++ ty ++ " " ++ val a ++ ", " ++ ty ++ " " ++ val b]
+                        ++ ["  " ++ mm ++ " = or " ++ mty ++ " " ++ msk a ++ ", " ++ msk b | gaps !! i]
+                  | otherwise -> ["  " ++ me ++ " = add " ++ ty ++ " " ++ val a ++ ", " ++ (if vec then "zeroinitializer" else "0")]
+                DTagged tg k x ->
+                  [ "  " ++ me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ (if vec then "zeroinitializer" else "0"),
+                    "  " ++ t "eq" ++ " = icmp eq " ++ ty ++ " " ++ val tg ++ ", " ++ (if vec then "splat (i64 " ++ show k ++ ")" else show k),
+                    "  " ++ mm ++ " = and " ++ mty ++ " " ++ t "eq" ++ ", " ++ (if gaps !! tg then msk tg else t "eq")
+                  ]
                 _ -> []
         exportIR md j e =
           let vec = md /= MS
