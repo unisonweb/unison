@@ -686,6 +686,10 @@ resultShape _ _ = Nothing
 -- choice of them) as a Boolean computed: whether its tag isn't false's.
 booleanResult :: ([Step], SO) -> Maybe ([Step], SO)
 booleanResult (acc, r) = case r of
+  -- a Boolean held as a word, 0 or 1
+  SW o (Just WBool) | tyIn (reverse acc) o == TWord -> do
+    ne <- prim2 NEQN
+    Just (Step ne [o, OConst 0] : acc, SW (OStep (length acc)) (Just WBool))
   SS rt t _ _ | rt == TT.typeTag TT.trueTag -> do
     ne <- prim2 NEQN
     Just (Step ne [t, OConst (TT.maskTags TT.falseTag)] : acc, SW (OStep (length acc)) (Just WBool))
@@ -833,10 +837,15 @@ bodyD depth guard stk acc = \case
       Just (SP fs) <- atM i,
       length fs == n ->
         go (fs ++ stk) acc arm
-    | Test1 0 (Arm 0 no) yes <- br,
-      Just (SW c _) <- atM i,
-      ty c == TBits -> do
-        (accT, rT) <- bodyD depth (guard ++ [(c, True)]) stk acc yes
+    | Just (no, yes) <- boolArms br,
+      Just (SW c0 ct) <- atM i,
+      ty c0 == TBits || ct == Just WBool -> do
+        -- (a Boolean held as a word, 0 or 1: as a bit)
+        (acc0, c) <-
+          if ty c0 == TBits
+            then Just (acc, c0)
+            else prim2 NEQN <&> \ne -> (Step ne [c0, OConst 0] : acc, OStep (length acc))
+        (accT, rT) <- bodyD depth (guard ++ [(c, True)]) stk acc0 yes
         (accF, rF) <- bodyD depth (guard ++ [(c, False)]) stk accT no
         joinSel c rT rF accF
     -- a match of a sum: the arm of each constructor it can be, chosen
@@ -889,7 +898,9 @@ bodyD depth guard stk acc = \case
         go (zipWith (\w v -> SW (OConst w) (valTy v)) fcaps (segToList seg) ++ as) acc code
   Yield (VArg1 i) -> (acc,) <$> at i
   Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
-  Yield (VArgV i) | length stk - i == 1 -> (acc,) <$> at 0
+  -- what a primitive pushed (MCode emits this only right after one, which
+  -- pushes one value; the frame's size, which says it too, isn't kept here)
+  Yield (VArgV _) -> (acc,) <$> at 0
   sec | planTrace -> trace ("plan refused: " ++ take 1500 (show sec) ++ "\n  stack: " ++ unwords (map soName stk)) Nothing
   _ -> Nothing
   where
@@ -993,6 +1004,13 @@ bodyD depth guard stk acc = \case
             Just u -> u == w
             Nothing -> w `notElem` [u | (Just u, _, _) <- alts]
           _ -> True
+    -- a Boolean's two arms, false's then true's
+    boolArms = \case
+      Test1 0 (Arm 0 no) yes -> Just (no, yes)
+      Test1 1 (Arm 0 yes) no -> Just (no, yes)
+      Test2 0 (Arm 0 no) 1 (Arm 0 yes) _ -> Just (no, yes)
+      Test2 1 (Arm 0 yes) 0 (Arm 0 no) _ -> Just (no, yes)
+      _ -> Nothing
     oneArm = \case
       Test1 0 (Arm n arm) _ -> Just (n, arm)
       TestW _ m | [(0, Arm n arm)] <- mapToList m -> Just (n, arm)
@@ -1024,7 +1042,35 @@ bodyD depth guard stk acc = \case
           case t of
             SW t' _ -> Just (ac2, SS r t' cons fs)
             _ -> Nothing
+    -- Booleans in different forms (a bit, a word of 0 or 1, a literal):
+    -- both as words
+    joinSel c a b acc'
+      | boolish acc' a && boolish acc' b && not (bothSums a b) = do
+          (ac1, a') <- boolWord acc' a
+          (ac2, b') <- boolWord ac1 b
+          case (a', b') of
+            (SW _ _, SW _ _) -> joinSel c a' b' ac2
+            _ -> Nothing
     joinSel _ _ _ _ = Nothing
+    bothSums SS {} SS {} = True
+    bothSums _ _ = False
+    boolType = TT.typeTag TT.trueTag
+    trueC = TT.maskTags TT.trueTag
+    boolish ac = \case
+      SW o t -> tyIn (reverse ac) o == TBits || t == Just WBool
+      SS rt _ _ _ -> rt == boolType
+      _ -> False
+    boolWord ac = \case
+      SW o _
+        | tyIn (reverse ac) o == TBits ->
+            Just (Step OpSelect [o, OConst 1, OConst 0] : ac, SW (OStep (length ac)) (Just WBool))
+      w@(SW _ (Just WBool)) -> Just (ac, w)
+      SS _ (OConst k) _ _ -> Just (ac, SW (OConst (if k == trueC then 1 else 0)) (Just WBool))
+      SS _ t _ _ -> do
+        eq <- prim2 EQLN
+        let bit = OStep (length ac)
+        Just (Step OpSelect [bit, OConst 1, OConst 0] : Step eq [t, OConst trueC] : ac, SW (OStep (length ac + 1)) (Just WBool))
+      _ -> Nothing
 
 encodeProg :: Plan -> IO (ForeignPtr Int64)
 encodeProg p = do
