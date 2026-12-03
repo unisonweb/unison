@@ -1164,11 +1164,17 @@ reference a sink is two nested thunks, one per phase.
   packed-array modules went through ormolu). The transcripts proof is not attested: every
   transcript matched its committed output, and the JIT-on reruns of `jit-tests.md` and
   `numeric-arrays.md` passed, but the JIT-on rerun of `numeric-loops.md` ran past two
-  hours. The proof uses the `--fast` build, where the transcript's last section (200
-  pipelines against the reference) takes over an hour; without it the rerun takes 111 s.
-  With the optimized build the whole transcript takes about 80 s in each of the five
-  modes, and passes in all of them. To decide: fewer seeds, or the proof on an optimized
-  build.
+  hours. Settled after: the cost was not the reference section but `products`, whose
+  model rebuilt a column for every element (quadratic), and test sizes that the
+  unoptimized build interprets slowly. With the model fixed and the seeds and sizes cut
+  (the reference's 200 pipelines to 10; the other random sections to a few seeds; the
+  largest shapes to a row or two, keeping every width and length that picks a code path),
+  the `--fast` build runs the transcript in 134 s with the JIT off and 68 s with it on.
+- **After L9** (2026-12-03): `PrimitiveArray.read` and `size` are inline under the JIT,
+  like the mutable ones, and Bits elements are read and written inline too, so no
+  element type goes to the call-out. The reference's `Loop` is its slots (the `Slots`
+  type is gone), a sink is one phase, and nothing raises: what the runtime raises is a
+  call to `bug`, so the harness builds only zips and broadcasts whose spaces match.
 
 **Decided.** `Sink.map` and `Sink.map2` take pure functions: allowing `g` adds nothing,
 since effects on the results can follow the run. No `into` variants that

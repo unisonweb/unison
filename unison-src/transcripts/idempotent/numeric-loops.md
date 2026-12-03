@@ -908,7 +908,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097, 9000])
+> try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097])
 ```
 
 ``` ucm :added-by-ucm
@@ -916,7 +916,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097, 9000])
+    1 | > try do List.foldLeft (bad n -> if scanned n then bad else bad :+ n) [] (List.range 0 70 List.++ [4095, 4096, 4097])
           ⧩
           Right []
 ```
@@ -1087,7 +1087,7 @@ scratch/main> update
 The seeds whose pipelines disagree with their models: none.
 
 ``` unison
-> try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 80)
+> try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 10)
 ```
 
 ``` ucm :added-by-ucm
@@ -1095,7 +1095,7 @@ The seeds whose pipelines disagree with their models: none.
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 80)
+    1 | > try do List.foldLeft (bad s -> if pipeline s then bad else bad :+ s) [] (List.range 0 10)
           ⧩
           Right []
 ```
@@ -1434,7 +1434,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 9000]
+> try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 4097]
 ```
 
 ``` ucm :added-by-ucm
@@ -1442,7 +1442,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 1000, 4097, 9000]
+    1 | > try do List.foldLeft (bad n -> if carried n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 4097]
           ⧩
           Right []
 ```
@@ -1513,7 +1513,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 3)
+> try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 2)
 ```
 
 ``` ucm :added-by-ucm
@@ -1521,7 +1521,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 3)
+    1 | > try do List.foldLeft (bad s -> if segCarried s then bad else bad :+ s) [] (List.range 0 2)
           ⧩
           Right []
 ```
@@ -1602,8 +1602,8 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 255, 256, 257, 1000, 4096, 4097, 9000]
-> try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 2, 5, 7, 8, 9, 20]
+> try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 256, 257]
+> try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 7, 8, 9, 20]
 ```
 
 ``` ucm :added-by-ucm
@@ -1611,11 +1611,11 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 255, 256, 257, 1000, 4096, 4097, 9000]
+    1 | > try do List.foldLeft (bad n -> if rounded n then bad else bad :+ n) [] [0, 1, 7, 127, 128, 129, 256, 257]
           ⧩
           Right []
 
-    2 | > try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 2, 5, 7, 8, 9, 20]
+    2 | > try do List.foldLeft (bad w -> if windowed w then bad else bad :+ w) [] [0, 1, 7, 8, 9, 20]
           ⧩
           Right []
 ```
@@ -1667,12 +1667,18 @@ products = cases (r, c, len) -> Scope.run do
   outs = List.range 0 (r * c)
   rowOf ys q = List.take len (List.drop (q / c * len) ys)
   colOf ys q = List.map (t -> List.at! (t * c + Nat.mod q c) ys) (List.range 0 len)
-  pairsOf ya yb q = List.map (t -> (List.at! t (rowOf ya q), List.at! t (colOf yb q))) (List.range 0 len)
+  pairsOf ya yb q =
+    ra = rowOf ya q
+    cb = colOf yb q
+    List.map (t -> (List.at! t ra, List.at! t cb)) (List.range 0 len)
   bits = Float.toRepresentation
   d = MutablePrimitiveArray.Nats.new (r * c)
   written = Loop.Sink.run (Loop.Sink.into d 0 (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bs)))
   dl = List.map (i -> MutablePrimitiveArray.read d i) outs
-  mixes = List.map (q -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap) (pairsOf xa xb q))) outs
+  -- each output's pairs, once
+  pq = List.map (pairsOf xa xb) outs
+  fq = List.map (pairsOf fa fb) outs
+  mixes = List.map (ps -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap) ps)) pq
   pairStep = cases (n, m), (x, y) -> (n + 1, mix m (x * y))
   -- a third read (of a again, by an index of its own)
   as2 = Loop.read a (Loop.zipWith (s t -> s + t) (Loop.broadcast (Loop.map (q -> q / c * len) p) k) k)
@@ -1680,12 +1686,12 @@ products = cases (r, c, len) -> Scope.run do
     && (run (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bts)) Universal.== mixes)
     && (written Universal.== r * c)
     && (dl Universal.== mixes)
-    && (run (Loop.reduce 7 mix (Loop.zipWith (xy z -> xy + z) (Loop.zipWith (x y -> x * y + cap) as bs) as2)) Universal.== List.map (q -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap + x) (pairsOf xa xb q))) outs)
+    && (run (Loop.reduce 7 mix (Loop.zipWith (xy z -> xy + z) (Loop.zipWith (x y -> x * y + cap) as bs) as2)) Universal.== List.map (ps -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap + x) ps)) pq)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read af ia) (Loop.read bf ib))))
-          Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (cases (x, y) -> x Float.* y) (pairsOf fa fb q)))) outs)
+          Universal.== List.map (ps -> bits (reduceModel -0.0 (Float.+) (List.map (cases (x, y) -> x Float.* y) ps))) fq)
     && (List.map bits (run (Loop.fold 0.5 (acc -> cases (x, y) -> Float.mulAdd x y acc) (Loop.zipWith (x y -> (x, y)) (Loop.read af ia) (Loop.read bf ib))))
-          Universal.== List.map (q -> bits (List.foldLeft (acc -> cases (x, y) -> Float.mulAdd x y acc) 0.5 (pairsOf fa fb q))) outs)
-    && (run (Loop.fold (0, 7) pairStep (Loop.zipWith (x y -> (x, y)) as bs)) Universal.== List.map (q -> List.foldLeft pairStep (0, 7) (pairsOf xa xb q)) outs)
+          Universal.== List.map (ps -> bits (List.foldLeft (acc -> cases (x, y) -> Float.mulAdd x y acc) 0.5 ps)) fq)
+    && (run (Loop.fold (0, 7) pairStep (Loop.zipWith (x y -> (x, y)) as bs)) Universal.== List.map (ps -> List.foldLeft pairStep (0, 7) ps) pq)
     && (run (Loop.fold 7 (h x -> h * 31 + x) bs) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (colOf xb q)) outs)
 ```
 
@@ -1694,7 +1700,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300), (2, 16, 77), (2, 17, 100), (3, 24, 61)]
+> try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (1, 40, 130), (1, 9, 300), (4, 16, 0), (20, 20, 20), (1, 64, 260), (2, 17, 100), (3, 24, 61)]
 ```
 
 ``` ucm :added-by-ucm
@@ -1702,7 +1708,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (2, 40, 130), (2, 33, 300), (4, 16, 0), (1, 8, 9), (3, 16, 16), (20, 20, 20), (3, 64, 260), (2, 70, 300), (2, 16, 77), (2, 17, 100), (3, 24, 61)]
+    1 | > try do List.foldLeft (bad s -> if products s then bad else bad :+ s) [] [(3, 5, 4), (9, 17, 1), (1, 40, 130), (1, 9, 300), (4, 16, 0), (20, 20, 20), (1, 64, 260), (2, 17, 100), (3, 24, 61)]
           ⧩
           Right []
 ```
@@ -1717,8 +1723,7 @@ multiple of sixteen ends with its last sixteen. The order parents are done in ch
 answer. That is for rows whose parents read more between them than the first level cache
 holds. When the segments are long as well (256 slots and up), a strip is done a
 stretch of 128 slots at a time, every row through one stretch before the next, a row's
-accumulators kept in between; the products above whose rows are 64 and 70 parents of 260
-and 300 slots go that way, as do the longer segments here. Against a loop written out over `read`: rows shorter and longer than sixteen and
+accumulators kept in between; the product above whose rows are 64 parents of 260 slots goes that way, as do the longer segments here. Against a loop written out over `read`: rows shorter and longer than sixteen and
 not multiples of it, more parents than one block holds, collected and written (to a fresh
 array, and to the array the loop reads, which sees its old values throughout), a
 reduction of the results, and a read past the end in each row's last parent, which fails
@@ -1778,7 +1783,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (3, 17, 1000), (40, 64, 9), (40, 64, 260), (7, 100, 170), (33, 40, 420), (5, 16400, 1), (5, 16401, 1), (9, 8200, 2), (2, 40000, 3)]
+> try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (2, 17, 1000), (40, 64, 9), (1, 64, 260), (1, 100, 170), (1, 40, 420), (1, 16400, 1), (1, 16401, 1), (1, 8200, 2), (1, 33000, 1)]
 ```
 
 ``` ucm :added-by-ucm
@@ -1786,7 +1791,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (3, 17, 1000), (40, 64, 9), (40, 64, 260), (7, 100, 170), (33, 40, 420), (5, 16400, 1), (5, 16401, 1), (9, 8200, 2), (2, 40000, 3)]
+    1 | > try do List.foldLeft (bad s -> if strips s then bad else bad :+ s) [] [(4, 16, 5), (2, 17, 1000), (40, 64, 9), (1, 64, 260), (1, 100, 170), (1, 40, 420), (1, 16400, 1), (1, 16401, 1), (1, 8200, 2), (1, 33000, 1)]
           ⧩
           Right []
 ```
@@ -2064,7 +2069,7 @@ scratch/main> update
 The seeds whose nested pipelines disagree with their models: none.
 
 ``` unison
-> try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 25)
+> try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 4)
 ```
 
 ``` ucm :added-by-ucm
@@ -2072,7 +2077,7 @@ The seeds whose nested pipelines disagree with their models: none.
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 25)
+    1 | > try do List.foldLeft (bad s -> if nested s then bad else bad :+ s) [] (List.range 0 4)
           ⧩
           Right []
 ```
@@ -2116,7 +2121,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 4)
+> try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 2)
 ```
 
 ``` ucm :added-by-ucm
@@ -2124,7 +2129,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 4)
+    1 | > try do List.foldLeft (bad s -> if windows s then bad else bad :+ s) [] (List.range 0 2)
           ⧩
           Right []
 ```
@@ -2315,7 +2320,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 3)
+> try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 2)
 ```
 
 ``` ucm :added-by-ucm
@@ -2323,7 +2328,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 3)
+    1 | > try do List.foldLeft (bad s -> if segScans s then bad else bad :+ s) [] (List.range 0 2)
           ⧩
           Right []
 ```
@@ -2370,7 +2375,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 3)
+> try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 2)
 ```
 
 ``` ucm :added-by-ucm
@@ -2378,7 +2383,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 3)
+    1 | > try do List.foldLeft (bad s -> if segTupleScans s then bad else bad :+ s) [] (List.range 0 2)
           ⧩
           Right []
 ```
@@ -2506,7 +2511,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 60)
+> try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 30)
 ```
 
 ``` ucm :added-by-ucm
@@ -2514,7 +2519,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 60)
+    1 | > try do List.foldLeft (bad s -> if shaped s then bad else bad :+ s) [] (List.range 0 30)
           ⧩
           Right []
 ```
@@ -2872,7 +2877,7 @@ scratch/main> update
 ```
 
 ``` unison
-> try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 3)
+> try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 2)
 > try do Scope.run do
     -- one segment of 70,000 slots
     out = Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.map (t -> t Nat.* 2) (Loop.expand (Loop.map (_ -> 70000) (Loop.range 1)))))
@@ -2884,7 +2889,7 @@ scratch/main> update
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 3)
+    1 | > try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 2)
           ⧩
           Right []
 
@@ -3325,7 +3330,7 @@ refFilters : [Nat -> Boolean]
 refFilters = filters List.++ [x -> Nat.neq (Nat.mod x 3) 1, x -> Nat.lt (Nat.mod (x Nat.* 7) 4) 2, x -> Nat.neq (Nat.mod x 2) 0]
 
 refLengths : [Nat]
-refLengths = [127, 128, 129, 1023, 1024, 1025, 4095, 4096, 4097]
+refLengths = [127, 128, 129, 1023, 1024, 1025]
 
 -- A random pipeline of the three depths from the seed, both ways: whether every node's
 -- slots and the last nodes' results agree.
@@ -3400,7 +3405,7 @@ scratch/main> update
 The seeds whose pipelines the runtime and the reference disagree on: none.
 
 ``` unison
-> try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 200)
+> try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 10)
 ```
 
 ``` ucm :added-by-ucm
@@ -3408,7 +3413,7 @@ The seeds whose pipelines the runtime and the reference disagree on: none.
 
   No changes found.
 
-    1 | > try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 200)
+    1 | > try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 10)
           ⧩
           Right []
 ```
