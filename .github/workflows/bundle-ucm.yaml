@@ -90,8 +90,12 @@ jobs:
                 --copy-bins
           if [[ ${{runner.os}} = 'macOS' ]]; then
             for bin in ucm-bin/unison ucm-bin/unisonrt; do
-              nm -m "$bin" | grep -q '(__TEXT,__text) external _ffi_prep_cif_var$' \
-                || { echo "$bin does not carry libffi 3.8.1" >&2; exit 1; }
+              # Not `grep -q`: GitHub runs bash with pipefail, and grep -q exits on the first match, which gives nm a
+              # broken pipe and fails the pipeline even though the symbol is there.
+              if ! nm -m "$bin" | grep '(__TEXT,__text) external _ffi_prep_cif_var$' > /dev/null; then
+                echo "$bin does not carry libffi 3.8.1" >&2
+                exit 1
+              fi
             done
           fi
 
