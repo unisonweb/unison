@@ -1190,8 +1190,8 @@ reference a sink is two nested thunks, one per phase.
   with an `orElse` ran as passes (about 5x the generic path on a filter-map-merge-reduce
   of 200,000). Since (2026-12-03) it has one, `DOrElse`, a select on the first's mask and
   the masks or'd, in the flat loop: the same pipeline over 400 million slots takes 0.10 s
-  fused against 1.44 s as passes. The nested loop doesn't take it yet (a merge in a child
-  space runs as passes). Tested in `numeric-loops` (Merges and fills, and in the random pipelines
+  fused against 1.44 s as passes. The nested loop takes it too (as it takes `somes`), for
+  nodes of the same level. Tested in `numeric-loops` (Merges and fills, and in the random pipelines
   against the reference: random pairs of loops of one space, and a filter's two branches
   merged).
 

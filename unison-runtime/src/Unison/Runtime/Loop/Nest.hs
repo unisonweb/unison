@@ -213,9 +213,8 @@ fuseNested descs exports =
       -- (a fold's loop is a slot at a time: no scan in scan's order under it)
       DFoldLeaf _ _ _ _ _ xs | any (\j -> case descs !! j of DSegScan False _ _ _ _ _ _ -> True; _ -> False) (depsOf (filter (< i) xs)) -> False
       DFoldLeaf _ p _ k f xs -> piFusable p && all (< i) xs && all (child !!) xs && not (null xs) && k >= 1 && f < k && f <= i
-      -- (merges and somes: the flat loop's, not yet this one's)
-      DOrElse {} -> False
-      DTagged {} -> False
+      DOrElse a b -> a < i && b < i && child !! a == child !! b
+      DTagged tg _ x -> tg < i && x < i && child !! tg == child !! x
     -- the user's arrays: the loop's arguments
     arrays =
       nubBy
@@ -340,6 +339,8 @@ fuseNested descs exports =
       DFilterOf _ _ ys y -> y : ys
       DBroadcast _ c -> [c]
       DSegScan _ _ _ _ _ _ ys -> ys
+      DOrElse a b -> [a, b]
+      DTagged tg _ x -> [tg, x]
       _ -> []
     ir sym = T.pack (unlines (declarations ++ planFns ++ mainFn))
       where
@@ -587,8 +588,15 @@ fuseNested descs exports =
                   final <- foldlM' go m0 (zip [0 ..] ms)
                   emit (mm ++ " = and " ++ mty ++ " " ++ final ++ ", " ++ final)
           case d of
-            DOrElse {} -> error "Loop.Nest: a merge (refused by shapeOk)"
-            DTagged {} -> error "Loop.Nest: a somes (refused by shapeOk)"
+            DOrElse a b
+              | gaps !! a -> do
+                  emit (me ++ " = select " ++ mty ++ " " ++ msk a ++ ", " ++ ty ++ " " ++ val a ++ ", " ++ ty ++ " " ++ val b)
+                  when (gaps !! i) (emit (mm ++ " = or " ++ mty ++ " " ++ msk a ++ ", " ++ msk b))
+              | otherwise -> emit (me ++ " = add " ++ ty ++ " " ++ val a ++ ", " ++ zero)
+            DTagged tg k x -> do
+              emit (me ++ " = add " ++ ty ++ " " ++ val x ++ ", " ++ zero)
+              emit (t "eq" ++ " = icmp eq " ++ ty ++ " " ++ val tg ++ ", " ++ (if vec then "splat (i64 " ++ show k ++ ")" else show k))
+              emit (mm ++ " = and " ++ mty ++ " " ++ t "eq" ++ ", " ++ (if gaps !! tg then msk tg else t "eq"))
             DIota -> emit (me ++ " = add i64 %ss, 0")
             DSlice a _ -> do
               emit (t "ix" ++ " = add i64 " ++ kw i 0 ++ ", %ss")
