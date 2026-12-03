@@ -1060,9 +1060,9 @@ applicatively, so several outputs are still one pass. `Loop.run` becomes pure.
 
 **Why.** The `g` was there for the writes, not the reads: a run already reads every array
 as it was when the run started. Without it, loops are usable from pure code with no
-`Scope.run` around them, the types are simpler, and the reference loses its list of
-deferred writes on every loop (it is 30 lines shorter and its loops are plain thunks of
-their slots). Reading a mutable array costs an `unsafeFreeze`, free, and is the caller's
+`Scope.run` around them, the types are simpler, and the reference loses the list of
+deferred writes every loop carried: a loop is a thunk of its slots, and only a sink
+carries writes. Reading a mutable array costs an `unsafeFreeze`, free, and is the caller's
 responsibility, as are in-place writes; documented patterns and helpers make the common
 ones safe.
 
