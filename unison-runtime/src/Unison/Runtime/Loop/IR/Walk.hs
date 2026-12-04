@@ -14,15 +14,17 @@ module Unison.Runtime.Loop.IR.Walk
   ( Mode (..),
     mode,
     walk,
+    walkWhole,
   )
 where
 
 import Control.Exception (try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
+import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Word (Word64)
+import Data.Primitive.ByteArray (ByteArray, indexByteArray, sizeofByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -33,7 +35,7 @@ import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite)
-import Unison.Runtime.Loop.IR.Survey (K, Survey (..), survey)
+import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), keyHash, paramList, survey)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
@@ -72,15 +74,32 @@ data Entry
   = Refuses
   | Entry C.Compiled Program (Maybe (C.Compiled, Atom V)) [SinkOut]
 
-kept :: IORef (Map.Map [K] Entry)
-kept = unsafePerformIO (newIORef Map.empty)
+kept :: IORef (IM.IntMap [(Key, Entry)])
+kept = unsafePerformIO (newIORef IM.empty)
 {-# NOINLINE kept #-}
 
 -- | The results (nodes of the scalar space), given the scalars the run
 -- has; Nothing if the graph under them doesn't lower or the program was
 -- abandoned.
-walk :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walk _ scalarOf sinks =
+walk :: (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walk = walkWith False
+
+-- | A run's result when the run is nothing else: the graph under it has
+-- no scalar to work out first but the ones it was built with. Nothing if
+-- it has (the run's driver works them out and comes back with 'walk'),
+-- or as 'walk'.
+walkWhole :: Node Val -> IO (Maybe Result)
+walkWhole root =
+  walkWith True given [root] >>= \case
+    Just [r] -> pure (Just r)
+    _ -> pure Nothing
+  where
+    given nd = case nodeOp nd of
+      Scalar v -> Just (Just v)
+      _ -> Nothing
+
+walkWith :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walkWith whole scalarOf sinks =
   try go >>= \case
     Right rs -> pure (Just rs)
     Left Refused -> do
@@ -89,12 +108,13 @@ walk _ scalarOf sinks =
   where
     go = do
       sv <- survey scalarOf sinks
+      when (whole && not (sWhole sv && all (isResult sv) sinks)) refuse
       entry <-
-        Map.lookup (sKey sv) <$> readIORef kept >>= \case
+        (lookup (sKey sv) . IM.findWithDefault [] (keyHash (sKey sv)) <$> readIORef kept) >>= \case
           Just e -> pure e
           Nothing -> do
             e <- either (\Refused -> Refuses) id <$> try (build sv)
-            when (sKeep sv) (atomicModifyIORef' kept \m -> (Map.insert (sKey sv) e m, ()))
+            when (sKeep sv) (atomicModifyIORef' kept \m -> (IM.insertWith (++) (keyHash (sKey sv)) [(sKey sv, e)] m, ()))
             pure e
       case entry of
         Refuses -> refuse
@@ -114,11 +134,22 @@ walk _ scalarOf sinks =
                 Just rest -> do
                   let n = case len of
                         Lit w -> w
-                        Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) params))
+                        Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) (paramList sv)))
                         LitB _ -> 0
                   pure [RWrite n (() <$ rest arrays)]
                 Nothing -> stagedRun
             _ -> stagedRun
+    -- (a result the one IR takes: "Unison.Runtime.Loop"'s rule)
+    isResult sv nd =
+      let depth x = maybe 0 niDepth (IM.lookup (fromIntegral (nodeId x)) (sNodes sv))
+       in case nodeOp nd of
+            Reduce _ _ x -> depth x == 1
+            Fold _ _ x -> depth x == 1
+            Write _ _ x -> depth x >= 1
+            Collect _ x -> depth x >= 1
+            CollectBoxed x -> depth x >= 1
+            Scatter _ _ i x -> depth i >= 1 && depth x == depth i
+            _ -> False
     build sv = do
       Lowered prog0 _ _ outs' sts <- lower sv scalarOf sinks
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
@@ -143,9 +174,10 @@ walk _ scalarOf sinks =
       pure (Entry staged prog1 direct outs')
     wordVars prog = [v | (v, InWord) <- inputs' prog]
     arrayVars prog = [v | (v, InArray _) <- inputs' prog]
-    runBy :: C.Compiled -> Program -> [MPrimArr] -> [Word64] -> IO Eval.Output
+    runBy :: C.Compiled -> Program -> [MPrimArr] -> ByteArray -> IO Eval.Output
     runBy c prog arrays params =
-      let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) params)
+      let n = sizeofByteArray params `div` 8
+          byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray params i | i <- [0 .. n - 1]])
        in case mode of
             ByC -> C.exec c arrays params
             Checked -> do

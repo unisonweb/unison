@@ -1398,7 +1398,7 @@ foreignCallHelper = \case
   Loop_internal_fast -> mkForeignVals \case
     -- (the one IR runs every graph itself)
     [n]
-      | LoopIR.mode /= LoopIR.Off -> pure (Right noneVal)
+      | LoopIR.mode /= LoopIR.Off -> Right . maybe noneVal someVal <$> (Loop.wholeDone =<< dv n)
       | otherwise -> Right . maybe noneVal someVal <$> (LoopFast.fastDone =<< dv n)
     vs -> loopArity "internal.fast" vs
   Loop_internal_start -> mkForeignVals \case

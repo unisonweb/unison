@@ -19,6 +19,7 @@
 -- depends on when a call happens.
 module Unison.Runtime.Loop
   ( start,
+    wholeDone,
     resume,
     LoopFailure (..),
   )
@@ -147,12 +148,49 @@ unitVal = BoxedVal F.unitClosure
 start :: Node Val -> IO (Phase Val)
 start root
   -- (the one IR runs every graph itself)
-  | IR.mode /= IR.Off = pure (Start (startGeneral root))
+  | IR.mode /= IR.Off =
+      pure . Start $ case nodeOp root of
+        Collect {} -> whole root >>= maybe (startGeneral root) pure
+        _ -> startGeneral root
   | otherwise =
       pure . Start $
         Fast.fastStep (startGeneral root) root >>= \case
           Just r -> pure r
           Nothing -> startGeneral root
+
+-- | A run that is one result of the one IR, with no scalar to work out
+-- first: the result, without the run's bookkeeping. Nothing if the graph
+-- isn't that, or the program was abandoned (nothing has been written).
+whole :: Node Val -> IO (Maybe (Step Val))
+whole root =
+  IR.walkWhole root >>= \case
+    Nothing -> pure Nothing
+    Just r -> case (nodeOp root, r) of
+      (_, Blocks.RScalar (Just v)) -> pure (Just (Done v))
+      (Write {}, Blocks.RWrite count w) -> Just (Done (NatVal count)) <$ w
+      (Scatter {}, Blocks.RWrite _ w) -> Just (Done unitVal) <$ w
+      (Collect new _, Blocks.RCollect buf count) -> pure (Just (collected new count (\arr -> Blocks.copyInto arr buf count)))
+      (Collect new _, Blocks.RCollectBits buf count) -> pure (Just (collected new count (\arr -> Blocks.packBits arr buf count)))
+      (_, Blocks.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
+      _ -> pure Nothing
+  where
+    collected new count fill =
+      Call new [NatVal (fromIntegral count)] \res -> do
+        arr <- case res of
+          BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
+          _ -> throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.Sink.collect: the constructor did not give an array" unitVal))
+        size <- P.size arr
+        when (size < count) (outOfBounds "Loop.Sink.collect" size)
+        Done (BoxedVal (wrapBuiltin arr)) <$ fill arr
+
+-- | 'whole', when it needs no step.
+wholeDone :: Node Val -> IO (Maybe Val)
+wholeDone root = case nodeOp root of
+  Collect {} -> pure Nothing
+  _ ->
+    (<$> whole root) \case
+      Just (Done v) -> Just v
+      _ -> Nothing
 
 -- | The general path: every node, by walks where they apply.
 startGeneral :: Node Val -> IO (Step Val)
@@ -324,7 +362,7 @@ walkFor' run sink = do
     if IR.mode == IR.Off
       then pure False
       else
-        io (IR.walk depthOf0 lookup0 [sink]) >>= \case
+        io (IR.walk lookup0 [sink]) >>= \case
           Just [r] -> True <$ record run sink r
           _ -> pure False
   if byIR then pure True else if not (walkSink depthOf0 sink) then pure False else walkOld run sink done0

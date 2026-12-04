@@ -32,7 +32,7 @@ import Unison.Runtime.Loop.Blocks (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..))
+import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
 import Unison.Runtime.PrimArray (Kind (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
@@ -642,7 +642,7 @@ lower sv scalarOf sinks = do
   blk <- assemble topB (Results rs)
   bufs <- readIORef (eInputs env)
   kinds <- mapM P.kind (sArrays sv)
-  let ps = map pvar [0 .. length (sParams sv) - 1]
+  let ps = map pvar [0 .. nParams sv - 1]
       as = map avar [0 .. length kinds - 1]
       ins = [(p, InWord) | p <- ps] ++ zip as (map InArray kinds) ++ bufs
   sts <- readIORef stores'

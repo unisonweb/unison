@@ -23,13 +23,13 @@ import Control.Monad (forM, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
-import Data.Primitive.ByteArray (MutableByteArray (..))
+import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), sizeofByteArray)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
-import Foreign.Marshal.Array (pokeArray, withArrayLen)
+import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (Ptr, ptrToIntPtr)
-import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
+import GHC.Exts (ByteArray#, MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.Blocks (refuse)
 import Unison.Runtime.Loop.IR
@@ -76,7 +76,7 @@ give c i = atomicModifyIORef' (cIdle c) \is -> (i : is, ())
 -- | Runs the program on a run's arrays (in the order of its array
 -- inputs) and words (in the order of its word inputs). Throws
 -- 'Blocks.Refused' if the run is abandoned.
-exec :: Compiled -> [MPrimArr] -> [Word64] -> IO Output
+exec :: Compiled -> [MPrimArr] -> ByteArray -> IO Output
 exec c arrays params =
   begin c arrays params >>= \case
     Just rest -> rest arrays
@@ -85,12 +85,14 @@ exec c arrays params =
 -- | Starts a run: the program up to its first loop. Nothing if that
 -- abandons it (nothing has been done); else what runs the rest, given
 -- the arrays again (they may have moved).
-begin :: Compiled -> [MPrimArr] -> [Word64] -> IO (Maybe ([MPrimArr] -> IO Output))
-begin c arrays params = do
+begin :: Compiled -> [MPrimArr] -> ByteArray -> IO (Maybe ([MPrimArr] -> IO Output))
+begin c arrays params@(ByteArray words) = do
   i <- take' c
   let h = iHandle i
-  withArrayLen params \n p -> c_start h p (fromIntegral n)
-  dummy <- P.newUninit Nats 1
+  c_start h words (fromIntegral (sizeofByteArray params `div` 8))
+  dummy <- case arrays of
+    a : _ -> pure a
+    [] -> P.newUninit Nats 1
   let step as budget = do
         P.ArrList list <- P.arrList dummy as
         c_run h list budget
@@ -317,7 +319,7 @@ foreign import ccall unsafe "unison_loop_ir_new"
   c_new :: Ptr Int64 -> Int64 -> IO (Ptr ())
 
 foreign import ccall unsafe "unison_loop_ir_start"
-  c_start :: Ptr () -> Ptr Word64 -> Int64 -> IO ()
+  c_start :: Ptr () -> ByteArray# -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_loop_ir_run"
   c_run :: Ptr () -> Arrs -> Int64 -> IO Int64
