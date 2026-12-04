@@ -21,6 +21,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
+import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSplitAdd, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
@@ -31,6 +32,7 @@ import Unison.Var qualified as Var
 -- a check can only fail (the run would be abandoned).
 rewrite :: Block -> IO (Maybe Block)
 rewrite blk = do
+  compiled <- fusedAvailable
   supply <- newIORef (1 :: Word64)
   b1 <- runs supply blk
   case fold Map.empty b1 of
@@ -40,7 +42,7 @@ rewrite blk = do
       case fold Map.empty b3 of
         Nothing -> pure Nothing
         Just b4 -> do
-          b5 <- unroll supply =<< selects supply b4
+          b5 <- unroll compiled supply =<< selects supply b4
           case fold Map.empty b5 of
             Nothing -> pure Nothing
             Just b6 -> fmap dce . fold Map.empty <$> invariants supply b6
@@ -318,13 +320,25 @@ selects supply = \case
 -- totals the combining function applied that many times: a fold from its
 -- start, a reduce (of fewer than 8, whose order is then a fold) from the
 -- lanes' tree of its start.
-unroll :: IORef Word64 -> Block -> IO Block
-unroll supply = go Map.empty Set.empty
+--
+-- A run of an array in the loop stays one in the enclosing loop if it
+-- starts at the enclosing slot's number plus something fixed (and is the
+-- same few elements for every enclosing slot if it starts at something
+-- fixed); else it becomes reads at places far apart. Where loops are compiled (the given
+-- flag), a loop with such a run is left as it is: its compiled form reads
+-- each segment's run whole.
+unroll :: Bool -> IORef Word64 -> Block -> IO Block
+unroll compiled supply = go Map.empty Set.empty
   where
+    stays defs local = \case
+      (_, LoadRun _ b, _) | Just (m, _, _) <- affine defs local b -> m <= 1
+      (_, LoadRun {}, _) -> False
+      _ -> True
     go defs local = \case
       Then' (Nested (Lit k) open body) vs rest
         | k <= 16,
           Just (lets, sends, closes) <- simple body,
+          not compiled || all (stays defs local) lets,
           all (ok k) closes,
           -- (a loop of one slot can send: a slot of the enclosing block
           -- where the loop is, after the last)
@@ -335,7 +349,7 @@ unroll supply = go Map.empty Set.empty
             rest' <- go defs' local' (subst (Map.fromList (zip vs finals)) rest)
             pure (prepend stmts rest')
       Then' (Nested l o body) vs rest -> do
-        body' <- unroll supply body
+        body' <- unroll compiled supply body
         Then' (Nested l o body') vs <$> go defs (foldr Set.insert local vs) rest
       Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) (Set.insert v local) rest
       Then' s vs rest -> Then' s vs <$> go defs (foldr Set.insert local vs) rest
