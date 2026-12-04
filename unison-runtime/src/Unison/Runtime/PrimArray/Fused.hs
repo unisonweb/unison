@@ -22,6 +22,7 @@ module Unison.Runtime.PrimArray.Fused
     setCompiler,
     fusedLoop,
     fusedReady,
+    fusedPending,
     fusedAvailable,
   )
 where
@@ -100,6 +101,13 @@ fusedReady key = do
   readIORef loops >>= \m -> pure case Map.lookup key m of
     Just (Ready f) -> Just f
     _ -> Nothing
+
+-- | Whether a loop has been asked for and isn't compiled yet.
+fusedPending :: [Int64] -> IO Bool
+fusedPending key =
+  readIORef loops >>= \m -> pure case Map.lookup key m of
+    Just Pending -> True
+    _ -> False
 
 -- | The loop for a plan's shape, if it is compiled. On first sight of a
 -- shape, and when the JIT can compile, asks for it: @ir sym@ is the loop's

@@ -28,8 +28,11 @@ import Unison.Runtime.Loop.IR.Survey (Words (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
+import Unison.Runtime.Loop.IR.Kernel (Kernel (..), kernel, kernelable)
+import Unison.Runtime.PrimArray.Fused (fusedAvailable, fusedLoop, fusedPending)
 import Foreign.Marshal.Array (pokeArray)
-import Foreign.Ptr (Ptr, ptrToIntPtr)
+import Foreign.Ptr (Ptr, castFunPtrToPtr, ptrToIntPtr)
 import GHC.Exts (ByteArray#, MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.Blocks (refuse)
@@ -58,7 +61,12 @@ data Instance = Instance
   { iHandle :: Ptr (),
     -- | (kept while the instance is)
     _iWords :: ForeignPtr Int64,
-    _iPlans :: [Encoded]
+    _iPlans :: [Encoded],
+    _iConsts :: [ForeignPtr Word64],
+    -- | the kernels that were being compiled when it was made (it runs
+    -- their statements one by one): when one is ready, the instance is
+    -- dropped for one that calls it
+    iWaiting :: [[Int64]]
   }
 
 compile :: Program -> IO Compiled
@@ -72,7 +80,11 @@ take' c =
     Nothing -> instantiate (cProgram c)
 
 give :: Compiled -> Instance -> IO ()
-give c i = atomicModifyIORef' (cIdle c) \is -> (i : is, ())
+give c i = do
+  still <- and <$> mapM fusedPending (iWaiting i)
+  if still
+    then atomicModifyIORef' (cIdle c) \is -> (i : is, ())
+    else c_free (iHandle i)
 
 -- | Runs the program on a run's arrays (in the order of its array
 -- inputs) and words (in the order of its word inputs). Throws
@@ -172,6 +184,10 @@ data Enc = Enc
     -- | the plans (three words each), last first
     ePlans :: IORef [[Int64]],
     eEncoded :: IORef [Encoded],
+    eConsts :: IORef [ForeignPtr Word64],
+    eWaiting :: IORef [[Int64]],
+    -- | whether 'Let's are compiled (the JIT is there)
+    eKernels :: Bool,
     eParams :: [V],
     eArrays :: Map.Map V Int,
     eBufs :: Map.Map V Int
@@ -188,6 +204,9 @@ instantiate (Program ins blk) = do
       <*> newIORef []
       <*> newIORef []
       <*> newIORef []
+      <*> newIORef []
+      <*> newIORef []
+      <*> fusedAvailable
       <*> pure [v | (v, InWord) <- ins]
       <*> pure (Map.fromList (zip [v | (v, InArray _) <- ins] [0 ..]))
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
@@ -215,7 +234,7 @@ instantiate (Program ins blk) = do
           ++ concat fns
   prog <- mallocForeignPtrArray (length ws)
   h <- withForeignPtr prog \p -> pokeArray p ws >> c_new p (fromIntegral (length ws))
-  Instance h prog <$> readIORef (eEncoded enc)
+  Instance h prog <$> readIORef (eEncoded enc) <*> readIORef (eConsts enc) <*> readIORef (eWaiting enc)
 
 -- | A block's words, at its number: its slots (the program's own block:
 -- the run's words first; a loop's body: the enclosing block's variables
@@ -230,6 +249,9 @@ block enc num outer outerTys blk = do
   slots <- newIORef (Map.fromList (zip imported [0 ..]))
   tys <- newIORef (Map.fromList [(v, Map.findWithDefault TWord v outerTys) | v <- imported])
   states <- newIORef (0 :: Int)
+  -- the variables this block's statements define (what varies from slot
+  -- to slot)
+  here <- newIORef Set.empty
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -322,8 +344,61 @@ block enc num outer outerTys blk = do
       two op a b = (\ws d -> sized op (d : ws)) <$> atoms [a, b]
       array v = maybe (error "Loop.IR.C: not an array") fromIntegral (Map.lookup v (eArrays enc))
       buffer v = maybe (error "Loop.IR.C: not a buffer") fromIntegral (Map.lookup v (eBufs enc))
-      go = \case
-        Then' s vs rest -> (++) <$> stmt s vs <*> go rest
+      -- Lets that only compute, of something that varies in the block,
+      -- wait (in order) for the first statement that reads one of them,
+      -- and then are one kernel: compiled code over the batch, if it is
+      -- ready, or the statements they are
+      go pend = \case
+        blk'@(Then' s vs rest) -> do
+          defined <- readIORef here
+          let reads = [v | Var v <- stmtAtoms s] ++ (case s of Nested _ _ body -> Set.toList (ABTN.freeVars body); _ -> [])
+              waits = any (`elem` [v | (_, _, v) <- pend]) reads
+          case (s, vs) of
+            (Let t e, [v])
+              | eKernels enc,
+                num /= 0,
+                kernelable e,
+                any (`Set.member` defined) [u | Var u <- stmtAtoms s] -> do
+                  modifyIORef' here (Set.insert v)
+                  go (pend ++ [(t, e, v)]) rest
+            _
+              | waits -> (++) <$> flush pend blk' <*> go [] blk'
+              | otherwise -> do
+                  ws <- stmt s vs
+                  modifyIORef' here (\d -> foldr Set.insert d vs)
+                  (ws ++) <$> go pend rest
+        blk' -> (++) <$> flush pend blk' <*> ending blk'
+      flush pend rest
+        | null pend = pure []
+        | otherwise = do
+            ts <- readIORef tys
+            let used = ABTN.freeVars rest
+                kn = kernel (\v -> Map.findWithDefault TWord v ts) pend [v | (_, _, v) <- pend, Set.member v used]
+                asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) pend
+            fusedLoop (kKey kn) (kText kn) >>= \case
+              Just f -> do
+                consts <- mallocForeignPtrArray (max 1 (length (kConsts kn)))
+                withForeignPtr consts \q -> pokeArray q (kConsts kn)
+                modifyIORef' (eConsts enc) (consts :)
+                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
+                outsW <- forM (kOuts kn) \(v, t) -> do
+                  define t v
+                  (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
+                pure
+                  ( sized
+                      23
+                      ( [fromIntegral (ptrToIntPtr (castFunPtrToPtr f)), ptr (unsafeForeignPtrToPtr consts), fromIntegral (length insW)]
+                          ++ concat insW
+                          ++ [fromIntegral (length outsW)]
+                          ++ concat outsW
+                      )
+                  )
+              Nothing -> do
+                waiting <- fusedPending (kKey kn)
+                when waiting (modifyIORef' (eWaiting enc) (kKey kn :))
+                asLets
+      ending = \case
+        Then' {} -> error "Loop.IR.C: not an ending"
         End' (Finish cs) -> do
           closes <- forM cs \c -> do
             st <- state
@@ -336,7 +411,7 @@ block enc num outer outerTys blk = do
               _ -> error "Loop.IR.C: a total"
           pure (sized 18 (fromIntegral (length cs) : concat closes))
         End' (Results as) -> sized 19 . (fromIntegral (length as) :) <$> atoms as
-  body <- go blk
+  body <- go [] blk
   m <- readIORef slots
   ts <- readIORef tys
   n <- readIORef states
@@ -357,6 +432,9 @@ arrOf (MPrimArr (MutableByteArray a)) = a
 type Arr = MutableByteArray# RealWorld
 
 type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
+
+foreign import ccall unsafe "unison_loop_ir_free"
+  c_free :: Ptr () -> IO ()
 
 foreign import ccall unsafe "unison_loop_ir_new"
   c_new :: Ptr Int64 -> Int64 -> IO (Ptr ())

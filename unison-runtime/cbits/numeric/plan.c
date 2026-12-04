@@ -1529,7 +1529,8 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
-  IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT
+  IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
+  IR_KERNEL
 };
 
 typedef struct irblock {
@@ -1913,6 +1914,41 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int64_t i = 0; i < T; i++) d[i] = WAT(x, i) + WAT(y, i);
     b->isk[dst] = 0;
     return 1;
+  }
+  case IR_KERNEL: {
+    // [op, len, the function, its numbers, n, then n inputs (a slot,
+    // whether it is of Booleans), m, then m outputs (the same)]: some
+    // Lets as compiled code (Unison.Runtime.Loop.IR.Kernel) over the
+    // batch. An input that is one value for every slot is eight copies of
+    // it, which the function reads again for each vector.
+    int nin = (int)st[4];
+    const int64_t *in = st + 5;
+    int nout = (int)in[2 * nin];
+    const int64_t *out = in + 2 * nin + 1;
+    const void *ins[nin > 0 ? nin : 1];
+    int64_t strides[nin > 0 ? nin : 1];
+    uint64_t splat[nin > 0 ? nin : 1][8];
+    void *outs[nout > 0 ? nout : 1];
+    for (int i = 0; i < nin; i++) {
+      int s = (int)in[2 * i];
+      if (b->isk[s]) {
+        uint64_t w = in[2 * i + 1] ? ((b->kv[s] & 1) ? ~0ull : 0) : b->kv[s];
+        for (int l = 0; l < 8; l++) splat[i][l] = w;
+        ins[i] = splat[i];
+        strides[i] = 0;
+      } else {
+        ins[i] = ir_data(b, s);
+        strides[i] = 1;
+      }
+    }
+    for (int o = 0; o < nout; o++) {
+      int s = (int)out[2 * o];
+      outs[o] = ir_data(b, s);
+      b->isk[s] = 0;
+    }
+    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *) =
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *))(intptr_t)st[2];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3]) ? -1 : 1;
   }
   case IR_STOREAT: {
     // [op, len, array, offset, value, present]: into the array itself
@@ -2373,12 +2409,25 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->direct = calloc(16, sizeof(int64_t *));
     for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
       if (st[0] != IR_STOREAT || st[5] != 0 || b->ndirect == 16) continue;
-      for (const int64_t *ap = b->stmts; ap != st; ap += ap[1])
+      for (const int64_t *ap = b->stmts; ap != st; ap += ap[1]) {
+        if (ap[0] == IR_KERNEL) {
+          // (a kernel's output of words)
+          const int64_t *ko = ap + 5 + 2 * ap[4];
+          int found = 0;
+          for (int64_t o = 0; o < ko[0]; o++)
+            if (ko[1 + 2 * o] == st[6] && !ko[2 + 2 * o]) found = 1;
+          if (found) {
+            b->direct[b->ndirect++] = st;
+            break;
+          }
+          continue;
+        }
         if ((ap[0] == IR_APPLY && ap[2] == st[6] && !(R->prog + R->prog[5] + 3 * ap[3])[2]) ||
             ((ap[0] == IR_SCAN || ap[0] == IR_SCANLEFT) && ap[4] == 1 && ap[5] == st[6])) {
           b->direct[b->ndirect++] = st;
           break;
-        }
+          }
+      }
     }
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->kv = calloc((size_t)b->nslots + 1, 8);
