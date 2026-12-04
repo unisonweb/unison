@@ -1320,6 +1320,34 @@ place that refuses, a C interpreter and an LLVM emitter over the same IR with th
 coverage at any depth, and today's strategies as schedules of it. No more per-engine fixes
 until it is decided (2026-12-03).
 
+**Being built** (branch `numerics-loop-ir`, from 2026-12-03 night; `UNISON_LOOP_IR` turns
+it on: `eval`, `c`, or `check` for both compared). State as of the last commit:
+
+- **Done:** the IR as an ABT (`Loop/IR.hs`); the lowering, one rule per operation, any
+  depth, a total used in its own loop as a second loop (`IR/Lower.hs`); the evaluator
+  (`IR/Eval.hs`); the C backend, an interpreter over batches in `plan.c` with one case per
+  construct (`IR/C.hs` encodes); rewrites (`IR/Rewrite.hs`): consecutive reads as runs with
+  one hoisted check, constants folded, dead statements removed, sliding bounds hoisted,
+  short constant loops unrolled, stores into the array itself. `numeric-loops` and
+  `numeric-arrays` give their answers in all three modes; depth 3 and totals used in their
+  own loops agree with the slow path.
+- **Decisions made on the way:** an expression can apply a planned lambda's plan (so the
+  planner, its runner and its emitter are reused); a failed check abandons the run and the
+  slow path redoes it (all output is staged until then); `into` stores at a slot's place
+  (it isn't packed), `collect` appends; types in the IR are a word or a Boolean (what kind
+  of number a word is lives in the results' shapes).
+- **Speed, JIT off, 100,000 elements, against the old engines** (ps an element, old then
+  new): reduce `Float.+` 56 / 129; fold 637 / 523; dot product 327 / 343; maps 213-852 /
+  227-692; in-place map 508 / 316; zips 298-422 / 319-419; scan 193 / 270; generic scan
+  7,530 / 268; filter-map-reduce 1,856 / 1,787; convolve 2,124 / 1,159; windows summed
+  13,354 / 1,979; sliding mean 2,594 / 1,246; scatters 445-1,961 / 2,757-3,752 (not done).
+- **Not done:** the fixed cost of a run (6-11 microseconds: every run lowers, rewrites and
+  encodes its program; the old engines keep loops by shape and take 0.3-2.5), so rows of
+  1,000 elements are 2-15 times slower: next, by making a run's values parameters of a
+  kept program; scatters; the LLVM backend (with the JIT on, the old engines still run);
+  the generator extended to depth 4; deleting the old engines.
+
+
 ## Testing summary
 
 | Path | Checked against |
