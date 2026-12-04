@@ -332,22 +332,31 @@ Loop.fold z f l =
   Loop.mapSlots (Optional.map fold) (Loop.parent l)
 ```
 
-A fold can end before its segment does. `foldUntil` is the fold that leaves its
-accumulator as it is once a test of it holds:
+A loop can end before its segment does. `takeThrough` keeps each segment's slots up to
+the first that passes a test, and that one; the slots after it are gaps:
 
 ```unison
--- Loop.fold, the accumulator left as it is once `done` is true of it.
-Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
-Loop.foldUntil z done f l = Loop.fold z (acc x -> if done acc then acc else f acc x) l
+-- Each segment up to its first slot that passes p, and that slot.
+Loop.takeThrough : (a -> Boolean) -> Loop d a -> Loop d a
+Loop.takeThrough p l =
+  cut seg = at2 (List.foldLeft (cases (ended, out), slot ->
+    if ended then (true, out :+ None)
+    else (Optional.exists p slot, out :+ slot)) (false, []) (Seg.toList seg))
+  Loop.mapSegments (seg -> Seg.fromList (cut seg)) l
 ```
 
-That is its whole meaning, so it adds nothing a `fold` can't say. What it adds is that the
-runtime may stop: the slots after the one where `done` first holds need not be worked out.
-Since a loop's functions are pure, the only way to tell is a slot after the end that would
-have failed (a read out of bounds, say): whether that failure is raised is unspecified.
-The first element that passes a test, with its place, is
-`foldUntil (0, None) (cases (_, r) -> isSome r) (cases (i, _), x -> if p x then (i, Some x) else (i + 1, None))`;
-`any` and `all` are the same with a flag.
+That is its whole meaning, and a running flag and a `filter` could say it. What it adds is
+that the runtime may stop: the slots after the first that passes need not be worked out,
+by anything in the loop: what feeds the cut loop, and what folds, collects or stores it.
+Since a loop's functions are pure, the only way to tell is a slot after the end that
+would have failed (a read out of bounds, say): whether that failure is raised is
+unspecified. The rest is written with it:
+
+```unison
+Loop.takeWhile p l        = Loop.filter p (Loop.takeThrough (x -> not (p x)) l)
+Loop.find p l             = Loop.fold None (_ x -> Some x) (Loop.filter p (Loop.takeThrough p l))
+Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
+```
 
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 gap a gap:
@@ -596,12 +605,12 @@ Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
                  -- each child slot gets its parent's
 Loop.spread    : Loop Scalar a -> Loop d b -> Loop d a
                  -- every slot gets the scalar's
+Loop.takeThrough : (a -> Boolean) -> Loop d a -> Loop d a
+                 -- each segment up to its first slot that passes, and that slot
 Loop.reduce    : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
                  -- each segment combined into its parent's slot, in reduce's order
 Loop.fold      : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
                  -- each segment folded left into its parent's slot
-Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
-                 -- that fold, ended once the test holds of the accumulator
 
 -- Results
 Loop.collectBoxed : Loop d a -> Loop Scalar (ImmutableArray a)

@@ -1345,6 +1345,9 @@ foreignCallHelper = \case
   Loop_filter -> mkForeignVals \case
     [p, n] -> loopNode . G.Filter p =<< dv n
     vs -> loopArity "filter" vs
+  Loop_takeThrough -> mkForeignVals \case
+    [p, n] -> loopNode . G.TakeThrough p =<< dv n
+    vs -> loopArity "takeThrough" vs
   Loop_scan -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Scan z f =<< dv n
     vs -> loopArity "scan" vs
@@ -1363,9 +1366,6 @@ foreignCallHelper = \case
   Loop_fold -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Fold z f =<< dv n
     vs -> loopArity "fold" vs
-  Loop_foldUntil -> mkForeignVals \case
-    [z, d, f, n] -> loopNode . G.FoldUntil z d f =<< dv n
-    vs -> loopArity "foldUntil" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs

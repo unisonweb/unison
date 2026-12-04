@@ -124,11 +124,7 @@ data Total v = Total
     inputs :: [Atom v],
     present :: Atom v,
     -- | the numbers the function captured
-    captured :: [Atom v],
-    -- | for a fold: a function of the accumulator's words (a Boolean),
-    -- with the numbers it captured. Once it is true the accumulator stays
-    -- as it is; the slots after that need not be worked out.
-    stop :: Maybe (Lam, [Atom v])
+    captured :: [Atom v]
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -165,6 +161,12 @@ data Stmt v e
     ScanLeft (Total v)
   | -- | Defines nothing. A slot's words to a buffer, where present.
     Emit (Sink v) [Atom v] (Atom v)
+  | -- | Defines nothing, and means nothing: it says that where the first
+    -- atom (a count along the segment) isn't 0, the second (a Boolean) is
+    -- false at every slot after. A loop whose every store and total is
+    -- only of slots where the second is true can leave the rest of the
+    -- segment.
+    Cut (Atom v) (Atom v)
   deriving (Functor)
 
 -- | One value for each segment, in the enclosing block.
@@ -211,6 +213,7 @@ instance Bifunctor Stmt where
     Scan t -> Scan (fmap f t)
     ScanLeft t -> ScanLeft (fmap f t)
     Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
+    Cut c k -> Cut (fmap f c) (fmap f k)
 
 instance Bifoldable Stmt where
   bifoldMap f g = \case
@@ -220,6 +223,7 @@ instance Bifoldable Stmt where
     Scan t -> foldMap f t
     ScanLeft t -> foldMap f t
     Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
+    Cut c k -> foldMap f c <> foldMap f k
 
 instance Bifunctor BlockF where
   bimap f g = \case
@@ -240,6 +244,7 @@ defines = \case
   Scan t -> length (initial t)
   ScanLeft t -> length (initial t)
   Emit {} -> 0
+  Cut {} -> 0
   where
     closesOf = \case
       Then' _ _ rest -> closesOf rest
@@ -258,8 +263,9 @@ stmtAtoms = \case
   Scan t -> totalAtoms t
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
+  Cut c k -> [c, k]
   where
-    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] snd (stop t)
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
     expAtoms = \case
       Apply _ as -> as
       And a b -> [a, b]
@@ -291,6 +297,7 @@ mapAtoms f = \case
       (case sink of StoreAt a o -> StoreAt a (f o); other -> other)
       (map f ws)
       (f p)
+  Cut c k -> Cut (f c) (f k)
   where
     expr = \case
       Apply l as -> Apply l (map f as)
@@ -311,7 +318,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs st) = Total fs (map f zs) (map f xs) (f p) (map f cs) (fmap (fmap (map f)) st)
+total f (Total fs zs xs p cs) = Total fs (map f zs) (map f xs) (f p) (map f cs)
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -367,11 +374,12 @@ pretty (Program ins blk) =
       Emit (Store b) ws p -> [ind d ("store " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
+      Cut c k -> [ind d ("cut after " ++ atom c ++ " keeps " ++ atom k)]
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p _ st) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ maybe "" (const " until <plan>") st
+    total (Total fs zs xs p _) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p
     atom = \case
       Var v -> name v
       Lit w -> show w

@@ -47,6 +47,7 @@ import Unison.Runtime.PrimArray.Lambda
     planBits,
     shapeWidth,
     sumLayout,
+    lamNatAdd,
   )
 import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT
@@ -250,6 +251,7 @@ spaces env sinks = mapM_ visit sinks
       Read _ x -> set nd =<< sp x
       Map _ x -> set nd =<< sp x
       Filter _ x -> set nd =<< sp x
+      TakeThrough _ x -> set nd =<< sp x
       Somes x -> set nd =<< sp x
       G.Scan _ _ x -> set nd =<< sp x
       G.ScanLeft _ _ x -> set nd =<< sp x
@@ -265,7 +267,6 @@ spaces env sinks = mapM_ visit sinks
       Spread _ t -> set nd =<< sp t
       G.Reduce _ _ x -> set nd =<< (parentOf env =<< sp x)
       G.Fold _ _ x -> set nd =<< (parentOf env =<< sp x)
-      G.FoldUntil _ _ _ x -> set nd =<< (parentOf env =<< sp x)
       Write _ _ _ -> set nd 0
       Collect _ _ -> set nd 0
       CollectBoxed _ -> set nd 0
@@ -421,20 +422,25 @@ lowerNode env nd b = case nodeOp nd of
     pure (L ws p sh r)
   Filter f x -> do
     l <- here x
-    let r = lRound l
-    keep <-
-      lambdaTypedR [lShape l] f >>= \case
-        Just (_, [lam]) -> case lamPassthrough lam of
-          -- the Boolean is one of the argument's words
-          Just j -> letIn env b r TBool (Truthy (lWords l !! j))
-          Nothing
-            | planBits (lamPlan lam) -> do
-                caps <- capsOf 0 lam
-                letIn env b r TBool (Apply lam (caps ++ lWords l))
-            | otherwise -> refuse
-        _ -> refuse
-    p <- andIn env b r (lPresent l) keep
+    keep <- test f l (lRound l)
+    p <- andIn env b (lRound l) (lPresent l) keep
     pure l {lPresent = p}
+  -- each segment up to the first slot that passes, and that one. A count
+  -- of the passes so far (at the slot, with it) is the pass itself only
+  -- where none came before
+  TakeThrough f x -> do
+    l <- here x
+    let r = lRound l
+    hit <- test f l r
+    passed <- andIn env b r (lPresent l) hit
+    hw <- letIn env b r TWord (ToWord passed)
+    add <- maybe refuse pure =<< lamNatAdd
+    c <- fresh env
+    emit b r (Scan (Total [add] [Lit 0] [hw] (LitB True) [])) [c]
+    first <- letIn env b r TBool (Eq (Var c) hw)
+    kept <- andIn env b r (lPresent l) first
+    emit b r (Cut (Var c) kept) []
+    pure l {lPresent = kept}
   OrElse x y -> do
     lx <- here x
     ly <- here y
@@ -481,23 +487,23 @@ lowerNode env nd b = case nodeOp nd of
   G.ScanLeft z f x -> total False (\t -> ScanLeft t) z f x
   G.Reduce z f x -> close True Reduce z f x
   G.Fold z f x -> close False Fold z f x
-  G.FoldUntil z d f x -> do
-    -- the end, of the accumulator: its captured numbers are the run's
-    -- words after the starting value's and the step's
-    v0 <- maybe refuse pure (valueV z)
-    let ended zv t = do
-          (_, dl) <- maybe refuse pure =<< lambdaTypedR [zv] d
-          case dl of
-            [lam] | planBits (lamPlan lam) -> do
-              cs <- capsOf (shapeWidth (eraseV v0) + length (captured t)) lam
-              pure t {stop = Just (lam, cs)}
-            _ -> refuse
-    closeWith False (\zv t -> Fold <$> ended zv t) z f x
   _ -> refuse
   where
     nat = VWord (Just WNat)
     someC = TT.maskTags TT.someTag
     here x = lowerIn env x b
+    -- a test of a node's values: a Boolean
+    test f l r =
+      lambdaTypedR [lShape l] f >>= \case
+        Just (_, [lam]) -> case lamPassthrough lam of
+          -- the Boolean is one of the argument's words
+          Just j -> letIn env b r TBool (Truthy (lWords l !! j))
+          Nothing
+            | planBits (lamPlan lam) -> do
+                caps <- capsOf 0 lam
+                letIn env b r TBool (Apply lam (caps ++ lWords l))
+            | otherwise -> refuse
+        _ -> refuse
     one l = case lWords l of
       [w] -> pure w
       _ -> refuse
@@ -546,7 +552,7 @@ lowerNode env nd b = case nodeOp nd of
       caps <- case lams of
         lam : _ -> capsOf w0 lam
         [] -> pure []
-      pure (zv, Total lams start (lWords l) (lPresent l) caps Nothing)
+      pure (zv, Total lams start (lWords l) (lPresent l) caps)
     -- a running value along the segment
     total same mk z f x = do
       l <- here x
@@ -556,8 +562,7 @@ lowerNode env nd b = case nodeOp nd of
       pure (L (map Var vs) (lPresent l) zv (lRound l))
     -- a segment's value in its parent's slot: the node is in this block,
     -- and what it combines is in a loop of this block
-    close same mk = closeWith same (\_ t -> pure (mk t))
-    closeWith same mk z f x = do
+    close same mk z f x = do
       c <- spaceOf env x
       when (c == 0) refuse
       deps <- outerDeps env c [x]
@@ -565,8 +570,7 @@ lowerNode env nd b = case nodeOp nd of
       l <- lowerIn env x kid
       (zv, t) <- combining same z f l
       vs <- mapM (const (fresh env)) (initial t)
-      cl <- mk zv t
-      modifyIORef' (bCloses kid) ((cl, vs) :)
+      modifyIORef' (bCloses kid) ((mk t, vs) :)
       pure (L (map Var vs) (bOpen kid) zv (bRound kid + 1))
 
 kindTy :: Kind -> WTy

@@ -565,13 +565,13 @@ data ForeignFunc
   | Loop_orElse
   | Loop_somes
   | Loop_filter
+  | Loop_takeThrough
   | Loop_scan
   | Loop_scanLeft
   | Loop_broadcast
   | Loop_spread
   | Loop_reduce
   | Loop_fold
-  | Loop_foldUntil
   | Loop_collectBoxed
   | Loop_Sink_into
   | Loop_Sink_scatterWith
@@ -1060,13 +1060,13 @@ foreignFuncBuiltinName = \case
   Loop_orElse -> "Loop.orElse"
   Loop_somes -> "Loop.somes"
   Loop_filter -> "Loop.filter"
+  Loop_takeThrough -> "Loop.takeThrough"
   Loop_scan -> "Loop.scan"
   Loop_scanLeft -> "Loop.scanLeft"
   Loop_broadcast -> "Loop.broadcast"
   Loop_spread -> "Loop.spread"
   Loop_reduce -> "Loop.reduce"
   Loop_fold -> "Loop.fold"
-  Loop_foldUntil -> "Loop.foldUntil"
   Loop_collectBoxed -> "Loop.collectBoxed"
   Loop_Sink_into -> "Loop.Sink.into"
   Loop_Sink_scatterWith -> "Loop.Sink.scatterWith"

@@ -1045,7 +1045,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT
 };
 
 typedef struct irblock {
@@ -1065,9 +1065,8 @@ typedef struct irblock {
   // whether its batches can be run in any order: it stores nothing and
   // has no loop in it
   int pure;
-  // set by a fold that has ended before its segment has (the block's one
-  // total, of a batch that is one piece): the loop goes on from the next
-  // segment
+  // set by a cut whose count isn't 0 at the end of a batch that is one
+  // piece of a segment: the loop goes on from the next segment
   int stop;
   uint8_t *isk;      // whether the slot is one value for the whole batch
   // for a slot that is the enclosing block's variable and whose column for
@@ -1341,9 +1340,7 @@ static int ir_streams(irblock *b) {
           for (int64_t i = 0; i < zs[2 * k]; i++)
             if (xs[2 * i] != 0 || !run[xs[2 * i + 1]]) return 0;
         }
-        int ends = c[0] == 3;
         c = present + 3 + 2 * present[2];
-        if (ends) c += 2 + 2 * c[1];
       }
       return 1;
     }
@@ -1962,11 +1959,22 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
                  const uint64_t **) =
         (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *,
                      const uint64_t **))(intptr_t)st[2];
-    uint64_t *state = ir_state(b, (int)st[4], (int)st[5]);
-    if (f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3], state, seg, arrs)) return -1;
-    // (a fold that has ended, alone in its block: the rest of the segment
-    // isn't run)
-    if (st[6] == 2 && state[st[5] - 1] && b->nseg == 1 && b->pure) b->stop = 1;
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3], ir_state(b, (int)st[4], (int)st[5]), seg, arrs)
+               ? -1
+               : 1;
+  }
+  case IR_CUT: {
+    // [op, len, the count, whether the rest of a segment can be left]: a
+    // count that isn't 0 at the batch's last slot says that nothing after
+    // it in the segment is stored or totalled
+    if (!st[4] || b->nseg != 1 || T == 0) return 1;
+    irw c = ir_atom(b, st + 2);
+    if (WAT(c, T - 1)) {
+      // (for what follows in the block, the segment ends with this piece:
+      // its totals give their values now)
+      b->stop = 1;
+      b->seglen[0] = b->segstart[0] + b->segcount[0];
+    }
     return 1;
   }
   case IR_STOREAT: {
@@ -2177,87 +2185,6 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         // (done by compiled code: 'IR_NATIVE')
         outs += k;
         c = present + 3 + 2 * present[2];
-        continue;
-      }
-      if (fold == 3) {
-        // a fold that can end: after the fold's words, [the end's
-        // function, n, the n numbers it captured]. The end is asked of the
-        // accumulator before each slot; once it is true the accumulator
-        // stays (the state's word after it says so), the segment's value
-        // is given, and, if the block is this fold's alone, the rest of
-        // the segment isn't run
-        const int64_t *sp = present + 3 + 2 * present[2];
-        const int64_t *sfn = R->prog + R->prog[R->prog[3] + sp[0]];
-        const int64_t *splan = (const int64_t *)(intptr_t)sfn[1];
-        void *ssc = (void *)(intptr_t)sfn[2];
-        int nsc = (int)sp[1];
-        uint64_t scaps[nsc > 0 ? nsc : 1];
-        for (int i = 0; i < nsc; i++) scaps[i] = ir_atom(b, sp + 2 + 2 * i).w;
-        const int64_t *plans[k];
-        void *scs[k];
-        int64_t pass[k];
-        uint64_t caps[present[2] > 0 ? present[2] : 1];
-        tlam L = ir_fn(R, b, c[2], present + 2, plans, scs, pass, caps);
-        uint64_t z[k];
-        for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
-        uint64_t *o[k];
-        for (int g = 0; g < k; g++) { o[g] = ir_data(pb, (int)outs[g]); pb->isk[outs[g]] = 0; }
-        uint64_t *acc = ir_state(b, sidx, k + 1);
-        irw p = ir_atom(b, present);
-        irw x[nx > 0 ? nx : 1];
-        for (int j = 0; j < nx; j++) x[j] = ir_atom(b, xs + 2 * j);
-        fastplan fs[FP_WORDS], sf;
-        int fast = ir_fold_plans(&L, nx, fs) && fp_make(&sf, splan, scaps, nsc, k, 0);
-        int64_t t = 0;
-        for (int s = 0; s < b->nseg; s++) {
-          int64_t n = b->segcount[s];
-          if (b->segstart[s] == 0) { memcpy(acc, z, sizeof z); acc[k] = 0; }
-          if (!acc[k] && fast) {
-            uint64_t a[FP_WORDS] = {0, 0, 0, 0}, xv[FP_WORDS] = {0, 0, 0, 0};
-            for (int g = 0; g < k; g++) a[g] = acc[g];
-            uint64_t a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3];
-            for (int64_t i = t; i < t + n; i++) {
-              uint64_t d;
-              if (!fp_eval(&sf, a0, a1, a2, a3, 0, 0, 0, 0, &d)) return -1;
-              if (d & 1) { acc[k] = 1; break; }
-              if (!BAT(p, i)) continue;
-              for (int j = 0; j < nx; j++) xv[j] = WAT(x[j], i);
-              uint64_t r[FP_WORDS] = {a0, a1, a2, a3};
-              for (int g = 0; g < k; g++) {
-                if (pass[g] >= 0) {
-                  uint64_t as[FP_WORDS] = {a0, a1, a2, a3};
-                  r[g] = pass[g] < k ? as[pass[g]] : xv[pass[g] - k];
-                } else if (!fp_eval(&fs[g], a0, a1, a2, a3, xv[0], xv[1], xv[2], xv[3], &r[g]))
-                  return -1;
-              }
-              a0 = r[0]; a1 = r[1]; a2 = r[2]; a3 = r[3];
-            }
-            a[0] = a0; a[1] = a1; a[2] = a2; a[3] = a3;
-            for (int g = 0; g < k; g++) acc[g] = a[g];
-          } else if (!acc[k]) {
-            uint64_t args[k + nx], next[k];
-            for (int64_t i = t; i < t + n; i++) {
-              uint64_t d;
-              if (!apply_words(splan, ssc, scaps, nsc, acc, k, &d)) return -1;
-              if (d & 1) { acc[k] = 1; break; }
-              if (!BAT(p, i)) continue;
-              for (int g = 0; g < k; g++) args[g] = acc[g];
-              for (int j = 0; j < nx; j++) args[k + j] = WAT(x[j], i);
-              for (int g = 0; g < k; g++) {
-                if (pass[g] >= 0) next[g] = args[pass[g]];
-                else if (!apply_words(plans[g], scs[g], L.caps, L.ncaps, args, k + nx, &next[g])) return -1;
-              }
-              memcpy(acc, next, sizeof next);
-            }
-          }
-          int last = b->segstart[s] + n == b->seglen[s];
-          if (last || acc[k])
-            for (int g = 0; g < k; g++) o[g][b->segq[s]] = acc[g];
-          if (acc[k] && !last && b->nseg == 1 && b->pure && st[2] == 1) b->stop = 1;
-          t += n;
-        }
-        outs += k;
-        c = sp + 2 + 2 * sp[1];
         continue;
       }
       const int64_t *plans[k];
@@ -2576,7 +2503,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     }
     if (ir_block(R, b) < 0) return -1;
     if (b->stop) {
-      // (the segment's fold has ended: on from the next segment)
+      // (a cut: the segment has nothing more to do)
       b->stop = 0;
       if (start != 0) { q++; start = 0; }
     }

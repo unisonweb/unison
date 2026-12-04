@@ -258,7 +258,6 @@ surveyIn pcap kcap scalarOf sinks = do
                       (Expand _, d : _) -> d + 1
                       (Reduce {}, d : _) -> d - 1
                       (Fold {}, d : _) -> d - 1
-                      (FoldUntil {}, d : _) -> d - 1
                       (Broadcast {}, [_, d]) -> d
                       (Spread {}, [_, d]) -> d
                       (Write {}, _) -> 0
@@ -290,14 +289,13 @@ surveyIn pcap kcap scalarOf sinks = do
           pure (-1, baked)
         ZipWith f _ _ -> plain 6 <* fn f
         Filter f _ -> plain 7 <* fn f
+        TakeThrough f _ -> plain 20 <* fn f
         Scan z f _ -> plain 8 <* (value z >> fn f)
         ScanLeft z f _ -> plain 9 <* (value z >> fn f)
         Broadcast _ _ -> plain 10
         Spread _ _ -> plain 11
         Reduce z f _ -> plain 12 <* (value z >> fn f)
         Fold z f _ -> plain 13 <* (value z >> fn f)
-        -- (the step's captured numbers, then the end's)
-        FoldUntil z d f _ -> plain 20 <* (value z >> fn f >> fn d)
         OrElse _ _ -> plain 14
         Somes _ -> plain 15
         Write dst off _ -> do

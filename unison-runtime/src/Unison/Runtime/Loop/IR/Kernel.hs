@@ -37,7 +37,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import System.Info (arch)
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planIR)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planGivesFloat, planIR)
 
 -- | Some 'Let's as a function: the variables it reads (a column each, or
 -- one value for every slot) and the ones it gives (a column each), a key
@@ -451,13 +451,15 @@ stage tyOf imports wordArray items kind totals
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
+    -- (the accumulator's words that are Floats' as far as the code says)
+    floats = [null (lamPassthrough lam) && planGivesFloat (lamPlan lam) | lam <- lams]
     -- whether eight whole segments of one length are done together, a
     -- slot of each at a time (a lane for each segment): a fold always (its
     -- eight chains of steps then run side by side), a reduce if it reads
     -- an array at places it works out (which are often next to each other
     -- across segments, as the columns of a matrix are)
     across =
-      (kind == KFold && null ending && (pres == LitB True || not canFail))
+      (kind == KFold && (pres == LitB True || not canFail))
         || (kind == KReduce && not (null ([() | ILet _ (Load _ _) _ <- items] ++ [() | ILet _ (LoadStep {}) _ <- items])))
     canFail = any (\l -> lamPassthrough l == Nothing && planFails (lamPlan l)) lams
     supported =
@@ -466,16 +468,12 @@ stage tyOf imports wordArray items kind totals
         && length lams == k
         && k >= 1
         && not (null totals)
-        -- (a fold that can end: alone)
-        && (null ending || (kind == KFold && length totals == 1 && all (\(l, _) -> piFusable (lamInfo l)) ending))
         && all (\t -> present t == pres) totals
         && (serial || (pres == LitB True && all (\(_, _, kp, _, nxp) -> kp == nxp) parts))
         && all (\case LitB _ -> False; _ -> True) (zs ++ caps ++ xs)
         && all (\v -> tyOf v == TWord) runVars
     defined = [v | (_, _, v) <- lets]
-    -- (a fold's end: its function of the accumulator, and what it captured)
-    ending = [e | t <- totals, Just e <- [stop t]]
-    runVars = nub [v | Var v <- zs ++ caps ++ concatMap snd ending]
+    runVars = nub [v | Var v <- zs ++ caps]
     ins =
       [(v, TWord, MRun) | v <- runVars]
         ++ [ (v, tyOf v, if v `elem` imports then MSeg else MSlot)
@@ -486,7 +484,7 @@ stage tyOf imports wordArray items kind totals
     inIx v = elemIndex v [u | (u, _, _) <- ins]
     letInfos = [(j, lamInfo lam) | (j, ILet _ (Apply lam _) _) <- zip [0 :: Int ..] items]
     lamInfos = [(g, lamInfo lam) | (g, lam) <- zip [0 :: Int ..] lams, Nothing <- [lamPassthrough lam]]
-    allInfos = [("p" ++ show j, i) | (j, i) <- letInfos] ++ [("t" ++ show g, i) | (g, i) <- lamInfos] ++ [("s", lamInfo l) | (l, _) <- ending]
+    allInfos = [("p" ++ show j, i) | (j, i) <- letInfos] ++ [("t" ++ show g, i) | (g, i) <- lamInfos]
     constStarts = zip (map fst allInfos) (scanl (+) 0 [length (piNums i) | (_, i) <- allInfos])
     consts = concat [piNums i | (_, i) <- allInfos]
     tyCode t = if t == TBool then 1 else 0 :: Int64
@@ -504,7 +502,6 @@ stage tyOf imports wordArray items kind totals
         ++ [fromIntegral (length caps)]
         ++ concatMap atomKey caps
         ++ concat [[fromIntegral kp, fromIntegral nxp, fromIntegral (length (captured t))] | (t, _, kp, _, nxp) <- parts]
-        ++ concat [7 : piKey (lamInfo l) ++ concatMap atomKey as | (l, as) <- ending]
     atomKey = \case
       Var v
         | Just i <- inIx v -> [0, fromIntegral i]
@@ -1244,58 +1241,35 @@ stage tyOf imports wordArray items kind totals
           start lSingle
         case kind of
           _ | serial -> do
-            acc <- places "i64" zS stWord
-            -- a fold that can end: whether it has (the state's word after
-            -- the accumulator's keeps that between pieces, and says it to
-            -- the interpreter); the end is asked of the accumulator before
-            -- each slot
-            endedP <- alloca "i1"
-            lOut <- label
-            forM_ ending \_ -> do
-              kept <- stWord k >>= load "i64"
-              was <- def ("icmp ne i64 " ++ kept ++ ", 0")
-              notFirst <- def ("xor i1 " ++ firstP ++ ", true")
-              def ("and i1 " ++ was ++ ", " ++ notFirst) >>= \e -> ln ("  store i1 " ++ e ++ ", ptr " ++ endedP)
-              e0 <- def ("load i1, ptr " ++ endedP)
-              lGo <- label
-              cbr e0 lOut lGo
-              start lGo
+            -- (an accumulator's word that a Float operation gives is kept
+            -- as a Float: as a word, a select between the old and the new
+            -- takes a sum out of its register and back at every slot)
+            let tyAt g = if floats !! g then "double" else "i64"
+                asWord g v = if floats !! g then def ("bitcast double " ++ v ++ " to i64") else pure v
+                asAcc g v = if floats !! g then def ("bitcast i64 " ++ v ++ " to double") else pure v
+                each = zip [0 :: Int ..]
+            acc <- forM (each zS) \(g, z) -> asAcc g z >>= \zt -> head <$> places (tyAt g) [zt] (\_ -> stWord g)
             loopG "0" n \i -> do
-              forM_ ending \(sl, scaps) -> do
-                cur0 <- mapM (load "i64") acc
-                let args = planFit (piPlan (lamInfo sl)) "0" (map (atomN False runS) scaps ++ cur0)
-                c <- def ("call { i64, i1 } @" ++ sym ++ "_s_body(" ++ intercalate ", " ["i64 " ++ a | a <- args] ++ ", ptr %ks)")
-                def ("extractvalue { i64, i1 } " ++ c ++ ", 1") >>= failIf
-                hit <- def ("extractvalue { i64, i1 } " ++ c ++ ", 0") >>= \w -> def ("trunc i64 " ++ w ++ " to i1")
-                lHit <- label
-                lOn <- label
-                cbr hit lHit lOn
-                start lHit
-                ln ("  store i1 true, ptr " ++ endedP)
-                br lOut
-                start lOn
               pos <- at i
               (x, p) <- elems False pos
-              cur <- mapM (load "i64") acc
-              (r, f) <- comb False cur x
+              cur <- forM (each acc) \(g, a) -> load (tyAt g) a
+              curW <- forM (each cur) \(g, c) -> asWord g c
+              (r, f) <- comb False curW x
               pf <- def ("and i1 " ++ p ++ ", " ++ f)
               failIf pf
               forM_ (zip3 [0 :: Int ..] acc (zip r cur)) \(g, a, (new, old)) -> do
-                v <- def ("select i1 " ++ p ++ ", i64 " ++ new ++ ", i64 " ++ old)
-                store "i64" v a
+                newT <- asAcc g new
+                v <- if pres == LitB True then pure newT else def ("select i1 " ++ p ++ ", " ++ tyAt g ++ " " ++ newT ++ ", " ++ tyAt g ++ " " ++ old)
+                store (tyAt g) v a
                 when (kind == KScanLeft) do
                   d <- wordAt ("%out" ++ show g) pos
-                  store "i64" v d
-            br lOut
-            start lOut
+                  store (tyAt g) v d
             notLast <- def ("xor i1 " ++ lastP ++ ", true")
-            whenG notLast (keep "i64" acc stWord)
-            if null ending
-              then when (kind == KFold) (whenG lastP (give acc))
-              else do
-                e <- def ("load i1, ptr " ++ endedP)
-                def ("zext i1 " ++ e ++ " to i64") >>= \w -> stWord k >>= store "i64" w
-                def ("or i1 " ++ e ++ ", " ++ lastP) >>= \c -> whenG c (give acc)
+            whenG notLast (forM_ (each acc) \(g, a) -> load (tyAt g) a >>= \v -> stWord g >>= store (tyAt g) v)
+            when (kind == KFold) . whenG lastP $ forM_ (each acc) \(g, a) -> do
+              v <- load (tyAt g) a
+              d <- wordAt ("%out" ++ show g) q
+              store (tyAt g) v d
           KScan -> do
             carry <- places "i64" zS stWord
             -- (over the eights the running value stays eight copies of

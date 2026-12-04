@@ -1429,19 +1429,26 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     stay at least 0 (checked once, outside the loop, by `Within`). The step is a word, so
     `n - 1 - t` is a run by steps of -1. `Within base step count bound` replaces the
     bounds test of a run by steps, with the step an Int.
-  - *Early exit.* `Loop.foldUntil z done f l` is `fold z (acc x -> if done acc then acc
-    else f acc x) l`; the runtime may leave the slots after the one where `done` first
-    holds. In the IR a fold's total has the test (`stop`). The interpreter and the
-    compiled fold ask it before each slot and leave the loop over the batch; a loop whose
-    block is that fold alone then goes on from the next segment. First element above a
-    bound in a million, JIT on: found at once, about a microsecond a run; not there, 341
-    ps an element (compiled). With the JIT off the scan is the interpreter's fold step by
-    step, about 11 ns an element. A Boolean accumulator isn't lowered (as for any fold),
-    so `any` written with a flag of its own runs on the generic path: carry a number.
+  - *Early exit.* `Loop.takeThrough p l` keeps each segment's slots up to the first that
+    passes `p`, and that one; the runtime may leave the slots after it. (First built as
+    `Loop.foldUntil`, a fold with a test of its accumulator; replaced the same night by
+    the cut, which isn't tied to folds: `takeWhile`, a search and `foldUntil` are written
+    with it.) It is lowered as a mask: a count of the passes so far (a `Scan` of `Nat.+`)
+    equals the slot's own pass only where none came before. A `Cut` statement, which
+    means nothing, says so to the loop: where the count isn't 0 at the end of a batch that
+    is one piece of a segment, and every store, inner loop and fold of the block is only
+    of kept slots, the interpreter ends the segment there (the folds give their values,
+    the loop goes on from the next segment). So the exit is by batches of 4,096 slots,
+    and only for segments longer than a batch; a reduce doesn't exit (its absent slots
+    have its starting value). First element above a bound in a million: found at once, 4
+    microseconds a run with the JIT on and 16 with it off; not there, 730 ps and 1,940 ps
+    an element (a plain fold is 450). A compiled fold keeps a Float accumulator as a
+    Float, so that its select between the old and the new stays in the Float registers:
+    a sum through a cut that never comes went from 3,200 ps to 1,430.
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
   by a function with no kernel (refused: the generic path runs them); the random generator
-  extended to depth 4 and to `foldUntil`; the full transcript suite, which will also need
-  `all-base-hashes.output.md` regenerated for the new builtin; `foldUntil` in the
+  extended to depth 4 and to `takeThrough`; the full transcript suite, which will also
+  need `all-base-hashes.output.md` regenerated for the new builtin; `takeThrough` in the
   reference implementation (`numeric-loops.u`).
 - **For later** (agreed 2026-12-04, not started):
   - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
@@ -1455,8 +1462,11 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     extra field of the IR's read. Open: what a narrowing write does with a value that
     doesn't fit (as the single-element writes do), signed and 32-bit float reads, and
     whether `Bytes` is read directly.
-  - *An unfold that ends itself* needs a loop with no length up front; `foldUntil` is the
-    stopping half of it.
+  - *`Loop.nats : Loop (Nest Scalar) Nat`*: 0, 1, 2 and on, with no end: a space with no
+    length up front. With `takeThrough` it gives an unfold that ends itself
+    (`takeThrough finished (scanLeft start step Loop.nats)`); one that is never cut
+    doesn't end. The interpreter would make its batches until a cut stops it. An
+    unbounded segment under each slot of a loop is the harder case.
 - **Where it is less clean than the design.** Which statements go into a kernel or a
   stage is decided where a program is encoded for the interpreter (`IR/C.hs`), and the
   interpreter decides for itself that a block keeps no column, that a store can go

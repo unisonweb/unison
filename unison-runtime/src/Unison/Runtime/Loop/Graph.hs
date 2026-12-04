@@ -43,6 +43,9 @@ data Op v
   | -- | a slot holding @Some x@ holds @x@; one holding @None@ is a gap
     Somes (Node v)
   | Filter v (Node v)
+  | -- | each segment's slots up to the first that passes the test, and
+    -- that one; the slots after it are gaps (and need not be worked out)
+    TakeThrough v (Node v)
   | Scan v v (Node v)
   | ScanLeft v v (Node v)
   | -- | the parent, then the child
@@ -51,10 +54,6 @@ data Op v
     Spread (Node v) (Node v)
   | Reduce v v (Node v)
   | Fold v v (Node v)
-  | -- | the start, whether an accumulator ends the fold, the step: a
-    -- fold that leaves its accumulator as it is once that says so (the
-    -- slots after it need not be worked out)
-    FoldUntil v v v (Node v)
   | Write MPrimArr Word64 (Node v)
   | -- | the function that combines an element with a value, the
     -- indices, then the values
@@ -75,13 +74,13 @@ children = \case
   OrElse a b -> [a, b]
   Somes n -> [n]
   Filter _ n -> [n]
+  TakeThrough _ n -> [n]
   Scan _ _ n -> [n]
   ScanLeft _ _ n -> [n]
   Broadcast p c -> [p, c]
   Spread s t -> [s, t]
   Reduce _ _ n -> [n]
   Fold _ _ n -> [n]
-  FoldUntil _ _ _ n -> [n]
   Write _ _ n -> [n]
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
@@ -98,13 +97,13 @@ opName = \case
   OrElse _ _ -> "Loop.orElse"
   Somes _ -> "Loop.somes"
   Filter _ _ -> "Loop.filter"
+  TakeThrough _ _ -> "Loop.takeThrough"
   Scan {} -> "Loop.scan"
   ScanLeft {} -> "Loop.scanLeft"
   Broadcast _ _ -> "Loop.broadcast"
   Spread _ _ -> "Loop.spread"
   Reduce {} -> "Loop.reduce"
   Fold {} -> "Loop.fold"
-  FoldUntil {} -> "Loop.foldUntil"
   Write {} -> "Loop.Sink.into"
   Scatter {} -> "Loop.Sink.scatterWith"
   Collect _ _ -> "Loop.Sink.collect"

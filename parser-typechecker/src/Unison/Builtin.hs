@@ -866,6 +866,8 @@ builtinsSrc =
       loopt d (optionalt a) --> loopt d a,
     B "Loop.filter" . forall2 "d" "a" $ \d a ->
       (a --> boolean) --> loopt d a --> loopt d a,
+    B "Loop.takeThrough" . forall2 "d" "a" $ \d a ->
+      (a --> boolean) --> loopt d a --> loopt d a,
     B "Loop.scan" . forall2 "d" "a" $ \d a ->
       a --> (a --> a --> a) --> loopt d a --> loopt d a,
     B "Loop.scanLeft" . forall3 "d" "a" "b" $ \d a b ->
@@ -878,8 +880,6 @@ builtinsSrc =
       a --> (a --> a --> a) --> loopt (nestt d) a --> loopt d a,
     B "Loop.fold" . forall3 "d" "a" "b" $ \d a b ->
       b --> (b --> a --> b) --> loopt (nestt d) a --> loopt d b,
-    B "Loop.foldUntil" . forall3 "d" "a" "b" $ \d a b ->
-      b --> (b --> boolean) --> (b --> a --> b) --> loopt (nestt d) a --> loopt d b,
     B "Loop.collectBoxed" . forall2 "d" "a" $ \d a ->
       loopt d a --> loopt scalart (iarrayt a),
     B "Loop.run" . forall1 "r" $ \r ->

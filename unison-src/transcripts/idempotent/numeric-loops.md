@@ -3391,54 +3391,86 @@ short n = match try do Scope.run do
            Right (2, [5, 6])
 ```
 
-## Folds that end early
+## Loops that end early
 
-`Loop.foldUntil z done f l` is `Loop.fold z (acc x -> if done acc then acc else f acc x) l`:
-the accumulator stays as it is once `done` is true of it, and the runtime doesn't run the
-slots after that. Against that fold, at lengths to 40, over a whole array and within rows
-of several widths, with the end at the first slot, in the middle and never.
+`Loop.takeThrough p l` keeps each segment's slots up to the first that passes `p`, and that
+one; the slots after it are gaps, and the runtime doesn't run them when nothing else in the
+loop needs them. `takeWhile`, a search and a fold that ends are written with it. Against
+models on lists, at lengths to 40, over a whole array and within rows of several widths,
+with the end at the first slot, in the middle and never.
 
 ``` unison
-untilAgrees : Nat -> Boolean
-untilAgrees n =
+Loop.takeWhile : (a -> Boolean) -> Loop d a -> Loop d a
+Loop.takeWhile p l = Loop.filter p (Loop.takeThrough (x -> Boolean.not (p x)) l)
+
+Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
+Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
+
+throughModel : (a -> Boolean) -> [a] -> [a]
+throughModel p = cases
+  [] -> []
+  x +: rest -> if p x then [x] else x +: throughModel p rest
+
+whileModel : (a -> Boolean) -> [a] -> [a]
+whileModel p = cases
+  [] -> []
+  x +: rest -> if p x then x +: whileModel p rest else []
+
+cutsAgree : Nat -> Boolean
+cutsAgree n =
   use Nat + * /
   xs = List.map (i -> Nat.mod (i * 7919 + n) 23) (List.range 0 n)
-  done = cases (_, hit) -> hit
-  step c = cases (i, _), x -> if Nat.gt x c then (i, true) else (i + 1, false)
-  guarded c acc x = if done acc then acc else step c acc x
+  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new l))
+  sumOf = List.foldLeft (Nat.+) 0
   flat c = match try do Scope.run do
-      Universal.eq (Loop.run (Loop.foldUntil (0, false) done (step c) (fromNats xs))) (Loop.run (Loop.fold (0, false) (guarded c) (fromNats xs)))
+      above x = Nat.gt x c
+      through = Universal.eq (collected (Loop.takeThrough above (fromNats xs))) (throughModel above xs)
+      while = Universal.eq (collected (Loop.takeWhile (x -> Boolean.not (above x)) (fromNats xs))) (whileModel (x -> Boolean.not (above x)) xs)
+      summed = Universal.eq (Loop.run (Loop.fold 0 (Nat.+) (Loop.takeThrough above (fromNats xs)))) (sumOf (throughModel above xs))
+      found = Universal.eq (Loop.run (Loop.fold 0 (_ x -> x) (Loop.filter above (Loop.takeThrough above (fromNats xs))))) (List.foldLeft (acc x -> if Nat.eq acc 0 && above x then x else acc) 0 xs)
+      ended = Universal.eq (Loop.run (Loop.foldUntil 0 (s -> Nat.gt s (c * 3)) (Nat.+) (fromNats xs))) (List.foldLeft (acc x -> if Nat.gt acc (c * 3) then acc else acc + x) 0 xs)
+      through && while && summed && found && ended
     with
       Right same -> same
       Left _ -> false
   rows c w = match try do Scope.run do
+      above x = Nat.gt x c
       i = Loop.range (n / w)
       j = Loop.expand (Loop.map (_ -> w) i)
       l = Loop.read (natsI xs) (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j)
-      Universal.eq (toSlots (Loop.foldUntil (0, false) done (step c) l)) (toSlots (Loop.fold (0, false) (guarded c) l))
+      row q = List.take w (List.drop (q * w) xs)
+      Universal.eq (toSlots (Loop.fold 0 (Nat.+) (Loop.takeThrough above l))) (List.map (q -> Some (sumOf (throughModel above (row q)))) (List.range 0 (n / w)))
     with
       Right same -> same
       Left _ -> false
   flat 5 && flat 21 && flat 100 && rows 5 1 && rows 21 3 && rows 12 4 && rows 100 7
 
-> List.all untilAgrees (List.range 0 41)
-> try do Scope.run do Loop.run (Loop.foldUntil (0, false) (cases (_, hit) -> hit) (cases (i, _), x -> if Nat.gt x 4 then (i, true) else (i Nat.+ 1, false)) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))
+> List.all cutsAgree (List.range 0 41)
+> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + untilAgrees : Nat -> Boolean
+  + cutsAgree      : Nat -> Boolean
+  + Loop.foldUntil : b
+                     -> (b ->{g2} Boolean)
+                     -> (b ->{g1} a ->{g} b)
+                     -> Loop (Nest d) a
+                     -> Loop d b
+  + Loop.takeWhile : (a ->{g} Boolean) -> Loop d a -> Loop d a
+  + throughModel   : (a ->{g} Boolean) -> [a] ->{g} [a]
+  + whileModel     : (a ->{g} Boolean) -> [a] ->{g} [a]
 
   Run `update` to apply these changes to your codebase.
 
-    23 | > List.all untilAgrees (List.range 0 41)
+    46 | > List.all cutsAgree (List.range 0 41)
            ⧩
            true
 
-    24 | > try do Scope.run do Loop.run (Loop.foldUntil (0, false) (cases (_, hit) -> hit) (cases (i, _), x -> if Nat.gt x 4 then (i, true) else (i Nat.+ 1, false)) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))
+    47 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
            ⧩
-           Right (4, true)
+           Right [3, 1, 4, 1, 5]
 ```
 
 ## Several results in one run

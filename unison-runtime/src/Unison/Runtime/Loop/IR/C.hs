@@ -295,7 +295,7 @@ block enc num outer outerTys blk = do
                 : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
       -- [fn, k, zs, nx, xs, present, ncaps, caps]
-      total (Total ls zs xs p cs _) = do
+      total (Total ls zs xs p cs) = do
         f <- fn ls
         zs' <- atoms zs
         xs' <- atoms xs
@@ -345,6 +345,9 @@ block enc num outer outerTys blk = do
           pure (sized 14 ([st] ++ lo ++ [fromIntegral child, fromIntegral (length vs)] ++ outs))
         Scan t -> running 15 t vs
         ScanLeft t -> running 16 t vs
+        -- [op, len, the count, whether the loop can leave the rest of a
+        -- segment where the count isn't 0]
+        Cut c k -> (\ws -> sized 27 (ws ++ [if leaves k then 1 else 0])) <$> atom c
         Emit sink ws p -> do
           ws' <- atoms ws
           p' <- atom p
@@ -361,6 +364,29 @@ block enc num outer outerTys blk = do
         case body of
           f : k : rest -> pure (sized op ([st, f, k] ++ outs ++ rest))
           _ -> error "Loop.IR.C: a total"
+      -- whether everything the block does is only of slots where the atom
+      -- (or something that is true only where it is) is true: its stores,
+      -- its inner loops, its totals (folds, which pass over the others;
+      -- a reduce has its starting value there, which isn't nothing)
+      leaves k =
+        let within t = \case
+              Var v -> Set.member v t
+              _ -> False
+            walk t = \case
+              Then' s vs rest ->
+                let t' = case (s, vs) of
+                      (Let _ (And a b), [v]) | within t a || within t b -> Set.insert v t
+                      _ -> t
+                    fine = case s of
+                      Emit _ _ p -> within t p
+                      Nested _ o _ -> within t o
+                      _ -> True
+                 in fine && walk t' rest
+              End' (Finish cs) -> all (\case Fold tt -> within t (present tt); Reduce _ -> False) cs
+              End' (Results _) -> False
+         in case k of
+              Var kv -> walk (Set.singleton kv) blk
+              _ -> False
       one op a = (\ws d -> sized op (d : ws)) <$> atom a
       two op a b = (\ws d -> sized op (d : ws)) <$> atoms [a, b]
       array v = maybe (error "Loop.IR.C: not an array") fromIntegral (Map.lookup v (eArrays enc))
@@ -382,16 +408,7 @@ block enc num outer outerTys blk = do
         withForeignPtr consts \q -> pokeArray q (kConsts kk)
         modifyIORef' (eConsts enc) (consts :)
         pure (ptr (unsafeForeignPtrToPtr consts))
-      readsOf (Total _ zs xs p cs st) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] snd st]
-      -- a fold that can end early: its kind is 3, and after its words its
-      -- end's function, then the numbers that captured (their number, each)
-      ended t = case stop t of
-        Nothing -> pure []
-        Just (lam, as) -> do
-          f <- fn [lam]
-          as' <- atoms as
-          pure ([f, fromIntegral (length as)] ++ as')
-      foldKind t = if null (stop t) then 1 else 3 :: Int64
+      readsOf (Total _ zs xs p cs) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
       itemReads = \case
         ILet _ e _ -> [u | Var u <- expAtoms e]
         ICheck p ok -> [u | Var u <- [p, ok]]
@@ -492,7 +509,7 @@ block enc num outer outerTys blk = do
         blk'@(End' (Finish cs))
           | eKernels enc,
             num /= 0 -> do
-              let totals = [case c of Reduce t -> (KReduce, 0 :: Int64, t); Fold t -> (KFold, foldKind t, t) | c <- cs]
+              let totals = [case c of Reduce t -> (KReduce, 0 :: Int64, t); Fold t -> (KFold, 1, t) | c <- cs]
                   others i = Set.fromList (concat [readsOf t | (j, (_, _, t)) <- zip [0 :: Int ..] totals, j /= i])
               -- (totals of one kind are one stage, if that compiles)
               let kinds = nub [kind | (kind, _, _) <- totals]
@@ -523,15 +540,12 @@ block enc num outer outerTys blk = do
                   _ | Just _ <- merged -> pure ([], [2, st, 0, k] ++ concat (replicate (length (initial t)) [1, 0]) ++ [0, 2, 1, 0])
                   -- (the close is done: the Finish only passes over its
                   -- words, which say nothing but how many it gives)
-                  -- (a fold that can end has a word after its accumulator's,
-                  -- which says it has; alone in its block, the interpreter
-                  -- then leaves the rest of the segment: 2)
                   Just (_, (kk, f)) ->
                     (,[2, st, 0, k] ++ concat (replicate (length (initial t)) [1, 0]) ++ [0, 2, 1, 0])
-                      <$> native kk f st (if kind == KReduce then 8 * k else if null (stop t) then k else k + 1) (if null (stop t) || length cs > 1 then 1 else 2) (fromIntegral off) [k]
+                      <$> native kk f st (if kind == KReduce then 8 * k else k) 1 (fromIntegral off) [k]
                   Nothing ->
                     total t >>= \case
-                      f : k' : more -> (\e -> ([], [code, st, f, k'] ++ more ++ e)) <$> ended t
+                      f : k' : more -> pure ([], [code, st, f, k'] ++ more)
                       _ -> error "Loop.IR.C: a total"
               pure (pre ++ one ++ concatMap fst parts ++ sized 18 (fromIntegral (length cs) : concatMap snd parts))
         blk' -> (++) <$> flush pend blk' [] <*> ending blk'
@@ -596,10 +610,10 @@ block enc num outer outerTys blk = do
             st <- state
             let (kind, t) = case c of
                   Reduce t' -> (0, t')
-                  Fold t' -> (foldKind t', t')
+                  Fold t' -> (1, t')
             body <- total t
             case body of
-              f : k : rest -> (\e -> [kind, st, f, k] ++ rest ++ e) <$> ended t
+              f : k : rest -> pure ([kind, st, f, k] ++ rest)
               _ -> error "Loop.IR.C: a total"
           pure (sized 18 (fromIntegral (length cs) : concat closes))
         End' (Results as) -> sized 19 . (fromIntegral (length as) :) <$> atoms as
