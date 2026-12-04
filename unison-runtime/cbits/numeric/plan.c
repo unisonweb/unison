@@ -1536,6 +1536,11 @@ typedef struct irblock {
   int nslots, nimports, nstates;
   const int64_t *types, *imports, *stmts;
   uint8_t **col;     // a slot's array (its header word, then the batch), made when first written
+  uint8_t **view;    // or, for this batch, memory of a run's array that the slot stands for
+  // the stores into an array whose value an Apply of this block computes:
+  // the Apply can write the array itself
+  const int64_t **direct;
+  int ndirect;
   uint8_t *isk;      // whether the slot is one value for the whole batch
   uint64_t *kv;      // that value
   uint64_t **state;  // what a statement keeps between batches
@@ -1554,6 +1559,7 @@ typedef struct {
   uint64_t **cols;
   uint64_t *flags;
   int64_t count, cap;
+  int gaps;  // whether some slot stored isn't present
 } irbuf;
 
 typedef struct {
@@ -1574,6 +1580,7 @@ typedef struct { int k; uint64_t w; const uint64_t *p; } irw;
 #define BAT(o, i) ((o).k ? (int)((o).w & 1) : get_bit((o).p, (i)))
 
 static uint64_t *ir_data(irblock *b, int s) {
+  if (b->view[s]) return (uint64_t *)(b->view[s] + 8);
   if (!b->col[s]) b->col[s] = malloc((IRB + 2) * 8);
   return (uint64_t *)(b->col[s] + 8);
 }
@@ -1698,7 +1705,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint64_t *d = ir_data(b, dst);
     int64_t n = allk ? 1 : T;
     if (bits) memset(d, 0, (size_t)((n + 63) / 64) * 8);
-    if (n > 0 && run_plan_n(plan, (void *)(intptr_t)pl[1], b->col[dst], 0, arr, off, w, n) != n) return -1;
+    if (n > 0 && run_plan_n(plan, (void *)(intptr_t)pl[1], (uint8_t *)d - 8, 0, arr, off, w, n) != n) return -1;
     if (allk) ir_const(b, dst, bits ? (d[0] & 1) : d[0]);
     else b->isk[dst] = 0;
     return 1;
@@ -1801,6 +1808,16 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint64_t size = a[0] >> 2;
     int isbits = (a[0] & 3) == 3;
     irw base = ir_atom(b, st + 4);
+    b->view[dst] = NULL;
+    b->isk[dst] = 0;
+    // one piece of a segment: the array's own memory stands for the slot
+    if (b->nseg == 1 && !isbits) {
+      uint64_t from = WAT(base, 0) + (uint64_t)b->segstart[0];
+      if (from <= size && (uint64_t)T <= size - from) {
+        b->view[dst] = (uint8_t *)(a + from);
+        return 1;
+      }
+    }
     uint64_t *d = ir_data(b, dst);
     int64_t t = 0;
     for (int s = 0; s < b->nseg; s++) {
@@ -1834,8 +1851,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int s = 0; s < b->nseg; s++) {
       int64_t n = b->segcount[s];
       uint64_t *o = a + 1 + WAT(off, t) + (uint64_t)b->segstart[s];
-      if (p.k && (p.w & 1) && !v.k) memcpy(o, v.p + t, (size_t)n * 8);
-      else
+      if (p.k && (p.w & 1) && !v.k) {
+        // (already there, if the Apply wrote the array itself)
+        if (v.p + t != o) memmove(o, v.p + t, (size_t)n * 8);
+      } else
         for (int64_t i = 0; i < n; i++)
           if (BAT(p, t + i)) o[i] = WAT(v, t + i);
       t += n;
@@ -1924,6 +1943,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int here = BAT(p, i);
       if (!here && !store) continue;
       for (int j = 0; j < nw; j++) u->cols[j][u->count] = WAT(ws[j], i);
+      if (!here) u->gaps = 1;
       u->flags[u->count++] = (uint64_t)here;
     }
     return 1;
@@ -2039,6 +2059,17 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
 // A block's statements over its batch.
 static int ir_block(irrun *R, irblock *b) {
   const int64_t *st = b->stmts;
+  // a store of every slot of one piece, whose value an Apply computes:
+  // the Apply's result is the array's own memory
+  for (int i = 0; i < b->ndirect; i++) {
+    const int64_t *sa = b->direct[i];
+    int vs = (int)sa[6];
+    b->view[vs] = NULL;
+    if (b->nseg == 1 && sa[7] == 2 && sa[8] == 1) {
+      uint64_t *a = (uint64_t *)R->arrs[sa[2]]->payload;
+      b->view[vs] = (uint8_t *)(a + (uint64_t)sa[4] + (uint64_t)b->segstart[0]);
+    }
+  }
   for (;;) {
     if (ir_stmt(R, b, st) < 0) return -1;
     if (st[0] == IR_FINISH || st[0] == IR_RESULTS) return 1;
@@ -2142,6 +2173,18 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->imports = b->types + b->nslots;
     b->stmts = b->imports + 2 * b->nimports;
     b->col = calloc((size_t)b->nslots + 1, sizeof(uint8_t *));
+    b->view = calloc((size_t)b->nslots + 1, sizeof(uint8_t *));
+    // the stores into an array (of a literal offset, a slot's value, every
+    // slot) whose value an Apply of the block gives as words
+    b->direct = calloc(16, sizeof(int64_t *));
+    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
+      if (st[0] != IR_STOREAT || st[3] != 1 || st[5] != 0 || b->ndirect == 16) continue;
+      for (const int64_t *ap = b->stmts; ap != st; ap += ap[1])
+        if (ap[0] == IR_APPLY && ap[2] == st[6] && !(R->prog + R->prog[5] + 3 * ap[3])[2]) {
+          b->direct[b->ndirect++] = st;
+          break;
+        }
+    }
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->kv = calloc((size_t)b->nslots + 1, 8);
     b->state = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
@@ -2197,6 +2240,7 @@ int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
 int64_t unison_loop_ir_nresults(void *h) { return ((irrun *)h)->nresults; }
 uint64_t unison_loop_ir_result(void *h, int64_t i) { return ((irrun *)h)->results[i]; }
 int64_t unison_loop_ir_buf_count(void *h, int64_t b) { return ((irrun *)h)->bufs[b].count; }
+int64_t unison_loop_ir_buf_gaps(void *h, int64_t b) { return ((irrun *)h)->bufs[b].gaps; }
 
 // A buffer's column (or, for -1, its slots' presence) into an array of
 // words.
@@ -2211,7 +2255,8 @@ void unison_loop_ir_free(void *h) {
     irblock *b = &R->blocks[i];
     for (int s = 0; s < b->nslots; s++) free(b->col[s]);
     for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); }
-    free(b->col); free(b->isk); free(b->kv); free(b->state); free(b->tmp); free(b->segq);
+    free(b->col); free(b->view); free(b->direct); free(b->isk); free(b->kv); free(b->state); free(b->tmp);
+    free(b->segq);
   }
   for (int i = 0; i < R->nbufs; i++) {
     for (int j = 0; j < R->bufs[i].width; j++) free(R->bufs[i].cols[j]);

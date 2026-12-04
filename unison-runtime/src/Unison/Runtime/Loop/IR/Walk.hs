@@ -21,7 +21,7 @@ import Data.Maybe (fromMaybe)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, refuse, scatterOver)
+import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, copyWords, refuse, scatterOver)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR (InputTy (..), Program (..), pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
@@ -155,31 +155,33 @@ result out sk = \case
         Nothing -> refuse
   OutStore b _ -> case nodeOp sk of
     Write dst off _ -> do
-      let Eval.BufOut cols fl n = buffer b
+      let Eval.BufOut cols fl n whole = buffer b
       col <- one cols
       size <- P.size dst
       -- (out of bounds: the slow path's, which raises as it should)
       when (fromIntegral off > size || n > size - fromIntegral off) refuse
       kind <- P.kind dst
       let o = fromIntegral off
-          write = forM_ [0 .. n - 1] \j -> do
-            here <- P.readWord fl j
-            when (here /= 0) do
-              w <- P.readWord col j
-              case kind of
-                Bits -> P.writeBit dst (o + j) (w /= 0)
-                _ -> P.writeWord dst (o + j) w
+          write
+            | whole && kind /= Bits = copyWords dst o col 0 n
+            | otherwise = forM_ [0 .. n - 1] \j -> do
+                here <- P.readWord fl j
+                when (here /= 0) do
+                  w <- P.readWord col j
+                  case kind of
+                    Bits -> P.writeBit dst (o + j) (w /= 0)
+                    _ -> P.writeWord dst (o + j) w
       pure (RWrite (fromIntegral n) write)
     _ -> refuse
   OutAppend b sh -> case nodeOp sk of
     Collect _ _ -> do
-      let Eval.BufOut cols _ n = buffer b
+      let Eval.BufOut cols _ n _ = buffer b
       col <- one cols
       pure case sh of
         VWord (Just WBool) -> RCollectBits col n
         _ -> RCollect col n
     CollectBoxed _ -> do
-      let Eval.BufOut cols _ n = buffer b
+      let Eval.BufOut cols _ n _ = buffer b
       unless (boxable sh) refuse
       vals <- forM [0 .. n - 1] \j -> do
         ws <- mapM (\c -> P.readWord c j) cols
@@ -188,7 +190,7 @@ result out sk = \case
     -- the pairs of index and value, applied in order when the run's
     -- writes are
     Scatter f dst _ _ -> do
-      let Eval.BufOut cols _ n = buffer b
+      let Eval.BufOut cols _ n _ = buffer b
       case cols of
         [is, xs] -> do
           (step, end) <- maybe refuse pure =<< scatterOver f dst (max 1 n) (max 1 n)

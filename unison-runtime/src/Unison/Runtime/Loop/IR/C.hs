@@ -114,7 +114,8 @@ run (Program ins blk) arrays = do
           col <$ c_buf_copy h i (fromIntegral j) (arrOf col)
         fl <- P.newUninit Nats (max 1 count)
         c_buf_copy h i (-1) (arrOf fl)
-        pure (v, BufOut cols fl count)
+        gaps <- c_buf_gaps h i
+        pure (v, BufOut cols fl count (gaps == 0))
       c_free h
       mapM_ freeEncoded done
       pure (Output rs (Map.fromList bufs))
@@ -272,6 +273,9 @@ foreign import ccall unsafe "unison_loop_ir_result"
 
 foreign import ccall unsafe "unison_loop_ir_buf_count"
   c_buf_count :: Ptr () -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_loop_ir_buf_gaps"
+  c_buf_gaps :: Ptr () -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_loop_ir_buf_copy"
   c_buf_copy :: Ptr () -> Int64 -> Int64 -> Arr -> IO ()

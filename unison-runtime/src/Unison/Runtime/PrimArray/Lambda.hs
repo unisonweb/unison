@@ -35,6 +35,7 @@ module Unison.Runtime.PrimArray.Lambda
     Arg (..),
     planBits,
     planChecked,
+    planFails,
     Encoded (..),
     Lam (..),
     PlanInfo (..),
@@ -373,6 +374,19 @@ planBits (Plan _ _ t) = t == TBits
 -- | Whether a step of the plan can fail (refuse its block).
 planChecked :: Plan -> Bool
 planChecked (Plan ss _ _) = any (\(Step op _) -> snd (stepOp op)) ss
+
+-- | Whether a step of the plan can fail for some arguments: a checked
+-- step, unless what it checks is a number of the code that passes (a
+-- division or modulo by a number that isn't 0 or -1, a shift by fewer than
+-- 64).
+planFails :: Plan -> Bool
+planFails (Plan ss _ _) = any bad ss
+  where
+    bad (Step op os) = snd (stepOp op) && not (safe op os)
+    safe op os = case (op, os) of
+      (OpShift {}, [_, OConst c]) -> c < 64
+      (Op2 BinChecked _ _, [_, OConst c]) -> c /= 0 && c /= maxBound
+      _ -> False
 
 -- | A plan as plan.c reads it, and a scratch for running it, which are
 -- used until 'freeEncoded'. Scratch comes from a pool, back to which

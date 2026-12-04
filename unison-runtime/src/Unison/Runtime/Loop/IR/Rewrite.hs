@@ -17,7 +17,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConst, lamSum2, planChecked)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConst, lamSum2, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -187,7 +187,7 @@ dce = \case
   End' e -> End' e
   where
     safe = \case
-      Apply lam _ -> not (planChecked (lamPlan lam))
+      Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
 
 -- | Whether a run of the block can be abandoned once it has started: it
@@ -199,14 +199,14 @@ abandons = \case
   End' (Results _) -> False
   where
     stmt = \case
-      Let _ (Apply lam _) -> planChecked (lamPlan lam)
+      Let _ (Apply lam _) -> planFails (lamPlan lam)
       Let _ _ -> False
       Check _ _ -> True
       Nested _ _ body -> abandons body
       Scan t -> checked t
       ScanLeft t -> checked t
       Emit {} -> False
-    checked t = any (planChecked . lamPlan) (combine t)
+    checked t = any (planFails . lamPlan) (combine t)
 
 -- * Stores into the array itself
 

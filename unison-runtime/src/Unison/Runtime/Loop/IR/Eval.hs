@@ -56,7 +56,9 @@ data Output = Output
 data BufOut = BufOut
   { columns :: [MPrimArr],
     flags :: MPrimArr,
-    count :: Int
+    count :: Int,
+    -- | whether every slot is present
+    full :: Bool
   }
 
 -- | A variable's values over a segment: an array of words, a Bits array,
@@ -91,7 +93,8 @@ run (Program ins blk) arrays = do
     cols <- readIORef (bCols b)
     fl <- readIORef (bFlags b)
     n <- readIORef (bCount b)
-    pure (v, BufOut cols fl n)
+    fs <- forM [0 .. n - 1] (P.readWord fl)
+    pure (v, BufOut cols fl n (all (/= 0) fs))
   pure (Output rs (Map.fromList outs))
 
 -- | Runs a block over a segment of n slots: what its ending gives (a
