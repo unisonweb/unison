@@ -1108,6 +1108,15 @@ pFilter p = cases
       _ -> None
     P (Loop.filter p l) (List.map keep xs)
 
+pThrough : (Nat -> Boolean) -> P -> P
+pThrough p = cases
+  P l xs ->
+    step = cases
+      (true, out), _ -> (true, out :+ None)
+      (_, out), Some x -> (p x, out :+ Some x)
+      (_, out), None -> (false, out :+ None)
+    P (Loop.takeThrough p l) (at2 (List.foldLeft step (false, []) xs))
+
 pZip : (Nat -> Nat -> Nat) -> P -> P -> P
 pZip f a b = match (a, b) with
   (P l xs, P m ys) ->
@@ -1174,7 +1183,7 @@ pipeline seed = Scope.run do
       at xs s = List.at! (below s (List.size xs)) xs
       c1 = below s2 1000
       c2 = below s3 7
-      p = match below s1 11 with
+      p = match below s1 12 with
         0 -> pMap (at maps s2) (any s3)
         1 -> pFilter (at filters s2) (any s3)
         2 -> pZip (at zips s2) (any s3) (any (rnd s3))
@@ -1187,6 +1196,7 @@ pipeline seed = Scope.run do
         -- first arguments, or with more than fit, the values in the plan
         8 -> pMap (x -> x Nat.* c2 Nat.+ c1) (any s3)
         9 -> pZip (x y -> Nat.xor (x Nat.+ c1) y) (any s3) (any (rnd s3))
+        11 -> pThrough (at filters s2) (any s3)
         _ -> pZip (x y -> x Nat.* c2 Nat.+ y Nat.+ c1) (any s3) (any (rnd s3))
       grow s3 (steps Nat.- 1) (ps :+ p)
   ps = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 6)) [pRange n]
@@ -3711,6 +3721,9 @@ bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
 bFilter : (Nat -> Boolean) -> Both d e -> Both d e
 bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
 
+bThrough : (Nat -> Boolean) -> Both d e -> Both d e
+bThrough p = cases Both l r -> Both (builtin.Loop.takeThrough p l) (ref.Loop.takeThrough p r)
+
 bZip : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bZip f a b = match (a, b) with
   (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
@@ -3858,7 +3871,7 @@ againstRef seed = (try do Scope.run do
       pick xs s = List.at! (below s (List.size xs)) xs
       root s = pick rs s
       kid s = pick cs s
-      next = match below s1 29 with
+      next = match below s1 31 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
         2 -> (ss, rs :+ bZipIf (pick zips s2) (root s3) (root (rnd s3)), cs)
@@ -3887,6 +3900,8 @@ againstRef seed = (try do Scope.run do
         23 -> (ss, rs :+ bBranches (pick refFilters s2) (pick maps s3) (root s3), cs)
         24 -> (ss, rs, cs :+ bOrElseIf (kid s3) (kid (rnd s3)))
         25 -> (ss, rs, cs :+ bBranches (pick refFilters s2) (pick maps s3) (kid s3))
+        29 -> (ss, rs :+ bThrough (x -> Boolean.not (pick refFilters s2 x)) (root s3), cs)
+        30 -> (ss, rs, cs :+ bThrough (x -> Boolean.not (pick refFilters s2 x)) (kid s3))
         26 -> (ss, rs :+ bSomes (pick refFilters s2) (pick maps s3) (root s3), cs)
         27 -> (ss, rs, cs :+ bSomes (pick refFilters s2) (pick maps s3) (kid s3))
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))

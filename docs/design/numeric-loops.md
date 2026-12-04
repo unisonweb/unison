@@ -336,13 +336,19 @@ A loop can end before its segment does. `takeThrough` keeps each segment's slots
 the first that passes a test, and that one; the slots after it are gaps:
 
 ```unison
--- Each segment up to its first slot that passes p, and that slot.
+-- Each segment up to its first slot that passes p, and that slot; the slots after it are
+-- gaps. (The runtime may leave those slots out: nothing that reads them can tell.)
 Loop.takeThrough : (a -> Boolean) -> Loop d a -> Loop d a
-Loop.takeThrough p l =
-  cut seg = at2 (List.foldLeft (cases (ended, out), slot ->
-    if ended then (true, out :+ None)
-    else (Optional.exists p slot, out :+ slot)) (false, []) (Seg.toList seg))
-  Loop.mapSegments (seg -> Seg.fromList (cut seg)) l
+Loop.takeThrough p =
+  cutSeg : Seg a -> Seg a
+  cutSeg s =
+    step = cases
+      (true, out), _ -> (true, out :+ None)
+      (_, out), Some x -> (p x, out :+ Some x)
+      (_, out), None -> (false, out :+ None)
+    (_, kept) = List.foldLeft step (false, []) (Seg.toList s)
+    Seg (Seg.size s) (j -> Optional.flatten (List.at j kept))
+  Loop.mapSegments cutSeg
 ```
 
 That is its whole meaning, and a running flag and a `filter` could say it. What it adds is
