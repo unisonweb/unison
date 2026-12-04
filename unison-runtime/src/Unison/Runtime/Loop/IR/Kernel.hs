@@ -853,6 +853,13 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
             when (kind == KFold) (whenG lastP (give acc))
           KScan -> do
             carry <- places "i64" zS stWord
+            -- (over the eights the running value stays eight copies of
+            -- itself: a word of it would leave the vector registers)
+            carryV <- forM carry \cp -> do
+              vp <- alloca v8
+              w <- load "i64" cp >>= splat "i64"
+              store v8 w vp
+              pure vp
             nv <- def ("lshr i64 " ++ n ++ ", 3")
             loopG "0" nv \c -> do
               c8 <- def ("shl i64 " ++ c ++ ", 3")
@@ -884,14 +891,18 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                           ([3, 3, 3, 3, 3, 3, 3, 3], [], [0, 1, 2, 3, 12, 13, 14, 15])
                         ]
                   )
-              cv <- mapM (\p -> load "i64" p >>= splat "i64") carry
+              cv <- mapM (load v8) carryV
               o <- comb' True cv p3
-              forM_ (zip3 [0 :: Int ..] o carry) \(g, w, cp) -> do
+              forM_ (zip3 [0 :: Int ..] o carryV) \(g, w, cp) -> do
                 d <- wordAt ("%out" ++ show g) pos
                 h <- fresh
                 mapM_ ln (storeV True v8 w d (h ++ "_"))
-                l7 <- def ("extractelement " ++ v8 ++ " " ++ w ++ ", i64 7")
-                store "i64" l7 cp
+                l7 <- shuf w "poison" (replicate 8 7)
+                store v8 l7 cp
+            forM_ (zip carry carryV) \(cp, vp) -> do
+              v <- load v8 vp
+              w <- def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 0")
+              store "i64" w cp
             done <- def ("shl i64 " ++ nv ++ ", 3")
             loopG done n \i -> do
               pos <- at i

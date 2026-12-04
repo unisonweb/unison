@@ -495,10 +495,31 @@ block enc num outer outerTys blk = do
       -- the delayed statements in order: each run of Lets that a kernel
       -- can take as one, the others as they are (what is read after them:
       -- the rest of the block's, and the given variables)
-      flush pend rest extra = case span (\case ILet _ e _ -> kernelable e; _ -> False) pend of
-        ([], []) -> pure []
-        ([], it : more) -> (++) <$> plain it <*> flush more rest extra
-        (ks, more) -> (++) <$> kernelOf [(t, e, v) | ILet t e v <- ks] (foldr Set.insert (ABTN.freeVars rest) (extra ++ concatMap itemReads more)) <*> flush more rest extra
+      flush pend rest extra
+        | null pend = pure []
+        | otherwise = do
+            -- first those a kernel can't take whose values are ready (they
+            -- read nothing still delayed), in order
+            let ready (out, left, blocked) it
+                  | not (kernels it), not (any (`Set.member` blocked) (itemReads it)) = (out ++ [it], left, blocked)
+                  | otherwise = (out, left ++ [it], foldr Set.insert blocked (itemVars [it]))
+                (now, left, _) = foldl ready ([], [], Set.empty) pend
+                -- then, as one kernel, the Lets that read nothing delayed
+                -- but each other
+                join (ks, later, blocked) it
+                  | kernels it, not (any (`Set.member` blocked) (itemReads it)) = (ks ++ [it], later, blocked)
+                  | otherwise = (ks, later ++ [it], foldr Set.insert blocked (itemVars [it]))
+                (ks, later, _) = foldl join ([], [], Set.empty) left
+            ws <- concat <$> mapM plain now
+            case (now, ks, later) of
+              -- (not expected: as they are)
+              ([], [], it : more) -> (\a b -> ws ++ a ++ b) <$> plain it <*> flush more rest extra
+              _ -> do
+                kw <- if null ks then pure [] else kernelOf [(t, e, v) | ILet t e v <- ks] (foldr Set.insert (ABTN.freeVars rest) (extra ++ concatMap itemReads later))
+                (\more -> ws ++ kw ++ more) <$> flush later rest extra
+      kernels = \case
+        ILet _ e _ -> kernelable e
+        ICheck {} -> False
       kernelOf lets used = do
         ts <- readIORef tys
         let outs = [v | (_, _, v) <- lets, Set.member v used]

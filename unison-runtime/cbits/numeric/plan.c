@@ -1713,9 +1713,21 @@ static int ir_ztree(irblock *b, int sidx, const tlam *T, const uint64_t *z, uint
 static int ir_block(irrun *R, irblock *b);
 static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget);
 
+// Whether the block stores the slot's value of every slot into an array,
+// at a place that is one value for the segment: what works the value out
+// writes the array itself, for a batch that is one piece.
+static int ir_direct(irblock *b, int64_t s) {
+  for (int d = 0; d < b->ndirect; d++) {
+    const int64_t *sa = b->direct[d];
+    if (sa[6] == s && sa[7] == 2 && sa[8] == 1 && (sa[3] == 1 || (sa[3] == 0 && sa[4] < b->nimports))) return 1;
+  }
+  return 0;
+}
+
 // Whether a block keeps no column for a batch that is one piece of a
 // segment (irblock.stream), from its statements.
 static int ir_streams(irblock *b) {
+#define IR_DIRECT(s) ir_direct(b, (s))
   uint8_t run[b->nslots + 1];
   memset(run, 0, sizeof run);
 #define IR_FROM(s) ((s) < b->nimports || run[s])
@@ -1734,16 +1746,8 @@ static int ir_streams(irblock *b) {
       // (a compiled total's results for the enclosing block are its)
       if (!kernel && st[6]) break;
       for (int64_t o = 0; o < out[0]; o++) {
-        int64_t s = kernel ? out[1 + 2 * o] : out[1 + o];
         if (kernel && out[2 + 2 * o]) return 0;
-        // a store of every slot, at a place that is one value for the
-        // segment, that the code writes itself
-        int found = 0;
-        for (int d = 0; d < b->ndirect; d++) {
-          const int64_t *sa = b->direct[d];
-          if (sa[6] == s && sa[7] == 2 && sa[8] == 1 && (sa[3] == 1 || (sa[3] == 0 && sa[4] < b->nimports))) found = 1;
-        }
-        if (!found) return 0;
+        if (!IR_DIRECT(kernel ? out[1 + 2 * o] : out[1 + o])) return 0;
       }
       break;
     }
@@ -1754,12 +1758,35 @@ static int ir_streams(irblock *b) {
       if (!found) return 0;
       break;
     }
+    case IR_APPLY: {
+      // a plan that writes an array itself
+      for (int64_t i = 0; i < st[4]; i++)
+        if (st[5 + 2 * i] == 0 && !IR_FROM(st[6 + 2 * i])) return 0;
+      if (!IR_DIRECT(st[2])) return 0;
+      break;
+    }
+    case IR_SCAN:
+    case IR_SCANLEFT: {
+      // of one word, of every slot, written to an array itself
+      int k = (int)st[4];
+      const int64_t *zs = st + 5 + k, *xs = zs + 2 * k + 1, *present = xs + 2 * zs[2 * k];
+      if (k != 1 || !(present[0] == 2 && present[1] == 1) || !IR_DIRECT(st[5])) return 0;
+      // (a value that is one for the batch would be copied out to a column)
+      for (int64_t i = 0; i < zs[2 * k]; i++)
+        if (xs[2 * i] != 0 || !run[xs[2 * i + 1]]) return 0;
+      break;
+    }
     case IR_FINISH: {
+      // each close is done by compiled code, or reads every slot as it is
       const int64_t *c = st + 3;
       for (int64_t ci = 0; ci < st[2]; ci++) {
-        if (c[0] != 2) return 0;
         int k = (int)c[3];
-        const int64_t *zs = c + 4, *present = zs + 2 * k + 1 + 2 * zs[2 * k];
+        const int64_t *zs = c + 4, *xs = zs + 2 * k + 1, *present = xs + 2 * zs[2 * k];
+        if (c[0] != 2) {
+          if (!(present[0] == 2 && present[1] == 1)) return 0;
+          for (int64_t i = 0; i < zs[2 * k]; i++)
+            if (xs[2 * i] != 0 || !run[xs[2 * i + 1]]) return 0;
+        }
         c = present + 3 + 2 * present[2];
       }
       return 1;
@@ -1769,6 +1796,7 @@ static int ir_streams(irblock *b) {
     }
   }
 #undef IR_FROM
+#undef IR_DIRECT
 }
 
 // Whether the block can take so many slots of the enclosing slot q's
