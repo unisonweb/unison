@@ -1561,6 +1561,13 @@ typedef struct {
   uint64_t *flags;
   int64_t count, cap;
   int gaps;  // whether some slot stored isn't present
+  // its own memory (cols and flags are these, or the run's arrays: ext is
+  // then the first's place among them, the flags' after the columns)
+  uint64_t **ocols;
+  uint64_t *oflags;
+  int64_t ocap;
+  int64_t ext;
+  int block;  // the block whose statement fills it (-1: more than one)
 } irbuf;
 
 typedef struct {
@@ -2006,10 +2013,12 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     irw ws[nw > 0 ? nw : 1];
     for (int j = 0; j < nw; j++) ws[j] = ir_atom(b, st + 5 + 2 * j);
     if (u->count + T > u->cap) {
+      // (the run's arrays are as long as the loop: not expected)
+      if (u->ext >= 0) return -1;
       int64_t cap = u->cap * 2 > u->count + T ? u->cap * 2 : u->count + T;
-      for (int j = 0; j < u->width; j++) u->cols[j] = realloc(u->cols[j], (size_t)cap * 8);
-      u->flags = realloc(u->flags, (size_t)cap * 8);
-      u->cap = cap;
+      for (int j = 0; j < u->width; j++) u->cols[j] = u->ocols[j] = realloc(u->ocols[j], (size_t)cap * 8);
+      u->flags = u->oflags = realloc(u->oflags, (size_t)cap * 8);
+      u->cap = u->ocap = cap;
     }
     if (p.k && (p.w & 1)) {
       // every slot present: whole columns
@@ -2019,7 +2028,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
           for (int64_t i = 0; i < T; i++) d[i] = ws[j].w;
         else memcpy(d, ws[j].p, (size_t)T * 8);
       }
-      for (int64_t i = 0; i < T; i++) u->flags[u->count + i] = 1;
+      // (the slots' presence is written once one isn't)
+      if (u->gaps)
+        for (int64_t i = 0; i < T; i++) u->flags[u->count + i] = 1;
       u->count += T;
       return 1;
     }
@@ -2027,8 +2038,12 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int here = BAT(p, i);
       if (!here && !store) continue;
       for (int j = 0; j < nw; j++) u->cols[j][u->count] = WAT(ws[j], i);
-      if (!here) u->gaps = 1;
-      u->flags[u->count++] = (uint64_t)here;
+      if (!here && !u->gaps) {
+        u->gaps = 1;
+        for (int64_t t = 0; t < u->count; t++) u->flags[t] = 1;
+      }
+      if (u->gaps) u->flags[u->count] = (uint64_t)here;
+      u->count++;
     }
     return 1;
   }
@@ -2336,8 +2351,17 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     irbuf *u = &R->bufs[i];
     u->width = (int)R->prog[R->prog[4] + i];
     u->cols = calloc((size_t)u->width + 1, sizeof(uint64_t *));
+    u->ocols = calloc((size_t)u->width + 1, sizeof(uint64_t *));
     u->cap = 0;
+    u->ext = -1;
+    u->block = -2;
   }
+  for (int i = 0; i < R->nblocks; i++)
+    for (const int64_t *st = R->blocks[i].stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
+      if (st[0] == IR_EMIT) {
+        irbuf *u = &R->bufs[st[3]];
+        u->block = u->block == -2 ? i : -1;
+      }
   return R;
 }
 
@@ -2352,7 +2376,15 @@ void unison_loop_ir_start(void *h, const uint64_t *params, int64_t n) {
       if (b->state[s]) memset(b->state[s], 0, (size_t)b->statelen[s] * 8);
     memset(b->view, 0, ((size_t)b->nslots + 1) * sizeof(uint8_t *));
   }
-  for (int i = 0; i < R->nbufs; i++) { R->bufs[i].count = 0; R->bufs[i].gaps = 0; }
+  for (int i = 0; i < R->nbufs; i++) {
+    irbuf *u = &R->bufs[i];
+    u->count = 0;
+    u->gaps = 0;
+    u->ext = -1;
+    for (int j = 0; j < u->width; j++) u->cols[j] = u->ocols[j];
+    u->flags = u->oflags;
+    u->cap = u->ocap;
+  }
   for (int64_t i = 0; i < n; i++) ir_const(top, (int)i, params[i]);
   top->T = 1;
   top->nseg = 1;
@@ -2375,6 +2407,12 @@ int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
   irblock *top = &R->blocks[0];
   int prelude = budget == 0;
   R->arrs = arrs;
+  for (int i = 0; i < R->nbufs; i++) {
+    irbuf *u = &R->bufs[i];
+    if (u->ext < 0) continue;
+    for (int j = 0; j < u->width; j++) u->cols[j] = (uint64_t *)arrs[u->ext + j]->payload + 1;
+    u->flags = (uint64_t *)arrs[u->ext + u->width]->payload + 1;
+  }
   for (;;) {
     const int64_t *st = R->pc;
     if (st[0] == IR_NESTED) {
@@ -2397,6 +2435,26 @@ uint64_t unison_loop_ir_result(void *h, int64_t i) { return ((irrun *)h)->result
 int64_t unison_loop_ir_buf_count(void *h, int64_t b) { return ((irrun *)h)->bufs[b].count; }
 int64_t unison_loop_ir_buf_gaps(void *h, int64_t b) { return ((irrun *)h)->bufs[b].gaps; }
 
+// The most slots a buffer can come to hold, when the run has reached the
+// loop that fills it (its statement is in that loop's own block): the
+// loop's length. -1 if that isn't known.
+int64_t unison_loop_ir_buf_bound(void *h, int64_t b) {
+  irrun *R = h;
+  const int64_t *st = R->pc;
+  if (st[0] != IR_NESTED || R->bufs[b].block != (int)st[7] || R->bufs[b].count != 0) return -1;
+  irw len = ir_atom(&R->blocks[0], st + 3);
+  return (int64_t)WAT(len, 0);
+}
+
+// The run's arrays are the buffer's memory from here on: its columns from
+// the given place among them, then its slots' presence; each of so many
+// words.
+void unison_loop_ir_buf_ext(void *h, int64_t b, int64_t at, int64_t cap) {
+  irbuf *u = &((irrun *)h)->bufs[b];
+  u->ext = at;
+  u->cap = cap;
+}
+
 // A buffer's column (or, for -1, its slots' presence) into an array of
 // words.
 void unison_loop_ir_buf_copy(void *h, int64_t b, int64_t col, uint8_t *dst) {
@@ -2415,9 +2473,10 @@ void unison_loop_ir_free(void *h) {
     free(b->segq);
   }
   for (int i = 0; i < R->nbufs; i++) {
-    for (int j = 0; j < R->bufs[i].width; j++) free(R->bufs[i].cols[j]);
+    for (int j = 0; j < R->bufs[i].width; j++) free(R->bufs[i].ocols[j]);
     free(R->bufs[i].cols);
-    free(R->bufs[i].flags);
+    free(R->bufs[i].ocols);
+    free(R->bufs[i].oflags);
   }
   free(R->blocks); free(R->bufs); free(R->results); free(R->prog);
   free(R);

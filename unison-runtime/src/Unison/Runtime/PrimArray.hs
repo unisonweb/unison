@@ -46,6 +46,7 @@ module Unison.Runtime.PrimArray
     unsafeFreeze,
     unsafeThaw,
     recast,
+    retag,
     fromWordBytes,
     toWordBytes,
     elemsWords,
@@ -138,6 +139,13 @@ newUninit k n = do
   arr <- newByteArray (8 * (1 + sizeInWords k n))
   writeByteArray arr 0 (header k n)
   pure (MPrimArr arr)
+
+-- | An array of words (Floats, Ints or Nats) as another of those kinds,
+-- in place: for scratch that nothing else holds.
+retag :: Kind -> MPrimArr -> IO ()
+retag k a@(MPrimArr arr) = do
+  n <- size a
+  writeByteArray arr 0 (header k n)
 
 -- | 'newUninit', pinned: its address doesn't change, so code can keep it.
 newPinnedUninit :: Kind -> Int -> IO MPrimArr

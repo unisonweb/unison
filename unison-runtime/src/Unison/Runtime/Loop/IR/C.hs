@@ -100,24 +100,46 @@ begin c arrays params@(ByteArray words) = do
   r0 <- step arrays 0
   if r0 < 0
     then Nothing <$ give c i
-    else pure . Just $ \as -> do
-      r <- loop as
-      if r < 0
-        then give c i >> refuse
-        else do
-          n <- c_nresults h
-          rs <- forM [0 .. n - 1] (c_result h)
-          bufs <- forM (zip [0 ..] (cBufs c)) \(j, (v, k)) -> do
-            count <- fromIntegral <$> c_buf_count h j
-            cols <- forM [0 .. k - 1] \col -> do
-              arr <- P.newUninit Nats (max 1 count)
-              arr <$ c_buf_copy h j (fromIntegral col) (arrOf arr)
-            fl <- P.newUninit Nats (max 1 count)
-            c_buf_copy h j (-1) (arrOf fl)
-            gaps <- c_buf_gaps h j
-            pure (v, BufOut cols fl count (gaps == 0))
-          give c i
-          pure (Output rs (Map.fromList bufs))
+    else do
+      -- a buffer that the loop the run has reached fills, and no more than
+      -- a slot for each of the loop's: arrays of the run's that long are
+      -- its memory (nothing to copy afterwards)
+      let narrays = length arrays
+          place at = \case
+            [] -> pure []
+            (j, (_, k)) : rest -> do
+              bound <- c_buf_bound h j
+              if bound < 0 || bound > 0x40000000
+                then (Nothing :) <$> place at rest
+                else do
+                  let n = fromIntegral bound
+                  cols <- forM [1 .. k] \_ -> P.newUninit Nats (max 1 n)
+                  fl <- P.newUninit Nats (max 1 n)
+                  c_buf_ext h j (fromIntegral at) bound
+                  (Just (cols, fl) :) <$> place (at + k + 1) rest
+      own <- place narrays (zip [0 ..] (cBufs c))
+      let extra = concat [cols ++ [fl] | Just (cols, fl) <- own]
+      pure . Just $ \as -> do
+        r <- loop (as ++ extra)
+        if r < 0
+          then give c i >> refuse
+          else do
+            n <- c_nresults h
+            rs <- forM [0 .. n - 1] (c_result h)
+            bufs <- forM (zip3 [0 ..] (cBufs c) own) \(j, (v, k), mine) -> do
+              count <- fromIntegral <$> c_buf_count h j
+              gaps <- c_buf_gaps h j
+              case mine of
+                Just (cols, fl) -> pure (v, BufOut cols fl count (gaps == 0))
+                Nothing -> do
+                  cols <- forM [0 .. k - 1] \col -> do
+                    arr <- P.newUninit Nats (max 1 count)
+                    arr <$ c_buf_copy h j (fromIntegral col) (arrOf arr)
+                  fl <- P.newUninit Nats (max 1 count)
+                  c_buf_copy h j (-1) (arrOf fl)
+                  pure (v, BufOut cols fl count (gaps == 0))
+            give c i
+            pure (Output rs (Map.fromList bufs))
 
 -- | What encoding gathers.
 data Enc = Enc
@@ -323,6 +345,12 @@ foreign import ccall unsafe "unison_loop_ir_start"
 
 foreign import ccall unsafe "unison_loop_ir_run"
   c_run :: Ptr () -> Arrs -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_loop_ir_buf_bound"
+  c_buf_bound :: Ptr () -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_loop_ir_buf_ext"
+  c_buf_ext :: Ptr () -> Int64 -> Int64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_loop_ir_nresults"
   c_nresults :: Ptr () -> IO Int64

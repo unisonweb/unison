@@ -28,7 +28,10 @@ import Data.Primitive.ByteArray (ByteArray, indexByteArray, sizeofByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, copyWords, refuse, scatterOver)
+import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, copyWords, refuse)
+import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
+import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
@@ -205,8 +208,10 @@ sameOutput x y
           else do
             let n = Eval.count a
                 col c = forM [0 .. n - 1] (P.readWord c)
-            fa <- col (Eval.flags a)
-            fb <- col (Eval.flags b)
+            -- (a buffer with every slot present may not say so slot by slot)
+            let flagsOf o = if Eval.full o then pure (replicate n 1) else col (Eval.flags o)
+            fa <- flagsOf a
+            fb <- flagsOf b
             ca <- mapM col (Eval.columns a)
             cb <- mapM col (Eval.columns b)
             -- (a slot that isn't present holds anything)
@@ -236,7 +241,7 @@ result out sk = \case
           write
             | whole && kind /= Bits = copyWords dst o col 0 n
             | otherwise = forM_ [0 .. n - 1] \j -> do
-                here <- P.readWord fl j
+                here <- if whole then pure 1 else P.readWord fl j
                 when (here /= 0) do
                   w <- P.readWord col j
                   case kind of
@@ -263,11 +268,24 @@ result out sk = \case
     Scatter f dst _ _ -> do
       let Eval.BufOut cols _ n _ = buffer b
       case cols of
+        -- (the builtin scatterWith's check and kernel, on the buffer's own
+        -- columns)
         [is, xs] -> do
-          (step, end) <- maybe refuse pure =<< scatterOver f dst (max 1 n) (max 1 n)
-          ok <- step (is, Nothing) (xs, Nothing) n
-          unless ok refuse
-          pure (RWrite 0 end)
+          dk <- P.kind dst
+          when (dk == Bits) refuse
+          size <- P.size dst
+          P.retag dk xs
+          none <- P.new dk 0
+          noIx <- P.new Nats 0
+          let kernel src idx k =
+                kernelScatterWith f dst 0 src 0 idx 0 k >>= \case
+                  True -> pure True
+                  False -> lambdaScatterWith f dst 0 src 0 idx 0 k
+          ready <- kernel none noIx 0
+          unless ready refuse
+          inside <- Ops.runCheck (Ops.indicesBelow "Loop.Sink.scatterWith" is 0 (fromIntegral n) (fromIntegral size))
+          either (const refuse) pure inside
+          pure (RWrite 0 (() <$ kernel xs is n))
         _ -> refuse
     _ -> refuse
   where
