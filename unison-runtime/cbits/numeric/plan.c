@@ -2843,6 +2843,8 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       else if (b->stream && b->T == 0 && ir_stream_ok(R, pb, b, q, start, rem < IRSTREAM ? rem : IRSTREAM))
         take = rem < IRSTREAM ? rem : IRSTREAM;
       else {
+        // (a segment that a batch can hold isn't split: it starts the next)
+        if (b->nseg > 0 && L <= IRB && start == 0) break;
         take = cap - cap % 128;
         if (take == 0) break;
       }
@@ -2855,6 +2857,18 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       if (take == rem) { q++; start = 0; }
       else { start += take; break; }
       if (b->T >= IRB) break;
+    }
+    // (whole segments by eights, which compiled code takes together: the
+    // ones past the last eight start the next batch)
+    if (b->nseg > 8 && (b->nseg & 7) && start == 0) {
+      int drop = b->nseg & 7, whole = 1;
+      for (int s = b->nseg - drop; s < b->nseg; s++)
+        if (b->segstart[s] != 0 || b->segcount[s] != b->seglen[s]) whole = 0;
+      if (whole) {
+        for (int s = b->nseg - drop; s < b->nseg; s++) b->T -= b->segcount[s];
+        q = b->segq[b->nseg - drop];
+        b->nseg -= drop;
+      }
     }
     if (b->nseg == 0) break;
     // the enclosing slots' values of the variables the body reads

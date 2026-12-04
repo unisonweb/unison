@@ -932,7 +932,57 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
             some <- def ("icmp ne i64 " ++ n ++ ", 0")
             def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf
             pure (j, (bv, s0))
-          let -- an array's words at eight places: one read if the places
+          -- each run's start for each of the eight, and whether the starts
+          -- are next to each other, or all the same: an element of each is
+          -- then one read
+          runG <- fmap Map.fromList . forM ([(j, a, atomN True envG b) | (j, ILet _ (LoadRun a b) _) <- zip [0 :: Int ..] items] ++ [(j, a, fst (Map.findWithDefault ("poison", "0") j stepG)) | (j, ILet _ (LoadStep a _ _) _) <- zip [0 :: Int ..] items]) $ \(j, a, bv) -> do
+            ps <- forM [0 .. 7 :: Int] \l -> do
+              bl <- def ("extractelement " ++ v8 ++ " " ++ bv ++ ", i64 " ++ show l)
+              def ("add i64 " ++ bl ++ ", 1") >>= wordAt ("%arr" ++ arrIx a)
+            b0 <- def ("extractelement " ++ v8 ++ " " ++ bv ++ ", i64 0") >>= splat "i64"
+            next <- def ("add " ++ v8 ++ " " ++ b0 ++ ", " ++ iota) >>= \nx' -> def ("icmp eq " ++ v8 ++ " " ++ bv ++ ", " ++ nx') >>= allOf
+            same <- def ("icmp eq " ++ v8 ++ " " ++ bv ++ ", " ++ b0) >>= allOf
+            wide <- def ("or i1 " ++ next ++ ", " ++ same)
+            pure (j, (ps, next, same, wide))
+          let -- a run's element at a place from its start, for each of the eight
+              -- (given which it is, for code that is for one way only)
+              runAt cls j off = case cls >>= Map.lookup j of
+                Just True -> wordAt (head (runPs j)) off >>= load v8
+                Just False -> wordAt (head (runPs j)) off >>= load "i64" >>= splat "i64"
+                Nothing -> runAtAny j off
+              runPs j = let (ps, _, _, _) = Map.findWithDefault (["poison"], "false", "false", "false") j runG in ps
+              runAtAny j off = do
+                let (ps, next, same, _) = Map.findWithDefault ([], "false", "false", "false") j runG
+                    at' p = wordAt p off
+                out <- alloca v8
+                lC <- label
+                lN <- label
+                lE <- label
+                lG <- label
+                lJ <- label
+                cbr next lC lN
+                start lC
+                at' (head ps) >>= load v8 >>= \v -> store v8 v out
+                br lJ
+                start lN
+                cbr same lE lG
+                start lE
+                at' (head ps) >>= load "i64" >>= splat "i64" >>= \v -> store v8 v out
+                br lJ
+                start lG
+                v <-
+                  foldM
+                    ( \acc (l, p) -> do
+                        w <- at' p >>= load "i64"
+                        def ("insertelement " ++ v8 ++ " " ++ acc ++ ", i64 " ++ w ++ ", i64 " ++ show l)
+                    )
+                    "poison"
+                    (zip [0 :: Int ..] ps)
+                store v8 v out
+                br lJ
+                start lJ
+                load v8 out
+              -- an array's words at eight places: one read if the places
               -- are next to each other, or all the same
               gather a idx bounds = do
                 let ai = arrIx a
@@ -988,7 +1038,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                 start lJ
                 load v8 out
               -- the names of every variable at a slot of each of the eight
-              elementX i = do
+              elementX cls i = do
                 loaded <- forM [(ix, v, ty) | (ix, (v, ty, MSlot)) <- zip [0 :: Int ..] ins] \(ix, v, ty) -> do
                   let lt = if ty == TBool then "i1" else "i64"
                   x <-
@@ -1004,23 +1054,85 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                       "poison"
                       [0 .. 7 :: Int]
                   pure (v, x)
-                foldM (itemX i) (Map.union (Map.fromList loaded) envG) (zip [0 :: Int ..] items)
-              itemX i env (j, it) = case it of
+                foldM (itemX cls i) (Map.union (Map.fromList loaded) envG) (zip [0 :: Int ..] items)
+              itemX cls i env (j, it) = case it of
                 ILet _ Index v -> (\r -> Map.insert v r env) <$> splat "i64" i
-                ILet _ (LoadRun a b) v -> do
-                  idx <- splat "i64" i >>= \iv -> def ("add " ++ v8 ++ " " ++ atomN True env b ++ ", " ++ iv)
-                  (\r -> Map.insert v r env) <$> gather a idx False
-                ILet _ (LoadStep a _ _) v -> do
-                  let (bv, s0) = Map.findWithDefault ("poison", "0") j stepG
-                  idx <- def ("mul i64 " ++ i ++ ", " ++ s0) >>= splat "i64" >>= \ov -> def ("add " ++ v8 ++ " " ++ bv ++ ", " ++ ov)
-                  (\r -> Map.insert v r env) <$> gather a idx False
+                ILet _ (LoadRun {}) v -> (\r -> Map.insert v r env) <$> runAt cls j i
+                ILet _ (LoadStep {}) v -> do
+                  let (_, s0) = Map.findWithDefault ("poison", "0") j stepG
+                  off <- def ("mul i64 " ++ i ++ ", " ++ s0)
+                  (\r -> Map.insert v r env) <$> runAt cls j off
                 ILet _ (Load a ix) v -> (\r -> Map.insert v r env) <$> gather a (atomN True env ix) True
                 _ -> item True "0" env (j, it)
-              elemsX i = (\env -> (map (atomN True env) xs, atomN True env pres)) <$> elementX i
+              elemsX cls i = (\env -> (map (atomN True env) xs, atomN True env pres)) <$> elementX cls i
               giveV rs = forM_ (zip [0 :: Int ..] rs) \(g, w) -> do
                 d <- wordAt ("%out" ++ show g) q
                 h <- fresh
                 mapM_ ln (storeV True v8 w d (h ++ "_"))
+              reduceX cls = do
+                -- reduce's order for each segment: its eight accumulators
+                -- one at a time (the slots 8c + j for accumulator j), each
+                -- of them a lane for each segment
+                resV <- forM [1 .. k] \_ -> alloca v8
+                let serialX fromI = loopG fromI n \i -> do
+                      (x, _) <- elemsX cls i
+                      cur <- mapM (load v8) resV
+                      r <- comb' True cur x
+                      forM_ (zip r resV) \(w, a) -> store v8 w a
+                lShortG <- label
+                lLongG <- label
+                lOutG <- label
+                shortG <- def ("icmp ult i64 " ++ n ++ ", 8")
+                cbr shortG lShortG lLongG
+                start lShortG
+                forM_ zt \(zw, zf) -> do
+                  failIf zf
+                  forM_ (zip zw resV) \(w, a) -> splat "i64" w >>= \sv -> store v8 sv a
+                serialX "0"
+                br lOutG
+                start lLongG
+                accm <- forM [1 .. k] \_ -> alloca ("[8 x " ++ v8 ++ "]")
+                let accAt m j = def ("getelementptr " ++ v8 ++ ", ptr " ++ m ++ ", i64 " ++ j)
+                forM_ (zip accm zS) \(m, z) -> do
+                  zv <- splat "i64" z
+                  forM_ [0 .. 7 :: Int] \j -> accAt m (show j) >>= store v8 zv
+                nrG <- def ("lshr i64 " ++ n ++ ", 7")
+                nvG <- def ("lshr i64 " ++ n ++ ", 3")
+                posG <- alloca "i64"
+                loopG "0" "8" \j -> do
+                  accj <- mapM (\m -> accAt m j) accm
+                  let intoJ tr = do
+                        cur <- mapM (load v8) accj
+                        r <- comb' True cur tr
+                        forM_ (zip r accj) \(w, a) -> store v8 w a
+                      fetchAt base u = do
+                        s1 <- def ("add i64 " ++ base ++ ", " ++ show (8 * u))
+                        s2 <- def ("add i64 " ++ s1 ++ ", " ++ j)
+                        fst <$> elemsX cls s2
+                  loopG "0" nrG \r -> do
+                    base <- def ("shl i64 " ++ r ++ ", 7")
+                    treeBy (fetchAt base) 16 >>= intoJ
+                  def ("shl i64 " ++ nrG ++ ", 7") >>= \p0 -> store "i64" p0 posG
+                  forM_ [8, 4, 2, 1 :: Int] \h -> do
+                    bit <- def ("and i64 " ++ nvG ++ ", " ++ show h)
+                    c <- def ("icmp ne i64 " ++ bit ++ ", 0")
+                    whenG c do
+                      base <- load "i64" posG
+                      treeBy (fetchAt base) h >>= intoJ
+                      def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx' -> store "i64" nx' posG
+                lanes <- forM [0 .. 7 :: Int] \l -> mapM (\m -> accAt m (show l) >>= load v8) accm
+                p04 <- comb' True (lanes !! 0) (lanes !! 4)
+                p26 <- comb' True (lanes !! 2) (lanes !! 6)
+                p15 <- comb' True (lanes !! 1) (lanes !! 5)
+                p37 <- comb' True (lanes !! 3) (lanes !! 7)
+                pa <- comb' True p04 p26
+                pb <- comb' True p15 p37
+                r <- comb' True pa pb
+                forM_ (zip r resV) \(w, a) -> store v8 w a
+                def ("shl i64 " ++ nvG ++ ", 3") >>= serialX
+                br lOutG
+                start lOutG
+                mapM (load v8) resV >>= giveV
           if serial
             then do
               accs <- forM zS \z -> do
@@ -1028,7 +1140,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                 splat "i64" z >>= \zv -> store v8 zv a
                 pure a
               loopG "0" n \i -> do
-                (x, p) <- elemsX i
+                (x, p) <- elemsX Nothing i
                 cur <- mapM (load v8) accs
                 r <- comb' True cur x
                 forM_ (zip3 accs r cur) \(a, new, old) -> do
@@ -1036,69 +1148,31 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                   store v8 v a
               mapM (load v8) accs >>= giveV
             else do
-              -- reduce's order for each segment: its eight accumulators
-              -- one at a time (the slots 8c + j for accumulator j), each
-              -- of them a lane for each segment
-              resV <- forM [1 .. k] \_ -> alloca v8
-              let serialX fromI = loopG fromI n \i -> do
-                    (x, _) <- elemsX i
-                    cur <- mapM (load v8) resV
-                    r <- comb' True cur x
-                    forM_ (zip r resV) \(w, a) -> store v8 w a
-              lShortG <- label
-              lLongG <- label
-              lOutG <- label
-              shortG <- def ("icmp ult i64 " ++ n ++ ", 8")
-              cbr shortG lShortG lLongG
-              start lShortG
-              forM_ zt \(zw, zf) -> do
-                failIf zf
-                forM_ (zip zw resV) \(w, a) -> splat "i64" w >>= \sv -> store v8 sv a
-              serialX "0"
-              br lOutG
-              start lLongG
-              accm <- forM [1 .. k] \_ -> alloca ("[8 x " ++ v8 ++ "]")
-              let accAt m j = def ("getelementptr " ++ v8 ++ ", ptr " ++ m ++ ", i64 " ++ j)
-              forM_ (zip accm zS) \(m, z) -> do
-                zv <- splat "i64" z
-                forM_ [0 .. 7 :: Int] \j -> accAt m (show j) >>= store v8 zv
-              nrG <- def ("lshr i64 " ++ n ++ ", 7")
-              nvG <- def ("lshr i64 " ++ n ++ ", 3")
-              posG <- alloca "i64"
-              loopG "0" "8" \j -> do
-                accj <- mapM (\m -> accAt m j) accm
-                let intoJ tr = do
-                      cur <- mapM (load v8) accj
-                      r <- comb' True cur tr
-                      forM_ (zip r accj) \(w, a) -> store v8 w a
-                    fetchAt base u = do
-                      s1 <- def ("add i64 " ++ base ++ ", " ++ show (8 * u))
-                      s2 <- def ("add i64 " ++ s1 ++ ", " ++ j)
-                      fst <$> elemsX s2
-                loopG "0" nrG \r -> do
-                  base <- def ("shl i64 " ++ r ++ ", 7")
-                  treeBy (fetchAt base) 16 >>= intoJ
-                def ("shl i64 " ++ nrG ++ ", 7") >>= \p0 -> store "i64" p0 posG
-                forM_ [8, 4, 2, 1 :: Int] \h -> do
-                  bit <- def ("and i64 " ++ nvG ++ ", " ++ show h)
-                  c <- def ("icmp ne i64 " ++ bit ++ ", 0")
-                  whenG c do
-                    base <- load "i64" posG
-                    treeBy (fetchAt base) h >>= intoJ
-                    def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx' -> store "i64" nx' posG
-              lanes <- forM [0 .. 7 :: Int] \l -> mapM (\m -> accAt m (show l) >>= load v8) accm
-              p04 <- comb' True (lanes !! 0) (lanes !! 4)
-              p26 <- comb' True (lanes !! 2) (lanes !! 6)
-              p15 <- comb' True (lanes !! 1) (lanes !! 5)
-              p37 <- comb' True (lanes !! 3) (lanes !! 7)
-              pa <- comb' True p04 p26
-              pb <- comb' True p15 p37
-              r <- comb' True pa pb
-              forM_ (zip r resV) \(w, a) -> store v8 w a
-              def ("shl i64 " ++ nvG ++ ", 3") >>= serialX
-              br lOutG
-              start lOutG
-              mapM (load v8) resV >>= giveV
+              -- the same code once for each way the runs can lie (each next
+              -- to each other, or shared), which is the same for the whole
+              -- group, so that a read has nothing to decide; and once more
+              -- for runs that lie any other way
+              let js = Map.keys runG
+                  ways = (if length js <= 2 then map (Just . Map.fromList . zip js) (mapM (const [True, False]) js) else []) ++ [Nothing]
+              lDoneG <- label
+              forM_ ways \cls -> do
+                fits <-
+                  foldM
+                    ( \x (j, isNext) -> do
+                        let (_, next, same, _) = Map.findWithDefault ([], "false", "false", "false") j runG
+                        def ("and i1 " ++ x ++ ", " ++ (if isNext then next else same))
+                    )
+                    "true"
+                    (maybe [] Map.toList cls)
+                lThis <- label
+                lElse <- label
+                cbr fits lThis lElse
+                start lThis
+                reduceX cls
+                br lDoneG
+                start lElse
+              br lSingle
+              start lDoneG
           t8 <- def ("shl i64 " ++ n ++ ", 3")
           def ("add i64 " ++ t ++ ", " ++ t8) >>= \tn -> store "i64" tn tv
           store "i64" "7" adv
