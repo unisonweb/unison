@@ -1,12 +1,15 @@
 -- | A run's results by the one IR (docs/design/numerics/loop-ir.md): the
--- graph under them is lowered to a program, the program is run, and what
--- it gives is handed back as the results the run's driver
--- ("Unison.Runtime.Loop") records.
+-- graph under them is surveyed (its shape and its values), the program
+-- for its shape is found, or lowered, rewritten and compiled, and kept,
+-- and the program is run on the values. What it gives is handed back as
+-- the results the run's driver ("Unison.Runtime.Loop") records.
 --
--- Nothing the program does is seen until it has finished: its writes are
+-- Nothing a program does is seen until it has finished: its writes are
 -- to buffers, which the results carry. A program that is abandoned (a
--- 'Check' failed, a function didn't plan) leaves no trace, and the slow
--- path computes the results, raising what the program should.
+-- 'Check' failed) leaves no trace, and the slow path computes the
+-- results, raising what the program should. (A store into an array
+-- itself is in a program that nothing can abandon once its first loop has
+-- started; it runs when the run's writes do.)
 module Unison.Runtime.Loop.IR.Walk
   ( Mode (..),
     mode,
@@ -16,24 +19,25 @@ where
 
 import Control.Exception (try)
 import Control.Monad (forM, forM_, unless, when)
+import Data.IORef
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Word (Word64)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, copyWords, refuse, scatterOver)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (InputTy (..), Program (..), pretty)
+import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite)
-import Unison.Runtime.PrimArray (Kind (..))
+import Unison.Runtime.Loop.IR.Survey (K, Survey (..), survey)
+import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
 import Unison.Runtime.Stack (Val)
-import Unison.Symbol (Symbol (..))
-import Unison.Var qualified as Var
 
 -- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;
 -- @c@, by the interpreter in C; @check@, by both, which must agree.
@@ -55,17 +59,28 @@ rewriting :: Bool
 rewriting = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_IR_REWRITE")
 {-# NOINLINE rewriting #-}
 
--- | With UNISON_LOOP_IR_TRACE set, each program is printed, and each
--- graph that didn't lower is noted.
+-- | With UNISON_LOOP_IR_TRACE set, each program is printed when it is
+-- made, and each graph that didn't lower is noted.
 trace :: Bool
 trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_TRACE")
 {-# NOINLINE trace #-}
 
--- | The results (nodes of the scalar space), given each node's depth and
--- the scalars the run has; Nothing if the graph under them doesn't lower
--- or the program was abandoned.
+-- | What is kept for a shape: that it doesn't lower, or its program (and
+-- the one with its store into the array itself, if it has one: with the
+-- loop's length), and where each result is.
+data Entry
+  = Refuses
+  | Entry C.Compiled Program (Maybe (C.Compiled, Atom V)) [SinkOut]
+
+kept :: IORef (Map.Map [K] Entry)
+kept = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE kept #-}
+
+-- | The results (nodes of the scalar space), given the scalars the run
+-- has; Nothing if the graph under them doesn't lower or the program was
+-- abandoned.
 walk :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walk depthOf scalarOf sinks =
+walk _ scalarOf sinks =
   try go >>= \case
     Right rs -> pure (Just rs)
     Left Refused -> do
@@ -73,54 +88,78 @@ walk depthOf scalarOf sinks =
       pure Nothing
   where
     go = do
-      Lowered prog0 arrs0 outs' <- lower depthOf scalarOf sinks
-      sizes <- forM arrs0 \(v, a) -> (v,) . fromIntegral <$> P.size a
-      prog1 <-
-        if rewriting
-          then maybe refuse (\b -> pure prog0 {top = b}) =<< rewrite (`lookup` sizes) (top prog0)
-          else pure prog0
+      sv <- survey scalarOf sinks
+      entry <-
+        Map.lookup (sKey sv) <$> readIORef kept >>= \case
+          Just e -> pure e
+          Nothing -> do
+            e <- either (\Refused -> Refuses) id <$> try (build sv)
+            when (sKeep sv) (atomicModifyIORef' kept \m -> (Map.insert (sKey sv) e m, ()))
+            pure e
+      case entry of
+        Refuses -> refuse
+        Entry staged prog direct outs' -> do
+          let params = sParams sv
+              arrays = sArrays sv
+              stagedRun = do
+                out <- runBy staged prog arrays params
+                forM (zip sinks outs') (uncurry (result out))
+          case direct of
+            -- one store, which nothing can abandon once its loop has
+            -- started, into the array itself: begun now (what could
+            -- abandon it comes before the loop), finished when the run's
+            -- writes are (every read of the run before it)
+            Just (c, len) | mode == ByC ->
+              C.begin c arrays params >>= \case
+                Just rest -> do
+                  let n = case len of
+                        Lit w -> w
+                        Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) params))
+                        LitB _ -> 0
+                  pure [RWrite n (() <$ rest arrays)]
+                Nothing -> stagedRun
+            _ -> stagedRun
+    build sv = do
+      Lowered prog0 _ _ outs' sts <- lower sv scalarOf sinks
+      blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
+      let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
-      -- (a store into the array itself can't be run twice, so not when
-      -- two backends are checked against each other)
-      direct <- if rewriting && mode /= Checked then directly prog1 arrs0 outs' else pure Nothing
-      case direct of
-        Just rs -> pure rs
-        Nothing -> staged prog1 arrs0 outs'
-    -- one store, which nothing can abandon, into the array itself: run
-    -- when the run's writes are (every read of the run before it)
-    directly prog arrs outs' = case (sinks, outs') of
-      ([Node _ (Write dst off _)], [OutStore buf _]) | not (abandons (top prog)) -> do
-        kind <- P.kind dst
-        size <- fromIntegral <$> P.size dst
-        v <- case [u | (u, a) <- arrs, P.sameMPrimArr a dst] of
-          u : _ -> pure u
-          [] -> pure (Symbol 0x200000000 (Var.User "dst"))
-        case directStore buf v off size (top prog) of
-          Just (blk, n) | kind /= Bits -> do
-            let arrs' = if any ((== v) . fst) arrs then arrs else arrs ++ [(v, dst)]
-                ins = [i | i@(u, _) <- inputs' prog, u /= buf] ++ [(v, InArray kind) | not (any ((== v) . fst) arrs)]
-                prog' = Program ins blk
-            when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
-            pure (Just [RWrite n (() <$ runBy prog' arrs')])
-          _ -> pure Nothing
-      _ -> pure Nothing
-    staged prog arrs outs' = do
-      out <- runBy prog arrs
-      forM (zip sinks outs') (uncurry (result out))
-    runBy prog arrs = case mode of
-        ByC -> C.run prog arrs
-        Checked -> do
-          a <- try (Eval.run prog arrs)
-          b <- try (C.run prog arrs)
-          case (a, b) of
-            (Right x, Right y) -> do
-              same <- sameOutput x y
-              unless same (fail ("Loop.IR: the evaluator and the C backend disagree on\n" ++ pretty prog))
-              pure y
-            (Left Refused, Left Refused) -> refuse
-            (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
-            (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
-        _ -> Eval.run prog arrs
+      staged <- C.compile prog1
+      direct <- case (sinks, outs', sts) of
+        ([Node _ (Write {})], [OutStore buf _], [(buf', off, arr)])
+          | rewriting,
+            buf == buf',
+            not (abandons blk1),
+            Just (InArray kind) <- lookup arr (inputs' prog1),
+            kind /= Bits ->
+              directStore buf arr off blk1 >>= \case
+                Just (blk, len) -> do
+                  let prog' = Program [i | i@(u, _) <- inputs' prog1, u /= buf] blk
+                  when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
+                  c <- C.compile prog'
+                  pure (Just (c, len))
+                Nothing -> pure Nothing
+        _ -> pure Nothing
+      pure (Entry staged prog1 direct outs')
+    wordVars prog = [v | (v, InWord) <- inputs' prog]
+    arrayVars prog = [v | (v, InArray _) <- inputs' prog]
+    runBy :: C.Compiled -> Program -> [MPrimArr] -> [Word64] -> IO Eval.Output
+    runBy c prog arrays params =
+      let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) params)
+       in case mode of
+            ByC -> C.exec c arrays params
+            Checked -> do
+              a <- try byEval
+              b <- try (C.exec c arrays params)
+              case (a, b) of
+                (Right x, Right y) -> do
+                  same <- sameOutput x y
+                  unless same (fail ("Loop.IR: the evaluator and the C backend disagree on\n" ++ pretty prog))
+                  pure y
+                (Left Refused, Left Refused) -> refuse
+                (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
+                (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
+            _ -> byEval
 
 -- | Whether two runs gave the same words.
 sameOutput :: Eval.Output -> Eval.Output -> IO Bool

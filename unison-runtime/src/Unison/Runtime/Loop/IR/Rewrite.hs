@@ -2,6 +2,10 @@
 -- each a function from a program to a program with the same meaning,
 -- under a condition it checks itself. None is needed for a program to
 -- run; they are what makes it fast.
+--
+-- A program's parameters (a run's lengths, offsets, captured numbers) are
+-- variables, so a rewrite decides nothing by their values: what depends
+-- on them is a check the rewritten program makes when it runs.
 module Unison.Runtime.Loop.IR.Rewrite
   ( rewrite,
     abandons,
@@ -11,73 +15,108 @@ where
 
 import Data.IORef
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConst, lamPassthrough, lamSum2, planFails)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
--- | The rewrites that need nothing of the run but its arrays' sizes:
--- consecutive reads as runs (their bounds checked once, outside the
--- loop), constants folded, statements nothing reads removed. Nothing if a
--- check can only fail (the run would be abandoned).
-rewrite :: (V -> Maybe Word64) -> Block -> IO (Maybe Block)
-rewrite sizeOf blk = do
+-- | Consecutive reads as runs (their bounds checked once, outside the
+-- loop), checks of a bound that slides with the slot hoisted, short loops
+-- unrolled, constants folded, statements nothing reads removed. Nothing if
+-- a check can only fail (the run would be abandoned).
+rewrite :: Block -> IO (Maybe Block)
+rewrite blk = do
   supply <- newIORef (1 :: Word64)
   b1 <- runs supply blk
-  case fold sizeOf Map.empty b1 of
+  case fold Map.empty b1 of
     Nothing -> pure Nothing
     Just b2 -> do
       b3 <- hoistChecks supply b2
-      case fold sizeOf Map.empty b3 of
+      case fold Map.empty b3 of
         Nothing -> pure Nothing
         Just b4 -> do
           b5 <- unroll supply b4
-          pure (dce <$> fold sizeOf Map.empty b5)
+          pure (dce <$> fold Map.empty b5)
+
+type S = (Stmt V Block, [V])
 
 fresh :: IORef Word64 -> IO V
-fresh supply = atomicModifyIORef' supply \n -> (n + 1, Symbol (n + 0x100000000) (Var.User (T.pack "r")))
+fresh supply = atomicModifyIORef' supply \n -> (n + 1, Symbol n (Var.User (T.pack "r")))
+
+prepend :: [S] -> Block -> Block
+prepend ss rest = foldr (\(s, ws) r -> Then' s ws r) rest ss
+
+stmtsOf :: Block -> [S]
+stmtsOf = \case
+  Then' s ws rest -> (s, ws) : stmtsOf rest
+  End' _ -> []
+
+letS :: IORef Word64 -> Ty -> Exp V -> IO (S, Atom V)
+letS supply t e = do
+  v <- fresh supply
+  pure ((Let t e, [v]), Var v)
+
+-- | The sum of some atoms and a number: the statements that work it out,
+-- and its atom.
+sumOf :: IORef Word64 -> [Atom V] -> Word64 -> IO ([S], Atom V)
+sumOf supply atoms c = case (atoms, c) of
+  ([], _) -> pure ([], Lit c)
+  ([a], 0) -> pure ([], a)
+  (a : rest, _) -> go [] a (rest ++ [Lit c | c /= 0])
+  where
+    go ss acc = \case
+      [] -> pure (ss, acc)
+      x : xs -> do
+        (s, v) <- letS supply TWord (Add acc x)
+        go (ss ++ [s]) v xs
+
+-- | An atom of a block as so many times the slot's number, plus atoms
+-- that don't vary in the block (not defined in it), plus a number.
+affine :: Map.Map V (Exp V) -> Set.Set V -> Atom V -> Maybe (Word64, [Atom V], Word64)
+affine defs local = \case
+  Lit c -> Just (0, [], c)
+  LitB _ -> Nothing
+  Var v
+    | Set.notMember v local -> Just (0, [Var v], 0)
+    | otherwise -> case Map.lookup v defs of
+        Just Index -> Just (1, [], 0)
+        Just (Add a b) -> do
+          (ia, xa, ca) <- affine defs local a
+          (ib, xb, cb) <- affine defs local b
+          Just (ia + ib, xa ++ xb, ca + cb)
+        _ -> Nothing
 
 -- * Reads of consecutive elements
 
--- | Where a read's index is the slot's number in its segment plus
--- something that doesn't vary in the segment: a number, or an atom of the
--- enclosing block plus a number.
-data Base = BLit Word64 | BSum (Atom V) Word64
-
--- | In every loop, a read whose index is a base plus the slot's number,
--- at every slot, becomes a run from the base ('LoadRun'), and its check
--- of each slot's index becomes one check, in the enclosing block, that
--- the whole run is in bounds.
+-- | In every loop, a read whose index is the slot's number plus
+-- something that doesn't vary in the loop, at every slot, becomes a run
+-- from that base ('LoadRun'), and its check of each slot's index becomes
+-- one check, in the enclosing block, that the whole run is in bounds.
 runs :: IORef Word64 -> Block -> IO Block
 runs supply = \case
   Then' (Nested len open body) vs rest -> do
     (body', hoists) <- loop body
     rest' <- runs supply rest
-    -- for each run: its array's size, and that base + length fits
     checks <- concat <$> mapM hoisted hoists
-    pure (foldr (\(s, ws) r -> Then' s ws r) (Then' (Nested len open body') vs rest') checks)
+    pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
+      -- the run's base, its array's size, and that base + length fits
       hoisted (arr, base, bv) = do
-        sz <- fresh supply
-        end <- fresh supply
-        bad <- fresh supply
-        ok <- fresh supply
-        let (baseStmts, baseAtom) = case base of
-              BLit c -> ([], Lit c)
-              BSum x c -> ([(Let TWord (Add x (Lit c)), [bv])], Var bv)
-        pure $
-          baseStmts
-            ++ [ (Let TWord (Size arr), [sz]),
-                 (Let TWord (Add len baseAtom), [end]),
-                 (Let TBool (Lt (Var sz) (Var end)), [bad]),
-                 (Let TBool (Not (Var bad)), [ok]),
-                 (Check open (Var ok), [])
-               ]
+        (sumS, b) <- sumOf supply base 0
+        -- (the body names the base by one variable)
+        let named = case b of
+              Var v | v == bv -> []
+              _ | length base == 1 -> []
+              _ -> [(Let TWord (Add b (Lit 0)), [bv])]
+        (s1, sz) <- letS supply TWord (Size arr)
+        (s2, end) <- letS supply TWord (Add len b)
+        (s3, bad) <- letS supply TBool (Lt sz end)
+        (s4, ok) <- letS supply TBool (Not bad)
+        pure (sumS ++ named ++ [s1, s2, s3, s4, (Check open ok, [])])
   Then' s vs rest -> Then' s vs <$> runs supply rest
   End' e -> pure (End' e)
   where
@@ -99,26 +138,22 @@ runs supply = \case
               case [(base, bv) | (a, i, base, bv) <- fs, a == arr, i == ix] of
                 (base, bv) : _ ->
                   let at = case base of
-                        BLit c -> Lit c
-                        BSum _ _ -> Var bv
+                        [a] -> a
+                        _ -> Var bv
                    in Then' (Let TWord (LoadRun arr at)) [v] <$> go defs (Set.insert v local) rest
                 [] -> Then' (Let TWord (Load arr ix)) [v] <$> go (Map.insert v (Load arr ix) defs) (Set.insert v local) rest
             Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) (Set.insert v local) rest
             Then' (Nested l o inner) ws rest -> do
               -- (a loop inside this one: the same, with this block the
-              -- enclosing one)
+              -- enclosing one; what it hoists is this block's)
               blk' <- runs supply (Then' (Nested l o inner) ws (End' (Results [])))
-              let prefix = stmtsOf blk'
-              rest' <- go defs (foldr Set.insert local ws) rest
-              pure (foldr (\(s, xs) r -> Then' s xs r) rest' prefix)
+              rest' <- go defs (foldr Set.insert local (concatMap snd (stmtsOf blk'))) rest
+              pure (prepend (stmtsOf blk') rest')
             Then' s ws rest -> Then' s ws <$> go defs (foldr Set.insert local ws) rest
             End' e -> pure (End' e)
       body' <- go Map.empty Set.empty body
       fs <- readIORef found
       pure (body', [(arr, base, bv) | (arr, _, base, bv) <- fs])
-    stmtsOf = \case
-      Then' s ws rest -> (s, ws) : stmtsOf rest
-      End' _ -> []
     isIndex defs = \case
       Var j | Just Index <- Map.lookup j defs -> True
       _ -> False
@@ -126,76 +161,66 @@ runs supply = \case
     outer local = \case
       Var x -> Set.notMember x local
       _ -> True
+    -- the base as a sum of atoms: a function's captured numbers are its
+    -- first arguments
     baseOf defs local = \case
-      ix | isIndex defs ix -> Just (BLit 0)
+      ix | isIndex defs ix -> Just [Lit 0]
       Var iv -> case Map.lookup iv defs of
-        Just (Apply lam [j]) | isIndex defs j, Just c <- lamAddConst lam -> Just (BLit c)
-        Just (Apply lam [x, j]) | isIndex defs j, outer local x, Just c <- lamSum2 lam -> Just (BSum x c)
-        Just (Apply lam [j, x]) | isIndex defs j, outer local x, Just c <- lamSum2 lam -> Just (BSum x c)
+        Just (Apply lam as) ->
+          let (caps, args) = splitAt (length (lamCaps lam)) as
+              cap js = map (caps !!) js
+           in if not (all (outer local) caps)
+                then Nothing
+                else case args of
+                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> Just (Lit c : cap js)
+                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> Just (x : Lit c : cap js)
+                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> Just (x : Lit c : cap js)
+                  _ -> Nothing
         _ -> Nothing
       _ -> Nothing
 
 -- * Checks of a bound that grows with the slot
 
--- | A check, at every slot of a loop, that a number is at least the
--- slot's number plus a constant becomes one check, in the enclosing
--- block, for the loop's last slot. (What 'runs' leaves in a loop for a
--- run of a loop inside it: a window that slides with the outer slot.)
+-- | A check, at every slot of a loop, that a number (the same for every
+-- slot) is at least the slot's number plus something that doesn't vary in
+-- the loop becomes one check, in the enclosing block, for the loop's last
+-- slot. (What 'runs' leaves in a loop for a run of a loop inside it: a
+-- window that slides with the outer slot.)
 hoistChecks :: IORef Word64 -> Block -> IO Block
 hoistChecks supply = \case
   Then' (Nested len open body) vs rest -> do
     found <- newIORef []
-    let go defs = \case
+    let go defs local = \case
           Then' (Check (LitB True) (Var okv)) [] r
             | Just (Not (Var badv)) <- Map.lookup okv defs,
-              Just (Lt (Lit size) e) <- Map.lookup badv defs,
-              Just (1, c) <- affine defs e,
-              c >= 1 -> do
-                modifyIORef' found (++ [(size, c)])
-                go defs r
-          Then' (Let t e) [v] r -> Then' (Let t e) [v] <$> go (Map.insert v e defs) r
+              Just (Lt size e) <- Map.lookup badv defs,
+              Just (0, _, _) <- affine defs local size,
+              Just (1, xs, c) <- affine defs local e -> do
+                modifyIORef' found (++ [(size, xs, c)])
+                go defs local r
+          Then' (Let t e) [v] r -> Then' (Let t e) [v] <$> go (Map.insert v e defs) (Set.insert v local) r
           Then' (Nested l o inner) ws r -> do
             blk' <- hoistChecks supply (Then' (Nested l o inner) ws (End' (Results [])))
-            r' <- go defs r
-            pure (foldr (\(s, xs) k -> Then' s xs k) r' (stmtsOf blk'))
-          Then' s ws r -> Then' s ws <$> go defs r
+            r' <- go defs (foldr Set.insert local (concatMap snd (stmtsOf blk'))) r
+            pure (prepend (stmtsOf blk') r')
+          Then' s ws r -> Then' s ws <$> go defs (foldr Set.insert local ws) r
           End' e -> pure (End' e)
-    body' <- go Map.empty body
+    body' <- go Map.empty Set.empty body
     rest' <- hoistChecks supply rest
     fs <- readIORef found
     checks <- concat <$> mapM hoisted fs
-    pure (foldr (\(s, ws) r -> Then' s ws r) (Then' (Nested len open body') vs rest') checks)
+    pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
-      -- size >= (len - 1) + c
-      hoisted (size, c) = do
-        end <- fresh supply
-        bad <- fresh supply
-        ok <- fresh supply
-        pure
-          [ (Let TWord (Add len (Lit (c - 1))), [end]),
-            (Let TBool (Lt (Lit size) (Var end)), [bad]),
-            (Let TBool (Not (Var bad)), [ok]),
-            (Check open (Var ok), [])
-          ]
+      -- where the loop has a slot: size >= (len - 1) + the rest
+      hoisted (size, xs, c) = do
+        (ss, end) <- sumOf supply (len : xs) (c - 1)
+        (s1, bad) <- letS supply TBool (Lt size end)
+        (s2, ok) <- letS supply TBool (Not bad)
+        (s3, some) <- letS supply TBool (Truthy len)
+        (s4, p) <- letS supply TBool (And open some)
+        pure (ss ++ [s1, s2, s3, s4, (Check p ok, [])])
   Then' s vs rest -> Then' s vs <$> hoistChecks supply rest
   End' e -> pure (End' e)
-  where
-    stmtsOf = \case
-      Then' s ws rest -> (s, ws) : stmtsOf rest
-      End' _ -> []
-
--- | An atom as so many times the slot's number, plus a constant.
-affine :: Map.Map V (Exp V) -> Atom V -> Maybe (Word64, Word64)
-affine defs = \case
-  Lit c -> Just (0, c)
-  Var v -> case Map.lookup v defs of
-    Just Index -> Just (1, 0)
-    Just (Add a b) -> do
-      (ia, ca) <- affine defs a
-      (ib, cb) <- affine defs b
-      Just (ia + ib, ca + cb)
-    _ -> Nothing
-  LitB _ -> Nothing
 
 -- * Short loops unrolled
 
@@ -206,21 +231,23 @@ affine defs = \case
 -- start, a reduce (of fewer than 8, whose order is then a fold) from the
 -- lanes' tree of its start.
 unroll :: IORef Word64 -> Block -> IO Block
-unroll supply = go Map.empty
+unroll supply = go Map.empty Set.empty
   where
-    go defs = \case
+    go defs local = \case
       Then' (Nested (Lit k) _ body) vs rest
         | k <= 16,
           Just (lets, closes) <- simple body,
           all (ok k) closes -> do
-            (stmts, finals) <- expand defs k lets closes
-            rest' <- go defs (subst (Map.fromList (zip vs finals)) rest)
-            pure (foldr (\(s, ws) r -> Then' s ws r) rest' stmts)
+            (stmts, finals) <- expand defs local k lets closes
+            let local' = foldr Set.insert local (concatMap snd stmts)
+                defs' = foldr (\(s, ws) m -> case (s, ws) of (Let _ e, [v]) -> Map.insert v e m; _ -> m) defs stmts
+            rest' <- go defs' local' (subst (Map.fromList (zip vs finals)) rest)
+            pure (prepend stmts rest')
       Then' (Nested l o body) vs rest -> do
         body' <- unroll supply body
-        Then' (Nested l o body') vs <$> go defs rest
-      Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) rest
-      Then' s vs rest -> Then' s vs <$> go defs rest
+        Then' (Nested l o body') vs <$> go defs (foldr Set.insert local vs) rest
+      Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) (Set.insert v local) rest
+      Then' s vs rest -> Then' s vs <$> go defs (foldr Set.insert local vs) rest
       End' e -> pure (End' e)
     simple = \case
       Then' (Let t e) [v] rest -> (\(ls, cs) -> ((t, e, v) : ls, cs)) <$> simple rest
@@ -229,25 +256,22 @@ unroll supply = go Map.empty
     ok k = \case
       Fold _ -> True
       Reduce _ -> k < 8
-    letV t e = do
-      v <- fresh supply
-      pure ((Let t e, [v]), Var v)
     -- the combining function on an accumulator and an element
-    apply fs acc xs = do
-      rs <- mapM one fs
+    apply t acc xs = do
+      rs <- mapM one (combine t)
       pure (concatMap fst rs, map snd rs)
       where
         args = acc ++ xs
         one lam = case lamPassthrough lam of
           Just j | j < length args -> pure ([], args !! j)
-          _ -> (\(s, a) -> ([s], a)) <$> letV TWord (Apply lam args)
-    expand defs k lets closes = do
+          _ -> (\(s, a) -> ([s], a)) <$> letS supply TWord (Apply lam (captured t ++ args))
+    expand defs local k lets closes = do
       -- where each total starts
       starts <- mapM start closes
       let loop j accs stmts
             | j == k = pure (stmts, concat accs)
             | otherwise = do
-                (ren, bodyStmts) <- instantiate defs j lets
+                (ren, bodyStmts) <- instantiate defs local j lets
                 let at a = case a of
                       Var v -> Map.findWithDefault a v ren
                       _ -> a
@@ -258,18 +282,18 @@ unroll supply = go Map.empty
       Fold t -> pure ([], initial t)
       -- the lanes' tree of the start: all eight lanes hold it
       Reduce t -> do
-        (s1, t1) <- apply (combine t) (initial t) (initial t)
-        (s2, t2) <- apply (combine t) t1 t1
-        (s3, t3) <- apply (combine t) t2 t2
+        (s1, t1) <- apply t (initial t) (initial t)
+        (s2, t2) <- apply t t1 t1
+        (s3, t3) <- apply t t2 t2
         pure (s1 ++ s2 ++ s3, t3)
     step at c acc = case c of
       Fold t -> do
-        (ss, new) <- apply (combine t) acc (map at (inputs t))
+        (ss, new) <- apply t acc (map at (inputs t))
         case at (present t) of
           LitB True -> pure (ss, new)
           LitB False -> pure ([], acc)
           p -> do
-            sel <- mapM (\(n, a) -> letV TWord (Select p n a)) (zip new acc)
+            sel <- mapM (\(n, a) -> letS supply TWord (Select p n a)) (zip new acc)
             pure (ss ++ map fst sel, map snd sel)
       Reduce t -> do
         -- (the start where a slot isn't present)
@@ -277,13 +301,13 @@ unroll supply = go Map.empty
           LitB True -> pure ([], map at (inputs t))
           LitB False -> pure ([], initial t)
           p -> do
-            sel <- mapM (\(x, z) -> letV TWord (Select p (at x) z)) (zip (inputs t) (initial t))
+            sel <- mapM (\(x, z) -> letS supply TWord (Select p (at x) z)) (zip (inputs t) (initial t))
             pure (map fst sel, map snd sel)
-        (ss, new) <- apply (combine t) acc xs
+        (ss, new) <- apply t acc xs
         pure (ps ++ ss, new)
     -- the body's statements for slot j: each variable renamed, the
     -- slot's number a constant
-    instantiate defs j lets = do
+    instantiate defs local j lets = do
       let step' (ren, out) (t, e, v) = do
             let at a = case a of
                   Var u -> Map.findWithDefault a u ren
@@ -293,13 +317,16 @@ unroll supply = go Map.empty
                   _ -> e
             case e' of
               Index -> pure (Map.insert v (Lit j) ren, out)
-              LoadRun arr (Lit c) -> bind ren out v t (Load arr (Lit (c + j)))
-              LoadRun arr (Var bv)
-                | Just (1, c) <- affine defs (Var bv) -> bind ren out v t (LoadRun arr (Lit (c + j)))
-              LoadRun arr b -> do
-                (s, ix) <- letV TWord (Add b (Lit j))
-                v' <- fresh supply
-                pure (Map.insert v (Var v') ren, out ++ [s, (Let TWord (Load arr ix), [v'])])
+              -- a run from a base that the enclosing block knows: as the
+              -- enclosing slot's number plus the rest, a run of the
+              -- enclosing loop; else the one element at the base plus j
+              LoadRun arr b -> case affine defs local b of
+                Just (1, xs, c) -> do
+                  (ss, base) <- sumOf supply xs (c + j)
+                  bind ren (out ++ ss) v t (LoadRun arr base)
+                _ -> do
+                  (ss, ix) <- sumOf supply [b] j
+                  bind ren (out ++ ss) v t (Load arr ix)
               _ -> bind ren out v t e'
           bind ren out v t e' = do
             v' <- fresh supply
@@ -328,26 +355,28 @@ subst m
 -- | Statements on constants worked out, and what they define replaced by
 -- its value where it is read; a check that can't fail removed. Nothing
 -- if a check can only fail.
-fold :: (V -> Maybe Word64) -> Map.Map V (Atom V) -> Block -> Maybe Block
-fold sizeOf env = \case
+fold :: Map.Map V (Atom V) -> Block -> Maybe Block
+fold env = \case
   Then' s0 vs rest ->
     let s = mapAtoms sub s0
      in case s of
-          Let _ e | [v] <- vs, Just a <- value e -> fold sizeOf (Map.insert v a env) rest
-          Check (LitB False) _ -> fold sizeOf env rest
-          Check _ (LitB True) -> fold sizeOf env rest
+          Let _ e | [v] <- vs, Just a <- value e -> fold (Map.insert v a env) rest
+          Check (LitB False) _ -> fold env rest
+          Check _ (LitB True) -> fold env rest
           Check (LitB True) (LitB False) -> Nothing
           Nested l o body -> do
-            body' <- fold sizeOf env body
-            Then' (Nested l o body') vs <$> fold sizeOf env rest
-          _ -> Then' s vs <$> fold sizeOf env rest
+            body' <- fold env body
+            Then' (Nested l o body') vs <$> fold env rest
+          _ -> Then' s vs <$> fold env rest
   End' e -> Just (End' (mapEndingAtoms sub e))
   where
     sub = \case
-      Var v -> fromMaybe (Var v) (Map.lookup v env)
+      Var v -> Map.findWithDefault (Var v) v env
       a -> a
     value = \case
       Add (Lit a) (Lit b) -> Just (Lit (a + b))
+      Add a (Lit 0) -> Just a
+      Add (Lit 0) b -> Just b
       Lt (Lit a) (Lit b) -> Just (LitB (a < b))
       Eq (Lit a) (Lit b) -> Just (LitB (a == b))
       Not (LitB a) -> Just (LitB (not a))
@@ -364,7 +393,6 @@ fold sizeOf env = \case
       ToWord (LitB a) -> Just (Lit (if a then 1 else 0))
       Truthy (Lit a) -> Just (LitB (a /= 0))
       Select (LitB c) a b -> Just (if c then a else b)
-      Size a -> Lit <$> sizeOf a
       _ -> Nothing
 
 -- * Statements nothing reads
@@ -386,19 +414,27 @@ dce = \case
       Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
 
--- | Whether a run of the block can be abandoned once it has started: it
--- has a check, or a plan with a step that can fail.
+-- | Whether a run of the program's block can be abandoned once it has
+-- started a loop: there is a check, or a plan with a step that can fail,
+-- in a loop or after one. (Checks before the first loop abandon a run
+-- that has done nothing yet.)
 abandons :: Block -> Bool
-abandons = \case
-  Then' s _ rest -> stmt s || abandons rest
-  End' (Finish cs) -> any (\c -> checked (case c of Reduce t -> t; Fold t -> t)) cs
-  End' (Results _) -> False
+abandons = go False
   where
+    go started = \case
+      Then' s _ rest -> case s of
+        Nested _ _ body -> inside body || go True rest
+        _ -> (started && stmt s) || go started rest
+      End' _ -> False
+    inside = \case
+      Then' s _ rest -> stmt s || inside rest
+      End' (Finish cs) -> any (\c -> checked (case c of Reduce t -> t; Fold t -> t)) cs
+      End' (Results _) -> False
     stmt = \case
       Let _ (Apply lam _) -> planFails (lamPlan lam)
       Let _ _ -> False
       Check _ _ -> True
-      Nested _ _ body -> abandons body
+      Nested _ _ body -> inside body
       Scan t -> checked t
       ScanLeft t -> checked t
       Emit {} -> False
@@ -406,38 +442,52 @@ abandons = \case
 
 -- * Stores into the array itself
 
--- | A store to a buffer, in a loop of the program's own block that runs
--- a known number of slots, becomes a store into the array itself (from
--- the given offset), if the array has room and no read of it could see a
--- written place: the program reads the array, if at all, only as runs in
--- that loop, from the offset or after it. The block, and how many slots
--- the loop has. (That nothing can abandon the run afterwards is the
--- caller's to check: 'abandons'.)
-directStore :: V -> V -> Word64 -> Word64 -> Block -> Maybe (Block, Word64)
-directStore buf arr off size blk = do
-  (blk', n, allowed) <- top blk
-  if reads blk == allowed then Just (blk', n) else Nothing
+-- | A store to a buffer, in a loop of the program's own block, becomes a
+-- store into the array itself (from the given offset), if the program
+-- reads the array only as runs in that loop. Checks before the loop say
+-- the array has room and each run starts at the offset or after it (so
+-- no read sees a written place). The block, and the loop's length. (That
+-- nothing can abandon the run afterwards is the caller's to check:
+-- 'abandons'.)
+directStore :: V -> V -> Atom V -> Block -> IO (Maybe (Block, Atom V))
+directStore buf arr off blk = do
+  supply <- newIORef (0x10000000 :: Word64)
+  case top blk of
+    Just (before, len, body', vs, rest) | reads blk == length (runsIn body') -> do
+      (s1, sz) <- letS supply TWord (Size arr)
+      (s2, end) <- letS supply TWord (Add off len)
+      (s3, bad) <- letS supply TBool (Lt sz end)
+      (s4, ok) <- letS supply TBool (Not bad)
+      after <-
+        concat <$> mapM
+          ( \b -> do
+              (t1, early) <- letS supply TBool (Lt b off)
+              (t2, fine) <- letS supply TBool (Not early)
+              pure [t1, t2, (Check (LitB True) fine, [])]
+          )
+          (runsIn body')
+      let checks = [s1, s2, s3, s4, (Check (LitB True) ok, [])] ++ after
+      pure (Just (prepend (before ++ checks) (Then' (Nested len (LitB True) body') vs rest), len))
+    _ -> pure Nothing
   where
     top = \case
-      Then' (Nested (Lit n) (LitB True) body) vs rest
-        | Just body' <- target body ->
-            if off <= size && n <= size - off
-              then Just (Then' (Nested (Lit n) (LitB True) body') vs rest, n, runsIn body)
-              else Nothing
-      Then' s vs rest -> (\(r, n, a) -> (Then' s vs r, n, a)) <$> top rest
+      Then' (Nested len (LitB True) body) vs rest
+        | Just body' <- target body -> Just ([], len, body', vs, rest)
+      Then' s vs rest -> (\(b, l, bd, ws, r) -> ((s, vs) : b, l, bd, ws, r)) <$> top rest
       End' _ -> Nothing
     -- the loop's body with the store replaced, if it is there
     target = \case
-      Then' (Emit (Store b) [w] p) [] rest | b == buf -> Just (Then' (Emit (StoreAt arr (Lit off)) [w] p) [] rest)
+      Then' (Emit (Store b) [w] p) [] rest | b == buf -> Just (Then' (Emit (StoreAt arr off) [w] p) [] rest)
       Then' s vs rest -> Then' s vs <$> target rest
       End' _ -> Nothing
-    -- the runs of the array that the loop's own statements read from the
-    -- offset or after it
+    -- the bases of the runs of the array that the loop's own statements
+    -- read
     runsIn = \case
-      Then' (Let _ (LoadRun a (Lit c))) _ rest | a == arr, c >= off -> 1 + runsIn rest
+      Then' (Let _ (LoadRun a b)) _ rest | a == arr -> b : runsIn rest
       Then' _ _ rest -> runsIn rest
-      End' _ -> 0 :: Int
-    -- every read of the array in the program
+      End' _ -> []
+    -- every read of the array in the program (a read that isn't a run
+    -- counts for too many)
     reads = \case
       Then' s _ rest ->
         ( case s of
@@ -447,4 +497,4 @@ directStore buf arr off size blk = do
             _ -> 0
         )
           + reads rest
-      End' _ -> 0
+      End' _ -> 0 :: Int

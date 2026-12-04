@@ -70,8 +70,10 @@ data Atom v
 -- zero); the run is then abandoned for the slow path, which raises what
 -- the program should.
 data Exp v
-  = -- | a planned function of words (its captured numbers are the plan's
-    -- own): one word, or one Boolean, of its result
+  = -- | a planned function of words: one word, or one Boolean, of its
+    -- result. The atoms are the numbers the function captured, then its
+    -- arguments' words (the 'Lam' is used for its plan only: what it
+    -- captured in the run it was lowered in is not the program's).
     Apply Lam [Atom v]
   | And (Atom v) (Atom v)
   | Or (Atom v) (Atom v)
@@ -108,7 +110,9 @@ data Total v = Total
   { combine :: [Lam],
     initial :: [Atom v],
     inputs :: [Atom v],
-    present :: Atom v
+    present :: Atom v,
+    -- | the numbers the function captured
+    captured :: [Atom v]
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -239,7 +243,7 @@ stmtAtoms = \case
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   where
-    totalAtoms t = initial t ++ inputs t ++ [present t]
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
     expAtoms = \case
       Apply _ as -> as
       And a b -> [a, b]
@@ -287,7 +291,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p) = Total fs (map f zs) (map f xs) (f p)
+total f (Total fs zs xs p cs) = Total fs (map f zs) (map f xs) (f p) (map f cs)
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -297,7 +301,10 @@ mapEndingAtoms f = \case
 
 -- | What a run supplies for an input.
 data InputTy
-  = -- | an array the program reads
+  = -- | a word of the run: a scalar's, a number a function captured, an
+    -- offset
+    InWord
+  | -- | an array the program reads
     InArray Kind
   | -- | a buffer of so many words a slot, for 'Store's or for 'Append's
     InBuffer Int
@@ -340,7 +347,7 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p) =
+    total (Total fs zs xs p _) =
       "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p
     atom = \case
       Var v -> name v

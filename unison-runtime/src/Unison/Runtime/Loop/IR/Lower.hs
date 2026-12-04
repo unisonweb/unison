@@ -28,11 +28,12 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Unison.Runtime.Loop.Blocks (Acc (..), accOf, refuse, valueV, wordsIn)
+import Unison.Runtime.Loop.Blocks (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
+import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..))
+import Unison.Runtime.PrimArray (Kind (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
   ( Lam (..),
@@ -40,7 +41,7 @@ import Unison.Runtime.PrimArray.Lambda
     WTy (..),
     eraseV,
     joinV,
-    lamConst,
+    lamConstPart,
     lamPassthrough,
     lambdaTypedR,
     planBits,
@@ -56,9 +57,15 @@ import Unison.Var qualified as Var
 -- are, and where each result asked for is.
 data Lowered = Lowered
   { program :: Program,
-    arrays :: [(V, MPrimArr)],
+    -- | the variables of the run's words (its parameters) and of its
+    -- arrays, each in the survey's order
+    params :: [V],
+    arrays :: [V],
     -- | for each sink, in the order given
-    outs :: [SinkOut]
+    outs :: [SinkOut],
+    -- | each buffer of stores: the offset it is stored from, and the
+    -- array it is for
+    stores :: [(V, Atom V, V)]
   }
 
 -- | Where a sink's result is.
@@ -104,6 +111,7 @@ data BlockB = BlockB
 
 data Env = Env
   { eScalar :: Node Val -> Maybe (Maybe Val),
+    eSurvey :: Survey,
     -- | each node's space, as first given (see 'find')
     eSpace :: IORef (IM.IntMap Int),
     -- | spaces made one: a space's representative
@@ -115,12 +123,43 @@ data Env = Env
     eBlockIds :: IORef Int,
     eMemo :: IORef (Map.Map (Int, Int) L),
     eInputs :: IORef [(V, InputTy)],
-    eArrays :: IORef [(V, MPrimArr)],
     eTop :: BlockB
   }
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
+
+-- | The variable of a parameter (a word of the run), and of an array.
+pvar, avar :: Int -> V
+pvar j = Symbol (fromIntegral j) (Var.User (T.pack "p"))
+avar i = Symbol (fromIntegral i) (Var.User (T.pack "a"))
+
+-- | Where a node's parameters start, and its array.
+info :: Env -> Node Val -> IO NodeInfo
+info env nd = maybe refuse pure (IM.lookup (key nd) (sNodes (eSurvey env)))
+
+-- | A value's words laid out as another shape of the same value has
+-- them: a constructor's words (its tag, then its fields) as a sum of
+-- several constructors has them (the tag, then the fields by place, 0
+-- where the constructor has none).
+relayout :: VShape -> VShape -> [Atom V] -> Maybe [Atom V]
+relayout from to as = case (from, to) of
+  (VWord _, VWord _) -> Just as
+  (VTuple fs, VTuple ts)
+    | length fs == length ts ->
+        concat <$> sequence [relayout f t (take (width f) (drop o as)) | (f, t, o) <- zip3 fs ts (scanl (+) 0 (map width fs))]
+  (VSum r [(_, fs)], VSum r' cs)
+    | r == r',
+      tag : fields <- as ->
+        let lay = sumLayout cs
+            offs = scanl (+) 0 (map width fs)
+            place j l
+              | j < length fs = relayout (fs !! j) l (take (width (fs !! j)) (drop (offs !! j) fields))
+              | otherwise = Just (replicate (width l) (Lit 0))
+         in (tag :) . concat <$> sequence (zipWith place [0 ..] lay)
+  _ -> Nothing
+  where
+    width = shapeWidth . eraseV
 
 fresh :: Env -> IO V
 fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
@@ -337,11 +376,13 @@ lowerIn env nd b =
       modifyIORef' (eMemo env) (Map.insert (key nd, bId b) l)
       pure l
   where
-    -- a value the run has: its words are constants
+    -- a value the run has: its words are parameters
     scalar = \case
       Nothing -> pure (L [Lit 0] (LitB False) (VWord Nothing) 0)
       Just v -> case valueV v of
-        Just sh | Just ws <- wordsIn sh v -> pure (L (map Lit ws) (LitB True) sh 0)
+        Just sh -> do
+          at <- niParams <$> info env nd
+          pure (L [Var (pvar (at + i)) | i <- [0 .. shapeWidth (eraseV sh) - 1]] (LitB True) sh 0)
         _ -> refuse
 
 lowerNode :: Env -> Node Val -> BlockB -> IO L
@@ -359,7 +400,7 @@ lowerNode env nd b = case nodeOp nd of
     l <- here x
     i <- one l
     k <- P.kind arr
-    a <- array arr k
+    a <- avar . niArray <$> info env nd
     let r = lRound l
     n <- letIn env b r TWord (Size a)
     ok <- letIn env b r TBool (Lt i n)
@@ -386,7 +427,9 @@ lowerNode env nd b = case nodeOp nd of
           -- the Boolean is one of the argument's words
           Just j -> letIn env b r TBool (Truthy (lWords l !! j))
           Nothing
-            | planBits (lamPlan lam) -> letIn env b r TBool (Apply lam (lWords l))
+            | planBits (lamPlan lam) -> do
+                caps <- capsOf 0 lam
+                letIn env b r TBool (Apply lam (caps ++ lWords l))
             | otherwise -> refuse
         _ -> refuse
     p <- andIn env b r (lPresent l) keep
@@ -451,16 +494,28 @@ lowerNode env nd b = case nodeOp nd of
       (sh, lams) <- maybe refuse pure =<< lambdaTypedR (map lShape ls) f
       let args = concatMap lWords ls
       unless (length lams == shapeWidth (eraseV sh)) refuse
-      ws <- forM lams \lam -> case lamPassthrough lam of
-        Just j | j < length args -> pure (args !! j)
-        -- (a function that gives a number whatever its arguments)
-        _ | Just c <- lamConst lam -> pure (Lit c)
-        _
-          | planBits (lamPlan lam) -> do
-              bit <- letIn env b r TBool (Apply lam args)
-              letIn env b r TWord (ToWord bit)
-          | otherwise -> letIn env b r TWord (Apply lam args)
+      baked <- niBaked <$> info env nd
+      ws <- forM lams \lam -> do
+        caps <- capsOf 0 lam
+        case lamPassthrough lam of
+          Just j | j < length args -> pure (args !! j)
+          -- a function that gives a number whatever its arguments: the
+          -- number where it is a loop's length (part of the graph's
+          -- shape), else a number of its code or one it captured
+          _ | Just c <- baked, Just _ <- lamConstPart lam -> pure (Lit c)
+          _ | Just (Right c) <- lamConstPart lam -> pure (Lit c)
+          _ | Just (Left i) <- lamConstPart lam, i < length caps -> pure (caps !! i)
+          _
+            | planBits (lamPlan lam) -> do
+                bit <- letIn env b r TBool (Apply lam (caps ++ args))
+                letIn env b r TWord (ToWord bit)
+            | otherwise -> letIn env b r TWord (Apply lam (caps ++ args))
       pure (sh, ws)
+    -- the numbers a function captured: parameters, after so many others
+    -- of the node
+    capsOf skip lam = do
+      at <- niParams <$> info env nd
+      pure [Var (pvar (at + skip + i)) | i <- [0 .. length (lamCaps lam) - 1]]
     -- a function that combines an accumulator and an element, and the
     -- accumulator it starts from
     combining same z f l = do
@@ -468,7 +523,17 @@ lowerNode env nd b = case nodeOp nd of
       when (same && eraseV (lShape l) /= zsh) refuse
       (rv, lams) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else lShape l] f
       unless (eraseV rv == zsh && length lams == length zs && not (any (planBits . lamPlan) lams)) refuse
-      pure (zv, Total lams (map (Lit . fst) zs) (lWords l) (lPresent l))
+      -- the starting value's words are parameters (as the value itself
+      -- has them: laid out here as the accumulator has them), then the
+      -- function's captured numbers
+      v0 <- maybe refuse pure (valueV z)
+      at <- niParams <$> info env nd
+      let w0 = shapeWidth (eraseV v0)
+      start <- maybe refuse pure (relayout v0 zv [Var (pvar (at + i)) | i <- [0 .. w0 - 1]])
+      caps <- case lams of
+        lam : _ -> capsOf w0 lam
+        [] -> pure []
+      pure (zv, Total lams start (lWords l) (lPresent l) caps)
     -- a running value along the segment
     total same mk z f x = do
       l <- here x
@@ -488,15 +553,6 @@ lowerNode env nd b = case nodeOp nd of
       vs <- mapM (const (fresh env)) (initial t)
       modifyIORef' (bCloses kid) ((mk t, vs) :)
       pure (L (map Var vs) (bOpen kid) zv (bRound kid + 1))
-    array arr k = do
-      known <- readIORef (eArrays env)
-      case [v | (v, a) <- known, P.sameMPrimArr a arr] of
-        v : _ -> pure v
-        [] -> do
-          v <- fresh env
-          modifyIORef' (eArrays env) (++ [(v, arr)])
-          modifyIORef' (eInputs env) (++ [(v, InArray k)])
-          pure v
 
 kindTy :: Kind -> WTy
 kindTy = \case
@@ -527,11 +583,11 @@ assemble b ending = do
 -- space: reductions, folds, writes and collects), given each node's depth
 -- and the scalars the run has already. Refuses ('Blocks.Refused') a graph
 -- with a function that doesn't plan or a value that isn't words.
-lower :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
-lower _ scalarOf sinks = do
+lower :: Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
+lower sv scalarOf sinks = do
   topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef []
   env <-
-    Env known
+    Env known sv
       <$> newIORef IM.empty
       <*> newIORef IM.empty
       <*> newIORef IM.empty
@@ -540,16 +596,18 @@ lower _ scalarOf sinks = do
       <*> newIORef 1
       <*> newIORef Map.empty
       <*> newIORef []
-      <*> newIORef []
       <*> pure topB
   spaces env sinks
   results <- newIORef []
+  stores' <- newIORef []
   outs' <- forM sinks \sk -> case nodeOp sk of
     Write _ _ x -> do
       l <- sinkValue env x
       -- (an array's element is one word)
       unless (length (lWords l) == 1) refuse
       buf <- buffer env 1
+      ni <- info env sk
+      modifyIORef' stores' (++ [(buf, Var (pvar (niParams ni)), avar (niArray ni))])
       OutStore buf (lShape l) <$ emitIn env x (Emit (Store buf) (lWords l) (lPresent l))
     Collect _ x -> do
       l <- sinkValue env x
@@ -582,9 +640,13 @@ lower _ scalarOf sinks = do
       pure (OutValue (lShape l) at (length (lWords l)))
   rs <- readIORef results
   blk <- assemble topB (Results rs)
-  ins <- readIORef (eInputs env)
-  arrs <- readIORef (eArrays env)
-  pure (Lowered (Program ins blk) arrs outs')
+  bufs <- readIORef (eInputs env)
+  kinds <- mapM P.kind (sArrays sv)
+  let ps = map pvar [0 .. length (sParams sv) - 1]
+      as = map avar [0 .. length kinds - 1]
+      ins = [(p, InWord) | p <- ps] ++ zip as (map InArray kinds) ++ bufs
+  sts <- readIORef stores'
+  pure (Lowered (Program ins blk) ps as outs' sts)
   where
     -- (the sinks themselves are what is being computed)
     known nd

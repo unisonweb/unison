@@ -3,13 +3,19 @@
 
 -- | The C backend of the one IR (docs/design/numerics/loop-ir.md, section
 -- 7): a program as the words that the interpreter in cbits/numeric/plan.c
--- reads, and a run of it.
+-- reads, and runs of it.
 --
 -- The translation is one case for each construct and decides nothing: a
 -- variable becomes a slot of its block, an atom two words, a statement
 -- its kind, its length and its parts in order.
+--
+-- A program is compiled once and run many times: a run gives it its
+-- parameters (the run's words) and its arrays.
 module Unison.Runtime.Loop.IR.C
-  ( run,
+  ( Compiled,
+    compile,
+    exec,
+    begin,
   )
 where
 
@@ -20,8 +26,8 @@ import Data.Map.Strict qualified as Map
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
-import Foreign.ForeignPtr (mallocForeignPtrArray, withForeignPtr)
-import Foreign.Marshal.Array (pokeArray)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.Marshal.Array (pokeArray, withArrayLen)
 import Foreign.Ptr (Ptr, ptrToIntPtr)
 import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
@@ -34,10 +40,82 @@ import Unison.Runtime.PrimArray.Lambda
   ( Encoded (..),
     Lam (..),
     encodeLam,
-    freeEncoded,
     lamPassthrough,
     planBits,
   )
+
+-- | A program ready to run: what to make an instance of it from, and the
+-- instances not in use. An instance is the interpreter's state for one
+-- run at a time, with plans (and their scratch) of its own.
+data Compiled = Compiled
+  { cProgram :: Program,
+    cBufs :: [(V, Int)],
+    cIdle :: IORef [Instance]
+  }
+
+data Instance = Instance
+  { iHandle :: Ptr (),
+    -- | (kept while the instance is)
+    _iWords :: ForeignPtr Int64,
+    _iPlans :: [Encoded]
+  }
+
+compile :: Program -> IO Compiled
+compile prog = Compiled prog [(v, k) | (v, InBuffer k) <- inputs' prog] <$> newIORef []
+
+-- | An instance to run: one not in use, or a new one.
+take' :: Compiled -> IO Instance
+take' c =
+  atomicModifyIORef' (cIdle c) (\case i : rest -> (rest, Just i); [] -> ([], Nothing)) >>= \case
+    Just i -> pure i
+    Nothing -> instantiate (cProgram c)
+
+give :: Compiled -> Instance -> IO ()
+give c i = atomicModifyIORef' (cIdle c) \is -> (i : is, ())
+
+-- | Runs the program on a run's arrays (in the order of its array
+-- inputs) and words (in the order of its word inputs). Throws
+-- 'Blocks.Refused' if the run is abandoned.
+exec :: Compiled -> [MPrimArr] -> [Word64] -> IO Output
+exec c arrays params =
+  begin c arrays params >>= \case
+    Just rest -> rest arrays
+    Nothing -> refuse
+
+-- | Starts a run: the program up to its first loop. Nothing if that
+-- abandons it (nothing has been done); else what runs the rest, given
+-- the arrays again (they may have moved).
+begin :: Compiled -> [MPrimArr] -> [Word64] -> IO (Maybe ([MPrimArr] -> IO Output))
+begin c arrays params = do
+  i <- take' c
+  let h = iHandle i
+  withArrayLen params \n p -> c_start h p (fromIntegral n)
+  dummy <- P.newUninit Nats 1
+  let step as budget = do
+        P.ArrList list <- P.arrList dummy as
+        c_run h list budget
+      loop as = step as 64 >>= \r -> if r == 0 then loop as else pure r
+  r0 <- step arrays 0
+  if r0 < 0
+    then Nothing <$ give c i
+    else pure . Just $ \as -> do
+      r <- loop as
+      if r < 0
+        then give c i >> refuse
+        else do
+          n <- c_nresults h
+          rs <- forM [0 .. n - 1] (c_result h)
+          bufs <- forM (zip [0 ..] (cBufs c)) \(j, (v, k)) -> do
+            count <- fromIntegral <$> c_buf_count h j
+            cols <- forM [0 .. k - 1] \col -> do
+              arr <- P.newUninit Nats (max 1 count)
+              arr <$ c_buf_copy h j (fromIntegral col) (arrOf arr)
+            fl <- P.newUninit Nats (max 1 count)
+            c_buf_copy h j (-1) (arrOf fl)
+            gaps <- c_buf_gaps h j
+            pure (v, BufOut cols fl count (gaps == 0))
+          give c i
+          pure (Output rs (Map.fromList bufs))
 
 -- | What encoding gathers.
 data Enc = Enc
@@ -48,16 +126,15 @@ data Enc = Enc
     eFns :: IORef [[Int64]],
     -- | the plans (three words each), last first
     ePlans :: IORef [[Int64]],
-    -- | what to give back when the run is over
     eEncoded :: IORef [Encoded],
+    eParams :: [V],
     eArrays :: Map.Map V Int,
     eBufs :: Map.Map V Int
   }
 
--- | Runs a program on its arrays. Throws 'Blocks.Refused' if the run is
--- abandoned.
-run :: Program -> [(V, MPrimArr)] -> IO Output
-run (Program ins blk) arrays = do
+-- | The interpreter's state for the program, with the program's words.
+instantiate :: Program -> IO Instance
+instantiate (Program ins blk) = do
   let bufVars = [(v, k) | (v, InBuffer k) <- ins]
   enc <-
     Enc
@@ -66,7 +143,8 @@ run (Program ins blk) arrays = do
       <*> newIORef []
       <*> newIORef []
       <*> newIORef []
-      <*> pure (Map.fromList (zip (map fst arrays) [0 ..]))
+      <*> pure [v | (v, InWord) <- ins]
+      <*> pure (Map.fromList (zip [v | (v, InArray _) <- ins] [0 ..]))
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
   block enc 0 Map.empty Map.empty blk
   blocks <- Map.elems <$> readIORef (eBlocks enc)
@@ -92,41 +170,18 @@ run (Program ins blk) arrays = do
           ++ concat fns
   prog <- mallocForeignPtrArray (length ws)
   h <- withForeignPtr prog \p -> pokeArray p ws >> c_new p (fromIntegral (length ws))
-  dummy <- P.newUninit Nats 1
-  let step = do
-        P.ArrList as <- P.arrList dummy (map snd arrays)
-        r <- c_run h as 64
-        if r == 0 then step else pure r
-  r <- step
-  done <- readIORef (eEncoded enc)
-  if r < 0
-    then do
-      c_free h
-      mapM_ freeEncoded done
-      refuse
-    else do
-      n <- c_nresults h
-      rs <- forM [0 .. n - 1] (c_result h)
-      bufs <- forM (zip [0 ..] bufVars) \(i, (v, k)) -> do
-        count <- fromIntegral <$> c_buf_count h i
-        cols <- forM [0 .. k - 1] \j -> do
-          col <- P.newUninit Nats (max 1 count)
-          col <$ c_buf_copy h i (fromIntegral j) (arrOf col)
-        fl <- P.newUninit Nats (max 1 count)
-        c_buf_copy h i (-1) (arrOf fl)
-        gaps <- c_buf_gaps h i
-        pure (v, BufOut cols fl count (gaps == 0))
-      c_free h
-      mapM_ freeEncoded done
-      pure (Output rs (Map.fromList bufs))
+  Instance h prog <$> readIORef (eEncoded enc)
 
--- | A block's words, at its number: its slots (the variables it defines
--- and the enclosing block's that it or a block inside it reads), then its
--- statements.
+-- | A block's words, at its number: its slots (the program's own block:
+-- the run's words first; a loop's body: the enclosing block's variables
+-- that it or a block inside it reads; then the variables it defines),
+-- then its statements.
 block :: Enc -> Int -> Map.Map V Int -> Map.Map V Ty -> Block -> IO ()
 block enc num outer outerTys blk = do
   let inputs = Set.fromList (Map.keys (eArrays enc) ++ Map.keys (eBufs enc))
-      imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
+      imported
+        | num == 0 = eParams enc
+        | otherwise = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
   slots <- newIORef (Map.fromList (zip imported [0 ..]))
   tys <- newIORef (Map.fromList [(v, Map.findWithDefault TWord v outerTys) | v <- imported])
   states <- newIORef (0 :: Int)
@@ -149,20 +204,18 @@ block enc num outer outerTys blk = do
       fn ls = do
         es <- mapM encodeLam ls
         modifyIORef' (eEncoded enc) (es ++)
-        let caps = case ls of
-              l : _ -> lamCaps l
-              [] -> []
-            ws =
-              [fromIntegral (length ls), fromIntegral (length caps)]
-                ++ map fromIntegral caps
-                ++ concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
+        let ws =
+              fromIntegral (length ls)
+                : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
-      total (Total ls zs xs p) = do
+      -- [fn, k, zs, nx, xs, present, ncaps, caps]
+      total (Total ls zs xs p cs) = do
         f <- fn ls
         zs' <- atoms zs
         xs' <- atoms xs
         p' <- atom p
-        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p')
+        cs' <- atoms cs
+        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs')
       stmt s vs = case s of
         Let t e -> do
           v <- case vs of
@@ -174,9 +227,8 @@ block enc num outer outerTys blk = do
               modifyIORef' (eEncoded enc) (en :)
               pl <- atomicModifyIORef' (ePlans enc) \ps ->
                 ([ptr (encProg en), ptr (encScratch en), if planBits (lamPlan lam) then 1 else 0] : ps, fromIntegral (length ps))
-              -- (its captured numbers are its first arguments)
-              as' <- atoms (map Lit (lamCaps lam) ++ as)
-              pure (\d -> sized 1 ([d, pl, fromIntegral (length (lamCaps lam) + length as)] ++ as'))
+              as' <- atoms as
+              pure (\d -> sized 1 ([d, pl, fromIntegral (length as)] ++ as'))
             And a b -> two 2 a b
             Or a b -> two 3 a b
             Not a -> one 4 a
@@ -214,7 +266,7 @@ block enc num outer outerTys blk = do
             StoreAt v off -> (\o -> sized 22 ([array v] ++ o ++ ws' ++ p')) <$> atom off
       running op t vs = do
         st <- state
-        -- [state, fn, k, outs, zs, nx, xs, present]
+        -- [state, fn, k, outs, zs, nx, xs, present, ncaps, caps]
         body <- total t
         mapM_ (define TWord) vs
         outs <- mapM slot vs
@@ -243,14 +295,16 @@ block enc num outer outerTys blk = do
   m <- readIORef slots
   ts <- readIORef tys
   n <- readIORef states
-  let types = [if Map.findWithDefault TWord v ts == TBool then 1 else 0 | (v, _) <- sortOnSnd (Map.toList m)]
-      imports = concat [[fromIntegral (Map.findWithDefault 0 v outer), fromIntegral s] | (v, s) <- zip imported [0 :: Int ..]]
+  let types = [if Map.findWithDefault TWord v ts == TBool then 1 else 0 | (v, _) <- bySlot (Map.toList m)]
+      imports
+        | num == 0 = []
+        | otherwise = concat [[fromIntegral (Map.findWithDefault 0 v outer), fromIntegral s] | (v, s) <- zip imported [0 :: Int ..]]
   when (num /= 0 && any (\v -> Map.notMember v outer) imported) (error "Loop.IR.C: a variable of no enclosing block")
-  modifyIORef' (eBlocks enc) (Map.insert num ([fromIntegral (Map.size m), fromIntegral (length imported), fromIntegral n] ++ types ++ imports ++ body))
+  modifyIORef' (eBlocks enc) (Map.insert num ([fromIntegral (Map.size m), fromIntegral (length imports `div` 2), fromIntegral n] ++ types ++ imports ++ body))
   where
     ptr :: Ptr a -> Int64
     ptr = fromIntegral . ptrToIntPtr
-    sortOnSnd = map snd . Map.toList . Map.fromList . map (\(v, s) -> (s, (v, s)))
+    bySlot = map snd . Map.toList . Map.fromList . map (\(v, s) -> (s, (v, s)))
 
 arrOf :: MPrimArr -> MutableByteArray# RealWorld
 arrOf (MPrimArr (MutableByteArray a)) = a
@@ -261,6 +315,9 @@ type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
 
 foreign import ccall unsafe "unison_loop_ir_new"
   c_new :: Ptr Int64 -> Int64 -> IO (Ptr ())
+
+foreign import ccall unsafe "unison_loop_ir_start"
+  c_start :: Ptr () -> Ptr Word64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_loop_ir_run"
   c_run :: Ptr () -> Arrs -> Int64 -> IO Int64
@@ -279,6 +336,3 @@ foreign import ccall unsafe "unison_loop_ir_buf_gaps"
 
 foreign import ccall unsafe "unison_loop_ir_buf_copy"
   c_buf_copy :: Ptr () -> Int64 -> Int64 -> Arr -> IO ()
-
-foreign import ccall unsafe "unison_loop_ir_free"
-  c_free :: Ptr () -> IO ()

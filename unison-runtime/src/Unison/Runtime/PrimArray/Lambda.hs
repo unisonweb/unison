@@ -64,6 +64,7 @@ module Unison.Runtime.PrimArray.Lambda
     planGivesConst,
     lamInsertArg,
     lamConst,
+    lamConstPart,
     lamSum2,
     planArity,
     planFit,
@@ -1361,6 +1362,14 @@ lamConst :: Lam -> Maybe Word64
 lamConst (Lam p _ ws _) = case p of
   Plan [] (OConst c) TWord -> Just c
   Plan [] (OArg i) TWord | i < length ws -> Just (ws !! i)
+  _ -> Nothing
+
+-- | If the lambda gives the same number whatever its arguments: a number
+-- of its code, or which of its captured values.
+lamConstPart :: Lam -> Maybe (Either Int Word64)
+lamConstPart (Lam p _ ws _) = case p of
+  Plan [] (OConst c) TWord -> Just (Right c)
+  Plan [] (OArg i) TWord | i < length ws -> Just (Left i)
   _ -> Nothing
 
 -- | @c@, if the lambda of two arguments gives their sum plus @c@ (by

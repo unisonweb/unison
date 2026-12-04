@@ -81,14 +81,14 @@ data Ev = Ev
 
 -- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
 -- fails or a plan's step does.
-run :: Program -> [(V, MPrimArr)] -> IO Output
-run (Program ins blk) arrays = do
+run :: Program -> [(V, MPrimArr)] -> [(V, Word64)] -> IO Output
+run (Program ins blk) arrays params = do
   bufs <- forM [(v, k) | (v, InBuffer k) <- ins] \(v, k) -> do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
   let ev = Ev (Map.fromList arrays) (Map.fromList bufs)
-  rs <- block ev Map.empty 1 blk
+  rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
     fl <- readIORef (bFlags b)
@@ -196,7 +196,7 @@ stmt ev env n = \case
     srcs <- inputsWithZ zs t
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
     when (n > 0) $
-      withFn (combine t) \plans scs pass kk caps ncaps ->
+      withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
         withArray zs \carry ->
           withArray (replicate k 0) \soffs ->
             withArray (replicate k 0) \doffs -> do
@@ -211,7 +211,7 @@ stmt ev env n = \case
     xs <- mapM (wordsOf n . at) (inputs t)
     mask <- bitsOf n (at (present t))
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
-    when (n > 0) $ foldTuple (combine t) zs xs mask n (Just dsts) >> pure ()
+    when (n > 0) $ foldTuple env t zs xs mask n (Just dsts) >> pure ()
     pure (map CW dsts)
   Emit sink ws p -> do
     cols <- mapM (wordsOf n . at) ws
@@ -261,7 +261,7 @@ stmt ev env n = \case
           KW w -> pure (AScalar w)
           -- (a plan's arguments are words)
           c -> AScalar <$> wordAt c 0
-        r <- if n == 0 then pure 0 else runEncoded (encProg e) (encScratch e) (encArgs e ++ args) out 0 n
+        r <- if n == 0 then pure 0 else runEncoded (encProg e) (encScratch e) args out 0 n
         freeEncoded e
         when (r < n) refuse
         pure (if bits then CB out else CW out)
@@ -314,7 +314,7 @@ close env n = \case
         here <- boolAt (atom env (present t)) i
         P.writeWord arr i =<< if here then wordAt (atom env x) i else pure z
       pure arr
-    withFn (combine t) \plans scs pass kk caps ncaps ->
+    withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
       withArray zs \zp ->
         withArray (replicate k 0) \offs ->
           allocaArray k \res -> do
@@ -326,13 +326,13 @@ close env n = \case
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
     xs <- mapM (wordsOf n . atom env) (inputs t)
     mask <- bitsOf n (atom env (present t))
-    foldTuple (combine t) zs xs mask n Nothing
+    foldTuple env t zs xs mask n Nothing
 
 -- | A left fold over n slots from an accumulator, skipping slots not in
 -- the mask; with outs, each slot's accumulator. The last accumulator.
-foldTuple :: [Lam] -> [Word64] -> [MPrimArr] -> MPrimArr -> Int -> Maybe [MPrimArr] -> IO [Word64]
-foldTuple fs zs xs mask n outs =
-  withFn fs \plans scs pass k caps ncaps ->
+foldTuple :: Map.Map V Col -> Total V -> [Word64] -> [MPrimArr] -> MPrimArr -> Int -> Maybe [MPrimArr] -> IO [Word64]
+foldTuple env t zs xs mask n outs =
+  withFn env (combine t) (captured t) \plans scs pass k caps ncaps ->
     allocaArray (length zs) \acc -> do
       pokeArray acc zs
       ok <- withArray (map (const 0) xs) \offs -> do
@@ -343,14 +343,16 @@ foldTuple fs zs xs mask n outs =
       peekArray (length zs) acc
 
 -- | The plans of a combining function as plan.c takes them.
-withFn :: [Lam] -> (Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> IO a) -> IO a
-withFn ls act = do
+withFn :: Map.Map V Col -> [Lam] -> [Atom V] -> (Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> IO a) -> IO a
+withFn env ls capAtoms act = do
   es <- mapM encodeLam ls
+  -- (the numbers the function captured: the program's, not the Lam's)
+  caps <- mapM (\a -> wordAt (atom env a) 0) capAtoms
   r <- withArray (map encProg es) \plans ->
     withArray (map encScratch es) \scs ->
-      withArray [maybe (-1) fromIntegral (lamPassthrough l) | l <- ls] \pass -> case es of
-        e : _ -> act plans scs pass (fromIntegral (length ls)) (encCaps e) (fromIntegral (encNCaps e))
-        [] -> refuse
+      withArray [maybe (-1) fromIntegral (lamPassthrough l) | l <- ls] \pass ->
+        withArray caps \cp ->
+          if null es then refuse else act plans scs pass (fromIntegral (length ls)) cp (fromIntegral (length caps))
   mapM_ freeEncoded es
   pure r
 
