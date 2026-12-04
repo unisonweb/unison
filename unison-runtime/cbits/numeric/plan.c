@@ -1529,7 +1529,7 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
-  IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS
+  IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT
 };
 
 typedef struct irblock {
@@ -1791,6 +1791,55 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       d[i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
     }
     b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_LOADRUN: {
+    // consecutive elements, from a base plus each slot's place in its
+    // segment (the enclosing block has checked the run)
+    int dst = (int)st[2];
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    uint64_t size = a[0] >> 2;
+    int isbits = (a[0] & 3) == 3;
+    irw base = ir_atom(b, st + 4);
+    uint64_t *d = ir_data(b, dst);
+    int64_t t = 0;
+    for (int s = 0; s < b->nseg; s++) {
+      int64_t n = b->segcount[s];
+      uint64_t from = WAT(base, t) + (uint64_t)b->segstart[s];
+      if (!isbits && from <= size && (uint64_t)n <= size - from) memcpy(d + t, a + 1 + from, (size_t)n * 8);
+      else
+        for (int64_t i = 0; i < n; i++) {
+          uint64_t j = from + (uint64_t)i;
+          d[t + i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+        }
+      t += n;
+    }
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_ADD: {
+    int dst = (int)st[2];
+    irw x = ir_atom(b, st + 3), y = ir_atom(b, st + 5);
+    if (x.k && y.k) { ir_const(b, dst, x.w + y.w); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i++) d[i] = WAT(x, i) + WAT(y, i);
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_STOREAT: {
+    // [op, len, array, offset, value, present]: into the array itself
+    uint64_t *a = (uint64_t *)R->arrs[st[2]]->payload;
+    irw off = ir_atom(b, st + 3), v = ir_atom(b, st + 5), p = ir_atom(b, st + 7);
+    int64_t t = 0;
+    for (int s = 0; s < b->nseg; s++) {
+      int64_t n = b->segcount[s];
+      uint64_t *o = a + 1 + WAT(off, t) + (uint64_t)b->segstart[s];
+      if (p.k && (p.w & 1) && !v.k) memcpy(o, v.p + t, (size_t)n * 8);
+      else
+        for (int64_t i = 0; i < n; i++)
+          if (BAT(p, t + i)) o[i] = WAT(v, t + i);
+      t += n;
+    }
     return 1;
   }
   case IR_CHECK: {

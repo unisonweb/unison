@@ -226,6 +226,14 @@ stmt ev env n = \case
           when here do
             row <- mapM (\c -> P.readWord c i) cols
             push b row True
+      StoreAt v off -> do
+        let arr = arrayOf v
+        o <- fromIntegral <$> wordAt (at off) 0
+        forM_ [0 .. n - 1] \i -> do
+          here <- boolAt (at p) i
+          when here $ case cols of
+            [c] -> P.writeWord arr (o + i) =<< P.readWord c i
+            _ -> error "Loop.IR.Eval: a store of one word"
     pure []
   where
     at = atom env
@@ -266,6 +274,18 @@ stmt ev env n = \case
       Truthy a -> bools n \i -> (/= 0) <$> wordAt (at a) i
       Index -> words' n (pure . fromIntegral)
       Size v -> KW . fromIntegral <$> P.size (arrayOf v)
+      Add a b -> words' n \i -> (+) <$> wordAt (at a) i <*> wordAt (at b) i
+      LoadRun v base -> do
+        let arr = arrayOf v
+        size <- P.size arr
+        kind <- P.kind arr
+        words' n \i -> do
+          j <- (+ i) . fromIntegral <$> wordAt (at base) i
+          if j < 0 || j >= size
+            then pure 0
+            else case kind of
+              Bits -> (\b -> if b then 1 else 0) <$> P.readBit arr j
+              _ -> P.readWord arr j
       -- (a slot that isn't present can hold any index: out of bounds, 0)
       Load v ix -> do
         let arr = arrayOf v

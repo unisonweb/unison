@@ -23,14 +23,17 @@ import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, refuse, scatterOver)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (pretty)
+import Unison.Runtime.Loop.IR (InputTy (..), Program (..), pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
+import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite)
 import Unison.Runtime.PrimArray (Kind (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
 import Unison.Runtime.Stack (Val)
+import Unison.Symbol (Symbol (..))
+import Unison.Var qualified as Var
 
 -- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;
 -- @c@, by the interpreter in C; @check@, by both, which must agree.
@@ -45,6 +48,12 @@ mode = unsafePerformIO do
     Just "check" -> pure Checked
     _ -> pure Off
 {-# NOINLINE mode #-}
+
+-- | Whether programs are rewritten before they run
+-- (@UNISON_LOOP_IR_REWRITE=off@: as lowered).
+rewriting :: Bool
+rewriting = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_IR_REWRITE")
+{-# NOINLINE rewriting #-}
 
 -- | With UNISON_LOOP_IR_TRACE set, each program is printed, and each
 -- graph that didn't lower is noted.
@@ -64,9 +73,41 @@ walk depthOf scalarOf sinks =
       pure Nothing
   where
     go = do
-      Lowered prog arrs outs' <- lower depthOf scalarOf sinks
-      when trace (hPutStrLn stderr (pretty prog))
-      out <- case mode of
+      Lowered prog0 arrs0 outs' <- lower depthOf scalarOf sinks
+      sizes <- forM arrs0 \(v, a) -> (v,) . fromIntegral <$> P.size a
+      prog1 <-
+        if rewriting
+          then maybe refuse (\b -> pure prog0 {top = b}) =<< rewrite (`lookup` sizes) (top prog0)
+          else pure prog0
+      when trace (hPutStrLn stderr (pretty prog1))
+      -- (a store into the array itself can't be run twice, so not when
+      -- two backends are checked against each other)
+      direct <- if rewriting && mode /= Checked then directly prog1 arrs0 outs' else pure Nothing
+      case direct of
+        Just rs -> pure rs
+        Nothing -> staged prog1 arrs0 outs'
+    -- one store, which nothing can abandon, into the array itself: run
+    -- when the run's writes are (every read of the run before it)
+    directly prog arrs outs' = case (sinks, outs') of
+      ([Node _ (Write dst off _)], [OutStore buf _]) | not (abandons (top prog)) -> do
+        kind <- P.kind dst
+        size <- fromIntegral <$> P.size dst
+        v <- case [u | (u, a) <- arrs, P.sameMPrimArr a dst] of
+          u : _ -> pure u
+          [] -> pure (Symbol 0x200000000 (Var.User "dst"))
+        case directStore buf v off size (top prog) of
+          Just (blk, n) | kind /= Bits -> do
+            let arrs' = if any ((== v) . fst) arrs then arrs else arrs ++ [(v, dst)]
+                ins = [i | i@(u, _) <- inputs' prog, u /= buf] ++ [(v, InArray kind) | not (any ((== v) . fst) arrs)]
+                prog' = Program ins blk
+            when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
+            pure (Just [RWrite n (() <$ runBy prog' arrs')])
+          _ -> pure Nothing
+      _ -> pure Nothing
+    staged prog arrs outs' = do
+      out <- runBy prog arrs
+      forM (zip sinks outs') (uncurry (result out))
+    runBy prog arrs = case mode of
         ByC -> C.run prog arrs
         Checked -> do
           a <- try (Eval.run prog arrs)
@@ -80,7 +121,6 @@ walk depthOf scalarOf sinks =
             (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
             (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
         _ -> Eval.run prog arrs
-      forM (zip sinks outs') (uncurry (result out))
 
 -- | Whether two runs gave the same words.
 sameOutput :: Eval.Output -> Eval.Output -> IO Bool

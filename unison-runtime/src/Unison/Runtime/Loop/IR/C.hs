@@ -187,6 +187,8 @@ block enc num outer outerTys blk = do
             Index -> pure (\d -> sized 10 [d])
             Size a -> pure (\d -> sized 11 [d, array a])
             Load a i -> (\ws d -> sized 12 ([d, array a] ++ ws)) <$> atom i
+            LoadRun a i -> (\ws d -> sized 20 ([d, array a] ++ ws)) <$> atom i
+            Add a b -> two 21 a b
           define t v
           body <$> slot v
         Check p ok -> sized 13 <$> atoms [p, ok]
@@ -205,10 +207,10 @@ block enc num outer outerTys blk = do
         Emit sink ws p -> do
           ws' <- atoms ws
           p' <- atom p
-          let (kind, b) = case sink of
-                Store v -> (0, buffer v)
-                Append v -> (1, buffer v)
-          pure (sized 17 ([kind, b, fromIntegral (length ws)] ++ ws' ++ p'))
+          case sink of
+            Store v -> pure (sized 17 ([0, buffer v, fromIntegral (length ws)] ++ ws' ++ p'))
+            Append v -> pure (sized 17 ([1, buffer v, fromIntegral (length ws)] ++ ws' ++ p'))
+            StoreAt v off -> (\o -> sized 22 ([array v] ++ o ++ ws' ++ p')) <$> atom off
       running op t vs = do
         st <- state
         -- [state, fn, k, outs, zs, nx, xs, present]

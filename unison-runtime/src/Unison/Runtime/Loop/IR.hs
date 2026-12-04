@@ -34,6 +34,8 @@ module Unison.Runtime.Loop.IR
     pattern Then',
     pattern End',
     stmtAtoms,
+    mapAtoms,
+    mapEndingAtoms,
     pretty,
   )
 where
@@ -91,6 +93,12 @@ data Exp v
   | -- | an array's element (a word; a Boolean array's: 0 or 1). A 'Check'
     -- before it says the index is in bounds wherever it is used.
     Load v (Atom v)
+  | -- | consecutive elements: the element at the atom plus the slot's number
+    -- in its segment, where a 'Check' in the enclosing block has said the
+    -- whole run is in bounds (a rewrite of 'Load': "IR.Rewrite")
+    LoadRun v (Atom v)
+  | -- | the sum of two words
+    Add (Atom v) (Atom v)
   deriving (Functor, Foldable, Traversable)
 
 -- | What is combined along a segment: a function of an accumulator's words
@@ -111,6 +119,10 @@ data Sink v
     Store v
   | -- | after the last, where present (@collect@)
     Append v
+  | -- | into an array itself, at the atom plus the slot's number in its
+    -- segment, where present: a 'Store' that nothing can undo (a rewrite:
+    -- "IR.Rewrite")
+    StoreAt v (Atom v)
   deriving (Functor, Foldable, Traversable)
 
 data Stmt v e
@@ -225,7 +237,7 @@ stmtAtoms = \case
   Nested l o _ -> [l, o]
   Scan t -> totalAtoms t
   ScanLeft t -> totalAtoms t
-  Emit _ ws p -> ws ++ [p]
+  Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   where
     totalAtoms t = initial t ++ inputs t ++ [present t]
     expAtoms = \case
@@ -241,6 +253,47 @@ stmtAtoms = \case
       Index -> []
       Size _ -> []
       Load _ i -> [i]
+      LoadRun _ i -> [i]
+      Add a b -> [a, b]
+
+-- | A statement with each atom it reads replaced (not its body's).
+mapAtoms :: (Atom v -> Atom v) -> Stmt v e -> Stmt v e
+mapAtoms f = \case
+  Let t e -> Let t (expr e)
+  Check p ok -> Check (f p) (f ok)
+  Nested l o b -> Nested (f l) (f o) b
+  Scan t -> Scan (total f t)
+  ScanLeft t -> ScanLeft (total f t)
+  Emit sink ws p ->
+    Emit
+      (case sink of StoreAt a o -> StoreAt a (f o); other -> other)
+      (map f ws)
+      (f p)
+  where
+    expr = \case
+      Apply l as -> Apply l (map f as)
+      And a b -> And (f a) (f b)
+      Or a b -> Or (f a) (f b)
+      Not a -> Not (f a)
+      Select c a b -> Select (f c) (f a) (f b)
+      Eq a b -> Eq (f a) (f b)
+      Lt a b -> Lt (f a) (f b)
+      ToWord a -> ToWord (f a)
+      Truthy a -> Truthy (f a)
+      Index -> Index
+      Size a -> Size a
+      Load a i -> Load a (f i)
+      LoadRun a i -> LoadRun a (f i)
+      Add a b -> Add (f a) (f b)
+
+total :: (Atom v -> Atom v) -> Total v -> Total v
+total f (Total fs zs xs p) = Total fs (map f zs) (map f xs) (f p)
+
+-- | An ending with each atom replaced.
+mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
+mapEndingAtoms f = \case
+  Finish cs -> Finish [case c of Reduce t -> Reduce (total f t); Fold t -> Fold (total f t) | c <- cs]
+  Results as -> Results (map f as)
 
 -- | What a run supplies for an input.
 data InputTy
@@ -283,6 +336,7 @@ pretty (Program ins blk) =
       ScanLeft t -> [ind d (defs vs ++ "scanLeft " ++ total t)]
       Emit (Store b) ws p -> [ind d ("store " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
+      Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
@@ -305,3 +359,5 @@ pretty (Program ins blk) =
       Index -> "index"
       Size a -> "size " ++ name a
       Load a i -> name a ++ "[" ++ atom i ++ "]"
+      LoadRun a i -> name a ++ "[" ++ atom i ++ " + index]"
+      Add a b -> atom a ++ " + " ++ atom b

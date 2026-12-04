@@ -198,6 +198,7 @@ library core
       Unison.Runtime.Loop.IR.C
       Unison.Runtime.Loop.IR.Eval
       Unison.Runtime.Loop.IR.Lower
+      Unison.Runtime.Loop.IR.Rewrite
       Unison.Runtime.Loop.IR.Walk
       Unison.Runtime.Loop.Nest
       Unison.Runtime.Loop.Shape
