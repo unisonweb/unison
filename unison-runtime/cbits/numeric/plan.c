@@ -386,7 +386,7 @@ static int sop_of_step(const int64_t *st) {
 }
 
 // The operation on words (a Boolean the word 0 or 1). 0 if it fails.
-static inline int sop_eval(int op, uint64_t a, uint64_t b, uint64_t c, uint64_t *r) {
+static inline __attribute__((always_inline)) int sop_eval(int op, uint64_t a, uint64_t b, uint64_t c, uint64_t *r) {
   switch (op) {
 #define SOP_F(name, expr) case SOP_##name: { double x = asd(a), y = asd(b); *r = asw(expr); return 1; }
     F64_OPS(SOP_F)
@@ -1900,6 +1900,219 @@ static void ir_fold_sum(int sp, uint64_t *acc, irw x, irw p, int64_t t, int64_t 
   }
 }
 
+// A fold's function laid out so that a slot's step keeps everything in
+// registers: each operand of each of its (few) steps is one of the
+// accumulator's words, of the element's words, of the earlier steps'
+// results, or a number. (The plan's own table, 'scalar_go', keeps every
+// value in memory, which a serial fold then waits on at every step.)
+#define FP_STEPS 6
+#define FP_WORDS 4
+enum { FP_A = 0, FP_X = FP_WORDS, FP_T = 2 * FP_WORDS, FP_K = 2 * FP_WORDS + FP_STEPS };
+typedef struct {
+  int n, bits;
+  uint8_t op[FP_STEPS], src[FP_STEPS][3], res;
+  uint64_t kv[FP_STEPS][3], resk;
+} fastplan;
+
+// An operand: where it is from, and its number if it is one. 0 if it
+// can't be laid out.
+static int fp_operand(int64_t cls, int64_t v, const uint64_t *caps, int ncaps, int k, int nx, uint8_t *src,
+                      uint64_t *kv) {
+  if (cls == CONST) { *src = FP_K; *kv = (uint64_t)v; return 1; }
+  if (cls == STEP) { *src = (uint8_t)(FP_T + v); return v < FP_STEPS; }
+  if (v < ncaps) { *src = FP_K; *kv = caps[v]; return 1; }
+  v -= ncaps;
+  if (v < k) { *src = (uint8_t)(FP_A + v); return 1; }
+  v -= k;
+  if (v < nx) { *src = (uint8_t)(FP_X + v); return 1; }
+  return 0;
+}
+
+static int fp_make(fastplan *f, const int64_t *plan, const uint64_t *caps, int ncaps, int k, int nx) {
+  int n = (int)plan[0];
+  if (n > FP_STEPS || k > FP_WORDS || nx > FP_WORDS) return 0;
+  f->n = n;
+  f->bits = plan[3] != 0;
+  for (int j = 0; j < n; j++) {
+    const int64_t *st = plan + HDR_WORDS + j * STEP_WORDS;
+    int op = sop_of_step(st), nops = (int)st[4];
+    if (!op || nops > 3) return 0;
+    f->op[j] = (uint8_t)op;
+    for (int i = 0; i < 3; i++) {
+      f->src[j][i] = FP_K;
+      f->kv[j][i] = 0;
+      if (i < nops && !fp_operand(st[5 + 2 * i], st[6 + 2 * i], caps, ncaps, k, nx, &f->src[j][i], &f->kv[j][i]))
+        return 0;
+      if (f->src[j][i] >= FP_T && f->src[j][i] < FP_K && f->src[j][i] - FP_T >= j) return 0;
+    }
+  }
+  return fp_operand(plan[1], plan[2], caps, ncaps, k, nx, &f->res, &f->resk) && (f->res < FP_T || f->res >= FP_K || f->res - FP_T < n);
+}
+
+#define FP_PICK(s, kvv)                                                                                               \
+  ({                                                                                                                  \
+    uint64_t v_;                                                                                                      \
+    switch (s) {                                                                                                      \
+    case FP_A: v_ = a0; break;                                                                                        \
+    case FP_A + 1: v_ = a1; break;                                                                                    \
+    case FP_A + 2: v_ = a2; break;                                                                                    \
+    case FP_A + 3: v_ = a3; break;                                                                                    \
+    case FP_X: v_ = x0; break;                                                                                        \
+    case FP_X + 1: v_ = x1; break;                                                                                    \
+    case FP_X + 2: v_ = x2; break;                                                                                    \
+    case FP_X + 3: v_ = x3; break;                                                                                    \
+    case FP_T: v_ = t0; break;                                                                                        \
+    case FP_T + 1: v_ = t1; break;                                                                                    \
+    case FP_T + 2: v_ = t2; break;                                                                                    \
+    case FP_T + 3: v_ = t3; break;                                                                                    \
+    case FP_T + 4: v_ = t4; break;                                                                                    \
+    case FP_T + 5: v_ = t5; break;                                                                                    \
+    default: v_ = (kvv); break;                                                                                       \
+    }                                                                                                                 \
+    v_;                                                                                                               \
+  })
+#define FP_STEP(j, tj)                                                                                                \
+  if (f->n > j &&                                                                                                     \
+      !sop_eval(f->op[j], FP_PICK(f->src[j][0], f->kv[j][0]), FP_PICK(f->src[j][1], f->kv[j][1]),                     \
+                FP_PICK(f->src[j][2], f->kv[j][2]), &tj))                                                             \
+    return 0;
+
+static inline __attribute__((always_inline)) int fp_eval(const fastplan *f, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t x0,
+                          uint64_t x1, uint64_t x2, uint64_t x3, uint64_t *r) {
+  uint64_t t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
+  FP_STEP(0, t0)
+  FP_STEP(1, t1)
+  FP_STEP(2, t2)
+  FP_STEP(3, t3)
+  FP_STEP(4, t4)
+  FP_STEP(5, t5)
+  uint64_t res = FP_PICK(f->res, f->resk);
+  *r = f->bits ? (res & 1) : res;
+  return 1;
+}
+
+// A left fold of k words over n slots of the batch from t, skipping slots
+// that aren't present, by functions laid out with 'fp_make' (one for each
+// word; NULL: the word is the given argument); with outs, each present
+// slot's running value. 0 if a step failed.
+static int ir_fold_fast(const fastplan *fs, const int64_t *pass, int k, int nx, uint64_t *acc, const irw *x, irw p,
+                        int64_t t, int64_t n, uint64_t *const *o) {
+  uint64_t a[FP_WORDS] = {0, 0, 0, 0}, xs[FP_WORDS] = {0, 0, 0, 0};
+  for (int g = 0; g < k; g++) a[g] = acc[g];
+  uint64_t a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3];
+  for (int64_t i = t; i < t + n; i++) {
+    if (!BAT(p, i)) continue;
+    for (int j = 0; j < nx; j++) xs[j] = WAT(x[j], i);
+    uint64_t r[FP_WORDS] = {a0, a1, a2, a3};
+    for (int g = 0; g < k; g++) {
+      if (pass[g] >= 0) {
+        uint64_t as[FP_WORDS] = {a0, a1, a2, a3};
+        r[g] = pass[g] < k ? as[pass[g]] : xs[pass[g] - k];
+      } else if (!fp_eval(&fs[g], a0, a1, a2, a3, xs[0], xs[1], xs[2], xs[3], &r[g]))
+        return 0;
+    }
+    a0 = r[0]; a1 = r[1]; a2 = r[2]; a3 = r[3];
+    if (o) {
+      if (k > 0) o[0][i] = a0;
+      if (k > 1) o[1][i] = a1;
+      if (k > 2) o[2][i] = a2;
+      if (k > 3) o[3][i] = a3;
+    }
+  }
+  a[0] = a0; a[1] = a1; a[2] = a2; a[3] = a3;
+  for (int g = 0; g < k; g++) acc[g] = a[g];
+  return 1;
+}
+
+// One word of a fold whose function for it reads no other word of the
+// accumulator: that word alone over the piece, by a loop of its own if
+// the function is one 'serial_core' has (the accumulator and one other
+// value under an operation; the accumulator times a number, plus the
+// other; the one of the two that a comparison picks), else step by step.
+static int ir_fold_word(const fastplan *f, int g, int nx, uint64_t *acc, const irw *x, irw p, int64_t t, int64_t n,
+                        uint64_t *o) {
+  if (p.k && !(p.w & 1)) return 1;
+#define FP_ISA(s) ((s) == FP_A + g)
+#define FP_ISV(s) (((s) >= FP_X && (s) < FP_T) || (s) == FP_K)
+  int form = -1, tj = 0, ti = 0, op = f->op[0], op2 = SOP_none;
+  uint64_t cst = 0;
+  if (f->n == 1 && f->res == FP_T) {
+    if (FP_ISA(f->src[0][0]) && FP_ISV(f->src[0][1])) { form = 0; ti = 1; }
+    else if (FP_ISV(f->src[0][0]) && FP_ISA(f->src[0][1])) { form = 1; ti = 0; }
+  } else if (f->n == 2 && f->res == FP_T + 1 && f->op[1] == SOP_select && f->src[1][0] == FP_T) {
+    int accFirst = -1, accWhen = -1;
+    if (FP_ISA(f->src[0][0]) && FP_ISV(f->src[0][1])) { accFirst = 1; ti = 1; }
+    else if (FP_ISV(f->src[0][0]) && FP_ISA(f->src[0][1])) { accFirst = 0; ti = 0; }
+    if (accFirst >= 0) {
+      int ts = f->src[0][ti];
+      uint64_t tk = f->kv[0][ti];
+#define FP_SAME(i) (f->src[1][i] == ts && (ts != FP_K || f->kv[1][i] == tk))
+      if (FP_ISA(f->src[1][1]) && FP_SAME(2)) accWhen = 1;
+      else if (FP_SAME(1) && FP_ISA(f->src[1][2])) accWhen = 0;
+#undef FP_SAME
+      if (accWhen >= 0) form = 6 + accFirst + 2 * accWhen;
+    }
+  } else if (f->n == 2 && f->res == FP_T + 1) {
+    int accFirst = -1, mulFirst = -1;
+    if (FP_ISA(f->src[0][0]) && f->src[0][1] == FP_K) { accFirst = 1; cst = f->kv[0][1]; }
+    else if (f->src[0][0] == FP_K && FP_ISA(f->src[0][1])) { accFirst = 0; cst = f->kv[0][0]; }
+    if (f->src[1][0] == FP_T && FP_ISV(f->src[1][1])) { mulFirst = 1; ti = 1; }
+    else if (FP_ISV(f->src[1][0]) && f->src[1][1] == FP_T) { mulFirst = 0; ti = 0; }
+    if (accFirst >= 0 && mulFirst >= 0) { form = 2 + accFirst + 2 * mulFirst; tj = 1; op2 = f->op[1]; }
+  }
+#undef FP_ISA
+#undef FP_ISV
+  if (form >= 0) {
+    int ts = f->src[tj][ti];
+    const uint64_t *tp = NULL;
+    uint64_t tconst = f->kv[tj][ti];
+    if (ts != FP_K) {
+      irw xv = x[ts - FP_X];
+      if (xv.k) tconst = xv.w;
+      else tp = xv.p + t;
+    }
+    int64_t r = serial_core(op, op2, form, cst, &acc[g], tp, tconst, p.k ? NULL : p.p, t, n, o ? o + t : NULL);
+    if (r >= 0) return (int)r;
+  }
+  uint64_t a = acc[g], xs[FP_WORDS] = {0, 0, 0, 0};
+  for (int64_t i = t; i < t + n; i++) {
+    if (!BAT(p, i)) continue;
+    for (int j = 0; j < nx; j++) xs[j] = WAT(x[j], i);
+    if (!fp_eval(f, g == 0 ? a : 0, g == 1 ? a : 0, g == 2 ? a : 0, g == 3 ? a : 0, xs[0], xs[1], xs[2], xs[3], &a))
+      return 0;
+    if (o) o[i] = a;
+  }
+  acc[g] = a;
+  return 1;
+}
+
+// A fold over a piece ('ir_fold_fast'): word by word, if no word's
+// function reads another word of the accumulator.
+static int ir_fold_piece(const fastplan *fs, const int64_t *pass, int k, int nx, uint64_t *acc, const irw *x, irw p,
+                         int64_t t, int64_t n, uint64_t *const *o) {
+  int apart = 1;
+  for (int g = 0; g < k && apart; g++) {
+    if (pass[g] >= 0) { apart = 0; break; }
+    const fastplan *f = &fs[g];
+    for (int j = 0; j < f->n; j++)
+      for (int i = 0; i < 3; i++)
+        if (f->src[j][i] < FP_X && f->src[j][i] != FP_A + g) apart = 0;
+    if (f->res < FP_X && f->res != FP_A + g) apart = 0;
+  }
+  if (!apart) return ir_fold_fast(fs, pass, k, nx, acc, x, p, t, n, o);
+  for (int g = 0; g < k; g++)
+    if (!ir_fold_word(&fs[g], g, nx, acc, x, p, t, n, o ? o[g] : NULL)) return 0;
+  return 1;
+}
+
+// The functions of a fold laid out for 'ir_fold_fast', if every one can be.
+static int ir_fold_plans(const tlam *L, int nx, fastplan *fs) {
+  if (L->k > FP_WORDS || nx > FP_WORDS) return 0;
+  for (int g = 0; g < L->k; g++)
+    if (L->pass[g] < 0 && !fp_make(&fs[g], L->plans[g], L->caps, L->ncaps, L->k, nx)) return 0;
+  return 1;
+}
+
 // A statement over the block's batch. 1, or -1 if the run is abandoned.
 static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   int64_t T = b->T;
@@ -2282,6 +2495,15 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       for (int j = 0; j < nx; j++) x[j] = ir_atom(b, xs + 2 * j);
       uint64_t args[k + nx], next[k];
       int64_t t = 0;
+      fastplan fs[FP_WORDS];
+      if (ir_fold_plans(&L, nx, fs)) {
+        for (int s = 0; s < b->nseg; s++) {
+          if (b->segstart[s] == 0) memcpy(carry, z, sizeof z);
+          if (!ir_fold_piece(fs, pass, k, nx, carry, x, p, t, b->segcount[s], o)) return -1;
+          t += b->segcount[s];
+        }
+        return 1;
+      }
       for (int s = 0; s < b->nseg; s++) {
         if (b->segstart[s] == 0) memcpy(carry, z, sizeof z);
         for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
@@ -2482,7 +2704,16 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         for (int j = 0; j < nx; j++) x[j] = ir_atom(b, xs + 2 * j);
         uint64_t args[k + nx], next[k];
         int64_t t = 0;
-        for (int s = 0; s < b->nseg; s++) {
+        fastplan fs[FP_WORDS];
+        int fast = ir_fold_plans(&L, nx, fs);
+        for (int s = 0; fast && s < b->nseg; s++) {
+          if (b->segstart[s] == 0) memcpy(acc, z, sizeof z);
+          if (!ir_fold_piece(fs, pass, k, nx, acc, x, p, t, b->segcount[s], NULL)) return -1;
+          t += b->segcount[s];
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s])
+            for (int g = 0; g < k; g++) o[g][b->segq[s]] = acc[g];
+        }
+        for (int s = 0; !fast && s < b->nseg; s++) {
           if (b->segstart[s] == 0) memcpy(acc, z, sizeof z);
           for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
             if (!BAT(p, t)) continue;
