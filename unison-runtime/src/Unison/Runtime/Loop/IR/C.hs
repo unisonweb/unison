@@ -23,7 +23,8 @@ import Control.Monad (forM, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
-import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), sizeofByteArray)
+import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..))
+import Unison.Runtime.Loop.IR.Survey (Words (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
@@ -76,20 +77,40 @@ give c i = atomicModifyIORef' (cIdle c) \is -> (i : is, ())
 -- | Runs the program on a run's arrays (in the order of its array
 -- inputs) and words (in the order of its word inputs). Throws
 -- 'Blocks.Refused' if the run is abandoned.
-exec :: Compiled -> [MPrimArr] -> ByteArray -> IO Output
-exec c arrays params =
-  begin c arrays params >>= \case
-    Just rest -> rest arrays
-    Nothing -> refuse
+exec :: Compiled -> [MPrimArr] -> Words -> IO Output
+exec c arrays params@(Words (ByteArray words) at np)
+  -- (no buffer to place: the run's start and its first batches at once)
+  | null (cBufs c) = do
+      i <- take' c
+      let h = iHandle i
+      dummy <- case arrays of
+        a : _ -> pure a
+        [] -> P.newUninit Nats 1
+      P.ArrList list <- P.arrList dummy arrays
+      let more r
+            | r == 0 = c_run h list 64 >>= more
+            | otherwise = pure r
+      r <- more =<< c_exec h words (fromIntegral at) (fromIntegral np) list 64
+      if r < 0
+        then give c i >> refuse
+        else do
+          n <- c_nresults h
+          rs <- forM [0 .. n - 1] (c_result h)
+          give c i
+          pure (Output rs Map.empty)
+  | otherwise =
+      begin c arrays params >>= \case
+        Just rest -> rest arrays
+        Nothing -> refuse
 
 -- | Starts a run: the program up to its first loop. Nothing if that
 -- abandons it (nothing has been done); else what runs the rest, given
 -- the arrays again (they may have moved).
-begin :: Compiled -> [MPrimArr] -> ByteArray -> IO (Maybe ([MPrimArr] -> IO Output))
-begin c arrays params@(ByteArray words) = do
+begin :: Compiled -> [MPrimArr] -> Words -> IO (Maybe ([MPrimArr] -> IO Output))
+begin c arrays (Words (ByteArray words) at np) = do
   i <- take' c
   let h = iHandle i
-  c_start h words (fromIntegral (sizeofByteArray params `div` 8))
+  c_start h words (fromIntegral at) (fromIntegral np)
   dummy <- case arrays of
     a : _ -> pure a
     [] -> P.newUninit Nats 1
@@ -341,7 +362,10 @@ foreign import ccall unsafe "unison_loop_ir_new"
   c_new :: Ptr Int64 -> Int64 -> IO (Ptr ())
 
 foreign import ccall unsafe "unison_loop_ir_start"
-  c_start :: Ptr () -> ByteArray# -> Int64 -> IO ()
+  c_start :: Ptr () -> ByteArray# -> Int64 -> Int64 -> IO ()
+
+foreign import ccall unsafe "unison_loop_ir_exec"
+  c_exec :: Ptr () -> ByteArray# -> Int64 -> Int64 -> Arrs -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_loop_ir_run"
   c_run :: Ptr () -> Arrs -> Int64 -> IO Int64

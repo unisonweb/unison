@@ -24,7 +24,7 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Primitive.ByteArray (ByteArray, indexByteArray, sizeofByteArray)
+import Data.Primitive.ByteArray (indexByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -38,7 +38,7 @@ import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite, slices)
-import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), keyHash, paramList, survey)
+import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, paramList, survey)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
@@ -113,11 +113,11 @@ walkWith whole scalarOf sinks =
       sv <- survey scalarOf sinks
       when (whole && not (sWhole sv && all (isResult sv) sinks)) refuse
       entry <-
-        (lookup (sKey sv) . IM.findWithDefault [] (keyHash (sKey sv)) <$> readIORef kept) >>= \case
-          Just e -> pure e
-          Nothing -> do
+        (filter (keyIs sv . fst) . IM.findWithDefault [] (sHash sv) <$> readIORef kept) >>= \case
+          (_, e) : _ -> pure e
+          [] -> do
             e <- either (\Refused -> Refuses) id <$> try (build sv)
-            when (sKeep sv) (atomicModifyIORef' kept \m -> (IM.insertWith (++) (keyHash (sKey sv)) [(sKey sv, e)] m, ()))
+            when (sKeep sv) (atomicModifyIORef' kept \m -> (IM.insertWith (++) (sHash sv) [(keyOf sv, e)] m, ()))
             pure e
       case entry of
         Refuses -> refuse
@@ -199,10 +199,9 @@ walkWith whole scalarOf sinks =
       pure (Entry staged prog2 direct outs' sliced)
     wordVars prog = [v | (v, InWord) <- inputs' prog]
     arrayVars prog = [v | (v, InArray _) <- inputs' prog]
-    runBy :: C.Compiled -> Program -> [MPrimArr] -> ByteArray -> IO Eval.Output
-    runBy c prog arrays params =
-      let n = sizeofByteArray params `div` 8
-          byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray params i | i <- [0 .. n - 1]])
+    runBy :: C.Compiled -> Program -> [MPrimArr] -> Words -> IO Eval.Output
+    runBy c prog arrays params@(Words pa at n) =
+      let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray pa (at + i) | i <- [0 .. n - 1]])
        in case mode of
             ByC -> C.exec c arrays params
             Checked -> do

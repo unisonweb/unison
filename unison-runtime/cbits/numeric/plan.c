@@ -1546,6 +1546,7 @@ typedef struct irblock {
   uint64_t **state;  // what a statement keeps between batches
   int *statelen;
   uint64_t **tmp;    // a statement's scratch columns
+  uint64_t **kept;   // what a statement keeps between runs
   // the batch: its pieces, each some slots of one segment
   int64_t T;
   int nseg;
@@ -1577,7 +1578,7 @@ typedef struct {
   irbuf *bufs;
   StgArrBytes **arrs;
   uint64_t *results;
-  int nresults;
+  int nresults, capresults;
   const int64_t *pc;
   int started, inloop;
 } irrun;
@@ -1674,6 +1675,31 @@ static int ir_red_lanes(const tlam *T, const uint64_t *acc, uint64_t *res) {
   return tcombine(T, acc, acc + 4 * k, p04) && tcombine(T, acc + 2 * k, acc + 6 * k, p26) &&
          tcombine(T, acc + k, acc + 5 * k, p15) && tcombine(T, acc + 3 * k, acc + 7 * k, p37) &&
          tcombine(T, p04, p26, p0) && tcombine(T, p15, p37, p1) && tcombine(T, p0, p1, res);
+}
+
+// The lanes' tree of a starting value (what a segment shorter than a
+// vector starts from): kept from run to run, for the value and the
+// captured numbers it was worked out with.
+static int ir_ztree(irblock *b, int sidx, const tlam *T, const uint64_t *z, uint64_t *zt) {
+  int k = T->k, nc = T->ncaps;
+  uint64_t zs8[8 * k];
+  if (nc <= 4) {
+    uint64_t *m = b->kept[sidx];
+    if (!m) m = b->kept[sidx] = calloc((size_t)(5 + 2 * k), 8);
+    if (m[0] && memcmp(m + 1, z, (size_t)k * 8) == 0 && memcmp(m + 1 + k, T->caps, (size_t)nc * 8) == 0) {
+      memcpy(zt, m + 5 + k, (size_t)k * 8);
+      return 1;
+    }
+    for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, (size_t)k * 8);
+    if (!ir_red_lanes(T, zs8, zt)) return 0;
+    m[0] = 1;
+    memcpy(m + 1, z, (size_t)k * 8);
+    memcpy(m + 1 + k, T->caps, (size_t)nc * 8);
+    memcpy(m + 5 + k, zt, (size_t)k * 8);
+    return 1;
+  }
+  for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, (size_t)k * 8);
+  return ir_red_lanes(T, zs8, zt);
 }
 
 static int ir_block(irrun *R, irblock *b);
@@ -2075,9 +2101,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         // value, whether that is worked out
         uint64_t *a = ir_state(b, sidx, 11), *zt = a + 9;
         if (!a[10]) {
-          uint64_t zs8[8];
-          for (int l = 0; l < 8; l++) zs8[l] = z[0];
-          if (!ir_red_lanes(&L, zs8, zt)) return -1;
+          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
           a[10] = 1;
         }
         const uint64_t *x[1];
@@ -2112,9 +2136,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         // that is worked out
         uint64_t *acc = ir_state(b, sidx, 9 * k + 1), *zt = acc + 8 * k;
         if (!acc[9 * k]) {
-          uint64_t zs8[8 * k];
-          for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, sizeof z);
-          if (!ir_red_lanes(&L, zs8, zt)) return -1;
+          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
           acc[9 * k] = 1;
         }
         const uint64_t *x[k];
@@ -2191,7 +2213,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   }
   case IR_RESULTS: {
     R->nresults = (int)st[2];
-    R->results = realloc(R->results, (size_t)(R->nresults > 0 ? R->nresults : 1) * 8);
+    if (R->nresults > R->capresults || !R->results) {
+      R->results = realloc(R->results, (size_t)(R->nresults > 0 ? R->nresults : 1) * 8);
+      R->capresults = R->nresults;
+    }
     for (int i = 0; i < R->nresults; i++) {
       const int64_t *a = st + 3 + 2 * i;
       irw o = ir_atom(b, a);
@@ -2341,6 +2366,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->state = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
     b->statelen = calloc((size_t)b->nstates + 1, sizeof(int));
     b->tmp = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
+    b->kept = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
     b->segq = malloc(4 * IRSEG * 8);
     b->segstart = b->segq + IRSEG;
     b->segcount = b->segq + 2 * IRSEG;
@@ -2367,7 +2393,8 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
 
 // A new run of the program, with the run's words: the first slots of the
 // program's own block.
-void unison_loop_ir_start(void *h, const uint64_t *params, int64_t n) {
+void unison_loop_ir_start(void *h, const uint64_t *params, int64_t at, int64_t n) {
+  params += at;
   irrun *R = h;
   irblock *top = &R->blocks[0];
   for (int i = 0; i < R->nblocks; i++) {
@@ -2430,6 +2457,14 @@ int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
   }
 }
 
+// A run from its start: 'unison_loop_ir_start' and then
+// 'unison_loop_ir_run' with the budget.
+int64_t unison_loop_ir_exec(void *h, const uint64_t *params, int64_t at, int64_t n, StgArrBytes **arrs,
+                            int64_t budget) {
+  unison_loop_ir_start(h, params, at, n);
+  return unison_loop_ir_run(h, arrs, budget);
+}
+
 int64_t unison_loop_ir_nresults(void *h) { return ((irrun *)h)->nresults; }
 uint64_t unison_loop_ir_result(void *h, int64_t i) { return ((irrun *)h)->results[i]; }
 int64_t unison_loop_ir_buf_count(void *h, int64_t b) { return ((irrun *)h)->bufs[b].count; }
@@ -2467,7 +2502,8 @@ void unison_loop_ir_free(void *h) {
   for (int i = 0; i < R->nblocks; i++) {
     irblock *b = &R->blocks[i];
     for (int s = 0; s < b->nslots; s++) free(b->col[s]);
-    for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); }
+    for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); free(b->kept[s]); }
+    free(b->kept);
     free(b->col); free(b->view); free(b->direct); free(b->isk); free(b->kv); free(b->state); free(b->statelen);
     free(b->tmp);
     free(b->segq);

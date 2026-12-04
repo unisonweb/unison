@@ -8,8 +8,10 @@
 -- program.
 module Unison.Runtime.Loop.IR.Survey
   ( Key,
-    keyHash,
+    Words (..),
     Survey (..),
+    keyOf,
+    keyIs,
     nParams,
     paramList,
     NodeInfo (..),
@@ -32,20 +34,25 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lamConst, lambda)
 import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
 
--- | A shape: words that say it (the operations, how they are joined, the
--- kinds of the arrays, the shapes of the values), the code of its
--- functions in order, and a hash of the words.
-data Key = Key !Int !ByteArray [CombIx]
+-- | Some of an array's words: from a place, so many.
+data Words = Words !ByteArray !Int !Int
 
-instance Eq Key where
-  Key h a cs == Key h' b ds =
-    h == h'
-      && sizeofByteArray a == sizeofByteArray b
-      && compareByteArrays a 0 b 0 (sizeofByteArray a) == EQ
-      && cs == ds
+-- | A shape, kept: the words that say it (the operations, how they are
+-- joined, the kinds of the arrays, the shapes of the values) and the code
+-- of its functions in order.
+data Key = Key !ByteArray [CombIx]
 
-keyHash :: Key -> Int
-keyHash (Key h _ _) = h
+-- | A survey's shape, to keep.
+keyOf :: Survey -> Key
+keyOf sv =
+  let Words a at n = sShape sv
+   in Key (cloneByteArray a (at * 8) (n * 8)) (sCode sv)
+
+-- | Whether a survey's shape is the kept one.
+keyIs :: Survey -> Key -> Bool
+keyIs sv (Key b cs) =
+  let Words a at n = sShape sv
+   in sizeofByteArray b == n * 8 && compareByteArrays a (at * 8) b 0 (n * 8) == EQ && cs == sCode sv
 
 -- | What the lowering needs to know of a node's values: where its
 -- parameters start (a scalar's words; an operation's starting value's
@@ -63,18 +70,22 @@ data NodeInfo = NodeInfo
   }
 
 data Survey = Survey
-  { sKey :: !Key,
+  { -- | a hash of the shape's words
+    sHash :: !Int,
+    -- | the shape's words, and its functions' code in order
+    sShape :: !Words,
+    sCode :: ![CombIx],
     -- | the run's words
-    sParams :: !ByteArray,
-    sArrays :: [MPrimArr],
-    sNodes :: IM.IntMap NodeInfo,
+    sParams :: !Words,
+    sArrays :: ![MPrimArr],
+    sNodes :: !(IM.IntMap NodeInfo),
     -- | whether a program lowered from the graph can be kept for its shape
     -- (not when a function captured something a plan takes as it is but
     -- the shape can't name)
-    sKeep :: Bool,
+    sKeep :: !Bool,
     -- | whether the given scalars are all of the graph's scalar space but
     -- the results themselves (so the run has nothing else to work out)
-    sWhole :: Bool
+    sWhole :: !Bool
   }
 
 key :: Node v -> Int
@@ -94,60 +105,77 @@ captured = \case
       _ -> Nothing
 
 nParams :: Survey -> Int
-nParams sv = sizeofByteArray (sParams sv) `div` 8
+nParams sv = let Words _ _ n = sParams sv in n
 
 paramList :: Survey -> [Word64]
-paramList sv = [indexByteArray (sParams sv) i | i <- [0 .. nParams sv - 1]]
+paramList sv = let Words a at n = sParams sv in [indexByteArray a (at + i) | i <- [0 .. n - 1]]
 
 -- | The shape and the values of the graph under the given results, given
 -- the scalars the run has already.
 survey :: (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Survey
 survey scalarOf sinks = do
-  -- counts: the shape's words, the run's words; flags: keep, whole
-  regs <- newByteArray 32
-  writeByteArray regs 0 (0 :: Int)
-  writeByteArray regs 1 (0 :: Int)
-  writeByteArray regs 2 (1 :: Int)
-  writeByteArray regs 3 (1 :: Int)
-  kb <- newIORef =<< newByteArray (64 * 8)
-  pb <- newIORef =<< newByteArray (16 * 8)
+  -- one scratch array: counts (the shape's words, the run's words), flags
+  -- (keep, whole), where each region starts and how many words it has
+  -- room for, then the run's words and the shape's
+  sc0 <- newByteArray ((8 + 16 + 96) * 8)
+  let reg i (v :: Int) = writeByteArray sc0 i v
+  reg 0 0 >> reg 1 0 >> reg 2 1 >> reg 3 1
+  -- (the run's words: from 8, room for 16; the shape's: from 24, room for 96)
+  reg 4 8 >> reg 5 16 >> reg 6 24 >> reg 7 96
+  scr <- newIORef sc0
   cixs <- newIORef []
   arrs <- newIORef []
   nodes <- newIORef IM.empty
-  lengths <- newIORef IM.empty
-  let push ref slot (w :: Word64) = do
-        n <- readByteArray regs slot
-        buf <- readIORef ref
-        cap <- (`div` 8) <$> getSizeofMutableByteArray buf
-        buf' <-
-          if n < cap
-            then pure buf
-            else do
-              b <- resizeMutableByteArray buf (cap * 16)
-              b <$ writeIORef ref b
-        writeByteArray buf' n w
-        writeByteArray regs slot (n + 1 :: Int)
+  let -- a word to a region (0: the shape's, 1: the run's), which grows
+      -- when it is full
+      push (slot :: Int) (w :: Word64) = do
+        sc <- readIORef scr
+        n <- readByteArray sc slot
+        cap <- readByteArray sc (if slot == 0 then 7 else 5)
+        if n < cap
+          then do
+            base <- readByteArray sc (if slot == 0 then 6 else 4)
+            writeByteArray sc (base + n) w
+            writeByteArray sc slot (n + 1 :: Int)
+          else do
+            nk <- readByteArray sc 0
+            np <- readByteArray sc 1
+            pcap <- readByteArray sc 5
+            kcap <- readByteArray sc 7
+            let pcap' = if slot == 1 then pcap * 4 else pcap
+                kcap' = if slot == 0 then kcap * 4 else kcap
+            sc' <- newByteArray ((8 + pcap' + kcap') * 8)
+            copyMutableByteArray sc' 0 sc 0 (4 * 8)
+            writeByteArray sc' 4 (8 :: Int) >> writeByteArray sc' 5 pcap'
+            writeByteArray sc' 6 (8 + pcap') >> writeByteArray sc' 7 kcap'
+            copyMutableByteArray sc' (8 * 8) sc (8 * 8) (np * 8)
+            copyMutableByteArray sc' ((8 + pcap') * 8) sc ((8 + pcap) * 8) (nk * 8)
+            writeIORef scr sc'
+            push slot w
+      regOf i = readIORef scr >>= \sc -> readByteArray sc i :: IO Int
+      setReg i (v :: Int) = readIORef scr >>= \sc -> writeByteArray sc i v
+      kpush = push 0
       -- (each piece of the shape says what it is, so the words read one way)
-      ki (c :: Int) = push kb 0 ((fromIntegral (c + 16) `shiftL` 3) .|. 1)
-      kw w = push kb 0 2 >> push kb 0 w
-      kc cix = push kb 0 3 >> modifyIORef' cixs (cix :)
-      ks sh = push kb 0 4 >> shape sh
+      ki (c :: Int) = kpush ((fromIntegral (c + 16) `shiftL` 3) .|. 1)
+      kw w = kpush 2 >> kpush w
+      kc cix = kpush 3 >> modifyIORef' cixs (cix :)
+      ks sh = kpush 4 >> shape sh
       shape = \case
-        VWord Nothing -> push kb 0 0
+        VWord Nothing -> kpush 0
         VWord (Just t) ->
-          push kb 0 case t of
+          kpush case t of
             WNat -> 1
             WInt -> 2
             WFloat -> 3
             WChar -> 4
             WBool -> 5
-        VTuple vs -> push kb 0 8 >> push kb 0 (fromIntegral (length vs)) >> mapM_ shape vs
+        VTuple vs -> kpush 8 >> kpush (fromIntegral (length vs)) >> mapM_ shape vs
         VSum t cs -> do
-          push kb 0 9 >> push kb 0 t >> push kb 0 (fromIntegral (length cs))
-          forM_ cs \(ct, fs) -> push kb 0 ct >> push kb 0 (fromIntegral (length fs)) >> mapM_ shape fs
-      param w = push pb 1 w
-      nparams = readByteArray regs 1 :: IO Int
-      unkept = writeByteArray regs 2 (0 :: Int)
+          kpush 9 >> kpush t >> kpush (fromIntegral (length cs))
+          forM_ cs \(ct, fs) -> kpush ct >> kpush (fromIntegral (length fs)) >> mapM_ shape fs
+      param w = push 1 w
+      nparams = regOf 1
+      unkept = setReg 2 0
       array a = do
         as <- readIORef arrs
         case [i | (i, b) <- zip [0 ..] as, P.sameMPrimArr a b] of
@@ -178,7 +206,8 @@ survey scalarOf sinks = do
       value v = case valueV v of
         Just sh | Just ws <- wordsIn sh v -> ks sh >> mapM_ param ws
         _ -> ki (-3) >> unkept
-      visit nd = do
+      -- (with whether the node is a loop's lengths: an expand's argument)
+      visit isLength nd = do
         done <- IM.lookup (key nd) <$> readIORef nodes
         case done of
           Just ni -> pure (niIndex ni, niDepth ni)
@@ -190,13 +219,11 @@ survey scalarOf sinks = do
                 (at, -1, Nothing, 0) <$ (ki 100 >> value v)
               Just Nothing -> (0, -1, Nothing, 0) <$ ki 101
               Nothing -> do
-                -- (an expand's argument is a loop's lengths)
-                case nodeOp nd of
-                  Expand x -> modifyIORef' lengths (IM.insert (key x) ())
-                  _ -> pure ()
-                cs <- mapM visit (children (nodeOp nd))
+                cs <- case nodeOp nd of
+                  Expand x -> (: []) <$> visit True x
+                  o -> mapM (visit False) (children o)
                 at <- nparams
-                (arr, baked) <- op nd
+                (arr, baked) <- op isLength nd
                 mapM_ (ki . fst) cs
                 let depth = case (nodeOp nd, map snd cs) of
                       (Scalar _, _) -> 0
@@ -211,13 +238,13 @@ survey scalarOf sinks = do
                       (CollectBoxed _, _) -> 0
                       (_, d : _) -> d
                       (_, []) -> 0
-                when (depth == 0 && not result) (writeByteArray regs 3 (0 :: Int))
+                when (depth == 0 && not result) (setReg 3 0)
                 pure (at, arr, baked, depth)
             i <- IM.size <$> readIORef nodes
             modifyIORef' nodes (IM.insert (key nd) (NodeInfo i at arr baked depth))
             pure (i, depth)
       plain c = ((-1), Nothing) <$ ki c
-      op nd = case nodeOp nd of
+      op isLength nd = case nodeOp nd of
         Scalar _ -> plain 1
         Expand _ -> plain 2
         Index _ -> plain 3
@@ -229,7 +256,6 @@ survey scalarOf sinks = do
           ki 5
           fn f
           -- a loop's length that is the same number for every parent
-          isLength <- IM.member (key nd) <$> readIORef lengths
           baked <- if isLength then (>>= lamConst) <$> lambda 1 f else pure Nothing
           forM_ baked kw
           pure (-1, baked)
@@ -252,23 +278,23 @@ survey scalarOf sinks = do
         Scatter _ _ _ _ -> plain 17
         Collect _ _ -> plain 18
         CollectBoxed _ -> plain 19
-  is <- mapM visit sinks
+  is <- mapM (visit False) sinks
   mapM_ (ki . fst) is
-  nk <- readByteArray regs 0
-  np <- readByteArray regs 1
-  keep <- readByteArray regs 2
-  whole <- readByteArray regs 3
-  kbuf <- readIORef kb
+  sc <- readIORef scr
+  nk <- readByteArray sc 0
+  np <- readByteArray sc 1
+  keep <- readByteArray sc 2
+  whole <- readByteArray sc 3
+  kat <- readByteArray sc 6
   let hash !h !i
         | i == nk = pure h
         | otherwise = do
-            w <- readByteArray kbuf i
+            w <- readByteArray sc (kat + i)
             let h' = (h `xor` w) * 0x100000001b3
             hash (h' `xor` (h' `shiftR` 29)) (i + 1)
   h <- hash (0xcbf29ce484222325 :: Word64) 0
-  kwords <- freezeByteArray kbuf 0 (nk * 8)
-  pwords <- flip (`freezeByteArray` 0) (np * 8) =<< readIORef pb
+  frozen <- unsafeFreezeByteArray sc
   cs <- readIORef cixs
   as <- readIORef arrs
   ns <- readIORef nodes
-  pure (Survey (Key (fromIntegral h) kwords cs) pwords as ns (keep /= (0 :: Int)) (whole /= (0 :: Int)))
+  pure (Survey (fromIntegral h) (Words frozen kat nk) cs (Words frozen 8 np) as ns (keep /= (0 :: Int)) (whole /= (0 :: Int)))
