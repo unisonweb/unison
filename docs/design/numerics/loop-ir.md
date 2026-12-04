@@ -1,361 +1,764 @@
-# One IR for loops
+# One intermediate representation for loops
 
-Status: proposed (2026-12-03). Replaces the compiled paths of
-[numeric-loops.md](../numeric-loops.md) (L2 to L10 of [loops-plan.md](loops-plan.md)). The
-basis, the reference implementation (`docs/design/numeric-loops.u`), the generic path, the
-planner of lambdas and the orders of `reduce` and `scan` (numeric.md) don't change.
+Status: proposed (2026-12-03).
 
-## The problem
+This document proposes replacing the code that makes `Loop` programs fast with a simpler
+design. It defines every term before using it. A reader who knows the `Loop` API
+([numeric-loops.md](../numeric-loops.md)) should need nothing else.
 
-A `Loop` graph runs on one of six engines (`Loop.hs`, `Fast`, `Blocks`, `Fuse`, `Nest`,
-`Across`; about 10,000 lines), and each engine implements each operation for itself. Whether
-a graph compiles is whether its cell of operation × depth × engine × shape of value was
-written. The empty cells are the plan's limitations: depth 3 is the generic path's (`Blocks`
-and `Nest` know one child space); a word `scan` within segments by any function but `+` has a
-fused description and no pass; the nested loop stores child slots only if it stores nothing
-of the parents; `orElse` was written four times. The answers are right, because the generic
-path catches everything, but what runs fast can't be predicted from the program.
+## 1. Terms from the Loop design
 
-## The shape of the fix
+These come from numeric-loops.md and are used throughout.
 
-Strymonas ([Kiselyov et al. 2017](https://arxiv.org/abs/1612.06668),
-[2022](https://arxiv.org/abs/2211.13461), [2024](https://arxiv.org/abs/2412.15768)) fuses every
-pipeline of its combinators, with no exceptions, by construction: every pipeline has a
-normal form, the normal form is small, and code is generated from it by rules that make no
-decisions. We want the same three properties:
+- **Loop.** A value of type `Loop d a`, built with `Loop.range`, `Loop.map` and the rest.
+  It describes a computation over many positions. Nothing runs until `Loop.run`.
+- **Slot.** One position of a loop. `Loop.range 5` has five slots.
+- **Gap.** A slot that holds no value. `Loop.filter` doesn't remove slots; it turns the
+  slots that fail the test into gaps. A slot that isn't a gap is **present**.
+- **Segment.** `Loop.expand` takes a loop of lengths and gives a loop one level deeper:
+  under each slot holding a length `L` there is a run of `L` new slots. That run is a
+  segment. The slot it sits under is its **parent**. A parent that is a gap has no segment.
+- **Depth.** How many times `expand` has been applied. `Loop.range n` has depth 1 (it is
+  `expand` of a single number); `expand` of that has depth 2; and so on. A loop of depth 0
+  holds one value.
+- **Space.** The arrangement of slots a loop has: how many segments, and how long each is.
+  `Loop.zipWith` and the other operations that combine two loops require both to have the
+  same space, which is checked when the program runs.
+- **Graph.** `Loop.map f l` doesn't compute anything; it records "a map of `f` over `l`".
+  A loop value is therefore a graph of such records, which we call **nodes**. `Loop.run`
+  receives the whole graph.
+- **Operation.** One of the functions of the Loop API that makes a node: `scalar`,
+  `expand`, `index`, `read`, `map`, `zipWith`, `orElse`, `somes`, `filter`, `scan`,
+  `scanLeft`, `broadcast`, `spread`, `reduce`, `fold`, and the functions that write
+  results (`into`, `collect`, `collectBoxed`, `scatterWith`, `value`).
+- **Word.** A 64-bit value. A `Nat`, an `Int`, the bits of a `Float`, a `Char`, or a
+  `Boolean` (0 or 1) each fit in one word.
 
-1. **A normal form**: the IR below, a typed loop nest with five kinds of statement.
-2. **A total lowering** into it: one equation per operation of the basis, none of which
-   looks at how its arguments were made.
-3. **Mechanical backends**: one rule per IR constructor for C and one for LLVM, with no
-   analysis and no choices. Everything that is a choice (how a loop runs, what is hoisted,
-   what is written in place) is an IR-to-IR rewrite that happens before, and leaving every
-   rewrite out still gives a program both backends take.
+## 2. What exists today, and what is wrong with it
 
-Our normal form is simpler than Strymonas's, because of two facts about the basis. A
-`filter` makes gaps and never shortens a loop, so a filtered loop zips like any other (their
-hard case, zipping filtered and nested streams, needs linearization; ours doesn't arise).
-And the only iteration structure is the space: combinators take loops of one space, checked
-when the run starts or as it goes. So the normal form of a graph is the tree of its spaces,
-each a counted loop, and every value is a word per slot with a Boolean beside it.
+`Loop.run` has to turn a graph into a computation. Today six separate pieces of code can do
+that. This document calls each one an **engine**.
 
-## The IR
+| Engine (source file) | How it runs a graph |
+| --- | --- |
+| `Loop.hs` | One slot at a time, calling the user's Unison functions on ordinary Unison values. Handles every graph. Slow. This document calls it the **slow path**. |
+| `Loop/Fast.hs` | Hand-written code for a few very common small graphs. |
+| `Loop/Blocks.hs` | Processes a few thousand slots at a time. For each node it calls a C function that computes that node for all those slots. |
+| `Loop/Fuse.hs` | Generates machine code for the whole graph, as one loop. Only for graphs of depth 1. |
+| `Loop/Nest.hs` | Generates machine code for graphs of depth 2. |
+| `Loop/Across.hs` | Generates machine code for depth 2 in a different arrangement that is faster when segments are short. |
 
-The IR is an abstract binding tree over `Unison.ABT.Normalized`, the representation the
-runtime's ANF already uses (`Unison.Runtime.ANF`). Its base functor takes the type of
-variables as well as the type of subterms, so "an operand is a variable or a number, never
-an expression" is in the types, and a binder is an `Abs`, not a number someone has to keep
-unique. Scoping, free variables (kept at every node), renaming and alpha-equivalence come
-from the library.
+The last three need the JIT (the runtime's compiler to machine code) to be turned on.
+
+Each engine contains its own implementation of each operation. `scan`, for example, is
+implemented five times, in five different ways, for different combinations of engine,
+depth, and kind of value. A graph runs fast only if every operation in it has been
+implemented in some engine for the particular combination the graph needs. If not, the
+graph falls back to the slow path. Examples of combinations nobody implemented:
+
+- Any graph of depth 3 or more.
+- A `scan` at depth 2 with a function other than addition, when the JIT is off.
+
+The results are always correct, because the slow path handles everything. But nobody can
+tell from a program whether it will be fast, and every fix so far has been one more
+special case in one engine.
+
+## 3. The proposal in brief
+
+Three definitions first.
+
+- An **intermediate representation**, **IR** from here on, is a data structure that
+  describes a computation at a level between the user's program and machine code. Here
+  the user's program is a graph; the IR will describe explicit loops over slots.
+- **Lowering** is translating a graph into the IR.
+- A **backend** is code that takes the IR and runs it. There will be two: one that
+  interprets it in C, used when the JIT is off, and one that generates machine code
+  (through LLVM, the compiler library the JIT uses).
+
+The proposal:
+
+1. Define one IR, small enough to list completely (section 4).
+2. Lower every graph into it by a fixed rule per operation (section 6). The rule for an
+   operation never depends on which other operations produced its inputs, so it cannot
+   fail for some combinations and succeed for others.
+3. Write the two backends as a fixed rule per IR construct (sections 7 and 8). A backend
+   makes no choices: the same IR always produces the same code.
+4. Express every speed improvement as a function from IR to IR (section 9). Such a function
+   is optional: the IR runs correctly without it.
+
+The consequence, argued in section 10: a graph runs fast unless one of its *lambdas* or
+*values* is outside what the IR handles, and that depends on nothing else. Not on depth,
+not on which operations are combined, not on whether the JIT is on.
+
+This follows the approach of Strymonas, a stream-processing library by Kiselyov and others
+([2017](https://arxiv.org/abs/1612.06668), [2022](https://arxiv.org/abs/2211.13461),
+[2024](https://arxiv.org/abs/2412.15768)). Strymonas guarantees that every combination of
+its operations compiles to a tight loop. It gets that guarantee the same way: every
+program is translated to one small standard form, and code is generated from that form by
+fixed rules.
+
+## 4. The IR
+
+### 4.1 An example first
+
+Take this Unison program, where `xs` is an array of `Nat` and `n` is a `Nat`:
+
+```unison
+Loop.run
+  (Loop.reduce 0 (Nat.+)
+    (Loop.map (x -> x * 2)
+      (Loop.filter (x -> x < 10)
+        (Loop.read xs (Loop.range n)))))
+```
+
+It reads `xs[0]` through `xs[n-1]`, keeps the elements below 10, doubles them, and adds
+them up. In the IR, written here in an informal notation, it is:
+
+```
+program (xs : array of Nat, n : Nat)
+  loop n times                          -- one iteration per slot
+    i    = index                        -- which slot this is: 0, 1, 2, ...
+    size = size of xs
+    inb  = i < size
+    check inb, else fail "Loop.read: index out of bounds"
+    x    = xs[i]
+    keep = x < 10
+    y    = x * 2
+    finish with
+      total = reduce (a, b -> a + b), starting from 0, over y, where keep
+  result total
+```
+
+The rest of this section defines the pieces of that notation and gives their Haskell types.
+
+### 4.2 Blocks, statements, variables
+
+- A **block** is a sequence of statements followed by an ending. In the example, the lines
+  under `loop n times` form a block, and the whole program is a block too (it contains the
+  loop).
+- A **statement** is one step of a block. It may define variables. `x = xs[i]` is a
+  statement that defines `x`. `check ...` is a statement that defines nothing.
+- A **variable** names a value that a statement defined. Inside a loop's block, a variable
+  stands for one word *per slot*: `x` is "the element read at this slot".
+- An **ending** is the last thing in a block. It says what the block produces. `finish
+  with ...` and `result ...` are endings.
+- A block **runs once per slot** of the loop it belongs to. The outermost block (the
+  program's) runs once.
+
+Statements have no hidden state and no order dependence beyond "a variable must be defined
+before it is used". Each defining statement computes its variable for every slot.
+
+### 4.3 How gaps are represented
+
+The IR has no special notion of a gap. Whether a slot is present is an ordinary Boolean
+variable. In the example it is `keep`. Statements compute their results for every slot,
+present or not; this is harmless, because the computations have no effects and cannot
+fail. The statements where presence matters take the Boolean as an explicit argument: the
+`reduce` above says `where keep`.
+
+### 4.4 The types
+
+The IR is represented with the project's existing library for trees with variables,
+`Unison.ABT.Normalized` (imported below as `ABTN`). Three facts about that library are
+needed here:
+
+- A tree is either `TAbs v t`, meaning "variable `v` is defined for use inside tree `t`",
+  or `TTm x`, where `x` is one node of our own type. Our node type gets two type
+  parameters: `v`, the type of variables, and `e`, the type of subtrees.
+- `TAbss [v1, v2] t` abbreviates `TAbs v1 (TAbs v2 t)`.
+- The library tracks which variables each tree uses but does not define. These are called
+  the tree's **free variables**. It also renames variables safely.
+
+We use `TAbs` wherever a statement defines a variable: the statement is followed by the
+rest of its block, and the rest is wrapped in a `TAbs` for each variable the statement
+defines.
 
 ```haskell
-import Unison.ABT.Normalized qualified as ABTN
+-- | A block: statements and then an ending.
+type Block v = ABTN.Term BlockF v
 
--- | A loop program, or a part of one. A variable is a value of the block that binds it:
--- one word, or one Boolean, per slot.
-type Loop v = ABTN.Term LoopF v
+data BlockF v e
+  = Then (Stmt v e) e   -- a statement, then the rest of the block.
+                        -- The rest is a TAbs for each variable the statement defines.
+  | End (Ending v e)    -- the block's ending
+```
 
+The type of a word:
+
+```haskell
 data Ty = TNat | TInt | TFloat | TChar | TBool
+```
 
+An **atom** is what can appear as an argument: a variable or a constant.
+
+```haskell
 data Atom v
   = Var v
-  | Lit Ty Word64      -- a number that is part of the loop itself (a tag, an unrolled index)
+  | Lit Ty Word64
+```
 
--- | Pure and total. Every slot of a block computes every Let, live or not.
+An **expression** is the right-hand side of a defining statement. It has no effects and
+cannot fail.
+
+```haskell
 data Exp v
-  = Op Prim [Atom v]   -- arithmetic, comparisons, conversions, and/or/not, select
-  | Index              -- the slot's index in its segment
-  | Load v (Atom v)    -- arr[i], where a Check has said i is in bounds
-  | Slice v (Atom v)   -- arr[base + Index], base free in the segment's body
-  | Size v             -- an array's length
+  = Prim PrimOp [Atom v]  -- arithmetic, comparison, conversion, and/or/not, or
+                          -- "select c a b" (a if c is true, else b)
+  | Index                 -- the number of this slot within its segment, from 0
+  | Size v                -- the length of the array named by the variable
+  | Load v (Atom v)       -- element i of the array. An earlier Check must have
+                          -- established that i is in bounds.
+```
 
--- | v at operands, e at subterms. A subterm that binds is an Abs (or several: TAbss).
-data LoopF v e
-  -- statements: each ends in the rest of its block
-  = Let Ty (Exp v) e
-      -- ^ rest binds the value
-  | Check {live :: Atom v, ok :: Atom v, failure :: Fail, rest :: e}
-      -- ^ the run fails if some slot has live and not ok
-  | Scan {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v, rest :: e}
-      -- ^ running values along the segment in scan's order (numeric.md), z where not
-      -- live; rest binds them
-  | ScanLeft {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v, rest :: e}
-      -- ^ left to right, skipping slots not live; rest binds them
-  | Seg {len :: Atom v, open :: Atom v, form :: Form, body :: e, rest :: e}
-      -- ^ under each slot, a segment of len slots running body (none where open is
-      -- false: a parent gap); body ends in Closes, whose values rest binds, in order
-  | Emit {sink :: Sink v e, vals :: [Atom v], live :: Atom v, rest :: e}
-      -- ^ a slot's words to a sink, in path order, where live
-  -- endings
-  | Closes [Close v e]   -- of a Seg's body
-  | Ret [Atom v]         -- of a combining function
-  | Results [Result v]   -- of the program: the scalar level's block
+The statements. Each comment says what the statement defines.
 
--- | A segment's value in its parent's slot. fn binds its parameters (the accumulator's
--- words, then the element's) and ends in Ret.
+```haskell
+data Stmt v e
+  = Let Ty (Exp v)
+      -- Defines one variable: the expression's value.
+
+  | Check {present :: Atom v, ok :: Atom v, failure :: Fail}
+      -- Defines nothing. If, at some slot, `present` is true and `ok` is false,
+      -- the whole run fails with `failure`.
+
+  | Nested {len :: Atom v, open :: Atom v, body :: e}
+      -- A loop inside this block. For each slot of this block where `open` is
+      -- true, run `body` once for each of `len` new slots (a segment). `body` is
+      -- a block ending in `Finish`, and this statement defines the variables
+      -- that the `Finish` produces. `open` false means the parent is a gap.
+
+  | Scan {combine :: e, initial :: [Atom v], inputs :: [Atom v], present :: Atom v}
+  | ScanLeft {combine :: e, initial :: [Atom v], inputs :: [Atom v], present :: Atom v}
+      -- A running total along the segment (see 4.5). Defines as many variables
+      -- as `initial` has atoms: the running value at each slot.
+
+  | Emit {sink :: Sink v e, words :: [Atom v], present :: Atom v}
+      -- Defines nothing. Sends this slot's `words` to an output, if `present`.
+```
+
+`Fail` is the error to raise: the name of the operation and a message, as today.
+
+The endings:
+
+```haskell
+data Ending v e
+  = Finish [Close v e]
+      -- Ends the body of a Nested loop. Each Close computes one value per
+      -- segment (see 4.5), which becomes a variable in the enclosing block.
+  | Return [Atom v]
+      -- Ends a combining function (see 4.5): its results.
+  | Results [Result v]
+      -- Ends the program: what Loop.run returns.
+
 data Close v e
-  = Reduce {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v}
-      -- ^ in reduce's order (numeric.md), z where not live
-  | Fold {fn :: e, zs :: [Atom v], xs :: [Atom v], live :: Atom v}
-      -- ^ left to right, skipping slots not live
+  = Reduce {combine :: e, initial :: [Atom v], inputs :: [Atom v], present :: Atom v}
+  | Fold {combine :: e, initial :: [Atom v], inputs :: [Atom v], present :: Atom v}
+```
 
-data Form
-  = PerParent               -- a parent at a time, vectors along its segment (the default)
-  | Across                  -- eight parents at once, step k of each
-  | Adaptive Int            -- Across where eight parents' lengths sum to at most this
-  | Unrolled Int            -- len is this constant: the body that many times, in the parent's block
+Outputs and results:
 
+```haskell
+-- | Where an Emit sends words.
 data Sink v e
-  = Append v                -- the next place of a buffer (collect, into, collectBoxed's words)
-  | Scatter v e             -- dst[i] = f dst[i] v: vals are i then v's words; e is f
+  = Append v     -- to the next free position of an output buffer (a variable)
+  | Scatter v e  -- into an array at a computed index: the first word is the
+                 -- index i, the rest are a value x, and the array becomes
+                 -- dst[i] = combine dst[i] x
 
--- | What a run supplies: the program's parameters, which its outermost binders name.
-data ParamTy
-  = PWord Ty                -- a captured value, an offset, a scalar's value
-  | PArray Kind             -- an array the run reads
-  | PBuffer Kind Staging    -- where Appends go: a new array, or an array from an offset,
-                            -- written directly or staged and copied when the run ends
+-- | One thing Loop.run returns.
+data Result v
+  = Value Shape [Atom v] (Atom v)  -- a value built from words (4.6); the last
+                                   -- atom says whether it is present
+  | Count v                        -- how many slots were appended to a buffer
+  | Contents v                     -- the array a buffer was collected into
+```
 
+And the program. Its inputs (arrays, numbers captured by lambdas, output buffers) are
+variables like any others; they are the outermost `TAbs`s of the top block.
+
+```haskell
 data Program v = Program
-  { params :: [ParamTy],    -- one for each of top's outermost binders, in order
-    top :: Loop v }         -- TAbss ps block: the scalar level, a block of one slot,
-                            -- ending in Results
+  { inputs :: [InputTy],  -- the type of each input, in order
+    top :: Block v }      -- TAbss inputVariables block; the block ends in Results
+
+data InputTy
+  = InWord Ty             -- a number
+  | InArray Kind          -- an array to read; Kind is its element type
+  | InBuffer Kind         -- an output buffer that Emit appends to
 ```
 
-**A run's values are variables too.** A captured number, an array, a buffer: each is bound
-by the program's outermost `Abs`s and supplied when it runs. There is no table of numbered
-parameters, and nothing in the IR tells a parameter from any other variable that is free in
-a loop's body. Two runs of the same graph with different arrays and captured values give
-the same term.
-
-So `let x = a + b` in a block is `TTm (Let TNat (Op Add [Var a, Var b]) (TAbs x rest))`,
-and a root loop that sums is
+The example from 4.1, in these types (with `=>` written for "then, defining"):
 
 ```haskell
-Seg {len = n, open = true, form = PerParent,
-     body = Let TNat Index (TAbs i (... (Closes [Reduce {fn = add, zs = [zero], xs = [Var y], live = true}]))),
-     rest = TAbs s (Results [...Var s...])}
+Program [InArray Nats, InWord TNat] $ TAbss [xs, n] $
+  Then (Nested {len = Var n, open = Lit TBool 1, body =
+      Then (Let TNat Index)                              $ TAbs i    $
+      Then (Let TNat (Size xs))                          $ TAbs size $
+      Then (Let TBool (Prim LtNat [Var i, Var size]))    $ TAbs inb  $
+      Then (Check {present = Lit TBool 1, ok = Var inb, failure = readOutOfBounds}) $
+      Then (Let TNat (Load xs (Var i)))                  $ TAbs x    $
+      Then (Let TBool (Prim LtNat [Var x, Lit TNat 10])) $ TAbs keep $
+      Then (Let TNat (Prim MulNat [Var x, Lit TNat 2]))  $ TAbs y    $
+      End (Finish [Reduce {combine = add, initial = [Lit TNat 0], inputs = [Var y], present = Var keep}])
+    }) $ TAbs total $
+  End (Results [Value natShape [Var total] (Lit TBool 1)])
 ```
 
-**Scope is the nesting.** A variable bound in a block is in scope in the segments under it,
-and used there it means the enclosing slot's value: that is `broadcast` and `spread`, with no
-constructor. A segment's body can't leak a variable to its parent except through `Closes`.
-The free variables of `body`, which the library keeps on the term, are exactly the values
-that cross into the loop.
+(`TTm` wrappers omitted. `add` is defined in 4.5.)
 
-**Well-formed** is then little more than well-typed: `validate :: Program v -> Either Text
-()` checks the types of atoms, that each block ends in the ending its place requires
-(`Closes` in a `Seg`'s body, `Ret` in a function, `Results` at the top), that binders are as
-many as the values bound, and that a function's statements are `Let` and `Check`. It runs
-on every program the lowering or a rewrite produces, in tests.
+### 4.5 Totals: Scan, ScanLeft, Reduce, Fold
 
-**What it means** is given by an evaluator in Haskell, `eval :: Program v -> Run -> Either
-Fail [Value]`, a few hundred lines, one slot at a time with no cleverness: a block is a loop
-over its slots, a `Seg` is a nested loop, `Reduce` and `Scan` follow numeric.md's orders
-literally. It is never used to run programs. It is what the two backends and every rewrite
-are tested against.
+Four constructs combine values along a segment. Each takes:
 
-**Alpha-equivalence** (`ABTN.alpha`, through an `Align` instance) is when two programs are
-the same loop. The shape cache is keyed by a program up to renaming; what differs between runs is
-only what its parameters are bound to. That replaces today's hand-written shape keys (the
-`descKey`s of each engine).
+- `combine`: a **combining function**. It is a small block of its own, written `TAbss
+  [a, b] body`, whose statements are only `Let` and `Check`, ending in `Return`. For
+  addition: `add = TAbss [a, b] (Then (Let TNat (Prim AddNat [Var a, Var b])) (TAbs c (End
+  (Return [Var c]))))`.
+- `initial`: the starting value.
+- `inputs`: the value at each slot to combine in.
+- `present`: whether the slot is present.
 
-Three things the IR deliberately lacks:
+They differ in what they produce and in what order they combine:
 
-- **No masks on statements.** A gap is a `TBool` value like any other, named where it
-  matters (`Check`, `Scan`, `Emit`, `Close`). Pure statements run on every slot, which is
-  safe because they are total; the planner already makes a checked step's operands safe
-  outside its guard (2026-12-03).
-- **No tuples or sums.** A value of a typed shape (`VShape`) is its words, an atom each.
-  The shape is kept beside a `Result`, to build values from at the end.
-- **No depth.** A block doesn't know its level. Every rule below is stated for a block and
-  the block inside it, so it holds at every depth.
+| Construct | Produces | Order of combining | A slot that is not present |
+| --- | --- | --- | --- |
+| `Fold` (a `Close`) | one value per segment | left to right | is skipped |
+| `Reduce` (a `Close`) | one value per segment | the fixed grouping that numeric.md defines for `reduce` (it allows 8 values at a time to be combined) | counts as `initial` |
+| `ScanLeft` (a statement) | one value per slot: the total so far | left to right | is skipped |
+| `Scan` (a statement) | one value per slot: the total so far | the fixed grouping that numeric.md defines for `scan` | counts as `initial` |
 
-## Lowering
+These are exactly the four totalling operations of the Loop API; the IR adds no new
+behavior. `initial`, `inputs` and the results are lists because a value may take several
+words (4.6).
 
-The lowering walks the graph once and gives each node a *value*: the block it is in, its
-words, and a `TBool` atom that is true where it holds a value.
+### 4.6 Values of more than one word
+
+A Unison value such as a pair `(Nat, Float)` or an `Optional Nat` is represented by several
+variables, one per word. A pair is two words. An `Optional Nat` is two words: a tag (0 for
+`None`, 1 for `Some`) and the contents. The IR never sees pairs or `Optional`s, only the
+words.
+
+A **`Shape`** records how to assemble words back into a Unison value. It is only needed in
+a `Result`, when `Loop.run` hands a value back. (This type exists today as `VShape` in
+`PrimArray/Lambda.hs`.)
+
+### 4.7 Loops inside loops
+
+`Nested` may appear in any block, including the body of another `Nested`. That is how
+depth is represented: a graph of depth 3 becomes a `Nested` inside a `Nested` inside a
+`Nested`. Nothing in the types mentions depth.
+
+A block may use variables defined in a block that encloses it. Such a variable means "the
+value at the enclosing slot". Example: for each `i` below `n`, add up `i * j` for `j`
+below `lens[i]`.
+
+```
+program (lens : array of Nat, n : Nat)
+  loop n times
+    i   = index
+    ...                              -- bounds check as before
+    len = lens[i]
+    loop len times
+      j = index
+      p = i * j                      -- i is the enclosing slot's variable
+      finish with
+        rowTotal = reduce (+), starting from 0, over p, where true
+    finish with
+      total = reduce (+), starting from 0, over rowTotal, where true
+  result total
+```
+
+The inner block uses `i`, which the outer block defined. In the terms of 4.4, `i` is a
+free variable of the inner block. This is how the Loop operations `broadcast` and
+`spread`, which copy a parent's value to the slots under it, are represented: by using
+the variable.
+
+Variables flow outward only through `Finish`: the inner block cannot define a variable
+the outer block sees except as the result of a `Close`.
+
+### 4.8 What a program means
+
+The meaning of an IR program is defined by an **evaluator**: a Haskell function
 
 ```haskell
-data Val v = Val {space :: Space, leaves :: [Atom v], live :: Atom v, shape :: VShape}
+eval :: Program v -> [InputValue] -> Either Fail [ResultValue]
 ```
 
-One equation per operation. A lambda is the planner's typed plan for its arguments' shapes,
-whose steps are already `Let`s and `Check`s (`plan f args` below gives the result's atoms).
-Fresh variables are the library's (`ABTN.freshen`); nothing in the lowering numbers them.
+written in the most obvious way possible. A block is a Haskell loop over its slots; a
+`Nested` is a loop inside that loop; `Reduce` and `Scan` follow the orders written in
+numeric.md step by step. It will be a few hundred lines and slow. It is never used to run
+user programs. Its purpose is to be the definition that the backends and the IR-to-IR
+functions are tested against.
 
-| Operation | Statements | The node's value |
+A second function checks that a program is sensible:
+
+```haskell
+validate :: Program v -> Either Text ()
+```
+
+It checks that every atom has the type its position requires (a `present` must be a
+`TBool`, an array variable must be an array, and so on), that a `Nested`'s body ends in
+`Finish`, a combining function in `Return`, and the top block in `Results`, and that each
+`Then` defines as many variables as its statement produces. A program that passes is
+called **valid**. Tests run `validate` on every program produced by lowering or by an
+IR-to-IR function.
+
+## 5. Lambdas
+
+The Loop operations take Unison functions: `Loop.map (x -> x * 2)`. To lower a graph we
+must turn each such function into IR statements.
+
+The runtime already has a component that does most of this, in `PrimArray/Lambda.hs`.
+This document calls it the **planner**. Given a function and a description of its
+arguments, the planner reads the function's compiled code and produces a list of primitive
+operations on words (multiply these two, compare these two, select between these two).
+It handles arithmetic, comparisons, `if`, pattern matching on tuples and on data types such
+as `Optional`, and calls to other functions it can read. It fails, returning nothing, for
+a function that does something else: one that builds `Text`, say, or calls an unknown
+function.
+
+In the new design the planner's output is IR statements: each primitive operation becomes
+a `Let`, and each operation that can fail (division by zero) becomes a `Let` preceded by
+a `Check`. Below, `planned f args` means "the statements the planner gives for function
+`f` applied to arguments `args`, and the atoms holding the result".
+
+## 6. Lowering: from a graph to the IR
+
+### 6.1 What is recorded for each node
+
+Lowering visits each node of the graph once, inputs before the nodes that use them. For
+each node it records:
+
+```haskell
+data Lowered v = Lowered
+  { block :: BlockId,     -- which block the node's value lives in
+    words :: [Atom v],    -- the atoms holding its value, one per word
+    present :: Atom v,    -- a TBool atom: true at the slots where it has a value
+    shape :: Shape }      -- how the words form a Unison value
+```
+
+and it appends statements to blocks. The blocks under construction are kept in a table
+indexed by `BlockId`; at the end they are assembled into one `Program`.
+
+### 6.2 The example, step by step
+
+Lowering the program of 4.1, innermost node first:
+
+1. `Loop.range n` is `expand (scalar n)`. `scalar n` records: in the top block, words
+   `[n]`, present `true`. `expand` appends a `Nested {len = n, open = true}` to the top
+   block, creating a new block for its body, and appends `i = index` there. It records:
+   in the new block, words `[i]`, present `true`.
+2. `Loop.read xs` of that appends `size = size of xs`, `inb = i < size`, the `check`, and
+   `x = xs[i]`. Records words `[x]`, present `true`.
+3. `Loop.filter (x -> x < 10)` appends `planned (x -> x < 10) [x]`, which is `keep = x <
+   10`. Its value is the same words as its input, `[x]`, but its present is `keep`. No
+   slots are removed.
+4. `Loop.map (x -> x * 2)` appends `y = x * 2`. Records words `[y]`, present `keep`.
+5. `Loop.reduce 0 (+)` adds a `Reduce` to the `Finish` of the block it reads from, and
+   records its result `total` in the block that encloses it.
+6. `Loop.run` makes `total` a `Result`.
+
+### 6.3 The rule for every operation
+
+The table gives, for each operation, the statements appended and what is recorded for the
+new node. `a.words` and `a.present` refer to what was recorded for input `a`. Unless
+stated, statements are appended to the block of the node's input, and the new node is
+recorded in that same block.
+
+| Operation | Statements appended | Recorded for the new node |
 | --- | --- | --- |
-| `scalar x` | none | a parameter, live `true`, in `top` |
-| `expand l` | `Seg {len = l.leaf, open = l.live, body}` in `l`'s block; in `body`, `Let i TNat Index` | `i`, live `true`, in `body` |
-| `index l` | `Let i TNat Index` | `i`, live `true` |
-| `read a l` | `Let n (Size a)`; `Check l.live (l.leaf < n) outOfBounds`; `Let v (Load a l.leaf)` | `v`, live `l.live` |
-| `map f l` | `plan f [l]` | its atoms, live `l.live` |
-| `zipWith f a b` | `plan f [a, b]`; `Let m (and a.live b.live)` | its atoms, live `m` |
-| `filter p l` | `plan p [l]` giving `b`; `Let m (and l.live b)` | `l.leaves`, live `m` |
-| `orElse a b` | `Let w (select a.live x y)` for each pair of leaves; `Let m (or a.live b.live)` | the `w`s, live `m` |
-| `somes l` | `Let t (eq l.tag someTag)`; `Let m (and l.live t)` | `l`'s `Some` field, live `m` |
-| `broadcast p c`, `spread s t` | `Let m (and p.live c.live)` (the parent's variables, used in the child's block) | `p.leaves`, live `m` |
-| `scan z f l` | `Scan {outs, fn = plan f, zs, xs = l.leaves, live = l.live}` | `outs`, live `l.live` |
-| `scanLeft z f l` | `ScanLeft {...}` likewise | `outs`, live `l.live` |
-| `reduce z f l` | `Reduce {...}` added to the `closes` of `l`'s `Seg` | `outs`, in the enclosing block, live the `Seg`'s `open` |
-| `fold z f l` | `Fold {...}` likewise | likewise |
-| `into`, `collect`, `collectBoxed` | `Emit (Append buf) l.leaves l.live` | a `Result`: the buffer's count, or its array |
-| `scatterWith f dst i v` | `Check m (i.leaf < size dst) outOfBounds`; `Emit (Scatter dst (plan f)) (i.leaf : v.leaves) m`, `m = and i.live v.live` | a `Result` |
-| `value l`, `run l` | none | a `Result` of `l`'s atoms |
+| `scalar x` | none | in the top block: words = the program input holding `x`; present = `true` |
+| `expand l` | to `l`'s block: `Nested {len = l.words, open = l.present}` with a new body block. To the body: `i = Index` | in the body block: words `[i]`; present `true` |
+| `index l` | `i = Index` | words `[i]`; present `true` |
+| `read arr l` | `n = Size arr`; `ok = l.words < n`; `Check {present = l.present, ok}`; `x = Load arr l.words` | words `[x]`; present `l.present` |
+| `map f l` | `planned f [l]` | words: the planned result; present `l.present` |
+| `zipWith f a b` | `planned f [a, b]`; `m = a.present and b.present` | words: the planned result; present `m` |
+| `filter p l` | `planned p [l]`, giving a Boolean `b`; `m = l.present and b` | words `l.words`; present `m` |
+| `orElse a b` | for each word: `w = select a.present a.word b.word`; `m = a.present or b.present` | words: the `w`s; present `m` |
+| `somes l` (where `l` holds `Optional`s: a tag word and a contents word) | `t = (tag == 1)`; `m = l.present and t` | words: the contents; present `m` |
+| `broadcast p c`, `spread s t` (copy a parent's value down) | `m = p.present and c.present` | in the child's block: words `p.words` (the enclosing block's variables); present `m` |
+| `scan z f l` | `Scan {combine = planned f, initial = z, inputs = l.words, present = l.present}` defining `outs` | words `outs`; present `l.present` |
+| `scanLeft z f l` | the same with `ScanLeft` | the same |
+| `reduce z f l` | adds `Reduce {combine = planned f, initial = z, inputs = l.words, present = l.present}` to the `Finish` of `l`'s block | in the enclosing block: words = the variables the `Nested` defines for it; present = that `Nested`'s `open` |
+| `fold z f l` | the same with `Fold` | the same |
+| `into`, `collect`, `collectBoxed` (write a loop's present slots to an array) | `Emit {sink = Append buf, words = l.words, present = l.present}` | a `Result`: `Count buf` or `Contents buf` |
+| `scatterWith f dst i x` | `n = Size dst`; `ok = i.words < n`; `m = i.present and x.present`; `Check {present = m, ok}`; `Emit {sink = Scatter dst (planned f), words = i.words ++ x.words, present = m}` | a `Result` |
+| `value l` | none | a `Result`: `Value l.shape l.words l.present` |
 
-No equation has a side condition on its arguments. What remains is where statements go:
+No rule asks what kind of node its input is. Each uses only the four recorded fields.
 
-- **Spaces.** Each `expand` node opens a space. `zipWith`, `orElse` and `broadcast` say two
-  spaces are one; the classes of that relation are the `Seg`s. Where a class has two
-  different length atoms, their block gets `Check (and (eq len1 len2) (eq open1 open2))
-  differentSpaces`: equality by shape, as numeric-loops.md defines it. A statement goes in
-  the block of its space.
-- **Order.** Statements of a block are in the graph's order.
-- **A value read after its own loop closes** (`centered`: a segment's mean spread back over
-  it). The class gets a second `Seg` over the same lengths after the first, and the pure
-  statements the second needs are lowered into it again. Nothing new is needed in the IR.
-- **Staging.** A buffer over an array that the program also `Load`s is staged: a run reads
-  everything before it writes anything.
+### 6.4 Two details
 
-**What doesn't lower**: a lambda the planner refuses, or a value that isn't a typed shape of
-words (`Text`, a closure, a recursive type). Then the run is the generic path's, and
-`UNISON_LOOP_TRACE` names the node. That is the only refusal there is: it concerns one
-node's lambda or values, never a combination of operations, a depth, or a mode.
+**Two loops with the same space.** `zipWith f a b` needs `a` and `b` in the same block.
+If they were made by different `expand` nodes, they are in two different body blocks. The
+Loop design says they may be combined only if their spaces are equal, and that this is
+checked at run time. So lowering merges the two `Nested` statements into one, and appends
+to the enclosing block a `Check` that the two lengths are equal (and that the two `open`
+Booleans are equal). If the check fails, the run fails with "different spaces", as today.
+Lowering decides which `expand` nodes to merge before it starts appending statements, by
+going over the graph and noting every pair that some operation combines.
 
-## The backends
+**A total used inside the loop that produced it.** Example: subtract a segment's mean
+from each of its elements. The mean is a `Reduce`, available only after the loop over the
+segment has finished, and then the subtraction needs the elements again. Lowering makes
+two `Nested` statements over the same lengths, one after the other. The first computes the
+mean. The second recomputes the elements (the statements that define them are appended
+again) and subtracts the mean, which is by then a variable of the enclosing block.
 
-A backend is a function of a well-formed `Program`, by cases on its constructors. It does
-no analysis: the one fact it reads beyond the constructor in hand is a body's free
-variables, which the term carries. If two programs differ only in a `Form`, they give the same results.
+### 6.5 When lowering fails
 
-### C: an interpreter over batches
+Lowering fails in exactly two situations:
 
-`Program` is encoded as a flat array (as plans are now) and passed to C once per run. A
-block runs over a *batch*: all the slots of some consecutive segments, at most `B` of them
-(4,096). A `V` is an array of `B` words in the block's frame.
+- The planner cannot plan one of the graph's lambdas (section 5).
+- Some node's values are not made of words: `Text`, lists, functions.
 
-| Constructor | The interpreter does |
+Then the whole graph runs on the slow path, as today. The environment variable
+`UNISON_LOOP_TRACE` makes the runtime print which node caused it.
+
+## 7. The C backend
+
+The C backend is an interpreter: a C function that receives a valid program (encoded as an
+array of numbers) and the inputs, and carries out the program.
+
+To be fast it does not process one slot at a time. A **batch** is a group of up to 4,096
+consecutive slots of one block. The interpreter processes a block one batch at a time, and
+within a batch it carries out each statement for all the slots before going on to the next
+statement. Each variable of the block is held as an array with one word per slot of the
+batch.
+
+The interpreter is a `switch` over the constructors of the IR. For each constructor, this
+is everything it does:
+
+| IR construct | What the interpreter does for a batch |
 | --- | --- |
-| `Let v (Op p as)` | the kernel of `p` over the batch (the kernels of `plan.c` and `ops.h`) |
-| `Let v Index` | counts up, restarting at each segment of the batch |
-| a free variable `u` of a `Seg`'s `body` | at the `Seg`: the enclosing batch's `u` repeated by its segments' lengths |
-| `Let v (Load a i)`, `Slice` | a gather; a copy, restarting at each segment |
-| `Check` | any slot `live` and not `ok`: stop, with the failure |
-| `Scan`, `ScanLeft` | the order's loop over each segment of the batch, the running values kept in the frame when a segment continues in the next batch |
-| `Seg` | takes the batch's slots' segments in order, as many as fit `B` at a time (a segment longer than `B` in pieces), runs `body` over each such batch, then each `Close` |
-| `Reduce`, `Fold` | per segment: the order's state (reduce's accumulator vector and pending trees; fold's accumulator) kept in the enclosing frame until the segment ends, then written to `outs` at its parent's slot |
-| `Emit (Append b)` | compress the batch by `live` onto the buffer |
-| `Emit (Scatter a f)` | a loop over the live slots, in order |
-| `Form` | ignored: a batch is already many segments at once |
+| `Let` with `Prim op args` | Calls the existing C routine for `op` (in `plan.c`), which loops over the batch. |
+| `Let` with `Index` | Fills the variable's array with 0, 1, 2, ..., starting again from 0 where a new segment begins. |
+| `Let` with `Size arr` | Fills the array with the array's length. |
+| `Let` with `Load arr i` | For each slot, copies `arr[i]`. |
+| `Check` | Scans the batch; at the first slot with `present` true and `ok` false, stops the run with the failure. |
+| `Nested` | Goes through the batch's slots in order. Collects the segments of the slots where `open` is true into batches for the body block (up to 4,096 slots each; a longer segment is split across batches). For each such batch, first copies down each variable of the enclosing block that the body uses (the body's free variables, 4.4), repeating a parent's word once per slot of its segment. Then runs the body's statements on the batch. |
+| `Finish` with `Reduce` or `Fold` | As the body's batches are processed, keeps the running state of each segment's total. When a segment ends, writes its total into the enclosing batch at the parent's slot. |
+| `Scan`, `ScanLeft` | Loops over each segment in the batch, writing the running value at each slot. If a segment continues into the next batch, keeps the running value for it. |
+| `Emit` with `Append` | Copies the batch's present slots to the end of the buffer. |
+| `Emit` with `Scatter` | Loops over the batch's present slots in order, updating the array. |
+| `Results` | Hands back the listed variables and buffers. |
 
-### LLVM: an emitter
+Because the rule for `Nested` is stated for "a block and the block inside it", it applies
+unchanged when the inside block itself contains a `Nested`. Depth 3 is the same rule
+applied three times.
 
-A block is a loop over vectors of 8 slots; a `V` is an SSA value of `<8 x i64>` or
-`<8 x i1>`. Lanes past a segment's end are masked by the loop itself.
+## 8. The LLVM backend
 
-| Constructor | The emitter writes |
+The LLVM backend generates machine code for a valid program. It is used when the JIT is
+on.
+
+Modern processors can apply one instruction to several values at once. The generated code
+processes 8 slots at a time; this document calls such a group of 8 a **vector**. A block
+becomes a machine loop that advances 8 slots per iteration, and each variable of the block
+becomes a vector register. When a segment's length is not a multiple of 8, the positions
+past its end are ignored.
+
+The backend is a function with one case per constructor of the IR. For each constructor,
+this is everything it generates:
+
+| IR construct | Code generated |
 | --- | --- |
-| `Let v (Op p as)` | `p`'s instructions |
-| `Let v Index` | the loop counter plus `<0, ..., 7>` |
-| a free variable `u` of a `Seg`'s `body` | under `PerParent`, lane `p` of `u` splatted; under `Across`, `u` |
-| `Load`, `Slice` | a masked gather; a load at the counter |
-| `Check` | `or`-reduce of `live & ~ok`, a branch to the failure exit |
-| `Scan`, `ScanLeft` | the order's code, the running value in a phi |
-| `Seg` with `PerParent` | for each lane `p` of the enclosing vector whose `open` is set: a loop of `len[p]` in vectors of 8 running `body`; each `Close`'s result inserted at lane `p` |
-| `Seg` with `Across` | a loop of step `k` while any lane has `k < len`: `body` with lane `p` live where `k < len[p]` and `open[p]`; each `Close` a vector accumulator |
-| `Seg` with `Adaptive t` | both, and a branch on the eight lengths' sum |
-| `Seg` with `Unrolled n` | `body` `n` times in the enclosing block, `Index` the constant |
-| `Reduce`, `Fold` | the order's state in registers (phis) |
-| `Emit (Append b)` | a compress-store and the cursor's advance |
-| `Emit (Scatter a f)` | a scalar loop over the vector's live lanes |
+| `Let` with `Prim op args` | The instruction for `op` on vectors. |
+| `Let` with `Index` | The loop counter plus the constants 0 to 7. |
+| `Let` with `Size arr` | The array's length, repeated 8 times. |
+| `Let` with `Load arr i` | A vector load of the 8 elements at the 8 indices. |
+| `Check` | Computes `present and not ok` for the 8 slots; if any is true, jumps to code that reports the failure. |
+| `Nested` | For each of the 8 slots of the enclosing vector in turn, if `open` is true for it: an inner machine loop over that slot's segment, 8 slots at a time, containing the code for the body. A variable of the enclosing block used in the body is that slot's word repeated 8 times. |
+| `Finish` with `Reduce` or `Fold` | Registers holding the total's running state during the inner loop. After the inner loop, the total is put into the enclosing vector at that slot's position. |
+| `Scan`, `ScanLeft` | A register holding the running value, updated in the loop. |
+| `Emit` with `Append` | Stores the vector's present slots at the buffer's end and advances the end. |
+| `Emit` with `Scatter` | A loop over the vector's 8 slots, updating the array for those present. |
+| `Results` | Returns the listed values. |
 
-The rule for `Seg` mentions only a block and the block inside it, so a loop inside a loop
-inside a loop is the same rule three times.
+As with the C backend, the rule for `Nested` refers only to a block and the block inside
+it, so it covers any depth.
 
-## Rewrites
+Neither backend inspects a program beyond the construct it is translating, with one
+exception: `Nested` asks for the body's free variables, which the tree library of 4.4 has
+already computed.
 
-Every optimization is a function `Program v -> Program v` with a condition under which
-`eval` gives the same result, to the bit. None is needed for a program to run. Most
-conditions are about free variables, which are on the terms; moving a statement out of a
-loop is moving its binder, and unrolling is substitution (`Index` by a literal) with the
-library's renaming, so a rewrite can't capture a variable or leave one dangling.
+## 9. Making it fast: functions from IR to IR
 
-| Rewrite | Condition |
+The code produced by section 8 is correct but not always the fastest possible. Each speed
+improvement is a Haskell function
+
+```haskell
+rewrite :: Program v -> Program v
+```
+
+that returns a program with the same meaning. This document calls such a function a
+**rewrite**. "The same meaning" is precise: `eval` (4.8) gives the same results, bit for
+bit, for every input. Each rewrite has a **condition**: a property of the program that
+must hold for the rewrite to preserve the meaning. If the condition does not hold, the
+rewrite returns the program unchanged.
+
+Rewrites run after lowering and before a backend. A program runs correctly with none of
+them applied.
+
+### 9.1 Rewrites that need nothing new in the IR
+
+**Remove unused statements.** A `Let` whose variable is never used is deleted. Condition:
+none. (A `Let` has no effects.)
+
+**Share repeated statements.** Two `Let`s in a block with the same expression become one.
+Condition: none.
+
+**Move a statement out of a loop.** A statement inside a `Nested` body that would compute
+the same thing for every slot of the segment is moved to the enclosing block, so it runs
+once per segment. Condition: the statement is a `Let` (other than `Index`) or a `Check`,
+and every variable it uses is a free variable of the body (4.4), meaning it was defined
+outside the loop.
+
+**Turn a Fold into a Reduce.** `Fold` must go left to right, one slot after another,
+which prevents processing 8 slots at once. `Reduce` allows it. If the combining function
+has the form `acc ⊕ g(x)`, the `Fold` is replaced by a `Reduce` with operation `⊕` over
+the values `g(x)`. Condition: `⊕` gives the same result in any order and grouping, which
+is true of integer addition (which wraps on overflow), `and`, `or`, `xor`, `min` and
+`max` on words. It is not true of `Float` addition, where rounding depends on the order.
+The same rewrite turns a `ScanLeft` into a `Scan`.
+
+**Unroll a short loop.** A `Nested` whose `len` is a small constant `k` is replaced by
+`k` copies of its body's statements placed directly in the enclosing block, with `Index`
+replaced by 0, 1, ..., `k - 1`, and its `Finish` replaced by `k` uses of the combining
+function. Condition: `len` is a `Lit`. This is what makes a small convolution (multiply 5
+neighboring elements by 5 weights and add) fast: after unrolling there is no inner loop,
+and the enclosing loop processes 8 output positions at a time.
+
+**Merge two loops.** Two `Nested` statements in the same block with the same `len` and
+`open` become one, with both bodies' statements. Condition: neither body uses a variable
+that the other's `Finish` defines.
+
+### 9.2 Rewrites that add a construct to the IR
+
+Two improvements cannot be expressed with the constructs of section 4. Each adds one
+constructor, and with it one row in each backend's table and one case in `eval`.
+
+**Read consecutive elements directly.** `Load arr i` with an arbitrary index `i` is slow
+in generated code. Very often the index is `base + Index`: consecutive elements. Add to
+`Exp`:
+
+```haskell
+  | LoadRun v (Atom v)   -- element (base + Index) of the array
+```
+
+The rewrite replaces `Load arr (base + Index)` by `LoadRun arr base`, and replaces the
+per-slot bounds `Check` by one `Check` in the enclosing block that the whole run `base ..
+base + len` is in bounds. Condition: `base` is a constant or a free variable of the
+body. Backend rows: C copies a run of the array; LLVM does an ordinary vector load.
+
+**Process 8 short segments together.** The rule for `Nested` in section 8 handles one
+parent slot at a time. When segments are shorter than 8, most of each vector is wasted.
+The alternative is to take 8 parents together and step through their segments in
+parallel: at step `k`, compute slot `k` of each of the 8 segments (for those that have a
+slot `k`). Add a field to `Nested`:
+
+```haskell
+  | Nested {len :: Atom v, open :: Atom v, body :: e, order :: Order}
+
+data Order
+  = OneParentAtATime          -- section 8's rule
+  | EightParentsTogether      -- the alternative just described
+  | Choose Int                -- for each group of 8 parents: together if their
+                              -- lengths add up to at most this number, else one at a time
+```
+
+Lowering always produces `OneParentAtATime`. The rewrite changes it. Condition: the body
+contains no `Emit` and no `Nested` (their slots would be visited in a different order,
+which matters for them). The LLVM backend gets a rule for each `Order`. The C backend
+ignores `Order`: its batches already contain many segments. `eval` ignores it too, because
+it does not change results.
+
+### 9.3 Writing results directly
+
+Section 6 says `into` appends to a buffer. Today the Loop API promises that a run reads
+all of its input arrays before writing any output, so that a program may write into an
+array it also reads. The simple way to honor that is for a buffer to be separate memory
+that is copied to the destination array when the run ends. The rewrite "write directly"
+makes the buffer be the destination array. Condition: the program contains no `Load` (or
+`LoadRun`) from that array, or only loads of positions that have not yet been written.
+This needs no new construct, only a flag on `InBuffer` saying which of the two it is.
+
+### 9.4 How today's special cases map onto these
+
+| Today | Becomes |
 | --- | --- |
-| **Dead code, common subexpressions** | always (statements are pure, or named by what they affect) |
-| **Checks hoisted**: a `Check` whose atoms don't vary in the segment moves to the enclosing block | its variables are free in the segment's body |
-| **Loads as slices**: `Load a (Index + c)` becomes `Slice a c`, its `Check` one check per segment | `c` is free in the segment's body, or a `Lit` |
-| **Fold to reduce**: `Fold` with step `acc ⊕ g(x)` becomes `Reduce ⊕` over `g(x)`, the identity where not live | `⊕` is associative and commutative on words (wrapping `+`, `and`, `or`, `xor`, `min`, `max`; not `Float.+`) |
-| **ScanLeft to scan** | the same |
-| **`Across`, `Adaptive`** | the body has no `Emit` and no `Seg`; its `Scan`s and `Close`s are per segment already |
-| **`Unrolled n`** | `len` is the literal `n`, small; `Fold` closes become `n` applications of `fn`, `Reduce` closes the order's tree for `n` |
-| **Writes in place**: a staged buffer writes its array directly | no `Load` or `Slice` of the array reads a place after it is written |
-| **Segments joined**: two `Seg`s over one space become one | neither reads the other's `closes` |
-| **Loop-invariant `Let`s hoisted** | its variables are free in the segment's body, and it isn't `Index` |
+| `Loop/Across.hs` (8 parents at once) | the `EightParentsTogether` rewrite |
+| "Strips" (rows of equal length processed together) | `Choose` |
+| The convolution runner; windows shorter than 8 | Unroll a short loop |
+| Counting and summing specially inside folds | Turn a Fold into a Reduce |
+| Reading an array "at an offset" without computing indices | `LoadRun` |
+| Writing results straight into the destination | Write directly |
+| `Loop/Fast.hs` | expected to be unnecessary; to be confirmed by measurement |
 
-Today's special machinery is these, applied: eight parents at once and strips are `Across`
-and `Adaptive`; the convolve runner and windows shorter than a vector are `Unrolled`; counts
-and sums peeled out of folds are fold-to-reduce; views of arrays are slices; retargeted
-writes are in place. A rewrite that needs a new constructor (a new `Form`, say) adds its row
-to both backend tables and its case to `eval`, or it doesn't compile.
+## 10. Why this has no gaps
 
-## Why there are no gaps
+A graph runs through the new path if lowering succeeds and the backend accepts the result.
 
-- **Lowering is total** on graphs whose lambdas plan and whose values are words: one
-  equation per operation, no conditions on arguments, and placement by the spaces'
-  equivalence, which every graph has.
-- **The backends are total** on well-formed programs: one row per constructor, each stated
-  for any block.
-- **Rewrites can't lose anything**: each returns a well-formed program with the same `eval`,
-  or leaves the program alone.
+- **Lowering succeeds** whenever the planner can plan every lambda in the graph and every
+  node's values are words. Section 6.3 has a rule for every operation, and no rule has a
+  precondition about its inputs.
+- **Lowering produces a valid program.** This is checked in tests by `validate`.
+- **Each backend accepts every valid program.** Each has a rule for every constructor,
+  stated for a block regardless of what encloses it.
+- **A rewrite cannot break anything.** It returns either a valid program with the same
+  meaning or its input.
 
-So a graph compiles exactly when each of its lambdas plans and its values are words,
-whatever the operations, their combination or the depth, with the JIT off or on. Adding an
-operation to the basis is one row of the lowering table; adding a constructor to the IR is
-a case of `eval`, `validate`, the `Align` instance and each backend, all checked by the
-compiler for exhaustiveness.
+Therefore: a graph falls back to the slow path only when one of its lambdas cannot be
+planned or one of its values is not made of words. Depth, the combination of operations,
+and whether the JIT is on do not enter into it.
 
-## Testing
+The Haskell compiler helps keep this true. `eval`, `validate`, and both backends are
+written as a `case` over the IR's constructors. Adding a constructor without handling it
+in all four is a compile error.
 
-- **`eval` against the reference** (`numeric-loops.u`): the random pipelines, lowered and
-  evaluated, at depths 1 to 4, with tuples and sums in every position.
-- **Each backend against `eval`** on the same programs, and on random well-formed programs
-  generated directly (which reach shapes the lowering doesn't produce).
-- **Each rewrite against `eval`**: `eval (r p) == eval p` on both sets, `validate (r p)`.
-- **Coverage, measured**: with `UNISON_LOOP_TRACE`, the only refusals in the transcripts
-  are lambdas that don't plan and values that aren't words. Any other is a bug.
-- **Speed**: `numeric-benchmarks.md` and the timings in loops-plan.md, before an engine goes.
+## 11. Testing
 
-## Phases
+The existing tests include a generator of random Loop graphs, which runs each graph both
+on the runtime and on the reference implementation (`docs/design/numeric-loops.u`, a plain
+Unison definition of every operation) and compares the results.
 
-Each behind a switch until it replaces what it covers; the old engines run until then.
+1. **Lowering and `eval` against the reference.** Lower each random graph and evaluate it
+   with `eval`; compare with the reference. The generator is extended to depth 4 and to
+   values of several words (pairs, `Optional`s) in every position.
+2. **Each backend against `eval`,** on the same programs.
+3. **Each rewrite against `eval`:** for a program `p` and rewrite `r`, `validate (r p)`
+   succeeds and `eval (r p)` equals `eval p`.
+4. **No unexplained fallbacks.** Running the test graphs with `UNISON_LOOP_TRACE` shows
+   the slow path used only for the two reasons in 6.5.
+5. **Speed.** The existing benchmarks (`numeric-benchmarks.md` and the timings in
+   loops-plan.md) are run before any engine is deleted.
 
-1. **`Program`, `validate`, `eval`, the lowering.** Done when the random pipelines agree
-   with the reference through `eval`, to depth 4. No speed yet, and nothing replaced: this
-   phase is the proof that the normal form and the lowering are complete.
-2. **The C interpreter.** Done when it agrees with `eval`, the transcripts give their
-   answers with the JIT off, and timings are no worse than `Blocks`' without any rewrite
-   that phase 4 lists as needed for them.
-3. **The LLVM emitter**, `PerParent` only. Done when it agrees with `eval`.
-4. **Rewrites**, one at a time, each with its test against `eval` and the benchmark it is
-   for: slices and hoisted checks, in place, fold to reduce, `Across` and `Adaptive`,
-   `Unrolled`.
-5. **Deletion** of `Blocks`, `Fuse`, `Nest`, `Across` and `Fast`.
+## 12. Order of work
 
-Kept as they are: the planner (`PrimArray/Lambda.hs`), whose steps become `Let`s; the
-kernels and the orders' code in `plan.c`; the reference and the generator; the shape cache,
-keyed by the program.
+Each step keeps everything working. The existing engines stay until step 5.
 
-## Risks and open questions
+1. **The IR types, `validate`, `eval`, and lowering.** Finished when test 1 of section 11
+   passes. Nothing is faster yet. This step establishes that the IR can express every
+   graph.
+2. **The C backend.** Finished when test 2 passes for it and the existing test transcripts
+   pass with the JIT off using it in place of `Blocks`.
+3. **The LLVM backend.** Finished when test 2 passes for it.
+4. **The rewrites of section 9,** one at a time, each with test 3 and the benchmark it is
+   meant to improve.
+5. **Delete** `Blocks`, `Fuse`, `Nest`, `Across` and `Fast`, once the benchmarks are no
+   worse.
 
-- **Speed of the tuned paths.** Each piece of tuning in today's engines has to reappear as
-  a rewrite, or be shown unnecessary. Phase 5 waits for the benchmarks.
-- **A parent's value used in a segment** is copied across the segment by the interpreter,
-  where `Blocks` sometimes shares; hoisting and slices should cover it, to be measured.
-- **Failures.** Today a failing block is rerun on the generic path for the exact failure and
-  writes. `Check` gives a failure directly; whether partial writes before a failure match
-  today's has to be pinned down in `eval` first.
-- **A per-node fallback** (one boxed node inside a compiled walk) is not in this design; a
-  graph with such a node is the generic path's, as now.
-- **Sums of more than six fields** at a result: `Result`'s shapes should lift the limit.
+Kept: the planner (its output format changes to IR statements), the C routines for
+primitive operations, the C code for reduce's and scan's orders, the reference
+implementation, the graph generator.
+
+## 13. Open questions
+
+- **Speed.** Today's engines contain tuning that section 9 may not fully cover. Step 5
+  waits on measurements.
+- **Failures and partial output.** If a run fails after some output has been written
+  directly (9.3), what is left in the destination array? `eval` must define this, and it
+  should match what happens today, which needs to be established first.
+- **Graphs with one unplannable lambda.** Today, and in this proposal, such a graph runs
+  entirely on the slow path. Running the rest of the graph fast and only that node slowly
+  is possible but not designed here.
