@@ -1045,7 +1045,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_FITS
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN
 };
 
 typedef struct irblock {
@@ -1811,28 +1811,28 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     b->isk[dst] = 0;
     return 1;
   }
-  case IR_FITS: {
-    // [op, len, dst, array, base, step, count]: whether the run is in
-    // bounds
+  case IR_WITHIN: {
+    // [op, len, dst, base, step, count, bound]: whether the numbers from
+    // the base by the step (an Int), so many of them, are all at least 0
+    // and below the bound
     int dst = (int)st[2];
-    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    uint64_t size = a[0] >> 2;
-    irw base = ir_atom(b, st + 4), step = ir_atom(b, st + 6), cnt = ir_atom(b, st + 8);
-#define IRFITS(i)                                                                                                     \
+    irw base = ir_atom(b, st + 3), step = ir_atom(b, st + 5), cnt = ir_atom(b, st + 7), bound = ir_atom(b, st + 9);
+#define IRWITHIN(i)                                                                                                   \
   ({                                                                                                                  \
-    uint64_t n_ = WAT(cnt, i), m_, l_;                                                                                \
-    !n_ || (!__builtin_mul_overflow(n_ - 1, WAT(step, i), &m_) && !__builtin_add_overflow(WAT(base, i), m_, &l_) &&   \
-            l_ < size);                                                                                               \
+    uint64_t n_ = WAT(cnt, i), b_ = WAT(base, i), m_ = WAT(bound, i);                                                 \
+    int64_t s_, e_;                                                                                                   \
+    !n_ || (b_ < m_ && n_ < (1ull << 62) && !__builtin_mul_overflow((int64_t)(n_ - 1), (int64_t)WAT(step, i), &s_) && \
+            !__builtin_add_overflow((int64_t)b_, s_, &e_) && e_ >= 0 && (uint64_t)e_ < m_);                           \
   })
-    if (base.k && step.k && cnt.k) { ir_const(b, dst, (uint64_t)IRFITS(0)); return 1; }
+    if (base.k && step.k && cnt.k && bound.k) { ir_const(b, dst, (uint64_t)IRWITHIN(0)); return 1; }
     uint64_t *d = ir_data(b, dst);
     for (int64_t i = 0; i < T; i += 64) {
       uint64_t bitsw = 0;
       int64_t lim = T - i < 64 ? T - i : 64;
-      for (int64_t j = 0; j < lim; j++) bitsw |= (uint64_t)IRFITS(i + j) << j;
+      for (int64_t j = 0; j < lim; j++) bitsw |= (uint64_t)IRWITHIN(i + j) << j;
       d[i / 64] = bitsw;
     }
-#undef IRFITS
+#undef IRWITHIN
     b->isk[dst] = 0;
     return 1;
   }

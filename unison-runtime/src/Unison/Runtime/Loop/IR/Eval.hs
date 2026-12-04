@@ -303,13 +303,14 @@ stmt ev env n = \case
             else case kind of
               Bits -> (\x -> if x then 1 else 0) <$> P.readBit arr j
               _ -> P.readWord arr j
-      Fits v base step len -> do
-        size <- P.size (arrayOf v)
+      Within base step len bound ->
         bools n \i -> do
           b <- wordAt (at base) i
           s <- wordAt (at step) i
           l <- wordAt (at len) i
-          pure (l == 0 || toInteger b + (toInteger l - 1) * toInteger s < toInteger size)
+          m <- wordAt (at bound) i
+          let end = toInteger b + (toInteger l - 1) * toInteger (fromIntegral s :: Int64)
+          pure (l == 0 || (b < m && l < 2 ^ (62 :: Int) && 0 <= end && end < toInteger m))
       -- (a slot that isn't present can hold any index: out of bounds, 0)
       Load v ix -> do
         let arr = arrayOf v

@@ -82,7 +82,7 @@ kernelable = \case
   Load {} -> False
   LoadRun {} -> False
   LoadStep {} -> False
-  Fits {} -> False
+  Within {} -> False
 
 -- | The kernel of some 'Let's in order (each: its type, its expression,
 -- the variable it defines), given the type of each variable they read
@@ -366,6 +366,9 @@ data TotalKind = KReduce | KFold | KScan | KScanLeft
 data Item
   = ILet Ty (Exp V) V
   | ICheck (Atom V) (Atom V)
+  | -- | a store (never a stage's: it waits with the others so that what
+    -- it stores can be worked out with what comes after it)
+    IEmit (Sink V) [Atom V] (Atom V)
 
 -- | How an input reaches a stage's function.
 data Mode
@@ -401,11 +404,30 @@ type G = State (Int, [String], [String])
 -- its start in its segment, its count and its segment's length are.
 -- @arrs@: where each of 'kArrays' is (its header, then its words). It
 -- gives 1 if a plan's step or a check failed.
-stage :: (V -> Ty) -> [V] -> (V -> Bool) -> [Item] -> TotalKind -> Total V -> Maybe Kernel
-stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
+--
+-- Several totals of one kind, over the same slots, are one stage: their
+-- accumulators' words side by side, each word by its own total's
+-- function, in one loop.
+stage :: (V -> Ty) -> [V] -> (V -> Bool) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
+stage tyOf imports wordArray items kind totals
   | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of MSlot -> 0; MRun -> 1; MSeg -> 2 | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
+    lams = concatMap combine totals
+    zs = concatMap initial totals
+    xs = concatMap inputs totals
+    caps = concatMap captured totals
+    pres = case totals of
+      t : _ -> present t
+      [] -> LitB False
+    -- each total: where its words start among the accumulators' and among
+    -- the elements', and how many it has of each
+    parts =
+      [ (t, ao, length (initial t), xo, length (inputs t))
+      | (t, ao, xo) <- zip3 totals (scanl (+) 0 (map (length . initial) totals)) (scanl (+) 0 (map (length . inputs) totals))
+      ]
+    -- (the total that gives the accumulators' word g)
+    partOf g = head ([p | p@(_, ao, kp, _, _) <- parts, g >= ao, g < ao + kp] ++ take 1 parts)
     lets = [(t, e, v) | ILet t e v <- items]
     arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
@@ -417,6 +439,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
       ILet _ (LoadStep a b st) _ -> wordArray a && ofSegment b && ofSegment st
       ILet _ e _ -> kernelable e
       ICheck _ _ -> True
+      IEmit {} -> False
     ofSegment = \case
       Var v -> v `elem` imports || v `elem` runVars
       Lit _ -> True
@@ -424,6 +447,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
     itemAtoms = \case
       ILet _ e _ -> expAtoms e
       ICheck p ok -> [p, ok]
+      IEmit _ ws p -> ws ++ [p]
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
@@ -441,7 +465,9 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
         && all (\l -> isJust (lamPassthrough l) || (piFusable (lamInfo l) && not (planBits (lamPlan l)))) lams
         && length lams == k
         && k >= 1
-        && (serial || (pres == LitB True && nx == k))
+        && not (null totals)
+        && all (\t -> present t == pres) totals
+        && (serial || (pres == LitB True && all (\(_, _, kp, _, nxp) -> kp == nxp) parts))
         && all (\case LitB _ -> False; _ -> True) (zs ++ caps ++ xs)
         && all (\v -> tyOf v == TWord) runVars
     defined = [v | (_, _, v) <- lets]
@@ -464,7 +490,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
       [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft)), fromIntegral (length ins)]
         ++ concat [[tyCode t, case m of MSlot -> 0; MSeg -> 1; MRun -> 2] | (_, t, m) <- ins]
         ++ [fromIntegral (length items)]
-        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b | it <- items]
+        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit {} -> [3] | it <- items]
         ++ [fromIntegral k]
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
@@ -473,6 +499,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
         ++ atomKey pres
         ++ [fromIntegral (length caps)]
         ++ concatMap atomKey caps
+        ++ concat [[fromIntegral kp, fromIntegral nxp, fromIntegral (length (captured t))] | (t, _, kp, _, nxp) <- parts]
     atomKey = \case
       Var v
         | Just i <- inIx v -> [0, fromIntegral i]
@@ -500,7 +527,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
     v8 = "<8 x i64>"
     text sym =
       T.pack . unlines $
-        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)", "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)"]]))
+        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
           ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg, ptr %arrs) {", "entry:"]
           ++ reverse allocas
@@ -690,18 +717,22 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
         pure (v, (w, wv))
       let runS = Map.fromList [(v, w) | (v, (w, _)) <- runc]
           runV = Map.fromList [(v, w) | (v, (_, w)) <- runc]
-          capsOf vec = map (atomN vec (if vec then runV else runS)) caps
+          capsOf vec t = map (atomN vec (if vec then runV else runS)) (captured t)
           zS = map (atomN False runS) zs
           -- the function of two values (their words): the result's words,
           -- and whether a step failed
           comb vec a b = do
             let wt = if vec then v8 else "i64"
                 rt = "{ " ++ wt ++ ", i1 }"
-            rs <- forM (zip [0 :: Int ..] lams) \(g, lam) -> case lamPassthrough lam of
-              Just p -> pure ((a ++ b) !! p, Nothing)
+            rs <- forM (zip [0 :: Int ..] lams) \(g, lam) -> do
+             -- (its own total's words of the two values)
+             let (t, ao, kp, xo, nxp) = partOf g
+                 own = take kp (drop ao a) ++ (if serial then take nxp (drop xo b) else take kp (drop ao b))
+             case lamPassthrough lam of
+              Just p -> pure (own !! p, Nothing)
               Nothing -> do
                 let np = piPlan (lamInfo lam)
-                    args = planFit np (if vec then "zeroinitializer" else "0") (capsOf vec ++ a ++ b)
+                    args = planFit np (if vec then "zeroinitializer" else "0") (capsOf vec t ++ own)
                 c <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %kt" ++ show g ++ ")")
                 f <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 1")
                 r <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 0")
@@ -766,13 +797,22 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
           let ai = arrIx a
               env = Map.union segS runS
               sv = atomN False env sa
-          (off, o1) <- wrapping "umul" from sv
-          (at0, o2) <- wrapping "uadd" (atomN False env b) off
+              bs = atomN False env b
+              -- (a place: at least 0 and below the size, as Ints, which a
+              -- sum of something below the size and a product that didn't
+              -- wrap is right for)
+              outside x = do
+                lo <- def ("icmp slt i64 " ++ x ++ ", 0")
+                hi <- def ("icmp sge i64 " ++ x ++ ", %asz" ++ ai)
+                def ("or i1 " ++ lo ++ ", " ++ hi)
+          o0 <- def ("icmp uge i64 " ++ bs ++ ", %asz" ++ ai)
+          (off, o1) <- wrapping "smul" from sv
+          at0 <- def ("add i64 " ++ bs ++ ", " ++ off)
+          o2 <- outside at0
           nm1 <- def ("sub i64 " ++ n ++ ", 1")
-          (len', o3) <- wrapping "umul" nm1 sv
-          (lastI, o4) <- wrapping "uadd" at0 len'
-          o5 <- def ("icmp uge i64 " ++ lastI ++ ", %asz" ++ ai)
-          bad <- foldM (\x y -> def ("or i1 " ++ x ++ ", " ++ y)) o1 [o2, o3, o4, o5]
+          (len', o3) <- wrapping "smul" nm1 sv
+          o4 <- def ("add i64 " ++ at0 ++ ", " ++ len') >>= outside
+          bad <- foldM (\x y -> def ("or i1 " ++ x ++ ", " ++ y)) o0 [o1, o2, o3, o4]
           some <- def ("icmp ne i64 " ++ n ++ ", 0")
           def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf
           at1 <- def ("add i64 " ++ at0 ++ ", 1")
@@ -845,6 +885,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                         [0 .. 7 :: Int]
                     else one (atomN vec env ix)
                 pure (Map.insert v r env)
+              IEmit {} -> pure env
               ILet ty e v -> (\r -> Map.insert v r env) <$> expG sym vec env j ty e
             elems vec pos = (\env -> (map (atomN vec env) xs, atomN vec env pres)) <$> element vec pos
             at i = def ("add i64 " ++ t ++ ", " ++ i)
@@ -938,12 +979,14 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
             cbr one' lOne lSingle
             start lOne
             nm1 <- def ("sub i64 " ++ n ++ ", 1")
-            (len', o1) <- wrapping "umul" nm1 s0
+            (len', o1) <- wrapping "smul" nm1 s0
             lastV <- splat "i64" len' >>= \lv -> def ("add " ++ v8 ++ " " ++ bv ++ ", " ++ lv)
-            w1 <- def ("icmp ult " ++ v8 ++ " " ++ lastV ++ ", " ++ bv)
             szv <- splat "i64" ("%asz" ++ arrIx a)
-            w2 <- def ("icmp uge " ++ v8 ++ " " ++ lastV ++ ", " ++ szv)
-            anyBad <- def ("or <8 x i1> " ++ w1 ++ ", " ++ w2) >>= anyOf
+            w0 <- def ("icmp uge " ++ v8 ++ " " ++ bv ++ ", " ++ szv)
+            w1 <- def ("icmp slt " ++ v8 ++ " " ++ lastV ++ ", zeroinitializer")
+            w2 <- def ("icmp sge " ++ v8 ++ " " ++ lastV ++ ", " ++ szv)
+            w01 <- def ("or <8 x i1> " ++ w0 ++ ", " ++ w1)
+            anyBad <- def ("or <8 x i1> " ++ w01 ++ ", " ++ w2) >>= anyOf
             bad <- def ("or i1 " ++ anyBad ++ ", " ++ o1)
             some <- def ("icmp ne i64 " ++ n ++ ", 0")
             def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf

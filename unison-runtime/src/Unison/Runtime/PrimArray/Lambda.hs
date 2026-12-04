@@ -52,8 +52,8 @@ module Unison.Runtime.PrimArray.Lambda
     lamConstPart,
     planFit,
     lamSum2Parts,
-    lamSplitAdd,
-    lamSplitMulAdd,
+    lamAffine,
+    Affine (..),
     lamAddConstParts,
     encodeLam,
     planIR,
@@ -1128,99 +1128,121 @@ lamSum2Parts (Lam (Plan ss r TWord) _ ws _) = do
   Just c
 lamSum2Parts _ = Nothing
 
--- | For a lambda that gives its argument of this index (the captured
--- values aside) plus something that doesn't read that argument: the
--- lambda of the something, without the argument. Nothing if it isn't of
--- that form, or a step of the something can fail.
-lamSplitAdd :: Int -> Lam -> IO (Maybe Lam)
-lamSplitAdd at (Lam (Plan ss (OStep j) TWord) _ ws _)
-  | Just add <- binZipP <$> binary "Nat.+",
-    not (null ss),
-    j == length ss - 1,
-    Step (Op2 _ z _) [a, b] <- last ss,
-    z == add,
-    Just o <- other a b,
-    all (\(Step _ os) -> not (any me os)) (init ss) = do
-      let re = \case
-            OArg i | i > nc + at -> OArg (i - 1)
-            x -> x
-          p = Plan [Step op (map re os) | Step op os <- init ss] (re o) TWord
-      if planFails p
-        then pure Nothing
-        else do
-          prog <- encodeProg p
-          pure (Just (Lam p prog ws (planInfo p)))
-  where
-    nc = length ws
-    me = \case
-      OArg i -> i == nc + at
-      _ -> False
-    other a b
-      | me a, not (me b) = Just b
-      | me b, not (me a) = Just a
-      | otherwise = Nothing
-lamSplitAdd _ _ = pure Nothing
+-- | A number, or a lambda that gives one.
+type Fixed = Either Word64 Lam
 
--- | For a lambda that gives its argument of this index (the captured
--- values aside) times something fixed, plus something that doesn't read
--- that argument (or plus nothing): the lambda of what is added, without
--- the argument (Nothing: it is 0), and the multiplier: a number, or which
--- of the lambda's arguments (the captured values counted first). Nothing
--- if it isn't of that form, or a step of what is added can fail.
-lamSplitMulAdd :: Int -> Lam -> IO (Maybe (Maybe Lam, Either Word64 Int))
-lamSplitMulAdd at (Lam (Plan ss (OStep j) TWord) _ ws _)
-  | n >= 1,
-    j == n - 1,
-    n == 1,
-    Step op [a, b] <- last ss,
-    mul op,
-    Just k <- times a b =
-      pure (Just (Nothing, k))
-  | n >= 2,
-    j == n - 1,
-    Just add <- binZipP <$> binary "Nat.+",
-    Step (Op2 _ z _) [a, b] <- last ss,
-    z == add,
-    Step op [x, y] <- ss !! (n - 2),
-    mul op,
-    Just k <- times x y,
-    Just o <- added a b,
-    all (\(Step _ os) -> not (any me os)) (take (n - 2) ss) = do
-      let re = \case
-            OArg i | i > nc + at -> OArg (i - 1)
-            v -> v
-          p = Plan [Step o' (map re os) | Step o' os <- take (n - 2) ss] (re o) TWord
-      if planFails p
-        then pure Nothing
-        else do
-          prog <- encodeProg p
-          pure (Just (Just (Lam p prog ws (planInfo p)), k))
+-- | What 'lamAffine' finds of a lambda of words, for one of its
+-- arguments: the lambda gives the argument times 'affStep' plus
+-- 'affBase', as words (so a step of -1 is the word of all ones), where
+-- neither reads the argument (each a number, or a lambda of the other
+-- arguments), provided each of 'affGuards' (a step and a base of the same
+-- kind) stays at least 0 and below 2^62 for every value the argument
+-- takes: they are the operands of the lambda's @Nat.drop@s and their
+-- differences, which are then never below 0, so that dropping is
+-- subtracting.
+data Affine = Affine {affStep :: Fixed, affBase :: Fixed, affGuards :: [(Fixed, Fixed)]}
+
+-- | Whether a lambda is affine in its argument of this index (the
+-- captured values aside): made of that argument, numbers and the other
+-- arguments by sums, differences, and products with something that
+-- doesn't read it. Nothing if it isn't, or what is left can fail.
+lamAffine :: Int -> Lam -> IO (Maybe Affine)
+lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
+  Just (new, syms, guards) | Just (A k r) <- sym new syms res -> do
+    fk <- fixed new k
+    fr <- fixed new r
+    gs <- mapM (\(gk, gr) -> (\x y -> (,) <$> x <*> y) <$> fixed new gk <*> fixed new gr) guards
+    pure (Affine <$> fk <*> fr <*> sequence gs)
+  _ -> pure Nothing
   where
-    n = length ss
     nc = length ws
-    mul op = fst (stepOp op) == "mul_u64"
-    me = \case
-      OArg i -> i == nc + at
-      _ -> False
-    fixed = \case
-      OConst c -> Just (Left c)
-      OArg i | i /= nc + at -> Just (Right i)
+    re i = if i > nc + at then i - 1 else i
+    -- an operand as a value: fixed, or the argument times one fixed
+    -- thing plus another (operands of the steps built so far)
+    sym _ syms = \case
+      OArg i
+        | i == nc + at -> Just (A (OConst 1) (OConst 0))
+        | otherwise -> Just (F (OArg (re i)))
+      OConst c -> Just (F (OConst c))
+      OStep j | j < length syms -> Just (syms !! j)
       _ -> Nothing
-    times x y
-      | me x = fixed y
-      | me y = fixed x
-      | otherwise = Nothing
-    product' = \case
-      OStep i -> i == n - 2
-      _ -> False
-    early = \case
-      OStep i -> i < n - 2
-      v -> not (me v)
-    added a b
-      | product' a, early b = Just b
-      | product' b, early a = Just a
-      | otherwise = Nothing
-lamSplitMulAdd _ _ = pure Nothing
+    opOf' name = (\b -> Op2 (binForm b) (binZipP b) (binKMapP b)) <$> binary name
+    -- an operation on fixed things: worked out if they are numbers, else a
+    -- step
+    emit new name x y = case (name, x, y) of
+      (Plus, OConst a, OConst b) -> Just (new, OConst (a + b))
+      (Minus, OConst a, OConst b) -> Just (new, OConst (a - b))
+      (Times, OConst a, OConst b) -> Just (new, OConst (a * b))
+      (Plus, OConst 0, _) -> Just (new, y)
+      (Plus, _, OConst 0) -> Just (new, x)
+      (Minus, _, OConst 0) -> Just (new, x)
+      (Times, OConst 1, _) -> Just (new, y)
+      (Times, _, OConst 1) -> Just (new, x)
+      (Times, OConst 0, _) -> Just (new, OConst 0)
+      (Times, _, OConst 0) -> Just (new, OConst 0)
+      _ -> do
+        op <- opOf' (case name of Plus -> "Nat.+"; Minus -> "Nat.sub"; Times -> "Nat.*")
+        Just (new ++ [Step op [x, y]], OStep (length new))
+    go new syms guards = \case
+      [] -> Just (new, syms, guards)
+      Step op os : rest -> do
+        vs <- traverse (sym new syms) os
+        case vs of
+          _ | all isF vs -> go (new ++ [Step op [o | F o <- vs]]) (syms ++ [F (OStep (length new))]) guards rest
+          [x, y] -> case fst (stepOp op) of
+            "add_u64" -> do
+              (n1, k) <- emit new Plus (kOf x) (kOf y)
+              (n2, r) <- emit n1 Plus (rOf x) (rOf y)
+              go n2 (syms ++ [A k r]) guards rest
+            "sub_u64" -> do
+              (n1, k) <- emit new Minus (kOf x) (kOf y)
+              (n2, r) <- emit n1 Minus (rOf x) (rOf y)
+              go n2 (syms ++ [A k r]) guards rest
+            "drop_u64" -> do
+              (n1, k) <- emit new Minus (kOf x) (kOf y)
+              (n2, r) <- emit n1 Minus (rOf x) (rOf y)
+              go n2 (syms ++ [A k r]) (guards ++ [(kOf x, rOf x), (kOf y, rOf y), (k, r)]) rest
+            "mul_u64" | isF x || isF y -> do
+              let (f, a) = if isF x then (rOf x, y) else (rOf y, x)
+              (n1, k) <- emit new Times (kOf a) f
+              (n2, r) <- emit n1 Times (rOf a) f
+              go n2 (syms ++ [A k r]) guards rest
+            _ -> Nothing
+          _ -> Nothing
+    isF = \case
+      F _ -> True
+      A _ _ -> False
+    kOf = \case
+      F _ -> OConst 0
+      A k _ -> k
+    rOf = \case
+      F o -> o
+      A _ r -> r
+    -- a fixed operand as a number, or as the lambda of the steps it needs
+    fixed new = \case
+      OConst c -> pure (Just (Left c))
+      o -> do
+        let need = reach o
+            reach = \case
+              OStep j -> j : concat [reach x | let Step _ xs = new !! j, x <- xs]
+              _ -> []
+            kept = [j | j <- [0 .. length new - 1], j `elem` need]
+            ren = \case
+              OStep j -> OStep (length (takeWhile (/= j) kept))
+              x -> x
+            p = Plan [Step op (map ren xs) | j <- kept, let Step op xs = new !! j] (ren o) TWord
+        if planFails p
+          then pure Nothing
+          else do
+            prog <- encodeProg p
+            pure (Just (Right (Lam p prog ws (planInfo p))))
+lamAffine _ _ = pure Nothing
+
+-- | A value in 'lamAffine': fixed, or the argument times the first plus
+-- the second.
+data Sym = F Opnd | A Opnd Opnd
+
+data Arith = Plus | Minus | Times
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded

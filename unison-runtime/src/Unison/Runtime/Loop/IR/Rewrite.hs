@@ -16,6 +16,7 @@ module Unison.Runtime.Loop.IR.Rewrite
   )
 where
 
+import Control.Monad (forM)
 import Data.IORef
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -24,7 +25,7 @@ import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSplitAdd, lamSplitMulAdd, lamSum2Parts, planFails)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, Affine (..), lamAffine, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -112,7 +113,7 @@ runs supply = \case
     pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
       -- the run's base, its array's size, and that base + length fits
-      hoisted (arr, base, bv, extra, step) = do
+      hoisted (arr, base, bv, extra, step, guards) = do
         (sumS0, b) <- sumOf supply base 0
         let sumS = extra ++ sumS0
         -- (the body names the base by one variable)
@@ -120,16 +121,21 @@ runs supply = \case
               Var v | v == bv -> []
               _ | length base == 1 -> []
               _ -> [(Let TWord (Add b (Lit 0)), [bv])]
+        -- (what the index's own form needs: 'lamAffine')
+        within <- concat <$> forM guards \(gk, gr) -> do
+          (s0, ok) <- letS supply TBool (Within gr gk len (Lit (2 ^ (62 :: Int))))
+          pure [s0, (Check open ok, [])]
         if step == Lit 1
           then do
             (s1, sz) <- letS supply TWord (Size arr)
             (s2, end) <- letS supply TWord (Add len b)
             (s3, bad) <- letS supply TBool (Lt sz end)
             (s4, ok) <- letS supply TBool (Not bad)
-            pure (sumS ++ named ++ [s1, s2, s3, s4, (Check open ok, [])])
+            pure (sumS ++ named ++ within ++ [s1, s2, s3, s4, (Check open ok, [])])
           else do
-            (s1, ok) <- letS supply TBool (Fits arr b step len)
-            pure (sumS ++ named ++ [s1, (Check open ok, [])])
+            (s1, sz) <- letS supply TWord (Size arr)
+            (s2, ok) <- letS supply TBool (Within b step len sz)
+            pure (sumS ++ named ++ within ++ [s1, s2, (Check open ok, [])])
   Then' s vs rest -> Then' s vs <$> runs supply rest
   End' e -> pure (End' e)
   where
@@ -143,14 +149,14 @@ runs supply = \case
               | Just (Lt ix (Var nv)) <- Map.lookup okv defs,
                 Just (Size arr) <- Map.lookup nv defs ->
                   baseOf defs local ix >>= \case
-                    Just (base, extra, step) -> do
+                    Just (base, extra, step, guards) -> do
                       bv <- fresh supply
-                      modifyIORef' found (++ [(arr, ix, base, bv, extra, step)])
+                      modifyIORef' found (++ [(arr, ix, base, bv, extra, step, guards)])
                       go defs local rest
                     Nothing -> Then' s [] <$> go defs local rest
             Then' (Let TWord (Load arr ix)) [v] rest -> do
               fs <- readIORef found
-              case [(base, bv, step) | (a, i, base, bv, _, step) <- fs, a == arr, i == ix] of
+              case [(base, bv, step) | (a, i, base, bv, _, step, _) <- fs, a == arr, i == ix] of
                 (base, bv, step) : _ ->
                   let at = case base of
                         [a] -> a
@@ -169,7 +175,7 @@ runs supply = \case
             End' e -> pure (End' e)
       body' <- go Map.empty Set.empty body
       fs <- readIORef found
-      pure (body', [(arr, base, bv, extra, step) | (arr, _, base, bv, extra, step) <- fs])
+      pure (body', [(arr, base, bv, extra, step, guards) | (arr, _, base, bv, extra, step, guards) <- fs])
     isIndex defs = \case
       Var j | Just Index <- Map.lookup j defs -> True
       _ -> False
@@ -181,7 +187,7 @@ runs supply = \case
     -- first arguments
     -- (with statements for the enclosing block that the base needs)
     baseOf defs local = \case
-      ix | isIndex defs ix -> pure (Just ([Lit 0], [], Lit 1))
+      ix | isIndex defs ix -> pure (Just ([Lit 0], [], Lit 1, []))
       Var iv -> case Map.lookup iv defs of
         Just (Apply lam as) ->
           let (caps, args) = splitAt (length (lamCaps lam)) as
@@ -189,34 +195,28 @@ runs supply = \case
            in if not (all (outer local) caps)
                 then pure Nothing
                 else case args of
-                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, [], Lit 1))
-                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1))
-                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1))
-                  -- the slot's number plus a function of the enclosing
-                  -- block's values: the function, there
+                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, [], Lit 1, []))
+                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1, []))
+                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1, []))
+                  -- affine in the slot's number, the rest of the
+                  -- enclosing block: a run by steps, from a base, each
+                  -- worked out there
                   _ | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
                       all (outer local) [a | (i, a) <- zip [0 :: Int ..] args, i /= at] ->
-                        lamSplitAdd at lam >>= \case
-                          Just lam' -> do
-                            (s, b) <- letS supply TWord (Apply lam' (caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]))
-                            pure (Just ([b], [s], Lit 1))
-                          -- or the slot's number times something of the
-                          -- enclosing block, plus such a function: a run
-                          -- by steps
-                          Nothing ->
-                            lamSplitMulAdd at lam >>= \case
-                              Just (added, k) -> do
-                                let step = case k of
-                                      Left c -> Lit c
-                                      Right i
-                                        | i < length caps -> caps !! i
-                                        | otherwise -> args !! (i - length caps)
-                                case added of
-                                  Nothing -> pure (Just ([Lit 0], [], step))
-                                  Just lam' -> do
-                                    (s, b) <- letS supply TWord (Apply lam' (caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]))
-                                    pure (Just ([b], [s], step))
-                              Nothing -> pure Nothing
+                        lamAffine at lam >>= \case
+                          Just (Affine k r guards) -> do
+                            let others = caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]
+                                fixed = \case
+                                  Left c -> pure ([], Lit c)
+                                  Right lam' -> (\(st, v) -> ([st], v)) <$> letS supply TWord (Apply lam' others)
+                            (s1, step) <- fixed k
+                            (s2, b) <- fixed r
+                            gs <- forM guards \(gk, gr) -> do
+                              (g1, ka) <- fixed gk
+                              (g2, ra) <- fixed gr
+                              pure (g1 ++ g2, (ka, ra))
+                            pure (Just ([b], s1 ++ s2 ++ concatMap fst gs, step, map snd gs))
+                          Nothing -> pure Nothing
                   _ -> pure Nothing
         _ -> pure Nothing
       _ -> pure Nothing
@@ -613,10 +613,11 @@ storeLoops = \case
 -- the array has room and each run starts at the offset or after it (so
 -- no read sees a written place). The block, and the loop's length. (That
 -- nothing can abandon the run afterwards is the caller's to check:
--- 'abandons'.)
-directStore :: V -> V -> Atom V -> Block -> IO (Maybe (Block, Atom V))
-directStore buf arr off blk = do
-  supply <- newIORef (0x10000000 :: Word64)
+-- 'abandons'.) The first argument numbers the stores of one program.
+directStore :: Int -> V -> V -> Atom V -> Block -> IO (Maybe (Block, Atom V))
+directStore nth buf arr off blk = do
+  -- (the names of each store's checks are its own)
+  supply <- newIORef (0x10000000 + 0x10000 * fromIntegral nth :: Word64)
   case top blk of
     Just (before, len, body', vs, rest) | reads blk == length (runsIn body') -> do
       (s1, sz) <- letS supply TWord (Size arr)

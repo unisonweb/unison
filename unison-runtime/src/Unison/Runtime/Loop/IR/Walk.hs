@@ -175,9 +175,9 @@ walkWith whole scalarOf sinks =
       -- read
       let allWrites = not (null sinks) && and [case (nodeOp sk, so) of (Write {}, OutStore _ _) -> True; _ -> False | (sk, so) <- zip sinks outs'] && length sts == length sinks
           words1 = and [k /= Bits | (_, _, arr) <- sts, Just (InArray k) <- [lookup arr (inputs' prog1)]]
-          storeAll = foldM (\acc (buf, off, arr) -> case acc of
+          storeAll = foldM (\acc (nth, (buf, off, arr)) -> case acc of
               Nothing -> pure Nothing
-              Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore buf arr off blk) (Just (blk1, [])) sts
+              Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore nth buf arr off blk) (Just (blk1, [])) (zip [0 ..] sts)
       direct <-
         if rewriting && allWrites && words1 && not (abandons blk1)
           then
