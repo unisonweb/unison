@@ -217,6 +217,7 @@ stmt ev env n = \case
   Cut _ _ -> pure []
   Leave _ -> pure []
   Piece _ _ -> pure []
+  Note _ -> pure []
   Emit sink ws p -> do
     cols <- mapM (wordsOf n . at) ws
     case sink of

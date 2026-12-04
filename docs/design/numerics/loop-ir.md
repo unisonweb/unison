@@ -32,8 +32,14 @@ construct, speed from rewrites), but these details changed while building it:
   that only compute (in the code: a *kernel*), and a total together with the statements
   that only it reads (a *stage*), which handles every piece of every segment of the batch
   in numeric.md's orders. The interpreter still makes the batches and stores into
-  buffers. Which statements go into which function is decided where a program is encoded
-  for the interpreter, not by a rewrite of the IR as this document has it.
+  buffers. Which statements go into which function is a rewrite of the IR (`IR/Pieces.hs`,
+  9.5), as this document has it.
+- *Statements that mean nothing* (9.5). Four statements define nothing and change no
+  result; each is how one rewrite tells a later one, or a backend, what it found: `Cut`
+  (from the lowering of `takeThrough`: after this count isn't 0, this Boolean is false),
+  `Leave` (the loop may leave the rest of a segment), `Piece` (the next so many
+  statements are one kernel or one stage) and `Note` (what a backend that runs a batch at
+  a time can skip). The evaluator ignores all four.
 - *Extra expressions.* `LoadRun arr base` (the element at `base` plus the slot's number,
   for a run whose bounds were checked once outside the loop), `LoadStep arr base step`
   (the element at `base` plus the slot's number times `step`), `Fits` (whether such a run
@@ -799,6 +805,47 @@ contains no `Emit` and no `Nested` (their slots would be visited in a different 
 which matters for them). The LLVM backend gets a rule for each `Order`. The C backend
 ignores `Order`: its batches already contain many segments. `eval` ignores it too, because
 it does not change results.
+
+### 9.5 The last rewrites: what a backend is told (built)
+
+The backends decide nothing. What they would have to work out about a program is worked
+out by rewrites and written into the program as statements that mean nothing, which a
+backend follows. In the order they run:
+
+1. **`leaves`** (`IR/Rewrite.hs`). The lowering of `takeThrough` leaves a `Cut count
+   kept`: after `count` isn't 0, `kept` is false at every slot. Where every store, inner
+   loop and fold of the block is only of slots where `kept` (or an `And` with it) is
+   true, the `Cut` becomes `Leave count`: the loop may leave the rest of the segment. Any
+   other `Cut` is removed. (A reduce has its starting value at a slot that isn't kept,
+   which isn't nothing, so a block that ends in one doesn't leave.)
+2. **`pieces`** (`IR/Pieces.hs`), only where there is a compiler. It reorders the
+   statements of each loop's block (every statement stays after what it reads, and the
+   stores stay in order) and puts a `Piece kind n` before each group of `n` statements
+   that compiled code can take together: `OfLets` (a kernel: `Let`s that only compute,
+   one function over a batch), `OfRunning` (a stage: the statements only a `Scan` or
+   `ScanLeft` reads, then the total, one loop over a segment), `OfCloses is` (a stage:
+   the statements that only the closes at places `is` of the block's `Finish` read; the
+   closes of one kind are one stage). A stage is made only if the LLVM backend can
+   compile it, which it says without compiling.
+3. **`resolve`** (`IR/C.hs`), each time an instance of the program is made for the
+   interpreter. Code is compiled in the background, so a piece's code may not be ready:
+   then its `Piece` is dropped, and its statements run as they are. What is left is a
+   program in which every `Piece` has code.
+4. **`notes`** (`IR/Notes.hs`), on that program. `Note (Straight v)`, before a `StoreAt`
+   of `v`: what defines `v` (a function's result, a kernel's, a running total's) can
+   write the array itself, so no column is filled and then copied. `Note NoColumns`, at
+   the start of a block: every variable of the block is the enclosing block's, a run of
+   an array, or written straight to an array or to the enclosing block, so a batch that
+   is one piece of a segment needs no column and can be of any length. `Note AnyOrder`,
+   at the start of a block: it stores nothing and has no loop in it, so its segments can
+   be taken in any order (the interpreter takes eight columns of equal short segments at
+   a time).
+
+The encoder then writes the program out as words: a statement its kind and parts, a
+`Piece` a call of its code, a `Leave` and a note of a store a flag of the statement, a
+note of a block a flag in the block's header. What the interpreter still decides is what
+depends on a run's numbers, which a rewrite can't see: how many segments fit a batch, and
+that segments of one length that is a small number are taken in strips.
 
 ### 9.3 Writing results directly
 

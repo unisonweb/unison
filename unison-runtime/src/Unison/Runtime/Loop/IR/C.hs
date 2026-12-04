@@ -7,10 +7,13 @@
 -- reads, and runs of it.
 --
 -- A variable becomes a slot of its block, an atom two words, a statement
--- its kind, its length and its parts in order. Nothing is decided here:
--- the statements after a 'Piece' ("Unison.Runtime.Loop.IR.Pieces") are a
--- call of their compiled code ("Unison.Runtime.Loop.IR.Kernel") where that
--- is ready, and themselves until it is.
+-- its kind, its length and its parts in order. Nothing is decided here.
+-- An instance of a program is made in three steps: each 'Piece'
+-- ("Unison.Runtime.Loop.IR.Pieces") whose compiled code
+-- ("Unison.Runtime.Loop.IR.Kernel") isn't ready is dropped, leaving its
+-- statements as they are ('resolve'); what the interpreter can skip is
+-- noted ("Unison.Runtime.Loop.IR.Notes"); and the program is written out
+-- as words, a piece as a call of its code, a note as a flag.
 --
 -- A program is compiled once and run many times: a run gives it its
 -- parameters (the run's words) and its arrays.
@@ -26,6 +29,7 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Control.Monad (forM, when)
+import Data.Bits ((.|.))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
@@ -44,6 +48,7 @@ import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR.Values (refuse)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Eval (BufOut (..), Output (..))
+import Unison.Runtime.Loop.IR.Notes (notes)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
@@ -198,6 +203,9 @@ data Enc = Enc
     eEncoded :: IORef [Encoded],
     eConsts :: IORef [ForeignPtr Word64],
     eWaiting :: IORef [[Int64]],
+    -- | the compiled code of the program's pieces, in the order they are
+    -- written out
+    eCodes :: IORef [Code],
     eParams :: [V],
     eArrays :: Map.Map V Int,
     -- | the arrays of words
@@ -205,9 +213,16 @@ data Enc = Enc
     eBufs :: Map.Map V Int
   }
 
+-- | A piece's compiled code (each function as a word).
+data Code
+  = -- | a kernel, for a batch that is one piece of a segment (the
+    -- enclosing block's variables one value each) and for any batch
+    CKernel Kernel Int64 Int64
+  | CStage Kernel Int64
+
 -- | The interpreter's state for the program, with the program's words.
 instantiate :: Program -> IO Instance
-instantiate (Program ins blk) = do
+instantiate (Program ins blk0) = do
   let bufVars = [(v, k) | (v, InBuffer k) <- ins]
   enc <-
     Enc
@@ -218,10 +233,13 @@ instantiate (Program ins blk) = do
       <*> newIORef []
       <*> newIORef []
       <*> newIORef []
+      <*> newIORef []
       <*> pure [v | (v, InWord) <- ins]
       <*> pure (Map.fromList (zip [v | (v, InArray _) <- ins] [0 ..]))
       <*> pure (Set.fromList [v | (v, InArray kd) <- ins, kd /= Bits])
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
+  ready <- resolve enc (Program ins blk0)
+  let Program _ blk = notes ready
   block enc 0 Map.empty Map.empty blk
   blocks <- Map.elems <$> readIORef (eBlocks enc)
   fns <- reverse <$> readIORef (eFns enc)
@@ -248,6 +266,97 @@ instantiate (Program ins blk) = do
   h <- withForeignPtr prog \p -> pokeArray p ws >> c_new p (fromIntegral (length ws))
   Instance h prog <$> readIORef (eEncoded enc) <*> readIORef (eConsts enc) <*> readIORef (eWaiting enc)
 
+-- | The compiled code of a kernel or a stage, if it is ready; else it is
+-- noted as waited for (the instance is dropped once it is ready).
+request :: Enc -> String -> Kernel -> IO (Maybe Int64)
+request enc what kk = do
+  r <- fusedLoop (kKey kk) (kText kk)
+  when traceKernels (hPutStrLn stderr ("loop ir: " ++ what ++ ", " ++ maybe "not compiled" (const "compiled") r))
+  case r of
+    Just f -> pure (Just (fromIntegral (ptrToIntPtr (castFunPtrToPtr f))))
+    Nothing -> do
+      waiting <- fusedPending (kKey kk)
+      when waiting (modifyIORef' (eWaiting enc) (kKey kk :))
+      pure Nothing
+
+-- | So many statements of a block, and the rest of it.
+split :: Int -> Block -> ([(Stmt V Block, [V])], Block)
+split n b = case b of
+  _ | n <= 0 -> ([], b)
+  Then' s vs rest -> let (ss, r) = split (n - 1) rest in ((s, vs) : ss, r)
+  End' _ -> error "Loop.IR.C: a piece past the end of its block"
+
+-- | The program with only the pieces whose compiled code is ready (the
+-- code kept, in order): the statements of the others are as they were,
+-- with no 'Piece' before them.
+resolve :: Enc -> Program -> IO Program
+resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
+  where
+    inputs = Set.fromList (Map.keys (eArrays enc) ++ Map.keys (eBufs enc))
+    typed tys s vs = case (s, vs) of
+      (Let t _, [v]) -> Map.insert v t tys
+      _ -> foldr (\v -> Map.insert v TWord) tys vs
+    tyIn tys v = Map.findWithDefault TWord v tys
+    outer tys = \case
+      Then' s vs rest -> do
+        s' <- within tys s
+        Then' s' vs <$> outer (typed tys s vs) rest
+      End' e -> pure (End' e)
+    within tys = \case
+      Nested l o body -> Nested l o <$> inner tys body
+      s -> pure s
+    item = \case
+      (Let t e, [v]) -> ILet t e v
+      (Check p ok, _) -> ICheck p ok
+      (Emit sink ws p, _) -> IEmit sink ws p
+      _ -> error "Loop.IR.C: not a statement of a piece"
+    closesOf = \case
+      Then' _ _ rest -> closesOf rest
+      End' (Finish cs) -> cs
+      End' (Results _) -> []
+    inner outerTys blk = go tys0 blk
+      where
+        imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
+        tys0 = Map.fromList [(v, Map.findWithDefault TWord v outerTys) | v <- imported]
+        staged what tys items kind ts0 =
+          case stage (tyIn tys) imported (`Set.member` eWordArrays enc) items kind ts0 of
+            Nothing -> pure Nothing
+            Just kk -> fmap (CStage kk) <$> request enc (what ++ " with " ++ show (length items) ++ " statements") kk
+        go tys = \case
+          Then' (Piece kind n) _ more -> do
+            let (ss, rest) = split n more
+                -- (with the piece's own Lets)
+                tys' = foldl (\m (s, vs) -> typed m s vs) tys ss
+            code <- case kind of
+              OfLets -> do
+                -- (a kernel gives the variables that are read after it)
+                let lets = [(t, e, v) | (Let t e, [v]) <- ss]
+                    used = ABTN.freeVars rest
+                    make = kernel (tyIn tys) lets [v | (_, _, v) <- lets, Set.member v used]
+                    what = "a kernel of " ++ show (length lets) ++ " statements"
+                f1 <- request enc what (make imported)
+                f0 <- request enc what (make [])
+                pure (CKernel (make []) <$> f1 <*> f0)
+              OfRunning -> case reverse ss of
+                (Scan t, _) : before -> staged (show KScan) tys' (map item (reverse before)) KScan [t]
+                (ScanLeft t, _) : before -> staged (show KScanLeft) tys' (map item (reverse before)) KScanLeft [t]
+                _ -> error "Loop.IR.C: a running total's piece with no total"
+              OfCloses is ->
+                let totals = [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- closesOf rest]
+                 in case [totals !! i | i <- is] of
+                      mine@((k, _) : _) ->
+                        staged (if length is == 1 then show k else show k ++ " of " ++ show (length is)) tys' (map item ss) k (map snd mine)
+                      [] -> error "Loop.IR.C: a piece of no close"
+            case code of
+              Just c -> do
+                modifyIORef' (eCodes enc) (++ [c])
+                Then' (Piece kind n) [] . flip (foldr (\(s, vs) r -> Then' s vs r)) ss <$> go tys' rest
+              Nothing -> flip (foldr (\(s, vs) r -> Then' s vs r)) ss <$> go tys' rest
+          Then' s vs rest -> do
+            s' <- within tys s
+            Then' s' vs <$> go (typed tys s vs) rest
+          End' e -> pure (End' e)
+
 -- | A block's words, at its number: its slots (the program's own block:
 -- the run's words first; a loop's body: the enclosing block's variables
 -- that it or a block inside it reads; then the variables it defines),
@@ -264,6 +373,10 @@ block enc num outer outerTys blk = do
   -- the closes of the block's Finish that a stage works out, each with
   -- the stage's state if it is the stage's only one
   closed <- newIORef (Map.empty :: Map.Map Int (Maybe Int64))
+  -- the block's notes: 1 for no columns, 2 for any order; the variables
+  -- written straight to their arrays
+  flags <- newIORef (0 :: Int64)
+  straight <- newIORef Set.empty
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -344,13 +457,24 @@ block enc num outer outerTys blk = do
         -- where the count isn't 0
         Leave c -> (\ws -> sized 27 (ws ++ [1])) <$> atom c
         Piece {} -> error "Loop.IR.C: a piece inside a piece"
+        Note NoColumns -> [] <$ modifyIORef' flags (.|. 1)
+        Note AnyOrder -> [] <$ modifyIORef' flags (.|. 2)
+        Note (Straight v) -> [] <$ modifyIORef' straight (Set.insert v)
         Emit sink ws p -> do
           ws' <- atoms ws
           p' <- atom p
           case sink of
             Store v -> pure (sized 17 ([0, buffer v, fromIntegral (length ws)] ++ ws' ++ p'))
             Append v -> pure (sized 17 ([1, buffer v, fromIntegral (length ws)] ++ ws' ++ p'))
-            StoreAt v off -> (\o -> sized 22 ([array v] ++ o ++ ws' ++ p')) <$> atom off
+            -- (the last word: whether what defines the value writes
+            -- the array itself)
+            StoreAt v off -> do
+              o <- atom off
+              direct <- readIORef straight
+              let flag = case ws of
+                    [Var w] | Set.member w direct -> 1
+                    _ -> 0
+              pure (sized 22 ([array v] ++ o ++ ws' ++ p' ++ [flag]))
       running op t vs = do
         st <- state
         -- [state, fn, k, outs, zs, nx, xs, present, ncaps, caps]
@@ -364,18 +488,11 @@ block enc num outer outerTys blk = do
       two op a b = (\ws d -> sized op (d : ws)) <$> atoms [a, b]
       array v = maybe (error "Loop.IR.C: not an array") fromIntegral (Map.lookup v (eArrays enc))
       buffer v = maybe (error "Loop.IR.C: not a buffer") fromIntegral (Map.lookup v (eBufs enc))
-      fptr f = fromIntegral (ptrToIntPtr (castFunPtrToPtr f)) :: Int64
-      -- compiled code for a key, if it is ready (else the instance is
-      -- dropped once it is)
-      request what kk = do
-        r <- fusedLoop (kKey kk) (kText kk)
-        when traceKernels (hPutStrLn stderr ("loop ir: " ++ what ++ ", " ++ maybe "not compiled" (const "compiled") r))
-        case r of
-          Just f -> pure (Just f)
-          Nothing -> do
-            waiting <- fusedPending (kKey kk)
-            when waiting (modifyIORef' (eWaiting enc) (kKey kk :))
-            pure Nothing
+      -- the next piece's code
+      code =
+        atomicModifyIORef' (eCodes enc) \case
+          c : rest -> (rest, c)
+          [] -> error "Loop.IR.C: a piece with no code"
       numbers kk = do
         consts <- mallocForeignPtrArray (max 1 (length (kConsts kk)))
         withForeignPtr consts \q -> pokeArray q (kConsts kk)
@@ -390,92 +507,45 @@ block enc num outer outerTys blk = do
       native kk f st stWords okind off outs = do
         consts <- numbers kk
         insW <- forM (zip (kIns kk) (kModes kk)) \((v, t), m) -> (\sl -> [sl, if t == TBool then 1 else 0, fromIntegral m]) <$> slot v
-        pure (sized 24 ([fptr f, consts, st, stWords, okind, off, fromIntegral (length insW)] ++ concat insW ++ outs ++ (fromIntegral (length (kArrays kk)) : map array (kArrays kk))))
-      -- the compiled stage of some statements and the totals that read
-      -- them, if there is one and it is ready
-      staged what items kind ts0 = do
-        ts <- readIORef tys
-        -- (the statements' Lets have no slots yet)
-        let ts' = foldr (\it m -> case it of ILet ty _ v -> Map.insert v ty m; _ -> m) ts items
-        case stage (\v -> Map.findWithDefault TWord v ts') imported (`Set.member` eWordArrays enc) items kind ts0 of
-          Nothing -> pure Nothing
-          Just kk -> fmap (kk,) <$> request (what ++ " with " ++ show (length items) ++ " statements") kk
-      item = \case
-        (Let t e, [v]) -> ILet t e v
-        (Check p ok, _) -> ICheck p ok
-        (Emit sink ws p, _) -> IEmit sink ws p
-        _ -> error "Loop.IR.C: not a statement of a piece"
-      -- so many statements, and the rest of the block
-      split :: Int -> Block -> ([(Stmt V Block, [V])], Block)
-      split n b = case b of
-        _ | n <= 0 -> ([], b)
-        Then' s vs rest -> let (ss, r) = split (n - 1) rest in ((s, vs) : ss, r)
-        End' _ -> error "Loop.IR.C: a piece past the end of its block"
-      asTheyAre ss = concat <$> mapM (uncurry stmt) ss
+        pure (sized 24 ([f, consts, st, stWords, okind, off, fromIntegral (length insW)] ++ concat insW ++ outs ++ (fromIntegral (length (kArrays kk)) : map array (kArrays kk))))
       closesOf = \case
         Then' _ _ rest -> closesOf rest
         End' (Finish cs) -> cs
         End' (Results _) -> []
-      -- The block's statements in order. A piece ("IR.Pieces") is a call
-      -- of its compiled code where that is ready, else its statements as
-      -- they are.
+      -- The block's statements in order: a piece ("IR.Pieces"; here its
+      -- code is ready) is a call of its code.
       go = \case
         Then' (Piece kind n) _ more -> do
           let (ss, rest) = split n more
-          ws <- case kind of
-            -- (a kernel gives the variables that are read after it)
-            OfLets -> kernelOf [(t, e, v) | (Let t e, [v]) <- ss] (ABTN.freeVars rest)
-            OfRunning -> case reverse ss of
-              (s, vs) : before
-                | Just (k, t) <- (case s of Scan t' -> Just (KScan, t'); ScanLeft t' -> Just (KScanLeft, t'); _ -> Nothing) ->
-                    staged (show k) (map item (reverse before)) k [t] >>= \case
-                      Just (kk, f) -> do
-                        st <- state
-                        mapM_ (define TWord) vs
-                        outs <- mapM slot vs
-                        native kk f st (fromIntegral (length vs)) 0 0 (fromIntegral (length outs) : outs)
-                      Nothing -> asTheyAre ss
-              _ -> error "Loop.IR.C: a running total's piece with no total"
-            OfCloses is -> do
-              let totals = [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- closesOf rest]
-                  offs = scanl (+) 0 [length (initial t) | (_, t) <- totals]
-              case [(totals !! i, offs !! i) | i <- is] of
-                mine@(((k, _), off) : _) -> do
-                  let ts0 = [t | ((_, t), _) <- mine]
-                      words' = fromIntegral (sum [length (initial t) | t <- ts0])
-                      what = if length is == 1 then show k else show k ++ " of " ++ show (length is)
-                  staged what (map item ss) k ts0 >>= \case
-                    Just (kk, f) -> do
-                      st <- state
-                      -- (one close: its state is the stage's)
-                      modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
-                      native kk f st (if k == KReduce then 8 * words' else words') 1 (fromIntegral off) [words']
-                    Nothing -> asTheyAre ss
-                [] -> error "Loop.IR.C: a piece of no close"
+          ws <-
+            code >>= \c -> case (kind, c, reverse ss) of
+              (OfLets, CKernel kn g1 g0, _) -> do
+                consts <- numbers kn
+                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
+                outsW <- forM (kOuts kn) \(v, t) -> do
+                  define t v
+                  (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
+                pure (sized 23 ([g1, g0, consts, fromIntegral (length insW)] ++ concat insW ++ [fromIntegral (length outsW)] ++ concat outsW))
+              (OfRunning, CStage kk f, (_, vs) : _) -> do
+                st <- state
+                mapM_ (define TWord) vs
+                outs <- mapM slot vs
+                native kk f st (fromIntegral (length vs)) 0 0 (fromIntegral (length outs) : outs)
+              (OfCloses is@(first : _), CStage kk f, _) -> do
+                let cs = closesOf rest
+                    sizes = [length (initial (case c' of Reduce t -> t; Fold t -> t)) | c' <- cs]
+                    words' = fromIntegral (sum [sizes !! i | i <- is])
+                    reduces = case cs !! first of
+                      Reduce _ -> True
+                      Fold _ -> False
+                st <- state
+                -- (one close: its state is the stage's)
+                modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
+                native kk f st (if reduces then 8 * words' else words') 1 (fromIntegral (sum (take first sizes))) [words']
+              _ -> error "Loop.IR.C: a piece and its code don't match"
           (ws ++) <$> go rest
         Then' s vs rest -> (++) <$> stmt s vs <*> go rest
         blk' -> ending blk'
-      kernelOf lets used = do
-        ts <- readIORef tys
-        let outs = [v | (_, _, v) <- lets, Set.member v used]
-            -- two of them: the enclosing block's variables one value
-            -- each (a batch that is one piece of one segment), or
-            -- anything a column
-            make single = kernel (\v -> Map.findWithDefault TWord v ts) lets outs single
-            kn = make []
-            kn1 = make imported
-            asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) lets
-        f1 <- request ("a kernel of " ++ show (length lets) ++ " statements") kn1
-        f0 <- request ("a kernel of " ++ show (length lets) ++ " statements") kn
-        case (,) <$> f1 <*> f0 of
-          Just (g1, g0) -> do
-            consts <- numbers kn
-            insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
-            outsW <- forM (kOuts kn) \(v, t) -> do
-              define t v
-              (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
-            pure (sized 23 ([fptr g1, fptr g0, consts, fromIntegral (length insW)] ++ concat insW ++ [fromIntegral (length outsW)] ++ concat outsW))
-          Nothing -> asLets
       ending = \case
         Then' {} -> error "Loop.IR.C: not an ending"
         End' (Finish cs) -> do
@@ -507,7 +577,8 @@ block enc num outer outerTys blk = do
         | num == 0 = []
         | otherwise = concat [[fromIntegral (Map.findWithDefault 0 v outer), fromIntegral s] | (v, s) <- zip imported [0 :: Int ..]]
   when (num /= 0 && any (\v -> Map.notMember v outer) imported) (error "Loop.IR.C: a variable of no enclosing block")
-  modifyIORef' (eBlocks enc) (Map.insert num ([fromIntegral (Map.size m), fromIntegral (length imports `div` 2), fromIntegral n] ++ types ++ imports ++ body))
+  fl <- readIORef flags
+  modifyIORef' (eBlocks enc) (Map.insert num ([fromIntegral (Map.size m), fromIntegral (length imports `div` 2), fromIntegral n, fl] ++ types ++ imports ++ body))
   where
     ptr :: Ptr a -> Int64
     ptr = fromIntegral . ptrToIntPtr

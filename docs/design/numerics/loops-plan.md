@@ -1483,11 +1483,17 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     whether `Bytes` is read directly.
   - *A loop with no length under each slot of another* (an unfold per row). `Loop.nats`
     (above) is one segment under the scalar.
-- **Where it is less clean than the design.** Which statements go into a kernel or a
-  stage is decided where a program is encoded for the interpreter (`IR/C.hs`), and the
-  interpreter decides for itself that a block keeps no column, that a store can go
-  straight to its array, and that segments go in strips. The design has every such
-  decision as a rewrite of the IR, with the backends mechanical.
+- **The backends decide nothing** (2026-12-04; [loop-ir.md](loop-ir.md) 9.5). What was
+  decided where a program was encoded for the interpreter, and by the interpreter when it
+  loaded one, is now four rewrites that write what they find into the program as
+  statements that mean nothing: `leaves` (a `Cut` becomes a `Leave` where the loop can
+  end at it), `pieces` (a `Piece` before each kernel and stage), `resolve` (the pieces
+  whose code isn't compiled yet are dropped) and `notes` (a store that what defines its
+  value writes itself, a block that needs no column, a block whose segments can go in
+  any order). `IR/C.hs` lost its grouping (it follows the pieces), and `plan.c` lost its
+  analyses of a loaded program (it reads flags). What the interpreter still decides
+  depends on a run's numbers: how many segments fit a batch, and strips for segments of
+  one small length. No benchmark row moved by more than 8%.
 - **Decisions made on the way** (each differs from [loop-ir.md](loop-ir.md), which lists
   them at its top): an expression applies a planned lambda's plan rather than a primitive;
   a failed check abandons the run and the generic path redoes it; `into` stores at a

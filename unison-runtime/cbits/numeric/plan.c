@@ -1053,17 +1053,17 @@ typedef struct irblock {
   const int64_t *types, *imports, *stmts;
   uint8_t **col;     // a slot's array (its header word, then the batch), made when first written
   uint8_t **view;    // or, for this batch, memory of a run's array that the slot stands for
-  // the stores into an array whose value an Apply of this block computes:
-  // the Apply can write the array itself
+  // the stores into an array whose value is written there by what works
+  // it out (an Apply, a kernel, a running total): the program says which
   const int64_t **direct;
   int ndirect;
   // whether the block keeps no column when its batch is one piece of a
   // segment: every variable is the enclosing block's, a run of an array,
-  // or written straight to an array or to the enclosing block. Such a
-  // batch can be longer than IRB slots
+  // or written straight to an array or to the enclosing block (the
+  // program says so). Such a batch can be longer than IRB slots
   int stream;
   // whether its batches can be run in any order: it stores nothing and
-  // has no loop in it
+  // has no loop in it (the program says so)
   int pure;
   // set by a cut whose count isn't 0 at the end of a batch that is one
   // piece of a segment: the loop goes on from the next segment
@@ -1265,92 +1265,6 @@ static int ir_ztree(irblock *b, int sidx, const tlam *T, const uint64_t *z, uint
 
 static int ir_block(irrun *R, irblock *b);
 static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget);
-
-// Whether the block stores the slot's value of every slot into an array,
-// at a place that is one value for the segment: what works the value out
-// writes the array itself, for a batch that is one piece.
-static int ir_direct(irblock *b, int64_t s) {
-  for (int d = 0; d < b->ndirect; d++) {
-    const int64_t *sa = b->direct[d];
-    if (sa[6] == s && sa[7] == 2 && sa[8] == 1 && (sa[3] == 1 || (sa[3] == 0 && sa[4] < b->nimports))) return 1;
-  }
-  return 0;
-}
-
-// Whether a block keeps no column for a batch that is one piece of a
-// segment (irblock.stream), from its statements.
-static int ir_streams(irblock *b) {
-#define IR_DIRECT(s) ir_direct(b, (s))
-  uint8_t run[b->nslots + 1];
-  memset(run, 0, sizeof run);
-#define IR_FROM(s) ((s) < b->nimports || run[s])
-  for (const int64_t *st = b->stmts;; st += st[1]) {
-    switch (st[0]) {
-    case IR_LOADRUN:
-      run[st[2]] = 1;
-      break;
-    case IR_KERNEL:
-    case IR_NATIVE: {
-      int kernel = st[0] == IR_KERNEL;
-      int nin = (int)st[kernel ? 5 : 8];
-      const int64_t *in = st + (kernel ? 6 : 9), *out = in + 3 * nin;
-      for (int i = 0; i < nin; i++)
-        if (!IR_FROM(in[3 * i])) return 0;
-      // (a compiled total's results for the enclosing block are its)
-      if (!kernel && st[6]) break;
-      for (int64_t o = 0; o < out[0]; o++) {
-        if (kernel && out[2 + 2 * o]) return 0;
-        if (!IR_DIRECT(kernel ? out[1 + 2 * o] : out[1 + o])) return 0;
-      }
-      break;
-    }
-    case IR_STOREAT: {
-      int found = 0;
-      for (int d = 0; d < b->ndirect; d++)
-        if (b->direct[d] == st) found = 1;
-      if (!found) return 0;
-      break;
-    }
-    case IR_APPLY: {
-      // a plan that writes an array itself
-      for (int64_t i = 0; i < st[4]; i++)
-        if (st[5 + 2 * i] == 0 && !IR_FROM(st[6 + 2 * i])) return 0;
-      if (!IR_DIRECT(st[2])) return 0;
-      break;
-    }
-    case IR_SCAN:
-    case IR_SCANLEFT: {
-      // of one word, of every slot, written to an array itself
-      int k = (int)st[4];
-      const int64_t *zs = st + 5 + k, *xs = zs + 2 * k + 1, *present = xs + 2 * zs[2 * k];
-      if (k != 1 || !(present[0] == 2 && present[1] == 1) || !IR_DIRECT(st[5])) return 0;
-      // (a value that is one for the batch would be copied out to a column)
-      for (int64_t i = 0; i < zs[2 * k]; i++)
-        if (xs[2 * i] != 0 || !run[xs[2 * i + 1]]) return 0;
-      break;
-    }
-    case IR_FINISH: {
-      // each close is done by compiled code, or reads every slot as it is
-      const int64_t *c = st + 3;
-      for (int64_t ci = 0; ci < st[2]; ci++) {
-        int k = (int)c[3];
-        const int64_t *zs = c + 4, *xs = zs + 2 * k + 1, *present = xs + 2 * zs[2 * k];
-        if (c[0] != 2) {
-          if (!(present[0] == 2 && present[1] == 1)) return 0;
-          for (int64_t i = 0; i < zs[2 * k]; i++)
-            if (xs[2 * i] != 0 || !run[xs[2 * i + 1]]) return 0;
-        }
-        c = present + 3 + 2 * present[2];
-      }
-      return 1;
-    }
-    default:
-      return 0;
-    }
-  }
-#undef IR_FROM
-#undef IR_DIRECT
-}
 
 // Whether the block can take so many slots of the enclosing slot q's
 // segment, from start, as one batch: each of its runs is of words and in
@@ -2537,52 +2451,22 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->nslots = (int)d[0];
     b->nimports = (int)d[1];
     b->nstates = (int)d[2];
-    b->types = d + 3;
+    b->types = d + 4;
     b->imports = b->types + b->nslots;
     b->stmts = b->imports + 2 * b->nimports;
     b->col = calloc((size_t)b->nslots + 1, sizeof(uint8_t *));
     b->view = calloc((size_t)b->nslots + 1, sizeof(uint8_t *));
-    // the stores into an array (of a literal offset, a slot's value, every
-    // slot) whose value an Apply of the block gives as words
-    b->direct = calloc(16, sizeof(int64_t *));
-    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
-      if (st[0] != IR_STOREAT || st[5] != 0 || b->ndirect == 16) continue;
-      for (const int64_t *ap = b->stmts; ap != st; ap += ap[1]) {
-        if (ap[0] == IR_KERNEL) {
-          // (a kernel's output of words)
-          const int64_t *ko = ap + 6 + 3 * ap[5];
-          int found = 0;
-          for (int64_t o = 0; o < ko[0]; o++)
-            if (ko[1 + 2 * o] == st[6] && !ko[2 + 2 * o]) found = 1;
-          if (found) {
-            b->direct[b->ndirect++] = st;
-            break;
-          }
-          continue;
-        }
-        if (ap[0] == IR_NATIVE && !ap[6]) {
-          // (a compiled scan's column)
-          const int64_t *no = ap + 9 + 3 * ap[8];
-          int found = 0;
-          for (int64_t o = 0; o < no[0]; o++)
-            if (no[1 + o] == st[6]) found = 1;
-          if (found) {
-            b->direct[b->ndirect++] = st;
-            break;
-          }
-          continue;
-        }
-        if ((ap[0] == IR_APPLY && ap[2] == st[6] && !(R->prog + R->prog[5] + 3 * ap[3])[2]) ||
-            ((ap[0] == IR_SCAN || ap[0] == IR_SCANLEFT) && ap[4] == 1 && ap[5] == st[6])) {
-          b->direct[b->ndirect++] = st;
-          break;
-          }
-      }
-    }
-    b->stream = i > 0 && ir_streams(b);
-    b->pure = 1;
+    // the stores into an array whose value is written there by what
+    // works it out (the program says which: their last word)
+    int nd = 0;
     for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
-      if (st[0] == IR_EMIT || st[0] == IR_STOREAT || st[0] == IR_NESTED) b->pure = 0;
+      if (st[0] == IR_STOREAT && st[st[1] - 1]) nd++;
+    b->direct = calloc((size_t)nd + 1, sizeof(int64_t *));
+    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
+      if (st[0] == IR_STOREAT && st[st[1] - 1]) b->direct[b->ndirect++] = st;
+    // (the program's notes of the block)
+    b->stream = i > 0 && (d[3] & 1);
+    b->pure = (d[3] & 2) != 0;
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->lazy = calloc((size_t)b->nslots + 1, sizeof(int));
     b->kv = calloc((size_t)b->nslots + 1, 8);

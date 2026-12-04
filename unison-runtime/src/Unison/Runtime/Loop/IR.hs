@@ -24,6 +24,7 @@ module Unison.Runtime.Loop.IR
     Total (..),
     Stmt (..),
     Piece (..),
+    Note (..),
     Sink (..),
     Close (..),
     Ending (..),
@@ -179,7 +180,27 @@ data Stmt v e
     -- there is some (the last rewrite: "IR.Pieces"). Without the code
     -- they are run as they are.
     Piece Piece Int
+  | -- | Defines nothing, and means nothing: something a rewrite found
+    -- that a backend can use ("IR.Notes").
+    Note (Note v)
   deriving (Functor)
+
+-- | What a rewrite found of the block a 'Note' is in.
+data Note v
+  = -- | Every variable of the block is the enclosing block's, a run of
+    -- an array, or is written straight to an array or to the enclosing
+    -- block. A backend that keeps a column of a batch for each variable
+    -- needs none, for a batch that is one piece of a segment, and such a
+    -- batch can be of any length.
+    NoColumns
+  | -- | The block stores nothing and has no loop in it: its segments can
+    -- be worked out in any order, so several at once.
+    AnyOrder
+  | -- | The variable is stored into an array by a 'StoreAt' of the block,
+    -- and what defines it (a function's result, a kernel's, a running
+    -- total's) can write it there as it works it out.
+    Straight v
+  deriving (Eq, Functor, Foldable, Traversable)
 
 -- | What the statements after a 'Piece' are.
 data Piece
@@ -241,6 +262,7 @@ instance Bifunctor Stmt where
     Cut c k -> Cut (fmap f c) (fmap f k)
     Leave c -> Leave (fmap f c)
     Piece k n -> Piece k n
+    Note n -> Note (fmap f n)
 
 instance Bifoldable Stmt where
   bifoldMap f g = \case
@@ -253,6 +275,7 @@ instance Bifoldable Stmt where
     Cut c k -> foldMap f c <> foldMap f k
     Leave c -> foldMap f c
     Piece _ _ -> mempty
+    Note n -> foldMap f n
 
 instance Bifunctor BlockF where
   bimap f g = \case
@@ -276,6 +299,7 @@ defines = \case
   Cut {} -> 0
   Leave {} -> 0
   Piece {} -> 0
+  Note {} -> 0
   where
     closesOf = \case
       Then' _ _ rest -> closesOf rest
@@ -297,6 +321,7 @@ stmtAtoms = \case
   Cut c k -> [c, k]
   Leave c -> [c]
   Piece _ _ -> []
+  Note _ -> []
   where
     totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
     expAtoms = \case
@@ -333,6 +358,7 @@ mapAtoms f = \case
   Cut c k -> Cut (f c) (f k)
   Leave c -> Leave (f c)
   Piece k n -> Piece k n
+  Note n -> Note n
   where
     expr = \case
       Apply l as -> Apply l (map f as)
@@ -411,6 +437,7 @@ pretty (Program ins blk) =
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Cut c k -> [ind d ("cut after " ++ atom c ++ " keeps " ++ atom k)]
       Leave c -> [ind d ("leave after " ++ atom c)]
+      Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
       Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is)))]
     close = \case
       Reduce t -> "reduce " ++ total t

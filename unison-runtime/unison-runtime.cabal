@@ -195,6 +195,7 @@ library core
       Unison.Runtime.Loop.IR.Eval
       Unison.Runtime.Loop.IR.Kernel
       Unison.Runtime.Loop.IR.Lower
+      Unison.Runtime.Loop.IR.Notes
       Unison.Runtime.Loop.IR.Pieces
       Unison.Runtime.Loop.IR.Rewrite
       Unison.Runtime.Loop.IR.Survey

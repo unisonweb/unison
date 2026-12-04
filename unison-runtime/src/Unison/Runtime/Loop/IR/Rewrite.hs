@@ -619,6 +619,7 @@ abandons = go False
       Cut {} -> False
       Leave {} -> False
       Piece {} -> False
+      Note {} -> False
     checked t = any (planFails . lamPlan) (combine t)
 
 -- * Stores into the array itself
