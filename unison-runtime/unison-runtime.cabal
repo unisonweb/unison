@@ -194,6 +194,10 @@ library core
       Unison.Runtime.Loop.Fast
       Unison.Runtime.Loop.Fuse
       Unison.Runtime.Loop.Graph
+      Unison.Runtime.Loop.IR
+      Unison.Runtime.Loop.IR.Eval
+      Unison.Runtime.Loop.IR.Lower
+      Unison.Runtime.Loop.IR.Walk
       Unison.Runtime.Loop.Nest
       Unison.Runtime.Loop.Shape
       Unison.Runtime.Machine

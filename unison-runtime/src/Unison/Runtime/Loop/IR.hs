@@ -1,0 +1,307 @@
+{-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE PatternSynonyms #-}
+
+-- | The one intermediate representation of loops
+-- (docs/design/numerics/loop-ir.md): a typed loop nest that every graph of
+-- loops is lowered to ("Unison.Runtime.Loop.IR.Lower"), that an evaluator
+-- defines the meaning of ("Unison.Runtime.Loop.IR.Eval"), and that each
+-- backend translates one construct at a time.
+--
+-- A *block* is statements and then an ending. It runs once for each slot
+-- of the loop it is the body of (the program's own block: once). A
+-- *variable* is a value of the block that defines it: one word, or one
+-- Boolean, for each slot. A statement that defines variables is followed
+-- by the rest of its block under a binder for each (an abstract binding
+-- tree: "Unison.ABT.Normalized", as the runtime's ANF is).
+--
+-- A gap is not a notion of the IR: whether a slot holds a value is a
+-- Boolean variable like any other, named where it matters.
+module Unison.Runtime.Loop.IR
+  ( V,
+    Ty (..),
+    Atom (..),
+    Exp (..),
+    Total (..),
+    Stmt (..),
+    Sink (..),
+    Close (..),
+    Ending (..),
+    BlockF (..),
+    Block,
+    InputTy (..),
+    Program (..),
+    defines,
+    pattern Then',
+    pattern End',
+    stmtAtoms,
+    pretty,
+  )
+where
+
+import Data.Bifoldable (Bifoldable (..))
+import Data.Bifunctor (Bifunctor (..))
+import Data.List (intercalate)
+import Data.Word (Word64)
+import Unison.ABT.Normalized qualified as ABTN
+import Unison.Runtime.PrimArray (Kind)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), planBits)
+import Unison.Symbol (Symbol (..))
+
+-- | Variables.
+type V = Symbol
+
+-- | What a variable holds at each slot.
+data Ty = TWord | TBool
+  deriving (Eq, Show)
+
+-- | What can be an argument: a variable or a constant.
+data Atom v
+  = Var v
+  | -- | a word
+    Lit !Word64
+  | -- | a Boolean
+    LitB !Bool
+  deriving (Eq, Show, Functor, Foldable, Traversable)
+
+-- | The right-hand side of a 'Let'. It has no effect and cannot fail,
+-- except 'Apply', whose plan can have a step that fails (a division by
+-- zero); the run is then abandoned for the slow path, which raises what
+-- the program should.
+data Exp v
+  = -- | a planned function of words (its captured numbers are the plan's
+    -- own): one word, or one Boolean, of its result
+    Apply Lam [Atom v]
+  | And (Atom v) (Atom v)
+  | Or (Atom v) (Atom v)
+  | Not (Atom v)
+  | -- | the second where the first (a Boolean) is true, else the third
+    Select (Atom v) (Atom v) (Atom v)
+  | -- | whether two words are equal
+    Eq (Atom v) (Atom v)
+  | -- | whether the first word is less than the second, as Nats
+    Lt (Atom v) (Atom v)
+  | -- | a Boolean as a word, 0 or 1
+    ToWord (Atom v)
+  | -- | whether a word isn't 0
+    Truthy (Atom v)
+  | -- | the slot's number in its segment, from 0
+    Index
+  | -- | the length of an array (a variable of the program's inputs)
+    Size v
+  | -- | an array's element (a word; a Boolean array's: 0 or 1). A 'Check'
+    -- before it says the index is in bounds wherever it is used.
+    Load v (Atom v)
+  deriving (Functor, Foldable, Traversable)
+
+-- | What is combined along a segment: a function of an accumulator's words
+-- and an element's (one plan for each word of the result), where it starts,
+-- each slot's element, and whether the slot holds one.
+data Total v = Total
+  { combine :: [Lam],
+    initial :: [Atom v],
+    inputs :: [Atom v],
+    present :: Atom v
+  }
+  deriving (Functor, Foldable, Traversable)
+
+-- | Where an 'Emit' sends a slot's words: a buffer among the inputs.
+data Sink v
+  = -- | at the slot's place: its rank among all the slots that reach the
+    -- statement, present or not (@into@)
+    Store v
+  | -- | after the last, where present (@collect@)
+    Append v
+  deriving (Functor, Foldable, Traversable)
+
+data Stmt v e
+  = -- | Defines one variable.
+    Let Ty (Exp v)
+  | -- | Defines nothing. The run is abandoned if some slot has the first
+    -- true and the second false.
+    Check (Atom v) (Atom v)
+  | -- | A loop inside this block: for each slot where the second atom is
+    -- true, the body runs for each of as many new slots as the first says
+    -- (a segment). The body ends in 'Finish'; this defines the variables
+    -- its closes give, in order.
+    Nested (Atom v) (Atom v) e
+  | -- | The running value at each slot, in scan's order (numeric.md), with
+    -- the starting value where a slot isn't present. Defines as many
+    -- variables as the starting value has words.
+    Scan (Total v)
+  | -- | The running value at each slot, left to right, skipping slots that
+    -- aren't present.
+    ScanLeft (Total v)
+  | -- | Defines nothing. A slot's words to a buffer, where present.
+    Emit (Sink v) [Atom v] (Atom v)
+  deriving (Functor)
+
+-- | One value for each segment, in the enclosing block.
+data Close v
+  = -- | in reduce's order (numeric.md), the starting value where a slot
+    -- isn't present
+    Reduce (Total v)
+  | -- | left to right, skipping slots that aren't present
+    Fold (Total v)
+  deriving (Functor, Foldable, Traversable)
+
+data Ending v
+  = -- | of a 'Nested' loop's body
+    Finish [Close v]
+  | -- | of the program: words it gives back
+    Results [Atom v]
+  deriving (Functor, Foldable, Traversable)
+
+data BlockF v e
+  = -- | a statement, then the rest of the block, which binds what the
+    -- statement defines
+    Then (Stmt v e) e
+  | End (Ending v)
+  deriving (Functor)
+
+type Block = ABTN.Term BlockF V
+
+-- | A statement, the variables it defines, and the rest of the block.
+pattern Then' :: Stmt V Block -> [V] -> Block -> Block
+pattern Then' s vs rest <- ABTN.TTm (Then s (ABTN.TAbss vs rest))
+  where
+    Then' s vs rest = ABTN.TTm (Then s (ABTN.TAbss vs rest))
+
+pattern End' :: Ending V -> Block
+pattern End' e = ABTN.TTm (End e)
+
+{-# COMPLETE Then', End' #-}
+
+instance Bifunctor Stmt where
+  bimap f g = \case
+    Let t e -> Let t (fmap f e)
+    Check p ok -> Check (fmap f p) (fmap f ok)
+    Nested l o b -> Nested (fmap f l) (fmap f o) (g b)
+    Scan t -> Scan (fmap f t)
+    ScanLeft t -> ScanLeft (fmap f t)
+    Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
+
+instance Bifoldable Stmt where
+  bifoldMap f g = \case
+    Let _ e -> foldMap f e
+    Check p ok -> foldMap f p <> foldMap f ok
+    Nested l o b -> foldMap f l <> foldMap f o <> g b
+    Scan t -> foldMap f t
+    ScanLeft t -> foldMap f t
+    Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
+
+instance Bifunctor BlockF where
+  bimap f g = \case
+    Then s e -> Then (bimap f g s) (g e)
+    End e -> End (fmap f e)
+
+instance Bifoldable BlockF where
+  bifoldMap f g = \case
+    Then s e -> bifoldMap f g s <> g e
+    End e -> foldMap f e
+
+-- | How many variables a statement defines.
+defines :: Stmt V Block -> Int
+defines = \case
+  Let {} -> 1
+  Check {} -> 0
+  Nested _ _ body -> closesOf body
+  Scan t -> length (initial t)
+  ScanLeft t -> length (initial t)
+  Emit {} -> 0
+  where
+    closesOf = \case
+      Then' _ _ rest -> closesOf rest
+      End' (Finish cs) -> sum [length (initial (totalOf c)) | c <- cs]
+      End' (Results _) -> 0
+    totalOf = \case
+      Reduce t -> t
+      Fold t -> t
+
+-- | The atoms a statement reads (not its body's).
+stmtAtoms :: Stmt v e -> [Atom v]
+stmtAtoms = \case
+  Let _ e -> expAtoms e
+  Check p ok -> [p, ok]
+  Nested l o _ -> [l, o]
+  Scan t -> totalAtoms t
+  ScanLeft t -> totalAtoms t
+  Emit _ ws p -> ws ++ [p]
+  where
+    totalAtoms t = initial t ++ inputs t ++ [present t]
+    expAtoms = \case
+      Apply _ as -> as
+      And a b -> [a, b]
+      Or a b -> [a, b]
+      Not a -> [a]
+      Select c a b -> [c, a, b]
+      Eq a b -> [a, b]
+      Lt a b -> [a, b]
+      ToWord a -> [a]
+      Truthy a -> [a]
+      Index -> []
+      Size _ -> []
+      Load _ i -> [i]
+
+-- | What a run supplies for an input.
+data InputTy
+  = -- | an array the program reads
+    InArray Kind
+  | -- | a buffer of so many words a slot, for 'Store's or for 'Append's
+    InBuffer Int
+  deriving (Eq, Show)
+
+-- | A program: its inputs (the free variables of its block) and its
+-- block, which runs once and ends in 'Results'.
+data Program = Program
+  { inputs' :: [(V, InputTy)],
+    top :: Block
+  }
+
+-- | The program as text, for traces.
+pretty :: Program -> String
+pretty (Program ins blk) =
+  unlines $
+    ["program (" ++ intercalate ", " [name v ++ " : " ++ show t | (v, t) <- ins] ++ ")"]
+      ++ block 1 blk
+  where
+    ind d s = replicate (2 * d) ' ' ++ s
+    name (Symbol n _) = "v" ++ show n
+    block :: Int -> Block -> [String]
+    block d = \case
+      Then' s vs rest -> stmt d s vs ++ block d rest
+      End' (Finish cs) -> [ind d ("finish " ++ intercalate "; " (map close cs))]
+      End' (Results as) -> [ind d ("results " ++ unwords (map atom as))]
+    defs [] = ""
+    defs vs = unwords (map name vs) ++ " = "
+    stmt d s vs = case s of
+      Let t e -> [ind d (defs vs ++ expr e ++ (if t == TBool then "  : Bool" else ""))]
+      Check p ok -> [ind d ("check " ++ atom ok ++ " where " ++ atom p)]
+      Nested l o body ->
+        [ind d (defs vs ++ "loop " ++ atom l ++ " times" ++ (if o == LitB True then "" else " where " ++ atom o))]
+          ++ block (d + 1) body
+      Scan t -> [ind d (defs vs ++ "scan " ++ total t)]
+      ScanLeft t -> [ind d (defs vs ++ "scanLeft " ++ total t)]
+      Emit (Store b) ws p -> [ind d ("store " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
+      Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
+    close = \case
+      Reduce t -> "reduce " ++ total t
+      Fold t -> "fold " ++ total t
+    total (Total fs zs xs p) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p
+    atom = \case
+      Var v -> name v
+      Lit w -> show w
+      LitB b -> if b then "true" else "false"
+    expr = \case
+      Apply l as -> "plan" ++ (if planBits (lamPlan l) then "?" else "") ++ "(" ++ intercalate ", " (map atom as) ++ ")"
+      And a b -> atom a ++ " and " ++ atom b
+      Or a b -> atom a ++ " or " ++ atom b
+      Not a -> "not " ++ atom a
+      Select c a b -> "select " ++ atom c ++ " " ++ atom a ++ " " ++ atom b
+      Eq a b -> atom a ++ " == " ++ atom b
+      Lt a b -> atom a ++ " < " ++ atom b
+      ToWord a -> "word " ++ atom a
+      Truthy a -> "truthy " ++ atom a
+      Index -> "index"
+      Size a -> "size " ++ name a
+      Load a i -> name a ++ "[" ++ atom i ++ "]"

@@ -33,6 +33,16 @@
 -- other writes, after every node.
 module Unison.Runtime.Loop.Blocks
   ( Result (..),
+    Refused (..),
+    refuse,
+    -- for the one IR's lowering (Unison.Runtime.Loop.IR.Lower)
+    Acc (..),
+    accOf,
+    boxV,
+    boxable,
+    valueV,
+    wordsIn,
+    wordTys,
     Mode (..),
     walk,
     walkWith,
@@ -2195,7 +2205,7 @@ boxAcc v ws = maybe (error "Loop.Blocks: an accumulator whose words don't build 
 
 -- | An accumulator of words: the shape of its leaves, z's words with
 -- their tags (where one tag says a word's type), and its typed shape.
-data Acc = Acc {_accShape :: ArgShape, _accZs :: [(Word64, Maybe Closure)], _accV :: VShape}
+data Acc = Acc {accShape :: ArgShape, accZs :: [(Word64, Maybe Closure)], accV :: VShape}
 
 -- | The accumulator of a fold, scan or reduce from z, by its function and
 -- the elements' typed shape (for reduce and scan, whose elements are

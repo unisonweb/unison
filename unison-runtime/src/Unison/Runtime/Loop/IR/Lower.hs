@@ -1,0 +1,601 @@
+-- | Lowering: from a graph of loops to the one IR
+-- (docs/design/numerics/loop-ir.md, section 6).
+--
+-- Each node of the graph is visited once for each block it is needed in,
+-- and what is recorded for it is only where its value is: the atoms of
+-- its words, the Boolean atom that says whether a slot holds a value, and
+-- its typed shape. A node's rule appends statements to its block and
+-- never asks how its inputs were made.
+--
+-- A block is built as a list of statements, each with a /round/: the
+-- statements of round r, then the loops of round r (each a 'Nested'
+-- statement over a child space), whose totals the statements of round
+-- r + 1 can read. A loop that needs a total of its own space (a segment's
+-- mean, subtracted from its elements) is a second loop over the same
+-- space, in a later round, which computes what it needs again.
+module Unison.Runtime.Loop.IR.Lower
+  ( Lowered (..),
+    SinkOut (..),
+    lower,
+  )
+where
+
+import Control.Monad (foldM, forM, forM_, unless, when)
+import Data.IORef
+import Data.IntMap.Strict qualified as IM
+import Data.List (nub, sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Text qualified as T
+import Data.Word (Word64)
+import Unison.Runtime.Loop.Blocks (Acc (..), accOf, refuse, valueV, wordsIn)
+import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
+import Unison.Runtime.Loop.Graph qualified as G
+import Unison.Runtime.Loop.IR
+import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
+import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Lambda
+  ( Lam (..),
+    VShape (..),
+    WTy (..),
+    eraseV,
+    joinV,
+    lamPassthrough,
+    lambdaTypedR,
+    planBits,
+    shapeWidth,
+    sumLayout,
+  )
+import Unison.Runtime.Stack (Val)
+import Unison.Runtime.TypeTags qualified as TT
+import Unison.Symbol (Symbol (..))
+import Unison.Var qualified as Var
+
+-- | What lowering gives: the program, the arrays and buffers its inputs
+-- are, and where each result asked for is.
+data Lowered = Lowered
+  { program :: Program,
+    arrays :: [(V, MPrimArr)],
+    -- | for each sink, in the order given
+    outs :: [SinkOut]
+  }
+
+-- | Where a sink's result is.
+data SinkOut
+  = -- | a value: its shape, where its words start among the program's
+    -- results, and how many; after them, whether it is present
+    OutValue VShape Int Int
+  | -- | a buffer of slots stored at their places: the words of each (one,
+    -- and then whether the slot is present)
+    OutStore V VShape
+  | -- | a buffer of the present slots, in order: each slot's words
+    OutAppend V VShape
+
+-- | What is recorded for a node in a block.
+data L = L
+  { lWords :: [Atom V],
+    lPresent :: Atom V,
+    lShape :: VShape,
+    -- | the round of its block that its value is ready in
+    lRound :: Int
+  }
+
+-- | A block being built.
+data BlockB = BlockB
+  { bId :: Int,
+    bParent :: Maybe BlockB,
+    -- | its space (0: the program's own block)
+    bSpace :: Int,
+    -- | the round of its parent that its loop is in
+    bRound :: Int,
+    -- | its loop's length and whether a slot has a segment, atoms of its
+    -- parent
+    bLen :: Atom V,
+    bOpen :: Atom V,
+    -- | its statements but the loops, last first, each with its round and
+    -- what it defines
+    bItems :: IORef [(Int, Stmt V Block, [V])],
+    -- | its loops: each child block, by space and round
+    bKids :: IORef [BlockB],
+    -- | its closes, last first, each with what it defines in the parent
+    bCloses :: IORef [(Close V, [V])]
+  }
+
+data Env = Env
+  { eScalar :: Node Val -> Maybe (Maybe Val),
+    -- | each node's space, as first given (see 'find')
+    eSpace :: IORef (IM.IntMap Int),
+    -- | spaces made one: a space's representative
+    eLink :: IORef (IM.IntMap Int),
+    eParent :: IORef (IM.IntMap Int),
+    -- | a space's expand nodes
+    eExpands :: IORef (IM.IntMap [Node Val]),
+    eFresh :: IORef Word64,
+    eBlockIds :: IORef Int,
+    eMemo :: IORef (Map.Map (Int, Int) L),
+    eInputs :: IORef [(V, InputTy)],
+    eArrays :: IORef [(V, MPrimArr)],
+    eTop :: BlockB
+  }
+
+key :: Node v -> Int
+key = fromIntegral . nodeId
+
+fresh :: Env -> IO V
+fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
+
+newBlock :: Env -> Maybe BlockB -> Int -> Int -> Atom V -> Atom V -> IO BlockB
+newBlock env parent space rnd len open = do
+  i <- atomicModifyIORef' (eBlockIds env) \n -> (n + 1, n)
+  BlockB i parent space rnd len open <$> newIORef [] <*> newIORef [] <*> newIORef []
+
+-- | Appends a statement to a block, in a round.
+emit :: BlockB -> Int -> Stmt V Block -> [V] -> IO ()
+emit b r s vs = modifyIORef' (bItems b) ((r, s, vs) :)
+
+-- | A statement that defines one variable.
+letIn :: Env -> BlockB -> Int -> Ty -> Exp V -> IO (Atom V)
+letIn env b r t e = do
+  v <- fresh env
+  emit b r (Let t e) [v]
+  pure (Var v)
+
+-- | Both Booleans.
+andIn :: Env -> BlockB -> Int -> Atom V -> Atom V -> IO (Atom V)
+andIn env b r p q = case (p, q) of
+  (LitB True, _) -> pure q
+  (_, LitB True) -> pure p
+  (LitB False, _) -> pure p
+  (_, LitB False) -> pure q
+  _ | p == q -> pure p
+  _ -> letIn env b r TBool (And p q)
+
+-- * Spaces
+
+find :: Env -> Int -> IO Int
+find env s =
+  IM.lookup s <$> readIORef (eLink env) >>= \case
+    Just t | t /= s -> find env t
+    _ -> pure s
+
+spaceOf :: Env -> Node Val -> IO Int
+spaceOf env nd = find env . fromMaybe 0 . IM.lookup (key nd) =<< readIORef (eSpace env)
+
+parentOf :: Env -> Int -> IO Int
+parentOf _ 0 = pure 0
+parentOf env s = do
+  r <- find env s
+  find env . fromMaybe 0 . IM.lookup r =<< readIORef (eParent env)
+
+-- | Two spaces are one (their loops are combined slot by slot), and so
+-- are their parents.
+unify :: Env -> Int -> Int -> IO ()
+unify env a b = do
+  ra <- find env a
+  rb <- find env b
+  unless (ra == rb) do
+    -- (the scalar's space and a loop's: not something the types allow)
+    when (ra == 0 || rb == 0) refuse
+    pa <- parentOf env ra
+    pb <- parentOf env rb
+    modifyIORef' (eLink env) (IM.insert rb ra)
+    modifyIORef' (eExpands env) \m -> IM.insertWith (flip (++)) ra (fromMaybe [] (IM.lookup rb m)) m
+    unify env pa pb
+
+-- | Gives every node reachable from the sinks its space.
+spaces :: Env -> [Node Val] -> IO ()
+spaces env sinks = mapM_ visit sinks
+  where
+    set nd s = modifyIORef' (eSpace env) (IM.insert (key nd) s)
+    seen nd = IM.member (key nd) <$> readIORef (eSpace env)
+    visit nd = do
+      done <- seen nd
+      unless done do
+        -- a scalar the run has already: an input
+        case eScalar env nd of
+          Just _ -> set nd 0
+          Nothing -> do
+            mapM_ visit (children (nodeOp nd))
+            go nd
+    sp = spaceOf env
+    go nd = case nodeOp nd of
+      Scalar _ -> set nd 0
+      Expand x -> do
+        p <- sp x
+        let s = key nd + 1
+        modifyIORef' (eParent env) (IM.insert s p)
+        modifyIORef' (eExpands env) (IM.insert s [nd])
+        set nd s
+      G.Index x -> set nd =<< sp x
+      Read _ x -> set nd =<< sp x
+      Map _ x -> set nd =<< sp x
+      Filter _ x -> set nd =<< sp x
+      Somes x -> set nd =<< sp x
+      G.Scan _ _ x -> set nd =<< sp x
+      G.ScanLeft _ _ x -> set nd =<< sp x
+      ZipWith _ a b -> both a b >>= set nd
+      OrElse a b -> both a b >>= set nd
+      Broadcast p c -> do
+        ps <- sp p
+        cs <- sp c
+        when (cs == 0) refuse
+        cp <- parentOf env cs
+        if ps == 0 && cp == 0 then pure () else unify env ps cp
+        set nd =<< sp c
+      Spread _ t -> set nd =<< sp t
+      G.Reduce _ _ x -> set nd =<< (parentOf env =<< sp x)
+      G.Fold _ _ x -> set nd =<< (parentOf env =<< sp x)
+      Write _ _ _ -> set nd 0
+      Collect _ _ -> set nd 0
+      CollectBoxed _ -> set nd 0
+      Scatter _ _ i x -> both i x >> set nd 0
+    both a b = do
+      sa <- sp a
+      sb <- sp b
+      if sa == 0 && sb == 0 then pure 0 else unify env sa sb >> sp a
+
+-- | Whether a space is the other or below it.
+inside :: Env -> Int -> Int -> IO Bool
+inside env c s
+  | s == c = pure True
+  | s == 0 = pure False
+  | otherwise = inside env c =<< parentOf env s
+
+-- | The nodes of a space's parent that a node of the space (or below it)
+-- reads, directly or through other nodes of the space and below: what
+-- has to be ready in the enclosing block before the space's loop.
+outerDeps :: Env -> Int -> [Node Val] -> IO [Node Val]
+outerDeps env c roots = do
+  p <- parentOf env c
+  seen <- newIORef IM.empty
+  acc <- newIORef []
+  let visit nd = do
+        done <- IM.member (key nd) <$> readIORef seen
+        unless done do
+          modifyIORef' seen (IM.insert (key nd) ())
+          s <- spaceOf env nd
+          isIn <- inside env c s
+          if isIn
+            then mapM_ visit (children (nodeOp nd))
+            else when (s == p && p /= 0) (modifyIORef' acc (nd :))
+  mapM_ visit roots
+  -- the lengths of the space's own loops, each compared with the first
+  es <- fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
+  when (p /= 0) $ forM_ es \e -> case nodeOp e of
+    Expand x -> visit x
+    _ -> pure ()
+  reverse <$> readIORef acc
+
+-- | The block of a space that some nodes of it can be lowered in: under
+-- the block that what they read of the space's parent is ready in, in the
+-- round it is ready.
+blockFor :: Env -> Int -> [Node Val] -> IO BlockB
+blockFor env c nodes
+  | c == 0 = pure (eTop env)
+  | otherwise = do
+      p <- parentOf env c
+      deps <- outerDeps env c nodes
+      pb <- blockFor env p deps
+      childOf env pb c deps
+
+-- | The loop over a space in a block, in the round that the given nodes
+-- of the block are ready.
+childOf :: Env -> BlockB -> Int -> [Node Val] -> IO BlockB
+childOf env pb c deps = do
+  ls <- mapM (\d -> lowerIn env d pb) deps
+  -- every loop of the space has the same lengths: the first's are the
+  -- loop's, the others' are checked against them
+  es <- fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
+  lens <- forM es \e -> case nodeOp e of
+    Expand x -> lowerIn env x pb
+    _ -> refuse
+  let q = maximum (0 : map lRound (ls ++ lens))
+  kids <- readIORef (bKids pb)
+  matching <- filterM' (\k -> (\s -> s == c && bRound k == q) <$> find env (bSpace k)) kids
+  case matching of
+    k : _ -> pure k
+    [] -> case lens of
+      [] -> refuse
+      l0 : rest -> do
+        len0 <- word l0
+        forM_ rest \l -> do
+          len <- word l
+          unless (len == len0 && lPresent l == lPresent l0) do
+            sameLen <- if len == len0 then pure (LitB True) else letIn env pb q TBool (Eq len len0)
+            -- (both present, or neither)
+            sameOpen <-
+              if lPresent l == lPresent l0
+                then pure (LitB True)
+                else do
+                  a <- letIn env pb q TBool (And (lPresent l) (lPresent l0))
+                  o <- letIn env pb q TBool (Or (lPresent l) (lPresent l0))
+                  n <- letIn env pb q TBool (Not o)
+                  letIn env pb q TBool (Or a n)
+            ok <- andIn env pb q sameLen sameOpen
+            emit pb q (Check (LitB True) ok) []
+        k <- newBlock env (Just pb) c q len0 (lPresent l0)
+        modifyIORef' (bKids pb) (++ [k])
+        pure k
+  where
+    word l = case lWords l of
+      [w] -> pure w
+      _ -> refuse
+    filterM' f = foldM (\acc x -> f x >>= \ok -> pure (if ok then acc ++ [x] else acc)) []
+
+-- * Nodes
+
+-- | A node's value in a block of its space.
+lowerIn :: Env -> Node Val -> BlockB -> IO L
+lowerIn env nd b =
+  Map.lookup (key nd, bId b) <$> readIORef (eMemo env) >>= \case
+    Just l -> pure l
+    Nothing -> do
+      l <- case eScalar env nd of
+        Just v -> scalar v
+        Nothing -> lowerNode env nd b
+      modifyIORef' (eMemo env) (Map.insert (key nd, bId b) l)
+      pure l
+  where
+    -- a value the run has: its words are constants
+    scalar = \case
+      Nothing -> pure (L [Lit 0] (LitB False) (VWord Nothing) 0)
+      Just v -> case valueV v of
+        Just sh | Just ws <- wordsIn sh v -> pure (L (map Lit ws) (LitB True) sh 0)
+        _ -> refuse
+
+lowerNode :: Env -> Node Val -> BlockB -> IO L
+lowerNode env nd b = case nodeOp nd of
+  Scalar _ -> refuse
+  -- the node of an expand is its slots' numbers
+  Expand _ -> do
+    i <- letIn env b 0 TWord Index
+    pure (L [i] (LitB True) nat 0)
+  G.Index x -> do
+    l <- here x
+    i <- letIn env b (lRound l) TWord Index
+    pure (L [i] (LitB True) nat (lRound l))
+  Read arr x -> do
+    l <- here x
+    i <- one l
+    k <- P.kind arr
+    a <- array arr k
+    let r = lRound l
+    n <- letIn env b r TWord (Size a)
+    ok <- letIn env b r TBool (Lt i n)
+    emit b r (Check (lPresent l) ok) []
+    v <- letIn env b r TWord (Load a i)
+    pure (L [v] (lPresent l) (VWord (Just (kindTy k))) r)
+  Map f x -> do
+    l <- here x
+    (sh, ws) <- planned f [l] (lRound l)
+    pure (L ws (lPresent l) sh (lRound l))
+  ZipWith f x y -> do
+    lx <- here x
+    ly <- here y
+    let r = max (lRound lx) (lRound ly)
+    (sh, ws) <- planned f [lx, ly] r
+    p <- andIn env b r (lPresent lx) (lPresent ly)
+    pure (L ws p sh r)
+  Filter f x -> do
+    l <- here x
+    let r = lRound l
+    keep <-
+      lambdaTypedR [lShape l] f >>= \case
+        Just (_, [lam]) -> case lamPassthrough lam of
+          -- the Boolean is one of the argument's words
+          Just j -> letIn env b r TBool (Truthy (lWords l !! j))
+          Nothing
+            | planBits (lamPlan lam) -> letIn env b r TBool (Apply lam (lWords l))
+            | otherwise -> refuse
+        _ -> refuse
+    p <- andIn env b r (lPresent l) keep
+    pure l {lPresent = p}
+  OrElse x y -> do
+    lx <- here x
+    ly <- here y
+    let r = max (lRound lx) (lRound ly)
+    unless (eraseV (lShape lx) == eraseV (lShape ly)) refuse
+    sh <- maybe refuse pure (joinV (lShape lx) (lShape ly))
+    ws <- case lPresent lx of
+      LitB True -> pure (lWords lx)
+      px -> forM (zip (lWords lx) (lWords ly)) \(u, v) -> letIn env b r TWord (Select px u v)
+    p <- case (lPresent lx, lPresent ly) of
+      (LitB True, _) -> pure (LitB True)
+      (_, LitB True) -> pure (LitB True)
+      (px, py) -> letIn env b r TBool (Or px py)
+    pure (L ws p sh r)
+  -- an Optional's Some field, present where the tag is Some's
+  Somes x -> do
+    l <- here x
+    let r = lRound l
+    case (lShape l, lWords l) of
+      (VSum ty cs, tag : fields)
+        | ty == TT.typeTag TT.someTag,
+          Just [fv] <- lookup someC cs,
+          f0 : _ <- sumLayout cs -> do
+            -- (Some's field is the first of the fields' places)
+            unless (eraseV f0 == eraseV fv) refuse
+            isSome <- letIn env b r TBool (Eq tag (Lit someC))
+            p <- andIn env b r (lPresent l) isSome
+            pure (L (take (shapeWidth (eraseV fv)) fields) p fv r)
+      _ -> refuse
+  -- a parent's value in each of its segment's slots: the enclosing
+  -- block's variables, used here
+  Broadcast p c -> do
+    lc <- here c
+    pb <- maybe refuse pure (bParent b)
+    lp <- lowerIn env p pb
+    pr <- andIn env b (lRound lc) (lPresent lp) (lPresent lc)
+    pure (L (lWords lp) pr (lShape lp) (lRound lc))
+  Spread s t -> do
+    lt <- here t
+    ls <- lowerIn env s (eTop env)
+    pr <- andIn env b (lRound lt) (lPresent ls) (lPresent lt)
+    pure (L (lWords ls) pr (lShape ls) (lRound lt))
+  G.Scan z f x -> total True (\t -> Scan t) z f x
+  G.ScanLeft z f x -> total False (\t -> ScanLeft t) z f x
+  G.Reduce z f x -> close True Reduce z f x
+  G.Fold z f x -> close False Fold z f x
+  _ -> refuse
+  where
+    nat = VWord (Just WNat)
+    someC = TT.maskTags TT.someTag
+    here x = lowerIn env x b
+    one l = case lWords l of
+      [w] -> pure w
+      _ -> refuse
+    -- a function of the nodes' values: an atom for each word of its
+    -- result
+    planned f ls r = do
+      (sh, lams) <- maybe refuse pure =<< lambdaTypedR (map lShape ls) f
+      let args = concatMap lWords ls
+      unless (length lams == shapeWidth (eraseV sh)) refuse
+      ws <- forM lams \lam -> case lamPassthrough lam of
+        Just j | j < length args -> pure (args !! j)
+        _
+          | planBits (lamPlan lam) -> do
+              bit <- letIn env b r TBool (Apply lam args)
+              letIn env b r TWord (ToWord bit)
+          | otherwise -> letIn env b r TWord (Apply lam args)
+      pure (sh, ws)
+    -- a function that combines an accumulator and an element, and the
+    -- accumulator it starts from
+    combining same z f l = do
+      Acc zsh zs zv <- maybe refuse pure (accOf f same (lShape l) z)
+      when (same && eraseV (lShape l) /= zsh) refuse
+      (rv, lams) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else lShape l] f
+      unless (eraseV rv == zsh && length lams == length zs && not (any (planBits . lamPlan) lams)) refuse
+      pure (zv, Total lams (map (Lit . fst) zs) (lWords l) (lPresent l))
+    -- a running value along the segment
+    total same mk z f x = do
+      l <- here x
+      (zv, t) <- combining same z f l
+      vs <- mapM (const (fresh env)) (initial t)
+      emit b (lRound l) (mk t) vs
+      pure (L (map Var vs) (lPresent l) zv (lRound l))
+    -- a segment's value in its parent's slot: the node is in this block,
+    -- and what it combines is in a loop of this block
+    close same mk z f x = do
+      c <- spaceOf env x
+      when (c == 0) refuse
+      deps <- outerDeps env c [x]
+      kid <- childOf env b c deps
+      l <- lowerIn env x kid
+      (zv, t) <- combining same z f l
+      vs <- mapM (const (fresh env)) (initial t)
+      modifyIORef' (bCloses kid) ((mk t, vs) :)
+      pure (L (map Var vs) (bOpen kid) zv (bRound kid + 1))
+    array arr k = do
+      known <- readIORef (eArrays env)
+      case [v | (v, a) <- known, P.sameMPrimArr a arr] of
+        v : _ -> pure v
+        [] -> do
+          v <- fresh env
+          modifyIORef' (eArrays env) (++ [(v, arr)])
+          modifyIORef' (eInputs env) (++ [(v, InArray k)])
+          pure v
+
+kindTy :: Kind -> WTy
+kindTy = \case
+  Floats -> WFloat
+  Ints -> WInt
+  Nats -> WNat
+  Bits -> WBool
+
+-- * Blocks as terms
+
+-- | The block, its statements in the order of their rounds, each round's
+-- loops after its statements.
+assemble :: BlockB -> Ending V -> IO Block
+assemble b ending = do
+  items <- reverse <$> readIORef (bItems b)
+  kids <- readIORef (bKids b)
+  loops <- forM kids \k -> do
+    closes <- reverse <$> readIORef (bCloses k)
+    body <- assemble k (Finish (map fst closes))
+    pure (bRound k, Nested (bLen k) (bOpen k) body, concatMap snd closes)
+  let rounds = nub (sortOn id ([r | (r, _, _) <- items] ++ [r | (r, _, _) <- loops]))
+      ordered = concat [[(s, vs) | (r', s, vs) <- items, r' == r] ++ [(s, vs) | (r', s, vs) <- loops, r' == r] | r <- rounds]
+  pure (foldr (\(s, vs) rest -> Then' s vs rest) (End' ending) ordered)
+
+-- * Sinks
+
+-- | The program that computes the given results (nodes of the scalar
+-- space: reductions, folds, writes and collects), given each node's depth
+-- and the scalars the run has already. Refuses ('Blocks.Refused') a graph
+-- with a function that doesn't plan or a value that isn't words.
+lower :: (Node Val -> Int) -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
+lower _ scalarOf sinks = do
+  topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef []
+  env <-
+    Env known
+      <$> newIORef IM.empty
+      <*> newIORef IM.empty
+      <*> newIORef IM.empty
+      <*> newIORef IM.empty
+      <*> newIORef 1
+      <*> newIORef 1
+      <*> newIORef Map.empty
+      <*> newIORef []
+      <*> newIORef []
+      <*> pure topB
+  spaces env sinks
+  results <- newIORef []
+  outs' <- forM sinks \sk -> case nodeOp sk of
+    Write _ _ x -> do
+      l <- sinkValue env x
+      -- (an array's element is one word)
+      unless (length (lWords l) == 1) refuse
+      buf <- buffer env 1
+      OutStore buf (lShape l) <$ emitIn env x (Emit (Store buf) (lWords l) (lPresent l))
+    Collect _ x -> do
+      l <- sinkValue env x
+      unless (length (lWords l) == 1) refuse
+      buf <- buffer env 1
+      OutAppend buf (lShape l) <$ emitIn env x (Emit (Append buf) (lWords l) (lPresent l))
+    CollectBoxed x -> do
+      l <- sinkValue env x
+      buf <- buffer env (length (lWords l))
+      OutAppend buf (lShape l) <$ emitIn env x (Emit (Append buf) (lWords l) (lPresent l))
+    -- the pairs of index and value, in order: applied after the run
+    Scatter _ _ i x -> do
+      c <- spaceOf env x
+      when (c == 0) refuse
+      b <- blockFor env c [i, x]
+      li <- lowerIn env i b
+      lx <- lowerIn env x b
+      unless (length (lWords li) == 1 && length (lWords lx) == 1) refuse
+      let r = max (lRound li) (lRound lx)
+      p <- andIn env b r (lPresent li) (lPresent lx)
+      buf <- buffer env 2
+      OutAppend buf (lShape lx) <$ emit b r (Emit (Append buf) (lWords li ++ lWords lx) p) []
+    _ -> do
+      l <- lowerIn env sk topB
+      at <- length <$> readIORef results
+      present <- case lPresent l of
+        LitB p -> pure (Lit (if p then 1 else 0))
+        p -> letIn env topB (lRound l) TWord (ToWord p)
+      modifyIORef' results (++ lWords l ++ [present])
+      pure (OutValue (lShape l) at (length (lWords l)))
+  rs <- readIORef results
+  blk <- assemble topB (Results rs)
+  ins <- readIORef (eInputs env)
+  arrs <- readIORef (eArrays env)
+  pure (Lowered (Program ins blk) arrs outs')
+  where
+    -- (the sinks themselves are what is being computed)
+    known nd
+      | any ((== key nd) . key) sinks = Nothing
+      | otherwise = scalarOf nd
+    blockOf env x = do
+      c <- spaceOf env x
+      when (c == 0) refuse
+      blockFor env c [x]
+    sinkValue env x = blockOf env x >>= lowerIn env x
+    emitIn env x s = do
+      b <- blockOf env x
+      l <- lowerIn env x b
+      emit b (lRound l) s []
+    buffer env k = do
+      v <- fresh env
+      v <$ modifyIORef' (eInputs env) (++ [(v, InBuffer k)])

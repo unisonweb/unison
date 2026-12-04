@@ -44,6 +44,7 @@ import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Blocks qualified as Blocks
 import Unison.Runtime.Loop.Fast qualified as Fast
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.IR.Walk qualified as IR
 import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -156,15 +157,17 @@ startGeneral root = do
   let nodes = graph root
       ds = foldl (\m nd -> IM.insert (key nd) (depthIn m nd) m) IM.empty nodes
       depthOf' nd = ds IM.! key nd
-      sinkOf nd = case nodeOp nd of
-        Reduce _ _ x -> depthOf' x == 1
-        Fold _ _ x -> depthOf' x == 1
-        -- (from a root space, or the child space under one)
-        Write _ _ x -> depthOf' x `elem` [1, 2]
-        Collect _ x -> depthOf' x `elem` [1, 2]
-        CollectBoxed x -> depthOf' x `elem` [1, 2]
-        Scatter _ _ i x -> depthOf' i == 1 && depthOf' x == 1
-        _ -> False
+      sinkOf nd
+        -- (the one IR takes a result from any depth)
+        | IR.mode /= IR.Off = case nodeOp nd of
+            Reduce _ _ x -> depthOf' x == 1
+            Fold _ _ x -> depthOf' x == 1
+            Write _ _ x -> depthOf' x >= 1
+            Collect _ x -> depthOf' x >= 1
+            CollectBoxed x -> depthOf' x >= 1
+            Scatter _ _ i x -> depthOf' i >= 1 && depthOf' x == depthOf' i
+            _ -> False
+        | otherwise = walkSink depthOf' nd
   -- a write staged by a walk is not checked against the run's other
   -- writes, so walks are off when an array is written twice
   dsts <- concat <$> mapM written nodes
@@ -178,6 +181,18 @@ startGeneral root = do
       Write a _ _ -> [a]
       Scatter _ a _ _ -> [a]
       _ -> []
+
+-- | The results the walks of "Unison.Runtime.Loop.Blocks" take.
+walkSink :: (Node Val -> Int) -> Node Val -> Bool
+walkSink depthOf' nd = case nodeOp nd of
+  Reduce _ _ x -> depthOf' x == 1
+  Fold _ _ x -> depthOf' x == 1
+  -- (from a root space, or the child space under one)
+  Write _ _ x -> depthOf' x `elem` [1, 2]
+  Collect _ x -> depthOf' x `elem` [1, 2]
+  CollectBoxed x -> depthOf' x `elem` [1, 2]
+  Scatter _ _ i x -> depthOf' i == 1 && depthOf' x == 1
+  _ -> False
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
@@ -300,6 +315,20 @@ walkFor' :: Run -> Node Val -> M Bool
 walkFor' run sink = do
   mapM_ (eval run) (scalarInputs run sink)
   done0 <- io (readIORef (memo run))
+  let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
+      depthOf0 nd = depths run IM.! key nd
+  byIR <-
+    if IR.mode == IR.Off
+      then pure False
+      else
+        io (IR.walk depthOf0 lookup0 [sink]) >>= \case
+          Just [r] -> True <$ record run sink r
+          _ -> pure False
+  if byIR then pure True else if not (walkSink depthOf0 sink) then pure False else walkOld run sink done0
+
+-- | The walks before the one IR.
+walkOld :: Run -> Node Val -> IM.IntMap Slots -> M Bool
+walkOld run sink done0 = do
   let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
       depthOf0 nd = depths run IM.! key nd
   direct <- case nodeOp sink of

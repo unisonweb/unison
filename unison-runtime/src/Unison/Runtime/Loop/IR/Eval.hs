@@ -1,0 +1,374 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnliftedFFITypes #-}
+
+-- | What a program of the one IR means
+-- (docs/design/numerics/loop-ir.md, 4.8): an evaluator written to be
+-- plainly right, not fast. A block is run over one segment at a time, each
+-- variable an array of the segment's slots; a 'Nested' statement runs its
+-- body once for each slot's segment; the totals are the C routines that
+-- define the orders of reduce and scan (plan.c), given a whole segment.
+--
+-- Backends and rewrites are tested against this.
+module Unison.Runtime.Loop.IR.Eval
+  ( Output (..),
+    BufOut (..),
+    run,
+  )
+where
+
+import Control.Monad (forM, forM_, unless, when)
+import Data.IORef
+import Data.Int (Int64)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Primitive.ByteArray (MutableByteArray (..))
+import Data.Set qualified as Set
+import Data.Word (Word64)
+import Foreign.Marshal.Array (allocaArray, peekArray, pokeArray, withArray)
+import Foreign.Ptr (Ptr)
+import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
+import Unison.ABT.Normalized qualified as ABTN
+import Unison.Runtime.Loop.Blocks (refuse)
+import Unison.Runtime.Loop.IR
+import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Lambda
+  ( Arg (..),
+    Encoded (..),
+    Lam (..),
+    encodeLam,
+    freeEncoded,
+    lamPassthrough,
+    planBits,
+    runEncoded,
+  )
+
+-- | What a run gives: the words of the program's 'Results', and each
+-- buffer.
+data Output = Output
+  { results :: [Word64],
+    buffers :: Map.Map V BufOut
+  }
+
+-- | A buffer after the run: its slots' words (an array for each word of a
+-- slot), how many slots it holds, and for a buffer of 'Store's, whether
+-- each slot is present (a word, 0 or 1).
+data BufOut = BufOut
+  { columns :: [MPrimArr],
+    flags :: MPrimArr,
+    count :: Int
+  }
+
+-- | A variable's values over a segment: an array of words, a Bits array,
+-- or one value for every slot (a constant, or a variable of an enclosing
+-- block).
+data Col = CW MPrimArr | CB MPrimArr | KW !Word64 | KB !Bool
+
+data Buf = Buf
+  { bWidth :: Int,
+    bCols :: IORef [MPrimArr],
+    bFlags :: IORef MPrimArr,
+    bCount :: IORef Int,
+    bCap :: IORef Int
+  }
+
+data Ev = Ev
+  { evArrays :: Map.Map V MPrimArr,
+    evBufs :: Map.Map V Buf
+  }
+
+-- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
+-- fails or a plan's step does.
+run :: Program -> [(V, MPrimArr)] -> IO Output
+run (Program ins blk) arrays = do
+  bufs <- forM [(v, k) | (v, InBuffer k) <- ins] \(v, k) -> do
+    cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
+    fl <- P.newUninit Nats 16
+    (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
+  let ev = Ev (Map.fromList arrays) (Map.fromList bufs)
+  rs <- block ev Map.empty 1 blk
+  outs <- forM bufs \(v, b) -> do
+    cols <- readIORef (bCols b)
+    fl <- readIORef (bFlags b)
+    n <- readIORef (bCount b)
+    pure (v, BufOut cols fl n)
+  pure (Output rs (Map.fromList outs))
+
+-- | Runs a block over a segment of n slots: what its ending gives (a
+-- loop's body: each close's words; the program: its results).
+block :: Ev -> Map.Map V Col -> Int -> Block -> IO [Word64]
+block ev env n = \case
+  Then' s vs rest -> do
+    cols <- stmt ev env n s
+    block ev (foldr (uncurry Map.insert) env (zip vs cols)) n rest
+  End' (Finish cs) -> concat <$> mapM (close env n) cs
+  End' (Results as) -> forM as \a -> case atom env a of
+    CW arr -> P.readWord arr 0
+    CB arr -> (\b -> if b then 1 else 0) <$> P.readBit arr 0
+    KW w -> pure w
+    KB b -> pure (if b then 1 else 0)
+
+atom :: Map.Map V Col -> Atom V -> Col
+atom env = \case
+  Var v -> fromMaybe (error ("Loop.IR.Eval: unbound " ++ show v)) (Map.lookup v env)
+  Lit w -> KW w
+  LitB b -> KB b
+
+wordAt :: Col -> Int -> IO Word64
+wordAt c i = case c of
+  CW arr -> P.readWord arr i
+  KW w -> pure w
+  CB arr -> (\b -> if b then 1 else 0) <$> P.readBit arr i
+  KB b -> pure (if b then 1 else 0)
+
+boolAt :: Col -> Int -> IO Bool
+boolAt c i = case c of
+  CB arr -> P.readBit arr i
+  KB b -> pure b
+  CW arr -> (/= 0) <$> P.readWord arr i
+  KW w -> pure (w /= 0)
+
+-- | The column as an array of n words.
+wordsOf :: Int -> Col -> IO MPrimArr
+wordsOf n = \case
+  CW arr -> pure arr
+  c -> do
+    arr <- P.newUninit Nats (max 1 n)
+    forM_ [0 .. n - 1] \i -> P.writeWord arr i =<< wordAt c i
+    pure arr
+
+-- | The column as a Bits array of n bits.
+bitsOf :: Int -> Col -> IO MPrimArr
+bitsOf n = \case
+  CB arr -> pure arr
+  c -> do
+    arr <- P.new Bits (max 1 n)
+    forM_ [0 .. n - 1] \i -> P.writeBit arr i =<< boolAt c i
+    pure arr
+
+words' :: Int -> (Int -> IO Word64) -> IO Col
+words' n f = do
+  arr <- P.newUninit Nats (max 1 n)
+  forM_ [0 .. n - 1] \i -> P.writeWord arr i =<< f i
+  pure (CW arr)
+
+bools :: Int -> (Int -> IO Bool) -> IO Col
+bools n f = do
+  arr <- P.new Bits (max 1 n)
+  forM_ [0 .. n - 1] \i -> P.writeBit arr i =<< f i
+  pure (CB arr)
+
+-- | Runs a statement over a segment: the columns of what it defines.
+stmt :: Ev -> Map.Map V Col -> Int -> Stmt V Block -> IO [Col]
+stmt ev env n = \case
+  Let _ e -> (: []) <$> expr e
+  Check p ok -> do
+    forM_ [0 .. n - 1] \i -> do
+      here <- boolAt (at p) i
+      good <- boolAt (at ok) i
+      when (here && not good) refuse
+    pure []
+  Nested len open body -> do
+    let k = defines (Nested len open body)
+        free = ABTN.freeVars body
+    outs <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
+    forM_ [0 .. n - 1] \j -> do
+      o <- boolAt (at open) j
+      when o do
+        l <- fromIntegral <$> wordAt (at len) j
+        -- the enclosing slot's values, for the variables the body reads
+        env' <-
+          Map.fromList <$> forM (Set.toList free) \v -> case Map.lookup v env of
+            Just c@(CW _) -> (v,) . KW <$> wordAt c j
+            Just c@(CB _) -> (v,) . KB <$> boolAt c j
+            Just c -> pure (v, c)
+            -- (an array or a buffer: an input, not a column)
+            Nothing -> pure (v, KW 0)
+        rs <- block ev env' l body
+        forM_ (zip outs rs) \(arr, w) -> P.writeWord arr j w
+    pure (map CW outs)
+  Scan t -> do
+    let k = length (initial t)
+    zs <- mapM (\a -> wordAt (at a) 0) (initial t)
+    srcs <- inputsWithZ zs t
+    dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
+    when (n > 0) $
+      withFn (combine t) \plans scs pass kk caps ncaps ->
+        withArray zs \carry ->
+          withArray (replicate k 0) \soffs ->
+            withArray (replicate k 0) \doffs -> do
+              P.ArrList ss <- P.arrList (head' srcs) srcs
+              P.ArrList ds <- P.arrList (head' dsts) dsts
+              ok <- c_scan_tuple plans scs pass kk caps ncaps carry ss soffs ds doffs (fromIntegral n)
+              when (ok == 0) refuse
+    pure (map CW dsts)
+  ScanLeft t -> do
+    let k = length (initial t)
+    zs <- mapM (\a -> wordAt (at a) 0) (initial t)
+    xs <- mapM (wordsOf n . at) (inputs t)
+    mask <- bitsOf n (at (present t))
+    dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
+    when (n > 0) $ foldTuple (combine t) zs xs mask n (Just dsts) >> pure ()
+    pure (map CW dsts)
+  Emit sink ws p -> do
+    cols <- mapM (wordsOf n . at) ws
+    case sink of
+      Store v -> do
+        let b = buf v
+        forM_ [0 .. n - 1] \i -> do
+          here <- boolAt (at p) i
+          row <- mapM (\c -> P.readWord c i) cols
+          push b row here
+      Append v -> do
+        let b = buf v
+        forM_ [0 .. n - 1] \i -> do
+          here <- boolAt (at p) i
+          when here do
+            row <- mapM (\c -> P.readWord c i) cols
+            push b row True
+    pure []
+  where
+    at = atom env
+    buf v = fromMaybe (error "Loop.IR.Eval: not a buffer") (Map.lookup v (evBufs ev))
+    arrayOf v = fromMaybe (error "Loop.IR.Eval: not an array") (Map.lookup v (evArrays ev))
+    -- each word of the inputs, with the starting value where a slot isn't
+    -- present
+    inputsWithZ zs t =
+      forM (zip zs (inputs t)) \(z, x) -> do
+        arr <- P.newUninit Nats (max 1 n)
+        forM_ [0 .. n - 1] \i -> do
+          here <- boolAt (at (present t)) i
+          P.writeWord arr i =<< if here then wordAt (at x) i else pure z
+        pure arr
+    expr = \case
+      Apply lam as -> do
+        e <- encodeLam lam
+        let bits = planBits (lamPlan lam)
+        out <- if bits then P.new Bits (max 1 n) else P.newUninit Nats (max 1 n)
+        args <- forM as \a -> case at a of
+          CW arr -> pure (AVec arr 0)
+          KW w -> pure (AScalar w)
+          -- (a plan's arguments are words)
+          c -> AScalar <$> wordAt c 0
+        r <- if n == 0 then pure 0 else runEncoded (encProg e) (encScratch e) (encArgs e ++ args) out 0 n
+        freeEncoded e
+        when (r < n) refuse
+        pure (if bits then CB out else CW out)
+      And a b -> bools n \i -> (&&) <$> boolAt (at a) i <*> boolAt (at b) i
+      Or a b -> bools n \i -> (||) <$> boolAt (at a) i <*> boolAt (at b) i
+      Not a -> bools n \i -> not <$> boolAt (at a) i
+      Select c a b -> words' n \i -> do
+        t <- boolAt (at c) i
+        if t then wordAt (at a) i else wordAt (at b) i
+      Eq a b -> bools n \i -> (==) <$> wordAt (at a) i <*> wordAt (at b) i
+      Lt a b -> bools n \i -> (<) <$> wordAt (at a) i <*> wordAt (at b) i
+      ToWord a -> words' n \i -> (\b -> if b then 1 else 0) <$> boolAt (at a) i
+      Truthy a -> bools n \i -> (/= 0) <$> wordAt (at a) i
+      Index -> words' n (pure . fromIntegral)
+      Size v -> KW . fromIntegral <$> P.size (arrayOf v)
+      -- (a slot that isn't present can hold any index: out of bounds, 0)
+      Load v ix -> do
+        let arr = arrayOf v
+        size <- P.size arr
+        kind <- P.kind arr
+        words' n \i -> do
+          j <- fromIntegral <$> wordAt (at ix) i
+          if j < 0 || j >= size
+            then pure 0
+            else case kind of
+              Bits -> (\b -> if b then 1 else 0) <$> P.readBit arr j
+              _ -> P.readWord arr j
+
+-- | A segment's value.
+close :: Map.Map V Col -> Int -> Close V -> IO [Word64]
+close env n = \case
+  Reduce t -> do
+    let k = length (initial t)
+    zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
+    srcs <- forM (zip zs (inputs t)) \(z, x) -> do
+      arr <- P.newUninit Nats (max 1 n)
+      forM_ [0 .. n - 1] \i -> do
+        here <- boolAt (atom env (present t)) i
+        P.writeWord arr i =<< if here then wordAt (atom env x) i else pure z
+      pure arr
+    withFn (combine t) \plans scs pass kk caps ncaps ->
+      withArray zs \zp ->
+        withArray (replicate k 0) \offs ->
+          allocaArray k \res -> do
+            P.ArrList ss <- P.arrList (head' srcs) srcs
+            ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral n) res
+            when (ok == 0) refuse
+            peekArray k res
+  Fold t -> do
+    zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
+    xs <- mapM (wordsOf n . atom env) (inputs t)
+    mask <- bitsOf n (atom env (present t))
+    foldTuple (combine t) zs xs mask n Nothing
+
+-- | A left fold over n slots from an accumulator, skipping slots not in
+-- the mask; with outs, each slot's accumulator. The last accumulator.
+foldTuple :: [Lam] -> [Word64] -> [MPrimArr] -> MPrimArr -> Int -> Maybe [MPrimArr] -> IO [Word64]
+foldTuple fs zs xs mask n outs =
+  withFn fs \plans scs pass k caps ncaps ->
+    allocaArray (length zs) \acc -> do
+      pokeArray acc zs
+      ok <- withArray (map (const 0) xs) \offs -> do
+        P.ArrList ss <- P.arrList mask xs
+        P.ArrList os <- P.arrList mask (fromMaybe [] outs)
+        c_fold_tuple plans scs pass k caps ncaps acc ss offs (fromIntegral (length xs)) (arrOf mask) (fromIntegral n) (maybe 0 (const 1) outs) os
+      when (ok == 0) refuse
+      peekArray (length zs) acc
+
+-- | The plans of a combining function as plan.c takes them.
+withFn :: [Lam] -> (Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> IO a) -> IO a
+withFn ls act = do
+  es <- mapM encodeLam ls
+  r <- withArray (map encProg es) \plans ->
+    withArray (map encScratch es) \scs ->
+      withArray [maybe (-1) fromIntegral (lamPassthrough l) | l <- ls] \pass -> case es of
+        e : _ -> act plans scs pass (fromIntegral (length ls)) (encCaps e) (fromIntegral (encNCaps e))
+        [] -> refuse
+  mapM_ freeEncoded es
+  pure r
+
+-- | Adds a slot to a buffer.
+push :: Buf -> [Word64] -> Bool -> IO ()
+push b row here = do
+  n <- readIORef (bCount b)
+  cap <- readIORef (bCap b)
+  unless (n < cap) do
+    let cap' = cap * 2
+        grow arr = do
+          arr' <- P.newUninit Nats cap'
+          forM_ [0 .. n - 1] \i -> P.writeWord arr' i =<< P.readWord arr i
+          pure arr'
+    writeIORef (bCols b) =<< mapM grow =<< readIORef (bCols b)
+    writeIORef (bFlags b) =<< grow =<< readIORef (bFlags b)
+    writeIORef (bCap b) cap'
+  cols <- readIORef (bCols b)
+  fl <- readIORef (bFlags b)
+  forM_ (zip cols row) \(c, w) -> P.writeWord c n w
+  P.writeWord fl n (if here then 1 else 0)
+  when (length row /= bWidth b) (error "Loop.IR.Eval: a slot of the wrong width")
+  writeIORef (bCount b) (n + 1)
+
+head' :: [MPrimArr] -> MPrimArr
+head' = \case
+  a : _ -> a
+  [] -> error "Loop.IR.Eval: no arrays"
+
+arrOf :: MPrimArr -> MutableByteArray# RealWorld
+arrOf (MPrimArr (MutableByteArray a)) = a
+
+type Arr = MutableByteArray# RealWorld
+
+type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
+
+foreign import ccall unsafe "unison_numeric_loop_reduce_tuple"
+  c_reduce_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_scan_tuple"
+  c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_fold_tuple"
+  c_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arrs -> IO Int64
