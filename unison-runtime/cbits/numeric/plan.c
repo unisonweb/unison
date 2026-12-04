@@ -1510,3 +1510,665 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
                                       uint64_t z, uint8_t *out, int64_t with_outs, uint8_t *souts) {
   return unison_numeric_loop_seg_fold_n(plan, sc, caps, ncaps, src, src, 1, mask, lens, m, z, out, with_outs, souts);
 }
+
+// ---------------------------------------------------------------------------
+// The interpreter of the one IR of loops (docs/design/numerics/loop-ir.md,
+// section 7; Unison.Runtime.Loop.IR). A program comes from Haskell as words
+// (Unison.Runtime.Loop.IR.Encode has the layout). A block runs over a
+// batch: up to IRB consecutive slots, the segments of some of the enclosing
+// batch's slots (or pieces of them: a segment longer than a batch is split,
+// at a multiple of 128 slots, which reduce's and scan's orders can be
+// stopped at). Each variable of a block is an array over the batch, or one
+// value for all of it.
+//
+// One rule for each construct, stated for a block and the block inside it,
+// so for any depth.
+
+#define IRB 4096
+#define IRSEG 4096
+
+enum {
+  IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
+  IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS
+};
+
+typedef struct irblock {
+  int nslots, nimports, nstates;
+  const int64_t *types, *imports, *stmts;
+  uint8_t **col;     // a slot's array (its header word, then the batch), made when first written
+  uint8_t *isk;      // whether the slot is one value for the whole batch
+  uint64_t *kv;      // that value
+  uint64_t **state;  // what a statement keeps between batches
+  uint64_t **tmp;    // a statement's scratch columns
+  // the batch: its pieces, each some slots of one segment
+  int64_t T;
+  int nseg;
+  int64_t *segq, *segstart, *segcount, *seglen;
+  // the enclosing block, and the Nested statement this block is the body of
+  struct irblock *parent;
+  const int64_t *nested;
+} irblock;
+
+typedef struct {
+  int width;
+  uint64_t **cols;
+  uint64_t *flags;
+  int64_t count, cap;
+} irbuf;
+
+typedef struct {
+  int64_t *prog;
+  int nblocks, nbufs;
+  irblock *blocks;
+  irbuf *bufs;
+  StgArrBytes **arrs;
+  uint64_t *results;
+  int nresults;
+  const int64_t *pc;
+  int started, inloop;
+} irrun;
+
+// A word operand: one value, or a column.
+typedef struct { int k; uint64_t w; const uint64_t *p; } irw;
+#define WAT(o, i) ((o).k ? (o).w : (o).p[i])
+#define BAT(o, i) ((o).k ? (int)((o).w & 1) : get_bit((o).p, (i)))
+
+static uint64_t *ir_data(irblock *b, int s) {
+  if (!b->col[s]) b->col[s] = malloc((IRB + 2) * 8);
+  return (uint64_t *)(b->col[s] + 8);
+}
+
+// An atom (two words: 0 and a slot, 1 and a word, 2 and a Boolean).
+static irw ir_atom(irblock *b, const int64_t *a) {
+  if (a[0] == 0) {
+    int s = (int)a[1];
+    if (b->isk[s]) return (irw){1, b->kv[s], NULL};
+    return (irw){0, 0, ir_data(b, s)};
+  }
+  return (irw){1, (uint64_t)a[1], NULL};
+}
+
+static void ir_const(irblock *b, int s, uint64_t w) { b->isk[s] = 1; b->kv[s] = w; }
+
+static uint64_t *ir_tmp(irblock *b, int st, int k) {
+  if (!b->tmp[st]) b->tmp[st] = malloc((size_t)(k > 0 ? k : 1) * IRB * 8);
+  return b->tmp[st];
+}
+
+static uint64_t *ir_state(irblock *b, int st, int words) {
+  if (!b->state[st]) b->state[st] = calloc((size_t)words, 8);
+  return b->state[st];
+}
+
+// A combining function: [k, ncaps, the captured words, then for each of
+// the k plans its words, its scratch and the argument it passes through
+// (or -1)].
+static tlam ir_fn(irrun *R, int64_t f, const int64_t **plans, void **scs, int64_t *pass) {
+  const int64_t *fn = R->prog + R->prog[R->prog[3] + f];
+  int k = (int)fn[0], ncaps = (int)fn[1];
+  const int64_t *ps = fn + 2 + ncaps;
+  for (int g = 0; g < k; g++) {
+    plans[g] = (const int64_t *)(intptr_t)ps[3 * g];
+    scs[g] = (void *)(intptr_t)ps[3 * g + 1];
+    pass[g] = ps[3 * g + 2];
+  }
+  return (tlam){plans, scs, pass, k, (const uint64_t *)(fn + 2), ncaps};
+}
+
+// reduce's order (numeric.md) over a piece of a segment, the accumulators
+// (8 lanes of k words) kept between pieces: every piece but a segment's
+// last is a multiple of 128 slots, which leaves no tree unfinished.
+static int ir_red_run(const tlam *T, uint64_t *acc, const uint64_t *const *x, int64_t n) {
+  int k = T->k;
+  uint64_t v[8][k], stack[5][8][k];
+  int64_t nv = n / 8;
+  int sp = 0;
+  for (int64_t c = 0; c < nv; c++) {
+    for (int l = 0; l < 8; l++)
+      for (int g = 0; g < k; g++) v[l][g] = x[g][c * 8 + l];
+    int64_t cnt = (c & 15) + 1;
+    while ((cnt & 1) == 0) {
+      sp--;
+      for (int l = 0; l < 8; l++)
+        if (!tcombine(T, stack[sp][l], v[l], v[l])) return 0;
+      cnt >>= 1;
+    }
+    if ((c & 15) == 15) {
+      for (int l = 0; l < 8; l++)
+        if (!tcombine(T, acc + l * k, v[l], acc + l * k)) return 0;
+    } else {
+      memcpy(stack[sp++], v, sizeof v);
+    }
+  }
+  for (int d = 0; d < sp; d++)
+    for (int l = 0; l < 8; l++)
+      if (!tcombine(T, acc + l * k, stack[d][l], acc + l * k)) return 0;
+  return 1;
+}
+
+// The lanes in their fixed tree.
+static int ir_red_lanes(const tlam *T, const uint64_t *acc, uint64_t *res) {
+  int k = T->k;
+  uint64_t p04[k], p26[k], p15[k], p37[k], p0[k], p1[k];
+  return tcombine(T, acc, acc + 4 * k, p04) && tcombine(T, acc + 2 * k, acc + 6 * k, p26) &&
+         tcombine(T, acc + k, acc + 5 * k, p15) && tcombine(T, acc + 3 * k, acc + 7 * k, p37) &&
+         tcombine(T, p04, p26, p0) && tcombine(T, p15, p37, p1) && tcombine(T, p0, p1, res);
+}
+
+static int ir_block(irrun *R, irblock *b);
+static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget);
+
+// The inputs of a total over the batch, k columns: the starting value
+// where a slot isn't present (reduce and scan), or as they are.
+static void ir_inputs(irblock *b, const int64_t *xs, int k, const int64_t *present, const uint64_t *z, int withz,
+                      uint64_t *tmp, const uint64_t **x) {
+  irw p = ir_atom(b, present);
+  for (int g = 0; g < k; g++) {
+    irw o = ir_atom(b, xs + 2 * g);
+    if (!o.k && (!withz || (p.k && (p.w & 1)))) { x[g] = o.p; continue; }
+    uint64_t *t = tmp + (size_t)g * IRB;
+    if (withz)
+      for (int64_t i = 0; i < b->T; i++) t[i] = BAT(p, i) ? WAT(o, i) : z[g];
+    else
+      for (int64_t i = 0; i < b->T; i++) t[i] = o.w;
+    x[g] = t;
+  }
+}
+
+// A statement over the block's batch. 1, or -1 if the run is abandoned.
+static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
+  int64_t T = b->T;
+  switch (st[0]) {
+  case IR_APPLY: {
+    int dst = (int)st[2], nargs = (int)st[4];
+    const int64_t *pl = R->prog + R->prog[5] + 3 * st[3];
+    const int64_t *plan = (const int64_t *)(intptr_t)pl[0];
+    int bits = (int)pl[2];
+    uint8_t *arr[nargs > 0 ? nargs : 1];
+    int64_t off[nargs > 0 ? nargs : 1];
+    uint64_t w[nargs > 0 ? nargs : 1];
+    int allk = 1;
+    for (int i = 0; i < nargs; i++) {
+      irw o = ir_atom(b, st + 5 + 2 * i);
+      off[i] = 0;
+      w[i] = o.w;
+      arr[i] = o.k ? NULL : (uint8_t *)o.p - 8;
+      allk &= o.k;
+    }
+    uint64_t *d = ir_data(b, dst);
+    int64_t n = allk ? 1 : T;
+    if (bits) memset(d, 0, (size_t)((n + 63) / 64) * 8);
+    if (n > 0 && run_plan_n(plan, (void *)(intptr_t)pl[1], b->col[dst], 0, arr, off, w, n) != n) return -1;
+    if (allk) ir_const(b, dst, bits ? (d[0] & 1) : d[0]);
+    else b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_AND:
+  case IR_OR: {
+    int dst = (int)st[2];
+    irw x = ir_atom(b, st + 3), y = ir_atom(b, st + 5);
+    int and = st[0] == IR_AND;
+    if (x.k && y.k) { ir_const(b, dst, and ? (x.w & y.w & 1) : ((x.w | y.w) & 1)); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    int64_t nw = (T + 63) / 64;
+    for (int64_t i = 0; i < nw; i++) {
+      uint64_t u = x.k ? ((x.w & 1) ? ~0ull : 0) : x.p[i], v = y.k ? ((y.w & 1) ? ~0ull : 0) : y.p[i];
+      d[i] = and ? (u & v) : (u | v);
+    }
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_NOT: {
+    int dst = (int)st[2];
+    irw x = ir_atom(b, st + 3);
+    if (x.k) { ir_const(b, dst, (~x.w) & 1); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < (T + 63) / 64; i++) d[i] = ~x.p[i];
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_SELECT: {
+    int dst = (int)st[2];
+    irw c = ir_atom(b, st + 3), x = ir_atom(b, st + 5), y = ir_atom(b, st + 7);
+    if (c.k && x.k && y.k) { ir_const(b, dst, (c.w & 1) ? x.w : y.w); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i++) d[i] = BAT(c, i) ? WAT(x, i) : WAT(y, i);
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_EQ:
+  case IR_LT:
+  case IR_TRUTHY: {
+    int dst = (int)st[2];
+    irw x = ir_atom(b, st + 3), y = st[0] == IR_TRUTHY ? (irw){1, 0, NULL} : ir_atom(b, st + 5);
+    int op = (int)st[0];
+#define IRCMP(u, v) (op == IR_EQ ? (u) == (v) : op == IR_LT ? (u) < (v) : (u) != 0)
+    if (x.k && y.k) { ir_const(b, dst, IRCMP(x.w, y.w)); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i += 64) {
+      uint64_t bitsw = 0;
+      int64_t lim = T - i < 64 ? T - i : 64;
+      for (int64_t j = 0; j < lim; j++) bitsw |= (uint64_t)IRCMP(WAT(x, i + j), WAT(y, i + j)) << j;
+      d[i / 64] = bitsw;
+    }
+#undef IRCMP
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_TOWORD: {
+    int dst = (int)st[2];
+    irw x = ir_atom(b, st + 3);
+    if (x.k) { ir_const(b, dst, x.w & 1); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i++) d[i] = (uint64_t)get_bit(x.p, i);
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_INDEX: {
+    int dst = (int)st[2];
+    uint64_t *d = ir_data(b, dst);
+    int64_t t = 0;
+    for (int s = 0; s < b->nseg; s++)
+      for (int64_t i = 0; i < b->segcount[s]; i++) d[t++] = (uint64_t)(b->segstart[s] + i);
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_SIZE: {
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    ir_const(b, (int)st[2], a[0] >> 2);
+    return 1;
+  }
+  case IR_LOAD: {
+    int dst = (int)st[2];
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    uint64_t size = a[0] >> 2;
+    int isbits = (a[0] & 3) == 3;
+    irw ix = ir_atom(b, st + 4);
+    uint64_t *d = ir_data(b, dst);
+    // (a slot that isn't present can hold any index: out of bounds, 0)
+    for (int64_t i = 0; i < T; i++) {
+      uint64_t j = WAT(ix, i);
+      d[i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+    }
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_CHECK: {
+    irw p = ir_atom(b, st + 2), ok = ir_atom(b, st + 4);
+    if (ok.k && (ok.w & 1)) return 1;
+    if (p.k && !(p.w & 1)) return 1;
+    for (int64_t i = 0; i < T; i++)
+      if (BAT(p, i) && !BAT(ok, i)) return -1;
+    return 1;
+  }
+  case IR_NESTED: {
+    uint64_t *it = ir_state(b, (int)st[2], 2);
+    it[0] = 0;
+    it[1] = 0;
+    int64_t budget = INT64_MAX;
+    return ir_nested(R, b, st, &budget) < 0 ? -1 : 1;
+  }
+  case IR_SCAN:
+  case IR_SCANLEFT: {
+    // [op, len, state, fn, k, outs[k], zs[k atoms], nx, xs[nx atoms], present]
+    int k = (int)st[4];
+    const int64_t *outs = st + 5, *zs = outs + k, *xs = zs + 2 * k + 1, *present;
+    int nx = (int)zs[2 * k];
+    present = xs + 2 * nx;
+    const int64_t *plans[k];
+    void *scs[k];
+    int64_t pass[k];
+    tlam L = ir_fn(R, st[3], plans, scs, pass);
+    uint64_t z[k], *carry = ir_state(b, (int)st[2], k);
+    for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
+    uint64_t *o[k];
+    for (int g = 0; g < k; g++) { o[g] = ir_data(b, (int)outs[g]); b->isk[outs[g]] = 0; }
+    if (st[0] == IR_SCAN) {
+      const uint64_t *x[k];
+      ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
+      int64_t t = 0;
+      for (int s = 0; s < b->nseg; s++) {
+        int64_t n = b->segcount[s];
+        if (b->segstart[s] == 0) memcpy(carry, z, sizeof z);
+        const uint64_t *xp[k];
+        uint64_t *op[k];
+        for (int g = 0; g < k; g++) { xp[g] = x[g] + t; op[g] = o[g] + t; }
+        if (!scan_tuple_run(&L, carry, xp, op, n)) return -1;
+        t += n;
+      }
+    } else {
+      irw p = ir_atom(b, present);
+      irw x[nx > 0 ? nx : 1];
+      for (int j = 0; j < nx; j++) x[j] = ir_atom(b, xs + 2 * j);
+      uint64_t args[k + nx], next[k];
+      int64_t t = 0;
+      for (int s = 0; s < b->nseg; s++) {
+        if (b->segstart[s] == 0) memcpy(carry, z, sizeof z);
+        for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
+          if (!BAT(p, t)) continue;
+          for (int g = 0; g < k; g++) args[g] = carry[g];
+          for (int j = 0; j < nx; j++) args[k + j] = WAT(x[j], t);
+          for (int g = 0; g < k; g++) {
+            if (pass[g] >= 0) next[g] = args[pass[g]];
+            else if (!apply_words(plans[g], scs[g], L.caps, L.ncaps, args, k + nx, &next[g])) return -1;
+          }
+          for (int g = 0; g < k; g++) { carry[g] = next[g]; o[g][t] = next[g]; }
+        }
+      }
+    }
+    return 1;
+  }
+  case IR_EMIT: {
+    // [op, len, kind (0 store, 1 append), buffer, nw, atoms, present]
+    irbuf *u = &R->bufs[st[3]];
+    int nw = (int)st[4], store = st[2] == 0;
+    irw p = ir_atom(b, st + 5 + 2 * nw);
+    irw ws[nw > 0 ? nw : 1];
+    for (int j = 0; j < nw; j++) ws[j] = ir_atom(b, st + 5 + 2 * j);
+    if (u->count + T > u->cap) {
+      int64_t cap = u->cap * 2 > u->count + T ? u->cap * 2 : u->count + T;
+      for (int j = 0; j < u->width; j++) u->cols[j] = realloc(u->cols[j], (size_t)cap * 8);
+      u->flags = realloc(u->flags, (size_t)cap * 8);
+      u->cap = cap;
+    }
+    for (int64_t i = 0; i < T; i++) {
+      int here = BAT(p, i);
+      if (!here && !store) continue;
+      for (int j = 0; j < nw; j++) u->cols[j][u->count] = WAT(ws[j], i);
+      u->flags[u->count++] = (uint64_t)here;
+    }
+    return 1;
+  }
+  case IR_FINISH: {
+    // [op, len, n, then each close: kind (0 reduce, 1 fold), state, fn, k,
+    //  zs[k atoms], nx, xs[nx atoms], present]; its values go to the
+    // enclosing block's slots that the Nested statement names, in order
+    irblock *pb = b->parent;
+    const int64_t *outs = b->nested + 9;
+    const int64_t *c = st + 3;
+    for (int64_t ci = 0; ci < st[2]; ci++) {
+      int fold = (int)c[0], sidx = (int)c[1], k = (int)c[3];
+      const int64_t *zs = c + 4, *xs = zs + 2 * k + 1, *present;
+      int nx = (int)zs[2 * k];
+      present = xs + 2 * nx;
+      const int64_t *plans[k];
+      void *scs[k];
+      int64_t pass[k];
+      tlam L = ir_fn(R, c[2], plans, scs, pass);
+      uint64_t z[k];
+      for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
+      uint64_t *o[k];
+      for (int g = 0; g < k; g++) { o[g] = ir_data(pb, (int)outs[g]); pb->isk[outs[g]] = 0; }
+      if (!fold) {
+        // the accumulators, then the lanes' tree of the starting value
+        // (what a segment shorter than a vector starts from), then whether
+        // that is worked out
+        uint64_t *acc = ir_state(b, sidx, 9 * k + 1), *zt = acc + 8 * k;
+        if (!acc[9 * k]) {
+          uint64_t zs8[8 * k];
+          for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, sizeof z);
+          if (!ir_red_lanes(&L, zs8, zt)) return -1;
+          acc[9 * k] = 1;
+        }
+        const uint64_t *x[k];
+        ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, sidx, k), x);
+        int64_t t = 0;
+        for (int s = 0; s < b->nseg; s++) {
+          int64_t n = b->segcount[s];
+          int first = b->segstart[s] == 0, last = b->segstart[s] + n == b->seglen[s];
+          uint64_t res[k];
+          if (first && last && n < 8) {
+            memcpy(res, zt, sizeof res);
+            for (int64_t i = 0; i < n; i++) {
+              uint64_t e[k];
+              for (int g = 0; g < k; g++) e[g] = x[g][t + i];
+              if (!tcombine(&L, res, e, res)) return -1;
+            }
+          } else {
+            if (first)
+              for (int l = 0; l < 8; l++) memcpy(acc + l * k, z, sizeof z);
+            const uint64_t *xp[k];
+            for (int g = 0; g < k; g++) xp[g] = x[g] + t;
+            if (!ir_red_run(&L, acc, xp, n)) return -1;
+            if (last) {
+              if (!ir_red_lanes(&L, acc, res)) return -1;
+              for (int64_t i = (n / 8) * 8; i < n; i++) {
+                uint64_t e[k];
+                for (int g = 0; g < k; g++) e[g] = xp[g][i];
+                if (!tcombine(&L, res, e, res)) return -1;
+              }
+            }
+          }
+          if (last)
+            for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
+          t += n;
+        }
+      } else {
+        uint64_t *acc = ir_state(b, sidx, k);
+        irw p = ir_atom(b, present);
+        irw x[nx > 0 ? nx : 1];
+        for (int j = 0; j < nx; j++) x[j] = ir_atom(b, xs + 2 * j);
+        uint64_t args[k + nx], next[k];
+        int64_t t = 0;
+        for (int s = 0; s < b->nseg; s++) {
+          if (b->segstart[s] == 0) memcpy(acc, z, sizeof z);
+          for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
+            if (!BAT(p, t)) continue;
+            for (int g = 0; g < k; g++) args[g] = acc[g];
+            for (int j = 0; j < nx; j++) args[k + j] = WAT(x[j], t);
+            for (int g = 0; g < k; g++) {
+              if (pass[g] >= 0) next[g] = args[pass[g]];
+              else if (!apply_words(plans[g], scs[g], L.caps, L.ncaps, args, k + nx, &next[g])) return -1;
+            }
+            memcpy(acc, next, sizeof next);
+          }
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s])
+            for (int g = 0; g < k; g++) o[g][b->segq[s]] = acc[g];
+        }
+      }
+      outs += k;
+      c = present + 2;
+    }
+    return 1;
+  }
+  case IR_RESULTS: {
+    R->nresults = (int)st[2];
+    R->results = realloc(R->results, (size_t)(R->nresults > 0 ? R->nresults : 1) * 8);
+    for (int i = 0; i < R->nresults; i++) {
+      const int64_t *a = st + 3 + 2 * i;
+      irw o = ir_atom(b, a);
+      int isbool = a[0] == 2 || (a[0] == 0 && b->types[a[1]] == 1);
+      R->results[i] = o.k ? o.w : (isbool ? (uint64_t)get_bit(o.p, 0) : o.p[0]);
+    }
+    return 1;
+  }
+  default:
+    return -1;
+  }
+}
+
+// A block's statements over its batch.
+static int ir_block(irrun *R, irblock *b) {
+  const int64_t *st = b->stmts;
+  for (;;) {
+    if (ir_stmt(R, b, st) < 0) return -1;
+    if (st[0] == IR_FINISH || st[0] == IR_RESULTS) return 1;
+    st += st[1];
+  }
+}
+
+// A Nested statement: [op, len, state, length, open (atoms), block, nouts,
+// outs]. The segments of the enclosing batch's slots, a batch of the inner
+// block at a time, from where the statement's state says. 1 when every
+// segment is done, 0 when the budget (in batches) ran out first, -1 if the
+// run is abandoned.
+static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) {
+  uint64_t *it = ir_state(pb, (int)st[2], 2);
+  irblock *b = &R->blocks[st[7]];
+  irw len = ir_atom(pb, st + 3), open = ir_atom(pb, st + 5);
+  b->parent = pb;
+  b->nested = st;
+  int64_t q = (int64_t)it[0], start = (int64_t)it[1];
+  for (;;) {
+    b->T = 0;
+    b->nseg = 0;
+    while (q < pb->T && b->nseg < IRSEG) {
+      if (!BAT(open, q)) { q++; start = 0; continue; }
+      int64_t L = (int64_t)WAT(len, q), rem = L - start, cap = IRB - b->T, take;
+      if (rem <= cap) take = rem;
+      else {
+        take = cap - cap % 128;
+        if (take == 0) break;
+      }
+      b->segq[b->nseg] = q;
+      b->segstart[b->nseg] = start;
+      b->segcount[b->nseg] = take;
+      b->seglen[b->nseg] = L;
+      b->nseg++;
+      b->T += take;
+      if (take == rem) { q++; start = 0; }
+      else { start += take; break; }
+      if (b->T == IRB) break;
+    }
+    if (b->nseg == 0) break;
+    // the enclosing slots' values of the variables the body reads
+    for (int i = 0; i < b->nimports; i++) {
+      int o = (int)b->imports[2 * i], l = (int)b->imports[2 * i + 1];
+      int bits = b->types[l] == 1;
+      if (pb->isk[o]) { ir_const(b, l, pb->kv[o]); continue; }
+      const uint64_t *src = ir_data(pb, o);
+      if (b->nseg == 1) {
+        int64_t at = b->segq[0];
+        ir_const(b, l, bits ? (uint64_t)get_bit(src, at) : src[at]);
+        continue;
+      }
+      uint64_t *d = ir_data(b, l);
+      b->isk[l] = 0;
+      int64_t t = 0;
+      if (bits) memset(d, 0, (size_t)((b->T + 63) / 64) * 8);
+      for (int s = 0; s < b->nseg; s++) {
+        int64_t at = b->segq[s];
+        if (bits) {
+          if (get_bit(src, at))
+            for (int64_t j = 0; j < b->segcount[s]; j++) put_bit(d, t + j, 1);
+        } else {
+          uint64_t w = src[at];
+          for (int64_t j = 0; j < b->segcount[s]; j++) d[t + j] = w;
+        }
+        t += b->segcount[s];
+      }
+    }
+    if (ir_block(R, b) < 0) return -1;
+    it[0] = (uint64_t)q;
+    it[1] = (uint64_t)start;
+    if (--*budget <= 0 && q < pb->T) return 0;
+  }
+  it[0] = (uint64_t)q;
+  it[1] = (uint64_t)start;
+  return 1;
+}
+
+// A run of a program. Its words (Unison.Runtime.Loop.IR.C lays them out):
+//   [0] the number of blocks, [1] where the blocks' offsets are,
+//   [2] the number of buffers, [3] where the functions' offsets are,
+//   [4] where the buffers' widths are, [5] where the plans are (three
+//   words each: the plan, its scratch, whether it gives a Boolean);
+// a block: [slots, imports, states, each slot's type (0 a word, 1 a
+// Boolean), each import (the enclosing block's slot, this block's), the
+// statements]; a statement: [its kind, its length in words, ...].
+void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
+  irrun *R = calloc(1, sizeof(irrun));
+  R->prog = malloc((size_t)nwords * 8);
+  memcpy(R->prog, prog, (size_t)nwords * 8);
+  R->nblocks = (int)R->prog[0];
+  R->nbufs = (int)R->prog[2];
+  R->blocks = calloc((size_t)R->nblocks, sizeof(irblock));
+  for (int i = 0; i < R->nblocks; i++) {
+    irblock *b = &R->blocks[i];
+    const int64_t *d = R->prog + R->prog[R->prog[1] + i];
+    b->nslots = (int)d[0];
+    b->nimports = (int)d[1];
+    b->nstates = (int)d[2];
+    b->types = d + 3;
+    b->imports = b->types + b->nslots;
+    b->stmts = b->imports + 2 * b->nimports;
+    b->col = calloc((size_t)b->nslots + 1, sizeof(uint8_t *));
+    b->isk = calloc((size_t)b->nslots + 1, 1);
+    b->kv = calloc((size_t)b->nslots + 1, 8);
+    b->state = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
+    b->tmp = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
+    b->segq = malloc(4 * IRSEG * 8);
+    b->segstart = b->segq + IRSEG;
+    b->segcount = b->segq + 2 * IRSEG;
+    b->seglen = b->segq + 3 * IRSEG;
+  }
+  R->bufs = calloc((size_t)R->nbufs + 1, sizeof(irbuf));
+  for (int i = 0; i < R->nbufs; i++) {
+    irbuf *u = &R->bufs[i];
+    u->width = (int)R->prog[R->prog[4] + i];
+    u->cols = calloc((size_t)u->width + 1, sizeof(uint64_t *));
+    u->cap = 0;
+  }
+  return R;
+}
+
+// Runs some of the program: up to so many batches of its outermost loops.
+// 1 when it has finished, 0 when there is more to do, -1 if it is
+// abandoned.
+int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
+  irrun *R = h;
+  irblock *top = &R->blocks[0];
+  R->arrs = arrs;
+  if (!R->started) {
+    top->T = 1;
+    top->nseg = 1;
+    top->segq[0] = 0;
+    top->segstart[0] = 0;
+    top->segcount[0] = 1;
+    top->seglen[0] = 1;
+    R->pc = top->stmts;
+    R->started = 1;
+  }
+  for (;;) {
+    const int64_t *st = R->pc;
+    if (st[0] == IR_NESTED) {
+      uint64_t *it = ir_state(top, (int)st[2], 2);
+      if (!R->inloop) { it[0] = 0; it[1] = 0; R->inloop = 1; }
+      int r = ir_nested(R, top, st, &budget);
+      if (r <= 0) return r;
+      R->inloop = 0;
+    } else {
+      if (ir_stmt(R, top, st) < 0) return -1;
+      if (st[0] == IR_RESULTS) return 1;
+    }
+    R->pc += st[1];
+  }
+}
+
+int64_t unison_loop_ir_nresults(void *h) { return ((irrun *)h)->nresults; }
+uint64_t unison_loop_ir_result(void *h, int64_t i) { return ((irrun *)h)->results[i]; }
+int64_t unison_loop_ir_buf_count(void *h, int64_t b) { return ((irrun *)h)->bufs[b].count; }
+
+// A buffer's column (or, for -1, its slots' presence) into an array of
+// words.
+void unison_loop_ir_buf_copy(void *h, int64_t b, int64_t col, uint8_t *dst) {
+  irbuf *u = &((irrun *)h)->bufs[b];
+  if (u->count > 0) memcpy(dst + 8, col < 0 ? u->flags : u->cols[col], (size_t)u->count * 8);
+}
+
+void unison_loop_ir_free(void *h) {
+  irrun *R = h;
+  for (int i = 0; i < R->nblocks; i++) {
+    irblock *b = &R->blocks[i];
+    for (int s = 0; s < b->nslots; s++) free(b->col[s]);
+    for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); }
+    free(b->col); free(b->isk); free(b->kv); free(b->state); free(b->tmp); free(b->segq);
+  }
+  for (int i = 0; i < R->nbufs; i++) {
+    for (int j = 0; j < R->bufs[i].width; j++) free(R->bufs[i].cols[j]);
+    free(R->bufs[i].cols);
+    free(R->bufs[i].flags);
+  }
+  free(R->blocks); free(R->bufs); free(R->results); free(R->prog);
+  free(R);
+}

@@ -24,6 +24,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, refuse, scatterOver)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR (pretty)
+import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.PrimArray (Kind (..))
@@ -31,14 +32,17 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
 import Unison.Runtime.Stack (Val)
 
--- | How programs are run. @UNISON_LOOP_IR=eval@: by the evaluator.
-data Mode = Off | ByEval
+-- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;
+-- @c@, by the interpreter in C; @check@, by both, which must agree.
+data Mode = Off | ByEval | ByC | Checked
   deriving (Eq)
 
 mode :: Mode
 mode = unsafePerformIO do
   lookupEnv "UNISON_LOOP_IR" >>= \case
     Just "eval" -> pure ByEval
+    Just "c" -> pure ByC
+    Just "check" -> pure Checked
     _ -> pure Off
 {-# NOINLINE mode #-}
 
@@ -62,8 +66,41 @@ walk depthOf scalarOf sinks =
     go = do
       Lowered prog arrs outs' <- lower depthOf scalarOf sinks
       when trace (hPutStrLn stderr (pretty prog))
-      out <- Eval.run prog arrs
+      out <- case mode of
+        ByC -> C.run prog arrs
+        Checked -> do
+          a <- try (Eval.run prog arrs)
+          b <- try (C.run prog arrs)
+          case (a, b) of
+            (Right x, Right y) -> do
+              same <- sameOutput x y
+              unless same (fail ("Loop.IR: the evaluator and the C backend disagree on\n" ++ pretty prog))
+              pure y
+            (Left Refused, Left Refused) -> refuse
+            (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
+            (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
+        _ -> Eval.run prog arrs
       forM (zip sinks outs') (uncurry (result out))
+
+-- | Whether two runs gave the same words.
+sameOutput :: Eval.Output -> Eval.Output -> IO Bool
+sameOutput x y
+  | Eval.results x /= Eval.results y = pure False
+  | Map.keys (Eval.buffers x) /= Map.keys (Eval.buffers y) = pure False
+  | otherwise =
+      and <$> forM (zip (Map.elems (Eval.buffers x)) (Map.elems (Eval.buffers y))) \(a, b) ->
+        if Eval.count a /= Eval.count b
+          then pure False
+          else do
+            let n = Eval.count a
+                col c = forM [0 .. n - 1] (P.readWord c)
+            fa <- col (Eval.flags a)
+            fb <- col (Eval.flags b)
+            ca <- mapM col (Eval.columns a)
+            cb <- mapM col (Eval.columns b)
+            -- (a slot that isn't present holds anything)
+            let live cs fl = [[w | (w, f) <- zip c fl, f /= 0] | c <- cs]
+            pure (fa == fb && live ca fa == live cb fb)
 
 -- | A sink's result from what the program gave.
 result :: Eval.Output -> Node Val -> SinkOut -> IO Result
