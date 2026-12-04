@@ -1526,6 +1526,8 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
 
 #define IRB 4096
 #define IRSEG 4096
+// the most slots of a batch that keeps no column (see irblock.stream)
+#define IRSTREAM (1 << 20)
 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
@@ -1542,6 +1544,11 @@ typedef struct irblock {
   // the Apply can write the array itself
   const int64_t **direct;
   int ndirect;
+  // whether the block keeps no column when its batch is one piece of a
+  // segment: every variable is the enclosing block's, a run of an array,
+  // or written straight to an array or to the enclosing block. Such a
+  // batch can be longer than IRB slots
+  int stream;
   uint8_t *isk;      // whether the slot is one value for the whole batch
   uint64_t *kv;      // that value
   uint64_t **state;  // what a statement keeps between batches
@@ -1705,6 +1712,87 @@ static int ir_ztree(irblock *b, int sidx, const tlam *T, const uint64_t *z, uint
 
 static int ir_block(irrun *R, irblock *b);
 static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget);
+
+// Whether a block keeps no column for a batch that is one piece of a
+// segment (irblock.stream), from its statements.
+static int ir_streams(irblock *b) {
+  uint8_t run[b->nslots + 1];
+  memset(run, 0, sizeof run);
+#define IR_FROM(s) ((s) < b->nimports || run[s])
+  for (const int64_t *st = b->stmts;; st += st[1]) {
+    switch (st[0]) {
+    case IR_LOADRUN:
+      run[st[2]] = 1;
+      break;
+    case IR_KERNEL:
+    case IR_NATIVE: {
+      int kernel = st[0] == IR_KERNEL;
+      int nin = (int)st[kernel ? 5 : 8];
+      const int64_t *in = st + (kernel ? 6 : 9), *out = in + 3 * nin;
+      for (int i = 0; i < nin; i++)
+        if (!IR_FROM(in[3 * i])) return 0;
+      // (a compiled total's results for the enclosing block are its)
+      if (!kernel && st[6]) break;
+      for (int64_t o = 0; o < out[0]; o++) {
+        int64_t s = kernel ? out[1 + 2 * o] : out[1 + o];
+        if (kernel && out[2 + 2 * o]) return 0;
+        // a store of every slot, at a place that is one value for the
+        // segment, that the code writes itself
+        int found = 0;
+        for (int d = 0; d < b->ndirect; d++) {
+          const int64_t *sa = b->direct[d];
+          if (sa[6] == s && sa[7] == 2 && sa[8] == 1 && (sa[3] == 1 || (sa[3] == 0 && sa[4] < b->nimports))) found = 1;
+        }
+        if (!found) return 0;
+      }
+      break;
+    }
+    case IR_STOREAT: {
+      int found = 0;
+      for (int d = 0; d < b->ndirect; d++)
+        if (b->direct[d] == st) found = 1;
+      if (!found) return 0;
+      break;
+    }
+    case IR_FINISH: {
+      const int64_t *c = st + 3;
+      for (int64_t ci = 0; ci < st[2]; ci++) {
+        if (c[0] != 2) return 0;
+        int k = (int)c[3];
+        const int64_t *zs = c + 4, *present = zs + 2 * k + 1 + 2 * zs[2 * k];
+        c = present + 3 + 2 * present[2];
+      }
+      return 1;
+    }
+    default:
+      return 0;
+    }
+  }
+#undef IR_FROM
+}
+
+// Whether the block can take so many slots of the enclosing slot q's
+// segment, from start, as one batch: each of its runs is of words and in
+// bounds.
+static int ir_stream_ok(irrun *R, irblock *pb, irblock *b, int64_t q, int64_t start, int64_t take) {
+  for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
+    if (st[0] != IR_LOADRUN) continue;
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    uint64_t size = a[0] >> 2, base;
+    if ((a[0] & 3) == 3) return 0;
+    if (st[4] == 1) base = (uint64_t)st[5];
+    else {
+      int o = -1;
+      for (int i = 0; i < b->nimports; i++)
+        if (b->imports[2 * i + 1] == st[5]) o = (int)b->imports[2 * i];
+      if (st[4] != 0 || o < 0) return 0;
+      base = pb->isk[o] ? pb->kv[o] : ir_data(pb, o)[q];
+    }
+    uint64_t from = base + (uint64_t)start;
+    if (from > size || (uint64_t)take > size - from) return 0;
+  }
+  return 1;
+}
 
 // The inputs of a total over the batch, k columns: the starting value
 // where a slot isn't present (reduce and scan), or as they are.
@@ -1890,6 +1978,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         return 1;
       }
     }
+    if (T > IRB) return -1;
     uint64_t *d = ir_data(b, dst);
     int64_t t = 0;
     for (int s = 0; s < b->nseg; s++) {
@@ -2395,6 +2484,8 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       if (!BAT(open, q)) { q++; start = 0; continue; }
       int64_t L = (int64_t)WAT(len, q), rem = L - start, cap = IRB - b->T, take;
       if (rem <= cap) take = rem;
+      else if (b->stream && b->T == 0 && ir_stream_ok(R, pb, b, q, start, rem < IRSTREAM ? rem : IRSTREAM))
+        take = rem < IRSTREAM ? rem : IRSTREAM;
       else {
         take = cap - cap % 128;
         if (take == 0) break;
@@ -2407,7 +2498,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       b->T += take;
       if (take == rem) { q++; start = 0; }
       else { start += take; break; }
-      if (b->T == IRB) break;
+      if (b->T >= IRB) break;
     }
     if (b->nseg == 0) break;
     // the enclosing slots' values of the variables the body reads
@@ -2510,6 +2601,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
           }
       }
     }
+    b->stream = i > 0 && ir_streams(b);
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->kv = calloc((size_t)b->nslots + 1, 8);
     b->state = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));

@@ -32,7 +32,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Fuse (storeV)
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFit, planIR)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planIR)
 
 -- | Some 'Let's as a function: the variables it reads (a column each, or
 -- one value for every slot) and the ones it gives (a column each), a key
@@ -470,6 +470,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
+    canFail = any (\l -> lamPassthrough l == Nothing && planFails (lamPlan l)) lams
     supported =
       all okItem items
         && all (\l -> isJust (lamPassthrough l) || (piFusable (lamInfo l) && not (planBits (lamPlan l)))) lams
@@ -859,19 +860,30 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
               (p0, _) <- elems True pos
               -- numeric.md's order: three steps within the eight, then
               -- each with the running value
+              -- (the lanes a step leaves alone combine what the step does
+              -- elsewhere, so that nothing fails that wouldn't; or, if the
+              -- function can't fail, whatever is there)
               let step p (ia, ib, merge) = do
                     a <- mapM (\w -> shuf w "poison" ia) p
-                    b <- mapM (\w -> shuf w "poison" ib) p
+                    b <- if canFail then mapM (\w -> shuf w "poison" ib) p else pure p
                     r <- comb' True a b
                     mapM (\(w, rw) -> shuf w rw merge) (zip p r)
               p3 <-
                 foldM
                   step
                   p0
-                  [ ([0, 0, 2, 2, 4, 4, 6, 6], [1, 1, 3, 3, 5, 5, 7, 7], [0, 9, 2, 11, 4, 13, 6, 15]),
-                    ([1, 1, 1, 1, 5, 5, 5, 5], [2, 3, 2, 3, 6, 7, 6, 7], [0, 1, 8, 9, 4, 5, 12, 13]),
-                    ([3, 3, 3, 3, 3, 3, 3, 3], [4, 5, 6, 7, 4, 5, 6, 7], [0, 1, 2, 3, 8, 9, 10, 11])
-                  ]
+                  ( if canFail
+                      then
+                        [ ([0, 0, 2, 2, 4, 4, 6, 6], [1, 1, 3, 3, 5, 5, 7, 7], [0, 9, 2, 11, 4, 13, 6, 15]),
+                          ([1, 1, 1, 1, 5, 5, 5, 5], [2, 3, 2, 3, 6, 7, 6, 7], [0, 1, 8, 9, 4, 5, 12, 13]),
+                          ([3, 3, 3, 3, 3, 3, 3, 3], [4, 5, 6, 7, 4, 5, 6, 7], [0, 1, 2, 3, 8, 9, 10, 11])
+                        ]
+                      else
+                        [ ([0, 0, 2, 2, 4, 4, 6, 6], [], [0, 9, 2, 11, 4, 13, 6, 15]),
+                          ([1, 1, 1, 1, 5, 5, 5, 5], [], [0, 1, 10, 11, 4, 5, 14, 15]),
+                          ([3, 3, 3, 3, 3, 3, 3, 3], [], [0, 1, 2, 3, 12, 13, 14, 15])
+                        ]
+                  )
               cv <- mapM (\p -> load "i64" p >>= splat "i64") carry
               o <- comb' True cv p3
               forM_ (zip3 [0 :: Int ..] o carry) \(g, w, cp) -> do
@@ -947,8 +959,11 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
               r7 <- def ("shl i64 " ++ r ++ ", 7")
               base <- at r7
               tree 16 base >>= into
+            lKeep <- label
+            cbr lastP lFin lKeep
+            start lKeep
             keep v8 acc stVec
-            cbr lastP lFin lNext
+            br lNext
             start lFin
             posv <- alloca "i64"
             nr7 <- def ("shl i64 " ++ nr ++ ", 7")
