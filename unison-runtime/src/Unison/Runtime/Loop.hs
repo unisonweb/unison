@@ -137,22 +137,25 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root
-  | unbounded root = pure (Start (startNats root))
-  -- (the one IR runs every graph itself)
-  | IR.mode /= IR.Off =
-      pure . Start $ case nodeOp root of
-        Collect {} -> whole root >>= maybe (startGeneral root) pure
-        _ -> startGeneral root
-  | otherwise = pure (Start (startGeneral root))
+start root =
+  readsNaturals root >>= \case
+    True -> pure (Start (startNats root))
+    -- (the one IR runs every graph itself)
+    False
+      | IR.mode /= IR.Off ->
+          pure . Start $ case nodeOp root of
+            Collect {} -> whole root >>= maybe (startGeneral root) pure
+            _ -> startGeneral root
+      | otherwise -> pure (Start (startGeneral root))
 
 -- | A run that is one result of the one IR, with no scalar to work out
 -- first: the result, without the run's bookkeeping. Nothing if the graph
 -- isn't that, or the program was abandoned (nothing has been written).
 whole :: Node Val -> IO (Maybe (Step Val))
-whole root
-  | unbounded root = pure Nothing
-  | otherwise = wholeOf root
+whole root =
+  readsNaturals root >>= \case
+    True -> pure Nothing
+    False -> wholeOf root
 
 wholeOf :: Node Val -> IO (Maybe (Step Val))
 wholeOf root =
@@ -221,9 +224,6 @@ startWith extras check root = do
 key :: Node v -> Int
 key = fromIntegral . nodeId
 
--- | Whether the graph reads @Loop.nats@.
-unbounded :: Node Val -> Bool
-unbounded root = any (\nd -> case nodeOp nd of Naturals -> True; _ -> False) (graph root)
 
 -- | A prefix of @Loop.nats@ that was too short: a result still reads
 -- slots after it.

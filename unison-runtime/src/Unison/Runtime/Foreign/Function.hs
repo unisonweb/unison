@@ -1349,7 +1349,7 @@ foreignCallHelper = \case
     [p, n] -> loopNode . G.TakeThrough p =<< dv n
     vs -> loopArity "takeThrough" vs
   Loop_nats -> mkForeignVals \case
-    [] -> loopNode G.Naturals
+    [] -> Right . BoxedVal . wrapBuiltin <$> (G.naturals :: IO (G.Node Val))
     vs -> loopArity "nats" vs
   Loop_scan -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Scan z f =<< dv n

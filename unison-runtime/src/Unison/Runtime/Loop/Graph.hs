@@ -12,6 +12,8 @@ module Unison.Runtime.Loop.Graph
   ( Node (..),
     Op (..),
     node,
+    naturals,
+    readsNaturals,
     children,
     mapChildren,
     opName,
@@ -20,7 +22,7 @@ module Unison.Runtime.Loop.Graph
   )
 where
 
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Word (Word64)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr)
@@ -150,6 +152,28 @@ node :: Op v -> IO (Node v)
 node op = do
   i <- atomicModifyIORef' nextId \n -> (n + 1, n)
   pure (Node i op)
+
+-- | Whether a 'Naturals' node has ever been made. Until one is, no graph
+-- reads one, and a run needn't look for one.
+naturalsMade :: IORef Bool
+naturalsMade = unsafePerformIO (newIORef False)
+{-# NOINLINE naturalsMade #-}
+
+-- | A new 'Naturals' node.
+naturals :: IO (Node v)
+naturals = writeIORef naturalsMade True >> node Naturals
+
+-- | Whether the graph reads a 'Naturals' node.
+readsNaturals :: Node v -> IO Bool
+readsNaturals root = do
+  made <- readIORef naturalsMade
+  pure (made && go [root])
+  where
+    go = \case
+      [] -> False
+      nd : rest -> case nodeOp nd of
+        Naturals -> True
+        op -> go (children op ++ rest)
 
 -- | Where a run is: the generic path ('Unison.Runtime.Loop') runs in
 -- Haskell until it needs a Unison function applied, then hands the call

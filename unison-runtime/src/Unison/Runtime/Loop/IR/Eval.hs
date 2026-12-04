@@ -215,6 +215,8 @@ stmt ev env n = \case
     pure (map CW dsts)
   -- (a hint for a loop: nothing to work out)
   Cut _ _ -> pure []
+  Leave _ -> pure []
+  Piece _ _ -> pure []
   Emit sink ws p -> do
     cols <- mapM (wordsOf n . at) ws
     case sink of

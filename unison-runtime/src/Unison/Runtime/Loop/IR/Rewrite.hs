@@ -9,6 +9,7 @@
 module Unison.Runtime.Loop.IR.Rewrite
   ( rewrite,
     abandons,
+    leaves,
     directStore,
     readsArrays,
     storeLoops,
@@ -553,6 +554,44 @@ dce = \case
       Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
 
+-- * Loops that can end early
+
+-- | A 'Cut' of a loop whose every store, inner loop and total is only of
+-- slots the cut keeps becomes a 'Leave': the loop may leave the rest of a
+-- segment once the cut's count isn't 0. Any other 'Cut' is removed. A
+-- slot is kept where the cut's second atom, or something that is true
+-- only where it is (an 'And' with it), is true. A fold passes over the
+-- slots that aren't kept; a reduce has its starting value there, which
+-- isn't nothing, so a loop that ends in one doesn't leave.
+leaves :: Block -> Block
+leaves blk = go blk
+  where
+    go = \case
+      Then' (Nested l o body) vs rest -> Then' (Nested l o (leaves body)) vs (go rest)
+      Then' (Cut c k) vs rest
+        | only k -> Then' (Leave c) vs (go rest)
+        | otherwise -> go rest
+      Then' s vs rest -> Then' s vs (go rest)
+      End' e -> End' e
+    within t = \case
+      Var v -> Set.member v t
+      _ -> False
+    walk t = \case
+      Then' s vs rest ->
+        let t' = case (s, vs) of
+              (Let _ (And a b), [v]) | within t a || within t b -> Set.insert v t
+              _ -> t
+            fine = case s of
+              Emit _ _ p -> within t p
+              Nested _ o _ -> within t o
+              _ -> True
+         in fine && walk t' rest
+      End' (Finish cs) -> all (\case Fold tt -> within t (present tt); Reduce _ -> False) cs
+      End' (Results _) -> False
+    only = \case
+      Var kv -> walk (Set.singleton kv) blk
+      _ -> False
+
 -- | Whether a run of the program's block can be abandoned once it has
 -- started a loop: there is a check, or a plan with a step that can fail,
 -- in a loop or after one. (Checks before the first loop abandon a run
@@ -578,6 +617,8 @@ abandons = go False
       ScanLeft t -> checked t
       Emit {} -> False
       Cut {} -> False
+      Leave {} -> False
+      Piece {} -> False
     checked t = any (planFails . lamPlan) (combine t)
 
 -- * Stores into the array itself

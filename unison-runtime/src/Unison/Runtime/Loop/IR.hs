@@ -23,6 +23,7 @@ module Unison.Runtime.Loop.IR
     Exp (..),
     Total (..),
     Stmt (..),
+    Piece (..),
     Sink (..),
     Close (..),
     Ending (..),
@@ -167,7 +168,31 @@ data Stmt v e
     -- only of slots where the second is true can leave the rest of the
     -- segment.
     Cut (Atom v) (Atom v)
+  | -- | Defines nothing. Where the atom (a count along the segment) isn't
+    -- 0 at a slot, nothing the block does is of a slot after it: the loop
+    -- may leave the rest of the segment (a rewrite of 'Cut', where every
+    -- store, inner loop and total of the block is only of kept slots:
+    -- "IR.Rewrite")
+    Leave (Atom v)
+  | -- | Defines nothing, and means nothing: it says that the next so many
+    -- statements of the block are one piece for compiled code, where
+    -- there is some (the last rewrite: "IR.Pieces"). Without the code
+    -- they are run as they are.
+    Piece Piece Int
   deriving (Functor)
+
+-- | What the statements after a 'Piece' are.
+data Piece
+  = -- | 'Let's: one function over a batch (a kernel)
+    OfLets
+  | -- | statements that only a running total reads, then the total (a
+    -- 'Scan' or a 'ScanLeft'): one loop over a segment (a stage)
+    OfRunning
+  | -- | statements that only the given closes of the block's 'Finish'
+    -- read (by their places in it; all of one kind): one loop over a
+    -- segment, which works the closes out
+    OfCloses [Int]
+  deriving (Eq, Show)
 
 -- | One value for each segment, in the enclosing block.
 data Close v
@@ -214,6 +239,8 @@ instance Bifunctor Stmt where
     ScanLeft t -> ScanLeft (fmap f t)
     Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
     Cut c k -> Cut (fmap f c) (fmap f k)
+    Leave c -> Leave (fmap f c)
+    Piece k n -> Piece k n
 
 instance Bifoldable Stmt where
   bifoldMap f g = \case
@@ -224,6 +251,8 @@ instance Bifoldable Stmt where
     ScanLeft t -> foldMap f t
     Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
     Cut c k -> foldMap f c <> foldMap f k
+    Leave c -> foldMap f c
+    Piece _ _ -> mempty
 
 instance Bifunctor BlockF where
   bimap f g = \case
@@ -245,6 +274,8 @@ defines = \case
   ScanLeft t -> length (initial t)
   Emit {} -> 0
   Cut {} -> 0
+  Leave {} -> 0
+  Piece {} -> 0
   where
     closesOf = \case
       Then' _ _ rest -> closesOf rest
@@ -264,6 +295,8 @@ stmtAtoms = \case
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   Cut c k -> [c, k]
+  Leave c -> [c]
+  Piece _ _ -> []
   where
     totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
     expAtoms = \case
@@ -298,6 +331,8 @@ mapAtoms f = \case
       (map f ws)
       (f p)
   Cut c k -> Cut (f c) (f k)
+  Leave c -> Leave (f c)
+  Piece k n -> Piece k n
   where
     expr = \case
       Apply l as -> Apply l (map f as)
@@ -375,6 +410,8 @@ pretty (Program ins blk) =
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Cut c k -> [ind d ("cut after " ++ atom c ++ " keeps " ++ atom k)]
+      Leave c -> [ind d ("leave after " ++ atom c)]
+      Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is)))]
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t

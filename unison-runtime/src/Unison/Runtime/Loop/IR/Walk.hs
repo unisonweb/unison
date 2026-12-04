@@ -37,7 +37,9 @@ import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
-import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, readsArrays, rewrite, slices, storeLoops)
+import Unison.Runtime.Loop.IR.Pieces (pieces)
+import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
+import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, paramList, survey)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -186,7 +188,7 @@ walkWith whole scalarOf sinks =
                 | length sts == 1 || (storeLoops blk == 1 && not (readsArrays [arr | (_, _, arr) <- sts] blk)) -> do
                     let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- sts]] blk
                     when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
-                    c <- C.compile prog'
+                    c <- C.compile =<< final "direct" prog'
                     pure (Just (c, lens))
               _ -> pure Nothing
           else pure Nothing
@@ -203,8 +205,17 @@ walkWith whole scalarOf sinks =
           when trace (hPutStrLn stderr ("slices:\n" ++ pretty prog'))
           pure (prog', ps)
         _ -> pure (prog1, [])
-      staged <- C.compile prog2
+      staged <- C.compile =<< final "staged" prog2
       pure (Entry staged prog2 direct outs' sliced)
+    -- the last rewrites, of the program a backend is given: the loops
+    -- that can leave a segment early, and (where there is compiled code)
+    -- which statements it takes together
+    final what prog = do
+      compiled <- fusedAvailable
+      let left = prog {top = leaves (top prog)}
+          prog' = if compiled then pieces left else left
+      when (trace && compiled) (hPutStrLn stderr (what ++ ", in pieces:\n" ++ pretty prog'))
+      pure prog'
     wordVars prog = [v | (v, InWord) <- inputs' prog]
     arrayVars prog = [v | (v, InArray _) <- inputs' prog]
     runBy :: C.Compiled -> Program -> [MPrimArr] -> Words -> IO Eval.Output
