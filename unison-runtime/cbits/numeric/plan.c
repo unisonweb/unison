@@ -2003,6 +2003,18 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       u->flags = realloc(u->flags, (size_t)cap * 8);
       u->cap = cap;
     }
+    if (p.k && (p.w & 1)) {
+      // every slot present: whole columns
+      for (int j = 0; j < nw; j++) {
+        uint64_t *d = u->cols[j] + u->count;
+        if (ws[j].k)
+          for (int64_t i = 0; i < T; i++) d[i] = ws[j].w;
+        else memcpy(d, ws[j].p, (size_t)T * 8);
+      }
+      for (int64_t i = 0; i < T; i++) u->flags[u->count + i] = 1;
+      u->count += T;
+      return 1;
+    }
     for (int64_t i = 0; i < T; i++) {
       int here = BAT(p, i);
       if (!here && !store) continue;
