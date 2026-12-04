@@ -16,6 +16,7 @@ module Unison.Runtime.Loop.IR.Kernel
     kernelable,
     kernel,
     TotalKind (..),
+    Item (..),
     stage,
   )
 where
@@ -52,7 +53,9 @@ data Kernel = Kernel
     kConsts :: [Word64],
     -- | for each input, whether the function reads it once: it has to be
     -- one value for the whole batch
-    kRun :: [Bool]
+    kRun :: [Bool],
+    -- | the arrays it reads itself, in the order it is given them
+    kArrays :: [V]
   }
 
 -- | Whether an expression can be in a kernel.
@@ -85,7 +88,7 @@ kernelable = \case
 -- at @acc@) over the whole rounds of the batch, and gives the variable's
 -- column only for the slots after them.
 kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Maybe (V, Lam, [Atom V]) -> Kernel
-kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const False) ins)
+kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const False) ins) []
   where
     one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
@@ -402,6 +405,13 @@ expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
 data TotalKind = KReduce | KFold | KScan | KScanLeft
   deriving (Eq, Show)
 
+-- | What a stage works out at each slot, before its total: a variable,
+-- or a check (the run is abandoned where the first is true and the second
+-- false).
+data Item
+  = ILet Ty (Exp V) V
+  | ICheck (Atom V) (Atom V)
+
 -- | How an input reaches a stage's function.
 data Mode
   = -- | a value for each slot
@@ -416,11 +426,13 @@ data Mode
 -- entry block's allocations, and the lines so far (last first).
 type G = State (Int, [String], [String])
 
--- | A total with the 'Let's that only it reads, as a function over a
+-- | A total with the statements that only it reads, as a function over a
 -- batch: for each piece of a segment, in order, the slots' values are
 -- worked out (eight at a time where the total's order is of eights) and
 -- combined, everything between in registers. Nothing if some part has no
--- compiled form (the interpreter then runs the statements).
+-- compiled form (the interpreter then runs the statements). Besides what
+-- a 'kernel' takes, a statement can be the slot's number, a read of an
+-- array of words (the given test), or a check.
 --
 -- The function: @i64 sym(i64 T, ptr ins, ptr strides, ptr outs, ptr k,
 -- ptr st, ptr seg)@. An input is as a 'kernel''s (where its column starts
@@ -431,18 +443,35 @@ type G = State (Int, [String], [String])
 -- is kept from one piece of a segment to the next (a reduce: eight
 -- accumulators for each word, word by word; else the running value).
 -- @seg@: the number of pieces, then where each piece's enclosing slot,
--- its start in its segment, its count and its segment's length are. It
--- gives 1 if a plan's step failed.
-stage :: (V -> Ty) -> [V] -> [(Ty, Exp V, V)] -> TotalKind -> Total V -> Maybe Kernel
-stage tyOf imports lets kind (Total lams zs xs pres caps)
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [m == MRun | (_, _, m) <- ins])
+-- its start in its segment, its count and its segment's length are.
+-- @arrs@: where each of 'kArrays' is (its header, then its words). It
+-- gives 1 if a plan's step or a check failed.
+stage :: (V -> Ty) -> [V] -> (V -> Bool) -> [Item] -> TotalKind -> Total V -> Maybe Kernel
+stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [m == MRun | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
+    lets = [(t, e, v) | ILet t e v <- items]
+    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items])
+    arrIx a = maybe "0" show (elemIndex a arrays)
+    okItem = \case
+      ILet _ Index _ -> True
+      ILet _ (Load a _) _ -> wordArray a
+      -- (a run starts at something of the segment, not of the slot)
+      ILet _ (LoadRun a b) _ -> wordArray a && case b of
+        Var v -> v `elem` imports || v `elem` runVars
+        Lit _ -> True
+        LitB _ -> False
+      ILet _ e _ -> kernelable e
+      ICheck _ _ -> True
+    itemAtoms = \case
+      ILet _ e _ -> expAtoms e
+      ICheck p ok -> [p, ok]
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
     supported =
-      all (\(_, e, _) -> kernelable e) lets
+      all okItem items
         && all (\l -> isJust (lamPassthrough l) || (piFusable (lamInfo l) && not (planBits (lamPlan l)))) lams
         && length lams == k
         && k >= 1
@@ -454,12 +483,12 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
     ins =
       [(v, TWord, MRun) | v <- runVars]
         ++ [ (v, tyOf v, if v `elem` imports then MSeg else MSlot)
-           | v <- nub ([v | (_, e, _) <- lets, Var v <- expAtoms e] ++ [v | Var v <- xs ++ [pres]]),
+           | v <- nub ([v | it <- items, Var v <- itemAtoms it] ++ [v | Var v <- xs ++ [pres]]),
              v `notElem` defined,
              v `notElem` runVars
            ]
     inIx v = elemIndex v [u | (u, _, _) <- ins]
-    letInfos = [(j, lamInfo lam) | (j, (_, Apply lam _, _)) <- zip [0 :: Int ..] lets]
+    letInfos = [(j, lamInfo lam) | (j, ILet _ (Apply lam _) _) <- zip [0 :: Int ..] items]
     lamInfos = [(g, lamInfo lam) | (g, lam) <- zip [0 :: Int ..] lams, Nothing <- [lamPassthrough lam]]
     allInfos = [("p" ++ show j, i) | (j, i) <- letInfos] ++ [("t" ++ show g, i) | (g, i) <- lamInfos]
     constStarts = zip (map fst allInfos) (scanl (+) 0 [length (piNums i) | (_, i) <- allInfos])
@@ -468,8 +497,8 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
     key =
       [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft)), fromIntegral (length ins)]
         ++ concat [[tyCode t, case m of MSlot -> 0; MSeg -> 1; MRun -> 2] | (_, t, m) <- ins]
-        ++ [fromIntegral (length lets)]
-        ++ concat [tyCode t : expKey e | (t, e, _) <- lets]
+        ++ [fromIntegral (length items)]
+        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b | it <- items]
         ++ [fromIntegral k]
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
@@ -496,6 +525,9 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
       ToWord a -> 8 : atomKey a
       Truthy a -> 9 : atomKey a
       Add a b -> 21 : concatMap atomKey [a, b]
+      Index -> [10]
+      Load a i -> 12 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey i
+      LoadRun a i -> 20 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey i
       _ -> [0]
 
     v8 = "<8 x i64>"
@@ -503,7 +535,7 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
       T.pack . unlines $
         foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat [fst (planIR (piPlan i) "x") | (_, i) <- allInfos])
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
-          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg) {", "entry:"]
+          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg, ptr %arrs) {", "entry:"]
           ++ reverse allocas
           ++ reverse body
           ++ ["  ret i64 0", "fail:", "  ret i64 1", "}"]
@@ -640,6 +672,15 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
         ln ("  %outp" ++ sg ++ " = getelementptr ptr, ptr %outs, i64 " ++ sg)
         ln ("  %out" ++ sg ++ " = load ptr, ptr %outp" ++ sg)
       forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr %k, i64 " ++ show at)
+      forM_ (zip [0 :: Int ..] arrays) \(i, _) -> do
+        let si = show i
+        ln ("  %arrp" ++ si ++ " = getelementptr ptr, ptr %arrs, i64 " ++ si)
+        ln ("  %arr" ++ si ++ " = load ptr, ptr %arrp" ++ si)
+        ln ("  %ahd" ++ si ++ " = load i64, ptr %arr" ++ si)
+        ln ("  %asz" ++ si ++ " = lshr i64 %ahd" ++ si ++ ", 2")
+      -- (what a read out of bounds reads: 0)
+      zero <- alloca "i64"
+      store "i64" "0" zero
       ln "  %nseg = load i64, ptr %seg"
       forM_ (zip [1 :: Int ..] ["segq", "segstart", "segcount", "seglen"]) \(i, n) -> do
         ln ("  %" ++ n ++ "p = getelementptr ptr, ptr %seg, i64 " ++ show i)
@@ -705,14 +746,73 @@ stage tyOf imports lets kind (Total lams zs xs pres caps)
           pure (v, (w, wv))
         let segS = Map.fromList [(v, w) | (v, (w, _)) <- segc]
             segV = Map.fromList [(v, w) | (v, (_, w)) <- segc]
-            -- the names of every variable at a slot (or eight from it)
+        -- where each run starts for this piece (the enclosing block has
+        -- checked that the segment's whole run is in bounds: if this
+        -- piece's isn't, the run is abandoned)
+        runp <- fmap Map.fromList . forM [(j, a, b) | (j, ILet _ (LoadRun a b) _) <- zip [0 :: Int ..] items] $ \(j, a, b) -> do
+          let ai = arrIx a
+          at0 <- def ("add i64 " ++ atomN False (Map.union segS runS) b ++ ", " ++ from)
+          c1 <- def ("icmp ugt i64 " ++ at0 ++ ", %asz" ++ ai)
+          room <- def ("sub i64 %asz" ++ ai ++ ", " ++ at0)
+          c2 <- def ("icmp ugt i64 " ++ n ++ ", " ++ room)
+          bad <- def ("or i1 " ++ c1 ++ ", " ++ c2)
+          failIf bad
+          at1 <- def ("add i64 " ++ at0 ++ ", 1")
+          q <- wordAt ("%arr" ++ ai) at1
+          pure (j, q)
+        let -- the names of every variable at a slot (or eight from it)
             element vec pos = do
               loaded <- forM [(i, v, ty) | (i, (v, ty, MSlot)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
                 off <- def ("mul i64 " ++ pos ++ ", %st" ++ show i)
                 x <- loadIn vec i ty off
                 pure (v, x)
+              rel <- def ("sub i64 " ++ pos ++ ", " ++ t)
               let env0 = Map.unions [Map.fromList loaded, if vec then segV else segS, if vec then runV else runS]
-              foldM (\env (j, (ty, e, v)) -> (\r -> Map.insert v r env) <$> expG sym vec env j ty e) env0 (zip [0 :: Int ..] lets)
+              foldM (item vec rel) env0 (zip [0 :: Int ..] items)
+            item vec rel env (j, it) = case it of
+              ICheck p ok -> do
+                let bt = if vec then "<8 x i1>" else "i1"
+                nok <- def ("xor " ++ bt ++ " " ++ atomN vec env ok ++ ", " ++ (if vec then "splat (i1 true)" else "true"))
+                bad <- def ("and " ++ bt ++ " " ++ atomN vec env p ++ ", " ++ nok)
+                f <-
+                  if vec
+                    then def ("bitcast <8 x i1> " ++ bad ++ " to i8") >>= \b -> def ("icmp ne i8 " ++ b ++ ", 0")
+                    else pure bad
+                failIf f
+                pure env
+              ILet _ Index v -> do
+                i0 <- def ("add i64 " ++ from ++ ", " ++ rel)
+                r <-
+                  if vec
+                    then splat "i64" i0 >>= \sv -> def ("add " ++ v8 ++ " " ++ sv ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
+                    else pure i0
+                pure (Map.insert v r env)
+              ILet _ (LoadRun _ _) v -> do
+                q <- wordAt (Map.findWithDefault "poison" j runp) rel
+                r <- if vec then load v8 q else load "i64" q
+                pure (Map.insert v r env)
+              ILet _ (Load a ix) v -> do
+                let ai = arrIx a
+                    one i = do
+                      c <- def ("icmp ult i64 " ++ i ++ ", %asz" ++ ai)
+                      i1 <- def ("add i64 " ++ i ++ ", 1")
+                      q <- wordAt ("%arr" ++ ai) i1
+                      sel <- def ("select i1 " ++ c ++ ", ptr " ++ q ++ ", ptr " ++ zero)
+                      load "i64" sel
+                r <-
+                  if vec
+                    then
+                      foldM
+                        ( \acc l -> do
+                            i <- def ("extractelement " ++ v8 ++ " " ++ atomN vec env ix ++ ", i64 " ++ show l)
+                            w <- one i
+                            def ("insertelement " ++ v8 ++ " " ++ acc ++ ", i64 " ++ w ++ ", i64 " ++ show l)
+                        )
+                        "poison"
+                        [0 .. 7 :: Int]
+                    else one (atomN vec env ix)
+                pure (Map.insert v r env)
+              ILet ty e v -> (\r -> Map.insert v r env) <$> expG sym vec env j ty e
             elems vec pos = (\env -> (map (atomN vec env) xs, atomN vec env pres)) <$> element vec pos
             at i = def ("add i64 " ++ t ++ ", " ++ i)
             -- the running value's places, started where the segment does

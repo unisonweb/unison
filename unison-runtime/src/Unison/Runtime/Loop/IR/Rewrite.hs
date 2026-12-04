@@ -21,7 +21,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSum2Parts, planFails)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSplitAdd, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -108,8 +108,9 @@ runs supply = \case
     pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
       -- the run's base, its array's size, and that base + length fits
-      hoisted (arr, base, bv) = do
-        (sumS, b) <- sumOf supply base 0
+      hoisted (arr, base, bv, extra) = do
+        (sumS0, b) <- sumOf supply base 0
+        let sumS = extra ++ sumS0
         -- (the body names the base by one variable)
         let named = case b of
               Var v | v == bv -> []
@@ -129,16 +130,18 @@ runs supply = \case
       found <- newIORef []
       let go defs local = \case
             -- the check of an index against its array's size, at every slot
-            Then' (Check (LitB True) (Var okv)) [] rest
+            Then' s@(Check (LitB True) (Var okv)) [] rest
               | Just (Lt ix (Var nv)) <- Map.lookup okv defs,
-                Just (Size arr) <- Map.lookup nv defs,
-                Just base <- baseOf defs local ix -> do
-                  bv <- fresh supply
-                  modifyIORef' found (++ [(arr, ix, base, bv)])
-                  go defs local rest
+                Just (Size arr) <- Map.lookup nv defs ->
+                  baseOf defs local ix >>= \case
+                    Just (base, extra) -> do
+                      bv <- fresh supply
+                      modifyIORef' found (++ [(arr, ix, base, bv, extra)])
+                      go defs local rest
+                    Nothing -> Then' s [] <$> go defs local rest
             Then' (Let TWord (Load arr ix)) [v] rest -> do
               fs <- readIORef found
-              case [(base, bv) | (a, i, base, bv) <- fs, a == arr, i == ix] of
+              case [(base, bv) | (a, i, base, bv, _) <- fs, a == arr, i == ix] of
                 (base, bv) : _ ->
                   let at = case base of
                         [a] -> a
@@ -156,7 +159,7 @@ runs supply = \case
             End' e -> pure (End' e)
       body' <- go Map.empty Set.empty body
       fs <- readIORef found
-      pure (body', [(arr, base, bv) | (arr, _, base, bv) <- fs])
+      pure (body', [(arr, base, bv, extra) | (arr, _, base, bv, extra) <- fs])
     isIndex defs = \case
       Var j | Just Index <- Map.lookup j defs -> True
       _ -> False
@@ -166,21 +169,31 @@ runs supply = \case
       _ -> True
     -- the base as a sum of atoms: a function's captured numbers are its
     -- first arguments
+    -- (with statements for the enclosing block that the base needs)
     baseOf defs local = \case
-      ix | isIndex defs ix -> Just [Lit 0]
+      ix | isIndex defs ix -> pure (Just ([Lit 0], []))
       Var iv -> case Map.lookup iv defs of
         Just (Apply lam as) ->
           let (caps, args) = splitAt (length (lamCaps lam)) as
               cap js = map (caps !!) js
            in if not (all (outer local) caps)
-                then Nothing
+                then pure Nothing
                 else case args of
-                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> Just (Lit c : cap js)
-                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> Just (x : Lit c : cap js)
-                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> Just (x : Lit c : cap js)
-                  _ -> Nothing
-        _ -> Nothing
-      _ -> Nothing
+                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, []))
+                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, []))
+                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, []))
+                  -- the slot's number plus a function of the enclosing
+                  -- block's values: the function, there
+                  _ | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
+                      all (outer local) [a | (i, a) <- zip [0 :: Int ..] args, i /= at] ->
+                        lamSplitAdd at lam >>= \case
+                          Just lam' -> do
+                            (s, b) <- letS supply TWord (Apply lam' (caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]))
+                            pure (Just ([b], [s]))
+                          Nothing -> pure Nothing
+                  _ -> pure Nothing
+        _ -> pure Nothing
+      _ -> pure Nothing
 
 -- * What doesn't vary in a loop
 

@@ -69,6 +69,7 @@ module Unison.Runtime.PrimArray.Lambda
     planArity,
     planFit,
     lamSum2Parts,
+    lamSplitAdd,
     lamAddConstParts,
     convolveWith,
     convolveRunner,
@@ -1401,6 +1402,39 @@ lamSum2Parts (Lam (Plan ss r TWord) _ ws _) = do
   (1, 1, c) <- value done r
   Just c
 lamSum2Parts _ = Nothing
+
+-- | For a lambda that gives its argument of this index (the captured
+-- values aside) plus something that doesn't read that argument: the
+-- lambda of the something, without the argument. Nothing if it isn't of
+-- that form, or a step of the something can fail.
+lamSplitAdd :: Int -> Lam -> IO (Maybe Lam)
+lamSplitAdd at (Lam (Plan ss (OStep j) TWord) _ ws _)
+  | Just add <- binZipP <$> binary "Nat.+",
+    not (null ss),
+    j == length ss - 1,
+    Step (Op2 _ z _) [a, b] <- last ss,
+    z == add,
+    Just o <- other a b,
+    all (\(Step _ os) -> not (any me os)) (init ss) = do
+      let re = \case
+            OArg i | i > nc + at -> OArg (i - 1)
+            x -> x
+          p = Plan [Step op (map re os) | Step op os <- init ss] (re o) TWord
+      if planFails p
+        then pure Nothing
+        else do
+          prog <- encodeProg p
+          pure (Just (Lam p prog ws (planInfo p)))
+  where
+    nc = length ws
+    me = \case
+      OArg i -> i == nc + at
+      _ -> False
+    other a b
+      | me a, not (me b) = Just b
+      | me b, not (me a) = Just a
+      | otherwise = Nothing
+lamSplitAdd _ _ = pure Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded

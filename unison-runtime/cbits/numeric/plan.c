@@ -1998,12 +1998,20 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       outs[o] = ir_data(ob, s);
       ob->isk[s] = 0;
     }
+    // then the arrays it reads itself: their number, and each one's
+    const int64_t *ar = in + 3 * nin + 1 + (st[6] ? 0 : nout);
+    int narr = (int)ar[0];
+    const uint64_t *arrs[narr > 0 ? narr : 1];
+    for (int i = 0; i < narr; i++) arrs[i] = (const uint64_t *)R->arrs[ar[1 + i]]->payload;
     int64_t seg[5] = {b->nseg, (int64_t)(intptr_t)b->segq, (int64_t)(intptr_t)b->segstart,
                       (int64_t)(intptr_t)b->segcount, (int64_t)(intptr_t)b->seglen};
-    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *) =
-        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *,
-                     const int64_t *))(intptr_t)st[2];
-    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3], ir_state(b, (int)st[4], (int)st[5]), seg) ? -1 : 1;
+    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *,
+                 const uint64_t **) =
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *,
+                     const uint64_t **))(intptr_t)st[2];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3], ir_state(b, (int)st[4], (int)st[5]), seg, arrs)
+               ? -1
+               : 1;
   }
   case IR_STOREAT: {
     // [op, len, array, offset, value, present]: into the array itself
