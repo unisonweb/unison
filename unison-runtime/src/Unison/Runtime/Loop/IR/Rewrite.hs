@@ -10,6 +10,7 @@ module Unison.Runtime.Loop.IR.Rewrite
   ( rewrite,
     abandons,
     directStore,
+    slices,
   )
 where
 
@@ -530,3 +531,57 @@ directStore buf arr off blk = do
         )
           + reads rest
       End' _ -> 0 :: Int
+
+-- * Runs sent as they are
+
+-- | A loop of the program's own block that sends, at every slot, only
+-- runs of arrays to a buffer sends nothing: the buffer's columns are the
+-- arrays' slices (from each run's base, as long as the loop). The program
+-- without those sends, giving back each slice's base and the loop's
+-- length as more results; and for each such buffer, its columns (the
+-- array, and where among the results its base is) and where the length
+-- is.
+slices :: Block -> (Block, [(V, [(V, Int)], Int)])
+slices blk = case found of
+  [] -> (blk, [])
+  _ -> (dce (extend blk'), placed)
+  where
+    (blk', found) = outer blk
+    n0 = results blk
+    -- each buffer's atoms, after the results there are: the length, then
+    -- the bases
+    placed = go n0 found
+      where
+        go _ [] = []
+        go at ((b, cols, _) : rest) =
+          (b, [(arr, at + 1 + j) | (j, (arr, _)) <- zip [0 ..] cols], at) : go (at + 1 + length cols) rest
+    more = concat [len : map snd cols | (_, cols, len) <- found]
+    results = \case
+      Then' _ _ rest -> results rest
+      End' (Results as) -> length as
+      End' _ -> 0
+    extend = \case
+      Then' s vs rest -> Then' s vs (extend rest)
+      End' (Results as) -> End' (Results (as ++ more))
+      End' e -> End' e
+    outer = \case
+      Then' (Nested len (LitB True) body) vs rest ->
+        let (body', fs) = inner Map.empty body
+            (rest', gs) = outer rest
+         in (Then' (Nested len (LitB True) body') vs rest', [(b, cols, len) | (b, cols) <- fs] ++ gs)
+      Then' s vs rest -> let (rest', fs) = outer rest in (Then' s vs rest', fs)
+      End' e -> (End' e, [])
+    inner runsOf = \case
+      Then' s@(Let _ (LoadRun arr base)) [v] rest ->
+        let (rest', fs) = inner (Map.insert v (arr, base) runsOf) rest in (Then' s [v] rest', fs)
+      Then' (Emit sink ws (LitB True)) [] rest
+        | Just b <- plain sink,
+          not (null ws),
+          Just cols <- traverse (\case Var v -> Map.lookup v runsOf; _ -> Nothing) ws ->
+            let (rest', fs) = inner runsOf rest in (rest', (b, cols) : fs)
+      Then' s vs rest -> let (rest', fs) = inner runsOf rest in (Then' s vs rest', fs)
+      End' e -> (End' e, [])
+    plain = \case
+      Append b -> Just b
+      Store b -> Just b
+      StoreAt {} -> Nothing

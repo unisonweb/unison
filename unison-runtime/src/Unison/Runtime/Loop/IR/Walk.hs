@@ -37,7 +37,7 @@ import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
-import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite)
+import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite, slices)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), keyHash, paramList, survey)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -75,7 +75,7 @@ trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_
 -- loop's length), and where each result is.
 data Entry
   = Refuses
-  | Entry C.Compiled Program (Maybe (C.Compiled, Atom V)) [SinkOut]
+  | Entry C.Compiled Program (Maybe (C.Compiled, Atom V)) [SinkOut] [(V, [(Int, Int)], Int)]
 
 kept :: IORef (IM.IntMap [(Key, Entry)])
 kept = unsafePerformIO (newIORef IM.empty)
@@ -121,12 +121,21 @@ walkWith whole scalarOf sinks =
             pure e
       case entry of
         Refuses -> refuse
-        Entry staged prog direct outs' -> do
+        Entry staged prog direct outs' sliced -> do
           let params = sParams sv
               arrays = sArrays sv
               stagedRun = do
                 out <- runBy staged prog arrays params
-                forM (zip sinks outs') (uncurry (result out))
+                -- a buffer that is arrays' slices: each array, its base;
+                -- the length
+                let word at = fromIntegral (Eval.results out !! at) :: Int
+                    slicesOf b = case [(cols, len) | (b', cols, len) <- sliced, b' == b] of
+                      (cols, len) : _ -> Just ([(arrays !! ai, word bp) | (ai, bp) <- cols], word len)
+                      [] -> Nothing
+                forM (zip sinks outs') \(sk, so) -> case so of
+                  OutAppend b _ | Just sl <- slicesOf b -> fromSlices out sk so b sl
+                  OutStore b _ | Just sl <- slicesOf b -> fromSlices out sk so b sl
+                  _ -> result out sk so
           case direct of
             -- one store, which nothing can abandon once its loop has
             -- started, into the array itself: begun now (what could
@@ -158,7 +167,6 @@ walkWith whole scalarOf sinks =
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
-      staged <- C.compile prog1
       direct <- case (sinks, outs', sts) of
         ([Node _ (Write {})], [OutStore buf _], [(buf', off, arr)])
           | rewriting,
@@ -174,7 +182,21 @@ walkWith whole scalarOf sinks =
                   pure (Just (c, len))
                 Nothing -> pure Nothing
         _ -> pure Nothing
-      pure (Entry staged prog1 direct outs')
+      -- (a store's own program has the array itself written)
+      let (blk2, found) = case direct of
+            Nothing | rewriting -> slices blk1
+            _ -> (blk1, [])
+          arrayAt a = lookup a (zip (arrayVars prog1) [0 :: Int ..])
+          words' = and [k /= Bits | (_, cols, _) <- found, (a, _) <- cols, Just (InArray k) <- [lookup a (inputs' prog1)]]
+          placed = [(\cs -> (b, cs, len)) <$> traverse (\(a, at) -> (,at) <$> arrayAt a) cols | (b, cols, len) <- found]
+      (prog2, sliced) <- case sequence placed of
+        Just ps | words', not (null ps) -> do
+          let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- ps]] blk2
+          when trace (hPutStrLn stderr ("slices:\n" ++ pretty prog'))
+          pure (prog', ps)
+        _ -> pure (prog1, [])
+      staged <- C.compile prog2
+      pure (Entry staged prog2 direct outs' sliced)
     wordVars prog = [v | (v, InWord) <- inputs' prog]
     arrayVars prog = [v | (v, InArray _) <- inputs' prog]
     runBy :: C.Compiled -> Program -> [MPrimArr] -> ByteArray -> IO Eval.Output
@@ -217,6 +239,44 @@ sameOutput x y
             -- (a slot that isn't present holds anything)
             let live cs fl = [[w | (w, f) <- zip c fl, f /= 0] | c <- cs]
             pure (fa == fb && live ca fa == live cb fb)
+
+-- | A scatter of so many pairs, the indices and the values from places
+-- in arrays: the builtin scatterWith's check and kernel, when the run's
+-- writes are.
+scatterFrom :: Val -> MPrimArr -> (MPrimArr, Int) -> (MPrimArr, Int) -> Int -> IO Result
+scatterFrom f dst (is, io) (xs, xo) n = do
+  size <- P.size dst
+  none <- P.new Nats 0
+  let kernel src so idx at k =
+        kernelScatterWith f dst 0 src so idx at k >>= \case
+          True -> pure True
+          False -> lambdaScatterWith f dst 0 src so idx at k
+  ready <- kernel xs 0 none 0 0
+  unless ready refuse
+  inside <- Ops.runCheck (Ops.indicesBelow "Loop.Sink.scatterWith" is (fromIntegral io) (fromIntegral n) (fromIntegral size))
+  either (const refuse) pure inside
+  pure (RWrite 0 (() <$ kernel xs xo is io n))
+
+-- | A sink's result when its buffer is arrays' slices: a scatter reads
+-- them where they are (unless it writes one of them); another sink has
+-- them copied.
+fromSlices :: Eval.Output -> Node Val -> SinkOut -> V -> ([(MPrimArr, Int)], Int) -> IO Result
+fromSlices out sk so b (cols, n) = case (nodeOp sk, cols) of
+  (Scatter f dst _ _, [(is, io), (xs, xo)]) -> do
+    dk <- P.kind dst
+    xk <- P.kind xs
+    ik <- P.kind is
+    if dk /= Bits && xk == dk && ik == Nats && not (P.sameMPrimArr dst is) && not (P.sameMPrimArr dst xs)
+      then scatterFrom f dst (is, io) (xs, xo) n
+      else copied
+  _ -> copied
+  where
+    copied = do
+      cs <- forM cols \(a, at) -> do
+        c <- P.newUninit Nats (max 1 n)
+        c <$ copyWords c 0 a at n
+      fl <- P.newUninit Nats 1
+      result out {Eval.buffers = Map.insert b (Eval.BufOut cs fl n True) (Eval.buffers out)} sk so
 
 -- | A sink's result from what the program gave.
 result :: Eval.Output -> Node Val -> SinkOut -> IO Result
@@ -268,24 +328,11 @@ result out sk = \case
     Scatter f dst _ _ -> do
       let Eval.BufOut cols _ n _ = buffer b
       case cols of
-        -- (the builtin scatterWith's check and kernel, on the buffer's own
-        -- columns)
         [is, xs] -> do
           dk <- P.kind dst
           when (dk == Bits) refuse
-          size <- P.size dst
           P.retag dk xs
-          none <- P.new dk 0
-          noIx <- P.new Nats 0
-          let kernel src idx k =
-                kernelScatterWith f dst 0 src 0 idx 0 k >>= \case
-                  True -> pure True
-                  False -> lambdaScatterWith f dst 0 src 0 idx 0 k
-          ready <- kernel none noIx 0
-          unless ready refuse
-          inside <- Ops.runCheck (Ops.indicesBelow "Loop.Sink.scatterWith" is 0 (fromIntegral n) (fromIntegral size))
-          either (const refuse) pure inside
-          pure (RWrite 0 (() <$ kernel xs is n))
+          scatterFrom f dst (is, 0) (xs, 0) n
         _ -> refuse
     _ -> refuse
   where
