@@ -403,11 +403,11 @@ block enc num outer outerTys blk = do
       -- where its results go (0: this block's slots, listed after their
       -- number; 1: the enclosing block's, from the given place among the
       -- loop's, as many as given), n, then n inputs (a slot, whether it is
-      -- of Booleans, whether it has to be one value), the results, then the
+      -- of Booleans, how it is read: 'kModes'), the results, then the
       -- arrays it reads itself (their number, and each one's)]
       native kk f st stWords okind off outs = do
         consts <- numbers kk
-        insW <- forM (zip (kIns kk) (kRun kk)) \((v, t), r) -> (\sl -> [sl, if t == TBool then 1 else 0, if r then 1 else 0]) <$> slot v
+        insW <- forM (zip (kIns kk) (kModes kk)) \((v, t), m) -> (\sl -> [sl, if t == TBool then 1 else 0, fromIntegral m]) <$> slot v
         pure (sized 24 ([fptr f, consts, st, stWords, okind, off, fromIntegral (length insW)] ++ concat insW ++ outs ++ (fromIntegral (length (kArrays kk)) : map array (kArrays kk))))
       staged what pend inl kind t = do
         ts <- readIORef tys

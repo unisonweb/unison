@@ -1550,6 +1550,9 @@ typedef struct irblock {
   // batch can be longer than IRB slots
   int stream;
   uint8_t *isk;      // whether the slot is one value for the whole batch
+  // for a slot that is the enclosing block's variable and whose column for
+  // this batch isn't written yet: one more than its place among the imports
+  int *lazy;
   uint64_t *kv;      // that value
   uint64_t **state;  // what a statement keeps between batches
   int *statelen;
@@ -1596,10 +1599,41 @@ typedef struct { int k; uint64_t w; const uint64_t *p; } irw;
 #define WAT(o, i) ((o).k ? (o).w : (o).p[i])
 #define BAT(o, i) ((o).k ? (int)((o).w & 1) : get_bit((o).p, (i)))
 
+static void ir_import(irblock *b, int i);
+
 static uint64_t *ir_data(irblock *b, int s) {
   if (b->view[s]) return (uint64_t *)(b->view[s] + 8);
   if (!b->col[s]) b->col[s] = malloc((IRB + 2) * 8);
+  if (b->lazy[s]) {
+    int i = b->lazy[s] - 1;
+    b->lazy[s] = 0;
+    ir_import(b, i);
+  }
   return (uint64_t *)(b->col[s] + 8);
+}
+
+// The column of an enclosing block's variable for this block's batch:
+// each segment's slots have its enclosing slot's value.
+static void ir_import(irblock *b, int i) {
+  irblock *pb = b->parent;
+  int o = (int)b->imports[2 * i], l = (int)b->imports[2 * i + 1];
+  int bits = b->types[l] == 1, nseg = b->nseg;
+  const uint64_t *src = ir_data(pb, o);
+  uint64_t *restrict d = (uint64_t *)(b->col[l] + 8);
+  const int64_t *restrict segq = b->segq, *restrict segcount = b->segcount;
+  int64_t t = 0;
+  if (bits) memset(d, 0, (size_t)((b->T + 63) / 64) * 8);
+  for (int s = 0; s < nseg; s++) {
+    int64_t at = segq[s], n = segcount[s];
+    if (bits) {
+      if (get_bit(src, at))
+        for (int64_t j = 0; j < n; j++) put_bit(d, t + j, 1);
+    } else {
+      uint64_t w = src[at];
+      for (int64_t j = 0; j < n; j++) d[t + j] = w;
+    }
+    t += n;
+  }
 }
 
 // An atom (two words: 0 and a slot, 1 and a word, 2 and a Boolean).
@@ -2084,7 +2118,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     // where its results go (0: this block's slots, listed after their
     // number; 1: the enclosing block's, from the given place among the
     // loop's, as many as given), n, then n inputs (a slot, whether it is
-    // of Booleans, whether it has to be one value), m, ...]: a total and
+    // of Booleans, and 1 if it has to be one value, 2 if it is the enclosing
+    // block's: one value for each segment), m, ...]: a total and
     // the Lets only it reads, as compiled code over the batch's pieces
     // (Unison.Runtime.Loop.IR.Kernel, stage)
     int nin = (int)st[8];
@@ -2097,7 +2132,23 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int i = 0; i < nin; i++) {
       int s = (int)in[3 * i];
       strides[i] = 0;
-      if (in[3 * i + 2]) {
+      if (in[3 * i + 2] == 2 && !b->isk[s]) {
+        // (the enclosing block's variable: its column there, which the
+        // code reads at each segment's slot)
+        int o = -1;
+        for (int j = 0; j < b->nimports; j++)
+          if (b->imports[2 * j + 1] == s) o = (int)b->imports[2 * j];
+        if (o < 0) return -1;
+        irblock *pb = b->parent;
+        if (pb->isk[o]) {
+          uint64_t w = in[3 * i + 1] ? ((pb->kv[o] & 1) ? ~0ull : 0) : pb->kv[o];
+          for (int l = 0; l < 8; l++) splat[i][l] = w;
+          ins[i] = splat[i];
+        } else {
+          ins[i] = ir_data(pb, o);
+          strides[i] = 1;
+        }
+      } else if (in[3 * i + 2] == 1) {
         if (!b->isk[s]) return -1;
         ins[i] = &b->kv[s];
       } else if (b->isk[s]) {
@@ -2533,28 +2584,17 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     for (int i = 0; i < b->nimports; i++) {
       int o = (int)b->imports[2 * i], l = (int)b->imports[2 * i + 1];
       int bits = b->types[l] == 1;
+      b->lazy[l] = 0;
       if (pb->isk[o]) { ir_const(b, l, pb->kv[o]); continue; }
-      const uint64_t *src = ir_data(pb, o);
       if (b->nseg == 1) {
+        const uint64_t *src = ir_data(pb, o);
         int64_t at = b->segq[0];
         ir_const(b, l, bits ? (uint64_t)get_bit(src, at) : src[at]);
         continue;
       }
-      uint64_t *d = ir_data(b, l);
+      // (its column: when something reads it)
       b->isk[l] = 0;
-      int64_t t = 0;
-      if (bits) memset(d, 0, (size_t)((b->T + 63) / 64) * 8);
-      for (int s = 0; s < b->nseg; s++) {
-        int64_t at = b->segq[s];
-        if (bits) {
-          if (get_bit(src, at))
-            for (int64_t j = 0; j < b->segcount[s]; j++) put_bit(d, t + j, 1);
-        } else {
-          uint64_t w = src[at];
-          for (int64_t j = 0; j < b->segcount[s]; j++) d[t + j] = w;
-        }
-        t += b->segcount[s];
-      }
+      b->lazy[l] = i + 1;
     }
     if (ir_block(R, b) < 0) return -1;
     it[0] = (uint64_t)q;
@@ -2631,6 +2671,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     }
     b->stream = i > 0 && ir_streams(b);
     b->isk = calloc((size_t)b->nslots + 1, 1);
+    b->lazy = calloc((size_t)b->nslots + 1, sizeof(int));
     b->kv = calloc((size_t)b->nslots + 1, 8);
     b->state = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
     b->statelen = calloc((size_t)b->nstates + 1, sizeof(int));
@@ -2773,7 +2814,7 @@ void unison_loop_ir_free(void *h) {
     for (int s = 0; s < b->nslots; s++) free(b->col[s]);
     for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); free(b->kept[s]); }
     free(b->kept);
-    free(b->col); free(b->view); free(b->direct); free(b->isk); free(b->kv); free(b->state); free(b->statelen);
+    free(b->col); free(b->view); free(b->direct); free(b->isk); free(b->lazy); free(b->kv); free(b->state); free(b->statelen);
     free(b->tmp);
     free(b->segq);
   }

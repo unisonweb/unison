@@ -153,7 +153,7 @@ walkWith whole scalarOf sinks =
             _ -> stagedRun
     -- (a result the one IR takes: "Unison.Runtime.Loop"'s rule)
     isResult sv nd =
-      let depth x = maybe 0 niDepth (IM.lookup (fromIntegral (nodeId x)) (sNodes sv))
+      let depth x = maybe 0 niDepth (lookup (fromIntegral (nodeId x)) (sInfos sv))
        in case nodeOp nd of
             Reduce _ _ x -> depth x == 1
             Fold _ _ x -> depth x == 1

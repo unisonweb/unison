@@ -51,9 +51,10 @@ data Kernel = Kernel
     kKey :: [Int64],
     kText :: String -> Text,
     kConsts :: [Word64],
-    -- | for each input, whether the function reads it once: it has to be
-    -- one value for the whole batch
-    kRun :: [Bool],
+    -- | for each input: 1 if the function reads it once (it has to be one
+    -- value for the whole batch), 2 if it is the enclosing block's (the
+    -- function reads it at each segment's slot of that block), else 0
+    kModes :: [Int],
     -- | the arrays it reads itself, in the order it is given them
     kArrays :: [V]
   }
@@ -88,7 +89,7 @@ kernelable = \case
 -- at @acc@) over the whole rounds of the batch, and gives the variable's
 -- column only for the slots after them.
 kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Maybe (V, Lam, [Atom V]) -> Kernel
-kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const False) ins) []
+kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) []
   where
     one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
@@ -436,8 +437,8 @@ type G = State (Int, [String], [String])
 --
 -- The function: @i64 sym(i64 T, ptr ins, ptr strides, ptr outs, ptr k,
 -- ptr st, ptr seg)@. An input is as a 'kernel''s (where its column starts
--- and how far it moves from one slot to the next), or for 'kRun' where
--- its one word is. @outs@: for a scan, a column for each word of its
+-- and how far it moves from one slot to the next), or its one word, or
+-- the enclosing block's column ('kModes'). @outs@: for a scan, a column for each word of its
 -- running value; for a reduce or a fold, the enclosing block's column for
 -- each word of the result, written at the segment's slot there. @st@: what
 -- is kept from one piece of a segment to the next (a reduce: eight
@@ -448,7 +449,7 @@ type G = State (Int, [String], [String])
 -- gives 1 if a plan's step or a check failed.
 stage :: (V -> Ty) -> [V] -> (V -> Bool) -> [Item] -> TotalKind -> Total V -> Maybe Kernel
 stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [m == MRun | (_, _, m) <- ins] arrays)
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of MSlot -> 0; MRun -> 1; MSeg -> 2 | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
     lets = [(t, e, v) | ILet t e v <- items]
@@ -741,7 +742,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
         firstP <- def ("icmp eq i64 " ++ from ++ ", 0")
         -- the enclosing block's values for this segment
         segc <- forM [(i, v, ty) | (i, (v, ty, MSeg)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
-          off <- def ("mul i64 " ++ t ++ ", %st" ++ show i)
+          off <- def ("mul i64 " ++ q ++ ", %st" ++ show i)
           w <- loadIn False i ty off
           wv <- splat (if ty == TBool then "i1" else "i64") w
           pure (v, (w, wv))
