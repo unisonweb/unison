@@ -298,10 +298,25 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
                         "  %" ++ name ++ " = extractvalue " ++ rt ++ " %" ++ name ++ "c, 0"
                       ]
                     val u = "%v" ++ show jx ++ "r" ++ show (u :: Int)
-                    node l q = "%t" ++ show (l :: Int) ++ "_" ++ show (q :: Int)
-                    tree =
-                      concat [comb (drop 1 (node 1 q)) (val (2 * q)) (val (2 * q + 1)) | q <- [0 .. 7]]
-                        ++ concat [comb (drop 1 (node l q)) (node (l - 1) (2 * q)) (node (l - 1) (2 * q + 1)) | l <- [2, 3, 4], q <- [0 .. 2 ^ (4 - l) - 1]]
+                    -- each vector as it is worked out joins the tree (two
+                    -- of a height make one of the next), so that few are
+                    -- held at once
+                    step (stack, n, ls) u =
+                      let body =
+                            ["  %ri" ++ show u ++ " = add i64 %rb, " ++ show u]
+                              ++ vload ("r" ++ show u) ("%ri" ++ show u)
+                              ++ concat [stmt True ("r" ++ show u) j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
+                          join cur cnt st m acc
+                            | even cnt, top : rest <- st =
+                                let name = "rt" ++ show (m :: Int)
+                                 in join ("%" ++ name) (cnt `div` 2) rest (m + 1) (acc ++ comb name top cur)
+                            | otherwise = (cur : st, m, acc)
+                          (stack', n', joined) = join (val u) (u + 1) stack n []
+                       in (stack', n', ls ++ body ++ joined)
+                    (final, _, treeLines) = foldl step ([], 0 :: Int, []) [0 .. 15 :: Int]
+                    root = case final of
+                      [r] -> r
+                      _ -> "poison"
                  in [ "  %kred = getelementptr i64, ptr %k, i64 " ++ show (length consts0),
                       "  %nr = lshr i64 %T, 7",
                       "  %acc0 = load " ++ v8 ++ ", ptr %acc, align 8",
@@ -314,15 +329,8 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
                       "rbody:",
                       "  %rb = shl i64 %r, 4"
                     ]
-                      ++ concat
-                        [ ["  %ri" ++ show u ++ " = add i64 %rb, " ++ show u]
-                            ++ vload sfx ("%ri" ++ show u)
-                            ++ concat [stmt True sfx j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
-                        | u <- [0 .. 15 :: Int],
-                          let sfx = "r" ++ show u
-                        ]
-                      ++ tree
-                      ++ comb "ran" "%ra" (node 4 0)
+                      ++ treeLines
+                      ++ comb "ran" "%ra" root
                       ++ [ "  br label %rlatch",
                            "rlatch:",
                            "  %r1 = add i64 %r, 1",
