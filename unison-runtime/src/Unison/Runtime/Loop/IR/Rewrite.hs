@@ -17,7 +17,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConst, lamSum2, planFails)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConst, lamPassthrough, lamSum2, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -29,7 +29,15 @@ rewrite :: (V -> Maybe Word64) -> Block -> IO (Maybe Block)
 rewrite sizeOf blk = do
   supply <- newIORef (1 :: Word64)
   b1 <- runs supply blk
-  pure (dce <$> fold sizeOf Map.empty b1)
+  case fold sizeOf Map.empty b1 of
+    Nothing -> pure Nothing
+    Just b2 -> do
+      b3 <- hoistChecks supply b2
+      case fold sizeOf Map.empty b3 of
+        Nothing -> pure Nothing
+        Just b4 -> do
+          b5 <- unroll supply b4
+          pure (dce <$> fold sizeOf Map.empty b5)
 
 fresh :: IORef Word64 -> IO V
 fresh supply = atomicModifyIORef' supply \n -> (n + 1, Symbol (n + 0x100000000) (Var.User (T.pack "r")))
@@ -126,6 +134,194 @@ runs supply = \case
         Just (Apply lam [j, x]) | isIndex defs j, outer local x, Just c <- lamSum2 lam -> Just (BSum x c)
         _ -> Nothing
       _ -> Nothing
+
+-- * Checks of a bound that grows with the slot
+
+-- | A check, at every slot of a loop, that a number is at least the
+-- slot's number plus a constant becomes one check, in the enclosing
+-- block, for the loop's last slot. (What 'runs' leaves in a loop for a
+-- run of a loop inside it: a window that slides with the outer slot.)
+hoistChecks :: IORef Word64 -> Block -> IO Block
+hoistChecks supply = \case
+  Then' (Nested len open body) vs rest -> do
+    found <- newIORef []
+    let go defs = \case
+          Then' (Check (LitB True) (Var okv)) [] r
+            | Just (Not (Var badv)) <- Map.lookup okv defs,
+              Just (Lt (Lit size) e) <- Map.lookup badv defs,
+              Just (1, c) <- affine defs e,
+              c >= 1 -> do
+                modifyIORef' found (++ [(size, c)])
+                go defs r
+          Then' (Let t e) [v] r -> Then' (Let t e) [v] <$> go (Map.insert v e defs) r
+          Then' (Nested l o inner) ws r -> do
+            blk' <- hoistChecks supply (Then' (Nested l o inner) ws (End' (Results [])))
+            r' <- go defs r
+            pure (foldr (\(s, xs) k -> Then' s xs k) r' (stmtsOf blk'))
+          Then' s ws r -> Then' s ws <$> go defs r
+          End' e -> pure (End' e)
+    body' <- go Map.empty body
+    rest' <- hoistChecks supply rest
+    fs <- readIORef found
+    checks <- concat <$> mapM hoisted fs
+    pure (foldr (\(s, ws) r -> Then' s ws r) (Then' (Nested len open body') vs rest') checks)
+    where
+      -- size >= (len - 1) + c
+      hoisted (size, c) = do
+        end <- fresh supply
+        bad <- fresh supply
+        ok <- fresh supply
+        pure
+          [ (Let TWord (Add len (Lit (c - 1))), [end]),
+            (Let TBool (Lt (Lit size) (Var end)), [bad]),
+            (Let TBool (Not (Var bad)), [ok]),
+            (Check open (Var ok), [])
+          ]
+  Then' s vs rest -> Then' s vs <$> hoistChecks supply rest
+  End' e -> pure (End' e)
+  where
+    stmtsOf = \case
+      Then' s ws rest -> (s, ws) : stmtsOf rest
+      End' _ -> []
+
+-- | An atom as so many times the slot's number, plus a constant.
+affine :: Map.Map V (Exp V) -> Atom V -> Maybe (Word64, Word64)
+affine defs = \case
+  Lit c -> Just (0, c)
+  Var v -> case Map.lookup v defs of
+    Just Index -> Just (1, 0)
+    Just (Add a b) -> do
+      (ia, ca) <- affine defs a
+      (ib, cb) <- affine defs b
+      Just (ia + ib, ca + cb)
+    _ -> Nothing
+  LitB _ -> Nothing
+
+-- * Short loops unrolled
+
+-- | A loop of a small constant number of slots whose body only computes
+-- (no loop, check, scan or store in it) becomes its body that many times
+-- in the enclosing block, the slot's number a constant in each, and its
+-- totals the combining function applied that many times: a fold from its
+-- start, a reduce (of fewer than 8, whose order is then a fold) from the
+-- lanes' tree of its start.
+unroll :: IORef Word64 -> Block -> IO Block
+unroll supply = go Map.empty
+  where
+    go defs = \case
+      Then' (Nested (Lit k) _ body) vs rest
+        | k <= 16,
+          Just (lets, closes) <- simple body,
+          all (ok k) closes -> do
+            (stmts, finals) <- expand defs k lets closes
+            rest' <- go defs (subst (Map.fromList (zip vs finals)) rest)
+            pure (foldr (\(s, ws) r -> Then' s ws r) rest' stmts)
+      Then' (Nested l o body) vs rest -> do
+        body' <- unroll supply body
+        Then' (Nested l o body') vs <$> go defs rest
+      Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) rest
+      Then' s vs rest -> Then' s vs <$> go defs rest
+      End' e -> pure (End' e)
+    simple = \case
+      Then' (Let t e) [v] rest -> (\(ls, cs) -> ((t, e, v) : ls, cs)) <$> simple rest
+      End' (Finish cs) -> Just ([], cs)
+      _ -> Nothing
+    ok k = \case
+      Fold _ -> True
+      Reduce _ -> k < 8
+    letV t e = do
+      v <- fresh supply
+      pure ((Let t e, [v]), Var v)
+    -- the combining function on an accumulator and an element
+    apply fs acc xs = do
+      rs <- mapM one fs
+      pure (concatMap fst rs, map snd rs)
+      where
+        args = acc ++ xs
+        one lam = case lamPassthrough lam of
+          Just j | j < length args -> pure ([], args !! j)
+          _ -> (\(s, a) -> ([s], a)) <$> letV TWord (Apply lam args)
+    expand defs k lets closes = do
+      -- where each total starts
+      starts <- mapM start closes
+      let loop j accs stmts
+            | j == k = pure (stmts, concat accs)
+            | otherwise = do
+                (ren, bodyStmts) <- instantiate defs j lets
+                let at a = case a of
+                      Var v -> Map.findWithDefault a v ren
+                      _ -> a
+                steps <- mapM (\(c, acc) -> step at c acc) (zip closes accs)
+                loop (j + 1) (map snd steps) (stmts ++ bodyStmts ++ concatMap fst steps)
+      loop 0 (map snd starts) (concatMap fst starts)
+    start = \case
+      Fold t -> pure ([], initial t)
+      -- the lanes' tree of the start: all eight lanes hold it
+      Reduce t -> do
+        (s1, t1) <- apply (combine t) (initial t) (initial t)
+        (s2, t2) <- apply (combine t) t1 t1
+        (s3, t3) <- apply (combine t) t2 t2
+        pure (s1 ++ s2 ++ s3, t3)
+    step at c acc = case c of
+      Fold t -> do
+        (ss, new) <- apply (combine t) acc (map at (inputs t))
+        case at (present t) of
+          LitB True -> pure (ss, new)
+          LitB False -> pure ([], acc)
+          p -> do
+            sel <- mapM (\(n, a) -> letV TWord (Select p n a)) (zip new acc)
+            pure (ss ++ map fst sel, map snd sel)
+      Reduce t -> do
+        -- (the start where a slot isn't present)
+        (ps, xs) <- case at (present t) of
+          LitB True -> pure ([], map at (inputs t))
+          LitB False -> pure ([], initial t)
+          p -> do
+            sel <- mapM (\(x, z) -> letV TWord (Select p (at x) z)) (zip (inputs t) (initial t))
+            pure (map fst sel, map snd sel)
+        (ss, new) <- apply (combine t) acc xs
+        pure (ps ++ ss, new)
+    -- the body's statements for slot j: each variable renamed, the
+    -- slot's number a constant
+    instantiate defs j lets = do
+      let step' (ren, out) (t, e, v) = do
+            let at a = case a of
+                  Var u -> Map.findWithDefault a u ren
+                  _ -> a
+                e' = case mapAtoms at (Let t e) of
+                  Let _ x -> x
+                  _ -> e
+            case e' of
+              Index -> pure (Map.insert v (Lit j) ren, out)
+              LoadRun arr (Lit c) -> bind ren out v t (Load arr (Lit (c + j)))
+              LoadRun arr (Var bv)
+                | Just (1, c) <- affine defs (Var bv) -> bind ren out v t (LoadRun arr (Lit (c + j)))
+              LoadRun arr b -> do
+                (s, ix) <- letV TWord (Add b (Lit j))
+                v' <- fresh supply
+                pure (Map.insert v (Var v') ren, out ++ [s, (Let TWord (Load arr ix), [v'])])
+              _ -> bind ren out v t e'
+          bind ren out v t e' = do
+            v' <- fresh supply
+            pure (Map.insert v (Var v') ren, out ++ [(Let t e', [v'])])
+      foldM' step' (Map.empty, []) lets
+    foldM' f z = \case
+      [] -> pure z
+      x : xs -> f z x >>= \z' -> foldM' f z' xs
+
+-- | A block with variables replaced by atoms, wherever they are read.
+subst :: Map.Map V (Atom V) -> Block -> Block
+subst m
+  | Map.null m = id
+  | otherwise = go
+  where
+    at = \case
+      Var v -> Map.findWithDefault (Var v) v m
+      a -> a
+    go = \case
+      Then' (Nested l o body) vs rest -> Then' (Nested (at l) (at o) (go body)) vs (go rest)
+      Then' s vs rest -> Then' (mapAtoms at s) vs (go rest)
+      End' e -> End' (mapEndingAtoms at e)
 
 -- * Constants
 

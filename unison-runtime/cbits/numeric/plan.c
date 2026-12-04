@@ -1818,6 +1818,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint64_t size = a[0] >> 2;
     int isbits = (a[0] & 3) == 3;
     irw ix = ir_atom(b, st + 4);
+    if (ix.k) {
+      ir_const(b, dst, ix.w < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)ix.w) : a[1 + ix.w]) : 0);
+      return 1;
+    }
     uint64_t *d = ir_data(b, dst);
     // (a slot that isn't present can hold any index: out of bounds, 0)
     for (int64_t i = 0; i < T; i++) {
@@ -2289,7 +2293,8 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
       if (st[0] != IR_STOREAT || st[3] != 1 || st[5] != 0 || b->ndirect == 16) continue;
       for (const int64_t *ap = b->stmts; ap != st; ap += ap[1])
-        if (ap[0] == IR_APPLY && ap[2] == st[6] && !(R->prog + R->prog[5] + 3 * ap[3])[2]) {
+        if ((ap[0] == IR_APPLY && ap[2] == st[6] && !(R->prog + R->prog[5] + 3 * ap[3])[2]) ||
+            ((ap[0] == IR_SCAN || ap[0] == IR_SCANLEFT) && ap[4] == 1 && ap[5] == st[6])) {
           b->direct[b->ndirect++] = st;
           break;
         }
