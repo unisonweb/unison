@@ -69,8 +69,14 @@ kernelable = \case
 -- from outside, the ones that are read after them, and the ones it reads
 -- that are one value for every slot (not a column: the loop reads them
 -- once).
-kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Kernel
-kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts
+--
+-- With a reduce (the variable it reduces, its function of one word, the
+-- numbers the function captured): the function also does the reduce's
+-- rounds (numeric.md: 16 vectors in a tree, into the eight accumulators
+-- at @acc@) over the whole rounds of the batch, and gives the variable's
+-- column only for the slots after them.
+kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Maybe (V, Lam, [Atom V]) -> Kernel
+kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts
   where
     one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
@@ -78,12 +84,13 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
       foldl
         (\acc v -> if v `elem` map fst acc || v `elem` defined then acc else acc ++ [(v, tyOf v)])
         []
-        [v | (_, e, _) <- lets, Var v <- expAtoms e]
+        ([v | (_, e, _) <- lets, Var v <- expAtoms e] ++ [v | Just (_, _, caps) <- [red], Var v <- caps])
     outIxs = [j | (j, (_, _, v)) <- zip [0 :: Int ..] lets, v `elem` outs]
     infos = [(j, lamInfo lam) | (j, (_, Apply lam _, _)) <- zip [0 :: Int ..] lets]
     -- where each plan's numbers start among the kernel's
     starts = zip (map fst infos) (scanl (+) 0 [length (piNums i) | (_, i) <- infos])
-    consts = concat [piNums i | (_, i) <- infos]
+    consts0 = concat [piNums i | (_, i) <- infos]
+    consts = consts0 ++ concat [piNums (lamInfo rl) | Just (_, rl, _) <- [red]]
     tyCode t = if t == TBool then 1 else 0
     -- the key: what the code depends on
     key =
@@ -93,6 +100,9 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
         ++ concat [tyCode t : expKey e | (t, e, _) <- lets]
         ++ [fromIntegral (length outIxs)]
         ++ map fromIntegral outIxs
+        ++ case red of
+          Nothing -> [0]
+          Just (x, rl, caps) -> [1, maybe (-1) fromIntegral (elemIndex x defined)] ++ piKey (lamInfo rl) ++ [fromIntegral (length caps)] ++ concatMap atomKey caps
     atomKey = \case
       Var v
         | Just i <- elemIndex v (map fst ins) -> [0, fromIntegral i]
@@ -118,9 +128,10 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
     -- single slots)
     text sym =
       T.pack . unlines $
-        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat [fst (planIR (piPlan i) "x") | (_, i) <- infos])
+        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- infos] ++ [fst (planIR (piPlan (lamInfo rl)) "x") | Just (_, rl, _) <- [red]]))
           ++ concat [snd (planIR (piPlan i) (fn j)) | (j, i) <- infos]
-          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k) {", "entry:"]
+          ++ concat [snd (planIR (piPlan (lamInfo rl)) (sym ++ "_red")) | Just (_, rl, _) <- [red]]
+          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %acc) {", "entry:"]
           ++ concat
             [ [ "  %inp" ++ si ++ " = getelementptr ptr, ptr %ins, i64 " ++ si,
                 "  %in" ++ si ++ " = load ptr, ptr %inp" ++ si,
@@ -157,31 +168,17 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
               one i,
               let si = show i
             ]
+          ++ rounds
           ++ [ "  %nv = lshr i64 %T, 3",
                "  br label %vhead",
                "vhead:",
-               "  %i = phi i64 [ 0, %entry ], [ %i1, %vlatch ]",
+               "  %i = phi i64 [ " ++ (if null rounds then "0, %entry" else "%vstart, %rdone") ++ " ], [ %i1, %vlatch ]",
                "  %vc = icmp ult i64 %i, %nv",
                "  br i1 %vc, label %vbody, label %thead0",
                "vbody:"
              ]
-          ++ concat
-            [ ["  %o" ++ si ++ " = mul i64 %i, %st" ++ si]
-                ++ if t == TBool
-                  then
-                    [ "  %xp" ++ si ++ " = getelementptr i8, ptr %in" ++ si ++ ", i64 %o" ++ si,
-                      "  %xb" ++ si ++ " = load i8, ptr %xp" ++ si,
-                      "  %x" ++ si ++ " = bitcast i8 %xb" ++ si ++ " to <8 x i1>"
-                    ]
-                  else
-                    [ "  %xp" ++ si ++ " = getelementptr " ++ v8 ++ ", ptr %in" ++ si ++ ", i64 %o" ++ si,
-                      "  %x" ++ si ++ " = load " ++ v8 ++ ", ptr %xp" ++ si ++ ", align 8"
-                    ]
-            | (i, (_, t)) <- zip [0 :: Int ..] ins,
-              not (one i),
-              let si = show i
-            ]
-          ++ concat [stmt True j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
+          ++ vload "" "%i"
+          ++ concat [stmt True "" j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
           ++ concat
             [ if t == TBool
                 then
@@ -229,7 +226,7 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
               not (one i),
               let si = show i
             ]
-          ++ concat [stmt False j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
+          ++ concat [stmt False "" j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
           ++ concat
             [ if t == TBool
                 then
@@ -268,22 +265,90 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
         fn j = sym ++ "_p" ++ show j
         v8 = "<8 x i64>"
         b8 = "<8 x i1>"
-        -- an atom's name: in the loop over vectors, or over single slots
-        atom vec = \case
+        -- each input's eight slots at a vector's number (names end in sfx)
+        vload sfx idx =
+          concat
+            [ ["  %o" ++ si ++ " = mul i64 " ++ idx ++ ", %st" ++ show i]
+                ++ if t == TBool
+                  then
+                    [ "  %xp" ++ si ++ " = getelementptr i8, ptr %in" ++ show i ++ ", i64 %o" ++ si,
+                      "  %xb" ++ si ++ " = load i8, ptr %xp" ++ si,
+                      "  %x" ++ si ++ " = bitcast i8 %xb" ++ si ++ " to <8 x i1>"
+                    ]
+                  else
+                    [ "  %xp" ++ si ++ " = getelementptr " ++ v8 ++ ", ptr %in" ++ show i ++ ", i64 %o" ++ si,
+                      "  %x" ++ si ++ " = load " ++ v8 ++ ", ptr %xp" ++ si ++ ", align 8"
+                    ]
+            | (i, (_, t)) <- zip [0 :: Int ..] ins,
+              not (one i),
+              let si = show i ++ sfx
+            ]
+        -- the reduce's rounds: 16 vectors of the reduced variable, their
+        -- tree, and that into the accumulators
+        rounds = case red of
+          Just (xv, rl, caps)
+            | Just jx <- elemIndex xv defined ->
+                let np = piPlan (lamInfo rl)
+                    rt = "{ " ++ v8 ++ ", i1 }"
+                    comb name x y =
+                      [ "  %" ++ name ++ "c = call " ++ rt ++ " @" ++ sym ++ "_red_vbody(" ++ intercalate ", " [v8 ++ " " ++ q | q <- planFit np "zeroinitializer" (map (atom True "") caps ++ [x, y])] ++ ", ptr %kred)",
+                        "  %" ++ name ++ "f = extractvalue " ++ rt ++ " %" ++ name ++ "c, 1",
+                        "  br i1 %" ++ name ++ "f, label %fail, label %" ++ name ++ "ok",
+                        name ++ "ok:",
+                        "  %" ++ name ++ " = extractvalue " ++ rt ++ " %" ++ name ++ "c, 0"
+                      ]
+                    val u = "%v" ++ show jx ++ "r" ++ show (u :: Int)
+                    node l q = "%t" ++ show (l :: Int) ++ "_" ++ show (q :: Int)
+                    tree =
+                      concat [comb (drop 1 (node 1 q)) (val (2 * q)) (val (2 * q + 1)) | q <- [0 .. 7]]
+                        ++ concat [comb (drop 1 (node l q)) (node (l - 1) (2 * q)) (node (l - 1) (2 * q + 1)) | l <- [2, 3, 4], q <- [0 .. 2 ^ (4 - l) - 1]]
+                 in [ "  %kred = getelementptr i64, ptr %k, i64 " ++ show (length consts0),
+                      "  %nr = lshr i64 %T, 7",
+                      "  %acc0 = load " ++ v8 ++ ", ptr %acc, align 8",
+                      "  br label %rhead",
+                      "rhead:",
+                      "  %r = phi i64 [ 0, %entry ], [ %r1, %rlatch ]",
+                      "  %ra = phi " ++ v8 ++ " [ %acc0, %entry ], [ %ran, %rlatch ]",
+                      "  %rc = icmp ult i64 %r, %nr",
+                      "  br i1 %rc, label %rbody, label %rdone",
+                      "rbody:",
+                      "  %rb = shl i64 %r, 4"
+                    ]
+                      ++ concat
+                        [ ["  %ri" ++ show u ++ " = add i64 %rb, " ++ show u]
+                            ++ vload sfx ("%ri" ++ show u)
+                            ++ concat [stmt True sfx j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
+                        | u <- [0 .. 15 :: Int],
+                          let sfx = "r" ++ show u
+                        ]
+                      ++ tree
+                      ++ comb "ran" "%ra" (node 4 0)
+                      ++ [ "  br label %rlatch",
+                           "rlatch:",
+                           "  %r1 = add i64 %r, 1",
+                           "  br label %rhead",
+                           "rdone:",
+                           "  store " ++ v8 ++ " %ra, ptr %acc, align 8",
+                           "  %vstart = shl i64 %nr, 4"
+                         ]
+          _ -> []
+        -- an atom's name: in the loop over vectors (names end in sfx), or
+        -- over single slots
+        atom vec sfx = \case
           Var v
-            | Just i <- elemIndex v (map fst ins) -> (if vec then "%x" else "%y") ++ show i
-            | Just j <- elemIndex v defined -> (if vec then "%v" else "%s") ++ show j
+            | Just i <- elemIndex v (map fst ins) -> (if vec then "%x" else "%y") ++ show i ++ (if one i then "" else sfx)
+            | Just j <- elemIndex v defined -> (if vec then "%v" else "%s") ++ show j ++ sfx
             | otherwise -> "poison"
           Lit w -> if vec then "splat (i64 " ++ lit w ++ ")" else lit w
           LitB b -> let s = if b then "true" else "false" in if vec then "splat (i1 " ++ s ++ ")" else s
         lit w = show (fromIntegral w :: Int64)
         -- a 'Let' of the given number
-        stmt vec j t e =
-          let sj = show j
+        stmt vec sfx j t e =
+          let sj = show j ++ sfx
               r = (if vec then "%v" else "%s") ++ sj
               wt = if vec then v8 else "i64"
               bt = if vec then b8 else "i1"
-              a = atom vec
+              a = atom vec sfx
               bin instr ty x y = ["  " ++ r ++ " = " ++ instr ++ " " ++ ty ++ " " ++ a x ++ ", " ++ a y]
               pre = if vec then "v" else "t"
            in case e of
@@ -293,7 +358,7 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
                       args = planFit np (if vec then "zeroinitializer" else "0") (map a as)
                       c = "%" ++ pre ++ "c" ++ sj
                       w = if t == TBool then "%" ++ pre ++ "w" ++ sj else r
-                   in [ "  " ++ c ++ " = call " ++ rt ++ " @" ++ fn j ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %k" ++ sj ++ ")",
+                   in [ "  " ++ c ++ " = call " ++ rt ++ " @" ++ fn j ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %k" ++ show j ++ ")",
                         "  %" ++ pre ++ "f" ++ sj ++ " = extractvalue " ++ rt ++ " " ++ c ++ ", 1",
                         "  br i1 %" ++ pre ++ "f" ++ sj ++ ", label %fail, label %" ++ pre ++ "ok" ++ sj,
                         pre ++ "ok" ++ sj ++ ":",

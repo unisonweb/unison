@@ -46,6 +46,7 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
   ( Encoded (..),
     Lam (..),
+    PlanInfo (..),
     encodeLam,
     lamPassthrough,
     planBits,
@@ -260,6 +261,7 @@ block enc num outer outerTys blk = do
   -- the variables this block's statements define (what varies from slot
   -- to slot)
   here <- newIORef Set.empty
+  reserved <- newIORef Nothing
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -386,17 +388,44 @@ block enc num outer outerTys blk = do
                 -- each (a batch that is one piece of one segment), or
                 -- anything a column
                 make = kernel (\v -> Map.findWithDefault TWord v ts) pend outs
-                kn = make []
-                kn1 = make imported
+                -- a reduce of one word that the block ends in, of a
+                -- variable nothing else reads: its rounds are the kernel's
+                red = case rest of
+                  End' (Finish [Reduce (Total [lam] [z] [Var x] (LitB True) caps)])
+                    | Nothing <- lamPassthrough lam,
+                      piFusable (lamInfo lam),
+                      not (planBits (lamPlan lam)),
+                      outs == [x],
+                      all (\case Var v -> v `elem` imported; Lit _ -> True; LitB _ -> False) caps ->
+                        Just ((x, lam, caps), z)
+                  _ -> Nothing
+                kn = make [] Nothing
+                kn1 = make imported Nothing
+                knR = make imported (fst <$> red)
                 asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) pend
             ready <- (\a b -> (,) <$> a <*> b) <$> fusedLoop (kKey kn1) (kText kn1) <*> fusedLoop (kKey kn) (kText kn)
             when traceKernels (hPutStrLn stderr ("loop ir: a kernel of " ++ show (length pend) ++ " statements, " ++ maybe "not compiled" (const "compiled") ready))
             case ready of
               Just (f1, f) -> do
-                consts <- mallocForeignPtrArray (max 1 (length (kConsts kn)))
-                withForeignPtr consts \q -> pokeArray q (kConsts kn)
+                -- (the reduce's numbers follow the others)
+                consts <- mallocForeignPtrArray (max 1 (length (kConsts knR)))
+                withForeignPtr consts \q -> pokeArray q (kConsts knR)
+                reduces <- case red of
+                  Nothing -> pure [0, 0, 0, 0]
+                  Just (_, z) ->
+                    fusedLoop (kKey knR) (kText knR) >>= \case
+                      Just fr -> do
+                        st <- state
+                        writeIORef reserved (Just st)
+                        za <- atom z
+                        pure ([fromIntegral (ptrToIntPtr (castFunPtrToPtr fr)), st] ++ za)
+                      Nothing -> do
+                        waiting <- fusedPending (kKey knR)
+                        when waiting (modifyIORef' (eWaiting enc) (kKey knR :))
+                        pure [0, 0, 0, 0]
                 modifyIORef' (eConsts enc) (consts :)
-                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
+                -- (the reduce's captured numbers are its kernel's last inputs)
+                insW <- forM (kIns knR) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
                 outsW <- forM (kOuts kn) \(v, t) -> do
                   define t v
                   (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
@@ -407,6 +436,7 @@ block enc num outer outerTys blk = do
                           ++ concat insW
                           ++ [fromIntegral (length outsW)]
                           ++ concat outsW
+                          ++ reduces
                       )
                   )
               Nothing -> do
@@ -418,7 +448,10 @@ block enc num outer outerTys blk = do
         Then' {} -> error "Loop.IR.C: not an ending"
         End' (Finish cs) -> do
           closes <- forM cs \c -> do
-            st <- state
+            -- (a kernel that does the reduce's rounds has its state)
+            st <- readIORef reserved >>= \case
+              Just r -> r <$ writeIORef reserved Nothing
+              Nothing -> state
             let (kind, t) = case c of
                   Reduce t' -> (0, t')
                   Fold t' -> (1, t')

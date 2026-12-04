@@ -1548,6 +1548,7 @@ typedef struct irblock {
   int *statelen;
   uint64_t **tmp;    // a statement's scratch columns
   uint64_t **kept;   // what a statement keeps between runs
+  int kdone;         // whether a kernel did the rounds of the block's reduce for this batch
   // the batch: its pieces, each some slots of one segment
   int64_t T;
   int nseg;
@@ -1958,9 +1959,26 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       outs[o] = ir_data(b, s);
       b->isk[s] = 0;
     }
-    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *) =
-        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *))(intptr_t)st[one ? 2 : 3];
-    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4]) ? -1 : 1;
+    // then [a function that also does a reduce's rounds (or 0), the
+    // reduce's state, its starting value]: for one piece of a segment, the
+    // accumulators are set where the segment starts, and the block's
+    // Finish does the rest (what comes after the whole rounds)
+    const int64_t *rd = out + 2 * nout;
+    int64_t fn = st[one ? 2 : 3];
+    uint64_t *acc = NULL;
+    if (one && rd[0]) {
+      uint64_t *a = ir_state(b, (int)rd[1], 11);
+      if (b->segstart[0] == 0) {
+        uint64_t z = ir_atom(b, rd + 2).w;
+        for (int l = 0; l < 8; l++) a[1 + l] = z;
+      }
+      acc = a + 1;
+      fn = rd[0];
+      b->kdone = 1;
+    }
+    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *) =
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *))(intptr_t)fn;
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4], acc) ? -1 : 1;
   }
   case IR_STOREAT: {
     // [op, len, array, offset, value, present]: into the array itself
@@ -2184,10 +2202,12 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
             for (int64_t i = 0; i < n; i++)
               if (!tcombine(&L, &res, &x[0][t + i], &res)) return -1;
           } else {
-            if (first)
+            // (a kernel has done the rounds: 'IR_KERNEL')
+            if (first && !b->kdone)
               for (int l = 0; l < 8; l++) a[1 + l] = z[0];
             int64_t full = (n / 128) * 128;
-            if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
+            if (!b->kdone &&
+                !unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
               return -1;
             if (last &&
                 !unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t + full,
@@ -2197,6 +2217,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
           if (last) o[0][b->segq[s]] = res;
           t += n;
         }
+        b->kdone = 0;
       } else if (!fold) {
         // the accumulators, then the lanes' tree of the starting value
         // (what a segment shorter than a vector starts from), then whether
