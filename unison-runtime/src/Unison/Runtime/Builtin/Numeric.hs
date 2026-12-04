@@ -127,7 +127,7 @@ numericBuiltins =
 loopRunE, loopDrive :: SuperNormal Reference Symbol
 loopRunE = lam 1 \[l] -> do
   -- the commonest graphs are done in this one call
-  -- (Unison.Runtime.Loop.Fast); the rest start a run and step it
+  -- (Unison.Runtime.Loop.wholeDone); the rest start a run and step it
   done <- fop Loop_internal_fast [l]
   v <- var
   steps <- block do

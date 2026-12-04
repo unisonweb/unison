@@ -28,7 +28,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Unison.Runtime.Loop.Blocks (Acc (..), accOf, refuse, valueV)
+import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR

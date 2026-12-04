@@ -27,21 +27,16 @@
 module Unison.Runtime.PrimArray.Lambda
   ( Plan,
     plan,
-    lambdaMap,
     lambdaScatterWith,
-    lambdaFilter,
-    blockSize,
-    -- for loops (Unison.Runtime.Loop.Blocks)
+    -- for loops (Unison.Runtime.Loop.IR)
     Arg (..),
     planBits,
-    planChecked,
     planFails,
     Encoded (..),
     Lam (..),
     PlanInfo (..),
     planInfo,
     lambda,
-    lambdaShaped,
     ArgShape (..),
     WTy (..),
     VShape (..),
@@ -51,33 +46,17 @@ module Unison.Runtime.PrimArray.Lambda
     sumLayout,
     lambdaTypedR,
     resultShape,
-    pattern AFields,
     shapeWidth,
-    lambdaShapedR,
     lamPassthrough,
-    FoldLeaf (..),
-    Carried (..),
-    CarriedT (..),
-    foldLeaves,
-    passPlan,
-    planScaledSum,
-    planGivesConst,
-    lamInsertArg,
     lamConst,
     lamConstPart,
-    lamSum2,
-    planArity,
     planFit,
     lamSum2Parts,
     lamSplitAdd,
     lamSplitMulAdd,
     lamAddConstParts,
-    convolveWith,
-    convolveRunner,
-    lamAddConst,
     encodeLam,
     planIR,
-    planFloat,
     numbered,
     fusable,
     encode,
@@ -128,17 +107,13 @@ import Unison.Runtime.MCode
     RComb (..),
   )
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimArray (MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Fused (fusedLoop)
 import Unison.Runtime.PrimArray.Kernels
   ( BinForm (..),
     Binary (..),
     binary,
     comparisonKernels,
-    compressWords,
-    fillU64,
-    map_copy,
     p_kzip3_muladd_f64,
     p_not_bits,
     p_zip3_muladd_f64,
@@ -374,10 +349,6 @@ cmpName = \case
 planBits :: Plan -> Bool
 planBits (Plan _ _ t) = t == TBits
 
--- | Whether a step of the plan can fail (refuse its block).
-planChecked :: Plan -> Bool
-planChecked (Plan ss _ _) = any (\(Step op _) -> snd (stepOp op)) ss
-
 -- | Whether a step of the plan can fail for some arguments: a checked
 -- step, unless what it checks is a number of the code that passes (a
 -- division or modulo by a number that isn't 0 or -1, a shift by fewer than
@@ -552,17 +523,6 @@ valTy = \case
     FloatTag -> Just WFloat
     CharTag -> Just WChar
     _ -> Nothing
-  _ -> Nothing
-
--- | A tuple of so many words.
-pattern AFields :: Int -> ArgShape
-pattern AFields n <- (flatFields -> Just n)
-  where
-    AFields n = ATuple (replicate n AWord)
-
-flatFields :: ArgShape -> Maybe Int
-flatFields = \case
-  ATuple cs | all (== AWord) cs -> Just (length cs)
   _ -> Nothing
 
 -- | The words of a shape: its leaves, in order.
@@ -1101,11 +1061,6 @@ encodeProg p = do
   withForeignPtr prog \q -> pokeArray q ws
   pure prog
 
--- | @c@, if the lambda is @i -> i Nat.+ c@ or @i -> c Nat.+ i@ (a loop's
--- offset into an array), or @c@ is 0 and it is @i -> i@.
-lamAddConst :: Lam -> Maybe Word64
-lamAddConst l = (\(c, js) -> c + sum (map (lamCaps l !!) js)) <$> lamAddConstParts l
-
 -- | 'lamAddConst''s number in parts: a number of the code, plus the
 -- captured values of these indices.
 lamAddConstParts :: Lam -> Maybe (Word64, [Int])
@@ -1133,232 +1088,6 @@ lamPassthrough (Lam p _ ws _) = case p of
   Plan [] (OArg i) TWord | i >= length ws -> Just (i - length ws)
   _ -> Nothing
 
--- | A word of a fold's accumulator that the joint step (every word's
--- plan, once for each element) needn't run:
---
--- * a count: the fold only adds a number to it at each element (that
---   number times the number of elements);
--- * a sum: it only adds a word of the element (the wrapping sum of those
---   words, the same in any order);
--- * a carried step: one operation (or the two of @acc * c + t@, or a
---   comparison choosing between the two: a least or greatest) of the
---   word and a value that the accumulator isn't in, which is worked out
---   for the whole block first, as a map is, and then carried through the
---   block in order by a loop for that operation.
-data FoldLeaf = FCount !Word64 | FSum !Int | FSerial !Carried
-
--- | A carried step: its form and kernels (plan.c's
--- unison_numeric_loop_fold_serial), the number of @acc * c + t@, and t.
-data Carried = Carried
-  { carForm :: !Int,
-    carKernel :: !(FunPtr ()),
-    carKernel2 :: !(FunPtr ()),
-    carConst :: !Word64,
-    carT :: !CarriedT
-  }
-
--- | The other operand of a carried step: a number, a word of the
--- element, or a lambda of the fold's function's arguments (the
--- accumulator's unused) that gives it.
-data CarriedT = TConst !Word64 | TElem !Int | TPlan !Lam
-
--- | Which words of an accumulator of k words are such, by the plans of
--- the fold's function (one for each word; their arguments the captured
--- values, the accumulator's words and the element's). A word that
--- another word's plan reads is none: that plan needs it at every
--- element. With closed, counts and sums (a fold, which keeps only the
--- last accumulator); with serial, carried steps.
-foldLeaves :: Bool -> Bool -> Int -> [Lam] -> IO [Maybe FoldLeaf]
-foldLeaves closed serial k ls = sequence (zipWith leaf [0 ..] ls)
-  where
-    reads j (Lam (Plan ss r _) _ ws _) =
-      or [i == length ws + j | OArg i <- r : concat [os | Step _ os <- ss]]
-    leaf :: Int -> Lam -> IO (Maybe FoldLeaf)
-    leaf j l
-      | or [reads j l' | (i, l') <- zip [0 :: Int ..] ls, i /= j] = pure Nothing
-      | closed, Just f <- closedForm = pure (Just f)
-      | serial = fmap FSerial <$> carried
-      | otherwise = pure Nothing
-      where
-        Plan ss r _ = lamPlan l
-        ws = lamCaps l
-        nc = length ws
-        me = \case
-          OArg i -> i == nc + j
-          _ -> False
-        closedForm = case lamPlan l of
-          Plan [] (OArg i) TWord | i == nc + j -> Just (FCount 0)
-          Plan [Step op [a, b]] (OStep 0) TWord | stepOp op == ("add_u64", False) -> case (a, b) of
-            (o, x) | me o -> other x
-            (x, o) | me o -> other x
-            _ -> Nothing
-          _ -> Nothing
-        other = \case
-          OConst c -> Just (FCount c)
-          OArg i
-            | i < nc -> Just (FCount (ws !! i))
-            | i >= nc + k -> Just (FSum (i - nc - k))
-          _ -> Nothing
-        nsteps = length ss
-        stepAt i = case drop i ss of
-          s : _ | i >= 0 -> Just s
-          _ -> Nothing
-        -- the steps a value needs, if the accumulator is in none of them
-        -- and none can fail (a gap's garbage would fail it)
-        free :: Opnd -> Maybe (IM.IntMap ())
-        free = go IM.empty
-          where
-            go seen = \case
-              OConst _ -> Just seen
-              OArg i | i < nc || i >= nc + k -> Just seen
-              OArg _ -> Nothing
-              OStep i
-                | IM.member i seen -> Just seen
-                | Just (Step op os) <- stepAt i, not (snd (stepOp op)), fusableOp op -> foldl (\m o -> m >>= \s -> go s o) (Just (IM.insert i () seen)) os
-                | otherwise -> Nothing
-        fusableOp op = not (null (fst (stepOp op)))
-        -- t, when the steps it needs and the carried ones are all the plan
-        tOf :: Int -> Opnd -> IO (Maybe CarriedT)
-        tOf ncarried o = case free o of
-          Just need
-            | IM.size need + ncarried == nsteps,
-              tyIn ss o == TWord -> case o of
-                OConst c -> pure (Just (TConst c))
-                OArg i
-                  | i < nc -> pure (Just (TConst (ws !! i)))
-                  | otherwise -> pure (Just (TElem (i - nc - k)))
-                OStep _ -> do
-                  let p = pruned (Plan ss o TWord)
-                  prog <- encodeProg p
-                  pure (Just (TPlan (Lam p prog ws (planInfo p))))
-          _ -> pure Nothing
-        same a b = case (a, b) of
-          (OArg x, OArg y) -> x == y
-          (OConst x, OConst y) -> x == y
-          (OStep x, OStep y) -> x == y
-          _ -> False
-        number = \case
-          OConst c -> Just c
-          OArg i | i < nc -> Just (ws !! i)
-          _ -> Nothing
-        carried :: IO (Maybe Carried)
-        carried = case r of
-          OStep last | Just (Step op os) <- stepAt last -> case (op, os) of
-            -- acc * c + t
-            (Op2 _ addK _, [a, b])
-              | fst (stepOp op) `elem` ["add_u64", "add_f64"],
-                Just (mulFirst, mi, t) <- case (a, b) of
-                  (OStep m, t) | Just _ <- mulOf m -> Just (True, m, t)
-                  (t, OStep m) | Just _ <- mulOf m -> Just (False, m, t)
-                  _ -> Nothing,
-                Just (mulK, mulName, accFirst, c) <- mulOf mi,
-                (mulName == "mul_u64") == (fst (stepOp op) == "add_u64") ->
-                  fmap (Carried (2 + fromEnum accFirst + 2 * fromEnum mulFirst) mulK addK c) <$> tOf 2 t
-            -- acc op t, t op acc
-            (Op2 _ z _, [a, b])
-              | serialOp op, me a, not (me b) -> fmap (Carried 0 z nullFunPtr 0) <$> tOf 1 b
-              | serialOp op, me b, not (me a) -> fmap (Carried 1 z nullFunPtr 0) <$> tOf 1 a
-            -- a comparison of acc and t that chooses one of them
-            (OpSelect, [OStep ci, p, q])
-              | Just (Step (OpCmp _ z _) [u, v]) <- stepAt ci,
-                Just (accFirst, t) <- if me u && not (me v) then Just (True, v) else if me v && not (me u) then Just (False, u) else Nothing,
-                Just accWhen <- if me p && same q t then Just True else if me q && same p t then Just False else Nothing ->
-                  fmap (Carried (6 + fromEnum accFirst + 2 * fromEnum accWhen) z nullFunPtr 0) <$> tOf 2 t
-            _ -> pure Nothing
-          _ -> pure Nothing
-        -- the operations plan.c has serial loops for
-        serialOp op =
-          fst (stepOp op)
-            `elem` [ "add_f64",
-                     "sub_f64",
-                     "mul_f64",
-                     "div_f64",
-                     "min_f64",
-                     "max_f64",
-                     "pow_f64",
-                     "logbase_f64",
-                     "add_u64",
-                     "sub_u64",
-                     "mul_u64",
-                     "drop_u64",
-                     "and_u64",
-                     "or_u64",
-                     "xor_u64",
-                     "div_u64",
-                     "mod_u64",
-                     "div_i64",
-                     "mod_i64",
-                     "shl_u64",
-                     "shr_u64",
-                     "shr_i64"
-                   ]
-        -- step m as acc * c: mul's kernel and name, whether acc is first, c
-        mulOf m = case stepAt m of
-          Just (Step op@(Op2 _ z _) [a, b])
-            | fst (stepOp op) `elem` ["mul_u64", "mul_f64"] ->
-                if me a then (z,fst (stepOp op),True,) <$> number b else if me b then (z,fst (stepOp op),False,) <$> number a else Nothing
-          _ -> Nothing
-
--- | The lambda with one more argument, unused, before its own argument
--- of this index (the captured values aside).
-lamInsertArg :: Int -> Lam -> IO Lam
-lamInsertArg at (Lam (Plan ss r ty) _ ws _) = do
-  let nc = length ws
-      re = \case
-        OArg i | i >= nc + at -> OArg (i + 1)
-        o -> o
-      p = Plan [Step op (map re os) | Step op os <- ss] (re r) ty
-  prog <- encodeProg p
-  pure (Lam p prog ws (planInfo p))
-
--- | For a plan of two arguments (after so many captured values) of whole
--- numbers: @Just (x, Nothing)@ if it gives their sum, and @Just (x, Just
--- k)@ if it gives argument x times k plus the other argument, k a number
--- of the plan: a captured value (Left, its index) or one of the numbered
--- plan's numbers (Right, its position). (An index that is a parent's
--- value and a stride times the child's index, in either order.)
-planScaledSum :: Int -> Plan -> Maybe (Int, Maybe (Either Int Int))
-planScaledSum nc (Plan ss r TWord) = case (ss, r) of
-  ([Step add [OArg i, OArg j]], OStep 0)
-    | named "add_u64" add, [i, j] `elem` [[nc, nc + 1], [nc + 1, nc]] -> Just (0, Nothing)
-  ([Step mul [p, q], Step add [u, v]], OStep 1)
-    | named "mul_u64" mul,
-      named "add_u64" add,
-      Just (x, k) <- scaled p q,
-      rest u v == Just (1 - x) ->
-        Just (x, Just k)
-  _ -> Nothing
-  where
-    named nm op = stepOp op == (nm, False)
-    arg = \case
-      OArg i | i >= nc, i < nc + 2 -> Just (i - nc)
-      _ -> Nothing
-    number = \case
-      OConst j -> Just (Right (fromIntegral j))
-      OArg i | i < nc -> Just (Left i)
-      _ -> Nothing
-    scaled p q = case (arg p, number q, number p, arg q) of
-      (Just x, Just k, _, _) -> Just (x, k)
-      (_, _, Just k, Just x) -> Just (x, k)
-      _ -> Nothing
-    rest u v = case (u, v) of
-      (OStep 0, o) -> arg o
-      (o, OStep 0) -> arg o
-      _ -> Nothing
-planScaledSum _ _ = Nothing
-
--- | Whether the plan (after so many captured values) gives the same
--- number whatever its arguments: one of its numbers, or a captured value.
-planGivesConst :: Int -> Plan -> Bool
-planGivesConst nc = \case
-  Plan [] (OConst _) TWord -> True
-  Plan [] (OArg i) TWord -> i < nc
-  _ -> False
-
--- | The plan that gives its argument of this index.
-passPlan :: Int -> Plan
-passPlan i = Plan [] (OArg i) TWord
-
 -- | @c@, if the lambda gives @c@ whatever its argument.
 lamConst :: Lam -> Maybe Word64
 lamConst (Lam p _ ws _) = case p of
@@ -1373,11 +1102,6 @@ lamConstPart (Lam p _ ws _) = case p of
   Plan [] (OConst c) TWord -> Just (Right c)
   Plan [] (OArg i) TWord | i < length ws -> Just (Left i)
   _ -> Nothing
-
--- | @c@, if the lambda of two arguments gives their sum plus @c@ (by
--- @Nat.+@, in any grouping).
-lamSum2 :: Lam -> Maybe Word64
-lamSum2 l = (\(c, js) -> c + sum (map (lamCaps l !!) js)) <$> lamSum2Parts l
 
 -- | 'lamSum2''s number in parts: a number of the code, plus the captured
 -- values of these indices.
@@ -1544,11 +1268,6 @@ foreign import ccall unsafe "unison_numeric_plan_scratch_reset"
 foreign import ccall unsafe "&unison_numeric_plan_scratch_free"
   p_plan_scratch_free :: FunPtr (Ptr () -> IO ())
 
--- | Elements per block: the intermediates of a block stay in the first
--- level cache. (cbits/numeric/plan.c's BLOCK.)
-blockSize :: Int
-blockSize = 1024
-
 -- | An argument of the lambda for the whole operation: an array from an
 -- offset, advancing with the blocks, or a number.
 data Arg = AVec !MPrimArr !Int | AScalar !Word64
@@ -1609,8 +1328,6 @@ foreign import ccall unsafe "unison_numeric_run_plan_list"
 
 foreign import ccall unsafe "unison_numeric_plan_scratch" c_plan_scratch :: Int64 -> IO (Ptr ())
 
-foreign import ccall unsafe "unison_numeric_plan_scratch_free" c_plan_scratch_free :: Ptr () -> IO ()
-
 -- | Runs an encoded plan over @n@ elements (one foreign call: plan.c runs
 -- the blocks), with the given scratch or null for its own; how many
 -- elements were written (@n@, or the start of the block a step refused).
@@ -1625,11 +1342,6 @@ runEncoded prog sc args dst@(MPrimArr (MutableByteArray d)) dOff n = do
 
 i64 :: Int -> Int64
 i64 = fromIntegral
-
--- | Runs a plan over @n@ elements, block by block; how many elements were
--- written (@n@, or the start of the block a step refused).
-runPlan :: Plan -> [Arg] -> MPrimArr -> Int -> Int -> IO Int
-runPlan p args dst dOff n = withArray (encode p) $ \prog -> runEncoded prog nullPtr args dst dOff n
 
 -- * Fused loops
 
@@ -1663,22 +1375,6 @@ stepOp = \case
   -- (not a function: the loops' IR has a select of its own)
   OpSelect -> ("select", False)
 
--- | Whether the plan's result is a Float computed by a step: a loop that
--- carries it round (a fold's accumulator) keeps it as a double, so that
--- it stays in a float register. (Only that: the bits are the same.)
-planFloat :: Plan -> Bool
-planFloat (Plan ss r _) = case r of
-  OStep k | Step op os : _ <- drop k ss -> case op of
-    Op2 {} -> f64 op
-    Op1 {} -> f64 op || fst (stepOp op) `elem` ["i2f", "n2f"]
-    OpFma -> True
-    OpSelect
-      | [OStep ci, _, _] <- os, Step (OpCmp fl _ _) _ : _ <- drop ci ss -> fl
-    _ -> False
-  _ -> False
-  where
-    f64 op = let nm = fst (stepOp op) in drop (length nm - 4) nm == "_f64"
-
 fusable :: Plan -> Bool
 fusable (Plan ss _ _) = all (\(Step op _) -> not (null (fst (stepOp op)))) ss
 
@@ -1698,27 +1394,6 @@ numbered (Plan ss r t) = (Plan ss' r' t, reverse ws)
 -- (map, zipWith, zipWith3; into Bits when the plan gives Booleans), or
 -- convolve.
 data Shape = Elementwise Int | Convolve
-
-shapeTag :: Shape -> Int64
-shapeTag = \case
-  Elementwise k -> fromIntegral k
-  Convolve -> 100
-
--- | The loop's IR: @sym@, the loop, written with explicit vectors of eight
--- elements and a scalar tail, so that it vectorizes whatever LLVM's loop
--- vectorizer would decide; @sym_vbody@, eight elements, and @sym_body@,
--- one (internal functions LLVM inlines into the loop), each returning the
--- result and whether a step would fail. In the vector body an operation
--- that is one instruction (IEEE arithmetic, the integer operations,
--- comparisons, the conversions) is that instruction on eight lanes, the
--- same operation as its expression in cbits/numeric/ops.h; any other calls
--- its scalar function (ops.c) lane by lane. Eight lanes is the C kernels'
--- width too: LLVM maps them onto four NEON registers, two AVX2 or one
--- AVX-512 register. The plan's numbers are numbered ('numbered').
-loopIR :: Shape -> Plan -> String -> Text
-loopIR shape p sym = T.pack (unlines (ds ++ fs ++ m shape))
-  where
-    (ds, fs, m) = loopParts p sym
 
 -- | A numbered plan's functions (see 'loopIR'): @sym_body@ on one element
 -- and @sym_vbody@ on eight, each taking three arguments and a pointer to
@@ -2222,173 +1897,16 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
              "}"
            ]
 
-type ElemLoop =
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  Ptr Word64 ->
-  Int64 ->
-  IO Int64
-
-foreign import ccall unsafe "dynamic" callElemLoop :: FunPtr ElemLoop -> ElemLoop
-
-type ConvLoop =
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  Int64 ->
-  MutableByteArray# RealWorld ->
-  Int64 ->
-  Ptr Word64 ->
-  Word64 ->
-  Int64 ->
-  IO Int64
-
-foreign import ccall unsafe "dynamic" callConvLoop :: FunPtr ConvLoop -> ConvLoop
-
--- | The fused loop of a plan for a shape, if the JIT has it (asking for
--- it otherwise), with the plan's numbers.
-loopFor :: Shape -> Plan -> IO (Maybe (FunPtr (), [Word64]))
-loopFor shape p
-  | not (fusable p) = pure Nothing
-  | otherwise = do
-      let (np, ws) = numbered p
-      fmap (,ws) <$> fusedLoop (shapeTag shape : encode np) (loopIR shape np)
-
--- | 'loopFor' for a lambda's plan: the same loop, by the same key, from
--- what is worked out once for the lambda's code.
-loopForInfo :: Shape -> PlanInfo -> IO (Maybe (FunPtr (), [Word64]))
-loopForInfo shape info
-  | not (piFusable info) = pure Nothing
-  | otherwise =
-      fmap (,piNums info) <$> fusedLoop (shapeTag shape : drop 1 (piKey info)) (loopIR shape (piPlan info))
-
--- | An elementwise operation over @n@ elements of the given slices: the
--- fused loop when there is one, else the blocks.
-runElementwise :: Plan -> [(MPrimArr, Int)] -> MPrimArr -> Int -> Int -> IO Int
-runElementwise p ins dst@(MPrimArr dm) d n =
-  loopFor (Elementwise (length ins)) p >>= \case
-    Nothing -> runPlan p [AVec a o | (a, o) <- ins] dst d n
-    Just (f, ws) -> withArray (ws ++ [0]) $ \kp ->
-      case take 3 ([(m, o) | (MPrimArr m, o) <- ins] ++ repeat (dm, 0)) of
-        [(MutableByteArray a0, o0), (MutableByteArray a1, o1), (MutableByteArray a2, o2)]
-          | MutableByteArray dd <- dm ->
-              fromIntegral <$> callElemLoop (castFunPtr f) dd (i64 d) a0 (i64 o0) a1 (i64 o1) a2 (i64 o2) kp (i64 n)
-        _ -> runPlan p [AVec a o | (a, o) <- ins] dst d n
-
 -- | Whether kernels are on (@UNISON_OPTIMIZATIONS=-kernels@ turns them off).
 kernelsOn :: Bool
 kernelsOn = optimizationSetting Kernels /= Just False
 {-# NOINLINE kernelsOn #-}
-
--- | The plan for an operation's function, its input arrays and its
--- destination, if any: the inputs not Bits, whose elements are packed, and
--- the destination Bits exactly when the lambda gives a Boolean.
-planFor :: Int -> Val -> [MPrimArr] -> MPrimArr -> IO (Maybe Plan)
-planFor nargs f ins dst
-  | not kernelsOn = pure Nothing
-  | Just p@(Plan _ _ ty) <- plan nargs f = do
-      iks <- mapM P.kind ins
-      dk <- P.kind dst
-      pure $
-        if all (/= Bits) iks && (dk == Bits) == (ty == TBits)
-          then Just p
-          else Nothing
-  | otherwise = pure Nothing
 
 -- * The operations
 
 --
 -- Each returns how many elements it wrote, 0 when the function is not a
 -- recognized lambda; the generic loop does the rest.
-
--- | map f dst dOff src sOff len
-lambdaMap :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
-lambdaMap f dst d src s n =
-  planFor 1 f [src] dst >>= \case
-    Just p -> runElementwise p [(src, s)] dst d n
-    Nothing -> pure 0
-
--- | convolve by a plan of three arguments (the accumulator, a tap, an
--- input) from z: the fused loop when the JIT has it, else the taps as
--- passes over blocks of outputs. How many outputs were written.
-convolveWith :: Plan -> Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int
-convolveWith p zu dst d kern ko kl x xo n =
-  loopFor Convolve p >>= \case
-    Just (f, ws)
-      | MPrimArr (MutableByteArray dd) <- dst,
-        MPrimArr (MutableByteArray kk) <- kern,
-        MPrimArr (MutableByteArray xx) <- x ->
-          withArray (ws ++ [0]) $ \kp ->
-            fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
-    _ -> convolveBlocks
-  where
-    convolveBlocks = withArray (encode p) $ \prog -> do
-      let Plan ss _ _ = p
-      sc <- c_plan_scratch (fromIntegral (length ss))
-      acc <- P.new Nats blockSize
-      taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
-      let z = fromIntegral zu
-          outer i
-            | i >= n = pure n
-            | otherwise = do
-                let m = min blockSize (n - i)
-                fillU64 acc 0 z m
-                ok <- tapsLoop (xo + i) m taps
-                if ok
-                  then copyWords dst (d + i) acc 0 m >> outer (i + m)
-                  else pure i
-          tapsLoop _ _ [] = pure True
-          tapsLoop xp m (k : ks) = do
-            r <- runEncoded prog sc [AVec acc 0, AScalar k, AVec x xp] acc 0 m
-            if r == m then tapsLoop (xp + 1) m ks else pure False
-      r <- outer 0
-      r <$ c_plan_scratch_free sc
-
--- | 'convolveWith' for one plan, run many times (a walk's blocks): the
--- fused loop looked up, or the plan encoded with its scratch, once; and
--- what gives the scratch back.
-convolveRunner :: Lam -> IO (Word64 -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> MPrimArr -> Int -> Int -> IO Int, IO ())
-convolveRunner (Lam p@(Plan ss _ _) _ _ info) =
-  loopForInfo Convolve info >>= \case
-    Just (f, ws) -> do
-      kfp <- mallocForeignPtrArray (length ws + 1)
-      withForeignPtr kfp \q -> pokeArray q (ws ++ [0])
-      let run zu (MPrimArr (MutableByteArray dd)) d (MPrimArr (MutableByteArray kk)) ko kl (MPrimArr (MutableByteArray xx)) xo n =
-            withForeignPtr kfp \kp ->
-              fromIntegral <$> callConvLoop (castFunPtr f) dd (i64 d) kk (i64 ko) (i64 kl) xx (i64 xo) kp (fromIntegral zu) (i64 n)
-      pure (run, pure ())
-    Nothing -> do
-      prog <- encodeProg p
-      let k = length ss
-      sc <- takeScratch k
-      acc <- P.new Nats blockSize
-      let run zu dst d kern ko kl x xo n = withForeignPtr prog \pp -> withForeignPtr sc \scp -> do
-            taps <- mapM (\t -> P.readWord kern (ko + t)) [0 .. kl - 1]
-            let outer i
-                  | i >= n = pure n
-                  | otherwise = do
-                      let m = min blockSize (n - i)
-                      fillU64 acc 0 zu m
-                      ok <- tapsLoop (xo + i) m taps
-                      if ok
-                        then copyWords dst (d + i) acc 0 m >> outer (i + m)
-                        else pure i
-                tapsLoop _ _ [] = pure True
-                tapsLoop xp m (t : ts) = do
-                  r <- runEncoded pp scp [AVec acc 0, AScalar t, AVec x xp] acc 0 m
-                  if r == m then tapsLoop (xp + 1) m ts else pure False
-            outer 0
-      pure (run, putScratch k sc)
-
-copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
-copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao n = map_copy d (i64 o) a (i64 ao) (i64 n)
 
 -- | scatterWith f dst dOff src sOff index iOff len, for f the lambda
 -- @_ x -> x@ (plain scatter) or @old x -> old op x@ with op a combining
@@ -2411,17 +1929,3 @@ scatterName :: Val -> Maybe Text
 scatterName (Val _ (PAp _ (LamI 2 _ (Ins (Prim2 p 0 1) (Yield _)) _) _)) = prim2Name p
 scatterName _ = Nothing
 
--- | filter p dst dOff src sOff len, for p a lambda giving a Boolean: the
--- mask of the whole slice first, so that a step that refuses leaves the
--- destination untouched (Nothing, and the generic loop runs), then
--- compress. The count written.
-lambdaFilter :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO (Maybe Int)
-lambdaFilter p dst d src s n = do
-  mask <- P.new Bits n
-  planFor 1 p [src, dst] mask >>= \case
-    Just pl -> do
-      done <- runElementwise pl [(src, s)] mask 0 n
-      if done < n
-        then pure Nothing
-        else Just <$> compressWords dst d mask 0 src s n
-    Nothing -> pure Nothing

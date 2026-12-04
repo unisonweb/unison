@@ -12,12 +12,8 @@
 module Unison.Runtime.PrimArray.Kernels
   ( reduceAddF64,
     scanAddF64,
-    scanAddU64,
     Fn (..),
     recognize,
-    kernelReduce,
-    kernelScan,
-    kernelFilter,
     kernelScatterWith,
     -- for the compiled lambdas (Unison.Runtime.PrimArray.Lambda)
     Binary (..),
@@ -27,23 +23,14 @@ module Unison.Runtime.PrimArray.Kernels
     unary,
     Map1,
     Zip,
-    KCmpU,
-    ZipC,
-    KMapC,
     Scatter,
     scatterOp,
     scatterWithKernel,
     map_copy,
-    fillU64,
-    zip3_muladd_f64,
-    kzip3_muladd_f64,
-    firstIndexAtLeast,
     comparisonKernels,
-    not_bits,
     p_not_bits,
     p_zip3_muladd_f64,
     p_kzip3_muladd_f64,
-    compressWords,
   )
 where
 
@@ -53,7 +40,7 @@ import Data.Text (Text)
 import Data.Word (Word64)
 import Foreign.Ptr (FunPtr, castFunPtr)
 import GHC.Exts (MutableByteArray#, RealWorld)
-import GHC.Float (castDoubleToWord64, castWord64ToDouble)
+import GHC.Float (castWord64ToDouble)
 import Unison.Reference (pattern Builtin)
 import Unison.Runtime.MCode (CombIx (..))
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
@@ -79,10 +66,6 @@ reduceAddF64 (MPrimArr (MutableByteArray a)) off n z =
 scanAddF64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Double -> IO ()
 scanAddF64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
   c_scan_add_f64 d (fromIntegral doff) s (fromIntegral soff) (fromIntegral n) z
-
-scanAddU64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Word64 -> IO ()
-scanAddU64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
-  c_scan_add_u64 d (fromIntegral doff) s (fromIntegral soff) (fromIntegral n) z
 
 -- * Recognizing a function
 
@@ -432,24 +415,6 @@ foreign import ccall unsafe "unison_numeric_kmap_logbase_f64" kmap_logbase_f64 :
 
 foreign import ccall "&unison_numeric_kmap_logbase_f64" p_kmap_logbase_f64 :: FunPtr KMapF
 
-type ReduceF = MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO Double
-
-type ReduceU = MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Word64
-
-foreign import ccall unsafe "unison_numeric_reduce_min_f64" c_reduce_min_f64 :: ReduceF
-
-foreign import ccall unsafe "unison_numeric_reduce_max_f64" c_reduce_max_f64 :: ReduceF
-
-foreign import ccall unsafe "unison_numeric_reduce_add_u64" c_reduce_add_u64 :: ReduceU
-
-foreign import ccall unsafe "unison_numeric_reduce_mul_u64" c_reduce_mul_u64 :: ReduceU
-
-foreign import ccall unsafe "unison_numeric_reduce_and_u64" c_reduce_and_u64 :: ReduceU
-
-foreign import ccall unsafe "unison_numeric_reduce_or_u64" c_reduce_or_u64 :: ReduceU
-
-foreign import ccall unsafe "unison_numeric_reduce_xor_u64" c_reduce_xor_u64 :: ReduceU
-
 -- comparisons into Bits, and filter by a comparison with a scalar
 type KCmpF = MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
 
@@ -583,19 +548,7 @@ foreign import ccall "&unison_numeric_cmp_ne_u64" p_cmp_ne_u64 :: FunPtr Zip
 
 foreign import ccall "&unison_numeric_kcmp_ne_u64" p_kcmp_ne_u64 :: FunPtr KCmpU
 
-foreign import ccall unsafe "unison_numeric_not_bits" not_bits :: Map1
-
 foreign import ccall "&unison_numeric_not_bits" p_not_bits :: FunPtr Map1
-
-foreign import ccall unsafe "unison_numeric_compress"
-  c_compress ::
-    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Int64
-
--- | compress for word elements: the elements of src whose mask bit is set,
--- to dst from dOff; the count.
-compressWords :: MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Int
-compressWords (MPrimArr (MutableByteArray d)) dOff (MPrimArr (MutableByteArray m)) mOff (MPrimArr (MutableByteArray s)) sOff n =
-  fromIntegral <$> c_compress d (i64 dOff) m (i64 mOff) s (i64 sOff) (i64 n)
 
 -- | A comparison's kernels into Bits: on two arrays, and with the scalar
 -- first (its word), by the builtin's name.
@@ -638,29 +591,9 @@ foreign import ccall unsafe "unison_numeric_kfilter_le_i64" kfilter_le_i64 :: KF
 
 foreign import ccall unsafe "unison_numeric_kfilter_ge_i64" kfilter_ge_i64 :: KFilterU
 
-foreign import ccall unsafe "unison_numeric_kzip3_muladd_f64"
-  kzip3_muladd_f64 ::
-    MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
-
 foreign import ccall "&unison_numeric_kzip3_muladd_f64"
   p_kzip3_muladd_f64 ::
     FunPtr (MutableByteArray# RealWorld -> Int64 -> Double -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ())
-
-foreign import ccall unsafe "unison_numeric_fill_u64"
-  c_fill_u64 :: MutableByteArray# RealWorld -> Int64 -> Word64 -> Int64 -> IO ()
-
--- | Fills @n@ words of an array from @off@ with @w@ (not for Bits).
-fillU64 :: MPrimArr -> Int -> Word64 -> Int -> IO ()
-fillU64 (MPrimArr (MutableByteArray a)) off w n = c_fill_u64 a (i64 off) w (i64 n)
-
-foreign import ccall unsafe "unison_numeric_first_index_at_least"
-  c_first_index_at_least :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Int64
-
--- | The first @i < n@ with @index[off + i] >= bound@.
-firstIndexAtLeast :: MPrimArr -> Int -> Int -> Word64 -> IO (Maybe Int)
-firstIndexAtLeast (MPrimArr (MutableByteArray a)) off n bound = do
-  r <- c_first_index_at_least a (i64 off) (i64 n) bound
-  pure (if r < 0 then Nothing else Just (fromIntegral r))
 
 -- scatterWith f: dst dOff src sOff index iOff len
 type Scatter = MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
@@ -732,10 +665,6 @@ kernelScatterWith f dst dOff src sOff ix iOff n
       Just (Fn name) | Just (k, ks) <- scatterOp name -> scatterWithKernel k ks dst dOff src sOff ix iOff n
       _ -> pure False
 
-foreign import ccall unsafe "unison_numeric_zip3_muladd_f64"
-  zip3_muladd_f64 ::
-    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ()
-
 foreign import ccall "&unison_numeric_zip3_muladd_f64"
   p_zip3_muladd_f64 ::
     FunPtr (MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ())
@@ -774,10 +703,6 @@ comparison = \case
   "Int.>=" -> Just (CmpU Ints cmp_ge_i64 kcmp_ge_i64 kfilter_ge_i64 p_cmp_ge_i64 p_kcmp_ge_i64)
   "Int.==" -> Just (CmpU Ints cmp_eq_u64 kcmp_eq_u64 kfilter_eq_u64 p_cmp_eq_u64 p_kcmp_eq_u64)
   _ -> Nothing
-
-foreign import ccall unsafe "unison_numeric_scan_add_u64"
-  c_scan_add_u64 ::
-    MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO ()
 
 -- | A binary builtin with an elementwise kernel: the kinds of its operands
 -- and of its result, its kernel on two arrays and its kernel with the
@@ -904,64 +829,6 @@ unary = \case
 -- does nothing and returns False, and the generic loop runs. The slices
 -- have been checked.
 
-kinds :: [MPrimArr] -> IO [Kind]
-kinds = mapM P.kind
-
--- | reduce z f src sOff len: the result's word, if a kernel ran
-kernelReduce :: Val -> Val -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
-kernelReduce (Val zu _) f src@(MPrimArr (MutableByteArray s)) off n
-  | not kernelsOn = pure Nothing
-  | otherwise = do
-      k <- P.kind src
-      let z = fromIntegral zu :: Word64
-      case recognize f of
-        Just (Fn "Float.+")
-          | k == Floats ->
-              Just . castDoubleToWord64 <$> reduceAddF64 src off n (castWord64ToDouble z)
-        Just (Fn name)
-          | k == Floats,
-            Just r <- lookup name [("Float.min", c_reduce_min_f64), ("Float.max", c_reduce_max_f64)] ->
-              Just . castDoubleToWord64 <$> r s (i64 off) (i64 n) (castWord64ToDouble z)
-          | k `elem` [Nats, Ints],
-            Just r <- lookup name integerReduces ->
-              Just <$> r s (i64 off) (i64 n) z
-        _ -> pure Nothing
-  where
-    integerReduces =
-      [ (t <> op, r)
-      | t <- ["Nat.", "Int."],
-        (op, r) <- [("+", c_reduce_add_u64), ("*", c_reduce_mul_u64), ("and", c_reduce_and_u64), ("or", c_reduce_or_u64), ("xor", c_reduce_xor_u64)]
-      ]
-
--- | scan z f dst dOff src sOff len
-kernelScan :: Val -> Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
-kernelScan (Val zu _) f dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
-  | not kernelsOn = pure False
-  | otherwise = do
-      ks <- kinds [dst, src]
-      let z = fromIntegral zu :: Word64
-      case recognize f of
-        Just (Fn "Float.+")
-          | ks == [Floats, Floats] ->
-              True <$ scanAddF64 dst dOff src sOff n (castWord64ToDouble z)
-        Just (Fn name)
-          | name `elem` ["Nat.+", "Int.+"],
-            ks `elem` [[Nats, Nats], [Ints, Ints]] ->
-              True <$ c_scan_add_u64 d (i64 dOff) s (i64 sOff) (i64 n) z
-        _ -> pure False
-
 i64 :: Int -> Int64
 i64 = fromIntegral
 
--- | filter p dst dOff src sOff len: the count, if a kernel ran
-kernelFilter :: Val -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO (Maybe Word64)
-kernelFilter p dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff n
-  | not kernelsOn = pure Nothing
-  | otherwise = case recognize p of
-      Just (FnK name w) | Just c <- comparison name -> do
-        ks <- kinds [dst, src]
-        case c of
-          CmpF _ _ k _ _ | ks == [Floats, Floats] -> Just . fromIntegral <$> k d (i64 dOff) (castWord64ToDouble w) s (i64 sOff) (i64 n)
-          CmpU kd _ _ k _ _ | ks == [kd, kd] -> Just . fromIntegral <$> k d (i64 dOff) w s (i64 sOff) (i64 n)
-          _ -> pure Nothing
-      _ -> pure Nothing

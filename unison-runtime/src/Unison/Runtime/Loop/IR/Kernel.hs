@@ -35,7 +35,7 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Unison.Runtime.Loop.Fuse (storeV)
+import System.Info (arch)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planIR)
 
@@ -339,6 +339,22 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
 
 expAtoms :: Exp V -> [Atom V]
 expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
+
+-- | Stores a value: on arm64 eight lanes as four stores of two, in order,
+-- which the backend pairs (as Lambda's loops do: one store of eight came
+-- out a third slower).
+storeV :: Bool -> String -> String -> String -> String -> [String]
+storeV vec ty v p h
+  | vec && arch == "aarch64" =
+      concat
+        [ [ "  " ++ h ++ show j ++ " = shufflevector <8 x i64> " ++ v ++ ", <8 x i64> poison, <2 x i32> <i32 " ++ show (2 * j) ++ ", i32 " ++ show (2 * j + 1) ++ ">",
+            "  " ++ h ++ "q" ++ show j ++ " = getelementptr i64, ptr " ++ p ++ ", i64 " ++ show (2 * j),
+            "  store <2 x i64> " ++ h ++ show j ++ ", ptr " ++ h ++ "q" ++ show j ++ ", align 8"
+          ]
+        | j <- [0 .. 3 :: Int]
+        ]
+  | otherwise = ["  store " ++ ty ++ " " ++ v ++ ", ptr " ++ p ++ ", align 8"]
+
 
 -- | The totals: what combines the slots of a segment.
 data TotalKind = KReduce | KFold | KScan | KScanLeft

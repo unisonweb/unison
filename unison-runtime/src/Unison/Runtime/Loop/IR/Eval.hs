@@ -28,7 +28,7 @@ import Foreign.Marshal.Array (allocaArray, peekArray, pokeArray, withArray)
 import Foreign.Ptr (Ptr)
 import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
-import Unison.Runtime.Loop.Blocks (refuse)
+import Unison.Runtime.Loop.IR.Values (refuse)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P

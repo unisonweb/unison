@@ -196,7 +196,6 @@ import Unison.Runtime.Foreign.Function.Type
   )
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.Loop qualified as Loop
-import Unison.Runtime.Loop.Fast qualified as LoopFast
 import Unison.Runtime.Loop.IR.Walk qualified as LoopIR
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.MCode
@@ -1399,7 +1398,7 @@ foreignCallHelper = \case
     -- (the one IR runs every graph itself)
     [n]
       | LoopIR.mode /= LoopIR.Off -> Right . maybe noneVal someVal <$> (Loop.wholeDone =<< dv n)
-      | otherwise -> Right . maybe noneVal someVal <$> (LoopFast.fastDone =<< dv n)
+      | otherwise -> pure (Right noneVal)
     vs -> loopArity "internal.fast" vs
   Loop_internal_start -> mkForeignVals \case
     [n] -> do

@@ -324,18 +324,6 @@ out:
   return done;
 }
 
-// The plan on up to three arguments, each an array from an offset or a
-// number.
-int64_t unison_numeric_run_plan(const int64_t *plan, void *sc, uint8_t *dst, int64_t doff, uint8_t *a0, int64_t o0,
-                                uint8_t *a1, int64_t o1, uint8_t *a2, int64_t o2, uint64_t s0, uint64_t s1,
-                                uint64_t s2, int64_t vecmask, int64_t n) {
-  if (plan_arity(plan) > 3) return 0;
-  uint8_t *argArr[3] = {vecmask & 1 ? a0 : NULL, vecmask & 2 ? a1 : NULL, vecmask & 4 ? a2 : NULL};
-  int64_t argOff[3] = {o0, o1, o2};
-  uint64_t argW[3] = {s0, s1, s2};
-  return run_plan_n(plan, sc, dst, doff, argArr, argOff, argW, n);
-}
-
 // The plan on any number of arguments: a list of arrays (heap objects, as
 // a foreign call gets an array of them: a number's is unused), and tables
 // of their offsets, of the numbers, and of which are arrays.
@@ -491,12 +479,9 @@ static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int 
 }
 
 // ---------------------------------------------------------------------------
-// Loops over blocks (docs/design/numerics/loops-plan.md, L3). The runner
-// (Unison.Runtime.Loop.Blocks) walks a root space block by block; these are
-// its passes that are not a plan over a block: reductions in numeric.md's
-// orders for any planned function, the serial folds, and the masks of
-// gaps. A mask is a Bits array, bit i for the block's slot i, set where the
-// slot holds a value; a null mask has no gaps.
+// What the interpreter of the loops' IR (below) uses that is not a plan
+// over a batch: reductions and scans in numeric.md's orders for any
+// planned function, and the serial folds.
 
 // A lambda's plan, its scratch, and the values it captured: the plan's
 // first arguments (at most one, for a function of two arguments), before
@@ -704,110 +689,6 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const u
   return 1;
 }
 
-// A left fold over n elements of src from *acc, skipping gaps; with outs,
-// scanLeft: each slot's accumulator to outs[ooff + i]. 1, or 0 if a step
-// refused.
-int64_t unison_numeric_loop_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc, const uint8_t *src, int64_t soff,
-                                 const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs) {
-  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
-  int64_t ooff = 0;
-  if (!with_outs) outs = NULL;
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
-  uint64_t c = *acc;
-  for (int64_t i = 0; i < n; i++) {
-    if (!live(mask, i)) continue;
-    if (!apply1(L, c, x[i], &c)) return 0;
-    if (outs) ((uint64_t *)(outs + 8))[ooff + i] = c;
-  }
-  *acc = c;
-  return 1;
-}
-
-// dst[i] = base + i
-void unison_numeric_loop_iota(uint8_t *dst, int64_t base, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  for (int64_t i = 0; i < n; i++) o[i] = (uint64_t)(base + i);
-}
-
-// dst[i] = arr[idx[ioff + i]] where slot i holds a value, 0 in a gap.
-// -1, or the first slot whose index is out of bounds.
-int64_t unison_numeric_loop_gather(uint8_t *dst, const uint8_t *arr, int64_t asize, const uint8_t *idx, int64_t ioff,
-                                   const uint8_t *mask, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *a = (const uint64_t *)(arr + 8), *ix = (const uint64_t *)(idx + 8) + ioff;
-  for (int64_t i = 0; i < n; i++) {
-    if (!live(mask, i)) { o[i] = 0; continue; }
-    if (ix[i] >= (uint64_t)asize) return i;
-    o[i] = a[ix[i]];
-  }
-  return -1;
-}
-
-// dst[doff + i] = src[soff + i] where slot i holds a value.
-void unison_numeric_loop_masked_copy(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff,
-                                     const uint8_t *mask, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8) + doff;
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
-  for (int64_t i = 0; i < n; i++)
-    if (live(mask, i)) o[i] = x[i];
-}
-
-// dst[i] = src[soff + i] where slot i holds a value, z in a gap.
-void unison_numeric_loop_select(uint8_t *dst, const uint8_t *src, int64_t soff, const uint8_t *mask, uint64_t z,
-                                int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
-  for (int64_t i = 0; i < n; i++) o[i] = live(mask, i) ? x[i] : z;
-}
-
-// dst[i] = a[aoff + i] where slot i of a holds a value, else b[boff + i]
-// (Loop.orElse).
-void unison_numeric_loop_or_else(uint8_t *dst, const uint8_t *a, int64_t aoff, const uint8_t *amask,
-                                 const uint8_t *b, int64_t boff, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *x = (const uint64_t *)(a + 8) + aoff;
-  const uint64_t *y = (const uint64_t *)(b + 8) + boff;
-  for (int64_t i = 0; i < n; i++) o[i] = live(amask, i) ? x[i] : y[i];
-}
-
-// The words of mask a or b, n bits of each, into dst: a slot is a gap
-// only where it is in both.
-void unison_numeric_loop_mask_or(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *x = (const uint64_t *)(a + 8);
-  const uint64_t *y = (const uint64_t *)(b + 8);
-  int64_t w = (n + 63) / 64;
-  for (int64_t i = 0; i < w; i++) o[i] = x[i] | y[i];
-}
-
-// The slots whose tag (a word) is k and that are live in mask, n of them,
-// as a mask into dst: a sum's slots of one constructor (Loop.somes).
-void unison_numeric_loop_tag_mask(uint8_t *dst, const uint8_t *tag, int64_t toff, uint64_t k,
-                                  const uint8_t *mask, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *t = (const uint64_t *)(tag + 8) + toff;
-  const uint64_t *mk = (const uint64_t *)(mask + 8);
-  int64_t w = (n + 63) / 64;
-  for (int64_t i = 0; i < w; i++) {
-    uint64_t bits = 0;
-    int64_t lim = n - i * 64 < 64 ? n - i * 64 : 64;
-    for (int64_t j = 0; j < lim; j++) bits |= (uint64_t)(t[i * 64 + j] == k) << j;
-    o[i] = bits & mk[i];
-  }
-}
-
-// The words of mask a and b, n bits of each (either null: no gaps), into
-// dst.
-void unison_numeric_loop_mask_and(uint8_t *dst, const uint8_t *a, const uint8_t *b, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  int64_t w = (n + 63) / 64;
-  for (int64_t i = 0; i < w; i++) {
-    uint64_t x = a ? ((const uint64_t *)(a + 8))[i] : ~0ull;
-    uint64_t y = b ? ((const uint64_t *)(b + 8))[i] : ~0ull;
-    o[i] = x & y;
-  }
-}
-
 // A fold's carried step over a block, the accumulator in a register: from
 // *acc, over the live slots among n, with the other operand t (an array
 // from toff, or without has_t the number tconst); with outs, each slot's
@@ -907,105 +788,11 @@ static int64_t serial_core(int op, int op2, int64_t form, uint64_t cst, uint64_t
   return 1;
 }
 
-int64_t unison_numeric_loop_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t *acc,
-                                        const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
-                                        const uint8_t *mask, int64_t has_mask, int64_t n, int64_t with_outs, uint8_t *outs) {
-  return serial_core(sop_of_kernel(kernel), kernel2 ? sop_of_kernel(kernel2) : SOP_none, form, cst, acc,
-                     has_t ? (const uint64_t *)(t + 8) + toff : NULL, tconst,
-                     has_mask ? (const uint64_t *)(mask + 8) : NULL, 0, n, with_outs ? (uint64_t *)(outs + 8) : NULL);
-}
-
-// The same within segments: each of m parents' child slots (lens, the
-// segments consecutive from slot 0 of t and of the mask) folded from z,
-// the parent's result to out[i].
-int64_t unison_numeric_loop_seg_fold_serial(void *kernel, void *kernel2, int64_t form, uint64_t cst, uint64_t z,
-                                            const uint8_t *t, int64_t has_t, int64_t toff, uint64_t tconst,
-                                            const uint8_t *mask, int64_t has_mask, const uint8_t *lens, int64_t m,
-                                            uint8_t *out) {
-  int op = sop_of_kernel(kernel), op2 = kernel2 ? sop_of_kernel(kernel2) : SOP_none;
-  const uint64_t *tp = has_t ? (const uint64_t *)(t + 8) + toff : NULL;
-  const uint64_t *mk = has_mask ? (const uint64_t *)(mask + 8) : NULL;
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  uint64_t *o = (uint64_t *)(out + 8);
-  int64_t at = 0;
-  for (int64_t i = 0; i < m; i++) {
-    uint64_t c = z;
-    int64_t r = serial_core(op, op2, form, cst, &c, tp ? tp + at : NULL, tconst, mk, at, (int64_t)l[i], NULL);
-    if (r != 1) return r;
-    o[i] = c;
-    at += (int64_t)l[i];
-  }
-  return 1;
-}
-
-// The number of live slots among n (all of them with no mask).
-int64_t unison_numeric_loop_live_count(const uint8_t *mask, int64_t has_mask, int64_t n) {
-  if (!has_mask) return n;
-  const uint64_t *w = (const uint64_t *)(mask + 8);
-  int64_t c = 0, full = n >> 6;
-  for (int64_t i = 0; i < full; i++) c += __builtin_popcountll(w[i]);
-  if (n & 63) c += __builtin_popcountll(w[full] & ((1ull << (n & 63)) - 1));
-  return c;
-}
-
-// The sum of the live words among n (wrapping: in any order the same).
-uint64_t unison_numeric_loop_sum_words(const uint8_t *src, int64_t off, const uint8_t *mask, int64_t has_mask,
-                                       int64_t n) {
-  const uint64_t *s = (const uint64_t *)(src + 8) + off;
-  uint64_t t = 0;
-  if (!has_mask) {
-    for (int64_t i = 0; i < n; i++) t += s[i];
-    return t;
-  }
-  const uint64_t *w = (const uint64_t *)(mask + 8);
-  for (int64_t i = 0; i < n; i++) t += s[i] & (0 - ((w[i >> 6] >> (i & 63)) & 1));
-  return t;
-}
-
 // ---------------------------------------------------------------------------
 // Nested spaces (L5): the child slots under a block of parents, segment
 // after segment. lens holds each parent's segment size (0 for a parent
 // gap, which has no segment); the segments are consecutive in the child
 // slots, in parent order.
-
-// The number of child slots under m parents, or -1 if more than cap.
-int64_t unison_numeric_loop_seg_total(const uint8_t *lens, int64_t m, int64_t cap) {
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  uint64_t t = 0;
-  for (int64_t i = 0; i < m; i++) {
-    if (l[i] > (uint64_t)cap) return -1;
-    t += l[i];
-    if (t > (uint64_t)cap) return -1;
-  }
-  return (int64_t)t;
-}
-
-// Each child slot's index in its segment; the number of child slots.
-int64_t unison_numeric_loop_seg_iota(uint8_t *dst, const uint8_t *lens, int64_t m) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++)
-    for (uint64_t j = 0; j < l[i]; j++) o[t++] = j;
-  return t;
-}
-
-// Each child slot gets its parent's value.
-void unison_numeric_loop_seg_broadcast(uint8_t *dst, const uint8_t *vals, int64_t voff, const uint8_t *lens,
-                                       int64_t m) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *v = (const uint64_t *)(vals + 8) + voff, *l = (const uint64_t *)(lens + 8);
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++)
-    for (uint64_t j = 0; j < l[i]; j++) o[t++] = v[i];
-}
-
-// n bits of src from a bit offset, each as a word (0 or 1), into dst.
-void unison_numeric_loop_bits_to_words(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8) + doff;
-  const uint64_t *b = (const uint64_t *)(src + 8);
-  for (int64_t i = 0; i < n; i++) o[i] = (uint64_t)get_bit(b, soff + i);
-}
 
 // n words of src (each 0 or 1) as bits into dst from a bit offset, where
 // the mask (bit i for word i) is set, or everywhere without one.
@@ -1031,120 +818,13 @@ void unison_numeric_loop_words_to_bits(uint8_t *dst, int64_t doff, const uint8_t
     if (!has_mask || live(mask, i)) put_bit(o, doff + i, (int)(w[i] & 1));
 }
 
-// t bits of src into dst from bit pos (a block's mask onto the end of a
-// longer one).
-void unison_numeric_loop_mask_put(uint8_t *dst, int64_t pos, const uint8_t *src, int64_t t) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  for (int64_t i = 0; i < t; i++) put_bit(o, pos + i, live(src, i));
-}
-
-// The child slots' mask: the child's own (cmask) where the parent's value
-// (pmask) is live, a gap where it is a gap.
-void unison_numeric_loop_seg_mask(uint8_t *dst, const uint8_t *pmask, const uint8_t *cmask, const uint8_t *lens,
-                                  int64_t m) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++) {
-    int p = live(pmask, i);
-    for (uint64_t j = 0; j < l[i]; j++, t++) put_bit(o, t, p && live(cmask, t));
-  }
-}
-
-// Each segment of src (gaps already z) reduced in reduce's order into
-// out[i]. 1, or 0 if a step refused.
-int64_t unison_numeric_loop_seg_reduce(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
-                                       const uint8_t *src, const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out) {
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  uint64_t *o = (uint64_t *)(out + 8);
-  uint64_t acc[9];
-  int64_t s = 0;
-  // a sum has loops of its own; the check, once
-  int sum = sum_plan(plan, (int)ncaps);
-  if (sum) {
-    for (int64_t i = 0; i < m; i++) {
-      int64_t n = (int64_t)l[i], full = (n / 128) * 128;
-      for (int j = 1; j < 9; j++) acc[j] = z;
-      if (sum == 1) {
-        double *a = (double *)(acc + 1);
-        const double *x = (const double *)(src + 8) + s;
-        rounds_add_f64(a, x, full / 128);
-        double d = finish_add_f64(a, x + full, n - full);
-        memcpy(&o[i], &d, 8);
-      } else {
-        uint64_t *a = acc + 1;
-        const uint64_t *x = (const uint64_t *)(src + 8) + s;
-        rounds_add_u64(a, x, full / 128);
-        o[i] = finish_add_u64(a, x + full, n - full);
-      }
-      s += n;
-    }
-    return 1;
-  }
-  for (int64_t i = 0; i < m; i++) {
-    int64_t n = (int64_t)l[i], full = (n / 128) * 128;
-    acc[0] = 0;
-    for (int j = 1; j < 9; j++) acc[j] = z;
-    if (!unison_numeric_loop_reduce_rounds(plan, sc, caps, ncaps, (uint8_t *)acc, src, s, full)) return 0;
-    if (!unison_numeric_loop_reduce_finish(plan, sc, caps, ncaps, (uint8_t *)acc, src, s + full, n - full, &o[i]))
-      return 0;
-    s += n;
-  }
-  return 1;
-}
-
-// Each segment folded left from z, skipping gaps, into out[i]; with
-// souts, scanLeft: each slot's accumulator. 1, or 0 if a step refused.
-int64_t unison_numeric_loop_seg_fold(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
-                                     const uint8_t *src, const uint8_t *mask, const uint8_t *lens, int64_t m,
-                                     uint64_t z, uint8_t *out, int64_t with_outs, uint8_t *souts) {
-  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
-  const uint64_t *l = (const uint64_t *)(lens + 8), *x = (const uint64_t *)(src + 8);
-  uint64_t *o = (uint64_t *)(out + 8), *so = (uint64_t *)(souts + 8);
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++) {
-    uint64_t c = z;
-    for (uint64_t j = 0; j < l[i]; j++, t++) {
-      if (!live(mask, t)) continue;
-      if (!apply1(L, c, x[t], &c)) return 0;
-      if (with_outs) so[t] = c;
-    }
-    o[i] = c;
-  }
-  return 1;
-}
-
 void unison_numeric_scan_add_f64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n, double z);
 void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t n,
                                  uint64_t z);
 
-// Each segment of src (gaps already z) scanned by Float.+ (f64) or Nat.+
-// / Int.+, from z, into dst.
-void unison_numeric_loop_seg_scan_add(int64_t f64, uint8_t *dst, const uint8_t *src, const uint8_t *lens, int64_t m,
-                                      uint64_t z) {
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  int64_t s = 0;
-  for (int64_t i = 0; i < m; i++) {
-    int64_t n = (int64_t)l[i];
-    if (f64) {
-      double d;
-      memcpy(&d, &z, 8);
-      unison_numeric_scan_add_f64(dst, s, src, s, n, d);
-    } else {
-      unison_numeric_scan_add_u64(dst, s, src, s, n, z);
-    }
-    s += n;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Folds whose elements are tuples (L6): the element's fields come from up
 // to two arrays, after the accumulator, after the captured values.
-
-static int applyv(const lam *L, uint64_t acc, const uint64_t *xs, int nx, uint64_t *r) {
-  uint64_t args[3] = {acc, xs[0], nx > 1 ? xs[1] : 0};
-  return apply_words(L->plan, L->sc, L->caps, L->ncaps, args, 1 + (nx > 1 ? 2 : 1), r);
-}
 
 // scan by a plan, in numeric.md's order: each block of 8 by a three-step
 // tree (the odd lanes with the ones before them; lanes 2, 3 with 1 and 6,
@@ -1214,42 +894,6 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
     for (int64_t f = 0; f < k; f++) {
       acc[f] = next[f];
       if (with_outs) out[f][i] = next[f];
-    }
-  }
-  return 1;
-}
-
-// unison_numeric_loop_fold_tuple within segments (scanLeft of a tuple or
-// a sum in a child space): the block's child slots are the segments of m
-// parents, lens[i] slots each; each segment is folded from z (k words),
-// skipping gaps, and each live slot's accumulator goes to outs. 1, or 0 if
-// a step refused.
-int64_t unison_numeric_loop_seg_fold_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass,
-                                           int64_t k, const uint64_t *caps, int64_t ncaps, const uint64_t *z,
-                                           StgArrBytes **srcs, const int64_t *offs, int64_t nx, const uint8_t *mask,
-                                           const uint8_t *lens, int64_t m, StgArrBytes **outs) {
-  if (k < 1 || nx < 0) return 0;
-  uint64_t acc[k], args[k + nx], next[k];
-  const uint64_t *src[nx > 0 ? nx : 1];
-  uint64_t *out[k];
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  for (int64_t j = 0; j < nx; j++) src[j] = (const uint64_t *)((uint8_t *)srcs[j]->payload + 8) + offs[j];
-  for (int64_t f = 0; f < k; f++) out[f] = (uint64_t *)((uint8_t *)outs[f]->payload + 8);
-  int64_t t = 0;
-  for (int64_t p = 0; p < m; p++) {
-    for (int64_t f = 0; f < k; f++) acc[f] = z[f];
-    for (uint64_t q = 0; q < l[p]; q++, t++) {
-      if (!live(mask, t)) continue;
-      for (int64_t f = 0; f < k; f++) args[f] = acc[f];
-      for (int64_t j = 0; j < nx; j++) args[k + j] = src[j][t];
-      for (int64_t f = 0; f < k; f++) {
-        if (pass[f] >= 0) next[f] = args[pass[f]];
-        else if (!apply_words(plans[f], scs[f], caps, (int)ncaps, args, (int)(k + nx), &next[f])) return 0;
-      }
-      for (int64_t f = 0; f < k; f++) {
-        acc[f] = next[f];
-        out[f][t] = next[f];
-      }
     }
   }
   return 1;
@@ -1378,137 +1022,6 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
     o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + doffs[g];
   }
   return scan_tuple_run(&T0, carry, x, o, n);
-}
-
-// unison_numeric_loop_scan_tuple within segments: the block's slots are
-// the segments of m parents, lens[i] slots each, each scanned from z (k
-// words; the sources have z in their gaps) into the destinations at the
-// same places, in one call (a short segment costs its steps, not a call).
-// 1, or 0 if a step refused.
-int64_t unison_numeric_loop_seg_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass,
-                                           int64_t k, const uint64_t *caps, int64_t ncaps, const uint64_t *z,
-                                           StgArrBytes **srcs, const int64_t *soffs, StgArrBytes **dsts,
-                                           const uint8_t *lens, int64_t m) {
-  if (k < 1) return 0;
-  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps};
-  const uint64_t *l = (const uint64_t *)(lens + 8);
-  const uint64_t *x[k];
-  uint64_t *o[k], c[k];
-  int64_t t = 0;
-  for (int64_t i = 0; i < m; i++) {
-    for (int g = 0; g < k; g++) {
-      x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + soffs[g] + t;
-      o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + t;
-      c[g] = z[g];
-    }
-    if (!scan_tuple_run(&T0, c, x, o, (int64_t)l[i])) return 0;
-    t += (int64_t)l[i];
-  }
-  return 1;
-}
-
-// As unison_numeric_loop_fold, the elements' fields from src1 and src2
-// (nx of them, 1 or 2).
-int64_t unison_numeric_loop_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *acc,
-                                   const uint8_t *src1, int64_t off1, const uint8_t *src2, int64_t off2, int64_t nx,
-                                   const uint8_t *mask, int64_t n, int64_t with_outs, uint8_t *outs) {
-  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
-  const uint64_t *x1 = (const uint64_t *)(src1 + 8) + off1, *x2 = (const uint64_t *)(src2 + 8) + off2;
-  uint64_t c = *acc, xs[2];
-  for (int64_t i = 0; i < n; i++) {
-    if (!live(mask, i)) continue;
-    xs[0] = x1[i];
-    xs[1] = x2[i];
-    if (!applyv(L, c, xs, (int)nx, &c)) return 0;
-    if (with_outs) ((uint64_t *)(outs + 8))[i] = c;
-  }
-  *acc = c;
-  return 1;
-}
-
-// As unison_numeric_loop_seg_fold, the elements' fields from src1 and src2
-// (nx of them, 1 or 2). Step t of every segment that has one runs at once,
-// as one plan run over the gathered values, so that short segments cost a
-// plan run per step rather than per slot; each segment is still folded
-// left to right. One long segment goes serially.
-int64_t unison_numeric_loop_seg_fold_n(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
-                                       const uint8_t *src1, const uint8_t *src2, int64_t nx, const uint8_t *mask,
-                                       const uint8_t *lens, int64_t m, uint64_t z, uint8_t *out, int64_t with_outs,
-                                       uint8_t *souts) {
-  lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
-  const uint64_t *l = (const uint64_t *)(lens + 8), *x1 = (const uint64_t *)(src1 + 8),
-                 *x2 = (const uint64_t *)(src2 + 8);
-  uint64_t *o = (uint64_t *)(out + 8), *so = (uint64_t *)(souts + 8), xs[2];
-  uint64_t maxlen = 0, total = 0;
-  for (int64_t i = 0; i < m; i++) { if (l[i] > maxlen) maxlen = l[i]; total += l[i]; }
-  if (m < 8 || maxlen > 64 * (total / (uint64_t)(m ? m : 1) + 1)) {
-    int64_t t = 0;
-    for (int64_t i = 0; i < m; i++) {
-      uint64_t c = z;
-      for (uint64_t j = 0; j < l[i]; j++, t++) {
-        if (!live(mask, t)) continue;
-        xs[0] = x1[t];
-        xs[1] = x2[t];
-        if (!applyv(L, c, xs, (int)nx, &c)) return 0;
-        if (with_outs) so[t] = c;
-      }
-      o[i] = c;
-    }
-    return 1;
-  }
-  int64_t *start = malloc((size_t)m * sizeof(int64_t)), *act = malloc((size_t)m * sizeof(int64_t));
-  uint8_t *accA = new_arr(m), *aA = new_arr(m), *bA = new_arr(m), *cA = new_arr(m), *rA = new_arr(m);
-  int ok = start && act && accA && aA && bA && cA && rA;
-  if (ok) {
-    int64_t s0 = 0;
-    for (int64_t i = 0; i < m; i++) { start[i] = s0; s0 += (int64_t)l[i]; o[i] = z; }
-    uint64_t *ga = (uint64_t *)(aA + 8), *gb = (uint64_t *)(bA + 8), *gc = (uint64_t *)(cA + 8),
-             *gr = (uint64_t *)(rA + 8);
-    for (uint64_t t = 0; ok && t < maxlen; t++) {
-      int64_t k = 0;
-      for (int64_t i = 0; i < m; i++) {
-        if (t >= l[i] || !live(mask, start[i] + (int64_t)t)) continue;
-        int64_t p = start[i] + (int64_t)t;
-        act[k] = i;
-        ga[k] = o[i];
-        gb[k] = x1[p];
-        gc[k] = nx > 1 ? x2[p] : 0;
-        k++;
-      }
-      if (k == 0) continue;
-      // the plan's arguments: the captured values, the accumulators, the fields
-      int all = L->ncaps + 3;
-      uint8_t *arr[all];
-      int64_t off[all];
-      uint64_t w[all];
-      for (int q = 0; q < all; q++) { arr[q] = NULL; off[q] = 0; w[q] = 0; }
-      int j = 0;
-      for (; j < L->ncaps; j++) w[j] = L->caps[j];
-      arr[j] = aA; j++;
-      arr[j] = bA; j++;
-      if (nx > 1) { arr[j] = cA; j++; }
-      ok = plan_arity(L->plan) <= j && run_plan_n(L->plan, L->sc, rA, 0, arr, off, w, k) == k;
-      for (int64_t q = 0; ok && q < k; q++) {
-        o[act[q]] = gr[q];
-        if (with_outs) so[start[act[q]] + (int64_t)t] = gr[q];
-      }
-    }
-  }
-  free(start);
-  free(act);
-  free(accA);
-  free(aA);
-  free(bA);
-  free(cA);
-  free(rA);
-  return ok;
-}
-
-// unison_numeric_loop_seg_fold, one field per element.
-int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps,
-                                      const uint8_t *src, const uint8_t *mask, const uint8_t *lens, int64_t m,
-                                      uint64_t z, uint8_t *out, int64_t with_outs, uint8_t *souts) {
-  return unison_numeric_loop_seg_fold_n(plan, sc, caps, ncaps, src, src, 1, mask, lens, m, z, out, with_outs, souts);
 }
 
 // ---------------------------------------------------------------------------

@@ -172,8 +172,8 @@ set +e
     run_no_kernels() {
         local dir
         # numeric-loops.md with the kernels off runs every loop on the
-        # generic path (Unison.Runtime.Loop), with them on walks blocks
-        # (Unison.Runtime.Loop.Blocks): the output must be the same.
+        # generic path (Unison.Runtime.Loop), with them on as programs of
+        # the loops' IR (Unison.Runtime.Loop.IR): the output must be the same.
         # (numeric-arrays.md has the operations that were builtins as loops.)
         local name
         for name in numeric-loops numeric-arrays; do
@@ -186,33 +186,34 @@ set +e
         diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
         done
-        # numeric-loops.md with the JIT eager: each walk's passes become a
-        # fused loop at their first use (Unison.Runtime.Loop.Fuse)
+        # numeric-loops.md with the JIT eager: the statements of each
+        # program's blocks become compiled code at their first use
+        # (Unison.Runtime.Loop.IR.Kernel)
         for name in numeric-loops numeric-arrays; do
         echo ""
-        echo "Running $name.md with the JIT eager (fused walks)..."
+        echo "Running $name.md with the JIT eager (compiled loops)..."
         dir=$(mktemp -d)
         cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
         UNISON_JIT=eager UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1
         if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
             echo "warning: the JIT did not activate, so this only repeated the interpreter's run" >&2
         elif ! grep -q 'fused loop .*: [0-9.]* ms' "$dir/jit.log" || grep -q 'fused loop .* refused' "$dir/jit.log"; then
-            echo "error: the JIT compiled no fused walk, or refused one (log: $dir/jit.log)" >&2
+            echo "error: the JIT compiled no loop, or refused one (log: $dir/jit.log)" >&2
             exit 1
         fi
         echo "Checking for diffs with the JIT eager..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
-        # and again with the loops kept by shape checked
-        # (Unison.Runtime.Loop.Shape): every run goes through the analysis,
-        # which raises if a kept loop would have run with other arrays or
-        # numbers than the analysis finds
+        # and again with every program checked (UNISON_LOOP_IR=check): each
+        # run is also done by the IR's reference evaluator, and the run
+        # fails if the interpreter and the compiled code don't give what
+        # it gives
         echo ""
-        echo "Running $name.md with the JIT eager and loops kept by shape checked..."
+        echo "Running $name.md with the JIT eager and every program checked..."
         dir=$(mktemp -d)
         cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
-        UNISON_JIT=eager UNISON_LOOP_SHAPE=verify "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1 || { cat "$dir/jit.log"; exit 1; }
-        echo "Checking for diffs with the loops kept by shape checked..."
+        UNISON_JIT=eager UNISON_LOOP_IR=check "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1 || { cat "$dir/jit.log"; exit 1; }
+        echo "Checking for diffs with every program checked..."
         diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
         done

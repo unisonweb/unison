@@ -28,7 +28,7 @@ import Data.Primitive.ByteArray (indexByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.Blocks (Refused (..), Result (..), boxV, boxable, copyWords, refuse)
+import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse)
 import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
 import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
@@ -52,10 +52,11 @@ data Mode = Off | ByEval | ByC | Checked
 mode :: Mode
 mode = unsafePerformIO do
   lookupEnv "UNISON_LOOP_IR" >>= \case
+    _ | not enabled -> pure Off
+    Just "off" -> pure Off
     Just "eval" -> pure ByEval
-    Just "c" -> pure ByC
     Just "check" -> pure Checked
-    _ -> pure Off
+    _ -> pure ByC
 {-# NOINLINE mode #-}
 
 -- | Whether programs are rewritten before they run

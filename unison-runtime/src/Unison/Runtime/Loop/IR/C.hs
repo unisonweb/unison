@@ -42,7 +42,7 @@ import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (Ptr, castFunPtrToPtr, ptrToIntPtr)
 import GHC.Exts (ByteArray#, MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
-import Unison.Runtime.Loop.Blocks (refuse)
+import Unison.Runtime.Loop.IR.Values (refuse)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Eval (BufOut (..), Output (..))
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))

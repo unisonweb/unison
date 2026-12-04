@@ -34,7 +34,7 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.List (tails)
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -42,11 +42,9 @@ import Data.Primitive.Array qualified as PA
 import Data.Vector qualified as V
 import Data.Word (Word64)
 import Unison.Runtime.Builtin.Decls qualified as Ty
-import Unison.Runtime.Loop.Blocks qualified as Blocks
-import Unison.Runtime.Loop.Fast qualified as Fast
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.IR.Values qualified as Values
 import Unison.Runtime.Loop.IR.Walk qualified as IR
-import Unison.Runtime.Loop.Shape qualified as Shape
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.Stack
@@ -110,19 +108,12 @@ data Run = Run
     writes :: IORef [(MPrimArr, IS.IntSet, M ())],
     -- | each node's depth
     depths :: IM.IntMap Int,
-    -- | the results a walk could compute (Unison.Runtime.Loop.Blocks): in
+    -- | the results a walk could compute (Unison.Runtime.Loop.IR.Walk): in
     -- the scalar space, reading a root space; none when walks are off
     sinks :: [Node Val],
-    -- | the arrays the graph reads
-    readArrays :: [MPrimArr],
     -- | the walks of writes done in place, after every node and before
     -- the other writes
-    finals :: IORef [M ()],
-    -- | the run's root, and how its walk can be run again for a graph of
-    -- the same shape, when the run is that one walk
-    -- (Unison.Runtime.Loop.Shape)
-    rootKey :: Int,
-    recipe :: IORef (Maybe Blocks.Recipe)
+    finals :: IORef [M ()]
   }
 
 type M = ContT (Step Val) IO
@@ -152,11 +143,7 @@ start root
       pure . Start $ case nodeOp root of
         Collect {} -> whole root >>= maybe (startGeneral root) pure
         _ -> startGeneral root
-  | otherwise =
-      pure . Start $
-        Fast.fastStep (startGeneral root) root >>= \case
-          Just r -> pure r
-          Nothing -> startGeneral root
+  | otherwise = pure (Start (startGeneral root))
 
 -- | A run that is one result of the one IR, with no scalar to work out
 -- first: the result, without the run's bookkeeping. Nothing if the graph
@@ -166,12 +153,12 @@ whole root =
   IR.walkWhole root >>= \case
     Nothing -> pure Nothing
     Just r -> case (nodeOp root, r) of
-      (_, Blocks.RScalar (Just v)) -> pure (Just (Done v))
-      (Write {}, Blocks.RWrite count w) -> Just (Done (NatVal count)) <$ w
-      (Scatter {}, Blocks.RWrite _ w) -> Just (Done unitVal) <$ w
-      (Collect new _, Blocks.RCollect buf count) -> pure (Just (collected new count (\arr -> Blocks.copyInto arr buf count)))
-      (Collect new _, Blocks.RCollectBits buf count) -> pure (Just (collected new count (\arr -> Blocks.packBits arr buf count)))
-      (_, Blocks.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
+      (_, Values.RScalar (Just v)) -> pure (Just (Done v))
+      (Write {}, Values.RWrite count w) -> Just (Done (NatVal count)) <$ w
+      (Scatter {}, Values.RWrite _ w) -> Just (Done unitVal) <$ w
+      (Collect new _, Values.RCollect buf count) -> pure (Just (collected new count (\arr -> Values.copyInto arr buf count)))
+      (Collect new _, Values.RCollectBits buf count) -> pure (Just (collected new count (\arr -> Values.packBits arr buf count)))
+      (_, Values.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
       _ -> pure Nothing
   where
     collected new count fill =
@@ -198,42 +185,27 @@ startGeneral root = do
   let nodes = graph root
       ds = foldl (\m nd -> IM.insert (key nd) (depthIn m nd) m) IM.empty nodes
       depthOf' nd = ds IM.! key nd
-      sinkOf nd
-        -- (the one IR takes a result from any depth)
-        | IR.mode /= IR.Off = case nodeOp nd of
-            Reduce _ _ x -> depthOf' x == 1
-            Fold _ _ x -> depthOf' x == 1
-            Write _ _ x -> depthOf' x >= 1
-            Collect _ x -> depthOf' x >= 1
-            CollectBoxed x -> depthOf' x >= 1
-            Scatter _ _ i x -> depthOf' i >= 1 && depthOf' x == depthOf' i
-            _ -> False
-        | otherwise = walkSink depthOf' nd
+      -- (the one IR takes a result from any depth)
+      sinkOf nd = case nodeOp nd of
+        Reduce _ _ x -> depthOf' x == 1
+        Fold _ _ x -> depthOf' x == 1
+        Write _ _ x -> depthOf' x >= 1
+        Collect _ x -> depthOf' x >= 1
+        CollectBoxed x -> depthOf' x >= 1
+        Scatter _ _ i x -> depthOf' i >= 1 && depthOf' x == depthOf' i
+        _ -> False
   -- a write staged by a walk is not checked against the run's other
   -- writes, so walks are off when an array is written twice
   dsts <- concat <$> mapM written nodes
   twice <- or <$> sequence [(P.sameMPrimArr a b &&) <$> pure True | (i, a) <- zip [0 :: Int ..] dsts, (j, b) <- zip [0 ..] dsts, i < j]
-  let ss = if Blocks.enabled && not twice then filter sinkOf nodes else []
-  let rs = [a | Node _ (Read a _) <- nodes]
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> pure rs <*> newIORef [] <*> pure (key root) <*> newIORef Nothing
+  let ss = if IR.mode /= IR.Off && not twice then filter sinkOf nodes else []
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef []
   runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
       Write a _ _ -> [a]
       Scatter _ a _ _ -> [a]
       _ -> []
-
--- | The results the walks of "Unison.Runtime.Loop.Blocks" take.
-walkSink :: (Node Val -> Int) -> Node Val -> Bool
-walkSink depthOf' nd = case nodeOp nd of
-  Reduce _ _ x -> depthOf' x == 1
-  Fold _ _ x -> depthOf' x == 1
-  -- (from a root space, or the child space under one)
-  Write _ _ x -> depthOf' x `elem` [1, 2]
-  Collect _ x -> depthOf' x `elem` [1, 2]
-  CollectBoxed x -> depthOf' x `elem` [1, 2]
-  Scatter _ _ i x -> depthOf' i == 1 && depthOf' x == 1
-  _ -> False
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
@@ -292,7 +264,6 @@ runLoop run root = do
   sequence_ . reverse =<< io (readIORef (finals run))
   ws' <- io (reverse <$> readIORef (writes run))
   sequence_ [w | (_, _, w) <- ws ++ ws']
-  io (readIORef (recipe run) >>= mapM_ (Shape.store root))
   case V.toList (vals s) of
     [Just r] -> pure r
     _ -> failWith "Loop.run: the result is a gap"
@@ -357,116 +328,40 @@ walkFor' run sink = do
   mapM_ (eval run) (scalarInputs run sink)
   done0 <- io (readIORef (memo run))
   let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
-      depthOf0 nd = depths run IM.! key nd
-  byIR <-
-    if IR.mode == IR.Off
-      then pure False
-      else
-        io (IR.walk lookup0 [sink]) >>= \case
-          Just [r] -> True <$ record run sink r
-          _ -> pure False
-  if byIR then pure True else if not (walkSink depthOf0 sink) then pure False else walkOld run sink done0
-
--- | The walks before the one IR.
-walkOld :: Run -> Node Val -> IM.IntMap Slots -> M Bool
-walkOld run sink done0 = do
-  let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
-      depthOf0 nd = depths run IM.! key nd
-  direct <- case nodeOp sink of
-    Write dst _ _ -> do
-      readHere <- io (or <$> mapM (pure . P.sameMPrimArr dst) (readArrays run))
-      if readHere then pure Nothing else Just <$> io (Blocks.forWrite depthOf0 lookup0 sink)
-    _ -> pure Nothing
-  alone <- (== 1) . length <$> batchFor run sink
-  case direct of
-    Just (Just (count, True, prepared)) -> do
-      io (modifyIORef' (memo run) (IM.insert (key sink) (scalarSlots (Just (NatVal count)))))
-      let final =
-            io (Blocks.runPrepared prepared) >>= \case
-              Just _ -> keep prepared
-              -- not expected; the generic path's write joins the others
-              Nothing -> () <$ evalOp run (nodeOp sink)
-      io (modifyIORef' (finals run) (final :))
-      pure True
-    -- the walk can fail once started, so it is staged: the one
-    -- 'walkStaged' would compile again, when no other result joins it
-    Just (Just (_, False, prepared))
-      | alone ->
-          io (Blocks.runPrepared prepared) >>= \case
-            Just [r] -> True <$ (record run sink r >> keep prepared)
-            _ -> pure False
-      | otherwise -> io (Blocks.dropPrepared prepared) >> walkStaged run sink
-    -- refused, as the same walk staged would be
-    Just Nothing | alone -> pure False
-    _ -> walkStaged run sink
-  where
-    keep prepared = when (key sink == rootKey run) (io (writeIORef (recipe run) (Blocks.preparedRecipe prepared)))
-
--- | The results a staged walk for the given one computes together: it,
--- and the others over the same space that are ready (not writes).
-batchFor :: Run -> Node Val -> M [Node Val]
-batchFor run sink = do
-  done <- io (readIORef (memo run))
-  let ready s = not (IM.member (key s) done) && all (\i -> IM.member (key i) done) (scalarInputs run s)
-      lengthOf s = [scalarOf (done IM.! key e) | Node _ (Expand e) <- concatMap (graph . id) (children (nodeOp s)), IM.member (key e) done, depths run IM.! key e == 0]
-      ours = lengthOf sink
-      isWrite s = case nodeOp s of Write {} -> True; Scatter {} -> True; _ -> False
-  pure (sink : [s | s <- sinks run, key s /= key sink, not (isWrite s), ready s, lengthOf s == ours])
-
-walkStaged :: Run -> Node Val -> M Bool
-walkStaged run sink = do
-  done <- io (readIORef (memo run))
-  batch <- batchFor run sink
-  let lookupScalar nd = scalarOf <$> IM.lookup (key nd) done
-      depthOf nd = depths run IM.! key nd
-  r0 <- io (Blocks.walkWith Blocks.Staged depthOf lookupScalar batch)
-  -- the run's one result, by one walk: kept for the graph's shape
-  case (r0, batch) of
-    (Just (_, rc), [s]) | key s == rootKey run -> io (writeIORef (recipe run) rc)
-    _ -> pure ()
-  let r = fst <$> r0
-  r' <- case r of
-    Nothing
-      | length batch > 1 ->
-          fmap (sink,) . listToMaybe <$> io (fromMaybe [] <$> Blocks.walk Blocks.Staged depthOf lookupScalar [sink]) >>= \case
-            Just x -> pure (Just [x])
-            Nothing -> pure Nothing
-    Nothing -> pure Nothing
-    Just rs -> pure (Just (zip batch rs))
-  case r' of
-    Nothing -> pure False
-    Just rs -> True <$ forM_ rs (uncurry (record run))
+  io (IR.walk lookup0 [sink]) >>= \case
+    Just [r] -> True <$ record run sink r
+    _ -> pure False
 
 -- | A walk's result, as the node's slots.
-record :: Run -> Node Val -> Blocks.Result -> M ()
+record :: Run -> Node Val -> Values.Result -> M ()
 record run nd r = do
   s <- case (nodeOp nd, r) of
-    (_, Blocks.RScalar v) -> pure (scalarSlots v)
-    (Write dst _ _, Blocks.RWrite count w) -> do
+    (_, Values.RScalar v) -> pure (scalarSlots v)
+    (Write dst _ _, Values.RWrite count w) -> do
       addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just (NatVal count)))
-    (Scatter _ dst _ _, Blocks.RWrite _ w) -> do
+    (Scatter _ dst _ _, Values.RWrite _ w) -> do
       addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just unitVal))
-    (Collect new _, Blocks.RCollect buf count) -> do
+    (Collect new _, Values.RCollect buf count) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Blocks.copyInto arr buf count)
+      io (Values.copyInto arr buf count)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
-    (Collect new _, Blocks.RCollectBits buf count) -> do
+    (Collect new _, Values.RCollectBits buf count) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Blocks.packBits arr buf count)
+      io (Values.packBits arr buf count)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
-    (_, Blocks.RBoxed xs) -> do
+    (_, Values.RBoxed xs) -> do
       let arr :: PA.Array Val = PA.arrayFromList xs
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     _ -> failWith "Loop: a walk's result does not match its node"

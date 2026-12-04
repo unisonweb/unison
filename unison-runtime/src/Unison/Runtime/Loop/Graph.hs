@@ -13,7 +13,6 @@ module Unison.Runtime.Loop.Graph
     Op (..),
     node,
     children,
-    opVals,
     opName,
     Step (..),
     Phase (..),
@@ -82,21 +81,6 @@ children = \case
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
   CollectBoxed n -> [n]
-
--- | The values an operation holds (functions, numbers), in order.
-opVals :: Op v -> [v]
-opVals = \case
-  Scalar v -> [v]
-  Map f _ -> [f]
-  ZipWith f _ _ -> [f]
-  Filter f _ -> [f]
-  Scan z f _ -> [z, f]
-  ScanLeft z f _ -> [z, f]
-  Reduce z f _ -> [z, f]
-  Fold z f _ -> [z, f]
-  Collect f _ -> [f]
-  Scatter f _ _ _ -> [f]
-  _ -> []
 
 opName :: Op v -> String
 opName = \case

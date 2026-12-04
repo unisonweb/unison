@@ -27,7 +27,7 @@ import Data.IORef
 import Data.Primitive.ByteArray
 import Data.IntMap.Strict qualified as IM
 import Data.Word (Word64)
-import Unison.Runtime.Loop.Blocks (valueV, wordsIn)
+import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.MCode (CombIx, pattern LamI)
 import Unison.Runtime.PrimArray (MPrimArr)

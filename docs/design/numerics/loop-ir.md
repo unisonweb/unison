@@ -1,6 +1,6 @@
 # One intermediate representation for loops
 
-Status: proposed (2026-12-03); being built (2026-12-04). The plan's
+Status: proposed (2026-12-03); built, and the engines it replaces deleted (2026-12-04). The plan's
 [L11 section](loops-plan.md) has the current state and the benchmark numbers.
 
 **Where the implementation differs from this document.** The sections below are the
@@ -35,9 +35,10 @@ construct, speed from rewrites), but these details changed while building it:
   buffers. Which statements go into which function is decided where a program is encoded
   for the interpreter, not by a rewrite of the IR as this document has it.
 - *Extra expressions.* `LoadRun arr base` (the element at `base` plus the slot's number,
-  for a run whose bounds were checked once outside the loop) and `Add`, both produced by
-  rewrites; `Select`, `Eq`, `Lt`, `ToWord`, `Truthy`, `And`, `Or`, `Not` for what the
-  lowering needs of gaps and sums.
+  for a run whose bounds were checked once outside the loop), `LoadStep arr base step`
+  (the element at `base` plus the slot's number times `step`), `Fits` (whether such a run
+  is in bounds) and `Add`, all produced by rewrites; `Select`, `Eq`, `Lt`, `ToWord`,
+  `Truthy`, `And`, `Or`, `Not` for what the lowering needs of gaps and sums.
 
 This document proposes replacing the code that makes `Loop` programs fast with a simpler
 design. It defines every term before using it. A reader who knows the `Loop` API
