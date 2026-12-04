@@ -1682,6 +1682,33 @@ static void ir_inputs(irblock *b, const int64_t *xs, int k, const int64_t *prese
   }
 }
 
+// A left fold of one word by a sum (sum_plan: 1 of Floats, 2 of words)
+// over a piece of the batch, skipping slots that aren't present; with
+// out, each present slot's running value.
+static void ir_fold_sum(int sp, uint64_t *acc, irw x, irw p, int64_t t, int64_t n, uint64_t *out) {
+  if (sp == 1) {
+    double a;
+    memcpy(&a, acc, 8);
+    for (int64_t i = t; i < t + n; i++) {
+      if (!BAT(p, i)) continue;
+      uint64_t w = WAT(x, i);
+      double d;
+      memcpy(&d, &w, 8);
+      a = a + d;
+      if (out) memcpy(&out[i], &a, 8);
+    }
+    memcpy(acc, &a, 8);
+  } else {
+    uint64_t a = *acc;
+    for (int64_t i = t; i < t + n; i++) {
+      if (!BAT(p, i)) continue;
+      a += WAT(x, i);
+      if (out) out[i] = a;
+    }
+    *acc = a;
+  }
+}
+
 // A statement over the block's batch. 1, or -1 if the run is abandoned.
 static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   int64_t T = b->T;
@@ -1891,7 +1918,31 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
     uint64_t *o[k];
     for (int g = 0; g < k; g++) { o[g] = ir_data(b, (int)outs[g]); b->isk[outs[g]] = 0; }
-    if (st[0] == IR_SCAN) {
+    if (st[0] == IR_SCAN && k == 1 && pass[0] < 0) {
+      // one word: a sum's own loop, or the plan on blocks of 8
+      const uint64_t *x[1];
+      ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, (int)st[2], 1), x);
+      int sp = sum_plan(plans[0], L.ncaps);
+      uint8_t *xa = (uint8_t *)x[0] - 8, *oa = (uint8_t *)o[0] - 8;
+      int64_t t = 0;
+      for (int s = 0; s < b->nseg; s++) {
+        int64_t n = b->segcount[s];
+        if (b->segstart[s] == 0) carry[0] = z[0];
+        if (n > 0) {
+          if (sp == 1) {
+            double zc;
+            memcpy(&zc, carry, 8);
+            unison_numeric_scan_add_f64(oa, t, xa, t, n, zc);
+            carry[0] = o[0][t + n - 1];
+          } else if (sp == 2) {
+            unison_numeric_scan_add_u64(oa, t, xa, t, n, carry[0]);
+            carry[0] = o[0][t + n - 1];
+          } else if (!unison_numeric_loop_scan_plan(plans[0], scs[0], L.caps, L.ncaps, oa, t, xa, t, n, carry))
+            return -1;
+        }
+        t += n;
+      }
+    } else if (st[0] == IR_SCAN) {
       const uint64_t *x[k];
       ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
       int64_t t = 0;
@@ -1903,6 +1954,15 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         for (int g = 0; g < k; g++) { xp[g] = x[g] + t; op[g] = o[g] + t; }
         if (!scan_tuple_run(&L, carry, xp, op, n)) return -1;
         t += n;
+      }
+    } else if (k == 1 && nx == 1 && pass[0] < 0 && sum_plan(plans[0], L.ncaps)) {
+      int sp = sum_plan(plans[0], L.ncaps);
+      irw p = ir_atom(b, present), x = ir_atom(b, xs);
+      int64_t t = 0;
+      for (int s = 0; s < b->nseg; s++) {
+        if (b->segstart[s] == 0) carry[0] = z[0];
+        ir_fold_sum(sp, carry, x, p, t, b->segcount[s], o[0]);
+        t += b->segcount[s];
       }
     } else {
       irw p = ir_atom(b, present);
@@ -1968,7 +2028,45 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
       uint64_t *o[k];
       for (int g = 0; g < k; g++) { o[g] = ir_data(pb, (int)outs[g]); pb->isk[outs[g]] = 0; }
-      if (!fold) {
+      if (!fold && k == 1 && pass[0] < 0) {
+        // one word: the rounds by the plan on whole arrays (a sum's by its
+        // own loop). The state: a word of header and the 8 accumulators (an
+        // array, as the rounds take it), the lanes' tree of the starting
+        // value, whether that is worked out
+        uint64_t *a = ir_state(b, sidx, 11), *zt = a + 9;
+        if (!a[10]) {
+          uint64_t zs8[8];
+          for (int l = 0; l < 8; l++) zs8[l] = z[0];
+          if (!ir_red_lanes(&L, zs8, zt)) return -1;
+          a[10] = 1;
+        }
+        const uint64_t *x[1];
+        ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);
+        uint8_t *xa = (uint8_t *)x[0] - 8;
+        int64_t t = 0;
+        for (int s = 0; s < b->nseg; s++) {
+          int64_t n = b->segcount[s];
+          int first = b->segstart[s] == 0, last = b->segstart[s] + n == b->seglen[s];
+          uint64_t res = 0;
+          if (first && last && n < 8) {
+            res = *zt;
+            for (int64_t i = 0; i < n; i++)
+              if (!tcombine(&L, &res, &x[0][t + i], &res)) return -1;
+          } else {
+            if (first)
+              for (int l = 0; l < 8; l++) a[1 + l] = z[0];
+            int64_t full = (n / 128) * 128;
+            if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
+              return -1;
+            if (last &&
+                !unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t + full,
+                                                   n - full, &res))
+              return -1;
+          }
+          if (last) o[0][b->segq[s]] = res;
+          t += n;
+        }
+      } else if (!fold) {
         // the accumulators, then the lanes' tree of the starting value
         // (what a segment shorter than a vector starts from), then whether
         // that is worked out
@@ -2011,6 +2109,17 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
           if (last)
             for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
           t += n;
+        }
+      } else if (k == 1 && nx == 1 && pass[0] < 0 && sum_plan(plans[0], L.ncaps)) {
+        int sp = sum_plan(plans[0], L.ncaps);
+        uint64_t *acc = ir_state(b, sidx, 1);
+        irw p = ir_atom(b, present), x = ir_atom(b, xs);
+        int64_t t = 0;
+        for (int s = 0; s < b->nseg; s++) {
+          if (b->segstart[s] == 0) acc[0] = z[0];
+          ir_fold_sum(sp, acc, x, p, t, b->segcount[s], NULL);
+          t += b->segcount[s];
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s]) o[0][b->segq[s]] = acc[0];
         }
       } else {
         uint64_t *acc = ir_state(b, sidx, k);
