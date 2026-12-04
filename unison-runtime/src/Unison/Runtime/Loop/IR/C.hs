@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | The C backend of the one IR (docs/design/numerics/loop-ir.md, section
@@ -22,7 +23,7 @@ where
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
@@ -32,7 +33,7 @@ import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
-import Unison.Runtime.Loop.IR.Kernel (Kernel (..), kernel, kernelable)
+import Unison.Runtime.Loop.IR.Kernel (Kernel (..), TotalKind (..), kernel, kernelable, stage)
 import Unison.Runtime.PrimArray.Fused (fusedAvailable, fusedLoop, fusedPending)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (Ptr, castFunPtrToPtr, ptrToIntPtr)
@@ -46,11 +47,13 @@ import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
   ( Encoded (..),
     Lam (..),
-    PlanInfo (..),
     encodeLam,
     lamPassthrough,
     planBits,
   )
+
+expAtoms :: Exp V -> [Atom V]
+expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
 
 -- | A program ready to run: what to make an instance of it from, and the
 -- instances not in use. An instance is the interpreter's state for one
@@ -261,7 +264,6 @@ block enc num outer outerTys blk = do
   -- the variables this block's statements define (what varies from slot
   -- to slot)
   here <- newIORef Set.empty
-  reserved <- newIORef Nothing
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -354,15 +356,67 @@ block enc num outer outerTys blk = do
       two op a b = (\ws d -> sized op (d : ws)) <$> atoms [a, b]
       array v = maybe (error "Loop.IR.C: not an array") fromIntegral (Map.lookup v (eArrays enc))
       buffer v = maybe (error "Loop.IR.C: not a buffer") fromIntegral (Map.lookup v (eBufs enc))
+      fptr f = fromIntegral (ptrToIntPtr (castFunPtrToPtr f)) :: Int64
+      -- compiled code for a key, if it is ready (else the instance is
+      -- dropped once it is)
+      request what kk = do
+        r <- fusedLoop (kKey kk) (kText kk)
+        when traceKernels (hPutStrLn stderr ("loop ir: " ++ what ++ ", " ++ maybe "not compiled" (const "compiled") r))
+        case r of
+          Just f -> pure (Just f)
+          Nothing -> do
+            waiting <- fusedPending (kKey kk)
+            when waiting (modifyIORef' (eWaiting enc) (kKey kk :))
+            pure Nothing
+      numbers kk = do
+        consts <- mallocForeignPtrArray (max 1 (length (kConsts kk)))
+        withForeignPtr consts \q -> pokeArray q (kConsts kk)
+        modifyIORef' (eConsts enc) (consts :)
+        pure (ptr (unsafeForeignPtrToPtr consts))
+      readsOf (Total _ zs xs p cs) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
+      -- the delayed Lets that only a total reads (itself, or through
+      -- others of them), given what is read elsewhere: they are worked out
+      -- in the total's own loop
+      inlined pend t elsewhere =
+        let pick (out, acc) l@(_, e, v)
+              | Set.member v out = (foldr Set.insert out [u | Var u <- expAtoms e], acc)
+              | otherwise = (out, l : acc)
+            candidates = snd (foldl pick (elsewhere, []) (reverse pend))
+            need (wanted, acc) l@(_, e, v)
+              | Set.member v wanted = (foldr Set.insert wanted [u | Var u <- expAtoms e], l : acc)
+              | otherwise = (wanted, acc)
+         in snd (foldl need (Set.fromList (readsOf t), []) (reverse candidates))
+      -- [op, len, the function, its numbers, its state, the state's words,
+      -- where its results go (0: this block's slots, listed; 1: the
+      -- enclosing block's, from the given place among the loop's), n, then
+      -- n inputs (a slot, whether it is of Booleans, whether it has to be
+      -- one value), m, then the m slots]
+      native kk f st stWords okind off outs = do
+        consts <- numbers kk
+        insW <- forM (zip (kIns kk) (kRun kk)) \((v, t), r) -> (\sl -> [sl, if t == TBool then 1 else 0, if r then 1 else 0]) <$> slot v
+        pure (sized 24 ([fptr f, consts, st, stWords, okind, off, fromIntegral (length insW)] ++ concat insW ++ outs))
+      staged what pend inl kind t = do
+        ts <- readIORef tys
+        -- (the delayed Lets have no slots yet)
+        let ts' = foldr (\(ty, _, v) -> Map.insert v ty) ts pend
+        case stage (\v -> Map.findWithDefault TWord v ts') imported inl kind t of
+          Nothing -> pure Nothing
+          Just kk -> fmap (kk,) <$> request (what ++ " with " ++ show (length inl) ++ " statements") kk
       -- Lets that only compute, of something that varies in the block,
-      -- wait (in order) for the first statement that reads one of them,
-      -- and then are one kernel: compiled code over the batch, if it is
-      -- ready, or the statements they are
+      -- wait (in order) for the first statement that reads one of them.
+      -- If that is a total, those that only it reads are worked out in its
+      -- loop, as compiled code ('stage'); the others are one kernel: compiled
+      -- code over the batch. Until the code is ready, the statements they
+      -- are
       go pend = \case
         blk'@(Then' s vs rest) -> do
           defined <- readIORef here
           let reads = [v | Var v <- stmtAtoms s] ++ (case s of Nested _ _ body -> Set.toList (ABTN.freeVars body); _ -> [])
               waits = any (`elem` [v | (_, _, v) <- pend]) reads
+              running = case s of
+                Scan t -> Just (KScan, t)
+                ScanLeft t -> Just (KScanLeft, t)
+                _ -> Nothing
           case (s, vs) of
             (Let t e, [v])
               | eKernels enc,
@@ -372,86 +426,83 @@ block enc num outer outerTys blk = do
                   modifyIORef' here (Set.insert v)
                   go (pend ++ [(t, e, v)]) rest
             _
-              | waits -> (++) <$> flush pend blk' <*> go [] blk'
+              | Just (kind, t) <- running,
+                eKernels enc,
+                num /= 0 -> do
+                  let inl = inlined pend t (ABTN.freeVars rest)
+                  ready <- staged (show kind) pend inl kind t
+                  ws <- case ready of
+                    Just (kk, f) -> do
+                      pre <- flush [l | l@(_, _, v) <- pend, v `notElem` [u | (_, _, u) <- inl]] blk' [u | (_, e, _) <- inl, Var u <- expAtoms e]
+                      st <- state
+                      mapM_ (define TWord) vs
+                      outs <- mapM slot vs
+                      (pre ++) <$> native kk f st (fromIntegral (length vs)) 0 0 (fromIntegral (length outs) : outs)
+                    Nothing -> (++) <$> flush pend blk' [] <*> stmt s vs
+                  modifyIORef' here (\d -> foldr Set.insert d vs)
+                  (ws ++) <$> go [] rest
+              | waits -> (++) <$> flush pend blk' [] <*> go [] blk'
               | otherwise -> do
                   ws <- stmt s vs
                   modifyIORef' here (\d -> foldr Set.insert d vs)
                   (ws ++) <$> go pend rest
-        blk' -> (++) <$> flush pend blk' <*> ending blk'
-      flush pend rest
+        blk'@(End' (Finish cs))
+          | eKernels enc,
+            num /= 0 -> do
+              let totals = [case c of Reduce t -> (KReduce, 0 :: Int64, t); Fold t -> (KFold, 1, t) | c <- cs]
+                  others i = Set.fromList (concat [readsOf t | (j, (_, _, t)) <- zip [0 :: Int ..] totals, j /= i])
+              readies <- forM (zip [0 ..] totals) \(i, (kind, _, t)) -> do
+                let inl = inlined pend t (others i)
+                fmap (inl,) <$> staged (show kind) pend inl kind t
+              let inl = concat [l | Just (l, _) <- readies]
+              pre <- flush [l | l@(_, _, v) <- pend, v `notElem` [u | (_, _, u) <- inl]] blk' [u | (_, e, _) <- inl, Var u <- expAtoms e]
+              let offs = scanl (+) 0 [length (initial t) | (_, _, t) <- totals]
+              parts <- forM (zip3 totals readies offs) \((kind, code, t), ready, off) -> do
+                st <- state
+                let k = fromIntegral (length (initial t))
+                case ready of
+                  -- (the close is done: the Finish only passes over its
+                  -- words, which say nothing but how many it gives)
+                  Just (_, (kk, f)) ->
+                    (,[2, st, 0, k] ++ concat (replicate (length (initial t)) [1, 0]) ++ [0, 2, 1, 0])
+                      <$> native kk f st (if kind == KReduce then 8 * k else k) 1 (fromIntegral off) [k]
+                  Nothing ->
+                    total t >>= \case
+                      f : k' : more -> pure ([], [code, st, f, k'] ++ more)
+                      _ -> error "Loop.IR.C: a total"
+              pure (pre ++ concatMap fst parts ++ sized 18 (fromIntegral (length cs) : concatMap snd parts))
+        blk' -> (++) <$> flush pend blk' [] <*> ending blk'
+      -- the delayed Lets as a kernel (what is read after them: the rest of
+      -- the block's, and the given variables)
+      flush pend rest extra
         | null pend = pure []
         | otherwise = do
             ts <- readIORef tys
-            let used = ABTN.freeVars rest
+            let used = foldr Set.insert (ABTN.freeVars rest) extra
                 outs = [v | (_, _, v) <- pend, Set.member v used]
                 -- two of them: the enclosing block's variables one value
                 -- each (a batch that is one piece of one segment), or
                 -- anything a column
-                make = kernel (\v -> Map.findWithDefault TWord v ts) pend outs
-                -- a reduce of one word that the block ends in, of a
-                -- variable nothing else reads: its rounds are the kernel's
-                red = case rest of
-                  End' (Finish [Reduce (Total [lam] [z] [Var x] (LitB True) caps)])
-                    | Nothing <- lamPassthrough lam,
-                      piFusable (lamInfo lam),
-                      not (planBits (lamPlan lam)),
-                      outs == [x],
-                      all (\case Var v -> v `elem` imported; Lit _ -> True; LitB _ -> False) caps ->
-                        Just ((x, lam, caps), z)
-                  _ -> Nothing
-                kn = make [] Nothing
-                kn1 = make imported Nothing
-                knR = make imported (fst <$> red)
+                make single = kernel (\v -> Map.findWithDefault TWord v ts) pend outs single Nothing
+                kn = make []
+                kn1 = make imported
                 asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) pend
-            ready <- (\a b -> (,) <$> a <*> b) <$> fusedLoop (kKey kn1) (kText kn1) <*> fusedLoop (kKey kn) (kText kn)
-            when traceKernels (hPutStrLn stderr ("loop ir: a kernel of " ++ show (length pend) ++ " statements, " ++ maybe "not compiled" (const "compiled") ready))
-            case ready of
-              Just (f1, f) -> do
-                -- (the reduce's numbers follow the others)
-                consts <- mallocForeignPtrArray (max 1 (length (kConsts knR)))
-                withForeignPtr consts \q -> pokeArray q (kConsts knR)
-                reduces <- case red of
-                  Nothing -> pure [0, 0, 0, 0]
-                  Just (_, z) ->
-                    fusedLoop (kKey knR) (kText knR) >>= \case
-                      Just fr -> do
-                        st <- state
-                        writeIORef reserved (Just st)
-                        za <- atom z
-                        pure ([fromIntegral (ptrToIntPtr (castFunPtrToPtr fr)), st] ++ za)
-                      Nothing -> do
-                        waiting <- fusedPending (kKey knR)
-                        when waiting (modifyIORef' (eWaiting enc) (kKey knR :))
-                        pure [0, 0, 0, 0]
-                modifyIORef' (eConsts enc) (consts :)
-                -- (the reduce's captured numbers are its kernel's last inputs)
-                insW <- forM (kIns knR) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
+            f1 <- request ("a kernel of " ++ show (length pend) ++ " statements") kn1
+            f0 <- request ("a kernel of " ++ show (length pend) ++ " statements") kn
+            case (,) <$> f1 <*> f0 of
+              Just (g1, g0) -> do
+                consts <- numbers kn
+                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
                 outsW <- forM (kOuts kn) \(v, t) -> do
                   define t v
                   (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
-                pure
-                  ( sized
-                      23
-                      ( [fromIntegral (ptrToIntPtr (castFunPtrToPtr f1)), fromIntegral (ptrToIntPtr (castFunPtrToPtr f)), ptr (unsafeForeignPtrToPtr consts), fromIntegral (length insW)]
-                          ++ concat insW
-                          ++ [fromIntegral (length outsW)]
-                          ++ concat outsW
-                          ++ reduces
-                      )
-                  )
-              Nothing -> do
-                forM_ [kn, kn1] \kk -> do
-                  waiting <- fusedPending (kKey kk)
-                  when waiting (modifyIORef' (eWaiting enc) (kKey kk :))
-                asLets
+                pure (sized 23 ([fptr g1, fptr g0, consts, fromIntegral (length insW)] ++ concat insW ++ [fromIntegral (length outsW)] ++ concat outsW))
+              Nothing -> asLets
       ending = \case
         Then' {} -> error "Loop.IR.C: not an ending"
         End' (Finish cs) -> do
           closes <- forM cs \c -> do
-            -- (a kernel that does the reduce's rounds has its state)
-            st <- readIORef reserved >>= \case
-              Just r -> r <$ writeIORef reserved Nothing
-              Nothing -> state
+            st <- state
             let (kind, t) = case c of
                   Reduce t' -> (0, t')
                   Fold t' -> (1, t')

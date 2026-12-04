@@ -1530,7 +1530,7 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL
+  IR_KERNEL, IR_NATIVE
 };
 
 typedef struct irblock {
@@ -1548,7 +1548,6 @@ typedef struct irblock {
   int *statelen;
   uint64_t **tmp;    // a statement's scratch columns
   uint64_t **kept;   // what a statement keeps between runs
-  int kdone;         // whether a kernel did the rounds of the block's reduce for this batch
   // the batch: its pieces, each some slots of one segment
   int64_t T;
   int nseg;
@@ -1959,26 +1958,52 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       outs[o] = ir_data(b, s);
       b->isk[s] = 0;
     }
-    // then [a function that also does a reduce's rounds (or 0), the
-    // reduce's state, its starting value]: for one piece of a segment, the
-    // accumulators are set where the segment starts, and the block's
-    // Finish does the rest (what comes after the whole rounds)
-    const int64_t *rd = out + 2 * nout;
-    int64_t fn = st[one ? 2 : 3];
-    uint64_t *acc = NULL;
-    if (one && rd[0]) {
-      uint64_t *a = ir_state(b, (int)rd[1], 11);
-      if (b->segstart[0] == 0) {
-        uint64_t z = ir_atom(b, rd + 2).w;
-        for (int l = 0; l < 8; l++) a[1 + l] = z;
-      }
-      acc = a + 1;
-      fn = rd[0];
-      b->kdone = 1;
-    }
     int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *) =
-        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *))(intptr_t)fn;
-    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4], acc) ? -1 : 1;
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *))(intptr_t)st[one ? 2 : 3];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4], NULL) ? -1 : 1;
+  }
+  case IR_NATIVE: {
+    // [op, len, the function, its numbers, its state, the state's words,
+    // where its results go (0: this block's slots, listed after their
+    // number; 1: the enclosing block's, from the given place among the
+    // loop's, as many as given), n, then n inputs (a slot, whether it is
+    // of Booleans, whether it has to be one value), m, ...]: a total and
+    // the Lets only it reads, as compiled code over the batch's pieces
+    // (Unison.Runtime.Loop.IR.Kernel, stage)
+    int nin = (int)st[8];
+    const int64_t *in = st + 9;
+    int nout = (int)in[3 * nin];
+    const void *ins[nin > 0 ? nin : 1];
+    int64_t strides[nin > 0 ? nin : 1];
+    uint64_t splat[nin > 0 ? nin : 1][8];
+    void *outs[nout > 0 ? nout : 1];
+    for (int i = 0; i < nin; i++) {
+      int s = (int)in[3 * i];
+      strides[i] = 0;
+      if (in[3 * i + 2]) {
+        if (!b->isk[s]) return -1;
+        ins[i] = &b->kv[s];
+      } else if (b->isk[s]) {
+        uint64_t w = in[3 * i + 1] ? ((b->kv[s] & 1) ? ~0ull : 0) : b->kv[s];
+        for (int l = 0; l < 8; l++) splat[i][l] = w;
+        ins[i] = splat[i];
+      } else {
+        ins[i] = ir_data(b, s);
+        strides[i] = 1;
+      }
+    }
+    for (int o = 0; o < nout; o++) {
+      irblock *ob = st[6] ? b->parent : b;
+      int s = (int)(st[6] ? b->nested[9 + st[7] + o] : in[3 * nin + 1 + o]);
+      outs[o] = ir_data(ob, s);
+      ob->isk[s] = 0;
+    }
+    int64_t seg[5] = {b->nseg, (int64_t)(intptr_t)b->segq, (int64_t)(intptr_t)b->segstart,
+                      (int64_t)(intptr_t)b->segcount, (int64_t)(intptr_t)b->seglen};
+    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *) =
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *,
+                     const int64_t *))(intptr_t)st[2];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3], ir_state(b, (int)st[4], (int)st[5]), seg) ? -1 : 1;
   }
   case IR_STOREAT: {
     // [op, len, array, offset, value, present]: into the array itself
@@ -2170,6 +2195,12 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       const int64_t *zs = c + 4, *xs = zs + 2 * k + 1, *present;
       int nx = (int)zs[2 * k];
       present = xs + 2 * nx;
+      if (fold == 2) {
+        // (done by compiled code: 'IR_NATIVE')
+        outs += k;
+        c = present + 3 + 2 * present[2];
+        continue;
+      }
       const int64_t *plans[k];
       void *scs[k];
       int64_t pass[k];
@@ -2202,12 +2233,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
             for (int64_t i = 0; i < n; i++)
               if (!tcombine(&L, &res, &x[0][t + i], &res)) return -1;
           } else {
-            // (a kernel has done the rounds: 'IR_KERNEL')
-            if (first && !b->kdone)
+            if (first)
               for (int l = 0; l < 8; l++) a[1 + l] = z[0];
             int64_t full = (n / 128) * 128;
-            if (!b->kdone &&
-                !unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
+            if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
               return -1;
             if (last &&
                 !unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t + full,
@@ -2217,7 +2246,6 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
           if (last) o[0][b->segq[s]] = res;
           t += n;
         }
-        b->kdone = 0;
       } else if (!fold) {
         // the accumulators, then the lanes' tree of the starting value
         // (what a segment shorter than a vector starts from), then whether
@@ -2449,6 +2477,18 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
           int found = 0;
           for (int64_t o = 0; o < ko[0]; o++)
             if (ko[1 + 2 * o] == st[6] && !ko[2 + 2 * o]) found = 1;
+          if (found) {
+            b->direct[b->ndirect++] = st;
+            break;
+          }
+          continue;
+        }
+        if (ap[0] == IR_NATIVE && !ap[6]) {
+          // (a compiled scan's column)
+          const int64_t *no = ap + 9 + 3 * ap[8];
+          int found = 0;
+          for (int64_t o = 0; o < no[0]; o++)
+            if (no[1 + o] == st[6]) found = 1;
           if (found) {
             b->direct[b->ndirect++] = st;
             break;
