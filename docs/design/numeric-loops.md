@@ -43,8 +43,12 @@ A loop's slots come in levels. One level is a *segment*: some number of slots, e
 or a *gap*.
 
 ```unison
--- One level of slots: n of them, each a value or a gap (None).
-type Seg a = Seg Nat (Nat -> Optional a)
+-- One level of slots, each a value or a gap (None): its length, or None if it has no last
+-- slot; whether it has ended by a slot (every slot from that one on is a gap); and the
+-- slots. A segment with a length has ended by its length. One with no last slot
+-- (Loop.nats's) has ended by a slot only if a takeThrough cut it before. What consumes a
+-- segment reads the slots before its length, or, if it has none, the slots before its end.
+type Seg a = Seg (Optional Nat) (Nat -> Boolean) (Nat -> Optional a)
 ```
 
 Levels nest. At the top is the *scalar* space, with exactly one slot. Below any space is a
@@ -111,18 +115,46 @@ array, for an operation that looks twice (`scan`, which reads a segment for its 
 again for its gaps):
 
 ```unison
+-- A segment of n slots: it has ended by slot n.
+Seg.sized : Nat -> (Nat -> Optional a) -> Seg a
+Seg.sized n f = Seg (Some n) (i -> Nat.gteq i n) f
+
+-- The slots a consumer reads: those before the length, or, of a segment with no last
+-- slot, those before its end. Of one that never ends, this doesn't end.
 Seg.toList : Seg a -> [Optional a]
-Seg.toList = cases Seg n f -> List.map f (List.range 0 n)
+Seg.toList = cases
+  Seg (Some n) _ f -> List.map f (List.range 0 n)
+  Seg None ended f ->
+    go i out = if ended i then out else go (Nat.increment i) (out :+ f i)
+    go 0 []
 
+-- f gives a gap for a gap, so the segment has ended where it had.
 Seg.map : (Optional a -> Optional b) -> Seg a -> Seg b
-Seg.map f = cases Seg n g -> Seg n (i -> f (g i))
+Seg.map f = cases Seg n ended g -> Seg n ended (i -> f (g i))
 
-Seg.zipWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
-Seg.zipWith f s t = match (s, t) with
-  (Seg n g, Seg m h) -> Seg (Nat.min n m) (i -> f (g i) (h i))
+-- Two segments, slot by slot. `ends` says whether the result has ended by a slot, given
+-- whether each of the two has: where f gives a gap if either slot is one, when either
+-- has (endsEither); where it gives a gap only if both are, when both have (endsBoth).
+Seg.zipWith : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
+Seg.zipWith ends f s t = match (s, t) with
+  (Seg n d g, Seg m e h) ->
+    shorter = match (n, m) with
+      (Some a, Some b) -> Some (Nat.min a b)
+      (None, b) -> b
+      (a, None) -> a
+    Seg shorter (i -> ends (d i) (e i)) (i -> f (g i) (h i))
 
+endsEither : Boolean -> Boolean -> Boolean
+endsEither a b = a || b
+
+endsBoth : Boolean -> Boolean -> Boolean
+endsBoth a b = a && b
+
+-- A segment's length. One with no last slot has none: asking for it is a bug.
 Seg.size : Seg a -> Nat
-Seg.size = cases Seg n _ -> n
+Seg.size = cases
+  Seg (Some n) _ _ -> n
+  Seg None _ _ -> bug "a segment with no last slot has no size"
 
 -- The slots, in path order.
 Loop.slots : Loop d a -> [Optional a]
@@ -149,10 +181,10 @@ Loop.parent = cases Loop.Nest p -> p
 
 -- Two loops' slots, slot by slot: at each level, a parent gap where either has one and
 -- a segment the length of the shorter. Loops in the same space line up exactly.
-Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipSlots f m n = match m with
+Loop.zipSlots : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipSlots ends f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
-  Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
+  Loop.Nest p   -> Loop.Nest (Loop.zipSlots endsEither (Optional.map2 (Seg.zipWith ends f)) p (Loop.parent n))
 
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
@@ -169,7 +201,7 @@ Loop.depth = cases
 -- f applied to each segment of the deepest level; the scalar's one slot is a segment of one.
 Loop.mapSegments : (Seg a -> Seg b) -> Loop d a -> Loop d b
 Loop.mapSegments f = cases
-  Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg 1 (_ -> o))))))
+  Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg.sized 1 (_ -> o))))))
   Loop.Nest p   -> Loop.Nest (Loop.mapSlots (Optional.map f) p)
 
 -- A read or write of an array, whose failure (an index out of bounds) is a bug.
@@ -182,9 +214,11 @@ orBug f = handle f() with cases
 -- reads them back. For an operation that examines a level more than once.
 Seg.materialize : Seg a -> Seg a
 Seg.materialize s =
-  n = Seg.size s
-  arr = data.Array.fromList (Seg.toList s)
-  Seg n (i -> if Nat.lt i n then orBug do data.Array.read arr i else None)
+  xs = Seg.toList s
+  n = List.size xs
+  arr = data.Array.fromList xs
+  match s with
+    Seg len ended _ -> Seg len ended (i -> if Nat.lt i n then orBug do data.Array.read arr i else None)
 
 Loop.materialize : Loop d a -> Loop d a
 Loop.materialize = cases
@@ -208,11 +242,15 @@ paths it makes depends on the lengths, so on what the loop read:
 
 ```unison
 rangeSeg : Nat -> Seg Nat
-rangeSeg n = Seg n (i -> if Nat.lt i n then Some i else None)
+rangeSeg n = Seg.sized n (i -> if Nat.lt i n then Some i else None)
 
 -- A segment under each slot holding a length, none under a gap.
 Loop.expand : Loop d Nat -> Loop (Nest d) Nat
 Loop.expand l = Loop.Nest (Loop.mapSlots (Optional.map rangeSeg) l)
+
+-- 0, 1, 2 and on: one segment with no last slot, which hasn't ended by any slot.
+Loop.nats : Loop (Nest Scalar) Nat
+Loop.nats = Loop.Nest (Loop.Scalar (Some (Seg None (_ -> false) (i -> Some i))))
 ```
 
 **`map`, `filter` and `read`** change each slot of the deepest level. `filter` makes gaps
@@ -242,7 +280,7 @@ of the shorter, which for loops in the same space is both:
 -- Two loops in the same space, slot by slot; a gap where either has one. Loops in different
 -- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
+Loop.zipWith f = Loop.zipSlots endsEither (Optional.map2 f)
 ```
 
 **`orElse`** is the other way to combine two loops in one space: it keeps what either
@@ -260,7 +298,7 @@ is a zip whose combination keeps either side:
 -- back into it. Loops of one space have the same parent gaps, so only the deepest level
 -- differs.
 Loop.orElse : Loop d a -> Loop d a -> Loop d a
-Loop.orElse = Loop.zipSlots Optional.orElse
+Loop.orElse = Loop.zipSlots endsBoth Optional.orElse
 ```
 
 **`somes`** turns `None`s into gaps: a slot holding `Some x` holds `x`, one holding `None`
@@ -287,7 +325,7 @@ zipped:
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast a c =
   spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-  Loop.Nest (Loop.zipSlots spread a (Loop.parent c))
+  Loop.Nest (Loop.zipSlots endsEither spread a (Loop.parent c))
 ```
 
 **`spread`** gives every slot of a loop of any depth the scalar's value. The scalar space is
@@ -341,13 +379,25 @@ the first that passes a test, and that one; the slots after it are gaps:
 Loop.takeThrough : (a -> Boolean) -> Loop d a -> Loop d a
 Loop.takeThrough p =
   cutSeg : Seg a -> Seg a
-  cutSeg s =
-    step = cases
-      (true, out), _ -> (true, out :+ None)
-      (_, out), Some x -> (p x, out :+ Some x)
-      (_, out), None -> (false, out :+ None)
-    (_, kept) = List.foldLeft step (false, []) (Seg.toList s)
-    Seg (Seg.size s) (j -> Optional.flatten (List.at j kept))
+  cutSeg = cases
+    Seg None ended f ->
+      -- whether a slot before slot i passes p
+      passed i =
+        go j =
+          if Nat.gteq j i then false
+          else match f j with
+            Some x | p x -> true
+            _ -> go (Nat.increment j)
+        go 0
+      -- a segment with no last slot has ended once a slot has passed
+      Seg None (i -> ended i || passed i) (i -> if passed i then None else f i)
+    s ->
+      step = cases
+        (true, out), _ -> (true, out :+ None)
+        (_, out), Some x -> (p x, out :+ Some x)
+        (_, out), None -> (false, out :+ None)
+      (_, kept) = List.foldLeft step (false, []) (Seg.toList s)
+      Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j kept))
   Loop.mapSegments cutSeg
 ```
 
@@ -365,37 +415,44 @@ Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (L
 ```
 
 A cut is also what lets a loop have no length up front. **`Loop.nats`** is the loop of 0, 1,
-2 and on: a space of one segment with no last slot.
+2 and on: one segment, under the scalar, with no last slot.
 
 ```unison
+-- 0, 1, 2 and on: one segment with no last slot, which hasn't ended by any slot.
 Loop.nats : Loop (Nest Scalar) Nat
+Loop.nats = Loop.Nest (Loop.Scalar (Some (Seg None (_ -> false) (i -> Some i))))
 ```
 
-No run can read all of it. Call a loop over its space *cut* when, from some slot on, every
-slot is a gap:
+This is why a segment says whether it has *ended* by a slot, beside its length. A segment
+of a length has ended by its length, and nothing changes that. A segment with no last
+slot starts out never ended, and the operations carry its end along as they carry its
+slots:
 
-- `takeThrough p l` is cut once a slot has passed `p` (and also if `l` is cut);
-- a `map`, `filter`, `somes`, `read`, `scan`, `scanLeft`, `broadcast` or `spread` of a cut
-  loop is cut; a `zipWith` is cut if either of its loops is; an `orElse` if both are;
-- `Loop.nats` itself and the slots' numbers (`Loop.index`) are never cut.
+- `takeThrough p` makes it ended by every slot after the first that passes `p`;
+- `map`, `filter`, `somes`, `read`, `scan`, `scanLeft`, `broadcast` and `spread` give a gap
+  for a gap, so the result has ended where their loop had; a `zipWith` gives a gap where
+  either slot is one, so it has ended where either loop had; an `orElse` only where both
+  had;
+- `Loop.index` holds a number at every slot, so it never ends.
 
-A run of a graph that reads `Loop.nats` is the run of the same graph with `Loop.range n`
-in its place, for any `n` at which every loop that a result reads is cut. The slots after
-a cut are gaps, which no fold, reduce, collect or scatter reads, so every such `n` gives
-the same results, and that is what makes it a definition. A graph for which no `n` could do
-is refused before it runs, with a failure: a result that reads a loop with no
-`takeThrough` to cut it, a `zipWith` of `Loop.nats` with a loop of a length (different
-spaces), a space expanded from the slots of `Loop.nats`, and `into`, which writes by slot
-number and so needs a last slot. A graph whose cut never comes (its test never passes)
-doesn't end. As with any cut, a slot after the cut that would fail is not the loop's
-failure: a search of an array by `Loop.read arr Loop.nats` raises only if the search
-runs off the array's end.
+What consumes a segment (`reduce`, `fold`, `collect`, `collectBoxed`, `scatterWith`) reads
+the slots before its length; of a segment with no last slot it reads the slots before its
+end, one after another, and so doesn't finish if the segment never ends: because nothing
+cut it, or because the cut's test never passes, which no one can know in advance. A run
+is not worked out further than that. `Loop.fold 0 (+) (Loop.filter (x -> x < 10)
+Loop.nats)` has ten values to add, and still doesn't finish: the filtered loop never ends,
+though all its slots from 10 on are gaps. `into` writes by slot number and gives the
+number of slots, which a segment with no last slot doesn't have.
+
+Nothing past the end is worked out, so a slot there can't fail: a search of an array by
+`Loop.read arr Loop.nats` raises only if it runs off the array's end.
 
 An unfold is then a `scanLeft` of a state over `Loop.nats`, cut where the step function
 gives `None`:
 
 ```unison
--- The values step gives from s0 on, until it gives None.
+-- The values step gives from s0 on, until it gives None: a running state over Loop.nats,
+-- cut at the first None.
 Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
 Loop.unfold s0 step =
   next = cases
@@ -409,9 +466,6 @@ Loop.unfold s0 step =
   Loop.somes (Loop.map at1 (Loop.takeThrough ended (Loop.scanLeft (None, Some s0) next Loop.nats)))
 ```
 
-(The reference implementation, whose segments are a length and a function, has no
-`Loop.nats`; the transcript tests it and `unfold` against models on lists.)
-
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 gap a gap:
 
@@ -420,12 +474,21 @@ gap a gap:
 Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
 Loop.scan z f =
   scanSeg : Seg a -> Seg a
-  scanSeg s0 =
-    -- the segment is read for the sums and again for its gaps
-    s = Seg.materialize s0
-    sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
-    match s with
-      Seg k h -> Seg k (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
+  scanSeg = cases
+    Seg None ended h ->
+      -- each slot from the slots up to it, in scan's order over whole blocks of 8 (the
+      -- slots after it in its block as z, which the order doesn't combine into it)
+      at j =
+        use Nat + * / <=
+        xs = List.map (i -> if i <= j then Optional.getOrElse z (h i) else z) (List.range 0 ((j / 8 + 1) * 8))
+        List.unsafeAt j (scanList z f xs)
+      Seg None ended (j -> Optional.map (_ -> at j) (h j))
+    s0 ->
+      -- the segment is read for the sums and again for its gaps
+      s = Seg.materialize s0
+      sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
+      match s with
+        Seg k ended h -> Seg k ended (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
   Loop.mapSegments scanSeg
 ```
 
@@ -440,14 +503,21 @@ recurrences whose step is not associative:
 Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
 Loop.scanLeft z f =
   scanSeg : Seg a -> Seg b
-  scanSeg s =
-    step = cases
-      (acc, out), Some x ->
-        acc' = f acc x
-        (acc', out :+ Some acc')
-      (acc, out), None -> (acc, out :+ None)
-    (_, outs) = List.foldLeft step (z, []) (Seg.toList s)
-    Seg (Seg.size s) (j -> Optional.flatten (List.at j outs))
+  scanSeg = cases
+    Seg None ended h ->
+      -- each slot from the slots up to it
+      upTo j = List.foldLeft (acc -> cases
+        Some x -> f acc x
+        None   -> acc) z (List.map h (List.range 0 (Nat.increment j)))
+      Seg None ended (j -> Optional.map (_ -> upTo j) (h j))
+    s ->
+      step = cases
+        (acc, out), Some x ->
+          acc' = f acc x
+          (acc', out :+ Some acc')
+        (acc, out), None -> (acc, out :+ None)
+      (_, outs) = List.foldLeft step (z, []) (Seg.toList s)
+      Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j outs))
   Loop.mapSegments scanSeg
 ```
 
@@ -458,7 +528,10 @@ with:
 ```unison
 -- Each slot's index in its segment, gaps included.
 Loop.index : Loop d a -> Loop d Nat
-Loop.index = Loop.mapSegments (cases Seg n _ -> Seg n (i -> Some i))
+Loop.index = Loop.mapSegments (cases
+  Seg (Some n) _ _ -> Seg.sized n (i -> Some i)
+  -- (every slot holds its number, so a segment with no last slot never ends)
+  Seg None _ _ -> Seg None (_ -> false) (i -> Some i))
 ```
 
 ### Results and sinks
@@ -521,6 +594,8 @@ space, writes stop where they fail (see [Lengths and bounds](#lengths-and-bounds
 Loop.Sink.into : mutable.Array g a -> Nat -> Loop d a -> Loop.Sink g Nat
 Loop.Sink.into dst off l =
   Loop.Sink.Sink do
+    -- (a loop with no last slot has no number of slots: its segment's size is a bug)
+    _ = Loop.shape l
     slots = Loop.slots l
     go i = cases
       [] -> ()
