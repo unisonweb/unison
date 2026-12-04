@@ -1549,6 +1549,9 @@ typedef struct irblock {
   // or written straight to an array or to the enclosing block. Such a
   // batch can be longer than IRB slots
   int stream;
+  // whether its batches can be run in any order: it stores nothing and
+  // has no loop in it
+  int pure;
   uint8_t *isk;      // whether the slot is one value for the whole batch
   // for a slot that is the enclosing block's variable and whose column for
   // this batch isn't written yet: one more than its place among the imports
@@ -2206,8 +2209,12 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     int dst = (int)st[2];
     uint64_t *d = ir_data(b, dst);
     int64_t t = 0;
-    for (int s = 0; s < b->nseg; s++)
-      for (int64_t i = 0; i < b->segcount[s]; i++) d[t++] = (uint64_t)(b->segstart[s] + i);
+    for (int s = 0; s < b->nseg; s++) {
+      int64_t n = b->segcount[s], from = b->segstart[s];
+      uint64_t *restrict ds = d + t;
+      for (int64_t i = 0; i < n; i++) ds[i] = (uint64_t)(from + i);
+      t += n;
+    }
     b->isk[dst] = 0;
     return 1;
   }
@@ -2462,14 +2469,19 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     irw p = ir_atom(b, st + 2), ok = ir_atom(b, st + 4);
     if (ok.k && (ok.w & 1)) return 1;
     if (p.k && !(p.w & 1)) return 1;
-    for (int64_t i = 0; i < T; i++)
-      if (BAT(p, i) && !BAT(ok, i)) return -1;
+    // (64 slots at a time: a slot's bit of p and not ok)
+    for (int64_t i = 0; i < T; i += 64) {
+      uint64_t pw = p.k ? ~0ull : p.p[i / 64], bad = pw & ~(ok.k ? 0 : ok.p[i / 64]);
+      if (T - i < 64) bad &= (1ull << (T - i)) - 1;
+      if (bad) return -1;
+    }
     return 1;
   }
   case IR_NESTED: {
-    uint64_t *it = ir_state(b, (int)st[2], 2);
+    uint64_t *it = ir_state(b, (int)st[2], 8);
     it[0] = 0;
     it[1] = 0;
+    it[2] = 0;
     int64_t budget = INT64_MAX;
     return ir_nested(R, b, st, &budget) < 0 ? -1 : 1;
   }
@@ -2826,17 +2838,89 @@ static int ir_block(irrun *R, irblock *b) {
 // block at a time, from where the statement's state says. 1 when every
 // segment is done, 0 when the budget (in batches) ran out first, -1 if the
 // run is abandoned.
+// The period of the enclosing block's values that the block reads: the
+// least c (at least 16, at most half the batch) for which one of them is
+// the same c slots on, at every slot. 0 if there is none. (A matrix
+// product's column, as the loop goes over rows and columns.)
+static int64_t ir_period(irblock *pb, irblock *b) {
+  int64_t T = pb->T;
+  for (int i = 0; i < b->nimports; i++) {
+    int o = (int)b->imports[2 * i], l = (int)b->imports[2 * i + 1];
+    if (pb->isk[o] || b->types[l] == 1) continue;
+    const uint64_t *x = ir_data(pb, o);
+    int64_t c = 1;
+    while (c <= T / 2 && x[c] != x[0]) c++;
+    if (c < 16 || c > T / 2) continue;
+    int64_t q = 0;
+    while (q + c < T && x[q + c] == x[q]) q++;
+    if (q + c == T) return c;
+  }
+  return 0;
+}
+
 static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) {
-  uint64_t *it = ir_state(pb, (int)st[2], 2);
+  // the state: the enclosing slot and the place in its segment to go on
+  // from; then, for a loop taken in strips (below): 2 while it is, the
+  // period, the strip, the row, and the rows
+  uint64_t *it = ir_state(pb, (int)st[2], 8);
   irblock *b = &R->blocks[st[7]];
   irw len = ir_atom(pb, st + 3), open = ir_atom(pb, st + 5);
   b->parent = pb;
   b->nested = st;
   int64_t q = (int64_t)it[0], start = (int64_t)it[1];
+  // Segments of one length whose enclosing values repeat with a period
+  // (rows of that many slots) are taken in strips: eight columns of every
+  // row, then the next eight, so that what the eight read stays in cache
+  // from row to row. (Only where the order can't be seen.)
+  if (it[2] == 0) {
+    it[2] = 1;
+    if (q == 0 && start == 0 && b->pure && open.k && (open.w & 1) && len.k && len.w > 0 && 8 * len.w <= IRB) {
+      int64_t c = ir_period(pb, b);
+      if (c) { it[2] = 2; it[3] = (uint64_t)c; it[4] = 0; it[5] = 0; it[7] = (uint64_t)(pb->T / c); }
+    }
+  }
   for (;;) {
     b->T = 0;
     b->nseg = 0;
-    while (q < pb->T && b->nseg < IRSEG) {
+    if (it[2] == 2) {
+      int64_t c = (int64_t)it[3], g = (int64_t)it[4], r = (int64_t)it[5], rows = (int64_t)it[7], L = (int64_t)len.w;
+      if (8 * g >= c) {
+        // (what is left after the whole rows: in order)
+        it[2] = 1;
+        q = rows * c;
+        start = 0;
+      } else {
+        int64_t width = c - 8 * g < 8 ? c - 8 * g : 8, fit = IRB / (8 * L);
+        if (fit < 1) fit = 1;
+        for (; r < rows && fit > 0; r++, fit--)
+          for (int64_t i = 0; i < width; i++) {
+            b->segq[b->nseg] = r * c + 8 * g + i;
+            b->segstart[b->nseg] = 0;
+            b->segcount[b->nseg] = L;
+            b->seglen[b->nseg] = L;
+            b->nseg++;
+            b->T += L;
+          }
+        if (r == rows) { g++; r = 0; }
+        it[4] = (uint64_t)g;
+        it[5] = (uint64_t)r;
+      }
+    }
+    // (every slot's segment of one length that a batch holds several of:
+    // as many whole ones as fit, at once)
+    if (b->nseg == 0 && start == 0 && open.k && (open.w & 1) && len.k && len.w > 0 && len.w <= IRB / 2) {
+      int64_t L = (int64_t)len.w, m = IRB / L;
+      if (m > pb->T - q) m = pb->T - q;
+      if (m > IRSEG) m = IRSEG;
+      if (m > 8) m &= ~(int64_t)7;
+      int64_t *restrict sq = b->segq, *restrict ss = b->segstart, *restrict sc = b->segcount, *restrict sl = b->seglen;
+      for (int64_t i = 0; i < m; i++) { sq[i] = q + i; ss[i] = 0; sc[i] = L; sl[i] = L; }
+      b->nseg = (int)m;
+      b->T = m * L;
+      q += m;
+    }
+    int filled = b->nseg > 0;
+    while (!filled && q < pb->T && b->nseg < IRSEG) {
       if (!BAT(open, q)) { q++; start = 0; continue; }
       int64_t L = (int64_t)WAT(len, q), rem = L - start, cap = IRB - b->T, take;
       if (rem <= cap) take = rem;
@@ -2860,7 +2944,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     }
     // (whole segments by eights, which compiled code takes together: the
     // ones past the last eight start the next batch)
-    if (b->nseg > 8 && (b->nseg & 7) && start == 0) {
+    if (it[2] != 2 && b->nseg > 8 && (b->nseg & 7) && start == 0) {
       int drop = b->nseg & 7, whole = 1;
       for (int s = b->nseg - drop; s < b->nseg; s++)
         if (b->segstart[s] != 0 || b->segcount[s] != b->seglen[s]) whole = 0;
@@ -2961,6 +3045,9 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
       }
     }
     b->stream = i > 0 && ir_streams(b);
+    b->pure = 1;
+    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
+      if (st[0] == IR_EMIT || st[0] == IR_STOREAT || st[0] == IR_NESTED) b->pure = 0;
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->lazy = calloc((size_t)b->nslots + 1, sizeof(int));
     b->kv = calloc((size_t)b->nslots + 1, 8);
@@ -3045,8 +3132,8 @@ int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
     const int64_t *st = R->pc;
     if (st[0] == IR_NESTED) {
       if (prelude) return 1;
-      uint64_t *it = ir_state(top, (int)st[2], 2);
-      if (!R->inloop) { it[0] = 0; it[1] = 0; R->inloop = 1; }
+      uint64_t *it = ir_state(top, (int)st[2], 8);
+      if (!R->inloop) { it[0] = 0; it[1] = 0; it[2] = 0; R->inloop = 1; }
       int r = ir_nested(R, top, st, &budget);
       if (r <= 0) return r;
       R->inloop = 0;
