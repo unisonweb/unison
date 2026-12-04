@@ -1916,23 +1916,35 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     return 1;
   }
   case IR_KERNEL: {
-    // [op, len, the function, its numbers, n, then n inputs (a slot,
-    // whether it is of Booleans), m, then m outputs (the same)]: some
-    // Lets as compiled code (Unison.Runtime.Loop.IR.Kernel) over the
-    // batch. An input that is one value for every slot is eight copies of
-    // it, which the function reads again for each vector.
-    int nin = (int)st[4];
-    const int64_t *in = st + 5;
-    int nout = (int)in[2 * nin];
-    const int64_t *out = in + 2 * nin + 1;
+    // [op, len, the function for a batch that is one piece of a segment,
+    // the function for any batch, their numbers, n, then n inputs (a slot,
+    // whether it is of Booleans, whether it is the enclosing block's), m,
+    // then m outputs (a slot, whether it is of Booleans)]: some Lets as
+    // compiled code (Unison.Runtime.Loop.IR.Kernel) over the batch. In one
+    // piece of a segment, the enclosing block's variables are one value
+    // each, which the first function reads once. Any other input that is
+    // one value for every slot is eight copies of it, which a function
+    // reads again for each vector.
+    int nin = (int)st[5];
+    const int64_t *in = st + 6;
+    int nout = (int)in[3 * nin];
+    const int64_t *out = in + 3 * nin + 1;
+    int one = b->nseg == 1;
     const void *ins[nin > 0 ? nin : 1];
     int64_t strides[nin > 0 ? nin : 1];
     uint64_t splat[nin > 0 ? nin : 1][8];
     void *outs[nout > 0 ? nout : 1];
     for (int i = 0; i < nin; i++) {
-      int s = (int)in[2 * i];
-      if (b->isk[s]) {
-        uint64_t w = in[2 * i + 1] ? ((b->kv[s] & 1) ? ~0ull : 0) : b->kv[s];
+      int s = (int)in[3 * i];
+      if (one && in[3 * i + 2] && b->isk[s]) {
+        ins[i] = &b->kv[s];
+        strides[i] = 0;
+      } else if (one && in[3 * i + 2]) {
+        // (not expected: the function for any batch)
+        one = 0;
+        i = -1;
+      } else if (b->isk[s]) {
+        uint64_t w = in[3 * i + 1] ? ((b->kv[s] & 1) ? ~0ull : 0) : b->kv[s];
         for (int l = 0; l < 8; l++) splat[i][l] = w;
         ins[i] = splat[i];
         strides[i] = 0;
@@ -1947,8 +1959,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       b->isk[s] = 0;
     }
     int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *) =
-        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *))(intptr_t)st[2];
-    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[3]) ? -1 : 1;
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *))(intptr_t)st[one ? 2 : 3];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4]) ? -1 : 1;
   }
   case IR_STOREAT: {
     // [op, len, array, offset, value, present]: into the array itself
@@ -2412,7 +2424,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
       for (const int64_t *ap = b->stmts; ap != st; ap += ap[1]) {
         if (ap[0] == IR_KERNEL) {
           // (a kernel's output of words)
-          const int64_t *ko = ap + 5 + 2 * ap[4];
+          const int64_t *ko = ap + 6 + 3 * ap[5];
           int found = 0;
           for (int64_t o = 0; o < ko[0]; o++)
             if (ko[1 + 2 * o] == st[6] && !ko[2 + 2 * o]) found = 1;

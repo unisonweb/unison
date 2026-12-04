@@ -23,6 +23,7 @@ import Data.List (elemIndex, intercalate)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Unison.Runtime.Loop.Fuse (storeV)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), planFit, planIR)
 
@@ -34,8 +35,9 @@ import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), planFit, planIR
 -- The function: @i64 sym(i64 T, ptr ins, ptr strides, ptr outs, ptr k)@,
 -- over T slots; an input is where its column starts and how far it moves
 -- from one slot to the next (1, or 0 for one value: eight copies of it
--- there); a column of Booleans is a bit a slot. It gives 1 if a plan's
--- step failed.
+-- there); a column of Booleans is a bit a slot. An input the kernel was
+-- made to take as one value is where that value is (a word). It gives 1
+-- if a plan's step failed.
 data Kernel = Kernel
   { kIns :: [(V, Ty)],
     kOuts :: [(V, Ty)],
@@ -64,10 +66,13 @@ kernelable = \case
 
 -- | The kernel of some 'Let's in order (each: its type, its expression,
 -- the variable it defines), given the type of each variable they read
--- from outside and the ones that are read after them.
-kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> Kernel
-kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts
+-- from outside, the ones that are read after them, and the ones it reads
+-- that are one value for every slot (not a column: the loop reads them
+-- once).
+kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Kernel
+kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts
   where
+    one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
     ins =
       foldl
@@ -83,7 +88,7 @@ kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] k
     -- the key: what the code depends on
     key =
       [0x4b45524e, fromIntegral (length ins)]
-        ++ map (tyCode . snd) ins
+        ++ concat [[tyCode t, if v `elem` single then 1 else 0] | (v, t) <- ins]
         ++ [fromIntegral (length lets)]
         ++ concat [tyCode t : expKey e | (t, e, _) <- lets]
         ++ [fromIntegral (length outIxs)]
@@ -133,6 +138,25 @@ kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] k
               let so = show o
             ]
           ++ ["  %k" ++ show j ++ " = getelementptr i64, ptr %k, i64 " ++ show at | (j, at) <- starts]
+          -- (an input that is one value: read here, for both loops)
+          ++ concat
+            [ ["  %w" ++ si ++ " = load i64, ptr %in" ++ si]
+                ++ ( if t == TBool
+                       then
+                         [ "  %y" ++ si ++ " = trunc i64 %w" ++ si ++ " to i1",
+                           "  %xi" ++ si ++ " = insertelement <8 x i1> poison, i1 %y" ++ si ++ ", i64 0",
+                           "  %x" ++ si ++ " = shufflevector <8 x i1> %xi" ++ si ++ ", <8 x i1> poison, <8 x i32> zeroinitializer"
+                         ]
+                       else
+                         [ "  %y" ++ si ++ " = add i64 %w" ++ si ++ ", 0",
+                           "  %xi" ++ si ++ " = insertelement " ++ v8 ++ " poison, i64 %y" ++ si ++ ", i64 0",
+                           "  %x" ++ si ++ " = shufflevector " ++ v8 ++ " %xi" ++ si ++ ", " ++ v8 ++ " poison, <8 x i32> zeroinitializer"
+                         ]
+                   )
+            | (i, (_, t)) <- zip [0 :: Int ..] ins,
+              one i,
+              let si = show i
+            ]
           ++ [ "  %nv = lshr i64 %T, 3",
                "  br label %vhead",
                "vhead:",
@@ -154,6 +178,7 @@ kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] k
                       "  %x" ++ si ++ " = load " ++ v8 ++ ", ptr %xp" ++ si ++ ", align 8"
                     ]
             | (i, (_, t)) <- zip [0 :: Int ..] ins,
+              not (one i),
               let si = show i
             ]
           ++ concat [stmt True j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
@@ -165,9 +190,8 @@ kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] k
                     "  store i8 %wb" ++ so ++ ", ptr %wp" ++ so
                   ]
                 else
-                  [ "  %wp" ++ so ++ " = getelementptr " ++ v8 ++ ", ptr %out" ++ so ++ ", i64 %i",
-                    "  store " ++ v8 ++ " %v" ++ show j ++ ", ptr %wp" ++ so ++ ", align 8"
-                  ]
+                  ["  %wp" ++ so ++ " = getelementptr " ++ v8 ++ ", ptr %out" ++ so ++ ", i64 %i"]
+                    ++ storeV True v8 ("%v" ++ show j) ("%wp" ++ so) ("%wh" ++ so ++ "_")
             | (o, j) <- zip [0 :: Int ..] outIxs,
               let so = show o
                   (t, _, _) = lets !! j
@@ -202,6 +226,7 @@ kernel tyOf lets outs = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] k
                       "  %y" ++ si ++ " = load i64, ptr %yp" ++ si
                     ]
             | (i, (_, t)) <- zip [0 :: Int ..] ins,
+              not (one i),
               let si = show i
             ]
           ++ concat [stmt False j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]

@@ -19,7 +19,10 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
-import Control.Monad (forM, when)
+import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Unsafe (unsafePerformIO)
+import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
@@ -68,6 +71,11 @@ data Instance = Instance
     -- dropped for one that calls it
     iWaiting :: [[Int64]]
   }
+
+-- | With UNISON_LOOP_IR_TRACE set, each kernel asked for is noted.
+traceKernels :: Bool
+traceKernels = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_TRACE")
+{-# NOINLINE traceKernels #-}
 
 compile :: Program -> IO Compiled
 compile prog = Compiled prog [(v, k) | (v, InBuffer k) <- inputs' prog] <$> newIORef []
@@ -373,29 +381,38 @@ block enc num outer outerTys blk = do
         | otherwise = do
             ts <- readIORef tys
             let used = ABTN.freeVars rest
-                kn = kernel (\v -> Map.findWithDefault TWord v ts) pend [v | (_, _, v) <- pend, Set.member v used]
+                outs = [v | (_, _, v) <- pend, Set.member v used]
+                -- two of them: the enclosing block's variables one value
+                -- each (a batch that is one piece of one segment), or
+                -- anything a column
+                make = kernel (\v -> Map.findWithDefault TWord v ts) pend outs
+                kn = make []
+                kn1 = make imported
                 asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) pend
-            fusedLoop (kKey kn) (kText kn) >>= \case
-              Just f -> do
+            ready <- (\a b -> (,) <$> a <*> b) <$> fusedLoop (kKey kn1) (kText kn1) <*> fusedLoop (kKey kn) (kText kn)
+            when traceKernels (hPutStrLn stderr ("loop ir: a kernel of " ++ show (length pend) ++ " statements, " ++ maybe "not compiled" (const "compiled") ready))
+            case ready of
+              Just (f1, f) -> do
                 consts <- mallocForeignPtrArray (max 1 (length (kConsts kn)))
                 withForeignPtr consts \q -> pokeArray q (kConsts kn)
                 modifyIORef' (eConsts enc) (consts :)
-                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
+                insW <- forM (kIns kn) \(v, t) -> (\sl -> [sl, if t == TBool then 1 else 0, if v `elem` imported then 1 else 0]) <$> slot v
                 outsW <- forM (kOuts kn) \(v, t) -> do
                   define t v
                   (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
                 pure
                   ( sized
                       23
-                      ( [fromIntegral (ptrToIntPtr (castFunPtrToPtr f)), ptr (unsafeForeignPtrToPtr consts), fromIntegral (length insW)]
+                      ( [fromIntegral (ptrToIntPtr (castFunPtrToPtr f1)), fromIntegral (ptrToIntPtr (castFunPtrToPtr f)), ptr (unsafeForeignPtrToPtr consts), fromIntegral (length insW)]
                           ++ concat insW
                           ++ [fromIntegral (length outsW)]
                           ++ concat outsW
                       )
                   )
               Nothing -> do
-                waiting <- fusedPending (kKey kn)
-                when waiting (modifyIORef' (eWaiting enc) (kKey kn :))
+                forM_ [kn, kn1] \kk -> do
+                  waiting <- fusedPending (kKey kk)
+                  when waiting (modifyIORef' (eWaiting enc) (kKey kk :))
                 asLets
       ending = \case
         Then' {} -> error "Loop.IR.C: not an ending"
