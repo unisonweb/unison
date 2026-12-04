@@ -25,9 +25,18 @@ jobs:
       # transcript output is caught before release, not at it. The arm64 Linux
       # and Intel Mac runners behave like macos-15 here.
       transcripts-os: '["ubuntu-24.04","macos-15","windows-2025"]'
+  release-build:
+    name: release build
+    if: github.event_name == 'merge_group'
+    # Build the release artifacts exactly as pre-release and release do, so a
+    # merge can't break the dev build (or a tagged release) in a way the merge
+    # queue didn't see.
+    uses: ./.github/workflows/bundle-ucm.yaml
+    with:
+      ref: ${{ github.sha }}
   ci-result:
     if: ${{ !cancelled() }}
-    needs: [quick, full]
+    needs: [quick, full, release-build]
     runs-on: ubuntu-24.04
     permissions:
       pull-requests: write
@@ -40,6 +49,9 @@ jobs:
             exit 1
           elif [[ "${{ needs.full.result }}" == "failure" ]]; then
             echo "::error::Full check failed. Please fix the issues and push again."
+            exit 1
+          elif [[ "${{ needs.release-build.result }}" == "failure" ]]; then
+            echo "::error::Release build failed. Please fix the issues and push again."
             exit 1
           else
             echo "All checks passed!"
