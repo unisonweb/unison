@@ -1,6 +1,39 @@
 # One intermediate representation for loops
 
-Status: proposed (2026-12-03).
+Status: proposed (2026-12-03); being built (2026-12-04). The plan's
+[L11 section](loops-plan.md) has the current state and the benchmark numbers.
+
+**Where the implementation differs from this document.** The sections below are the
+proposal as it was approved. The code follows its structure (one IR, an evaluator that
+defines the meaning, a lowering with one rule per operation, backends with one case per
+construct, speed from rewrites), but these details changed while building it:
+
+- *Types* (4.4). A variable is a word or a Boolean (`TWord`, `TBool`). Whether a word is a
+  Nat, an Int or a Float is not in the IR: it is in the shape of each result, which the
+  lowering returns beside the program.
+- *Lambdas* (5). There is no `Prim`. An expression `Apply lam atoms` applies a planned
+  lambda's plan (the planner's existing output) to atoms: first the numbers the lambda
+  captured, then its arguments. So the planner, its C runner and its LLVM emitter are
+  reused unchanged.
+- *Failures* (4.4, 7). A failed `Check` does not raise. It abandons the run: nothing the
+  program did is visible (its stores go to buffers until it finishes), and the slow path
+  computes the results and raises what the program should.
+- *Sinks* (4.4). `Emit` has three: `Store` (at the slot's place, which is what `into`
+  means), `Append` (after the last present slot, which is what `collect` means), and
+  `StoreAt` (into an array itself, produced only by a rewrite). A scatter appends pairs of
+  index and value, which are applied when the run's writes are.
+- *Inputs* (4.4). A program's inputs include words (`InWord`): the run's scalars, captured
+  numbers and offsets are parameters, not literals. This is what lets one program serve
+  every run of the same shape.
+- *Orders* (9.2). There is no `Order` field yet. Reduce is always in the order of
+  numeric.md and fold always left to right.
+- *The LLVM backend* (8). It does not yet compile a whole program. It compiles each run of
+  consecutive `Let`s that only compute into one function (in the code: a *kernel*), which
+  the C interpreter calls for a batch. The table in section 8 is still the target.
+- *Extra expressions.* `LoadRun arr base` (the element at `base` plus the slot's number,
+  for a run whose bounds were checked once outside the loop) and `Add`, both produced by
+  rewrites; `Select`, `Eq`, `Lt`, `ToWord`, `Truthy`, `And`, `Or`, `Not` for what the
+  lowering needs of gaps and sums.
 
 This document proposes replacing the code that makes `Loop` programs fast with a simpler
 design. It defines every term before using it. A reader who knows the `Loop` API
