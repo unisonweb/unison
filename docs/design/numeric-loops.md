@@ -438,8 +438,9 @@ slots:
 What consumes a segment (`reduce`, `fold`, `collect`, `collectBoxed`, `scatterWith`) reads
 the slots before its length; of a segment with no last slot it reads the slots before its
 end, one after another, and so doesn't finish if the segment never ends: because nothing
-cut it, or because the cut's test never passes, which no one can know in advance. A run
-is not worked out further than that. `Loop.fold 0 (+) (Loop.filter (x -> x < 10)
+cut it, or because the cut's test never passes, which no one can know in advance. (Where
+nothing cut it, the runtime raises a failure instead of going on for ever: that much can
+be seen before the run.) A run is not worked out further than that. `Loop.fold 0 (+) (Loop.filter (x -> x < 10)
 Loop.nats)` has ten values to add, and still doesn't finish: the filtered loop never ends,
 though all its slots from 10 on are gaps. `into` writes by slot number and gives the
 number of slots, which a segment with no last slot doesn't have.
@@ -1202,7 +1203,8 @@ are now.
   lengths. One whose inner loop is a `range` of a computed length, with maps and filters on
   it, is `expand` (above); an inner loop with its own `expand` is a deeper tree.
 - **A loop with no length under each slot of another** (an unfold per row): `Loop.nats` is
-  one segment under the scalar, and a space expanded from its slots is refused.
+  one segment under the scalar. A space expanded from its slots has a meaning (the
+  reference implementation gives it), but the runtime raises a failure for one.
 - **Recursion and data-dependent control** beyond filters and segments.
 
 ## Open questions

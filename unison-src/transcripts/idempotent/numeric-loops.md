@@ -3485,17 +3485,17 @@ cutsAgree n =
 
 ## Loops with no length up front
 
-`Loop.nats` is the loop of 0, 1, 2 and on: one segment that has no last slot. A run can't
-read all of it, so every result that reads it has to read a loop that a `Loop.takeThrough`
-has cut: one whose slots are all gaps after the slot that passed the test. (A map, a filter,
-a scan or a `zipWith` of a cut loop is cut too; an `orElse` is cut once both of its loops
-are.) The run then takes the slots up to the cut and no more. `Loop.unfold`, a loop of the
-values a step function gives from a state until it gives `None`, is written with it: a
-`scanLeft` of the state over `Loop.nats`, cut at the first `None`. Against a model on lists,
-at lengths on both sides of the lengths the runtime tries (256, 1,024 and on by fours), with
-states that are numbers and pairs and values that are numbers and text; then a search of an
-array from its start, in an array shorter than the first length tried; then two cuts in one
-loop.
+`Loop.nats` is the loop of 0, 1, 2 and on: one segment that has no last slot. A loop over
+it has *ended* by a slot when every slot from that one on is a gap: a `Loop.takeThrough` has
+ended after the first slot that passes its test, a map, a filter or a scan of a loop where
+that loop has, a `zipWith` where either of its loops has, an `orElse` where both have. A
+fold, a reduce, a collect or a scatter reads the slots before the end, and the run works out
+no slot after it. `Loop.unfold`, a loop of the values a step function gives from a state
+until it gives `None`, is written with it: a `scanLeft` of the state over `Loop.nats`, cut
+at the first `None`. Against a model on lists, at lengths on both sides of the batches the
+runtime takes (128, 256 and on to 4,096 slots), with states that are numbers and pairs and
+values that are numbers and text; then a search of an array from its start, which reads
+nothing after what it finds; then two cuts in one loop.
 
 ``` unison
 Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
@@ -3542,7 +3542,7 @@ firstAt arr v = Loop.run (Loop.fold 0 (_ i -> i) (Loop.somes (Loop.map (cases (i
 collatz : Nat -> Optional (Nat, Nat)
 collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then s Nat./ 2 else 3 Nat.* s Nat.+ 1)
 
-> List.all unfoldsAgree [0, 1, 2, 3, 100, 255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 20000]
+> List.all unfoldsAgree [0, 1, 2, 3, 100, 127, 128, 129, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191, 8192, 8193, 20000]
 > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.unfold 6 collatz)))
 > try do List.map (firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6])) [3, 1, 9, 6]
 > try do firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6]) 7
@@ -3568,7 +3568,7 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
 
   Run `update` to apply these changes to your codebase.
 
-    45 | > List.all unfoldsAgree [0, 1, 2, 3, 100, 255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 20000]
+    45 | > List.all unfoldsAgree [0, 1, 2, 3, 100, 127, 128, 129, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191, 8192, 8193, 20000]
            ⧩
            true
 
@@ -3589,10 +3589,12 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
            Right ([0, 3, 6, 9, 12, 15, 18], 702, 100128)
 ```
 
-A run that could not end is refused before it starts: a result that reads `Loop.nats` with
-no cut, or a loop that is not cut (the slots' numbers by `Loop.index`, an `orElse` with a loop
-that is not cut); a loop of `Loop.nats` with a loop of a length; a space expanded from its
-slots; a write by slot number.
+A loop that never ends is not stopped: its test may pass at a slot no one can know of.
+Where nothing could end the loop a result reads, the run fails instead of going on for ever:
+`Loop.nats` with no cut, the slots' numbers (`Loop.index` holds one at every slot), an
+`orElse` with a loop that isn't cut. So do a loop of `Loop.nats` with a loop of a length
+(different spaces), a space expanded from its slots, and a write by slot number, which gives
+the number of slots.
 
 ``` unison
 > try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
@@ -3611,17 +3613,17 @@ slots; a write by slot number.
     1 | > try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
           ⧩
           Left
-            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
 
     2 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
           ⧩
           Left
-            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
 
     3 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
           ⧩
           Left
-            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
 
     4 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
           ⧩
@@ -3630,12 +3632,12 @@ slots; a write by slot number.
     5 | > try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
           ⧩
           Left
-            "Loop.expand: a space under the slots of Loop.nats has no end"
+            "Loop.expand: a space under the slots of Loop.nats"
 
     6 | > try do Scope.run do Loop.Sink.run (Loop.Sink.into (nats [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) 0 (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))
           ⧩
           Left
-            "Loop.Sink.into: a loop of Loop.nats has no end to write to"
+            "Loop.Sink.into: a loop with no last slot has no number of slots"
 ```
 
 ## Several results in one run
@@ -4094,4 +4096,68 @@ The seeds whose pipelines the runtime and the reference disagree on: none.
     1 | > try do List.foldLeft (bad s -> if againstRef s then bad else bad :+ s) [] (List.range 0 10)
           ⧩
           Right []
+```
+
+Loops over `Loop.nats`, in the runtime and in the reference: an unfold, a cut of a scan, a
+scan of a cut, two cuts zipped and merged, and a reduce, cut at each of several slots.
+
+``` unison
+-- (Loop.unfold of the section above, of the runtime's operations by name)
+unfoldOf s0 step =
+  next = cases
+    (_, Some s), _ -> match step s with
+      Some (a, s') -> (Some a, Some s')
+      None -> (None, None)
+    (_, None), _ -> (None, None)
+  ended = cases
+    (_, None) -> true
+    _ -> false
+  builtin.Loop.somes (builtin.Loop.map at1 (builtin.Loop.takeThrough ended (builtin.Loop.scanLeft (None, Some s0) next builtin.Loop.nats)))
+
+endlessAgree : Nat -> Boolean
+endlessAgree k = (try do
+  use Nat + *
+  squares s = if Nat.eq s k then None else Some (s * s, s + 1)
+  after c i = Nat.gteq i c
+  mine l = ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed l))
+  refs l = ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed l))
+  unfolded = Universal.eq (mine (unfoldOf 0 squares)) (refs (ref.Loop.unfold 0 squares))
+  sums =
+    Universal.eq
+      (mine (builtin.Loop.takeThrough (after (k * 3)) (builtin.Loop.scanLeft 0 (Nat.+) builtin.Loop.nats)))
+      (refs (ref.Loop.takeThrough (after (k * 3)) (ref.Loop.scanLeft 0 (Nat.+) ref.Loop.nats)))
+  scanned =
+    Universal.eq
+      (mine (builtin.Loop.scan 0 (Nat.+) (builtin.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (builtin.Loop.takeThrough (after k) builtin.Loop.nats))))
+      (refs (ref.Loop.scan 0 (Nat.+) (ref.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (ref.Loop.takeThrough (after k) ref.Loop.nats))))
+  zipped =
+    Universal.eq
+      (mine (builtin.Loop.zipWith (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats) (builtin.Loop.takeThrough (after 9) (builtin.Loop.map (i -> i * 2) builtin.Loop.nats))))
+      (refs (ref.Loop.zipWith (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats) (ref.Loop.takeThrough (after 9) (ref.Loop.map (i -> i * 2) ref.Loop.nats))))
+  merged =
+    Universal.eq
+      (mine (builtin.Loop.orElse (builtin.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)) (builtin.Loop.takeThrough (after 5) (builtin.Loop.map (i -> i + 100) builtin.Loop.nats))))
+      (refs (ref.Loop.orElse (ref.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (ref.Loop.takeThrough (after k) ref.Loop.nats)) (ref.Loop.takeThrough (after 5) (ref.Loop.map (i -> i + 100) ref.Loop.nats))))
+  reduced =
+    Universal.eq
+      (builtin.Loop.run (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)))
+      (ref.Loop.run (ref.Loop.reduce 0 (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats)))
+  unfolded && sums && scanned && zipped && merged && reduced) Universal.== Right true
+
+> List.foldLeft (bad k -> if endlessAgree k then bad else bad :+ k) [] [0, 1, 2, 7, 8, 9, 15, 16, 17, 33]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + endlessAgree : Nat -> Boolean
+  + unfoldOf     : s0
+                   -> (s0 ->{g} Optional (a, s0))
+                   -> builtin.Loop (Loop.Nest Loop.Scalar) a
+
+  Run `update` to apply these changes to your codebase.
+
+    43 | > List.foldLeft (bad k -> if endlessAgree k then bad else bad :+ k) [] [0, 1, 2, 7, 8, 9, 15, 16, 17, 33]
+           ⧩
+           []
 ```

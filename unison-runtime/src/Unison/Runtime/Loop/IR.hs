@@ -25,6 +25,7 @@ module Unison.Runtime.Loop.IR
     Stmt (..),
     Piece (..),
     Note (..),
+    endless,
     Sink (..),
     Close (..),
     Ending (..),
@@ -184,6 +185,12 @@ data Stmt v e
     -- that a backend can use ("IR.Notes").
     Note (Note v)
   deriving (Functor)
+
+-- | The length of a segment with no last slot (@Loop.nats@'s): more slots
+-- than a run could take. A loop of so many ends only where a 'Leave' lets
+-- it, so a program with one that has no 'Leave' is not run.
+endless :: Word64
+endless = 2 ^ (62 :: Int)
 
 -- | What a rewrite found of the block a 'Note' is in.
 data Note v

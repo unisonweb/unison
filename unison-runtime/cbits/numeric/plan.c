@@ -2374,6 +2374,13 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
         // (a segment that a batch can hold isn't split: it starts the next)
         if (b->nseg > 0 && L <= IRB && start == 0) break;
         take = cap - cap % 128;
+        // (a segment with no last slot, which a cut ends: short batches
+        // first, each as long as what is done, so that a short one is
+        // cheap and a long one soon has whole batches)
+        if (L >= ((int64_t)1 << 62) && take > 128) {
+          int64_t grown = start < 128 ? 128 : start - start % 128;
+          if (grown < take) take = grown;
+        }
         if (take == 0) break;
       }
       b->segq[b->nseg] = q;

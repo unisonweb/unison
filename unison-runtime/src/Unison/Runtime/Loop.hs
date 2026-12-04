@@ -113,7 +113,11 @@ data Run = Run
     sinks :: [Node Val],
     -- | the walks of writes done in place, after every node and before
     -- the other writes
-    finals :: IORef [M ()]
+    finals :: IORef [M ()],
+    -- | the graph's nodes, children first
+    nodes :: [Node Val],
+    -- | the nodes over the space of @Loop.nats@ ('endlessOf')
+    endless :: IS.IntSet
   }
 
 type M = ContT (Step Val) IO
@@ -137,28 +141,19 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root =
-  readsNaturals root >>= \case
-    True -> pure (Start (startNats root))
-    -- (the one IR runs every graph itself)
-    False
-      | IR.mode /= IR.Off ->
-          pure . Start $ case nodeOp root of
-            Collect {} -> whole root >>= maybe (startGeneral root) pure
-            _ -> startGeneral root
-      | otherwise -> pure (Start (startGeneral root))
+start root
+  -- (the one IR runs every graph itself)
+  | IR.mode /= IR.Off =
+      pure . Start $ case nodeOp root of
+        Collect {} -> whole root >>= maybe (startGeneral root) pure
+        _ -> startGeneral root
+  | otherwise = pure (Start (startGeneral root))
 
 -- | A run that is one result of the one IR, with no scalar to work out
 -- first: the result, without the run's bookkeeping. Nothing if the graph
 -- isn't that, or the program was abandoned (nothing has been written).
 whole :: Node Val -> IO (Maybe (Step Val))
 whole root =
-  readsNaturals root >>= \case
-    True -> pure Nothing
-    False -> wholeOf root
-
-wholeOf :: Node Val -> IO (Maybe (Step Val))
-wholeOf root =
   IR.walkWhole root >>= \case
     Nothing -> pure Nothing
     Just r -> case (nodeOp root, r) of
@@ -190,13 +185,8 @@ wholeDone root = case nodeOp root of
 
 -- | The general path: every node, by walks where they apply.
 startGeneral :: Node Val -> IO (Step Val)
-startGeneral = startWith [] (\_ -> pure ())
-
--- | 'startGeneral', with other results to compute in the same run, and a
--- check made once every node is computed and before anything is written.
-startWith :: [Node Val] -> (Run -> M ()) -> Node Val -> IO (Step Val)
-startWith extras check root = do
-  let nodes = graphOf (root : extras)
+startGeneral root = do
+  let nodes = graph root
       ds = foldl (\m nd -> IM.insert (key nd) (depthIn m nd) m) IM.empty nodes
       depthOf' nd = ds IM.! key nd
       -- (the one IR takes a result from any depth)
@@ -213,8 +203,8 @@ startWith extras check root = do
   dsts <- concat <$> mapM written nodes
   twice <- or <$> sequence [(P.sameMPrimArr a b &&) <$> pure True | (i, a) <- zip [0 :: Int ..] dsts, (j, b) <- zip [0 ..] dsts, i < j]
   let ss = if IR.mode /= IR.Off && not twice then filter sinkOf nodes else []
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef []
-  runContT (runLoop run check root) (pure . Done)
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef [] <*> pure nodes <*> pure (endlessOf nodes)
+  runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
       Write a _ _ -> [a]
@@ -225,152 +215,242 @@ key :: Node v -> Int
 key = fromIntegral . nodeId
 
 
--- | A prefix of @Loop.nats@ that was too short: a result still reads
--- slots after it.
-data NatsShort = NatsShort
+-- * Segments with no last slot
 
-instance Show NatsShort where
-  show _ = "NatsShort"
-
-instance Exception NatsShort
-
--- | What a graph that reads @Loop.nats@ needs to end. A loop over the
--- space of @Loop.nats@ is /cut/ once every slot from some point on is a
--- gap: a @takeThrough@ is cut once a slot has passed its test, and a loop
--- made from cut ones is cut as its operation has it (a map of a cut loop
--- is cut; an @orElse@ is cut when both of its loops are). Each result
--- that reads the space gives a test here, of which @takeThrough@s have
--- had a slot pass, for whether what it reads is cut. With them come the
--- @takeThrough@s of the space. A graph that can't end is refused: one
--- with a result that no @takeThrough@ cuts, a write by slot number, or a
--- space expanded from the slots of @Loop.nats@.
-natsNeeds :: Node Val -> Either Text ([(Int -> Bool) -> Bool], [Node Val])
-natsNeeds root = do
-  (_, needs, cuts) <- foldM step (IM.empty, [], []) (graph root)
-  if all (\need -> need (const True)) needs
-    then Right (needs, cuts)
-    else Left "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+-- | The nodes over the space of @Loop.nats@ (docs/design/numeric-loops.md):
+-- it, and the loops made from it slot by slot. Given the graph's nodes,
+-- children first.
+endlessOf :: [Node Val] -> IS.IntSet
+endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.empty
   where
-    never _ = False
-    -- (each node that is over the space, with when it is cut)
-    step (m, needs, cuts) nd =
-      let cut n = IM.lookup (key n) m
-          over n = isJust (cut n)
-          set c = Right (IM.insert (key nd) c m, needs, cuts)
-          skip = Right (m, needs, cuts)
-          like n = maybe skip set (cut n)
-          need c = Right (m, c : needs, cuts)
-          pair name a b both = case (cut a, cut b) of
-            (Just x, Just y) -> both (\h -> x h) (\h -> y h)
-            (Nothing, Nothing) -> skip
-            _ -> Left (name <> ": different spaces")
-       in case nodeOp nd of
-            Naturals -> set never
-            Scalar _ -> skip
-            Expand n
-              | over n -> Left "Loop.expand: a space under the slots of Loop.nats has no end"
-              | otherwise -> skip
-            Index n -> if over n then set never else skip
-            Read _ n -> like n
-            Map _ n -> like n
-            Somes n -> like n
-            Filter _ n -> like n
-            Scan _ _ n -> like n
-            ScanLeft _ _ n -> like n
-            TakeThrough _ n -> case cut n of
-              Nothing -> skip
-              Just c -> Right (IM.insert (key nd) (\h -> h (key nd) || c h) m, needs, nd : cuts)
-            ZipWith _ a b -> pair "Loop.zipWith" a b \x y -> set (\h -> x h || y h)
-            OrElse a b -> pair "Loop.orElse" a b \x y -> set (\h -> x h && y h)
-            Broadcast _ c -> like c
-            Spread _ t -> like t
-            Reduce _ _ n -> maybe skip need (cut n)
-            Fold _ _ n -> maybe skip need (cut n)
-            Collect _ n -> maybe skip need (cut n)
-            CollectBoxed n -> maybe skip need (cut n)
-            Scatter _ _ i v -> pair "Loop.Sink.scatterWith" i v \x y -> need (\h -> x h || y h)
-            Write _ _ n
-              | over n -> Left "Loop.Sink.into: a loop of Loop.nats has no end to write to"
-              | otherwise -> skip
+    over m nd = case nodeOp nd of
+      Naturals -> True
+      Scalar _ -> False
+      Expand _ -> False
+      Reduce {} -> False
+      Fold {} -> False
+      Write {} -> False
+      Scatter {} -> False
+      Collect {} -> False
+      CollectBoxed _ -> False
+      Broadcast _ c -> has m c
+      Spread _ t -> has m t
+      op -> any (has m) (children op)
+    has m n = IS.member (key n) m
 
--- | A run of a graph that reads @Loop.nats@: the run of the graph with
--- the first @n@ numbers in its place, for an @n@ at which every result is
--- cut ('natsNeeds'); the slots after a cut are gaps, which no result
--- reads, so any such @n@ gives the same results. The lengths tried grow
--- by a factor of four. A prefix may run slots after the cut, and one of
--- them may fail where the loop itself wouldn't; so when a prefix fails,
--- shorter ones are tried, down to the longest that was too short: only if
--- none between ends the loop is the failure the loop's own.
-startNats :: Node Val -> IO (Step Val)
-startNats root = case natsNeeds root of
-  Left msg -> throwIO (LoopFailure (F.Failure Ty.miscFailureRef msg unitVal))
-  Right (needs, cuts) -> natsRun needs cuts root
-
-natsRun :: [(Int -> Bool) -> Bool] -> [Node Val] -> Node Val -> IO (Step Val)
-natsRun needs cuts root = grow 0 256
+-- | Before a node is computed from its loops: if one of them is over the
+-- space of @Loop.nats@, the node is computed here, with the run's other
+-- results over that space that are ready, and this gives True.
+--
+-- A segment with no last slot is worked out a slot at a time, every node
+-- over it in turn, each with whether it has /ended/ by the slot (every
+-- slot from it on is a gap): a @takeThrough@ once a slot has passed its
+-- test, the others as their loops have. A result reads the slots before
+-- its loop's end, so the slots are worked out until every result's loop
+-- has ended, and no further: nothing after an end is run. A loop that
+-- never ends is not stopped.
+endlessly :: Run -> Node Val -> M Bool
+endlessly run nd = case nodeOp nd of
+  op
+    | not (any over (children op)) -> pure False
+    | over nd -> pure False
+  Expand _ -> failWith "Loop.expand: a space under the slots of Loop.nats"
+  Write {} -> failWith "Loop.Sink.into: a loop with no last slot has no number of slots"
+  op | not (result op) -> failWith (Util.Text.pack (opName op) <> ": of a loop with no last slot")
+  _ -> do
+    done <- io (readIORef (memo run))
+    -- (where nothing cuts the loop a result reads, it could only run for
+    -- ever: a failure instead)
+    unless (cut nd) $
+      failWith (Util.Text.pack (opName (nodeOp nd)) <> ": of a loop with no last slot that no Loop.takeThrough ends")
+    let pending = [c | c <- nodes run, key c /= key nd, IM.notMember (key c) done, result (nodeOp c), any over (children (nodeOp c)), cut c]
+        -- (one whose scalars are computed, or need no result over the space)
+        free c = all (\i -> IM.member (key i) done || not (any over (graph i))) (snd (upstream [c]))
+        results = nd : filter free pending
+        (_, scalars) = upstream results
+    given <- IM.fromList <$> forM scalars \i -> (key i,) . scalarOf <$> eval run i
+    carried <- io (newIORef IM.empty)
+    let go :: Int -> IM.IntMap [Maybe Val] -> IM.IntMap Int -> M (IM.IntMap [Maybe Val], IM.IntMap Int)
+        go j kept ends = do
+          -- a slot: only what a result that hasn't ended reads of it
+          seen <- io (newIORef IM.empty)
+          let need = slot (endless run) given j seen carried
+              -- whether a result's loop has ended by the slot
+              endedBy c = case nodeOp c of
+                -- (a pair where both hold one)
+                Scatter _ _ i v -> need i >>= \(_, e) -> if e then pure True else snd <$> need v
+                op -> and <$> mapM (fmap snd . need) (filter over (children op))
+              live = [c | c <- results, IM.notMember (key c) ends]
+          flags <- mapM endedBy live
+          let ends' = foldl (\m (c, e) -> if e then IM.insert (key c) j m else m) ends (zip live flags)
+              still = IM.elems (IM.fromList [(key x, x) | (c, False) <- zip live flags, x <- children (nodeOp c), over x])
+          if null still
+            then pure (kept, ends')
+            else do
+              vs <- io (readIORef seen)
+              go (j + 1) (foldl (\m x -> IM.insertWith (++) (key x) [maybe Nothing fst (IM.lookup (key x) vs)] m) kept still) ends'
+    (kept, ends) <- go 0 IM.empty IM.empty
+    -- each result, from the slots before its loop's end
+    forM_ results \c -> do
+      let n = ends IM.! key c
+          mine = filter over (children (nodeOp c))
+      forM_ mine \x ->
+        io (modifyIORef' (memo run) (IM.insert (key x) (Slots [V.singleton (Just n)] (V.fromList (take n (reverse (IM.findWithDefault [] (key x) kept)))))))
+      s <- evalOp run (nodeOp c)
+      io (modifyIORef' (memo run) (\m -> IM.insert (key c) s (foldr (IM.delete . key) m mine)))
+    pure True
   where
-    limit = 2 ^ (60 :: Int) :: Int
-    grow short n
-      | n > limit = throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.nats: the loop did not end" unitVal))
-      | otherwise =
-          guarded (prefix n) \case
-            Nothing -> grow n (4 * n)
-            Just e -> between short n e
-    -- (a prefix of short was too short; one of long raised e)
-    between short long e
-      | long - short <= 1 = throwIO e
-      | otherwise =
-          let mid = short + (long - short) `div` 2
-           in guarded (prefix mid) \case
-                Nothing -> between mid long e
-                Just e' -> between short mid e'
-    guarded m h =
-      try (try m) >>= \case
-        Left NatsShort -> h Nothing
-        Right (Left (e :: LoopFailure)) -> h (Just e)
-        Right (Right (Done v)) -> pure (Done v)
-        Right (Right (Call f args k)) -> pure (Call f args \v -> guarded (k v) h)
-    prefix n = do
-      -- the graph with a range of n for Loop.nats, and for each
-      -- takeThrough of its space a result that is empty until a slot
-      -- passes its test
-      copies <- newIORef IM.empty
-      found <- newIORef []
-      range <- node . Expand =<< node (Scalar (NatVal (fromIntegral n)))
-      one <- node (Scalar (NatVal 1))
-      let copy nd =
-            (IM.lookup (key nd) <$> readIORef copies) >>= \case
-              Just c -> pure c
-              Nothing -> do
-                c <- case nodeOp nd of
-                  Naturals -> pure range
-                  op -> node =<< mapChildren copy op
-                modifyIORef' copies (IM.insert (key nd) c)
-                when (any ((== key nd) . key) cuts) case nodeOp c of
-                  TakeThrough p _ -> do
-                    hit <- node . CollectBoxed =<< node . Spread one =<< node (Filter p c)
-                    modifyIORef' found ((key nd, hit) :)
-                  _ -> pure ()
-                pure c
-      root' <- copy root
-      hits <- readIORef found
-      let check run = do
-            passed <- forM hits \(k, hit) -> do
-              s <- eval run hit
-              size <- case scalarOf s of
-                Just (BoxedVal c) | Just (arr :: PA.Array Val) <- maybeUnwrapBuiltin c -> pure (PA.sizeofArray arr)
-                _ -> failWith "Loop.nats: a cut's result is not an array"
-              pure (k, size > 0)
-            let has k = fromMaybe False (lookup k passed)
-            unless (all (\need -> need has) needs) (io (throwIO NatsShort))
-      startWith (map snd hits) check root'
+    over n = IS.member (key n) (endless run)
+    result = \case
+      Reduce {} -> True
+      Fold {} -> True
+      Collect {} -> True
+      CollectBoxed _ -> True
+      Scatter {} -> True
+      _ -> False
+    -- whether a takeThrough could end the loop a result reads
+    cut c = case nodeOp c of
+      Scatter _ _ i v -> ends i || ends v
+      op -> all ends (filter over (children op))
+    ends n = case nodeOp n of
+      TakeThrough {} -> True
+      Naturals -> False
+      Index _ -> False
+      ZipWith _ a b -> ends a || ends b
+      OrElse a b -> ends a && ends b
+      Broadcast _ c -> ends c
+      Spread _ t -> ends t
+      op -> any ends (filter over (children op))
+    -- the nodes over the space that some results read, children first,
+    -- and the scalars those read
+    upstream cs =
+      let visit (seen, ls, ss) n
+            | IS.member (key n) seen = (seen, ls, ss)
+            | over n =
+                let (seen', ls', ss') = foldl visit (IS.insert (key n) seen, ls, ss) (children (nodeOp n))
+                 in (seen', n : ls', ss')
+            | depths run IM.! key n == 0 = (IS.insert (key n) seen, ls, n : ss)
+            | otherwise = (seen, ls, ss)
+          (_, ls0, ss0) = foldl visit (IS.empty, [], []) (concatMap (filter over . children . nodeOp) cs)
+       in (reverse ls0, reverse ss0)
+
+-- | What a node keeps from one slot of a segment to the next.
+data Carried
+  = -- | a @takeThrough@: a slot has passed its test
+    Passed
+  | -- | a @scanLeft@'s running value
+    Running Val
+  | -- | a @scan@: the running value before the slot's block of 8, and the
+    -- slots of the block so far
+    Block Val [Val]
+
+-- | A node's value at a slot of a segment with no last slot, and whether
+-- the node has ended by the slot: worked out when first asked for, with
+-- what it reads of the slot. So what nothing reads any more (the loop of
+-- a @takeThrough@ that a slot has passed) isn't run. Given the nodes over
+-- the space, the scalars' values, the slot's values so far and what the
+-- nodes carry from slot to slot.
+slot :: IS.IntSet -> IM.IntMap (Maybe Val) -> Int -> IORef (IM.IntMap (Maybe Val, Bool)) -> IORef (IM.IntMap Carried) -> Node Val -> M (Maybe Val, Bool)
+slot over given j seen carrying nd =
+  io (IM.lookup k <$> readIORef seen) >>= \case
+    Just r -> pure r
+    Nothing -> do
+      carried <- io (readIORef carrying)
+      (v, e, c) <- work carried
+      io (modifyIORef' seen (IM.insert k (v, e)))
+      forM_ c \c' -> io (modifyIORef' carrying (IM.insert k c'))
+      pure (v, e)
+  where
+    k = key nd
+    number = Just (NatVal (fromIntegral j))
+    -- (a loop of a length, with one of none: not one space)
+    at :: Text -> Node Val -> M (Maybe Val, Bool)
+    at name x
+      | IS.member (key x) over = slot over given j seen carrying x
+      | otherwise = failWith (name <> ": different spaces")
+    work :: IM.IntMap Carried -> M (Maybe Val, Bool, Maybe Carried)
+    work carried = case nodeOp nd of
+      Naturals -> pure (number, False, Nothing)
+      -- (every slot holds its number: it never ends)
+      Index _ -> pure (number, False, Nothing)
+      Read arr x -> do
+        (v, e) <- at "Loop.read" x
+        size <- io (P.size arr)
+        r <- forM v \i -> do
+          i' <- natOf i
+          unless (i' < size) . io $ outOfBounds "Loop.read" i'
+          io (primRead arr i')
+        pure (r, e, Nothing)
+      Map f x -> do
+        (v, e) <- at "Loop.map" x
+        r <- traverse (\a -> apply f [a]) v
+        pure (r, e, Nothing)
+      Filter p x -> do
+        (v, e) <- at "Loop.filter" x
+        r <- case v of
+          Nothing -> pure Nothing
+          Just a -> (\b -> if b then Just a else Nothing) <$> (apply p [a] >>= boolOf)
+        pure (r, e, Nothing)
+      Somes x -> do
+        (v, e) <- at "Loop.somes" x
+        r <- join <$> traverse optionalOf v
+        pure (r, e, Nothing)
+      TakeThrough p x -> case IM.lookup k carried of
+        -- (its loop isn't read again)
+        Just Passed -> pure (Nothing, True, Nothing)
+        _ ->
+          at "Loop.takeThrough" x >>= \case
+            (Nothing, e) -> pure (Nothing, e, Nothing)
+            (Just a, e) -> do
+              hit <- apply p [a] >>= boolOf
+              pure (Just a, e, if hit then Just Passed else Nothing)
+      ZipWith f a b ->
+        at "Loop.zipWith" a >>= \case
+          -- (the other isn't read again)
+          (_, True) -> pure (Nothing, True, Nothing)
+          (va, False) -> do
+            (vb, eb) <- at "Loop.zipWith" b
+            r <- case (va, vb) of
+              (Just x, Just y) -> Just <$> apply f [x, y]
+              _ -> pure Nothing
+            pure (r, eb, Nothing)
+      OrElse a b -> do
+        (va, ea) <- at "Loop.orElse" a
+        (vb, eb) <- at "Loop.orElse" b
+        pure (va <|> vb, ea && eb, Nothing)
+      ScanLeft z f x -> do
+        (v, e) <- at "Loop.scanLeft" x
+        let acc = case IM.lookup k carried of
+              Just (Running a) -> a
+              _ -> z
+        case v of
+          Nothing -> pure (Nothing, e, Nothing)
+          Just a -> do
+            acc' <- apply f [acc, a]
+            pure (Just acc', e, Just (Running acc'))
+      -- in scan's order: the slot's block of 8 as far as the slot, the
+      -- slots after it as the starting value (the order combines none of
+      -- them into it)
+      Scan z f x -> do
+        (v, e) <- at "Loop.scan" x
+        let (before, block) = case IM.lookup k carried of
+              Just (Block c b) -> (c, b)
+              _ -> (z, [])
+            block' = block ++ [fromMaybe z v]
+        outs <- scanOrder before f (block' ++ replicate (8 - length block') z)
+        let out = outs !! (length block' - 1)
+        pure (out <$ v, e, Just (if length block' == 8 then Block out [] else Block before block'))
+      Broadcast p c -> do
+        (v, e) <- at "Loop.broadcast" c
+        pure (join (IM.lookup (key p) given) <* v, e, Nothing)
+      Spread s t -> do
+        (v, e) <- at "Loop.spread" t
+        pure (join (IM.lookup (key s) given) <* v, e, Nothing)
+      op -> failWith (Util.Text.pack (opName op) <> ": not of the slots of a loop with no last slot")
 
 -- | The nodes reachable from the root, each once, children first.
 graph :: Node Val -> [Node Val]
-graph root = graphOf [root]
-
-graphOf :: [Node Val] -> [Node Val]
-graphOf roots = reverse (snd (foldl go (IS.empty, []) roots))
+graph root = reverse (snd (go (IS.empty, []) root))
   where
     go (seen, acc) nd
       | IS.member (key nd) seen = (seen, acc)
@@ -413,10 +493,9 @@ resume ph v = do
     Right (Call f args k) -> Right (Waiting f args k)
 
 -- | Every read, then every write, then the scalar's value.
-runLoop :: Run -> (Run -> M ()) -> Node Val -> M Val
-runLoop run check root = do
+runLoop :: Run -> Node Val -> M Val
+runLoop run root = do
   s <- eval run root
-  check run
   ws <- io (reverse <$> readIORef (writes run))
   checkOverlaps ws
   -- the writes in place first: they read the arrays as they were
@@ -451,9 +530,13 @@ eval run nd@(Node _ op) =
       if walked
         then io ((IM.! k) <$> readIORef (memo run))
         else do
-          s <- evalOp run op
-          io (modifyIORef' (memo run) (IM.insert k s))
-          pure s
+          done <- if IS.null (endless run) then pure False else endlessly run nd
+          if done
+            then io ((IM.! k) <$> readIORef (memo run))
+            else do
+              s <- evalOp run op
+              io (modifyIORef' (memo run) (IM.insert k s))
+              pure s
   where
     k = key nd
 
@@ -554,7 +637,8 @@ scalarSlots v = Slots [] (V.singleton v)
 evalOp :: Run -> Op Val -> M Slots
 evalOp run = \case
   Scalar x -> pure (Slots [] (V.singleton (Just x)))
-  Naturals -> failWith "Loop.nats: not run as a prefix"
+  -- (its slots are worked out one at a time: 'endlessly')
+  Naturals -> failWith "Loop.nats: a loop with no last slot, read as a whole"
   Expand n -> do
     s <- eval run n
     lens <- forM (V.toList (vals s)) \case

@@ -241,7 +241,12 @@ spaces env sinks = mapM_ visit sinks
     sp = spaceOf env
     go nd = case nodeOp nd of
       Scalar _ -> set nd 0
-      Naturals -> refuse
+      -- (a space under the scalar, as an expand's is)
+      Naturals -> do
+        let s = key nd + 1
+        modifyIORef' (eParent env) (IM.insert s 0)
+        modifyIORef' (eExpands env) (IM.insert s [nd])
+        set nd s
       Expand x -> do
         p <- sp x
         let s = key nd + 1
@@ -331,6 +336,8 @@ childOf env pb c deps = do
   es <- fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
   lens <- forM es \e -> case nodeOp e of
     Expand x -> lowerIn env x pb
+    -- (no last slot: a loop that only a Leave ends)
+    Naturals -> pure (L [Lit endless] (LitB True) (VWord (Just WNat)) 0)
     _ -> refuse
   let q = maximum (0 : map lRound (ls ++ lens))
   kids <- readIORef (bKids pb)
@@ -391,7 +398,9 @@ lowerIn env nd b =
 lowerNode :: Env -> Node Val -> BlockB -> IO L
 lowerNode env nd b = case nodeOp nd of
   Scalar _ -> refuse
-  Naturals -> refuse
+  Naturals -> do
+    i <- letIn env b 0 TWord Index
+    pure (L [i] (LitB True) nat 0)
   -- the node of an expand is its slots' numbers
   Expand _ -> do
     i <- letIn env b 0 TWord Index

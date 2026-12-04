@@ -12,17 +12,14 @@ module Unison.Runtime.Loop.Graph
   ( Node (..),
     Op (..),
     node,
-    naturals,
-    readsNaturals,
     children,
-    mapChildren,
     opName,
     Step (..),
     Phase (..),
   )
 where
 
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word64)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr)
@@ -36,9 +33,7 @@ data Node v = Node
 -- closures; @z@ arguments come before their function, as in the builtins.
 data Op v
   = Scalar v
-  | -- | 0, 1, 2 and on: a segment with no end. A run takes as much of it as
-    -- its @takeThrough@s leave ('Unison.Runtime.Loop.startNats'); nothing
-    -- else runs this node.
+  | -- | 0, 1, 2 and on: one segment, under the scalar, with no last slot
     Naturals
   | Expand (Node v)
   | Index (Node v)
@@ -94,31 +89,6 @@ children = \case
   Collect _ n -> [n]
   CollectBoxed n -> [n]
 
--- | The operation with each node it reads replaced, in argument order.
-mapChildren :: (Monad m) => (Node v -> m (Node v)) -> Op v -> m (Op v)
-mapChildren f = \case
-  Scalar x -> pure (Scalar x)
-  Naturals -> pure Naturals
-  Expand n -> Expand <$> f n
-  Index n -> Index <$> f n
-  Read a n -> Read a <$> f n
-  Map g n -> Map g <$> f n
-  ZipWith g a b -> ZipWith g <$> f a <*> f b
-  OrElse a b -> OrElse <$> f a <*> f b
-  Somes n -> Somes <$> f n
-  Filter g n -> Filter g <$> f n
-  TakeThrough g n -> TakeThrough g <$> f n
-  Scan z g n -> Scan z g <$> f n
-  ScanLeft z g n -> ScanLeft z g <$> f n
-  Broadcast p c -> Broadcast <$> f p <*> f c
-  Spread s t -> Spread <$> f s <*> f t
-  Reduce z g n -> Reduce z g <$> f n
-  Fold z g n -> Fold z g <$> f n
-  Write a o n -> Write a o <$> f n
-  Scatter g a i v -> Scatter g a <$> f i <*> f v
-  Collect g n -> Collect g <$> f n
-  CollectBoxed n -> CollectBoxed <$> f n
-
 opName :: Op v -> String
 opName = \case
   Scalar _ -> "Loop.scalar"
@@ -152,28 +122,6 @@ node :: Op v -> IO (Node v)
 node op = do
   i <- atomicModifyIORef' nextId \n -> (n + 1, n)
   pure (Node i op)
-
--- | Whether a 'Naturals' node has ever been made. Until one is, no graph
--- reads one, and a run needn't look for one.
-naturalsMade :: IORef Bool
-naturalsMade = unsafePerformIO (newIORef False)
-{-# NOINLINE naturalsMade #-}
-
--- | A new 'Naturals' node.
-naturals :: IO (Node v)
-naturals = writeIORef naturalsMade True >> node Naturals
-
--- | Whether the graph reads a 'Naturals' node.
-readsNaturals :: Node v -> IO Bool
-readsNaturals root = do
-  made <- readIORef naturalsMade
-  pure (made && go [root])
-  where
-    go = \case
-      [] -> False
-      nd : rest -> case nodeOp nd of
-        Naturals -> True
-        op -> go (children op ++ rest)
 
 -- | Where a run is: the generic path ('Unison.Runtime.Loop') runs in
 -- Haskell until it needs a Unison function applied, then hands the call

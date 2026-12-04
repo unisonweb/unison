@@ -841,6 +841,10 @@ backend follows. In the order they run:
    be taken in any order (the interpreter takes eight columns of equal short segments at
    a time).
 
+A loop of `endless` slots (2^62: `Loop.nats`'s segment, which has no last slot) is an
+ordinary `Nested`, which only a `Leave` ends; a program that has such a loop with no
+`Leave` is not run.
+
 The encoder then writes the program out as words: a statement its kind and parts, a
 `Piece` a call of its code, a `Leave` and a note of a store a flag of the statement, a
 note of a block a flag in the block's header. What the interpreter still decides is what

@@ -255,6 +255,7 @@ surveyIn pcap kcap scalarOf sinks = do
                 mapM_ (ki . fst) cs
                 let depth = case (nodeOp nd, map snd cs) of
                       (Scalar _, _) -> 0
+                      (Naturals, _) -> 1
                       (Expand _, d : _) -> d + 1
                       (Reduce {}, d : _) -> d - 1
                       (Fold {}, d : _) -> d - 1
@@ -274,7 +275,6 @@ surveyIn pcap kcap scalarOf sinks = do
       plain c = ((-1), Nothing) <$ ki c
       op isLength nd = case nodeOp nd of
         Scalar _ -> plain 1
-        -- (a run replaces it with a range before any walk: Unison.Runtime.Loop.startNats)
         Naturals -> plain 21
         Expand _ -> plain 2
         Index _ -> plain 3

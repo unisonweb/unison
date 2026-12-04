@@ -33,7 +33,7 @@ import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
 import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
+import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
@@ -214,8 +214,24 @@ walkWith whole scalarOf sinks =
       compiled <- fusedAvailable
       let left = prog {top = leaves (top prog)}
           prog' = if compiled then pieces left else left
+      -- (a loop with no last slot that nothing lets end, or that stores by
+      -- slot number or has a loop in it: the generic path's)
+      unless (bounded (top left)) refuse
       when (trace && compiled) (hPutStrLn stderr (what ++ ", in pieces:\n" ++ pretty prog'))
       pure prog'
+    -- whether every loop of no last slot can leave, and only appends
+    bounded = \case
+      Then' (Nested len _ body) _ rest -> (len /= Lit endless || ends body) && bounded body && bounded rest
+      Then' _ _ rest -> bounded rest
+      End' _ -> True
+    ends body = or [True | Leave _ <- stmts body] && null [() | Emit (Store _) _ _ <- stmts body] && null [() | Nested {} <- stmts body]
+    stmts = \case
+      Then' s _ rest -> s : stmts rest
+      End' _ -> []
+    hasEndless = \case
+      Then' (Nested len _ body) _ rest -> len == Lit endless || hasEndless body || hasEndless rest
+      Then' _ _ rest -> hasEndless rest
+      End' _ -> False
     wordVars prog = [v | (v, InWord) <- inputs' prog]
     arrayVars prog = [v | (v, InArray _) <- inputs' prog]
     runBy :: C.Compiled -> Program -> [MPrimArr] -> Words -> IO Eval.Output
@@ -223,6 +239,9 @@ walkWith whole scalarOf sinks =
       let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray pa (at + i) | i <- [0 .. n - 1]])
        in case mode of
             ByC -> C.exec c arrays params
+            -- (the evaluator works a whole segment out: not one with no
+            -- last slot)
+            Checked | hasEndless (top prog) -> C.exec c arrays params
             Checked -> do
               a <- try byEval
               b <- try (C.exec c arrays params)
@@ -234,6 +253,8 @@ walkWith whole scalarOf sinks =
                 (Left Refused, Left Refused) -> refuse
                 (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
                 (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
+            -- (the generic path's)
+            _ | hasEndless (top prog) -> refuse
             _ -> byEval
 
 -- | Whether two runs gave the same words.

@@ -1446,24 +1446,40 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     Float, so that its select between the old and the new stays in the Float registers:
     a sum through a cut that never comes went from 3,200 ps to 1,430.
   - *A loop with no length up front.* `Loop.nats : Loop (Nest Scalar) Nat` is 0, 1, 2 and
-    on (the design defines when a loop over it is *cut*, and a run as the run with
-    `Loop.range n` in its place for an `n` at which every result's loop is cut).
-    `Loop.unfold` is derived: a `scanLeft` of the state over `Loop.nats`, cut at the
-    step function's first `None`. Nothing below the run knows of it: `startNats`
-    (`Loop.hs`) checks the graph (`natsNeeds`: which `takeThrough`s must have had a slot
-    pass for each result's loop to be cut; a graph that couldn't end fails here), then
-    runs copies of the graph with a range of 256, 1,024 and on by fours for the
-    `Naturals` node, through the same driver as any run (the IR's walks where they
-    apply). Each copy has one more result per `takeThrough` of the space, a
-    `collectBoxed` of the slot that passed its test (so the test runs twice on the kept
-    slots), computed in the same pass as the others; the run's check, made after every
-    node and before any write, reads them and starts over with a longer range if a
-    result's loop isn't cut yet. A prefix can run slots after the cut (the generic path
-    runs every slot of a node; the IR ends a segment by batches), and one of them can
-    fail: when a prefix fails, lengths between it and the longest that was too short are
-    tried by halving, and the failure is raised only if none ends the loop. Sum of the
-    squares from an unfold, 4 million: 33 ns an element with the JIT off and 4 with it
-    on (a recursive function: 38 and 1).
+    on: one segment with no last slot. In the design a segment has a length or none, and
+    says whether it has *ended* by a slot (every slot from it on is a gap): a segment of
+    a length at its length, one with none where a `takeThrough` cut it, carried through
+    the other operations as their gaps are. What consumes a segment with no last slot
+    reads the slots before its end, and never finishes if it has none. `Loop.unfold` is
+    derived: a `scanLeft` of the state over `Loop.nats`, cut at the step function's first
+    `None`. The reference implementation has both, and the transcript runs them beside
+    the runtime.
+    - *In the IR* nothing is new: `Loop.nats` is a `Nested` of 2^62 slots (`endless`),
+      more than a run could take, and what ends it is the `Leave` that `leaves` makes of
+      its `takeThrough`'s `Cut`. A program whose loop of that length has no `Leave`, or
+      stores by slot number, or has a loop in it, is refused. The interpreter takes such
+      a segment in batches that grow from 128 slots to 4,096, so a short unfold is cheap,
+      and leaves at the end of the batch in which the cut came. A reduce doesn't leave
+      (its starting value is at the slots after a cut), and a read of an array at the
+      slots' numbers has its bounds checked for the whole loop, which fails; the generic
+      path runs both. The evaluator of the IR works whole segments out, so `check` mode
+      doesn't compare these programs.
+    - *On the generic path* (`endlessly`, `slot` in `Loop.hs`) the nodes over the space
+      are worked out a slot at a time, each when a result that hasn't ended asks for it,
+      with whether it has ended by the slot. So nothing after an end is run: a
+      `takeThrough` that a slot has passed doesn't ask for its loop again, and a search
+      of an array reads nothing after what it finds. The slots are worked out until
+      every result's loop has ended; each result is then computed as it would be from a
+      segment of that length.
+    - *What can't end.* Whether a cut's test ever passes can't be known, and such a run
+      just goes on. Where no `takeThrough` is upstream of what a result reads (`Loop.nats`
+      itself, `Loop.index`, an `orElse` with a loop that isn't cut), the run fails
+      instead, as it does for `into` and for a space expanded from the slots.
+    - Sum of the squares from an unfold, 4 million: 22 ns an element with the JIT off, 1
+      with it on (a recursive function: 37 and 2); 1,600 on the generic path, which keeps
+      a map of the slot's values (a range is 390 there).
+    - (First built, the same day, as a retry: the graph run with a range of 256, 1,024
+      and on in place of `Loop.nats` until every result's loop was cut. Replaced.)
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
   by a function with no kernel (refused: the generic path runs them); the random generator
   extended to depth 4; the full transcript suite, which will also need
@@ -1481,8 +1497,12 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     extra field of the IR's read. Open: what a narrowing write does with a value that
     doesn't fit (as the single-element writes do), signed and 32-bit float reads, and
     whether `Bytes` is read directly.
-  - *A loop with no length under each slot of another* (an unfold per row). `Loop.nats`
-    (above) is one segment under the scalar.
+  - *A loop with no length under each slot of another* (an unfold per row), and a space
+    expanded from the slots of `Loop.nats`. The reference implementation has the second;
+    the runtime fails on it.
+  - *A read of an array along `Loop.nats` in the IR:* its bounds are checked for the
+    whole loop, so the program is abandoned for the generic path. A check of the batch
+    would keep it.
 - **The backends decide nothing** (2026-12-04; [loop-ir.md](loop-ir.md) 9.5). What was
   decided where a program was encoded for the interpreter, and by the interpreter when it
   loaded one, is now four rewrites that write what they find into the program as
