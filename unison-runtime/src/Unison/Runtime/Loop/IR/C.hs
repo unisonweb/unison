@@ -6,9 +6,12 @@
 -- 7): a program as the words that the interpreter in cbits/numeric/plan.c
 -- reads, and runs of it.
 --
--- The translation is one case for each construct and decides nothing: a
--- variable becomes a slot of its block, an atom two words, a statement
--- its kind, its length and its parts in order.
+-- A variable becomes a slot of its block, an atom two words, a statement
+-- its kind, its length and its parts in order. One thing is decided here:
+-- where compiled code is available, which statements of a block it takes
+-- ("Unison.Runtime.Loop.IR.Kernel": runs of 'Let's as kernels, a total and
+-- the statements only it reads as a stage); the interpreter then calls
+-- the code in their place.
 --
 -- A program is compiled once and run many times: a run gives it its
 -- parameters (the run's words) and its arrays.
@@ -526,7 +529,7 @@ block enc num outer outerTys blk = do
             -- two of them: the enclosing block's variables one value
             -- each (a batch that is one piece of one segment), or
             -- anything a column
-            make single = kernel (\v -> Map.findWithDefault TWord v ts) lets outs single Nothing
+            make single = kernel (\v -> Map.findWithDefault TWord v ts) lets outs single
             kn = make []
             kn1 = make imported
             asLets = concat <$> mapM (\(t, e, v) -> stmt (Let t e) [v]) lets

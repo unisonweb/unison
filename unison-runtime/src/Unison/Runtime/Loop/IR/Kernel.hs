@@ -1,15 +1,20 @@
 -- | The LLVM backend of the one IR (docs/design/numerics/loop-ir.md,
--- section 8): consecutive 'Let's of a block that only compute become one
--- function over the block's batch of slots, eight slots at a time, every
--- variable between them in a register. The interpreter
--- (cbits/numeric/plan.c) calls it in place of those statements; the rest
--- of a program (its loops, totals, stores) it runs as before.
+-- section 8), in two kinds of function that the interpreter
+-- (cbits/numeric/plan.c) calls in place of the statements they are:
 --
--- The translation is one case for each construct and decides nothing: a
--- variable is a vector of eight words (a Boolean: of eight bits) in the
--- loop over whole vectors and a word (a bit) in the loop over what is
--- left; an expression is the instruction of the same meaning; a planned
--- function is its plan's own functions
+-- * a 'kernel': consecutive 'Let's of a block that only compute, over the
+--   block's batch of slots, eight slots at a time, every variable between
+--   them in a register;
+-- * a 'stage': a total (a fold, a reduce, a scan) with the statements
+--   that only it reads, over each segment of the batch in turn.
+--
+-- The rest of a program (its loops, its stores into buffers) the
+-- interpreter runs as before. Which statements go into which function is
+-- decided where a program is encoded ("Unison.Runtime.Loop.IR.C"); the
+-- translation here is one case for each construct: a variable is a vector
+-- of eight words (a Boolean: of eight bits) where eight slots go at once
+-- and a word (a bit) where one does; an expression is the instruction of
+-- the same meaning; a planned function is its plan's own functions
 -- ('Unison.Runtime.PrimArray.Lambda.planIR').
 module Unison.Runtime.Loop.IR.Kernel
   ( Kernel (..),
@@ -82,14 +87,8 @@ kernelable = \case
 -- from outside, the ones that are read after them, and the ones it reads
 -- that are one value for every slot (not a column: the loop reads them
 -- once).
---
--- With a reduce (the variable it reduces, its function of one word, the
--- numbers the function captured): the function also does the reduce's
--- rounds (numeric.md: 16 vectors in a tree, into the eight accumulators
--- at @acc@) over the whole rounds of the batch, and gives the variable's
--- column only for the slots after them.
-kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Maybe (V, Lam, [Atom V]) -> Kernel
-kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) []
+kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Kernel
+kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) []
   where
     one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
@@ -97,13 +96,12 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
       foldl
         (\acc v -> if v `elem` map fst acc || v `elem` defined then acc else acc ++ [(v, tyOf v)])
         []
-        ([v | (_, e, _) <- lets, Var v <- expAtoms e] ++ [v | Just (_, _, caps) <- [red], Var v <- caps])
+        [v | (_, e, _) <- lets, Var v <- expAtoms e]
     outIxs = [j | (j, (_, _, v)) <- zip [0 :: Int ..] lets, v `elem` outs]
     infos = [(j, lamInfo lam) | (j, (_, Apply lam _, _)) <- zip [0 :: Int ..] lets]
     -- where each plan's numbers start among the kernel's
     starts = zip (map fst infos) (scanl (+) 0 [length (piNums i) | (_, i) <- infos])
-    consts0 = concat [piNums i | (_, i) <- infos]
-    consts = consts0 ++ concat [piNums (lamInfo rl) | Just (_, rl, _) <- [red]]
+    consts = concat [piNums i | (_, i) <- infos]
     tyCode t = if t == TBool then 1 else 0
     -- the key: what the code depends on
     key =
@@ -113,9 +111,6 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
         ++ concat [tyCode t : expKey e | (t, e, _) <- lets]
         ++ [fromIntegral (length outIxs)]
         ++ map fromIntegral outIxs
-        ++ case red of
-          Nothing -> [0]
-          Just (x, rl, caps) -> [1, maybe (-1) fromIntegral (elemIndex x defined)] ++ piKey (lamInfo rl) ++ [fromIntegral (length caps)] ++ concatMap atomKey caps
     atomKey = \case
       Var v
         | Just i <- elemIndex v (map fst ins) -> [0, fromIntegral i]
@@ -141,10 +136,9 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
     -- single slots)
     text sym =
       T.pack . unlines $
-        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- infos] ++ [fst (planIR (piPlan (lamInfo rl)) "x") | Just (_, rl, _) <- [red]]))
+        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat [fst (planIR (piPlan i) "x") | (_, i) <- infos])
           ++ concat [snd (planIR (piPlan i) (fn j)) | (j, i) <- infos]
-          ++ concat [snd (planIR (piPlan (lamInfo rl)) (sym ++ "_red")) | Just (_, rl, _) <- [red]]
-          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %acc) {", "entry:"]
+          ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k) {", "entry:"]
           ++ concat
             [ [ "  %inp" ++ si ++ " = getelementptr ptr, ptr %ins, i64 " ++ si,
                 "  %in" ++ si ++ " = load ptr, ptr %inp" ++ si,
@@ -181,11 +175,10 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
               one i,
               let si = show i
             ]
-          ++ rounds
           ++ [ "  %nv = lshr i64 %T, 3",
                "  br label %vhead",
                "vhead:",
-               "  %i = phi i64 [ " ++ (if null rounds then "0, %entry" else "%vstart, %rdone") ++ " ], [ %i1, %vlatch ]",
+               "  %i = phi i64 [ 0, %entry ], [ %i1, %vlatch ]",
                "  %vc = icmp ult i64 %i, %nv",
                "  br i1 %vc, label %vbody, label %thead0",
                "vbody:"
@@ -296,63 +289,6 @@ kernel tyOf lets outs single red = Kernel ins [(v, t) | (t, _, v) <- lets, v `el
               not (one i),
               let si = show i ++ sfx
             ]
-        -- the reduce's rounds: 16 vectors of the reduced variable, their
-        -- tree, and that into the accumulators
-        rounds = case red of
-          Just (xv, rl, caps)
-            | Just jx <- elemIndex xv defined ->
-                let np = piPlan (lamInfo rl)
-                    rt = "{ " ++ v8 ++ ", i1 }"
-                    comb name x y =
-                      [ "  %" ++ name ++ "c = call " ++ rt ++ " @" ++ sym ++ "_red_vbody(" ++ intercalate ", " [v8 ++ " " ++ q | q <- planFit np "zeroinitializer" (map (atom True "") caps ++ [x, y])] ++ ", ptr %kred)",
-                        "  %" ++ name ++ "f = extractvalue " ++ rt ++ " %" ++ name ++ "c, 1",
-                        "  br i1 %" ++ name ++ "f, label %fail, label %" ++ name ++ "ok",
-                        name ++ "ok:",
-                        "  %" ++ name ++ " = extractvalue " ++ rt ++ " %" ++ name ++ "c, 0"
-                      ]
-                    val u = "%v" ++ show jx ++ "r" ++ show (u :: Int)
-                    -- each vector as it is worked out joins the tree (two
-                    -- of a height make one of the next), so that few are
-                    -- held at once
-                    step (stack, n, ls) u =
-                      let body =
-                            ["  %ri" ++ show u ++ " = add i64 %rb, " ++ show u]
-                              ++ vload ("r" ++ show u) ("%ri" ++ show u)
-                              ++ concat [stmt True ("r" ++ show u) j t e | (j, (t, e, _)) <- zip [0 :: Int ..] lets]
-                          join cur cnt st m acc
-                            | even cnt, top : rest <- st =
-                                let name = "rt" ++ show (m :: Int)
-                                 in join ("%" ++ name) (cnt `div` 2) rest (m + 1) (acc ++ comb name top cur)
-                            | otherwise = (cur : st, m, acc)
-                          (stack', n', joined) = join (val u) (u + 1) stack n []
-                       in (stack', n', ls ++ body ++ joined)
-                    (final, _, treeLines) = foldl step ([], 0 :: Int, []) [0 .. 15 :: Int]
-                    root = case final of
-                      [r] -> r
-                      _ -> "poison"
-                 in [ "  %kred = getelementptr i64, ptr %k, i64 " ++ show (length consts0),
-                      "  %nr = lshr i64 %T, 7",
-                      "  %acc0 = load " ++ v8 ++ ", ptr %acc, align 8",
-                      "  br label %rhead",
-                      "rhead:",
-                      "  %r = phi i64 [ 0, %entry ], [ %r1, %rlatch ]",
-                      "  %ra = phi " ++ v8 ++ " [ %acc0, %entry ], [ %ran, %rlatch ]",
-                      "  %rc = icmp ult i64 %r, %nr",
-                      "  br i1 %rc, label %rbody, label %rdone",
-                      "rbody:",
-                      "  %rb = shl i64 %r, 4"
-                    ]
-                      ++ treeLines
-                      ++ comb "ran" "%ra" root
-                      ++ [ "  br label %rlatch",
-                           "rlatch:",
-                           "  %r1 = add i64 %r, 1",
-                           "  br label %rhead",
-                           "rdone:",
-                           "  store " ++ v8 ++ " %ra, ptr %acc, align 8",
-                           "  %vstart = shl i64 %nr, 4"
-                         ]
-          _ -> []
         -- an atom's name: in the loop over vectors (names end in sfx), or
         -- over single slots
         atom vec sfx = \case

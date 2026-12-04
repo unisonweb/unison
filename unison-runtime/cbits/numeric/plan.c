@@ -2322,9 +2322,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       outs[o] = ir_data(b, s);
       b->isk[s] = 0;
     }
-    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *) =
-        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *))(intptr_t)st[one ? 2 : 3];
-    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4], NULL) ? -1 : 1;
+    int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *) =
+        (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *))(intptr_t)st[one ? 2 : 3];
+    return f(T, ins, strides, outs, (const uint64_t *)(intptr_t)st[4]) ? -1 : 1;
   }
   case IR_NATIVE: {
     // [op, len, the function, its numbers, its state, the state's words,

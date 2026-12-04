@@ -27,10 +27,13 @@ construct, speed from rewrites), but these details changed while building it:
   every run of the same shape.
 - *Orders* (9.2). There is no `Order` field yet. Reduce is always in the order of
   numeric.md and fold always left to right.
-- *The LLVM backend* (8). It does not yet compile a whole program. It compiles each run of
-  consecutive `Let`s that only compute into one function (in the code: a *kernel*), which
-  the C interpreter calls for a batch, and which also does the rounds of a one-word
-  reduce that its block ends in. The table in section 8 is still the target.
+- *The LLVM backend* (8). It does not compile a whole program. It compiles the statements
+  of a block into functions that the C interpreter calls for a batch: a run of `Let`s
+  that only compute (in the code: a *kernel*), and a total together with the statements
+  that only it reads (a *stage*), which handles every piece of every segment of the batch
+  in numeric.md's orders. The interpreter still makes the batches and stores into
+  buffers. Which statements go into which function is decided where a program is encoded
+  for the interpreter, not by a rewrite of the IR as this document has it.
 - *Extra expressions.* `LoadRun arr base` (the element at `base` plus the slot's number,
   for a run whose bounds were checked once outside the loop) and `Add`, both produced by
   rewrites; `Select`, `Eq`, `Lt`, `ToWord`, `Truthy`, `And`, `Or`, `Not` for what the

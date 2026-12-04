@@ -1323,77 +1323,129 @@ until it is decided (2026-12-03).
 **Being built** (branch `numerics-loop-ir`, from 2026-12-03 night). `UNISON_LOOP_IR` turns
 it on: `c` runs programs with the C interpreter, `eval` with the reference evaluator, and
 `check` with both, failing if they differ. Without the variable the old engines run, and
-they are all still in the tree. State as of 2026-12-04:
+they are all still in the tree. State as of 2026-12-04, evening:
 
 - **What exists.** The IR as an ABT (`Loop/IR.hs`). The lowering, one rule per operation,
   at any depth (`IR/Lower.hs`). The evaluator (`IR/Eval.hs`). The C backend: an interpreter
   in `plan.c` with one case per construct, which `IR/C.hs` encodes programs for. The
-  rewrites (`IR/Rewrite.hs`). The LLVM backend so far (`IR/Kernel.hs`): see below.
+  rewrites (`IR/Rewrite.hs`). The LLVM backend (`IR/Kernel.hs`): see below.
 - **Programs are kept by shape** (`IR/Survey.hs`, `IR/Walk.hs`). Each run walks its graph
   once and splits it into a *shape* (the operations, how they are joined, the code of each
   function, the kinds of the arrays) and *values* (scalars, captured numbers, offsets, the
   arrays). The program is lowered, rewritten and encoded once per shape and takes the
   values as parameters. A run whose whole graph is one result skips the old driver.
-- **Rewrites in place:** consecutive reads become a run with one bounds check outside the
-  loop; values and checks that don't vary in a loop move out of it; a check of a bound
+- **Rewrites in place:** consecutive reads become a *run* (`LoadRun`) with one bounds
+  check outside the loop, also when the index is the slot's number plus any function of
+  the enclosing block's values (`a[row * w + t]`: the function moves to the enclosing
+  block); values and checks that don't vary in a loop move out of it; a check of a bound
   that slides with the slot is made once for the last slot; a loop of a small constant
-  length is unrolled; a one-slot loop that only stores becomes an append; a reduce's absent
-  slots become a `Select` of its starting value; a store goes into the destination array
-  itself when nothing can abandon the run after its first loop; a buffer that would only
-  hold copies of array slices is replaced by the slices (scatters read them in place).
-- **The LLVM backend is partial, by design of this first step.** With the JIT on, the
-  consecutive `Let`s of a block that only compute are compiled into one function over the
-  batch, eight slots at a time (a *kernel*), which the interpreter calls in place of those
-  statements. When the block ends in a reduce of one word of a value the kernel computes,
-  the kernel also does the reduce's rounds, in registers. Loops, the other totals (fold,
-  scan, reduces of tuples) and stores are still the interpreter's.
-- **Correctness.** `numeric-loops` and `numeric-arrays` give their committed output in all
-  three modes with the JIT off, and in `check` mode with `UNISON_JIT=eager` and `on` (so
-  the kernels agree with the evaluator). A depth-3 probe and totals used in their own
-  loops agree with the slow path. The full transcript suite has not been run.
-- **Speed.** `transcripts-manual/numeric-benchmarks.md`, picoseconds an element, old engines
-  then the IR, and their ratio (below 1: the IR is faster).
+  length is unrolled (where loops are compiled: only if its runs stay runs, or are the
+  same elements for every enclosing slot); a one-slot loop that only stores becomes an
+  append; a reduce's absent slots become a `Select` of its starting value; a store goes
+  into the destination array itself when nothing can abandon the run after its first
+  loop; a buffer that would only hold copies of array slices is replaced by the slices.
+- **The interpreter** runs a block over a *batch*: up to 4,096 consecutive slots, which
+  are the segments (or pieces of segments) of some of the enclosing batch's slots. Three
+  things added since the first version:
+  - *A block that keeps no column takes a segment whole.* If every variable of a block is
+    the enclosing block's, a run of an array, or written straight to an array or to the
+    enclosing block, a batch that is one piece of one segment needs no memory of its own,
+    so it is as long as the segment (up to 2^20 slots). A plain map, zip, scan, fold or
+    reduce of arrays is then one call of its kernel, as in the old engines.
+  - *An enclosing block's value is copied to the inner batch's slots only when a statement
+    reads it there.* (That copy was 88% of a row-wise reduce.)
+  - *Folds keep their values in registers* (`fp_eval`): each word of the accumulator alone
+    where the words don't read each other, and by the old serial loops (`serial_core`)
+    where the function is one of theirs (the accumulator and one value under an operation;
+    the accumulator times a number, plus a value; the one of two that a comparison picks).
+- **The LLVM backend** compiles two kinds of function, which the interpreter calls in
+  place of the statements they are; the interpreter still makes the batches and does the
+  stores into buffers (`into` a buffer, `collect`, `scatterWith`).
+  - A *kernel*: a run of `Let`s that only compute, over the whole batch, eight slots at a
+    time. Delayed statements are grouped so that a block makes as few kernels as it can.
+  - A *stage*: a total (fold, scanLeft, reduce, scan, of any number of words) together with
+    the statements only it reads, which can be `Let`s, the slot's number, reads of arrays
+    of words (runs and reads at computed places) and checks. One function handles every
+    piece of every segment of the batch, in numeric.md's orders, with everything between
+    in registers. Where eight consecutive whole segments have one length, a fold (and a
+    reduce that reads at computed places) takes them together, a lane for each segment:
+    a fold's eight chains of steps then run side by side, and a read whose places are next
+    to each other across the segments (a matrix's columns) is one load.
+- **Correctness.** `numeric-loops` and `numeric-arrays` give their committed output in
+  `check` mode with the JIT `off`, `on` and `eager` (so the interpreter and the compiled
+  code agree with the evaluator), and in `c` mode. A probe of totals at lengths around
+  every boundary of the orders (0, 5, 7, 8, 9, 127, 128, 129, 300, 4,096, 4,500), of rows
+  of 5, 8, 13, 100 and 300, and of matrix products of ten shapes agrees with the slow
+  path. The full transcript suite has not been run.
+- **Speed: `transcripts-manual/numeric-benchmarks.md`.** Picoseconds an element, old
+  engines then the IR, and their ratio (below 1: the IR is faster).
 
-  JIT off, 100,000 elements: reduce 56 / 72 (1.29); generic reduce 90 / 73; fold 637 /
-  494; dot product 327 / 241; maps 213-852 / 169-642 (0.75-0.8); `if` map 1,745 / 1,640;
-  in-place map 508 / 248; zips 298-422 / 229-333; scan 193 / 208 (1.08); generic scan
-  7,530 / 213; filters 1,483-1,504 / 1,523-1,527 (1.01-1.03); filter-map-reduce 1,856 /
-  1,889 (1.02); convolve 2,124 / 882; windows summed 13,354 / 1,584; sliding mean 2,594 /
-  986; scatter 445 / 447; histogram 1,961 / 1,634.
+  JIT on, 100,000 elements: reduce 57 / 64 (1.12); generic reduce 74 / 63; fold 569 / 453;
+  dot product 141 / 126; maps 122-136 / 123-135 (0.98-1.02); `Nat.mod` map 619 / 441;
+  zips 180-182 / 184-193 (1.02-1.06); scan 196 / 177; generic scan 395 / 176; filter into
+  an array 297 / 382 (1.29); filter collected 314 / 375 (1.19); filter-map-reduce 129 /
+  115; convolve 284 / 222; windows summed 2,311 / 305; sliding mean 698 / 219; scatter
+  447 / 460; histogram 1,077 / 1,111.
 
-  JIT off, 1,000 elements: every row is 0.1-0.7 of the old time except three, which the
-  old short way handles without building anything: reduce 379 / 726 (1.92), scan 597 / 983
-  (1.65), scatter 911 / 1,429 (1.57). That is 0.35-0.5 microseconds a run.
+  JIT off, 100,000 elements: reduce 56 / 67 (1.20); generic reduce 90 / 68; fold 637 /
+  486; dot product 327 / 246; maps 213-852 / 159-636 (0.71-0.81); `if` map 1,745 / 1,641;
+  in-place map 508 / 239; zips 298-422 / 215-312; scan 193 / 200 (1.04); generic scan
+  7,530 / 197; filters 1,483-1,504 / 1,515 (1.01-1.02); filter-map-reduce 1,856 / 1,883;
+  convolve 2,124 / 878; windows summed 13,354 / 1,591; sliding mean 2,594 / 1,007;
+  scatter 445 / 454; histogram 1,961 / 1,636.
 
-  JIT on, 100,000 elements: reduce 57 / 75 (1.3); dot product 141 / 132; maps 122-126 /
-  152-160 (1.2-1.3); in-place map 136 / 141; `Nat.mod` map 619 / 444; zips 180-182 /
-  219-227 (1.2); scan 196 / 203; filter into an array 297 / 356 (1.2); filter collected
-  314 / 356 (1.13); filter-map-reduce 129 / 126; convolve 284 / 272; windows summed 2,311 /
-  317; sliding mean 698 / 264; scatter 447 / 452; histogram 1,077 / 1,130 (1.05). At 1,000
-  elements the same three rows as above are 1.58-1.85; the rest are 0.22-1.17.
+  1,000 elements, both modes: every row is 0.08-1.15 of the old time except three, which
+  the old short way handles without building anything: reduce 1.80-1.97, scan 1.58-1.69,
+  scatter 1.60. That is 0.3-0.5 microseconds a run.
+- **Speed: `transcripts-manual/numeric-benchmarks-totals.md`** (new: folds, reductions
+  and scans by a lambda, of one word and of tuples; totals within rows; a matrix product).
+  At 100,000 elements:
+
+  JIT on: folds by a lambda 504-1,310 / 87-1,147 (0.17-0.88); reduces by a lambda and of
+  tuples 83-176 / 64-122 (0.69-0.77); scan by a lambda 484 / 257; scanLeft 728-1,447 /
+  449-1,177; row sums of 100: 83 / 104 (1.25); row sums of 8: 316 / 472 (1.49); row folds
+  of 8 and of 100: 367, 181 / 676, 374 (1.84, 2.07); matrix product 113 / 563 (4.98).
+
+  JIT off: folds by a lambda 1,363-8,212 / 1,202-4,875 (0.59-0.88), except a fold of a
+  count and a sum together, 641 / 1,029 (1.61); reduces and scans by a lambda 0.81-0.92;
+  row sums and folds 2,180-2,554 / 664-1,707 (0.30-0.74); matrix product 2,746 / 2,590.
 - **Not at parity yet, and why.**
-  1. *Plain maps and zips into another array, JIT on* (1.2-1.3, about 30 ps an element).
-     The in-place map is at parity and the kernel's code is the old loop's, so it is not
-     the arithmetic. Not yet explained; the next thing to measure is how the destination's
-     memory is written.
-  2. *Filters, JIT on* (1.13-1.2): the predicate is compiled, but the kept values are
+  1. *The fixed cost of a small run* (reduce, scan, scatter of plain arrays at 1,000
+     elements): the old short way adds 80-210 ns to building the graph (247 ns), the IR
+     410-680 ns. About 140 ns is the survey of the graph, about 100 ns the interpreter's
+     start and its handful of statements, the rest spread over the run's bookkeeping. A
+     rewrite of the survey's scratch did not change it; nothing single dominates.
+  2. *The matrix product, JIT on* (5.0), and *row folds* (1.8-2.1). The old engine reads
+     `b[t * m + j]` with one load for eight `j`; the stage works the eight places out as a
+     vector first, and a multiply of eight 64-bit lanes has no instruction on arm64. What
+     is missing is a run with a step (`a[base + t * step]`, both fixed for the segment),
+     as a rewrite like the one for `base + t`, so that the places are a word's arithmetic.
+  3. *Row sums of 8, JIT on* (1.49): the interpreter makes a segment's four words for
+     each row, and the stage's work for each segment is not nothing.
+  4. *Filters, JIT on* (1.19-1.29): the predicate is compiled, but the kept values are
      copied by the interpreter's append, which reads the predicate's bits back.
-  3. *Reduce of a plain array, both modes* (1.3): the interpreter hands the reduce 4,096
-     slots at a time (about 45 ns a batch); the old kernel takes the array whole.
-  4. *The fixed cost of a small run* (reduce, scan, scatter of plain arrays): 0.6-0.7
-     microseconds against 0.3. A profile puts it in the survey (about 80 ns), the
-     interpreter's start-up (about 75 ns) and allocation in the run's bookkeeping.
-- **Not done:** the rest of the LLVM backend (loops, totals and stores as compiled code);
-  scatters by a function with no kernel (they are refused, and the slow path runs them);
-  more than one result in a program; the random generator extended to depth 4; the full
-  transcript suite; deleting the old engines (`Blocks`, `Fuse`, `Nest`, `Across`, `Fast`,
-  `Shape`: about 7,600 lines of Haskell, against the IR's 3,600 and about 1,000 lines of
-  C for its interpreter), which waits on parity.
+  5. *Reduce of a plain array* (1.12-1.20): with the JIT off the plan's reduce loop is
+     slower than the old dedicated kernel.
+  6. *A fold of a count and a sum together, JIT off* (1.61): the old engine recognizes
+     counts and sums and runs them as vectors.
+- **Not done:** stores into buffers and the loop over batches as compiled code; scatters
+  by a function with no kernel (they are refused, and the slow path runs them); more than
+  one result in a program; the random generator extended to depth 4; the full transcript
+  suite; making the IR the default and deleting the old engines (`Blocks`, `Fuse`, `Nest`,
+  `Across`, `Fast`, `Shape`: about 7,600 lines of Haskell). The IR is now about 4,600
+  lines of Haskell (1,200 of them the LLVM backend) and about 1,500 lines of C; it still
+  uses a few helpers of `Blocks` and `Fuse` that would move over, and `serial_core`.
+- **Where it is less clean than the design.** Which statements go into a kernel or a
+  stage is decided where a program is encoded for the interpreter (`IR/C.hs`), and the
+  interpreter decides for itself that a block keeps no column and that a store can go
+  straight to its array. The design has every such decision as a rewrite of the IR, with
+  the backends mechanical. Making kernels, stages and direct stores constructs of the IR
+  that a rewrite introduces is the next piece of cleanup.
 - **Decisions made on the way** (each differs from [loop-ir.md](loop-ir.md), which lists
   them at its top): an expression applies a planned lambda's plan rather than a primitive;
   a failed check abandons the run and the slow path redoes it; `into` stores at a slot's
   place and `collect` appends; types are a word or a Boolean; the LLVM backend compiles
-  runs of `Let`s first rather than whole programs.
+  the statements of a block rather than whole programs, and the interpreter drives it.
 
 ## Testing summary
 
