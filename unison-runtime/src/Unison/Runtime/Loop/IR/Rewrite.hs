@@ -10,6 +10,8 @@ module Unison.Runtime.Loop.IR.Rewrite
   ( rewrite,
     abandons,
     directStore,
+    readsArrays,
+    storeLoops,
     slices,
   )
 where
@@ -578,6 +580,32 @@ abandons = go False
     checked t = any (planFails . lamPlan) (combine t)
 
 -- * Stores into the array itself
+
+-- | Whether the program reads one of the arrays' elements.
+readsArrays :: [V] -> Block -> Bool
+readsArrays arrs = go
+  where
+    go = \case
+      Then' s _ rest -> hit s || go rest
+      End' _ -> False
+    hit = \case
+      Let _ (Load a _) -> a `elem` arrs
+      Let _ (LoadRun a _) -> a `elem` arrs
+      Let _ (LoadStep a _ _) -> a `elem` arrs
+      Nested _ _ body -> go body
+      _ -> False
+
+-- | How many loops of the program's own block store into an array itself.
+storeLoops :: Block -> Int
+storeLoops = \case
+  Then' (Nested _ _ body) _ rest -> (if stores body then 1 else 0) + storeLoops rest
+  Then' _ _ rest -> storeLoops rest
+  End' _ -> 0
+  where
+    stores = \case
+      Then' (Emit (StoreAt {}) _ _) _ _ -> True
+      Then' _ _ rest -> stores rest
+      End' _ -> False
 
 -- | A store to a buffer, in a loop of the program's own block, becomes a
 -- store into the array itself (from the given offset), if the program

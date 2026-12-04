@@ -27,7 +27,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Exception (Exception, throwIO, try)
-import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM)
+import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM, zipWithM_)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Cont (ContT (..))
 import Data.IORef
@@ -326,11 +326,32 @@ loopTrace = unsafePerformIO (isJust <$> lookupEnv "UNISON_LOOP_TRACE")
 walkFor' :: Run -> Node Val -> M Bool
 walkFor' run sink = do
   mapM_ (eval run) (scalarInputs run sink)
+  others <- together run sink
+  mapM_ (mapM_ (eval run) . scalarInputs run) others
   done0 <- io (readIORef (memo run))
   let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
-  io (IR.walk lookup0 [sink]) >>= \case
-    Just [r] -> True <$ record run sink r
-    _ -> pure False
+      walk batch =
+        io (IR.walk lookup0 batch) >>= \case
+          Just rs | length rs == length batch -> True <$ zipWithM_ (record run) batch rs
+          _ -> pure False
+  if null others
+    then walk [sink]
+    else walk (sink : others) >>= \ok -> if ok then pure True else walk [sink]
+
+-- | The other results of the run that are computed with the given one,
+-- in one pass: those not computed yet that read a loop it reads, and
+-- whose scalars need no result that isn't computed yet.
+together :: Run -> Node Val -> M [Node Val]
+together run sink
+  | length (sinks run) < 2 = pure []
+  | otherwise = do
+      done <- io (readIORef (memo run))
+      let pending = [s | s <- sinks run, not (IM.member (key s) done)]
+          waits = IS.fromList (map key pending)
+          loopsOf s = IS.fromList [key n | n <- concatMap graph (children (nodeOp s)), depths run IM.! key n >= 1]
+          mine = loopsOf sink
+          free i = IM.member (key i) done || not (any (\n -> IS.member (key n) waits) (graph i))
+      pure [s | s <- pending, key s /= key sink, not (IS.disjoint mine (loopsOf s)), all free (scalarInputs run s)]
 
 -- | A walk's result, as the node's slots.
 record :: Run -> Node Val -> Values.Result -> M ()

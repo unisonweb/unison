@@ -19,7 +19,7 @@ module Unison.Runtime.Loop.IR.Walk
 where
 
 import Control.Exception (try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
@@ -37,7 +37,7 @@ import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), V, pretty)
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
-import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, rewrite, slices)
+import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, readsArrays, rewrite, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, paramList, survey)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -76,7 +76,7 @@ trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_
 -- loop's length), and where each result is.
 data Entry
   = Refuses
-  | Entry C.Compiled Program (Maybe (C.Compiled, Atom V)) [SinkOut] [(V, [(Int, Int)], Int)]
+  | Entry C.Compiled Program (Maybe (C.Compiled, [Atom V])) [SinkOut] [(V, [(Int, Int)], Int)]
 
 kept :: IORef (IM.IntMap [(Key, Entry)])
 kept = unsafePerformIO (newIORef IM.empty)
@@ -142,14 +142,15 @@ walkWith whole scalarOf sinks =
             -- started, into the array itself: begun now (what could
             -- abandon it comes before the loop), finished when the run's
             -- writes are (every read of the run before it)
-            Just (c, len) | mode == ByC ->
+            Just (c, lens) | mode == ByC ->
               C.begin c arrays params >>= \case
                 Just rest -> do
-                  let n = case len of
+                  let n = \case
                         Lit w -> w
                         Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) (paramList sv)))
                         LitB _ -> 0
-                  pure [RWrite n (() <$ rest arrays)]
+                  -- (the first write is the program's loop, with the others' stores)
+                  pure [RWrite (n len) (if i == (0 :: Int) then () <$ rest arrays else pure ()) | (i, len) <- zip [0 ..] lens]
                 Nothing -> stagedRun
             _ -> stagedRun
     -- (a result the one IR takes: "Unison.Runtime.Loop"'s rule)
@@ -168,21 +169,27 @@ walkWith whole scalarOf sinks =
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
-      direct <- case (sinks, outs', sts) of
-        ([Node _ (Write {})], [OutStore buf _], [(buf', off, arr)])
-          | rewriting,
-            buf == buf',
-            not (abandons blk1),
-            Just (InArray kind) <- lookup arr (inputs' prog1),
-            kind /= Bits ->
-              directStore buf arr off blk1 >>= \case
-                Just (blk, len) -> do
-                  let prog' = Program [i | i@(u, _) <- inputs' prog1, u /= buf] blk
-                  when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
-                  c <- C.compile prog'
-                  pure (Just (c, len))
-                Nothing -> pure Nothing
-        _ -> pure Nothing
+      -- every result a write, into arrays of words: each store into its
+      -- array itself. More than one: all in one loop (so that every check
+      -- comes before anything is written), of arrays the program doesn't
+      -- read
+      let allWrites = not (null sinks) && and [case (nodeOp sk, so) of (Write {}, OutStore _ _) -> True; _ -> False | (sk, so) <- zip sinks outs'] && length sts == length sinks
+          words1 = and [k /= Bits | (_, _, arr) <- sts, Just (InArray k) <- [lookup arr (inputs' prog1)]]
+          storeAll = foldM (\acc (buf, off, arr) -> case acc of
+              Nothing -> pure Nothing
+              Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore buf arr off blk) (Just (blk1, [])) sts
+      direct <-
+        if rewriting && allWrites && words1 && not (abandons blk1)
+          then
+            storeAll >>= \case
+              Just (blk, lens)
+                | length sts == 1 || (storeLoops blk == 1 && not (readsArrays [arr | (_, _, arr) <- sts] blk)) -> do
+                    let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- sts]] blk
+                    when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
+                    c <- C.compile prog'
+                    pure (Just (c, lens))
+              _ -> pure Nothing
+          else pure Nothing
       -- (a store's own program has the array itself written)
       let (blk2, found) = case direct of
             Nothing | rewriting -> slices blk1

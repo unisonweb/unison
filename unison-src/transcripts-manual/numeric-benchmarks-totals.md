@@ -173,6 +173,19 @@ rows n =
       l = map (x -> x Float.* 2.0) (fromArray a n)
       sink (Loop.Sink.run (into d 0 (map (x -> x Float.+ c) l)))
       sink (Loop.Sink.run (into d2 0 (map (x -> x Float.- c) l))),
+    bench "sum and count: two results, one run" n do
+      l = fromArray a n
+      sink (Loop.run (zipWith (t k -> t Float./ Nat.toFloat k) (reduce -0.0 (Float.+) l) (fold 0 (k _ -> k Nat.+ 1) l))),
+    bench "sum and count: two runs" n do
+      l = fromArray a n
+      sink (Loop.run (reduce -0.0 (Float.+) l))
+      sink (Loop.run (fold 0 (k _ -> k Nat.+ 1) l)),
+    bench "min and max of a map: two results, one run" n do
+      l = map (x -> x Float.* 2.0 Float.+ c) (fromArray a n)
+      sink (Loop.Sink.run (Loop.Sink.map2 (p q -> (p, q)) (Loop.Sink.value (reduce 1000.0 (x y -> if Float.lt x y then x else y) l)) (Loop.Sink.value (reduce 0.0 (x y -> if Float.gt x y then x else y) l)))),
+    bench "two maps of one loop into two arrays, one run" n do
+      l = map (x -> x Float.* 2.0) (fromArray a n)
+      sink (Loop.Sink.run (Loop.Sink.map2 (p q -> p Nat.+ q) (into d 0 (map (x -> x Float.+ c) l)) (into d2 0 (map (x -> x Float.- c) l)))),
     bench "row sums, rows of 8" n do sink (Loop.Sink.run (into d 0 (rowSums a 8 n))),
     bench "row sums, rows of 100" n do sink (Loop.Sink.run (into d 0 (rowSums a 100 n))),
     bench "row folds by a lambda, rows of 8" n do sink (Loop.Sink.run (into d 0 (rowFolds a 8 n))),
