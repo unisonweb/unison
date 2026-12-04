@@ -36,12 +36,14 @@ rewrite blk = do
   case fold Map.empty b1 of
     Nothing -> pure Nothing
     Just b2 -> do
-      b3 <- hoistChecks supply (invariants b2)
+      b3 <- hoistChecks supply =<< invariants supply b2
       case fold Map.empty b3 of
         Nothing -> pure Nothing
         Just b4 -> do
           b5 <- unroll supply =<< selects supply b4
-          pure (dce . invariants <$> fold Map.empty b5)
+          case fold Map.empty b5 of
+            Nothing -> pure Nothing
+            Just b6 -> fmap dce . fold Map.empty <$> invariants supply b6
 
 type S = (Stmt V Block, [V])
 
@@ -183,31 +185,46 @@ runs supply = \case
 -- * What doesn't vary in a loop
 
 -- | A 'Let' of a loop's body that reads nothing the body defines (and
--- isn't the slot's number, or a read, or a plan with a step that can
+-- isn't the slot's number, or a run, or a plan with a step that can
 -- fail) is the same at every slot: it moves to the enclosing block,
--- before the loop. (From the innermost loop outwards, so it moves as far
+-- before the loop. So does a 'Check' of such values. (From the innermost loop outwards, so it moves as far
 -- out as it can.)
-invariants :: Block -> Block
-invariants = \case
-  Then' (Nested l o body) vs rest ->
-    let (out, body') = split Set.empty (invariants body)
-     in prepend out (Then' (Nested l o body') vs (invariants rest))
-  Then' s vs rest -> Then' s vs (invariants rest)
-  End' e -> End' e
+invariants :: IORef Word64 -> Block -> IO Block
+invariants supply = \case
+  Then' (Nested l o body) vs rest -> do
+    (out, body') <- split Set.empty =<< invariants supply body
+    rest' <- invariants supply rest
+    pure (prepend out (Then' (Nested l o body') vs rest'))
+    where
+      split local = \case
+        Then' s@(Let _ e) [v] r
+          | still e, all (outer local) (stmtAtoms s) -> do
+              (out, r') <- split local r
+              pure ((s, [v]) : out, r')
+        -- a check that is the same at every slot: once, if the loop has a
+        -- slot
+        Then' s@(Check p ok) [] r
+          | all (outer local) (stmtAtoms s) -> do
+              (s1, some) <- letS supply TBool (Truthy l)
+              (s2, runs') <- letS supply TBool (And o some)
+              (s3, p') <- letS supply TBool (And p runs')
+              (out, r') <- split local r
+              pure ([s1, s2, s3, (Check p' ok, [])] ++ out, r')
+        Then' s ws r -> do
+          (out, r') <- split (foldr Set.insert local ws) r
+          pure (out, Then' s ws r')
+        End' e -> pure ([], End' e)
+  Then' s vs rest -> Then' s vs <$> invariants supply rest
+  End' e -> pure (End' e)
   where
-    split local = \case
-      Then' s@(Let _ e) [v] rest
-        | still e, all (outer local) (stmtAtoms s) ->
-            let (out, rest') = split local rest in ((s, [v]) : out, rest')
-      Then' s vs rest ->
-        let (out, rest') = split (foldr Set.insert local vs) rest in (out, Then' s vs rest')
-      End' e -> ([], End' e)
     outer local = \case
       Var x -> Set.notMember x local
       _ -> True
+    -- (a read out of bounds gives 0 and nothing else: its check says
+    -- whether the run goes on)
     still = \case
       Index -> False
-      Load _ _ -> False
+      Load _ _ -> True
       LoadRun _ _ -> False
       Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
@@ -292,11 +309,14 @@ unroll :: IORef Word64 -> Block -> IO Block
 unroll supply = go Map.empty Set.empty
   where
     go defs local = \case
-      Then' (Nested (Lit k) _ body) vs rest
+      Then' (Nested (Lit k) open body) vs rest
         | k <= 16,
-          Just (lets, closes) <- simple body,
-          all (ok k) closes -> do
-            (stmts, finals) <- expand defs local k lets closes
+          Just (lets, sends, closes) <- simple body,
+          all (ok k) closes,
+          -- (a loop of one slot can send: a slot of the enclosing block
+          -- where the loop is, after the last)
+          null sends || (k == 1 && and [p == open || p == LitB True | (_, _, p) <- sends]) -> do
+            (stmts, finals) <- expand defs local k lets [(Emit (Append b) ws open, ws) | (b, ws, _) <- sends] closes
             let local' = foldr Set.insert local (concatMap snd stmts)
                 defs' = foldr (\(s, ws) m -> case (s, ws) of (Let _ e, [v]) -> Map.insert v e m; _ -> m) defs stmts
             rest' <- go defs' local' (subst (Map.fromList (zip vs finals)) rest)
@@ -308,8 +328,10 @@ unroll supply = go Map.empty Set.empty
       Then' s vs rest -> Then' s vs <$> go defs (foldr Set.insert local vs) rest
       End' e -> pure (End' e)
     simple = \case
-      Then' (Let t e) [v] rest -> (\(ls, cs) -> ((t, e, v) : ls, cs)) <$> simple rest
-      End' (Finish cs) -> Just ([], cs)
+      Then' (Let t e) [v] rest -> (\(ls, es, cs) -> ((t, e, v) : ls, es, cs)) <$> simple rest
+      Then' (Emit (Store b) ws p) [] rest -> (\(ls, es, cs) -> (ls, (b, ws, p) : es, cs)) <$> simple rest
+      Then' (Emit (Append b) ws p) [] rest -> (\(ls, es, cs) -> (ls, (b, ws, p) : es, cs)) <$> simple rest
+      End' (Finish cs) -> Just ([], [], cs)
       _ -> Nothing
     ok k = \case
       Fold _ -> True
@@ -323,7 +345,7 @@ unroll supply = go Map.empty Set.empty
         one lam = case lamPassthrough lam of
           Just j | j < length args -> pure ([], args !! j)
           _ -> (\(s, a) -> ([s], a)) <$> letS supply TWord (Apply lam (captured t ++ args))
-    expand defs local k lets closes = do
+    expand defs local k lets sends closes = do
       -- where each total starts
       starts <- mapM start closes
       let loop j accs stmts
@@ -333,8 +355,9 @@ unroll supply = go Map.empty Set.empty
                 let at a = case a of
                       Var v -> Map.findWithDefault a v ren
                       _ -> a
+                    sent = [(mapAtoms at s, []) | (s, _) <- sends]
                 steps <- mapM (\(c, acc) -> step at c acc) (zip closes accs)
-                loop (j + 1) (map snd steps) (stmts ++ bodyStmts ++ concatMap fst steps)
+                loop (j + 1) (map snd steps) (stmts ++ bodyStmts ++ sent ++ concatMap fst steps)
       loop 0 (map snd starts) (concatMap fst starts)
     start = \case
       Fold t -> pure ([], initial t)
