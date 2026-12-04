@@ -2060,9 +2060,28 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       u->count += T;
       return 1;
     }
+    if (!store) {
+      // after the last, where present: each slot's words written where the
+      // next would go, and kept by moving on (no branch on the slot)
+      int64_t c = u->count;
+      if (nw == 1 && !ws[0].k && !p.k) {
+        const uint64_t *x = ws[0].p;
+        uint64_t *d = u->cols[0];
+        for (int64_t i = 0; i < T; i++) {
+          d[c] = x[i];
+          c += get_bit(p.p, i);
+        }
+      } else {
+        for (int64_t i = 0; i < T; i++) {
+          for (int j = 0; j < nw; j++) u->cols[j][c] = WAT(ws[j], i);
+          c += BAT(p, i);
+        }
+      }
+      u->count = c;
+      return 1;
+    }
     for (int64_t i = 0; i < T; i++) {
       int here = BAT(p, i);
-      if (!here && !store) continue;
       for (int j = 0; j < nw; j++) u->cols[j][u->count] = WAT(ws[j], i);
       if (!here && !u->gaps) {
         u->gaps = 1;

@@ -40,7 +40,7 @@ rewrite blk = do
       case fold Map.empty b3 of
         Nothing -> pure Nothing
         Just b4 -> do
-          b5 <- unroll supply b4
+          b5 <- unroll supply =<< selects supply b4
           pure (dce . invariants <$> fold Map.empty b5)
 
 type S = (Stmt V Block, [V])
@@ -254,6 +254,31 @@ hoistChecks supply = \case
         pure (ss ++ [s1, s2, s3, s4, (Check p ok, [])])
   Then' s vs rest -> Then' s vs <$> hoistChecks supply rest
   End' e -> pure (End' e)
+
+-- * Slots that aren't present, in a reduce or a scan
+
+-- | A reduce or a scan takes its starting value where a slot isn't
+-- present: that is a 'Select' of each of the element's words, and then
+-- every slot is present.
+selects :: IORef Word64 -> Block -> IO Block
+selects supply = \case
+  Then' (Nested l o body) vs rest -> (\b r -> Then' (Nested l o b) vs r) <$> selects supply body <*> selects supply rest
+  Then' (Scan t) vs rest | some t -> do
+    (ss, t') <- chosen t
+    prepend ss . Then' (Scan t') vs <$> selects supply rest
+  Then' s vs rest -> Then' s vs <$> selects supply rest
+  End' (Finish cs) -> do
+    rs <- mapM close cs
+    pure (prepend (concatMap fst rs) (End' (Finish (map snd rs))))
+  End' e -> pure (End' e)
+  where
+    some t = present t /= LitB True && length (inputs t) == length (initial t)
+    close = \case
+      Reduce t | some t -> fmap Reduce <$> chosen t
+      c -> pure ([], c)
+    chosen t = do
+      sel <- mapM (\(x, z) -> letS supply TWord (Select (present t) x z)) (zip (inputs t) (initial t))
+      pure (map fst sel, t {inputs = map snd sel, present = LitB True})
 
 -- * Short loops unrolled
 
