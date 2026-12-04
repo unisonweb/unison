@@ -414,8 +414,11 @@ void unison_numeric_gather(uint8_t *d, int64_t doff, const uint8_t *s, int64_t s
   X(drop_u64, uint64_t, x > y ? x - y : 0) \
   X(and_u64, uint64_t, x & y) X(or_u64, uint64_t, x | y) X(xor_u64, uint64_t, x ^ y)
 
+// (Each at a fixed place in its cache line: the loop is a few instructions
+// that wait on each other through memory, and its speed moved by 40% with
+// where the linker happened to put it.)
 #define SCATTER_KERNEL(name, T, expr) \
-  void unison_numeric_scatter_##name(uint8_t *d, int64_t doff, const uint8_t *s, int64_t soff, \
+  __attribute__((aligned(64))) void unison_numeric_scatter_##name(uint8_t *d, int64_t doff, const uint8_t *s, int64_t soff, \
                                      const uint8_t *ix, int64_t ioff, int64_t n) { \
     T *o = (T *)(d + 8) + doff; const T *ys = (const T *)(s + 8) + soff; \
     const uint64_t *js = u64s(ix, ioff); \
