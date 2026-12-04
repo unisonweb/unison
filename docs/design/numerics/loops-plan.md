@@ -1344,9 +1344,9 @@ they are all still in the tree. State as of 2026-12-04:
 - **The LLVM backend is partial, by design of this first step.** With the JIT on, the
   consecutive `Let`s of a block that only compute are compiled into one function over the
   batch, eight slots at a time (a *kernel*), which the interpreter calls in place of those
-  statements. Loops, totals (reduce, fold, scan) and stores are still the interpreter's.
-  So a map, a filter's predicate or an unrolled window runs as compiled code, but a reduce
-  after a map still reads the map's values back from memory.
+  statements. When the block ends in a reduce of one word of a value the kernel computes,
+  the kernel also does the reduce's rounds, in registers. Loops, the other totals (fold,
+  scan, reduces of tuples) and stores are still the interpreter's.
 - **Correctness.** `numeric-loops` and `numeric-arrays` give their committed output in all
   three modes with the JIT off, and in `check` mode with `UNISON_JIT=eager` and `on` (so
   the kernels agree with the evaluator). A depth-3 probe and totals used in their own
@@ -1365,22 +1365,21 @@ they are all still in the tree. State as of 2026-12-04:
   old short way handles without building anything: reduce 379 / 726 (1.92), scan 597 / 983
   (1.65), scatter 911 / 1,429 (1.57). That is 0.35-0.5 microseconds a run.
 
-  JIT on, 100,000 elements: reduce 57 / 72 (1.26); dot product 141 / 233 (1.65); maps
-  122-126 / 153-158 (1.21-1.28); in-place map 136 / 139; `Nat.mod` map 619 / 443; zips
-  180-182 / 216-220 (1.2); scan 196 / 206; filter into an array 297 / 360 (1.21); filter
-  collected 314 / 344 (1.10); filter-map-reduce 129 / 182 (1.41); convolve 284 / 272;
-  windows summed 2,311 / 316; sliding mean 698 / 267; scatter 447 / 449; histogram 1,077 /
-  1,109. At 1,000 elements the same three rows as above are 1.56-1.86; the rest are
-  0.22-1.16.
+  JIT on, 100,000 elements: reduce 57 / 75 (1.3); dot product 141 / 132; maps 122-126 /
+  152-160 (1.2-1.3); in-place map 136 / 141; `Nat.mod` map 619 / 444; zips 180-182 /
+  219-227 (1.2); scan 196 / 203; filter into an array 297 / 356 (1.2); filter collected
+  314 / 356 (1.13); filter-map-reduce 129 / 126; convolve 284 / 272; windows summed 2,311 /
+  317; sliding mean 698 / 264; scatter 447 / 452; histogram 1,077 / 1,130 (1.05). At 1,000
+  elements the same three rows as above are 1.58-1.85; the rest are 0.22-1.17.
 - **Not at parity yet, and why.**
-  1. *A reduce after computed values, JIT on* (dot product, filter-map-reduce, 1.4-1.65):
-     the kernel stores the values and the interpreter's reduce reads them back. Needs
-     totals inside the compiled code (reduce's order of rounds and lanes, as `Fuse.hs`
-     emits it).
-  2. *Plain maps and zips, JIT on* (1.2-1.28): about 30 ps an element, not yet explained.
-     The in-place map is at parity, so it is not the kernel's arithmetic.
-  3. *Reduce of an array, both modes* (1.26-1.29): the interpreter hands the reduce 4,096
-     slots at a time; the old kernel takes the array whole.
+  1. *Plain maps and zips into another array, JIT on* (1.2-1.3, about 30 ps an element).
+     The in-place map is at parity and the kernel's code is the old loop's, so it is not
+     the arithmetic. Not yet explained; the next thing to measure is how the destination's
+     memory is written.
+  2. *Filters, JIT on* (1.13-1.2): the predicate is compiled, but the kept values are
+     copied by the interpreter's append, which reads the predicate's bits back.
+  3. *Reduce of a plain array, both modes* (1.3): the interpreter hands the reduce 4,096
+     slots at a time (about 45 ns a batch); the old kernel takes the array whole.
   4. *The fixed cost of a small run* (reduce, scan, scatter of plain arrays): 0.6-0.7
      microseconds against 0.3. A profile puts it in the survey (about 80 ns), the
      interpreter's start-up (about 75 ns) and allocation in the run's bookkeeping.
@@ -1388,7 +1387,8 @@ they are all still in the tree. State as of 2026-12-04:
   scatters by a function with no kernel (they are refused, and the slow path runs them);
   more than one result in a program; the random generator extended to depth 4; the full
   transcript suite; deleting the old engines (`Blocks`, `Fuse`, `Nest`, `Across`, `Fast`,
-  `Shape`: about 7,700 lines against the IR's 3,500), which waits on parity.
+  `Shape`: about 7,600 lines of Haskell, against the IR's 3,600 and about 1,000 lines of
+  C for its interpreter), which waits on parity.
 - **Decisions made on the way** (each differs from [loop-ir.md](loop-ir.md), which lists
   them at its top): an expression applies a planned lambda's plan rather than a primitive;
   a failed check abandons the run and the slow path redoes it; `into` stores at a slot's

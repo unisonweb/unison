@@ -29,7 +29,8 @@ construct, speed from rewrites), but these details changed while building it:
   numeric.md and fold always left to right.
 - *The LLVM backend* (8). It does not yet compile a whole program. It compiles each run of
   consecutive `Let`s that only compute into one function (in the code: a *kernel*), which
-  the C interpreter calls for a batch. The table in section 8 is still the target.
+  the C interpreter calls for a batch, and which also does the rounds of a one-word
+  reduce that its block ends in. The table in section 8 is still the target.
 - *Extra expressions.* `LoadRun arr base` (the element at `base` plus the slot's number,
   for a run whose bounds were checked once outside the loop) and `Add`, both produced by
   rewrites; `Select`, `Eq`, `Lt`, `ToWord`, `Truthy`, `And`, `Or`, `Not` for what the
