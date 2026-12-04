@@ -1409,10 +1409,54 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   3. *Small matrix products, JIT on* (1.3-1.4 below 200 by 200).
   4. *A fold of a count and a sum together, JIT off* (1.44): the old engine ran counts and
      sums as vectors.
+- **Added after the engines were deleted** (2026-12-04, night).
+  - *Several results in one pass.* The results of a run that read a loop in common
+    (two totals, two writes, a write and a total: joined by a scalar `zipWith` or by
+    `Loop.Sink.map2`) are lowered as one program. Totals of one kind in a loop are one
+    compiled stage, their accumulators side by side; several writes of one loop go
+    straight to their arrays when the program doesn't read them. Stores wait with the
+    other delayed statements, so that what two stores share is worked out once, in one
+    kernel. At 100,000 elements with the JIT on: a minimum and a maximum of a map as two
+    reductions in one run, 193 ps an element (two compiled stages reading a shared
+    column were 267; the same as one reduction of a pair is 122); a sum and a count in
+    one run 81, in two runs 67 (the count alone is free); two maps of one loop into two
+    arrays in one run 328, in two runs 250. So one pass is not yet faster than two runs
+    for writes, and at 1,000 elements a run with two results costs about 2.5 microseconds
+    (it goes through the run's general driver, not the one-result way).
+  - *Any index affine in the slot's number is a run.* `lamAffine` reads a lambda's plan as
+    the slot's number times a step plus a base: sums, differences and products with what
+    doesn't read the number, and a `Nat.drop` where its operands and their difference
+    stay at least 0 (checked once, outside the loop, by `Within`). The step is a word, so
+    `n - 1 - t` is a run by steps of -1. `Within base step count bound` replaces the
+    bounds test of a run by steps, with the step an Int.
+  - *Early exit.* `Loop.foldUntil z done f l` is `fold z (acc x -> if done acc then acc
+    else f acc x) l`; the runtime may leave the slots after the one where `done` first
+    holds. In the IR a fold's total has the test (`stop`). The interpreter and the
+    compiled fold ask it before each slot and leave the loop over the batch; a loop whose
+    block is that fold alone then goes on from the next segment. First element above a
+    bound in a million, JIT on: found at once, about a microsecond a run; not there, 341
+    ps an element (compiled). With the JIT off the scan is the interpreter's fold step by
+    step, about 11 ns an element. A Boolean accumulator isn't lowered (as for any fold),
+    so `any` written with a flag of its own runs on the generic path: carry a number.
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
-  by a function with no kernel (refused: the generic path runs them); more than one
-  result in a program; the random generator extended to depth 4; the full transcript
-  suite.
+  by a function with no kernel (refused: the generic path runs them); the random generator
+  extended to depth 4 and to `foldUntil`; the full transcript suite, which will also need
+  `all-base-hashes.output.md` regenerated for the new builtin; `foldUntil` in the
+  reference implementation (`numeric-loops.u`).
+- **For later** (agreed 2026-12-04, not started):
+  - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
+    Nat`, each element's insertion point in a sorted array. A pure per-slot expression
+    like a read: one case in the evaluator, the interpreter and the compiled code. It is
+    what bucketing, interpolation tables and merge-style joins need, and nothing today
+    can express it as a loop.
+  - *Narrow reads from byte arrays:* loop versions of `ImmutableByteArray.read8`,
+    `read16le`, `read32be` and the rest, and writes of the same widths. The element type
+    stays `Nat` (or `Int`, `Float`): only the read widens and the write narrows, as an
+    extra field of the IR's read. Open: what a narrowing write does with a value that
+    doesn't fit (as the single-element writes do), signed and 32-bit float reads, and
+    whether `Bytes` is read directly.
+  - *An unfold that ends itself* needs a loop with no length up front; `foldUntil` is the
+    stopping half of it.
 - **Where it is less clean than the design.** Which statements go into a kernel or a
   stage is decided where a program is encoded for the interpreter (`IR/C.hs`), and the
   interpreter decides for itself that a block keeps no column, that a store can go

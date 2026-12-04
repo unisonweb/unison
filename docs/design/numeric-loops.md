@@ -332,6 +332,23 @@ Loop.fold z f l =
   Loop.mapSlots (Optional.map fold) (Loop.parent l)
 ```
 
+A fold can end before its segment does. `foldUntil` is the fold that leaves its
+accumulator as it is once a test of it holds:
+
+```unison
+-- Loop.fold, the accumulator left as it is once `done` is true of it.
+Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
+Loop.foldUntil z done f l = Loop.fold z (acc x -> if done acc then acc else f acc x) l
+```
+
+That is its whole meaning, so it adds nothing a `fold` can't say. What it adds is that the
+runtime may stop: the slots after the one where `done` first holds need not be worked out.
+Since a loop's functions are pure, the only way to tell is a slot after the end that would
+have failed (a read out of bounds, say): whether that failure is raised is unspecified.
+The first element that passes a test, with its place, is
+`foldUntil (0, None) (cases (_, r) -> isSome r) (cases (i, _), x -> if p x then (i, Some x) else (i + 1, None))`;
+`any` and `all` are the same with a flag.
+
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 gap a gap:
 
@@ -583,6 +600,8 @@ Loop.reduce    : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
                  -- each segment combined into its parent's slot, in reduce's order
 Loop.fold      : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
                  -- each segment folded left into its parent's slot
+Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
+                 -- that fold, ended once the test holds of the accumulator
 
 -- Results
 Loop.collectBoxed : Loop d a -> Loop Scalar (ImmutableArray a)

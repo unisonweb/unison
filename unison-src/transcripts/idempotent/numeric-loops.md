@@ -3260,7 +3260,7 @@ scratch/main> update
 A run that is one write of maps and zipWiths over slices, a reduce or a scan of a slice by a
 builtin, a filter of a slice (packed into an array, collected, or mapped and reduced), a
 scatter of a slice at the indices in another, or the reference's `convolve` doesn't go
-through the walk: `Unison.Runtime.Loop.Fast` reads the loop off the graph. Each
+through the general path: its whole graph is one program of the loops' IR. Each
 against its model, at every length to 70 with offsets into the arrays, and then what it
 leaves to the general path: a slice or a destination out of bounds, and a destination the
 run reads.
@@ -3389,6 +3389,93 @@ short n = match try do Scope.run do
     81 | > try do Scope.run do
            ⧩
            Right (2, [5, 6])
+```
+
+## Folds that end early
+
+`Loop.foldUntil z done f l` is `Loop.fold z (acc x -> if done acc then acc else f acc x) l`:
+the accumulator stays as it is once `done` is true of it, and the runtime doesn't run the
+slots after that. Against that fold, at lengths to 40, over a whole array and within rows
+of several widths, with the end at the first slot, in the middle and never.
+
+``` unison
+untilAgrees : Nat -> Boolean
+untilAgrees n =
+  use Nat + * /
+  xs = List.map (i -> Nat.mod (i * 7919 + n) 23) (List.range 0 n)
+  done = cases (_, hit) -> hit
+  step c = cases (i, _), x -> if Nat.gt x c then (i, true) else (i + 1, false)
+  guarded c acc x = if done acc then acc else step c acc x
+  flat c = match try do Scope.run do
+      Universal.eq (Loop.run (Loop.foldUntil (0, false) done (step c) (fromNats xs))) (Loop.run (Loop.fold (0, false) (guarded c) (fromNats xs)))
+    with
+      Right same -> same
+      Left _ -> false
+  rows c w = match try do Scope.run do
+      i = Loop.range (n / w)
+      j = Loop.expand (Loop.map (_ -> w) i)
+      l = Loop.read (natsI xs) (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j)
+      Universal.eq (toSlots (Loop.foldUntil (0, false) done (step c) l)) (toSlots (Loop.fold (0, false) (guarded c) l))
+    with
+      Right same -> same
+      Left _ -> false
+  flat 5 && flat 21 && flat 100 && rows 5 1 && rows 21 3 && rows 12 4 && rows 100 7
+
+> List.all untilAgrees (List.range 0 41)
+> try do Scope.run do Loop.run (Loop.foldUntil (0, false) (cases (_, hit) -> hit) (cases (i, _), x -> if Nat.gt x 4 then (i, true) else (i Nat.+ 1, false)) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + untilAgrees : Nat -> Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    23 | > List.all untilAgrees (List.range 0 41)
+           ⧩
+           true
+
+    24 | > try do Scope.run do Loop.run (Loop.foldUntil (0, false) (cases (_, hit) -> hit) (cases (i, _), x -> if Nat.gt x 4 then (i, true) else (i Nat.+ 1, false)) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))
+           ⧩
+           Right (4, true)
+```
+
+## Several results in one run
+
+The results of a run that read a loop in common are worked out in one pass: two totals of
+one loop, two writes of one loop, a write and a total.
+
+``` unison
+> try do Scope.run do
+    use Nat + *
+    l = Loop.map (x -> x * 2) (fromNats [3, 1, 4, 1, 5, 9, 2, 6])
+    d1 = nats [0, 0, 0, 0, 0, 0, 0, 0]
+    d2 = nats [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    d3 = nats [0, 0, 0, 0, 0, 0, 0, 0]
+    sums = Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) l) (Loop.fold 0 (k _ -> k + 1) l))
+    ends = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.value (Loop.reduce 1000 (x y -> if Nat.lt x y then x else y) l)) (Loop.Sink.value (Loop.reduce 0 (x y -> if Nat.gt x y then x else y) l)))
+    wrote = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.into d1 0 l) (Loop.Sink.into d2 1 (Loop.map (x -> x + 1) l)))
+    both = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.into d3 0 (Loop.map (x -> x * x) l)) (Loop.Sink.value (Loop.reduce 0 (Nat.+) l)))
+    (sums, ends, wrote, MutablePrimitiveArray.toList d1, MutablePrimitiveArray.toList d2, both, MutablePrimitiveArray.toList d3)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Scope.run do
+          ⧩
+          Right
+            ( (62, 8)
+            , (2, 18)
+            , (8, 8)
+            , [6, 2, 8, 2, 10, 18, 4, 12]
+            , [0, 7, 3, 9, 3, 11, 19, 5, 13]
+            , (8, 62)
+            , [36, 4, 64, 4, 100, 324, 16, 144]
+            )
 ```
 
 ## Against the reference implementation
