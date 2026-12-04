@@ -43,11 +43,13 @@ where
 import Data.Bifoldable (Bifoldable (..))
 import Data.Bifunctor (Bifunctor (..))
 import Data.List (intercalate)
+import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.PrimArray (Kind)
 import Unison.Runtime.PrimArray.Lambda (Lam (..), planBits)
 import Unison.Symbol (Symbol (..))
+import Unison.Var qualified as Var
 
 -- | Variables.
 type V = Symbol
@@ -325,7 +327,10 @@ pretty (Program ins blk) =
       ++ block 1 blk
   where
     ind d s = replicate (2 * d) ' ' ++ s
-    name (Symbol n _) = "v" ++ show n
+    name (Symbol n t) = kind t ++ show n
+    kind = \case
+      Var.User u | not (T.null u) -> T.unpack u
+      _ -> "v"
     block :: Int -> Block -> [String]
     block d = \case
       Then' s vs rest -> stmt d s vs ++ block d rest

@@ -35,12 +35,12 @@ rewrite blk = do
   case fold Map.empty b1 of
     Nothing -> pure Nothing
     Just b2 -> do
-      b3 <- hoistChecks supply b2
+      b3 <- hoistChecks supply (invariants b2)
       case fold Map.empty b3 of
         Nothing -> pure Nothing
         Just b4 -> do
           b5 <- unroll supply b4
-          pure (dce <$> fold Map.empty b5)
+          pure (dce . invariants <$> fold Map.empty b5)
 
 type S = (Stmt V Block, [V])
 
@@ -178,6 +178,38 @@ runs supply = \case
                   _ -> Nothing
         _ -> Nothing
       _ -> Nothing
+
+-- * What doesn't vary in a loop
+
+-- | A 'Let' of a loop's body that reads nothing the body defines (and
+-- isn't the slot's number, or a read, or a plan with a step that can
+-- fail) is the same at every slot: it moves to the enclosing block,
+-- before the loop. (From the innermost loop outwards, so it moves as far
+-- out as it can.)
+invariants :: Block -> Block
+invariants = \case
+  Then' (Nested l o body) vs rest ->
+    let (out, body') = split Set.empty (invariants body)
+     in prepend out (Then' (Nested l o body') vs (invariants rest))
+  Then' s vs rest -> Then' s vs (invariants rest)
+  End' e -> End' e
+  where
+    split local = \case
+      Then' s@(Let _ e) [v] rest
+        | still e, all (outer local) (stmtAtoms s) ->
+            let (out, rest') = split local rest in ((s, [v]) : out, rest')
+      Then' s vs rest ->
+        let (out, rest') = split (foldr Set.insert local vs) rest in (out, Then' s vs rest')
+      End' e -> ([], End' e)
+    outer local = \case
+      Var x -> Set.notMember x local
+      _ -> True
+    still = \case
+      Index -> False
+      Load _ _ -> False
+      LoadRun _ _ -> False
+      Apply lam _ -> not (planFails (lamPlan lam))
+      _ -> True
 
 -- * Checks of a bound that grows with the slot
 
