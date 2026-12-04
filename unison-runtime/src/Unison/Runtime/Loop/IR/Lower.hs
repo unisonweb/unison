@@ -241,6 +241,7 @@ spaces env sinks = mapM_ visit sinks
     sp = spaceOf env
     go nd = case nodeOp nd of
       Scalar _ -> set nd 0
+      Naturals -> refuse
       Expand x -> do
         p <- sp x
         let s = key nd + 1
@@ -390,6 +391,7 @@ lowerIn env nd b =
 lowerNode :: Env -> Node Val -> BlockB -> IO L
 lowerNode env nd b = case nodeOp nd of
   Scalar _ -> refuse
+  Naturals -> refuse
   -- the node of an expand is its slots' numbers
   Expand _ -> do
     i <- letIn env b 0 TWord Index

@@ -853,6 +853,7 @@ builtinsSrc =
     -- Loops over packed arrays (docs/design/numeric-loops.md)
     B "Loop.scalar" . forall1 "a" $ \a -> a --> loopt scalart a,
     B "Loop.expand" . forall1 "d" $ \d -> loopt d nat --> loopt (nestt d) nat,
+    B "Loop.nats" (loopt (nestt scalart) nat),
     B "Loop.index" . forall2 "d" "a" $ \d a -> loopt d a --> loopt d nat,
     B "Loop.read" . forall2 "d" "a" $ \d a ->
       iprimarrayt a --> loopt d nat --> loopt d a,

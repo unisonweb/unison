@@ -364,6 +364,54 @@ Loop.find p l             = Loop.fold None (_ x -> Some x) (Loop.filter p (Loop.
 Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
 ```
 
+A cut is also what lets a loop have no length up front. **`Loop.nats`** is the loop of 0, 1,
+2 and on: a space of one segment with no last slot.
+
+```unison
+Loop.nats : Loop (Nest Scalar) Nat
+```
+
+No run can read all of it. Call a loop over its space *cut* when, from some slot on, every
+slot is a gap:
+
+- `takeThrough p l` is cut once a slot has passed `p` (and also if `l` is cut);
+- a `map`, `filter`, `somes`, `read`, `scan`, `scanLeft`, `broadcast` or `spread` of a cut
+  loop is cut; a `zipWith` is cut if either of its loops is; an `orElse` if both are;
+- `Loop.nats` itself and the slots' numbers (`Loop.index`) are never cut.
+
+A run of a graph that reads `Loop.nats` is the run of the same graph with `Loop.range n`
+in its place, for any `n` at which every loop that a result reads is cut. The slots after
+a cut are gaps, which no fold, reduce, collect or scatter reads, so every such `n` gives
+the same results, and that is what makes it a definition. A graph for which no `n` could do
+is refused before it runs, with a failure: a result that reads a loop with no
+`takeThrough` to cut it, a `zipWith` of `Loop.nats` with a loop of a length (different
+spaces), a space expanded from the slots of `Loop.nats`, and `into`, which writes by slot
+number and so needs a last slot. A graph whose cut never comes (its test never passes)
+doesn't end. As with any cut, a slot after the cut that would fail is not the loop's
+failure: a search of an array by `Loop.read arr Loop.nats` raises only if the search
+runs off the array's end.
+
+An unfold is then a `scanLeft` of a state over `Loop.nats`, cut where the step function
+gives `None`:
+
+```unison
+-- The values step gives from s0 on, until it gives None.
+Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
+Loop.unfold s0 step =
+  next = cases
+    (_, Some s), _ -> match step s with
+      Some (a, s') -> (Some a, Some s')
+      None -> (None, None)
+    (_, None), _ -> (None, None)
+  ended = cases
+    (_, None) -> true
+    _ -> false
+  Loop.somes (Loop.map at1 (Loop.takeThrough ended (Loop.scanLeft (None, Some s0) next Loop.nats)))
+```
+
+(The reference implementation, whose segments are a length and a function, has no
+`Loop.nats`; the transcript tests it and `unfold` against models on lists.)
+
 **`scan`** gives each slot of a segment its running value, in `scan`'s order, and leaves a
 gap a gap:
 
@@ -581,6 +629,8 @@ builtin type Loop.Sink g r  -- a loop's results written into arrays of g, giving
 
 Loop.scalar : a -> Loop Scalar a
               -- one slot
+Loop.nats   : Loop (Nest Scalar) Nat
+              -- 0, 1, 2 and on, with no last slot: read only through a takeThrough
 Loop.expand : Loop d Nat -> Loop (Nest d) Nat
               -- a segment of L slots under each slot holding L, none under a gap; each
               -- slot holds its index in its segment
@@ -1076,8 +1126,8 @@ are now.
 - **`flatMap` with an arbitrary inner loop,** such as one that zips two sources of different
   lengths. One whose inner loop is a `range` of a computed length, with maps and filters on
   it, is `expand` (above); an inner loop with its own `expand` is a deeper tree.
-- **Unbounded producers** (`unfold` until `None`) are not data parallel. One could be a
-  scalar source feeding the same graph, later.
+- **A loop with no length under each slot of another** (an unfold per row): `Loop.nats` is
+  one segment under the scalar, and a space expanded from its slots is refused.
 - **Recursion and data-dependent control** beyond filters and segments.
 
 ## Open questions
@@ -1087,5 +1137,4 @@ are now.
   node by node and raises the first failing node's first failure in path order; a fused loop
   raises the first failing slot in path order. Requiring either order of every runner would
   cost the other its speed. When only one slot fails, every runner raises the same failure.
-- **A dedicated scalar source** for the unfold case, and whether a per-node fallback is
-  worth its boundaries.
+- **Whether a per-node fallback is worth its boundaries.**

@@ -13,6 +13,7 @@ module Unison.Runtime.Loop.Graph
     Op (..),
     node,
     children,
+    mapChildren,
     opName,
     Step (..),
     Phase (..),
@@ -33,6 +34,10 @@ data Node v = Node
 -- closures; @z@ arguments come before their function, as in the builtins.
 data Op v
   = Scalar v
+  | -- | 0, 1, 2 and on: a segment with no end. A run takes as much of it as
+    -- its @takeThrough@s leave ('Unison.Runtime.Loop.startNats'); nothing
+    -- else runs this node.
+    Naturals
   | Expand (Node v)
   | Index (Node v)
   | Read MPrimArr (Node v)
@@ -66,6 +71,7 @@ data Op v
 children :: Op v -> [Node v]
 children = \case
   Scalar _ -> []
+  Naturals -> []
   Expand n -> [n]
   Index n -> [n]
   Read _ n -> [n]
@@ -86,9 +92,35 @@ children = \case
   Collect _ n -> [n]
   CollectBoxed n -> [n]
 
+-- | The operation with each node it reads replaced, in argument order.
+mapChildren :: (Monad m) => (Node v -> m (Node v)) -> Op v -> m (Op v)
+mapChildren f = \case
+  Scalar x -> pure (Scalar x)
+  Naturals -> pure Naturals
+  Expand n -> Expand <$> f n
+  Index n -> Index <$> f n
+  Read a n -> Read a <$> f n
+  Map g n -> Map g <$> f n
+  ZipWith g a b -> ZipWith g <$> f a <*> f b
+  OrElse a b -> OrElse <$> f a <*> f b
+  Somes n -> Somes <$> f n
+  Filter g n -> Filter g <$> f n
+  TakeThrough g n -> TakeThrough g <$> f n
+  Scan z g n -> Scan z g <$> f n
+  ScanLeft z g n -> ScanLeft z g <$> f n
+  Broadcast p c -> Broadcast <$> f p <*> f c
+  Spread s t -> Spread <$> f s <*> f t
+  Reduce z g n -> Reduce z g <$> f n
+  Fold z g n -> Fold z g <$> f n
+  Write a o n -> Write a o <$> f n
+  Scatter g a i v -> Scatter g a <$> f i <*> f v
+  Collect g n -> Collect g <$> f n
+  CollectBoxed n -> CollectBoxed <$> f n
+
 opName :: Op v -> String
 opName = \case
   Scalar _ -> "Loop.scalar"
+  Naturals -> "Loop.nats"
   Expand _ -> "Loop.expand"
   Index _ -> "Loop.index"
   Read _ _ -> "Loop.read"

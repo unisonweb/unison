@@ -1445,11 +1445,30 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     an element (a plain fold is 450). A compiled fold keeps a Float accumulator as a
     Float, so that its select between the old and the new stays in the Float registers:
     a sum through a cut that never comes went from 3,200 ps to 1,430.
+  - *A loop with no length up front.* `Loop.nats : Loop (Nest Scalar) Nat` is 0, 1, 2 and
+    on (the design defines when a loop over it is *cut*, and a run as the run with
+    `Loop.range n` in its place for an `n` at which every result's loop is cut).
+    `Loop.unfold` is derived: a `scanLeft` of the state over `Loop.nats`, cut at the
+    step function's first `None`. Nothing below the run knows of it: `startNats`
+    (`Loop.hs`) checks the graph (`natsNeeds`: which `takeThrough`s must have had a slot
+    pass for each result's loop to be cut; a graph that couldn't end fails here), then
+    runs copies of the graph with a range of 256, 1,024 and on by fours for the
+    `Naturals` node, through the same driver as any run (the IR's walks where they
+    apply). Each copy has one more result per `takeThrough` of the space, a
+    `collectBoxed` of the slot that passed its test (so the test runs twice on the kept
+    slots), computed in the same pass as the others; the run's check, made after every
+    node and before any write, reads them and starts over with a longer range if a
+    result's loop isn't cut yet. A prefix can run slots after the cut (the generic path
+    runs every slot of a node; the IR ends a segment by batches), and one of them can
+    fail: when a prefix fails, lengths between it and the longest that was too short are
+    tried by halving, and the failure is raised only if none ends the loop. Sum of the
+    squares from an unfold, 4 million: 33 ns an element with the JIT off and 4 with it
+    on (a recursive function: 38 and 1).
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
   by a function with no kernel (refused: the generic path runs them); the random generator
-  extended to depth 4 and to `takeThrough`; the full transcript suite, which will also
-  need `all-base-hashes.output.md` regenerated for the new builtin; `takeThrough` in the
-  reference implementation (`numeric-loops.u`).
+  extended to depth 4; the full transcript suite, which will also need
+  `all-base-hashes.output.md` regenerated for the new builtins (`Loop.takeThrough`,
+  `Loop.nats`).
 - **For later** (agreed 2026-12-04, not started):
   - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
     Nat`, each element's insertion point in a sorted array. A pure per-slot expression
@@ -1462,11 +1481,8 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     extra field of the IR's read. Open: what a narrowing write does with a value that
     doesn't fit (as the single-element writes do), signed and 32-bit float reads, and
     whether `Bytes` is read directly.
-  - *`Loop.nats : Loop (Nest Scalar) Nat`*: 0, 1, 2 and on, with no end: a space with no
-    length up front. With `takeThrough` it gives an unfold that ends itself
-    (`takeThrough finished (scanLeft start step Loop.nats)`); one that is never cut
-    doesn't end. The interpreter would make its batches until a cut stops it. An
-    unbounded segment under each slot of a loop is the harder case.
+  - *A loop with no length under each slot of another* (an unfold per row). `Loop.nats`
+    (above) is one segment under the scalar.
 - **Where it is less clean than the design.** Which statements go into a kernel or a
   stage is decided where a program is encoded for the interpreter (`IR/C.hs`), and the
   interpreter decides for itself that a block keeps no column, that a store can go

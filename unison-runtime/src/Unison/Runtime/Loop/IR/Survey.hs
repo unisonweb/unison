@@ -274,6 +274,8 @@ surveyIn pcap kcap scalarOf sinks = do
       plain c = ((-1), Nothing) <$ ki c
       op isLength nd = case nodeOp nd of
         Scalar _ -> plain 1
+        -- (a run replaces it with a range before any walk: Unison.Runtime.Loop.startNats)
+        Naturals -> plain 21
         Expand _ -> plain 2
         Index _ -> plain 3
         Read a _ -> do

@@ -3483,6 +3483,161 @@ cutsAgree n =
            Right [3, 1, 4, 1, 5]
 ```
 
+## Loops with no length up front
+
+`Loop.nats` is the loop of 0, 1, 2 and on: one segment that has no last slot. A run can't
+read all of it, so every result that reads it has to read a loop that a `Loop.takeThrough`
+has cut: one whose slots are all gaps after the slot that passed the test. (A map, a filter,
+a scan or a `zipWith` of a cut loop is cut too; an `orElse` is cut once both of its loops
+are.) The run then takes the slots up to the cut and no more. `Loop.unfold`, a loop of the
+values a step function gives from a state until it gives `None`, is written with it: a
+`scanLeft` of the state over `Loop.nats`, cut at the first `None`. Against a model on lists,
+at lengths on both sides of the lengths the runtime tries (256, 1,024 and on by fours), with
+states that are numbers and pairs and values that are numbers and text; then a search of an
+array from its start, in an array shorter than the first length tried; then two cuts in one
+loop.
+
+``` unison
+Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
+Loop.unfold s0 step =
+  next = cases
+    (_, Some s), _ -> match step s with
+      Some (a, s') -> (Some a, Some s')
+      None -> (None, None)
+    (_, None), _ -> (None, None)
+  ended = cases
+    (_, None) -> true
+    _ -> false
+  Loop.somes (Loop.map at1 (Loop.takeThrough ended (Loop.scanLeft (None, Some s0) next Loop.nats)))
+
+unfoldModel : s -> (s -> Optional (a, s)) -> [a]
+unfoldModel s0 step =
+  go acc s = match step s with
+    Some (a, s') -> go (acc :+ a) s'
+    None -> acc
+  go [] s0
+
+unfoldsAgree : Nat -> Boolean
+unfoldsAgree k =
+  use Nat + *
+  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new l))
+  squares s = if Nat.eq s k then None else Some (s * s, s + 1)
+  pairs = cases (a, b) -> if Nat.gteq a k then None else Some (a + b, (b, a + b + 1))
+  texts s = if Nat.eq s (Nat.mod k 300) then None else Some (Nat.toText s, s + 1)
+  match try do Scope.run do
+      numbers = Universal.eq (collected (Loop.unfold 0 squares)) (unfoldModel 0 squares)
+      paired = Universal.eq (collected (Loop.unfold (0, 1) pairs)) (unfoldModel (0, 1) pairs)
+      boxed = Universal.eq (ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.unfold 0 texts)))) (unfoldModel 0 texts)
+      summed = Universal.eq (Loop.run (Loop.fold 0 (Nat.+) (Loop.unfold 0 squares))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares))
+      two = Universal.eq (Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) (Loop.unfold 0 squares)) (Loop.fold 0 (n _ -> n + 1) (Loop.unfold (0, 1) pairs)))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares), List.size (unfoldModel (0, 1) pairs))
+      numbers && paired && boxed && summed && two
+    with
+      Right same -> same
+      Left _ -> false
+
+-- the place of the first element equal to v, by a read of the array at 0, 1, 2 and on
+firstAt : PrimitiveArray Nat -> Nat ->{Exception} Nat
+firstAt arr v = Loop.run (Loop.fold 0 (_ i -> i) (Loop.somes (Loop.map (cases (i, x) -> if Nat.eq x v then Some i else None) (Loop.takeThrough (cases (_, x) -> Nat.eq x v) (Loop.zipWith Tuple.pair Loop.nats (Loop.read arr Loop.nats))))))
+
+collatz : Nat -> Optional (Nat, Nat)
+collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then s Nat./ 2 else 3 Nat.* s Nat.+ 1)
+
+> List.all unfoldsAgree [0, 1, 2, 3, 100, 255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 20000]
+> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.unfold 6 collatz)))
+> try do List.map (firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6])) [3, 1, 9, 6]
+> try do firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6]) 7
+> try do Scope.run do
+    use Nat + *
+    upTo c = Loop.takeThrough (i -> Nat.gt i c) Loop.nats
+    both = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.zipWith (Nat.+) (upTo 700) (Loop.map (i -> i * 2) (upTo 5)))))
+    either = Loop.run (Loop.fold 0 (n _ -> n + 1) (Loop.orElse (upTo 700) (upTo 300)))
+    total = Loop.run (Loop.fold 0 (_ acc -> acc) (Loop.takeThrough (acc -> Nat.gt acc 100000) (Loop.scanLeft 0 (Nat.+) Loop.nats)))
+    (both, either, total)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + collatz      : Nat -> Optional (Nat, Nat)
+  + firstAt      : PrimitiveArray Nat -> Nat ->{Exception} Nat
+  + Loop.unfold  : s
+                   -> (s ->{g} Optional (a, s))
+                   -> Loop (Nest Scalar) a
+  + unfoldModel  : s -> (s ->{g} Optional (a, s)) ->{g} [a]
+  + unfoldsAgree : Nat -> Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    45 | > List.all unfoldsAgree [0, 1, 2, 3, 100, 255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 20000]
+           ⧩
+           true
+
+    46 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.unfold 6 collatz)))
+           ⧩
+           Right [6, 3, 10, 5, 16, 8, 4, 2]
+
+    47 | > try do List.map (firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6])) [3, 1, 9, 6]
+           ⧩
+           Right [0, 1, 5, 7]
+
+    48 | > try do firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6]) 7
+           ⧩
+           Left "Loop.read: array index out of bounds"
+
+    49 | > try do Scope.run do
+           ⧩
+           Right ([0, 3, 6, 9, 12, 15, 18], 702, 100128)
+```
+
+A run that could not end is refused before it starts: a result that reads `Loop.nats` with
+no cut, or a loop that is not cut (the slots' numbers by `Loop.index`, an `orElse` with a loop
+that is not cut); a loop of `Loop.nats` with a loop of a length; a space expanded from its
+slots; a write by slot number.
+
+``` unison
+> try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
+> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
+> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
+> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
+> try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
+> try do Scope.run do Loop.Sink.run (Loop.Sink.into (nats [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) 0 (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
+          ⧩
+          Left
+            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+
+    2 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
+          ⧩
+          Left
+            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+
+    3 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
+          ⧩
+          Left
+            "Loop.nats: a result reads a loop that no Loop.takeThrough ends"
+
+    4 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
+          ⧩
+          Left "Loop.zipWith: different spaces"
+
+    5 | > try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
+          ⧩
+          Left
+            "Loop.expand: a space under the slots of Loop.nats has no end"
+
+    6 | > try do Scope.run do Loop.Sink.run (Loop.Sink.into (nats [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) 0 (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))
+          ⧩
+          Left
+            "Loop.Sink.into: a loop of Loop.nats has no end to write to"
+```
+
 ## Several results in one run
 
 The results of a run that read a loop in common are worked out in one pass: two totals of

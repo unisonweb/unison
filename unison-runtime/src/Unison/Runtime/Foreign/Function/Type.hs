@@ -566,6 +566,7 @@ data ForeignFunc
   | Loop_somes
   | Loop_filter
   | Loop_takeThrough
+  | Loop_nats
   | Loop_scan
   | Loop_scanLeft
   | Loop_broadcast
@@ -1061,6 +1062,7 @@ foreignFuncBuiltinName = \case
   Loop_somes -> "Loop.somes"
   Loop_filter -> "Loop.filter"
   Loop_takeThrough -> "Loop.takeThrough"
+  Loop_nats -> "Loop.nats"
   Loop_scan -> "Loop.scan"
   Loop_scanLeft -> "Loop.scanLeft"
   Loop_broadcast -> "Loop.broadcast"

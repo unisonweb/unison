@@ -1401,6 +1401,7 @@ declareForeigns = do
   declareForeign Untracked 1 Loop_somes
   declareForeign Untracked 2 Loop_filter
   declareForeign Untracked 2 Loop_takeThrough
+  declareForeignWrap Untracked direct Loop_nats
   declareForeign Untracked 3 Loop_scan
   declareForeign Untracked 3 Loop_scanLeft
   declareForeign Untracked 2 Loop_broadcast
