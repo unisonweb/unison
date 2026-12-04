@@ -81,6 +81,8 @@ kernelable = \case
   Size {} -> False
   Load {} -> False
   LoadRun {} -> False
+  LoadStep {} -> False
+  Fits {} -> False
 
 -- | The kernel of some 'Let's in order (each: its type, its expression,
 -- the variable it defines), given the type of each variable they read
@@ -389,18 +391,20 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
   | otherwise = Nothing
   where
     lets = [(t, e, v) | ILet t e v <- items]
-    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items])
+    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
     okItem = \case
       ILet _ Index _ -> True
       ILet _ (Load a _) _ -> wordArray a
       -- (a run starts at something of the segment, not of the slot)
-      ILet _ (LoadRun a b) _ -> wordArray a && case b of
-        Var v -> v `elem` imports || v `elem` runVars
-        Lit _ -> True
-        LitB _ -> False
+      ILet _ (LoadRun a b) _ -> wordArray a && ofSegment b
+      ILet _ (LoadStep a b st) _ -> wordArray a && ofSegment b && ofSegment st
       ILet _ e _ -> kernelable e
       ICheck _ _ -> True
+    ofSegment = \case
+      Var v -> v `elem` imports || v `elem` runVars
+      Lit _ -> True
+      LitB _ -> False
     itemAtoms = \case
       ILet _ e _ -> expAtoms e
       ICheck p ok -> [p, ok]
@@ -414,7 +418,7 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
     -- across segments, as the columns of a matrix are)
     across =
       (kind == KFold && (pres == LitB True || not canFail))
-        || (kind == KReduce && not (null [() | ILet _ (Load _ _) _ <- items]))
+        || (kind == KReduce && not (null ([() | ILet _ (Load _ _) _ <- items] ++ [() | ILet _ (LoadStep {}) _ <- items])))
     canFail = any (\l -> lamPassthrough l == Nothing && planFails (lamPlan l)) lams
     supported =
       all okItem items
@@ -474,12 +478,13 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
       Index -> [10]
       Load a i -> 12 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey i
       LoadRun a i -> 20 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey i
+      LoadStep a b st -> 25 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey b ++ atomKey st
       _ -> [0]
 
     v8 = "<8 x i64>"
     text sym =
       T.pack . unlines $
-        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat [fst (planIR (piPlan i) "x") | (_, i) <- allInfos])
+        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)", "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
           ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg, ptr %arrs) {", "entry:"]
           ++ reverse allocas
@@ -571,6 +576,12 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
       def ("shufflevector <8 x " ++ ty ++ "> " ++ a ++ ", <8 x " ++ ty ++ "> poison, <8 x i32> zeroinitializer")
     shuf a b ixs = def ("shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show i | i <- ixs :: [Int]] ++ ">")
     wordAt p i = def ("getelementptr i64, ptr " ++ p ++ ", i64 " ++ i)
+    -- a product or a sum, and whether it wrapped
+    wrapping op x y = do
+      r <- def ("call { i64, i1 } @llvm." ++ op ++ ".with.overflow.i64(i64 " ++ x ++ ", i64 " ++ y ++ ")")
+      v <- def ("extractvalue { i64, i1 } " ++ r ++ ", 0")
+      o <- def ("extractvalue { i64, i1 } " ++ r ++ ", 1")
+      pure (v, o)
     lit w = show (fromIntegral w :: Int64)
 
     -- an input's value (of eight slots, or of one) from the slot whose
@@ -733,6 +744,24 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
           at1 <- def ("add i64 " ++ at0 ++ ", 1")
           q <- wordAt ("%arr" ++ ai) at1
           pure (j, q)
+        -- and each run by steps: where it starts for this piece, and its
+        -- step (the piece's elements in bounds, or the run is abandoned)
+        stepp <- fmap Map.fromList . forM [(j, a, b, sa) | (j, ILet _ (LoadStep a b sa) _) <- zip [0 :: Int ..] items] $ \(j, a, b, sa) -> do
+          let ai = arrIx a
+              env = Map.union segS runS
+              sv = atomN False env sa
+          (off, o1) <- wrapping "umul" from sv
+          (at0, o2) <- wrapping "uadd" (atomN False env b) off
+          nm1 <- def ("sub i64 " ++ n ++ ", 1")
+          (len', o3) <- wrapping "umul" nm1 sv
+          (lastI, o4) <- wrapping "uadd" at0 len'
+          o5 <- def ("icmp uge i64 " ++ lastI ++ ", %asz" ++ ai)
+          bad <- foldM (\x y -> def ("or i1 " ++ x ++ ", " ++ y)) o1 [o2, o3, o4, o5]
+          some <- def ("icmp ne i64 " ++ n ++ ", 0")
+          def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf
+          at1 <- def ("add i64 " ++ at0 ++ ", 1")
+          q' <- wordAt ("%arr" ++ ai) at1
+          pure (j, (q', sv))
         let -- the names of every variable at a slot (or eight from it)
             element vec pos = do
               loaded <- forM [(i, v, ty) | (i, (v, ty, MSlot)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
@@ -763,6 +792,21 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
               ILet _ (LoadRun _ _) v -> do
                 q <- wordAt (Map.findWithDefault "poison" j runp) rel
                 r <- if vec then load v8 q else load "i64" q
+                pure (Map.insert v r env)
+              ILet _ (LoadStep {}) v -> do
+                let (p0, sv) = Map.findWithDefault ("poison", "0") j stepp
+                    one r = def ("mul i64 " ++ r ++ ", " ++ sv) >>= wordAt p0 >>= load "i64"
+                r <-
+                  if vec
+                    then
+                      foldM
+                        ( \acc l -> do
+                            w <- def ("add i64 " ++ rel ++ ", " ++ show l) >>= one
+                            def ("insertelement " ++ v8 ++ " " ++ acc ++ ", i64 " ++ w ++ ", i64 " ++ show l)
+                        )
+                        "poison"
+                        [0 .. 7 :: Int]
+                    else one rel
                 pure (Map.insert v r env)
               ILet _ (Load a ix) v -> do
                 let ai = arrIx a
@@ -867,6 +911,27 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
             room <- def ("sub " ++ v8 ++ " " ++ szv ++ ", " ++ bv)
             b2 <- def ("icmp ugt " ++ v8 ++ " " ++ nS ++ ", " ++ room)
             def ("or <8 x i1> " ++ b1 ++ ", " ++ b2) >>= anyOf >>= failIf
+          -- (each run by steps: one step for the eight, or they go one
+          -- by one; every segment's run in bounds)
+          stepG <- fmap Map.fromList . forM [(j, a, b, sa) | (j, ILet _ (LoadStep a b sa) _) <- zip [0 :: Int ..] items] $ \(j, a, b, sa) -> do
+            let stv = atomN True envG sa
+                bv = atomN True envG b
+            s0 <- def ("extractelement " ++ v8 ++ " " ++ stv ++ ", i64 0")
+            one' <- splat "i64" s0 >>= \sp -> def ("icmp eq " ++ v8 ++ " " ++ stv ++ ", " ++ sp) >>= allOf
+            lOne <- label
+            cbr one' lOne lSingle
+            start lOne
+            nm1 <- def ("sub i64 " ++ n ++ ", 1")
+            (len', o1) <- wrapping "umul" nm1 s0
+            lastV <- splat "i64" len' >>= \lv -> def ("add " ++ v8 ++ " " ++ bv ++ ", " ++ lv)
+            w1 <- def ("icmp ult " ++ v8 ++ " " ++ lastV ++ ", " ++ bv)
+            szv <- splat "i64" ("%asz" ++ arrIx a)
+            w2 <- def ("icmp uge " ++ v8 ++ " " ++ lastV ++ ", " ++ szv)
+            anyBad <- def ("or <8 x i1> " ++ w1 ++ ", " ++ w2) >>= anyOf
+            bad <- def ("or i1 " ++ anyBad ++ ", " ++ o1)
+            some <- def ("icmp ne i64 " ++ n ++ ", 0")
+            def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf
+            pure (j, (bv, s0))
           let -- an array's words at eight places: one read if the places
               -- are next to each other, or all the same
               gather a idx bounds = do
@@ -944,6 +1009,10 @@ stage tyOf imports wordArray items kind (Total lams zs xs pres caps)
                 ILet _ Index v -> (\r -> Map.insert v r env) <$> splat "i64" i
                 ILet _ (LoadRun a b) v -> do
                   idx <- splat "i64" i >>= \iv -> def ("add " ++ v8 ++ " " ++ atomN True env b ++ ", " ++ iv)
+                  (\r -> Map.insert v r env) <$> gather a idx False
+                ILet _ (LoadStep a _ _) v -> do
+                  let (bv, s0) = Map.findWithDefault ("poison", "0") j stepG
+                  idx <- def ("mul i64 " ++ i ++ ", " ++ s0) >>= splat "i64" >>= \ov -> def ("add " ++ v8 ++ " " ++ bv ++ ", " ++ ov)
                   (\r -> Map.insert v r env) <$> gather a idx False
                 ILet _ (Load a ix) v -> (\r -> Map.insert v r env) <$> gather a (atomN True env ix) True
                 _ -> item True "0" env (j, it)

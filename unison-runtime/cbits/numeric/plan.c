@@ -1532,7 +1532,7 @@ int64_t unison_numeric_loop_seg_fold1(const int64_t *plan, void *sc, const uint6
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_FITS
 };
 
 typedef struct irblock {
@@ -2267,6 +2267,52 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         }
       t += n;
     }
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_LOADSTEP: {
+    // [op, len, dst, array, base, step]: elements a step apart, from a
+    // base plus each slot's place in its segment times the step
+    int dst = (int)st[2];
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    uint64_t size = a[0] >> 2;
+    int isbits = (a[0] & 3) == 3;
+    irw base = ir_atom(b, st + 4), step = ir_atom(b, st + 6);
+    if (T > IRB) return -1;
+    uint64_t *d = ir_data(b, dst);
+    int64_t t = 0;
+    for (int s = 0; s < b->nseg; s++) {
+      int64_t n = b->segcount[s];
+      uint64_t sp = WAT(step, t), j = WAT(base, t) + (uint64_t)b->segstart[s] * sp;
+      for (int64_t i = 0; i < n; i++, j += sp)
+        d[t + i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+      t += n;
+    }
+    b->isk[dst] = 0;
+    return 1;
+  }
+  case IR_FITS: {
+    // [op, len, dst, array, base, step, count]: whether the run is in
+    // bounds
+    int dst = (int)st[2];
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    uint64_t size = a[0] >> 2;
+    irw base = ir_atom(b, st + 4), step = ir_atom(b, st + 6), cnt = ir_atom(b, st + 8);
+#define IRFITS(i)                                                                                                     \
+  ({                                                                                                                  \
+    uint64_t n_ = WAT(cnt, i), m_, l_;                                                                                \
+    !n_ || (!__builtin_mul_overflow(n_ - 1, WAT(step, i), &m_) && !__builtin_add_overflow(WAT(base, i), m_, &l_) &&   \
+            l_ < size);                                                                                               \
+  })
+    if (base.k && step.k && cnt.k) { ir_const(b, dst, (uint64_t)IRFITS(0)); return 1; }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i += 64) {
+      uint64_t bitsw = 0;
+      int64_t lim = T - i < 64 ? T - i : 64;
+      for (int64_t j = 0; j < lim; j++) bitsw |= (uint64_t)IRFITS(i + j) << j;
+      d[i / 64] = bitsw;
+    }
+#undef IRFITS
     b->isk[dst] = 0;
     return 1;
   }

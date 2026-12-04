@@ -326,6 +326,8 @@ block enc num outer outerTys blk = do
             Size a -> pure (\d -> sized 11 [d, array a])
             Load a i -> (\ws d -> sized 12 ([d, array a] ++ ws)) <$> atom i
             LoadRun a i -> (\ws d -> sized 20 ([d, array a] ++ ws)) <$> atom i
+            LoadStep a b s -> (\ws d -> sized 25 ([d, array a] ++ ws)) <$> atoms [b, s]
+            Fits a b s n -> (\ws d -> sized 26 ([d, array a] ++ ws)) <$> atoms [b, s, n]
             Add a b -> two 21 a b
           define t v
           body <$> slot v
@@ -438,6 +440,7 @@ block enc num outer outerTys blk = do
                 Index -> True
                 Load a _ -> Set.member a (eWordArrays enc)
                 LoadRun a _ -> Set.member a (eWordArrays enc)
+                LoadStep a _ _ -> Set.member a (eWordArrays enc)
                 e -> kernelable e && any (`Set.member` defined) [u | Var u <- expAtoms e]
           case (s, vs) of
             (Let t e, [v])

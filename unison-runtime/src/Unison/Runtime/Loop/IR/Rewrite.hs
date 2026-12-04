@@ -22,7 +22,7 @@ import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSplitAdd, lamSum2Parts, planFails)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, lamSplitAdd, lamSplitMulAdd, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -110,7 +110,7 @@ runs supply = \case
     pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
       -- the run's base, its array's size, and that base + length fits
-      hoisted (arr, base, bv, extra) = do
+      hoisted (arr, base, bv, extra, step) = do
         (sumS0, b) <- sumOf supply base 0
         let sumS = extra ++ sumS0
         -- (the body names the base by one variable)
@@ -118,11 +118,16 @@ runs supply = \case
               Var v | v == bv -> []
               _ | length base == 1 -> []
               _ -> [(Let TWord (Add b (Lit 0)), [bv])]
-        (s1, sz) <- letS supply TWord (Size arr)
-        (s2, end) <- letS supply TWord (Add len b)
-        (s3, bad) <- letS supply TBool (Lt sz end)
-        (s4, ok) <- letS supply TBool (Not bad)
-        pure (sumS ++ named ++ [s1, s2, s3, s4, (Check open ok, [])])
+        if step == Lit 1
+          then do
+            (s1, sz) <- letS supply TWord (Size arr)
+            (s2, end) <- letS supply TWord (Add len b)
+            (s3, bad) <- letS supply TBool (Lt sz end)
+            (s4, ok) <- letS supply TBool (Not bad)
+            pure (sumS ++ named ++ [s1, s2, s3, s4, (Check open ok, [])])
+          else do
+            (s1, ok) <- letS supply TBool (Fits arr b step len)
+            pure (sumS ++ named ++ [s1, (Check open ok, [])])
   Then' s vs rest -> Then' s vs <$> runs supply rest
   End' e -> pure (End' e)
   where
@@ -136,19 +141,20 @@ runs supply = \case
               | Just (Lt ix (Var nv)) <- Map.lookup okv defs,
                 Just (Size arr) <- Map.lookup nv defs ->
                   baseOf defs local ix >>= \case
-                    Just (base, extra) -> do
+                    Just (base, extra, step) -> do
                       bv <- fresh supply
-                      modifyIORef' found (++ [(arr, ix, base, bv, extra)])
+                      modifyIORef' found (++ [(arr, ix, base, bv, extra, step)])
                       go defs local rest
                     Nothing -> Then' s [] <$> go defs local rest
             Then' (Let TWord (Load arr ix)) [v] rest -> do
               fs <- readIORef found
-              case [(base, bv) | (a, i, base, bv, _) <- fs, a == arr, i == ix] of
-                (base, bv) : _ ->
+              case [(base, bv, step) | (a, i, base, bv, _, step) <- fs, a == arr, i == ix] of
+                (base, bv, step) : _ ->
                   let at = case base of
                         [a] -> a
                         _ -> Var bv
-                   in Then' (Let TWord (LoadRun arr at)) [v] <$> go defs (Set.insert v local) rest
+                      run = if step == Lit 1 then LoadRun arr at else LoadStep arr at step
+                   in Then' (Let TWord run) [v] <$> go defs (Set.insert v local) rest
                 [] -> Then' (Let TWord (Load arr ix)) [v] <$> go (Map.insert v (Load arr ix) defs) (Set.insert v local) rest
             Then' (Let t e) [v] rest -> Then' (Let t e) [v] <$> go (Map.insert v e defs) (Set.insert v local) rest
             Then' (Nested l o inner) ws rest -> do
@@ -161,7 +167,7 @@ runs supply = \case
             End' e -> pure (End' e)
       body' <- go Map.empty Set.empty body
       fs <- readIORef found
-      pure (body', [(arr, base, bv, extra) | (arr, _, base, bv, extra) <- fs])
+      pure (body', [(arr, base, bv, extra, step) | (arr, _, base, bv, extra, step) <- fs])
     isIndex defs = \case
       Var j | Just Index <- Map.lookup j defs -> True
       _ -> False
@@ -173,7 +179,7 @@ runs supply = \case
     -- first arguments
     -- (with statements for the enclosing block that the base needs)
     baseOf defs local = \case
-      ix | isIndex defs ix -> pure (Just ([Lit 0], []))
+      ix | isIndex defs ix -> pure (Just ([Lit 0], [], Lit 1))
       Var iv -> case Map.lookup iv defs of
         Just (Apply lam as) ->
           let (caps, args) = splitAt (length (lamCaps lam)) as
@@ -181,9 +187,9 @@ runs supply = \case
            in if not (all (outer local) caps)
                 then pure Nothing
                 else case args of
-                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, []))
-                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, []))
-                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, []))
+                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, [], Lit 1))
+                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1))
+                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1))
                   -- the slot's number plus a function of the enclosing
                   -- block's values: the function, there
                   _ | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
@@ -191,8 +197,24 @@ runs supply = \case
                         lamSplitAdd at lam >>= \case
                           Just lam' -> do
                             (s, b) <- letS supply TWord (Apply lam' (caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]))
-                            pure (Just ([b], [s]))
-                          Nothing -> pure Nothing
+                            pure (Just ([b], [s], Lit 1))
+                          -- or the slot's number times something of the
+                          -- enclosing block, plus such a function: a run
+                          -- by steps
+                          Nothing ->
+                            lamSplitMulAdd at lam >>= \case
+                              Just (added, k) -> do
+                                let step = case k of
+                                      Left c -> Lit c
+                                      Right i
+                                        | i < length caps -> caps !! i
+                                        | otherwise -> args !! (i - length caps)
+                                case added of
+                                  Nothing -> pure (Just ([Lit 0], [], step))
+                                  Just lam' -> do
+                                    (s, b) <- letS supply TWord (Apply lam' (caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]))
+                                    pure (Just ([b], [s], step))
+                              Nothing -> pure Nothing
                   _ -> pure Nothing
         _ -> pure Nothing
       _ -> pure Nothing
@@ -241,6 +263,7 @@ invariants supply = \case
       Index -> False
       Load _ _ -> True
       LoadRun _ _ -> False
+      LoadStep {} -> False
       Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
 
@@ -333,6 +356,7 @@ unroll compiled supply = go Map.empty Set.empty
     stays defs local = \case
       (_, LoadRun _ b, _) | Just (m, _, _) <- affine defs local b -> m <= 1
       (_, LoadRun {}, _) -> False
+      (_, LoadStep {}, _) -> False
       _ -> True
     go defs local = \case
       Then' (Nested (Lit k) open body) vs rest
@@ -355,6 +379,8 @@ unroll compiled supply = go Map.empty Set.empty
       Then' s vs rest -> Then' s vs <$> go defs (foldr Set.insert local vs) rest
       End' e -> pure (End' e)
     simple = \case
+      -- (a run by a step that isn't a number of the program stays a loop's)
+      Then' (Let _ (LoadStep _ _ s)) _ _ | (case s of Lit _ -> False; _ -> True) -> Nothing
       Then' (Let t e) [v] rest -> (\(ls, es, cs) -> ((t, e, v) : ls, es, cs)) <$> simple rest
       Then' (Emit (Store b) ws p) [] rest -> (\(ls, es, cs) -> (ls, (b, ws, p) : es, cs)) <$> simple rest
       Then' (Emit (Append b) ws p) [] rest -> (\(ls, es, cs) -> (ls, (b, ws, p) : es, cs)) <$> simple rest
@@ -435,6 +461,9 @@ unroll compiled supply = go Map.empty Set.empty
                 _ -> do
                   (ss, ix) <- sumOf supply [b] j
                   bind ren (out ++ ss) v t (Load arr ix)
+              LoadStep arr b (Lit c) -> do
+                (ss, ix) <- sumOf supply [b] (j * c)
+                bind ren (out ++ ss) v t (Load arr ix)
               _ -> bind ren out v t e'
           bind ren out v t e' = do
             v' <- fresh supply

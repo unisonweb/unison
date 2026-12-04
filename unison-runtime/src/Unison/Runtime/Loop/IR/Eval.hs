@@ -289,6 +289,27 @@ stmt ev env n = \case
             else case kind of
               Bits -> (\b -> if b then 1 else 0) <$> P.readBit arr j
               _ -> P.readWord arr j
+      LoadStep v base step -> do
+        let arr = arrayOf v
+        size <- P.size arr
+        kind <- P.kind arr
+        words' n \i -> do
+          b <- wordAt (at base) i
+          s <- wordAt (at step) i
+          -- (as words: a run that 'Fits' doesn't wrap)
+          let j = fromIntegral (b + fromIntegral i * s :: Word64) :: Int
+          if j < 0 || j >= size
+            then pure 0
+            else case kind of
+              Bits -> (\x -> if x then 1 else 0) <$> P.readBit arr j
+              _ -> P.readWord arr j
+      Fits v base step len -> do
+        size <- P.size (arrayOf v)
+        bools n \i -> do
+          b <- wordAt (at base) i
+          s <- wordAt (at step) i
+          l <- wordAt (at len) i
+          pure (l == 0 || toInteger b + (toInteger l - 1) * toInteger s < toInteger size)
       -- (a slot that isn't present can hold any index: out of bounds, 0)
       Load v ix -> do
         let arr = arrayOf v

@@ -101,6 +101,14 @@ data Exp v
     -- in its segment, where a 'Check' in the enclosing block has said the
     -- whole run is in bounds (a rewrite of 'Load': "IR.Rewrite")
     LoadRun v (Atom v)
+  | -- | elements a step apart: the element at the first atom plus the
+    -- slot's number in its segment times the second, where a 'Check' of
+    -- 'Fits' in the enclosing block has said the whole run is in bounds (a
+    -- rewrite of 'Load': "IR.Rewrite")
+    LoadStep v (Atom v) (Atom v)
+  | -- | whether a run of an array from the first atom, by steps of the
+    -- second, of as many elements as the third, is in bounds
+    Fits v (Atom v) (Atom v) (Atom v)
   | -- | the sum of two words
     Add (Atom v) (Atom v)
   deriving (Functor, Foldable, Traversable)
@@ -260,6 +268,8 @@ stmtAtoms = \case
       Size _ -> []
       Load _ i -> [i]
       LoadRun _ i -> [i]
+      LoadStep _ b s -> [b, s]
+      Fits _ b s n -> [b, s, n]
       Add a b -> [a, b]
 
 -- | A statement with each atom it reads replaced (not its body's).
@@ -290,6 +300,8 @@ mapAtoms f = \case
       Size a -> Size a
       Load a i -> Load a (f i)
       LoadRun a i -> LoadRun a (f i)
+      LoadStep a b s -> LoadStep a (f b) (f s)
+      Fits a b s n -> Fits a (f b) (f s) (f n)
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
@@ -372,4 +384,6 @@ pretty (Program ins blk) =
       Size a -> "size " ++ name a
       Load a i -> name a ++ "[" ++ atom i ++ "]"
       LoadRun a i -> name a ++ "[" ++ atom i ++ " + index]"
+      LoadStep a b s -> name a ++ "[" ++ atom b ++ " + index * " ++ atom s ++ "]"
+      Fits a b s n -> name a ++ " has " ++ atom n ++ " from " ++ atom b ++ " by " ++ atom s
       Add a b -> atom a ++ " + " ++ atom b

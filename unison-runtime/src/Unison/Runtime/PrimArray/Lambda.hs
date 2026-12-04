@@ -70,6 +70,7 @@ module Unison.Runtime.PrimArray.Lambda
     planFit,
     lamSum2Parts,
     lamSplitAdd,
+    lamSplitMulAdd,
     lamAddConstParts,
     convolveWith,
     convolveRunner,
@@ -1435,6 +1436,67 @@ lamSplitAdd at (Lam (Plan ss (OStep j) TWord) _ ws _)
       | me b, not (me a) = Just a
       | otherwise = Nothing
 lamSplitAdd _ _ = pure Nothing
+
+-- | For a lambda that gives its argument of this index (the captured
+-- values aside) times something fixed, plus something that doesn't read
+-- that argument (or plus nothing): the lambda of what is added, without
+-- the argument (Nothing: it is 0), and the multiplier: a number, or which
+-- of the lambda's arguments (the captured values counted first). Nothing
+-- if it isn't of that form, or a step of what is added can fail.
+lamSplitMulAdd :: Int -> Lam -> IO (Maybe (Maybe Lam, Either Word64 Int))
+lamSplitMulAdd at (Lam (Plan ss (OStep j) TWord) _ ws _)
+  | n >= 1,
+    j == n - 1,
+    n == 1,
+    Step op [a, b] <- last ss,
+    mul op,
+    Just k <- times a b =
+      pure (Just (Nothing, k))
+  | n >= 2,
+    j == n - 1,
+    Just add <- binZipP <$> binary "Nat.+",
+    Step (Op2 _ z _) [a, b] <- last ss,
+    z == add,
+    Step op [x, y] <- ss !! (n - 2),
+    mul op,
+    Just k <- times x y,
+    Just o <- added a b,
+    all (\(Step _ os) -> not (any me os)) (take (n - 2) ss) = do
+      let re = \case
+            OArg i | i > nc + at -> OArg (i - 1)
+            v -> v
+          p = Plan [Step o' (map re os) | Step o' os <- take (n - 2) ss] (re o) TWord
+      if planFails p
+        then pure Nothing
+        else do
+          prog <- encodeProg p
+          pure (Just (Just (Lam p prog ws (planInfo p)), k))
+  where
+    n = length ss
+    nc = length ws
+    mul op = fst (stepOp op) == "mul_u64"
+    me = \case
+      OArg i -> i == nc + at
+      _ -> False
+    fixed = \case
+      OConst c -> Just (Left c)
+      OArg i | i /= nc + at -> Just (Right i)
+      _ -> Nothing
+    times x y
+      | me x = fixed y
+      | me y = fixed x
+      | otherwise = Nothing
+    product' = \case
+      OStep i -> i == n - 2
+      _ -> False
+    early = \case
+      OStep i -> i < n - 2
+      v -> not (me v)
+    added a b
+      | product' a, early b = Just b
+      | product' b, early a = Just a
+      | otherwise = Nothing
+lamSplitMulAdd _ _ = pure Nothing
 
 -- | The lambda with a scratch to run it, until 'freeEncoded'.
 encodeLam :: Lam -> IO Encoded
