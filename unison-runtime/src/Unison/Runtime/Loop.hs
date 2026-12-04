@@ -189,6 +189,7 @@ startGeneral root = do
       sinkOf nd = case nodeOp nd of
         Reduce _ _ x -> depthOf' x == 1
         Fold _ _ x -> depthOf' x == 1
+        FoldUntil _ _ _ x -> depthOf' x == 1
         Write _ _ x -> depthOf' x >= 1
         Collect _ x -> depthOf' x >= 1
         CollectBoxed x -> depthOf' x >= 1
@@ -227,6 +228,7 @@ depthIn m (Node _ op) = case op of
   Expand n -> d n + 1
   Reduce _ _ n -> d n - 1
   Fold _ _ n -> d n - 1
+  FoldUntil _ _ _ n -> d n - 1
   Write {} -> 0
   Scatter {} -> 0
   Collect {} -> 0
@@ -486,6 +488,17 @@ evalOp run = \case
     s <- eval run n
     rs <- forM (segments s) $ traverse \seg ->
       foldM (\acc -> maybe (pure acc) \x -> apply f [acc, x]) z (V.toList seg)
+    pure (up s rs)
+  FoldUntil z done f n -> do
+    s <- eval run n
+    let go acc xs = do
+          stop <- apply done [acc]
+          case (stop, xs) of
+            (BoolVal True, _) -> pure acc
+            (_, []) -> pure acc
+            (_, Nothing : rest) -> go acc rest
+            (_, Just x : rest) -> apply f [acc, x] >>= \acc' -> go acc' rest
+    rs <- forM (segments s) $ traverse \seg -> go z (V.toList seg)
     pure (up s rs)
   Write dst off n -> do
     s <- eval run n

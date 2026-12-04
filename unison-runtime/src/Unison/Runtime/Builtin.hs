@@ -1406,6 +1406,7 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_spread
   declareForeign Untracked 3 Loop_reduce
   declareForeign Untracked 3 Loop_fold
+  declareForeign Untracked 4 Loop_foldUntil
   declareForeign Untracked 1 Loop_collectBoxed
   declareForeign Untracked 3 Loop_Sink_into
   declareForeign Untracked 4 Loop_Sink_scatterWith

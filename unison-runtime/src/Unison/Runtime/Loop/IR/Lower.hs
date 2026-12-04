@@ -265,6 +265,7 @@ spaces env sinks = mapM_ visit sinks
       Spread _ t -> set nd =<< sp t
       G.Reduce _ _ x -> set nd =<< (parentOf env =<< sp x)
       G.Fold _ _ x -> set nd =<< (parentOf env =<< sp x)
+      G.FoldUntil _ _ _ x -> set nd =<< (parentOf env =<< sp x)
       Write _ _ _ -> set nd 0
       Collect _ _ -> set nd 0
       CollectBoxed _ -> set nd 0
@@ -480,6 +481,18 @@ lowerNode env nd b = case nodeOp nd of
   G.ScanLeft z f x -> total False (\t -> ScanLeft t) z f x
   G.Reduce z f x -> close True Reduce z f x
   G.Fold z f x -> close False Fold z f x
+  G.FoldUntil z d f x -> do
+    -- the end, of the accumulator: its captured numbers are the run's
+    -- words after the starting value's and the step's
+    v0 <- maybe refuse pure (valueV z)
+    let ended zv t = do
+          (_, dl) <- maybe refuse pure =<< lambdaTypedR [zv] d
+          case dl of
+            [lam] | planBits (lamPlan lam) -> do
+              cs <- capsOf (shapeWidth (eraseV v0) + length (captured t)) lam
+              pure t {stop = Just (lam, cs)}
+            _ -> refuse
+    closeWith False (\zv t -> Fold <$> ended zv t) z f x
   _ -> refuse
   where
     nat = VWord (Just WNat)
@@ -533,7 +546,7 @@ lowerNode env nd b = case nodeOp nd of
       caps <- case lams of
         lam : _ -> capsOf w0 lam
         [] -> pure []
-      pure (zv, Total lams start (lWords l) (lPresent l) caps)
+      pure (zv, Total lams start (lWords l) (lPresent l) caps Nothing)
     -- a running value along the segment
     total same mk z f x = do
       l <- here x
@@ -543,7 +556,8 @@ lowerNode env nd b = case nodeOp nd of
       pure (L (map Var vs) (lPresent l) zv (lRound l))
     -- a segment's value in its parent's slot: the node is in this block,
     -- and what it combines is in a loop of this block
-    close same mk z f x = do
+    close same mk = closeWith same (\_ t -> pure (mk t))
+    closeWith same mk z f x = do
       c <- spaceOf env x
       when (c == 0) refuse
       deps <- outerDeps env c [x]
@@ -551,7 +565,8 @@ lowerNode env nd b = case nodeOp nd of
       l <- lowerIn env x kid
       (zv, t) <- combining same z f l
       vs <- mapM (const (fresh env)) (initial t)
-      modifyIORef' (bCloses kid) ((mk t, vs) :)
+      cl <- mk zv t
+      modifyIORef' (bCloses kid) ((cl, vs) :)
       pure (L (map Var vs) (bOpen kid) zv (bRound kid + 1))
 
 kindTy :: Kind -> WTy

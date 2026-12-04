@@ -389,7 +389,7 @@ unroll compiled supply = go Map.empty Set.empty
       End' (Finish cs) -> Just ([], [], cs)
       _ -> Nothing
     ok k = \case
-      Fold _ -> True
+      Fold t -> null (stop t)
       Reduce _ -> k < 8
     -- the combining function on an accumulator and an element
     apply t acc xs = do
@@ -577,7 +577,7 @@ abandons = go False
       Scan t -> checked t
       ScanLeft t -> checked t
       Emit {} -> False
-    checked t = any (planFails . lamPlan) (combine t)
+    checked t = any (planFails . lamPlan) (combine t ++ maybe [] (\(l, _) -> [l]) (stop t))
 
 -- * Stores into the array itself
 

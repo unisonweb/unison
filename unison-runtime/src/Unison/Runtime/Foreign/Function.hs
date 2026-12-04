@@ -1363,6 +1363,9 @@ foreignCallHelper = \case
   Loop_fold -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Fold z f =<< dv n
     vs -> loopArity "fold" vs
+  Loop_foldUntil -> mkForeignVals \case
+    [z, d, f, n] -> loopNode . G.FoldUntil z d f =<< dv n
+    vs -> loopArity "foldUntil" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs

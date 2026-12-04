@@ -211,7 +211,7 @@ stmt ev env n = \case
     xs <- mapM (wordsOf n . at) (inputs t)
     mask <- bitsOf n (at (present t))
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
-    when (n > 0) $ foldTuple env t zs xs mask n (Just dsts) >> pure ()
+    when (n > 0) $ foldTuple env t zs xs mask 0 n (Just dsts) >> pure ()
     pure (map CW dsts)
   Emit sink ws p -> do
     cols <- mapM (wordsOf n . at) ws
@@ -344,20 +344,45 @@ close env n = \case
             ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral n) res
             when (ok == 0) refuse
             peekArray k res
+  -- (a fold that can end: slot by slot, the end asked of the accumulator
+  -- before each)
+  Fold t | Just (slam, scaps) <- stop t -> do
+    zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
+    xs <- mapM (wordsOf n . atom env) (inputs t)
+    mask <- bitsOf n (atom env (present t))
+    one <- bitsOf 1 (atom env (LitB True))
+    sw <- mapM (\a -> wordAt (atom env a) 0) scaps
+    e <- encodeLam slam
+    out <- P.new Bits 1
+    let ended acc = do
+          r <- runEncoded (encProg e) (encScratch e) (map AScalar (sw ++ acc)) out 0 1
+          when (r < 1) refuse
+          P.readBit out 0
+        go acc i
+          | i >= n = pure acc
+          | otherwise =
+              ended acc >>= \case
+                True -> pure acc
+                False -> do
+                  here <- P.readBit mask i
+                  if here then foldTuple env t acc xs one i 1 Nothing >>= \acc' -> go acc' (i + 1) else go acc (i + 1)
+    r <- go zs 0
+    freeEncoded e
+    pure r
   Fold t -> do
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
     xs <- mapM (wordsOf n . atom env) (inputs t)
     mask <- bitsOf n (atom env (present t))
-    foldTuple env t zs xs mask n Nothing
+    foldTuple env t zs xs mask 0 n Nothing
 
 -- | A left fold over n slots from an accumulator, skipping slots not in
 -- the mask; with outs, each slot's accumulator. The last accumulator.
-foldTuple :: Map.Map V Col -> Total V -> [Word64] -> [MPrimArr] -> MPrimArr -> Int -> Maybe [MPrimArr] -> IO [Word64]
-foldTuple env t zs xs mask n outs =
+foldTuple :: Map.Map V Col -> Total V -> [Word64] -> [MPrimArr] -> MPrimArr -> Int -> Int -> Maybe [MPrimArr] -> IO [Word64]
+foldTuple env t zs xs mask off n outs =
   withFn env (combine t) (captured t) \plans scs pass k caps ncaps ->
     allocaArray (length zs) \acc -> do
       pokeArray acc zs
-      ok <- withArray (map (const 0) xs) \offs -> do
+      ok <- withArray (map (const (fromIntegral off)) xs) \offs -> do
         P.ArrList ss <- P.arrList mask xs
         P.ArrList os <- P.arrList mask (fromMaybe [] outs)
         c_fold_tuple plans scs pass k caps ncaps acc ss offs (fromIntegral (length xs)) (arrOf mask) (fromIntegral n) (maybe 0 (const 1) outs) os

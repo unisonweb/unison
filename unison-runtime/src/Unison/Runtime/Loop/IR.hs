@@ -124,7 +124,11 @@ data Total v = Total
     inputs :: [Atom v],
     present :: Atom v,
     -- | the numbers the function captured
-    captured :: [Atom v]
+    captured :: [Atom v],
+    -- | for a fold: a function of the accumulator's words (a Boolean),
+    -- with the numbers it captured. Once it is true the accumulator stays
+    -- as it is; the slots after that need not be worked out.
+    stop :: Maybe (Lam, [Atom v])
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -255,7 +259,7 @@ stmtAtoms = \case
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   where
-    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] snd (stop t)
     expAtoms = \case
       Apply _ as -> as
       And a b -> [a, b]
@@ -307,7 +311,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs) = Total fs (map f zs) (map f xs) (f p) (map f cs)
+total f (Total fs zs xs p cs st) = Total fs (map f zs) (map f xs) (f p) (map f cs) (fmap (fmap (map f)) st)
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -366,8 +370,8 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p _) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p
+    total (Total fs zs xs p _ st) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ maybe "" (const " until <plan>") st
     atom = \case
       Var v -> name v
       Lit w -> show w

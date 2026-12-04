@@ -159,6 +159,7 @@ walkWith whole scalarOf sinks =
        in case nodeOp nd of
             Reduce _ _ x -> depth x == 1
             Fold _ _ x -> depth x == 1
+            FoldUntil _ _ _ x -> depth x == 1
             Write _ _ x -> depth x >= 1
             Collect _ x -> depth x >= 1
             CollectBoxed x -> depth x >= 1

@@ -51,6 +51,10 @@ data Op v
     Spread (Node v) (Node v)
   | Reduce v v (Node v)
   | Fold v v (Node v)
+  | -- | the start, whether an accumulator ends the fold, the step: a
+    -- fold that leaves its accumulator as it is once that says so (the
+    -- slots after it need not be worked out)
+    FoldUntil v v v (Node v)
   | Write MPrimArr Word64 (Node v)
   | -- | the function that combines an element with a value, the
     -- indices, then the values
@@ -77,6 +81,7 @@ children = \case
   Spread s t -> [s, t]
   Reduce _ _ n -> [n]
   Fold _ _ n -> [n]
+  FoldUntil _ _ _ n -> [n]
   Write _ _ n -> [n]
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
@@ -99,6 +104,7 @@ opName = \case
   Spread _ _ -> "Loop.spread"
   Reduce {} -> "Loop.reduce"
   Fold {} -> "Loop.fold"
+  FoldUntil {} -> "Loop.foldUntil"
   Write {} -> "Loop.Sink.into"
   Scatter {} -> "Loop.Sink.scatterWith"
   Collect _ _ -> "Loop.Sink.collect"
