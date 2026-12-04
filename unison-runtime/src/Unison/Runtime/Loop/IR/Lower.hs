@@ -40,6 +40,7 @@ import Unison.Runtime.PrimArray.Lambda
     WTy (..),
     eraseV,
     joinV,
+    lamConst,
     lamPassthrough,
     lambdaTypedR,
     planBits,
@@ -452,6 +453,8 @@ lowerNode env nd b = case nodeOp nd of
       unless (length lams == shapeWidth (eraseV sh)) refuse
       ws <- forM lams \lam -> case lamPassthrough lam of
         Just j | j < length args -> pure (args !! j)
+        -- (a function that gives a number whatever its arguments)
+        _ | Just c <- lamConst lam -> pure (Lit c)
         _
           | planBits (lamPlan lam) -> do
               bit <- letIn env b r TBool (Apply lam args)
