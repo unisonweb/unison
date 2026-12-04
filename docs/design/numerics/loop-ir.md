@@ -458,7 +458,96 @@ Lowering the program of 4.1, innermost node first:
    records its result `total` in the block that encloses it.
 6. `Loop.run` makes `total` a `Result`.
 
-### 6.3 The rule for every operation
+### 6.3 How operations chain: a map, then a filter
+
+There is never an "IR for the map" and an "IR for the filter" that are then joined. There
+is one block under construction, and each operation appends a few statements to its end.
+What one operation hands to the next is only the record of 6.1: which variables hold its
+value, and which Boolean variable says whether a slot is present.
+
+Take
+
+```unison
+Loop.filter (y -> y > 5) (Loop.map (x -> x * 2) (Loop.read xs (Loop.range n)))
+```
+
+After `read`, the loop's block is (bounds check omitted)
+
+```
+loop n times
+  i = index
+  x = xs[i]
+```
+
+and the record for the `read` node is `words = [x]`, `present = true`.
+
+`map (x -> x * 2)` looks only at that record. It appends the lambda's statements, applied
+to `x`:
+
+```
+loop n times
+  i = index
+  x = xs[i]
+  y = x * 2          <- appended by map
+```
+
+Its record is `words = [y]` (the lambda's result) and `present = true` (copied from its
+input: a map never changes which slots are present).
+
+`filter (y -> y > 5)` looks only at the map's record. It appends the test, applied to `y`:
+
+```
+loop n times
+  i = index
+  x = xs[i]
+  y = x * 2
+  keep = y > 5       <- appended by filter
+```
+
+Its record is `words = [y]` (a filter passes its input's value through) and `present =
+keep` (its input's `present`, which was `true`, and-ed with the test). The filter added no
+`if` and no loop, and removed no slots. It computed a Boolean and recorded it as the new
+`present`.
+
+Whatever comes next uses that record. A `collect` appends
+
+```
+  emit y to buffer, where keep
+```
+
+and a `reduce 0 (+)` ends the block with
+
+```
+  finish with
+    total = reduce (+), starting from 0, over y, where keep
+```
+
+In the other order, filter then map, the same two rules give
+
+```
+loop n times
+  i = index
+  x = xs[i]
+  keep = x > 5       <- filter: words = [x], present = keep
+  y = x * 2          <- map:    words = [y], present = keep (carried along)
+```
+
+Here `y` is computed even at slots where `keep` is false. That is harmless: the
+multiplication cannot fail and has no effect, and whatever uses `y` is told `where keep`.
+
+Two filters in a row and their tests together:
+
+```
+  keep1 = x > 5
+  keep2 = x < 100
+  m = keep1 and keep2    <- the second filter's present
+```
+
+This is why any combination of operations lowers: a rule never asks what produced its
+input. It reads the record and appends to the block. A pipeline of any length is that step
+repeated, and the result is one flat list of statements inside one loop.
+
+### 6.4 The rule for every operation
 
 The table gives, for each operation, the statements appended and what is recorded for the
 new node. `a.words` and `a.present` refer to what was recorded for input `a`. Unless
@@ -487,7 +576,7 @@ recorded in that same block.
 
 No rule asks what kind of node its input is. Each uses only the four recorded fields.
 
-### 6.4 Two details
+### 6.5 Two details
 
 **Two loops with the same space.** `zipWith f a b` needs `a` and `b` in the same block.
 If they were made by different `expand` nodes, they are in two different body blocks. The
@@ -505,7 +594,7 @@ two `Nested` statements over the same lengths, one after the other. The first co
 mean. The second recomputes the elements (the statements that define them are appended
 again) and subtracts the mean, which is by then a variable of the enclosing block.
 
-### 6.5 When lowering fails
+### 6.6 When lowering fails
 
 Lowering fails in exactly two situations:
 
@@ -700,7 +789,7 @@ This needs no new construct, only a flag on `InBuffer` saying which of the two i
 A graph runs through the new path if lowering succeeds and the backend accepts the result.
 
 - **Lowering succeeds** whenever the planner can plan every lambda in the graph and every
-  node's values are words. Section 6.3 has a rule for every operation, and no rule has a
+  node's values are words. Section 6.4 has a rule for every operation, and no rule has a
   precondition about its inputs.
 - **Lowering produces a valid program.** This is checked in tests by `validate`.
 - **Each backend accepts every valid program.** Each has a rule for every constructor,
@@ -729,7 +818,7 @@ Unison definition of every operation) and compares the results.
 3. **Each rewrite against `eval`:** for a program `p` and rewrite `r`, `validate (r p)`
    succeeds and `eval (r p)` equals `eval p`.
 4. **No unexplained fallbacks.** Running the test graphs with `UNISON_LOOP_TRACE` shows
-   the slow path used only for the two reasons in 6.5.
+   the slow path used only for the two reasons in 6.6.
 5. **Speed.** The existing benchmarks (`numeric-benchmarks.md` and the timings in
    loops-plan.md) are run before any engine is deleted.
 
