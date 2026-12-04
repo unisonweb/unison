@@ -145,11 +145,14 @@ unitVal = BoxedVal F.unitClosure
 
 -- | A run of the loop, not started.
 start :: Node Val -> IO (Phase Val)
-start root =
-  pure . Start $
-    Fast.fastStep (startGeneral root) root >>= \case
-      Just r -> pure r
-      Nothing -> startGeneral root
+start root
+  -- (the one IR runs every graph itself)
+  | IR.mode /= IR.Off = pure (Start (startGeneral root))
+  | otherwise =
+      pure . Start $
+        Fast.fastStep (startGeneral root) root >>= \case
+          Just r -> pure r
+          Nothing -> startGeneral root
 
 -- | The general path: every node, by walks where they apply.
 startGeneral :: Node Val -> IO (Step Val)

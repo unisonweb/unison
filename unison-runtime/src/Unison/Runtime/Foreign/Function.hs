@@ -197,6 +197,7 @@ import Unison.Runtime.Foreign.Function.Type
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.Loop qualified as Loop
 import Unison.Runtime.Loop.Fast qualified as LoopFast
+import Unison.Runtime.Loop.IR.Walk qualified as LoopIR
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.MCode
 import Unison.Runtime.PrimArray qualified as P
@@ -1395,7 +1396,10 @@ foreignCallHelper = \case
   -- apply next; the function and its arguments.
   -- the run's result, when the short way gets it without a step
   Loop_internal_fast -> mkForeignVals \case
-    [n] -> Right . maybe noneVal someVal <$> (LoopFast.fastDone =<< dv n)
+    -- (the one IR runs every graph itself)
+    [n]
+      | LoopIR.mode /= LoopIR.Off -> pure (Right noneVal)
+      | otherwise -> Right . maybe noneVal someVal <$> (LoopFast.fastDone =<< dv n)
     vs -> loopArity "internal.fast" vs
   Loop_internal_start -> mkForeignVals \case
     [n] -> do
