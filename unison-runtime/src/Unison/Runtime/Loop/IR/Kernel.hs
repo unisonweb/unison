@@ -80,6 +80,7 @@ kernelable = \case
   Index -> False
   Size {} -> False
   Load {} -> False
+  Search {} -> False
   LoadRun {} -> False
   LoadStep {} -> False
   Within {} -> False

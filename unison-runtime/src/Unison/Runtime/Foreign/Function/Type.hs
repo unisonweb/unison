@@ -601,6 +601,7 @@ data ForeignFunc
   | PrimitiveArray_Ints_fromByteArray
   | PrimitiveArray_Floats_fromByteArray
   | PrimitiveArray_toByteArray
+  | Loop_searchSorted
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1197,3 +1198,4 @@ foreignFuncBuiltinName = \case
   PrimitiveArray_Ints_fromByteArray -> "PrimitiveArray.Ints.fromByteArray"
   PrimitiveArray_Floats_fromByteArray -> "PrimitiveArray.Floats.fromByteArray"
   PrimitiveArray_toByteArray -> "PrimitiveArray.toByteArray"
+  Loop_searchSorted -> "Loop.searchSorted"

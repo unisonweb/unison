@@ -103,6 +103,10 @@ data Exp v
   | -- | an array's element (a word; a Boolean array's: 0 or 1). A 'Check'
     -- before it says the index is in bounds wherever it is used.
     Load v (Atom v)
+  | -- | a word's place in an array taken as sorted: the binary search of
+    -- @search.indices@ over the whole array, in the order of the array's
+    -- kind. It reads the array wherever the word is, and cannot fail.
+    Search v (Atom v)
   | -- | consecutive elements: the element at the atom plus the slot's number
     -- in its segment, where a 'Check' in the enclosing block has said the
     -- whole run is in bounds (a rewrite of 'Load': "IR.Rewrite")
@@ -353,6 +357,7 @@ stmtAtoms = \case
       Index -> []
       Size _ -> []
       Load _ i -> [i]
+      Search _ q -> [q]
       LoadRun _ i -> [i]
       LoadStep _ b s -> [b, s]
       Within b s n m -> [b, s, n, m]
@@ -389,6 +394,7 @@ mapAtoms f = \case
       Index -> Index
       Size a -> Size a
       Load a i -> Load a (f i)
+      Search a q -> Search a (f q)
       LoadRun a i -> LoadRun a (f i)
       LoadStep a b s -> LoadStep a (f b) (f s)
       Within b s n m -> Within (f b) (f s) (f n) (f m)
@@ -505,6 +511,7 @@ pretty (Program ins blk) =
       Index -> "index"
       Size a -> "size " ++ name a
       Load a i -> name a ++ "[" ++ atom i ++ "]"
+      Search a q -> "search " ++ name a ++ " " ++ atom q
       LoadRun a i -> name a ++ "[" ++ atom i ++ " + index]"
       LoadStep a b s -> name a ++ "[" ++ atom b ++ " + index * " ++ atom s ++ "]"
       Within b s n m -> atom n ++ " from " ++ atom b ++ " by " ++ atom s ++ " within " ++ atom m

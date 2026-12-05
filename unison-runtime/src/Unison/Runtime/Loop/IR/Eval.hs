@@ -42,6 +42,7 @@ import Unison.Runtime.PrimArray.Lambda
     planBits,
     runEncoded,
   )
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 
 -- | What a run gives: the words of the program's 'Results', and each
 -- buffer.
@@ -310,6 +311,20 @@ stmt ev env n = \case
           m <- wordAt (at bound) i
           let end = toInteger b + (toInteger l - 1) * toInteger (fromIntegral s :: Int64)
           pure (l == 0 || (b < m && l < 2 ^ (62 :: Int) && 0 <= end && end < toInteger m))
+      Search v q -> do
+        let arr = arrayOf v
+        k <- P.kind arr
+        size <- P.size arr
+        let key = Ops.sortKey k
+        words' n \i -> do
+          x <- key <$> wordAt (at q) i
+          let go lo m
+                | m == 0 = pure (fromIntegral lo)
+                | otherwise = do
+                    let h = m `div` 2
+                    e <- P.getElem arr (lo + h)
+                    if key e < x then go (lo + h + 1) (m - h - 1) else go lo h
+          go 0 size
       -- (a slot that isn't present can hold any index: out of bounds, 0)
       Load v ix -> do
         let arr = arrayOf v

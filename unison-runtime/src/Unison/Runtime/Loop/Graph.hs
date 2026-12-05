@@ -38,6 +38,9 @@ data Op v
   | Expand (Node v)
   | Index (Node v)
   | Read MPrimArr (Node v)
+  | -- | each value's place in a sorted array: how many of the array's
+    -- elements are less than it, by a binary search
+    Search MPrimArr (Node v)
   | Map v (Node v)
   | ZipWith v (Node v) (Node v)
   | -- | the first's slot where it holds a value, else the second's
@@ -72,6 +75,7 @@ children = \case
   Expand n -> [n]
   Index n -> [n]
   Read _ n -> [n]
+  Search _ n -> [n]
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
   OrElse a b -> [a, b]
@@ -96,6 +100,7 @@ opName = \case
   Expand _ -> "Loop.expand"
   Index _ -> "Loop.index"
   Read _ _ -> "Loop.read"
+  Search _ _ -> "Loop.searchSorted"
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"
   OrElse _ _ -> "Loop.orElse"

@@ -158,6 +158,22 @@ Loop.nats = Loop.Nest (Loop.Scalar (Some (Seg None (_ -> false) (i -> Some i))))
 Loop.read : data.Array a -> Loop d Nat -> Loop d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 
+-- Each value's place in a sorted array: the binary search of numeric.md's search.indices
+-- over the whole array, which on a sorted array gives how many of its elements are before
+-- the value. `before` is the array's order. (The runtime's Loop.searchSorted takes no
+-- order: it uses the sort's order of the array's elements, in which -0.0 is before +0.0
+-- and every NaN is equal and last.)
+Loop.searchSortedBy : (a -> a -> Boolean) -> data.Array a -> Loop d a -> Loop d Nat
+Loop.searchSortedBy before sorted =
+  place q =
+    go lo m =
+      if Nat.eq m 0 then lo
+      else
+        h = m Nat./ 2
+        if before (orBug do data.Array.read sorted (lo Nat.+ h)) q then go (lo Nat.+ h Nat.+ 1) (Nat.drop m (h Nat.+ 1)) else go lo h
+    go 0 (data.Array.size sorted)
+  Loop.mapSlots (Optional.map place)
+
 Loop.map : (a -> b) -> Loop d a -> Loop d b
 Loop.map f = Loop.mapSlots (Optional.map f)
 

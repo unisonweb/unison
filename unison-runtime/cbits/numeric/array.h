@@ -103,6 +103,33 @@ static inline void arr_put(uint64_t *a, uint64_t j, uint64_t w) {
   }
 }
 
+// A word's key in the sort's order of its kind (kernels.c, sort_key): the
+// keys compare as Nats. Floats: -0.0 before +0.0, every NaN the largest.
+static inline uint64_t arr_sort_key(uint64_t w, int kind) {
+  switch (kind) {
+  case 0:
+    if ((w & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (w & 0x000fffffffffffffull) != 0) return UINT64_MAX;
+    return (w >> 63) ? ~w : (w ^ (1ull << 63));
+  case 1: return w ^ (1ull << 63);
+  default: return w;
+  }
+}
+
+// The place of the word q in the array at a, taken as sorted: the binary
+// search of search.indices (docs/design/numeric.md) over all of it. On a
+// sorted array, how many of its elements are less than q.
+static inline uint64_t arr_search(const uint64_t *a, uint64_t q) {
+  int kind = PARR_KIND(a[0]), words = PARR_WORDS(a[0]);
+  uint64_t qk = arr_sort_key(q, kind), lo = 0, m = PARR_SIZE(a[0]);
+  while (m > 0) {
+    uint64_t h = m / 2;
+    uint64_t x = words ? a[1 + lo + h] : arr_get(a, lo + h);
+    if (arr_sort_key(x, kind) < qk) { lo = lo + h + 1; m = m - h - 1; }
+    else m = h;
+  }
+  return lo;
+}
+
 // A Float in 16 bits, where the compiler has the type: the same
 // conversions as the two functions above (the widening is exact, the
 // narrowing one rounding from 64 bits), as the machine's instructions or

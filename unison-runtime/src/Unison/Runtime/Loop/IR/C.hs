@@ -436,6 +436,7 @@ block enc num outer outerTys blk = do
             Index -> pure (\d -> sized 10 [d])
             Size a -> pure (\d -> sized 11 [d, array a])
             Load a i -> (\ws d -> sized 12 ([d, array a] ++ ws)) <$> atom i
+            Search a q -> (\ws d -> sized 28 ([d, array a] ++ ws)) <$> atom q
             LoadRun a i -> (\ws d -> sized 20 ([d, array a] ++ ws)) <$> atom i
             LoadStep a b s -> (\ws d -> sized 25 ([d, array a] ++ ws)) <$> atoms [b, s]
             Within b s n m -> (\ws d -> sized 26 (d : ws)) <$> atoms [b, s, n, m]

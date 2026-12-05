@@ -47,6 +47,7 @@ import Unison.Runtime.Loop.IR.Values qualified as Values
 import Unison.Runtime.Loop.IR.Walk qualified as IR
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Stack
   ( BuiltinForeign (..),
     Val (..),
@@ -380,6 +381,10 @@ slot over given j seen carrying nd =
           unless (i' < size) . io $ outOfBounds "Loop.read" i'
           io (primRead arr i')
         pure (r, e, Nothing)
+      Search arr x -> do
+        (v, e) <- at "Loop.searchSorted" x
+        r <- forM v (io . searchIn arr)
+        pure (r, e, Nothing)
       Map f x -> do
         (v, e) <- at "Loop.map" x
         r <- traverse (\a -> apply f [a]) v
@@ -666,6 +671,10 @@ evalOp run = \case
         unless (j < size) . io $ outOfBounds "Loop.read" j
         Just <$> io (primRead arr j)
     pure s {vals = vs}
+  Search arr n -> do
+    s <- eval run n
+    vs <- forM (vals s) (traverse (io . searchIn arr))
+    pure s {vals = vs}
   Map f n -> do
     s <- eval run n
     vs <- forM (vals s) (traverse \x -> apply f [x])
@@ -905,6 +914,26 @@ scanOrder z f xs = go z 0 []
               (c, [])
               (V.toList (V.drop i arr))
           pure (concat (reverse out) ++ reverse rest)
+
+-- | A value's place in a sorted array: the binary search of
+-- @search.indices@ (docs/design/numeric.md, "Sorting and indices") over
+-- the whole array, in the sort's order. On a sorted array that is how
+-- many of its elements are less than the value.
+searchIn :: MPrimArr -> Val -> IO Val
+searchIn a v = do
+  k <- P.kind a
+  size <- P.size a
+  let key = Ops.sortKey k
+      q = key case (k, v) of
+        (P.Bits, BoolVal b) -> if b then 1 else 0
+        _ -> fromIntegral (getUnboxedVal v)
+      go lo m
+        | m == 0 = pure lo
+        | otherwise = do
+            let h = m `div` 2
+            x <- P.getElem a (lo + h)
+            if key x < q then go (lo + h + 1) (m - h - 1) else go lo h
+  NatVal . fromIntegral <$> go 0 size
 
 primRead :: MPrimArr -> Int -> IO Val
 primRead a i =

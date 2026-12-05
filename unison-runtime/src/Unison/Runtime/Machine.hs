@@ -2470,10 +2470,11 @@ baseCCache jit sandboxed = do
 -- 'specialized' remembers the code by a hash of the function's code and
 -- the shapes of what it captured, so the work is done once for those.
 --
--- Nothing when this cache hasn't the closure's code.
-loopFunction :: CCache p -> Val -> IO (Maybe Val)
+-- Nothing when this cache hasn't the closure's code; Just Nothing for the
+-- closure as it is.
+loopFunction :: CCache p -> Val -> IO (Maybe (Maybe Val))
 loopFunction cc val = case val of
-  _ | optimizationSetting LoopFunctions == Just False -> pure (Just val)
+  _ | optimizationSetting LoopFunctions == Just False -> pure (Just Nothing)
   BoxedVal (PAp (CIx r _ _) _ args) -> do
     known <- M.member r <$> readTVarIO (refTm cc)
     if not known
@@ -2490,12 +2491,12 @@ loopFunction cc val = case val of
                     SP.DataArg ty ct <$> traverse shape cs
               _ -> Just SP.AnyArg
         case traverse shape caps of
-          Nothing -> pure (Just val)
+          Nothing -> pure (Just Nothing)
           Just shapes ->
             specializedCode cc (Just shapes) val >>= \case
               -- (no constants beyond the code's)
-              Just (generated, [], _) -> Just . fromMaybe val <$> mkClosure cc generated 0 (Lambda.capLeaves caps)
-              _ -> pure (Just val)
+              Just (generated, [], _) -> Just <$> mkClosure cc generated 0 (Lambda.capLeaves caps)
+              _ -> pure (Just Nothing)
   _ -> pure Nothing
 
 -- | The code the partial evaluator makes of a closure, loaded: its

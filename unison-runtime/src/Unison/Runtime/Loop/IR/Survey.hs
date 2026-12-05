@@ -270,6 +270,10 @@ surveyIn pcap kcap scalarOf sinks = do
           kind <- P.tag a
           i <- array a
           (i, Nothing) <$ (ki 4 >> ki kind >> ki i)
+        Search a _ -> do
+          kind <- P.tag a
+          i <- array a
+          (i, Nothing) <$ (ki 22 >> ki kind >> ki i)
         Map f _ -> do
           ki 5
           fn f

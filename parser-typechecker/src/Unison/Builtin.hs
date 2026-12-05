@@ -882,6 +882,8 @@ builtinsSrc =
     B "Loop.index" . forall2 "d" "a" $ \d a -> loopt d a --> loopt d nat,
     B "Loop.read" . forall2 "d" "a" $ \d a ->
       iprimarrayt a --> loopt d nat --> loopt d a,
+    B "Loop.searchSorted" . forall2 "d" "a" $ \d a ->
+      iprimarrayt a --> loopt d a --> loopt d nat,
     B "Loop.map" . forall3 "d" "a" "b" $ \d a b ->
       (a --> b) --> loopt d a --> loopt d b,
     B "Loop.zipWith" . forall4 "d" "a" "b" "c" $ \d a b c ->

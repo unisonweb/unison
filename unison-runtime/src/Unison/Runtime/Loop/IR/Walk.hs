@@ -41,7 +41,7 @@ import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
-import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lambdaScatterWith)
+import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lambdaScatterWith, planScatterWith)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Stack (Val)
 
@@ -286,6 +286,32 @@ sameOutput x y
             let live cs fl = [[w | (w, f) <- zip c fl, f /= 0] | c <- cs]
             pure (fa == fb && live ca fa == live cb fb)
 
+-- | A scatter of so many pairs, the indices from a place in an array of
+-- Nats and each word of the values from a place in an array of its own:
+-- by a kernel ('scatterFrom') where the function, the destination and
+-- the values have one; else by the function's plan, a pair at a time
+-- ('planScatterWith'), whatever the arrays' elements are stored in.
+-- Refuses a function that doesn't plan, or an index out of bounds (the
+-- slow path's, which raises as it should).
+scatterAny :: Val -> MPrimArr -> VShape -> (MPrimArr, Int) -> [(MPrimArr, Int)] -> Int -> IO Result
+scatterAny f dst sh (is, io) xcols n = do
+  byKernel <- case xcols of
+    [(xs, xo)] -> do
+      dk <- P.kind dst
+      xk <- P.kind xs
+      -- (the kernels' arrays are of words)
+      plain <- and <$> mapM P.wide [dst, xs, is]
+      if plain && dk /= Bits && xk == dk
+        then either (\Refused -> Nothing) Just <$> try (scatterFrom f dst (is, io) (xs, xo) n)
+        else pure Nothing
+    _ -> pure Nothing
+  case byKernel of
+    Just r -> pure r
+    Nothing ->
+      planScatterWith f dst (is, io) sh xcols n >>= \case
+        Just (True, write) -> pure (RWrite 0 write)
+        _ -> refuse
+
 -- | A scatter of so many pairs, the indices and the values from places
 -- in arrays: the builtin scatterWith's check and kernel, when the run's
 -- writes are.
@@ -308,15 +334,11 @@ scatterFrom f dst (is, io) (xs, xo) n = do
 -- them copied.
 fromSlices :: Eval.Output -> Node Val -> SinkOut -> V -> ([(MPrimArr, Int)], Int) -> IO Result
 fromSlices out sk so b (cols, n) = case (nodeOp sk, cols) of
-  (Scatter f dst _ _, [(is, io), (xs, xo)]) -> do
-    dk <- P.kind dst
-    xk <- P.kind xs
-    ik <- P.kind is
-    -- (the kernels' arrays are of words)
-    plain <- and <$> mapM P.wide [dst, xs, is]
-    if plain && dk /= Bits && xk == dk && ik == Nats && not (P.sameMPrimArr dst is) && not (P.sameMPrimArr dst xs)
-      then scatterFrom f dst (is, io) (xs, xo) n
-      else copied
+  (Scatter f dst _ _, (is, io) : xcols@(_ : _))
+    | OutAppend _ sh <- so,
+      not (any (P.sameMPrimArr dst . fst) ((is, io) : xcols)) -> do
+        ik <- P.kind is
+        if ik == Nats then scatterAny f dst sh (is, io) xcols n else copied
   _ -> copied
   where
     copied = do
@@ -371,12 +393,14 @@ result out sk = \case
     Scatter f dst _ _ -> do
       let Eval.BufOut cols _ n _ = buffer b
       case cols of
-        [is, xs] -> do
+        is : xs@(_ : _) -> do
+          -- (a value that is one word of the destination's kind: the
+          -- kernels take it as an array of that kind)
           dk <- P.kind dst
-          plain <- P.wide dst
-          when (dk == Bits || not plain) refuse
-          P.retag dk xs
-          scatterFrom f dst (is, 0) (xs, 0) n
+          case (xs, sh) of
+            ([x], VWord _) | dk /= Bits -> P.retag dk x
+            _ -> pure ()
+          scatterAny f dst sh (is, 0) [(x, 0) | x <- xs] n
         _ -> refuse
     _ -> refuse
   where

@@ -268,6 +268,22 @@ Loop.filter keep = Loop.mapSlots (Optional.filter keep)
 -- of its writes, so a loop may read the array a sink writes.
 Loop.read : data.Array a -> Loop d Nat -> Loop d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
+
+-- Each value's place in a sorted array: the binary search of numeric.md's search.indices
+-- over the whole array, which on a sorted array gives how many of its elements are before
+-- the value. `before` is the array's order. (The runtime's Loop.searchSorted takes no
+-- order: it uses the sort's order of the array's elements, in which -0.0 is before +0.0
+-- and every NaN is equal and last.)
+Loop.searchSortedBy : (a -> a -> Boolean) -> data.Array a -> Loop d a -> Loop d Nat
+Loop.searchSortedBy before sorted =
+  place q =
+    go lo m =
+      if Nat.eq m 0 then lo
+      else
+        h = m Nat./ 2
+        if before (orBug do data.Array.read sorted (lo Nat.+ h)) q then go (lo Nat.+ h Nat.+ 1) (Nat.drop m (h Nat.+ 1)) else go lo h
+    go 0 (data.Array.size sorted)
+  Loop.mapSlots (Optional.map place)
 ```
 
 **`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a gap
@@ -716,6 +732,11 @@ Loop.index  : Loop d a -> Loop d Nat
 -- Reading arrays
 Loop.read : PrimitiveArray a -> Loop d Nat -> Loop d a
             -- a slot holding i becomes src[i] (a gather)
+Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d Nat
+            -- a slot holding q becomes q's place in the sorted array: how many of its
+            -- elements are before q in the sort's order (numeric.md's search.indices,
+            -- over the whole array). With scatterWith (Nat.+) that is a histogram over
+            -- any bin edges, in one pass; with read, a lookup in a table of breakpoints
 
 -- Within a space
 Loop.map     : (a -> b) -> Loop d a -> Loop d b

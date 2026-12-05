@@ -3362,6 +3362,184 @@ scratch/main> update
             )
 ```
 
+## Search in a sorted array
+
+`Loop.searchSorted` gives each value's place in a sorted array, by the binary search of
+`search.indices` in the sort's order of the array's elements: Nats, Ints, Floats (`-0.0`
+before `+0.0`, every NaN equal and last), arrays whose elements are stored in fewer bits,
+an empty array. It is an operation within a space like `read`, so the values searched for
+may be computed and the places used by what follows, in one pass: a histogram over bin
+edges is a search and a scatter. Each is checked against the same search over a list.
+
+``` unison
+-- the search of numeric.md, "Sorting and indices", over a list, by a function that says
+-- whether one element is before another in the sort's order
+searchModel : (a -> a -> Boolean) -> [a] -> a -> Nat
+searchModel before sorted q =
+  go lo m =
+    if Nat.eq m 0 then lo
+    else
+      h = m Nat./ 2
+      if before (List.at! (lo Nat.+ h) sorted) q then go (lo Nat.+ h Nat.+ 1) (Nat.drop m (h Nat.+ 1)) else go lo h
+  go 0 (List.size sorted)
+
+-- the sort's order of Floats: -0.0 before +0.0, every NaN equal and last
+floatBefore : Float -> Float -> Boolean
+floatBefore a b =
+  nan x = Boolean.not (Float.eq x x)
+  if nan a then false
+  else if nan b then true
+  else if Float.eq a b then Nat.gt (Float.toRepresentation a) (Float.toRepresentation b) && Float.eq a 0.0
+  else Float.lt a b
+
+keep : (a -> Boolean) -> [a] -> [a]
+keep p xs = List.foldLeft (acc x -> if p x then acc :+ x else acc) [] xs
+
+searchAgree : (a -> a -> Boolean) -> PrimitiveArray a -> [a] -> PrimitiveArray a -> [a] ->{Exception} Boolean
+searchAgree before sorted sl queries ql =
+  l = Loop.searchSorted sorted (Loop.fromArray queries 0 (List.size ql))
+  ImmutableArray.toList (Loop.run (Loop.collectBoxed l)) Universal.== List.map (searchModel before sl) ql
+
+> try do
+    ns = [0, 3, 3, 3, 7, 20, 20, 255, 255]
+    nq = [0, 1, 3, 4, 7, 19, 20, 21, 255, 256, 18446744073709551615]
+    is = [-9223372036854775808, -5, -5, -1, +0, +3, +3, +9223372036854775807]
+    iq = [-9223372036854775808, -6, -5, -4, -1, +0, +1, +3, +4, +9223372036854775807]
+    nan = 0.0 Float./ 0.0
+    inf = 1.0 Float./ 0.0
+    fs = [0.0 Float.- inf, -2.5, 0.0 Float.* -1.0, 0.0, 0.0, 1.5, inf, nan, nan]
+    fq = [0.0 Float.- inf, -3.0, -2.5, 0.0 Float.* -1.0, 0.0, 1.0, 1.5, 2.0, inf, nan]
+    n = 300
+    big = List.map (i -> i Nat.* 3) (List.range 0 n)
+    bq = List.map (i -> Nat.mod (i Nat.* 7919) 1000) (List.range 0 700)
+    ba = natsI big
+    qa = natsI bq
+    model = List.map (searchModel Nat.lt big)
+    [ searchAgree Nat.lt (natsI ns) ns (natsI nq) nq,
+      searchAgree Nat.lt (PrimitiveArray.withElementBits 8 (natsI ns)) ns (natsI nq) nq,
+      searchAgree Nat.lt (natsI ns) ns (PrimitiveArray.withElementBits 16 (natsI [0, 1, 3, 4, 7, 19, 20, 21, 255, 256])) [0, 1, 3, 4, 7, 19, 20, 21, 255, 256],
+      searchAgree Int.lt (intsI is) is (intsI iq) iq,
+      searchAgree floatBefore (floatsI fs) fs (floatsI fq) fq,
+      searchAgree floatBefore (PrimitiveArray.withElementBits 32 (floatsI fs)) fs (floatsI fq) fq,
+      searchAgree Nat.lt (natsI []) [] (natsI nq) nq,
+      searchAgree Nat.lt ba big qa bq,
+      -- between other operations: the queries computed, the places used
+      ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map (p -> p Nat.* 2 Nat.+ 1) (Loop.searchSorted ba (Loop.map (x -> x Nat.+ 5) (Loop.fromArray qa 0 700)))))) Universal.== List.map (p -> p Nat.* 2 Nat.+ 1) (model (List.map (x -> x Nat.+ 5) bq)),
+      -- with gaps, and reduced
+      Loop.run (Loop.reduce 0 (Nat.+) (Loop.searchSorted ba (Loop.filter (x -> Nat.eq (Nat.mod x 3) 1) (Loop.fromArray qa 0 700)))) Universal.== List.foldLeft (Nat.+) 0 (model (keep (x -> Nat.eq (Nat.mod x 3) 1) bq)),
+      -- a histogram over bin edges: one pass
+      (Scope.run do
+        h = MutablePrimitiveArray.Nats.new (n Nat.+ 1)
+        Loop.Sink.run (Loop.Sink.scatterWith (Nat.+) h (Loop.searchSorted ba (Loop.fromArray qa 0 700)) (Loop.map (_ -> 1) (Loop.range 700)))
+        MutablePrimitiveArray.toList h) Universal.== List.map (b -> List.size (keep (p -> Nat.eq p b) (model bq))) (List.range 0 (n Nat.+ 1)) ]
+
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + floatBefore : Float -> Float -> Boolean
+  + keep        : (a ->{g} Boolean) -> [a] ->{g} [a]
+  + searchAgree : (a -> a -> Boolean)
+                  -> PrimitiveArray a
+                  -> [a]
+                  -> PrimitiveArray a
+                  -> [a]
+                  ->{Exception} Boolean
+  + searchModel : (a ->{g1} a ->{g} Boolean)
+                  -> [a]
+                  -> a
+                  ->{g, g1} Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    29 | > try do
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
+## Scatters by any function
+
+A scatter combines by any function that plans to one word with no step that can fail, a
+pair at a time in order: a minimum written with an `if`, a function that captured a
+number, a destination whose elements are stored in 8 bits, a value that is a tuple. (The
+builtins that have a kernel, `Nat.+` and the rest, keep it; a function with a step that
+can fail, the division here, runs on the generic path.) Each is checked against a fold
+over the pairs. An index out of bounds raises before anything is written.
+
+``` unison
+natMin : Nat -> Nat -> Nat
+natMin a b = if Nat.lt b a then b else a
+
+-- a scatter by f into a copy of the list, and the same by a fold over the pairs
+scatterAgree : (a -> b -> a) -> [a] -> MutablePrimitiveArray g a -> [Nat] -> Loop (Nest Scalar) b -> [b] ->{g, Exception} Boolean
+scatterAgree f init dst idx vals vs =
+  Loop.Sink.run (Loop.Sink.scatterWith f dst (Loop.fromArray (natsI idx) 0 (List.size idx)) vals)
+  model = List.foldLeft (acc p -> match p with (j, v) -> List.map (q -> match q with (k, old) -> if Nat.eq k j then (k, f old v) else (k, old)) acc) (List.map (k -> (k, List.at! k init)) (List.range 0 (List.size init))) (List.map (k -> (List.at! k idx, List.at! k vs)) (List.range 0 (List.size idx)))
+  MutablePrimitiveArray.toList dst Universal.== List.map at2 model
+
+> try do Scope.run do
+    n = 200
+    idx = List.map (i -> Nat.mod (i Nat.* 7919) 13) (List.range 0 n)
+    vs = List.map (i -> Nat.mod (i Nat.* 104729) 1000) (List.range 0 n)
+    vl = Loop.fromArray (natsI vs) 0 n
+    k = 3
+    init = List.map (i -> 500 Nat.+ i) (List.range 0 13)
+    narrow xs =
+      a = MutablePrimitiveArray.Nats.new8 (List.size xs)
+      _ = Loop.Sink.run (Loop.Sink.into a 0 (Loop.fromArray (natsI xs) 0 (List.size xs)))
+      a
+    [ scatterAgree natMin init (nats init) idx vl vs,
+      scatterAgree (a b -> a Nat.* k Nat.+ b) init (nats init) idx vl vs,
+      scatterAgree (a b -> Nat.xor a (b Nat.* 3)) init (nats init) idx vl vs,
+      scatterAgree (a b -> Nat.mod (a Nat.+ b) 256) (List.map (i -> Nat.mod i 256) init) (narrow (List.map (i -> Nat.mod i 256) init)) idx vl vs,
+      scatterAgree (a p -> match p with (w, v) -> a Nat.+ w Nat.* v) init (nats init) idx (Loop.zipWith (a b -> (a, b)) vl (Loop.map (x -> x Nat.+ 1) vl)) (List.map (v -> (v, v Nat.+ 1)) vs),
+      scatterAgree (a b -> a Nat./ (b Nat.+ 1) Nat.+ b) init (nats init) idx vl vs,
+      scatterAgree (a b -> a Nat.+ b) init (nats init) idx vl vs ]
+
+> try do Scope.run do
+    dst = nats [9, 9, 9]
+    Loop.Sink.run (Loop.Sink.scatterWith natMin dst (Loop.fromArray (natsI [0, 2, 3, 1]) 0 4) (Loop.fromArray (natsI [1, 2, 3, 4]) 0 4))
+    MutablePrimitiveArray.toList dst
+
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + natMin       : Nat -> Nat -> Nat
+  + scatterAgree : (a -> b -> a)
+                   -> [a]
+                   -> MutablePrimitiveArray g a
+                   -> [Nat]
+                   -> Loop (Nest Scalar) b
+                   -> [b]
+                   ->{g, Exception} Boolean
+
+  Run `update` to apply these changes to your codebase.
+
+    11 | > try do Scope.run do
+           ⧩
+           Right [true, true, true, true, true, true, true]
+
+    30 | > try do Scope.run do
+           ⧩
+           Left
+             "Loop.Sink.scatterWith: array index out of bounds"
+```
+
 ## Writes and collects from a child space
 
 A result can take its values from the child space under a root: every child slot in path
@@ -3933,6 +4111,8 @@ scratch/ref> alias.term lib.builtins.MutableArray.write mutable.Array.write
 scratch/ref> alias.term lib.builtins.MutableArray.size mutable.Array.size
 
 scratch/ref> alias.term lib.builtins.ImmutableArray.read data.Array.read
+
+scratch/ref> alias.term lib.builtins.ImmutableArray.size data.Array.size
 
 scratch/ref> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
 ```

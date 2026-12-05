@@ -28,7 +28,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
+import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
@@ -256,6 +256,7 @@ spaces env sinks = mapM_ visit sinks
         set nd s
       G.Index x -> set nd =<< sp x
       Read _ x -> set nd =<< sp x
+      G.Search _ x -> set nd =<< sp x
       Map _ x -> set nd =<< sp x
       Filter _ x -> set nd =<< sp x
       TakeThrough _ x -> set nd =<< sp x
@@ -421,6 +422,13 @@ lowerNode env nd b = case nodeOp nd of
     emit b r (Check (lPresent l) ok) []
     v <- letIn env b r TWord (Load a i)
     pure (L [v] (lPresent l) (VWord (Just (kindTy k))) r)
+  -- (a search reads its array wherever the value is, and cannot fail)
+  G.Search _ x -> do
+    l <- here x
+    q <- one l
+    a <- avar . niArray <$> info env nd
+    v <- letIn env b (lRound l) TWord (Search a q)
+    pure (L [v] (lPresent l) nat (lRound l))
   Map f x -> do
     l <- here x
     (sh, ws) <- planned f [l] (lRound l)
@@ -658,10 +666,12 @@ lower sv scalarOf sinks = do
       b <- blockFor env c [i, x]
       li <- lowerIn env i b
       lx <- lowerIn env x b
-      unless (length (lWords li) == 1 && length (lWords lx) == 1) refuse
+      -- (a value of up to three words: what a scatter by a function's
+      -- plan takes, 'planScatterWith')
+      unless (length (lWords li) == 1 && length (lWords lx) >= 1 && length (lWords lx) <= 3) refuse
       let r = max (lRound li) (lRound lx)
       p <- andIn env b r (lPresent li) (lPresent lx)
-      buf <- buffer env 2
+      buf <- buffer env (1 + length (lWords lx))
       OutAppend buf (lShape lx) <$ emit b r (Emit (Append buf) (lWords li ++ lWords lx) p) []
     _ -> do
       l <- lowerIn env sk topB

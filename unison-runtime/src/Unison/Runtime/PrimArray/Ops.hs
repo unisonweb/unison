@@ -13,7 +13,8 @@
 -- * a destination is exactly one of the input ranges or disjoint from all
 --   of them, except where an operation says otherwise.
 module Unison.Runtime.PrimArray.Ops
-  ( Failure,
+  ( sortKey,
+    Failure,
     Check,
     runCheck,
     slice,

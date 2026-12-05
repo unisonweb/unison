@@ -1349,6 +1349,10 @@ foreignCallHelper = \case
   Loop_read -> mkForeignVals \case
     [a, n] -> loopNode =<< (G.Read <$> (P.unsafeThaw =<< dv a) <*> dv n)
     vs -> loopArity "read" vs
+  -- (the array held as a read holds its array)
+  Loop_searchSorted -> mkForeignVals \case
+    [a, n] -> loopNode =<< (G.Search <$> (P.unsafeThaw =<< dv a) <*> dv n)
+    vs -> loopArity "searchSorted" vs
   Loop_map -> mkForeignVals \case
     [f, n] -> loopNode . G.Map f =<< dv n
     vs -> loopArity "map" vs

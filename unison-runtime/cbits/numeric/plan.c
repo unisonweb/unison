@@ -496,6 +496,38 @@ static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int 
   return 1;
 }
 
+// A scatter by a planned function (Loop.Sink.scatterWith f, for an f
+// that is not one of the scatter kernels'): for each of n pairs in order,
+// the element of dst at the pair's index becomes f of it and the pair's
+// value (nx words, one from each of xs at its offset). Each array is its
+// header word and its elements, of whatever width; dst may be of bits.
+// With check set it writes nothing and returns whether every index is in
+// dst's bounds, which the caller asks first. Otherwise returns 1, or -1 if
+// a step of the plan refused (the pairs before it are written: the caller
+// gives only plans with no step that can).
+int64_t unison_numeric_scatter_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *dst,
+                                    const uint64_t *idx, int64_t ioff, const uint64_t *x0, int64_t o0,
+                                    const uint64_t *x1, int64_t o1, const uint64_t *x2, int64_t o2, int64_t nx,
+                                    int64_t n, int64_t check) {
+  if (check) {
+    uint64_t size = PARR_SIZE(dst[0]);
+    for (int64_t i = 0; i < n; i++)
+      if (arr_get(idx, (uint64_t)(ioff + i)) >= size) return 0;
+    return 1;
+  }
+  const uint64_t *xs[3] = {x0, x1, x2};
+  int64_t os[3] = {o0, o1, o2};
+  uint64_t args[4];
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t j = arr_get(idx, (uint64_t)(ioff + i)), r;
+    args[0] = arr_get(dst, j);
+    for (int64_t c = 0; c < nx; c++) args[1 + c] = arr_get(xs[c], (uint64_t)(os[c] + i));
+    if (!apply_words(plan, sc, caps, (int)ncaps, args, (int)(1 + nx), &r)) return -1;
+    arr_put(dst, j, r);
+  }
+  return 1;
+}
+
 // ---------------------------------------------------------------------------
 // What the interpreter of the loops' IR (below) uses that is not a plan
 // over a batch: reductions and scans in numeric.md's orders for any
@@ -1070,7 +1102,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH
 };
 
 typedef struct irblock {
@@ -1676,6 +1708,20 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   case IR_SIZE: {
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
     ir_const(b, (int)st[2], PARR_SIZE(a[0]));
+    return 1;
+  }
+  case IR_SEARCH: {
+    // each word's place in the array, taken as sorted (Loop.searchSorted)
+    int dst = (int)st[2];
+    const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
+    irw q = ir_atom(b, st + 4);
+    if (q.k) {
+      ir_const(b, dst, arr_search(a, q.w));
+      return 1;
+    }
+    uint64_t *d = ir_data(b, dst);
+    for (int64_t i = 0; i < T; i++) d[i] = arr_search(a, WAT(q, i));
+    b->isk[dst] = 0;
     return 1;
   }
   case IR_LOAD: {

@@ -1513,16 +1513,13 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     - (First built, the same day, as a retry: the graph run with a range of 256, 1,024
       and on in place of `Loop.nats` until every result's loop was cut. Replaced.)
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
-  by a function with no kernel (refused: the generic path runs them); the random generator
+  by a function with no kernel (done on 2026-12-05: below); the random generator
   extended to depth 4. (The full transcript suite ran on 2026-12-05, with the outputs
   that list the builtins regenerated for `Loop.takeThrough`, `Loop.nats` and the fifteen
   of arrays stored in fewer bits; the proofs are stale again since.)
 - **For later** (agreed 2026-12-04, not started):
-  - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
-    Nat`, each element's insertion point in a sorted array. A pure per-slot expression
-    like a read: one case in the evaluator, the interpreter and the compiled code. It is
-    what bucketing, interpolation tables and merge-style joins need, and nothing today
-    can express it as a loop.
+  - *Search as an expression:* built on 2026-12-05 (`Loop.searchSorted`, below), but for
+    the compiled code.
   - *Reads of a byte array in another byte order.* (Narrow reads and writes themselves
     are built, as arrays whose elements are stored in fewer bits: above. A loop reads
     bytes by making such an array of them, `PrimitiveArray.Nats.fromByteArray`, which is
@@ -1594,6 +1591,31 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     computed one result of a run, the nodes of its loops were read as scalars by the
     walk of the next result (`walkFor'` in `Loop.hs`). The reference test's seeds 2 and 4
     gave wrong answers with the switch off. Only nodes of the scalar space are given now.
+- **Scatters by any function** (2026-12-05). `Loop.Sink.scatterWith f` ran in a loop's
+  program only for an `f` with a scatter kernel (`Nat.+`, `Float.max` and the rest, and
+  the plain scatter), into an array of words; anything else was refused for the generic
+  path. Now any `f` that plans to one word with no step that can fail is applied a pair
+  at a time, in order, by its plan (`planScatterWith` in `Lambda.hs`,
+  `unison_numeric_scatter_plan` in `plan.c`): a minimum of Nats written with an `if`, a
+  function that captured a number, a value that is a tuple of up to three words, a
+  destination whose elements are stored in fewer bits or are Booleans. The kernels are
+  still taken first where they apply. Measured (arm64, JIT on, 2 million pairs into 1,024
+  elements, a minimum of Nats): about 10 ns a pair, where the generic path took 770. In
+  `numeric-loops.md` the scatters that fell back went from 78 to 8 (the 8: a function
+  with a step that can fail, or one that doesn't plan), and in `numeric-array-storage.md`
+  none falls back. Tested in `numeric-loops.md`, "Scatters by any function". Not done: the
+  pairs are applied by the plan's interpreter, a word at a time, with the JIT on too.
+- **`Loop.searchSorted`** (2026-12-05): `PrimitiveArray a -> Loop d a -> Loop d Nat`, each
+  value's place in a sorted array by the binary search of `search.indices`, in the sort's
+  order of the array's kind, over the whole array. It is an operation within a space like
+  `read` (`Search` in `Graph.hs`, an expression of the IR), so it is one pass with what is
+  around it: a histogram over bin edges is a search and a `scatterWith (Nat.+)`. The
+  generic path, the IR's evaluator and its interpreter (`arr_search` in `array.h`) each
+  have the search; compiled code doesn't yet, so a search is run by the interpreter
+  between the compiled pieces of its block. The reference implementation has it as
+  `Loop.searchSortedBy`, which takes the order. Tested in `numeric-loops.md`, "Search in a
+  sorted array". The transcripts that list the builtins are stale until the full suite is
+  run again.
 - **Functions that still fall back** (2026-12-05; about 90 small pipelines were probed):
   - `bug` or `todo` in a branch that isn't always taken (a branch never taken at all is
     gone);

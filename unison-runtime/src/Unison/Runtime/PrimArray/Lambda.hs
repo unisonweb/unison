@@ -28,6 +28,7 @@ module Unison.Runtime.PrimArray.Lambda
   ( Plan,
     plan,
     lambdaScatterWith,
+    planScatterWith,
     -- for loops (Unison.Runtime.Loop.IR)
     Arg (..),
     planBits,
@@ -111,6 +112,7 @@ import Unison.Runtime.MCode
     Prim1 (..),
     Prim2 (..),
     RComb (..),
+    RCombInfo,
   )
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
 import Unison.Runtime.PrimArray (MPrimArr (..))
@@ -128,7 +130,7 @@ import Unison.Runtime.PrimArray.Kernels
     shift,
     unary,
   )
-import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unboxedTypeTagFromInt, pattern DataC, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unboxedTypeTagFromInt, pattern BoxedVal, pattern DataC, pattern PAp, pattern PApV, pattern UnboxedTypeTag)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Wide (wideWidth)
 import Unison.Type qualified as Rf
@@ -556,17 +558,56 @@ lambdaShapedR shapes f = case traverse untyped shapes of
 -- | What 'normal' does: set by the runtime to its partial evaluator
 -- (Unison.Runtime.Machine.loopFunction), which this module can't name.
 -- Until it is set a function is its own normal form.
-normalizer :: IORef (Val -> IO Val)
-normalizer = unsafePerformIO (newIORef pure)
+-- It gives Nothing for a function to be read as it is.
+normalizer :: IORef (Val -> IO (Maybe Val))
+normalizer = unsafePerformIO (newIORef (\_ -> pure Nothing))
 {-# NOINLINE normalizer #-}
+
+-- | What 'normal' made of each function before: by the function's code and
+-- the shapes of what it captured ('capKey'), the code made for those (or
+-- Nothing: the function as it is).
+normals :: IORef (Map.Map (CombIx, [CapKey]) (Maybe (CombIx, RCombInfo Val)))
+normals = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE normals #-}
+
+-- | A captured value's shape: 'Cap' without the leaves' values.
+data CapKey = KNum | KFn CombIx [CapKey] | KData Word64 [CapKey] | KOther
+  deriving (Eq, Ord)
+
+capKey :: Cap -> CapKey
+capKey = \case
+  CapNum _ -> KNum
+  CapFn c cs -> KFn c (map capKey cs)
+  CapData (TT.PackedTag t) cs -> KData t (map capKey cs)
+  CapOther _ -> KOther
 
 -- | A function given to a loop in the form the planner reads: the same
 -- function, of code in which the calls of known functions are unfolded
 -- and the program's constants are their values. The work is done once
 -- for a function's code, by whoever lowers a graph (a graph's program is
 -- kept by its shape, so not on each run).
+--
+-- What was made is kept here by the function's code and the shapes of
+-- what it captured, so asking again is a lookup and a new closure.
 normal :: Val -> IO Val
-normal f = readIORef normalizer >>= \g -> g f
+normal f = case f of
+  Val _ (PAp cix (LamI {}) seg) -> do
+    let caps = map capOf (segToList seg)
+        key = (cix, map capKey caps)
+        over = \case
+          Just (c, comb) -> BoxedVal (PApV c comb (capLeaves caps))
+          Nothing -> f
+    Map.lookup key <$> readIORef normals >>= \case
+      Just made -> pure (over made)
+      Nothing -> do
+        g <- readIORef normalizer
+        made <-
+          g f <&> \case
+            Just (Val _ (PAp c comb _)) -> Just (c, comb)
+            _ -> Nothing
+        atomicModifyIORef' normals \m -> (Map.insert key made m, ())
+        pure (over made)
+  _ -> pure f
 
 -- | A lambda whose arguments have the given shapes, as one plan for each
 -- field of its result (one for a word; a tuple's fields otherwise), all
@@ -2051,6 +2092,60 @@ lambdaScatterWith f dst d src s ix io n
     run name = case scatterOp name of
       Just (k, ks) -> scatterWithKernel k ks dst d src s ix io n
       Nothing -> pure False
+
+-- | scatterWith f dst index values len for any f that plans to one word
+-- with no step that can fail: each pair in order, the element at its
+-- index becoming f of it and the pair's value, which is the words of the
+-- given shape, one from each array at its offset (at most three). The
+-- arrays' elements are of any width, and dst may be of Booleans. Nothing
+-- if f isn't such a function; else whether every index is in dst's
+-- bounds, and the scatter itself, to run once, later (the indices and the
+-- values are read then).
+planScatterWith :: Val -> MPrimArr -> (MPrimArr, Int) -> VShape -> [(MPrimArr, Int)] -> Int -> IO (Maybe (Bool, IO ()))
+planScatterWith f0 dst@(MPrimArr (MutableByteArray d)) (MPrimArr (MutableByteArray ix), io) xsh xs n
+  | not kernelsOn || length xs > 3 || null xs = pure Nothing
+  | otherwise = do
+      dk <- P.kind dst
+      let dty = case dk of
+            P.Floats -> WFloat
+            P.Ints -> WInt
+            P.Nats -> WNat
+            P.Bits -> WBool
+      f <- normal f0
+      lambdaTypedR [VWord (Just dty), xsh] f >>= \case
+        Just (VWord _, [lam])
+          | not (planFails (lamPlan lam)),
+            planBits (lamPlan lam) == (dk == P.Bits) -> do
+              e <- encodeLam lam
+              let col k = case drop k xs of
+                    (MPrimArr a, o) : _ -> (a, i64 o)
+                    [] -> (MutableByteArray d, 0)
+                  call check = case (col 0, col 1, col 2) of
+                    ((MutableByteArray a0, o0), (MutableByteArray a1, o1), (MutableByteArray a2, o2)) ->
+                      c_scatter_plan (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) d ix (i64 io) a0 o0 a1 o1 a2 o2 (i64 (length xs)) (i64 n) check
+              inside <- call 1
+              pure (Just (inside == 1, call 0 >> freeEncoded e))
+        _ -> pure Nothing
+
+foreign import ccall unsafe "unison_numeric_scatter_plan"
+  c_scatter_plan ::
+    Ptr Int64 ->
+    Ptr () ->
+    Ptr Word64 ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    MutableByteArray# RealWorld ->
+    Int64 ->
+    Int64 ->
+    Int64 ->
+    Int64 ->
+    IO Int64
 
 -- the builtin of a lambda @old x -> old op x@
 scatterName :: Val -> Maybe Text
