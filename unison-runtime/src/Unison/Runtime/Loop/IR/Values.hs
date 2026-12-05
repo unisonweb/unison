@@ -23,7 +23,7 @@ module Unison.Runtime.Loop.IR.Values
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (forM_, when)
+import Control.Monad (when)
 import Data.Int (Int64)
 import Data.Maybe (isJust)
 import Data.Primitive.ByteArray (MutableByteArray (..))
@@ -272,13 +272,16 @@ storeWords dst o src so n = do
   plain <- (&&) <$> ((/= P.Bits) <$> P.kind dst) <*> P.wide dst
   if plain
     then copyWords dst o src so n
-    else forM_ [0 .. n - 1] \i -> P.readWord src (so + i) >>= P.putElem dst (o + i)
+    else c_store_words (arrOf dst) (i64 o) (arrOf src) (i64 so) (i64 n)
 
 copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao k = map_copy d (i64 o) a (i64 ao) (i64 k)
 
 arrOf :: MPrimArr -> MutableByteArray# RealWorld
 arrOf (MPrimArr (MutableByteArray a)) = a
+
+foreign import ccall unsafe "unison_numeric_loop_store_words"
+  c_store_words :: Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO ()
 
 foreign import ccall unsafe "unison_numeric_loop_words_to_bits"
   c_words_to_bits :: Arr -> Int64 -> Arr -> Int64 -> Arr -> Int64 -> Int64 -> IO ()

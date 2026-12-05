@@ -33,6 +33,8 @@ module Unison.Runtime.Loop.IR
     Block,
     InputTy (..),
     wordsInput,
+    loadTag,
+    storesInto,
     Program (..),
     defines,
     pattern Then',
@@ -414,6 +416,24 @@ data InputTy
 wordsInput :: InputTy -> Bool
 wordsInput = \case
   InArray k w -> k /= Bits && w == W64
+  _ -> False
+
+-- | For an array that compiled code can load from itself (a stage:
+-- "Unison.Runtime.Loop.IR.Kernel"), what its elements are: the kind and
+-- the width as one number, as in the array's header (the kind, plus four
+-- times the width's place among 64, 32, 16 and 8 bits). Not Bits, and not
+-- Floats in 16 bits, whose widening isn't an instruction everywhere: the
+-- interpreter loads those.
+loadTag :: InputTy -> Maybe Int
+loadTag = \case
+  InArray k w | k /= Bits && not (k == Floats && w == W16) -> Just (fromEnum k + 4 * fromEnum w)
+  _ -> Nothing
+
+-- | Whether a 'StoreAt' can store into an input: an array of Floats, Ints
+-- or Nats, of any width (the store narrows each word to the array's).
+storesInto :: InputTy -> Bool
+storesInto = \case
+  InArray k _ -> k /= Bits
   _ -> False
 
 -- | A program: its inputs (the free variables of its block) and its

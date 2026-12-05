@@ -795,6 +795,13 @@ static int64_t serial_core(int op, int op2, int64_t form, uint64_t cst, uint64_t
 // gap, which has no segment); the segments are consecutive in the child
 // slots, in parent order.
 
+// n words of src (an array of words) as elements of dst, an array of any
+// kind and width, from an offset in each: stored as a write of each would
+// be (array.h).
+void unison_numeric_loop_store_words(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff, int64_t n) {
+  arr_narrow_run((uint64_t *)dst, (uint64_t)doff, n, (const uint64_t *)(src + 8) + soff);
+}
+
 // n words of src (each 0 or 1) as bits into dst from a bit offset, where
 // the mask (bit i for word i) is set, or everywhere without one.
 void unison_numeric_loop_words_to_bits(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff,
@@ -1699,7 +1706,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int s = 0; s < b->nseg; s++) {
       int64_t n = b->segcount[s];
       uint64_t from = WAT(base, t) + (uint64_t)b->segstart[s];
-      if (!other && from <= size && (uint64_t)n <= size - from) memcpy(d + t, a + 1 + from, (size_t)n * 8);
+      // (in bounds: the elements as words, widened if they are stored in
+      // fewer bits)
+      if (from <= size && (uint64_t)n <= size - from) arr_widen_run(a, from, n, d + t);
       else
         for (int64_t i = 0; i < n; i++) {
           uint64_t j = from + (uint64_t)i;
@@ -1900,6 +1909,20 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint64_t *a = (uint64_t *)R->arrs[st[2]]->payload;
     irw off = ir_atom(b, st + 3), v = ir_atom(b, st + 5), p = ir_atom(b, st + 7);
     int64_t t = 0;
+    if (!PARR_WORDS(a[0])) {
+      // elements stored in fewer bits: each word narrowed as a write of
+      // it would be, a segment's run in one loop
+      for (int s = 0; s < b->nseg; s++) {
+        int64_t n = b->segcount[s];
+        uint64_t at = WAT(off, t) + (uint64_t)b->segstart[s];
+        if (p.k && (p.w & 1) && !v.k) arr_narrow_run(a, at, n, v.p + t);
+        else
+          for (int64_t i = 0; i < n; i++)
+            if (BAT(p, t + i)) arr_put(a, at + (uint64_t)i, WAT(v, t + i));
+        t += n;
+      }
+      return 1;
+    }
     for (int s = 0; s < b->nseg; s++) {
       int64_t n = b->segcount[s];
       uint64_t *o = a + 1 + WAT(off, t) + (uint64_t)b->segstart[s];

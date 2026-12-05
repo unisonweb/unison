@@ -210,6 +210,9 @@ data Enc = Enc
     eArrays :: Map.Map V Int,
     -- | the arrays of words
     eWordArrays :: Set.Set V,
+    -- | the arrays a stage can load from itself, with what their elements
+    -- are ('loadTag')
+    eLoadable :: Map.Map V Int,
     eBufs :: Map.Map V Int
   }
 
@@ -237,6 +240,7 @@ instantiate (Program ins blk0) = do
       <*> pure [v | (v, InWord) <- ins]
       <*> pure (Map.fromList (zip [v | (v, InArray _ _) <- ins] [0 ..]))
       <*> pure (Set.fromList [v | (v, t) <- ins, wordsInput t])
+      <*> pure (Map.fromList [(v, t) | (v, it) <- ins, Just t <- [loadTag it]])
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
   ready <- resolve enc (Program ins blk0)
   let Program _ blk = notes ready
@@ -319,7 +323,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
         tys0 = Map.fromList [(v, Map.findWithDefault TWord v outerTys) | v <- imported]
         staged what tys items kind ts0 =
-          case stage (tyIn tys) imported (`Set.member` eWordArrays enc) items kind ts0 of
+          case stage (tyIn tys) imported (`Map.lookup` eLoadable enc) items kind ts0 of
             Nothing -> pure Nothing
             Just kk -> fmap (CStage kk) <$> request enc (what ++ " with " ++ show (length items) ++ " statements") kk
         go tys = \case
@@ -472,7 +476,7 @@ block enc num outer outerTys blk = do
               o <- atom off
               direct <- readIORef straight
               let flag = case ws of
-                    [Var w] | Set.member w direct -> 1
+                    [Var w] | Set.member w direct, Set.member v (eWordArrays enc) -> 1
                     _ -> 0
               pure (sized 22 ([array v] ++ o ++ ws' ++ p' ++ [flag]))
       running op t vs = do

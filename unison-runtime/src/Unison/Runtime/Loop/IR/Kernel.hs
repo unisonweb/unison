@@ -402,14 +402,20 @@ type G = State (Int, [String], [String])
 -- accumulators for each word, word by word; else the running value).
 -- @seg@: the number of pieces, then where each piece's enclosing slot,
 -- its start in its segment, its count and its segment's length are.
--- @arrs@: where each of 'kArrays' is (its header, then its words). It
+-- @arrs@: where each of 'kArrays' is (its header, then its elements). It
 -- gives 1 if a plan's step or a check failed.
+--
+-- The third argument says, for an array the stage can load from, what
+-- its elements are ('loadTag'). The code is for that: a load of an
+-- element stored in fewer than 64 bits is a load of that width and its
+-- widening (with zeros for a Nat, the sign for an Int, exactly for a
+-- Float in 32 bits), eight at a time where eight slots go at once.
 --
 -- Several totals of one kind, over the same slots, are one stage: their
 -- accumulators' words side by side, each word by its own total's
 -- function, in one loop.
-stage :: (V -> Ty) -> [V] -> (V -> Bool) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
-stage tyOf imports wordArray items kind totals
+stage :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
+stage tyOf imports loadTagOf items kind totals
   | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of MSlot -> 0; MRun -> 1; MSeg -> 2 | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
@@ -431,12 +437,26 @@ stage tyOf imports wordArray items kind totals
     lets = [(t, e, v) | ILet t e v <- items]
     arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
+    loads a = isJust (loadTagOf a)
+    -- how an array's elements are stored: so many bits each, of a kind (0
+    -- Floats, 1 Ints, 2 Nats)
+    elemBits a = 64 `div` (2 ^ (maybe 0 (`div` 4) (loadTagOf a))) :: Int
+    elemKind a = maybe 2 (`mod` 4) (loadTagOf a)
+    elemTy a
+      | elemBits a == 64 = "i64"
+      | elemKind a == 0 = "float"
+      | otherwise = "i" ++ show (elemBits a)
+    -- the array of the run (or the run by steps) that an item is
+    arrOfItem j = case drop j items of
+      ILet _ (LoadRun a _) _ : _ -> a
+      ILet _ (LoadStep a _ _) _ : _ -> a
+      _ -> error "Loop.IR.Kernel: not a run of an array"
     okItem = \case
       ILet _ Index _ -> True
-      ILet _ (Load a _) _ -> wordArray a
+      ILet _ (Load a _) _ -> loads a
       -- (a run starts at something of the segment, not of the slot)
-      ILet _ (LoadRun a b) _ -> wordArray a && ofSegment b
-      ILet _ (LoadStep a b st) _ -> wordArray a && ofSegment b && ofSegment st
+      ILet _ (LoadRun a b) _ -> loads a && ofSegment b
+      ILet _ (LoadStep a b st) _ -> loads a && ofSegment b && ofSegment st
       ILet _ e _ -> kernelable e
       ICheck _ _ -> True
       IEmit {} -> False
@@ -502,6 +522,8 @@ stage tyOf imports wordArray items kind totals
         ++ [fromIntegral (length caps)]
         ++ concatMap atomKey caps
         ++ concat [[fromIntegral kp, fromIntegral nxp, fromIntegral (length (captured t))] | (t, _, kp, _, nxp) <- parts]
+        -- (what each array's elements are: the loads are for it)
+        ++ [maybe 0 fromIntegral (loadTagOf a) | a <- arrays]
     atomKey = \case
       Var v
         | Just i <- inIx v -> [0, fromIntegral i]
@@ -621,6 +643,20 @@ stage tyOf imports wordArray items kind totals
       def ("shufflevector <8 x " ++ ty ++ "> " ++ a ++ ", <8 x " ++ ty ++ "> poison, <8 x i32> zeroinitializer")
     shuf a b ixs = def ("shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show i | i <- ixs :: [Int]] ++ ">")
     wordAt p i = def ("getelementptr i64, ptr " ++ p ++ ", i64 " ++ i)
+    -- an array's element so many from a place of it; an element there as
+    -- a word, and the eight from there as words
+    elemAt a p i = def ("getelementptr " ++ elemTy a ++ ", ptr " ++ p ++ ", i64 " ++ i)
+    elemAlign a = show (elemBits a `div` 8)
+    loadElem a p = def ("load " ++ elemTy a ++ ", ptr " ++ p ++ ", align " ++ elemAlign a) >>= widenTo "i64" "double" a
+    loadElems a p =
+      def ("load <8 x " ++ elemTy a ++ ">, ptr " ++ p ++ ", align " ++ elemAlign a) >>= widenTo v8 "<8 x double>" a
+    widenTo wt ft a x
+      | elemBits a == 64 = pure x
+      | elemKind a == 0 = def ("fpext " ++ from ++ " " ++ x ++ " to " ++ ft) >>= \d -> def ("bitcast " ++ ft ++ " " ++ d ++ " to " ++ wt)
+      | elemKind a == 1 = def ("sext " ++ from ++ " " ++ x ++ " to " ++ wt)
+      | otherwise = def ("zext " ++ from ++ " " ++ x ++ " to " ++ wt)
+      where
+        from = if wt == "i64" then elemTy a else "<8 x " ++ elemTy a ++ ">"
     -- a product or a sum, and whether it wrapped
     wrapping op x y = do
       r <- def ("call { i64, i1 } @llvm." ++ op ++ ".with.overflow.i64(i64 " ++ x ++ ", i64 " ++ y ++ ")")
@@ -704,7 +740,9 @@ stage tyOf imports wordArray items kind totals
         ln ("  %arrp" ++ si ++ " = getelementptr ptr, ptr %arrs, i64 " ++ si)
         ln ("  %arr" ++ si ++ " = load ptr, ptr %arrp" ++ si)
         ln ("  %ahd" ++ si ++ " = load i64, ptr %arr" ++ si)
-        ln ("  %asz" ++ si ++ " = lshr i64 %ahd" ++ si ++ ", 2")
+        ln ("  %asz" ++ si ++ " = lshr i64 %ahd" ++ si ++ ", 4")
+        -- (its first element)
+        ln ("  %ab" ++ si ++ " = getelementptr i64, ptr %arr" ++ si ++ ", i64 1")
       -- (what a read out of bounds reads: 0)
       zero <- alloca "i64"
       store "i64" "0" zero
@@ -790,8 +828,7 @@ stage tyOf imports wordArray items kind totals
           c2 <- def ("icmp ugt i64 " ++ n ++ ", " ++ room)
           bad <- def ("or i1 " ++ c1 ++ ", " ++ c2)
           failIf bad
-          at1 <- def ("add i64 " ++ at0 ++ ", 1")
-          q <- wordAt ("%arr" ++ ai) at1
+          q <- elemAt a ("%ab" ++ ai) at0
           pure (j, q)
         -- and each run by steps: where it starts for this piece, and its
         -- step (the piece's elements in bounds, or the run is abandoned)
@@ -817,8 +854,7 @@ stage tyOf imports wordArray items kind totals
           bad <- foldM (\x y -> def ("or i1 " ++ x ++ ", " ++ y)) o0 [o1, o2, o3, o4]
           some <- def ("icmp ne i64 " ++ n ++ ", 0")
           def ("and i1 " ++ bad ++ ", " ++ some) >>= failIf
-          at1 <- def ("add i64 " ++ at0 ++ ", 1")
-          q' <- wordAt ("%arr" ++ ai) at1
+          q' <- elemAt a ("%ab" ++ ai) at0
           pure (j, (q', sv))
         let -- the names of every variable at a slot (or eight from it)
             element vec pos = do
@@ -847,13 +883,13 @@ stage tyOf imports wordArray items kind totals
                     then splat "i64" i0 >>= \sv -> def ("add " ++ v8 ++ " " ++ sv ++ ", <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>")
                     else pure i0
                 pure (Map.insert v r env)
-              ILet _ (LoadRun _ _) v -> do
-                q <- wordAt (Map.findWithDefault "poison" j runp) rel
-                r <- if vec then load v8 q else load "i64" q
+              ILet _ (LoadRun a _) v -> do
+                q <- elemAt a (Map.findWithDefault "poison" j runp) rel
+                r <- if vec then loadElems a q else loadElem a q
                 pure (Map.insert v r env)
-              ILet _ (LoadStep {}) v -> do
+              ILet _ (LoadStep a _ _) v -> do
                 let (p0, sv) = Map.findWithDefault ("poison", "0") j stepp
-                    one r = def ("mul i64 " ++ r ++ ", " ++ sv) >>= wordAt p0 >>= load "i64"
+                    one r = def ("mul i64 " ++ r ++ ", " ++ sv) >>= elemAt a p0 >>= loadElem a
                 r <-
                   if vec
                     then
@@ -870,10 +906,9 @@ stage tyOf imports wordArray items kind totals
                 let ai = arrIx a
                     one i = do
                       c <- def ("icmp ult i64 " ++ i ++ ", %asz" ++ ai)
-                      i1 <- def ("add i64 " ++ i ++ ", 1")
-                      q <- wordAt ("%arr" ++ ai) i1
+                      q <- elemAt a ("%ab" ++ ai) i
                       sel <- def ("select i1 " ++ c ++ ", ptr " ++ q ++ ", ptr " ++ zero)
-                      load "i64" sel
+                      loadElem a sel
                 r <-
                   if vec
                     then
@@ -999,7 +1034,7 @@ stage tyOf imports wordArray items kind totals
           runG <- fmap Map.fromList . forM ([(j, a, atomN True envG b) | (j, ILet _ (LoadRun a b) _) <- zip [0 :: Int ..] items] ++ [(j, a, fst (Map.findWithDefault ("poison", "0") j stepG)) | (j, ILet _ (LoadStep a _ _) _) <- zip [0 :: Int ..] items]) $ \(j, a, bv) -> do
             ps <- forM [0 .. 7 :: Int] \l -> do
               bl <- def ("extractelement " ++ v8 ++ " " ++ bv ++ ", i64 " ++ show l)
-              def ("add i64 " ++ bl ++ ", 1") >>= wordAt ("%arr" ++ arrIx a)
+              elemAt a ("%ab" ++ arrIx a) bl
             b0 <- def ("extractelement " ++ v8 ++ " " ++ bv ++ ", i64 0") >>= splat "i64"
             next <- def ("add " ++ v8 ++ " " ++ b0 ++ ", " ++ iota) >>= \nx' -> def ("icmp eq " ++ v8 ++ " " ++ bv ++ ", " ++ nx') >>= allOf
             same <- def ("icmp eq " ++ v8 ++ " " ++ bv ++ ", " ++ b0) >>= allOf
@@ -1008,13 +1043,14 @@ stage tyOf imports wordArray items kind totals
           let -- a run's element at a place from its start, for each of the eight
               -- (given which it is, for code that is for one way only)
               runAt cls j off = case cls >>= Map.lookup j of
-                Just True -> wordAt (head (runPs j)) off >>= load v8
-                Just False -> wordAt (head (runPs j)) off >>= load "i64" >>= splat "i64"
+                Just True -> elemAt (arrOfItem j) (head (runPs j)) off >>= loadElems (arrOfItem j)
+                Just False -> elemAt (arrOfItem j) (head (runPs j)) off >>= loadElem (arrOfItem j) >>= splat "i64"
                 Nothing -> runAtAny j off
               runPs j = let (ps, _, _, _) = Map.findWithDefault (["poison"], "false", "false", "false") j runG in ps
               runAtAny j off = do
                 let (ps, next, same, _) = Map.findWithDefault ([], "false", "false", "false") j runG
-                    at' p = wordAt p off
+                    aj = arrOfItem j
+                    at' p = elemAt aj p off
                 out <- alloca v8
                 lC <- label
                 lN <- label
@@ -1023,18 +1059,18 @@ stage tyOf imports wordArray items kind totals
                 lJ <- label
                 cbr next lC lN
                 start lC
-                at' (head ps) >>= load v8 >>= \v -> store v8 v out
+                at' (head ps) >>= loadElems aj >>= \v -> store v8 v out
                 br lJ
                 start lN
                 cbr same lE lG
                 start lE
-                at' (head ps) >>= load "i64" >>= splat "i64" >>= \v -> store v8 v out
+                at' (head ps) >>= loadElem aj >>= splat "i64" >>= \v -> store v8 v out
                 br lJ
                 start lG
                 v <-
                   foldM
                     ( \acc (l, p) -> do
-                        w <- at' p >>= load "i64"
+                        w <- at' p >>= loadElem aj
                         def ("insertelement " ++ v8 ++ " " ++ acc ++ ", i64 " ++ w ++ ", i64 " ++ show l)
                     )
                     "poison"
@@ -1048,13 +1084,12 @@ stage tyOf imports wordArray items kind totals
               gather a idx bounds = do
                 let ai = arrIx a
                     one i = do
-                      i1 <- def ("add i64 " ++ i ++ ", 1")
-                      d <- wordAt ("%arr" ++ ai) i1
+                      d <- elemAt a ("%ab" ++ ai) i
                       if bounds
                         then do
                           c <- def ("icmp ult i64 " ++ i ++ ", %asz" ++ ai)
-                          def ("select i1 " ++ c ++ ", ptr " ++ d ++ ", ptr " ++ zero) >>= load "i64"
-                        else load "i64" d
+                          def ("select i1 " ++ c ++ ", ptr " ++ d ++ ", ptr " ++ zero) >>= loadElem a
+                        else loadElem a d
                 out <- alloca v8
                 i0 <- def ("extractelement " ++ v8 ++ " " ++ idx ++ ", i64 0")
                 s0 <- splat "i64" i0
@@ -1075,8 +1110,7 @@ stage tyOf imports wordArray items kind totals
                 lJ <- label
                 cbr nextOk lC lN
                 start lC
-                i1 <- def ("add i64 " ++ i0 ++ ", 1")
-                wordAt ("%arr" ++ ai) i1 >>= load v8 >>= \v -> store v8 v out
+                elemAt a ("%ab" ++ ai) i0 >>= loadElems a >>= \v -> store v8 v out
                 br lJ
                 start lN
                 same <- def ("icmp eq " ++ v8 ++ " " ++ idx ++ ", " ++ s0) >>= allOf

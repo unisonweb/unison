@@ -103,4 +103,109 @@ static inline void arr_put(uint64_t *a, uint64_t j, uint64_t w) {
   }
 }
 
+// A Float in 16 bits, where the compiler has the type: the same
+// conversions as the two functions above (the widening is exact, the
+// narrowing one rounding from 64 bits), as the machine's instructions or
+// the compiler's library, for the loops below.
+#if defined(__FLT16_MANT_DIG__) && !defined(UNISON_NO_FLOAT16)
+#define PARR_HALF_NATIVE 1
+static inline uint64_t arr_widen_half(uint16_t v) {
+  _Float16 h;
+  double d;
+  uint64_t w;
+  memcpy(&h, &v, 2);
+  d = (double)h;
+  memcpy(&w, &d, 8);
+  return w;
+}
+static inline uint16_t arr_narrow_half(uint64_t w) {
+  double d;
+  _Float16 h;
+  uint16_t v;
+  memcpy(&d, &w, 8);
+  h = (_Float16)d;
+  memcpy(&v, &h, 2);
+  return v;
+}
+#else
+#define PARR_HALF_NATIVE 0
+static inline uint64_t arr_widen_half(uint16_t v) { return arr_double_of_half(v); }
+static inline uint16_t arr_narrow_half(uint64_t w) { return arr_half_of_double(w); }
+#endif
+
+// n elements of the array at a, from element `from`, as words into d: one
+// loop for the array's width, with nothing decided inside it
+static inline void arr_widen_run(const uint64_t *a, uint64_t from, int64_t n, uint64_t *d) {
+  const uint8_t *p = (const uint8_t *)(a + 1);
+  switch (a[0] & 15) {
+  case 0: case 1: case 2: memcpy(d, a + 1 + from, (size_t)n * 8); return;
+  case 3: for (int64_t i = 0; i < n; i++) d[i] = (a[1 + ((from + (uint64_t)i) >> 6)] >> ((from + (uint64_t)i) & 63)) & 1; return;
+  case 4: {
+    const uint8_t *q = p + 4 * from;
+    for (int64_t i = 0; i < n; i++) { float f; double x; memcpy(&f, q + 4 * i, 4); x = (double)f; memcpy(d + i, &x, 8); }
+    return;
+  }
+  case 5: {
+    const uint8_t *q = p + 4 * from;
+    for (int64_t i = 0; i < n; i++) { int32_t v; memcpy(&v, q + 4 * i, 4); d[i] = (uint64_t)(int64_t)v; }
+    return;
+  }
+  case 6: {
+    const uint8_t *q = p + 4 * from;
+    for (int64_t i = 0; i < n; i++) { uint32_t v; memcpy(&v, q + 4 * i, 4); d[i] = v; }
+    return;
+  }
+  case 8: {
+    const uint8_t *q = p + 2 * from;
+    for (int64_t i = 0; i < n; i++) { uint16_t v; memcpy(&v, q + 2 * i, 2); d[i] = arr_widen_half(v); }
+    return;
+  }
+  case 9: {
+    const uint8_t *q = p + 2 * from;
+    for (int64_t i = 0; i < n; i++) { int16_t v; memcpy(&v, q + 2 * i, 2); d[i] = (uint64_t)(int64_t)v; }
+    return;
+  }
+  case 10: {
+    const uint8_t *q = p + 2 * from;
+    for (int64_t i = 0; i < n; i++) { uint16_t v; memcpy(&v, q + 2 * i, 2); d[i] = v; }
+    return;
+  }
+  case 13: for (int64_t i = 0; i < n; i++) d[i] = (uint64_t)(int64_t)(int8_t)p[from + (uint64_t)i]; return;
+  case 14: for (int64_t i = 0; i < n; i++) d[i] = p[from + (uint64_t)i]; return;
+  default: return;
+  }
+}
+
+// n words of s as the elements of the array at a from element `at`, each
+// as a write of it would store it: again one loop for the array's width
+static inline void arr_narrow_run(uint64_t *a, uint64_t at, int64_t n, const uint64_t *s) {
+  uint8_t *p = (uint8_t *)(a + 1);
+  switch (a[0] & 15) {
+  case 0: case 1: case 2: memmove(a + 1 + at, s, (size_t)n * 8); return;
+  case 3: for (int64_t i = 0; i < n; i++) arr_put(a, at + (uint64_t)i, s[i]); return;
+  case 4: {
+    uint8_t *q = p + 4 * at;
+    for (int64_t i = 0; i < n; i++) { double x; float f; memcpy(&x, s + i, 8); f = (float)x; memcpy(q + 4 * i, &f, 4); }
+    return;
+  }
+  case 5: case 6: {
+    uint8_t *q = p + 4 * at;
+    for (int64_t i = 0; i < n; i++) { uint32_t v = (uint32_t)s[i]; memcpy(q + 4 * i, &v, 4); }
+    return;
+  }
+  case 8: {
+    uint8_t *q = p + 2 * at;
+    for (int64_t i = 0; i < n; i++) { uint16_t v = arr_narrow_half(s[i]); memcpy(q + 2 * i, &v, 2); }
+    return;
+  }
+  case 9: case 10: {
+    uint8_t *q = p + 2 * at;
+    for (int64_t i = 0; i < n; i++) { uint16_t v = (uint16_t)s[i]; memcpy(q + 2 * i, &v, 2); }
+    return;
+  }
+  case 13: case 14: for (int64_t i = 0; i < n; i++) p[at + (uint64_t)i] = (uint8_t)s[i]; return;
+  default: return;
+  }
+}
+
 #endif

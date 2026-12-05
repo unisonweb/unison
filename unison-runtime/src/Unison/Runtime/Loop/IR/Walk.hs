@@ -33,7 +33,7 @@ import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
 import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), wordsInput, Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), storesInto, wordsInput, Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
@@ -171,12 +171,12 @@ walkWith whole scalarOf sinks =
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
-      -- every result a write, into arrays of words: each store into its
-      -- array itself. More than one: all in one loop (so that every check
+      -- every result a write, into arrays of numbers (of any width): each
+      -- store into its array itself. More than one: all in one loop (so that every check
       -- comes before anything is written), of arrays the program doesn't
       -- read
       let allWrites = not (null sinks) && and [case (nodeOp sk, so) of (Write {}, OutStore _ _) -> True; _ -> False | (sk, so) <- zip sinks outs'] && length sts == length sinks
-          words1 = and [wordsInput t | (_, _, arr) <- sts, Just t <- [lookup arr (inputs' prog1)]]
+          words1 = and [storesInto t | (_, _, arr) <- sts, Just t <- [lookup arr (inputs' prog1)]]
           storeAll = foldM (\acc (nth, (buf, off, arr)) -> case acc of
               Nothing -> pure Nothing
               Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore nth buf arr off blk) (Just (blk1, [])) (zip [0 ..] sts)

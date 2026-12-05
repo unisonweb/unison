@@ -6120,10 +6120,16 @@ primNarrowSwitch tag wordsL bitsL other = do
   l8 <- freshLabel "p8"
   let to t l = "i64 " <> tshow (t :: Int) <> ", label %" <> l
       cases =
-        [to 0 wordsL, to 1 wordsL, to 2 wordsL, to 3 bitsL]
+        [to 3 bitsL]
           ++ [to t l32 | t <- [4, 5, 6]]
           ++ [to t l16 | t <- [8, 9, 10]]
           ++ [to t l8 | t <- [13, 14]]
+  -- (words first, as one test: nearly every array is of words)
+  isWords <- fresh "iswords"
+  emit (isWords <> " = icmp ult i64 " <> tag <> ", 3")
+  restL <- freshLabel "pstored"
+  emit ("br i1 " <> isWords <> ", label %" <> wordsL <> ", label %" <> restL <> ", !prof !1")
+  startBlock restL
   emit ("switch i64 " <> tag <> ", label %" <> other <> " [ " <> intercalateT " " (D.fromList cases) <> " ]")
   pure [Pair 32 l32, Pair 16 l16, Pair 8 l8]
 

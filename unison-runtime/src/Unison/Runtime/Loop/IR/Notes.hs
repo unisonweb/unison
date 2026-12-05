@@ -42,6 +42,9 @@ notes :: Program -> Program
 notes (Program ins blk0) = Program ins (outer blk0)
   where
     given = Set.fromList [v | (v, t) <- ins, t /= InWord]
+    -- (the arrays whose elements are words: what computes a word can
+    -- write it there itself. Into another array a store narrows it.)
+    wordArrays = Set.fromList [v | (v, t) <- ins, wordsInput t]
     outer = \case
       Then' s vs rest -> Then' (within s) vs (outer rest)
       End' e -> End' e
@@ -55,7 +58,10 @@ notes (Program ins blk0) = Program ins (outer blk0)
           stores = [(w, off, p) | UOne (Emit (StoreAt _ off) [Var w] p, _) <- us]
           -- a stored variable that something before the store gives as
           -- words it can write anywhere
-          straight = nub [w | (before, UOne (Emit (StoreAt _ _) [Var w] _, _)) <- zip (prefixes us) us, any (gives w) before]
+          straight = nub [w | (before, UOne (Emit (StoreAt a _) [Var w] _, _)) <- zip (prefixes us) us, Set.member a wordArrays, any (gives w) before, w `notElem` narrowed]
+          -- (a variable also stored into an array of fewer bits keeps its
+          -- column, which that store reads)
+          narrowed = [w | UOne (Emit (StoreAt a _) [Var w] _, _) <- us, Set.notMember a wordArrays]
           -- one that is written at its place: every slot's, from a place
           -- that is one number for the segment
           direct w = w `elem` straight && or [p == LitB True && fixed off | (w', off, p) <- stores, w' == w]

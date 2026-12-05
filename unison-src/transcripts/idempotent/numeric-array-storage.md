@@ -979,6 +979,87 @@ loopsAgree = do
 scratch/main> update
 ```
 
+Reads at places a loop works out, by steps, and of the rows and columns of a matrix, which
+compiled loops load themselves: of 64 bits and of fewer.
+
+``` unison
+use Nat + - * == <
+
+sameOn : (PrimitiveArray a ->{e} r) -> PrimitiveArray a -> PrimitiveArray a ->{e} Boolean
+sameOn f x y = f x Universal.== f y
+
+shapesAgree : '{g, Exception} [Boolean]
+shapesAgree = do
+  rows = 12
+  cols = 25
+  n = rows * cols
+  wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
+  at a = Loop.read a
+  gathered z plus a = Loop.run (Loop.reduce z plus (at a (Loop.map (i -> Nat.mod (i * 7) n) (Loop.range n))))
+  stepped z plus a = Loop.run (Loop.fold z plus (at a (Loop.map (i -> i * 3) (Loop.range (n Nat./ 3)))))
+  rowSums z plus a =
+    i = Loop.range rows
+    j = Loop.expand (Loop.map (_ -> cols) i)
+    Loop.run (Loop.collectBoxed (Loop.reduce z plus (at a (Loop.zipWith (r c -> r * cols + c) (Loop.broadcast i j) j))))
+  colSums z plus a =
+    i = Loop.range cols
+    j = Loop.expand (Loop.map (_ -> rows) i)
+    Loop.run (Loop.collectBoxed (Loop.fold z plus (at a (Loop.zipWith (c r -> r * cols + c) (Loop.broadcast i j) j))))
+  ns = lmap (i -> Nat.mod (i * 7919 + 13) 70000) (upTo n)
+  is = lmap (i -> Int.fromRepresentation (Nat.mod (i * 7919 + 13) 70000) Int.- +35000) (upTo n)
+  fs = lmap (i -> Nat.toFloat (Nat.mod (i * 7919 + 13) 1000) Float./ 7.0) (upTo n)
+  [ sameOn (gathered 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (gathered 0 (+)) (wide Nats.new16 ns) (wide Nats.new (stored Nats.new16 ns)), sameOn (gathered 0 (+)) (wide Nats.new32 ns) (wide Nats.new (stored Nats.new32 ns))
+  , sameOn (gathered +0 (Int.+)) (wide Ints.new8 is) (wide Ints.new (stored Ints.new8 is)), sameOn (gathered +0 (Int.+)) (wide Ints.new16 is) (wide Ints.new (stored Ints.new16 is)), sameOn (gathered +0 (Int.+)) (wide Ints.new32 is) (wide Ints.new (stored Ints.new32 is))
+  , sameOn (gathered 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (gathered 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
+  , sameOn (stepped 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (stepped +0 (Int.+)) (wide Ints.new16 is) (wide Ints.new (stored Ints.new16 is)), sameOn (stepped 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (stepped 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
+  , sameOn (rowSums 0 (+)) (wide Nats.new16 ns) (wide Nats.new (stored Nats.new16 ns)), sameOn (rowSums +0 (Int.+)) (wide Ints.new8 is) (wide Ints.new (stored Ints.new8 is)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
+  , sameOn (colSums 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (colSums +0 (Int.+)) (wide Ints.new32 is) (wide Ints.new (stored Ints.new32 is)), sameOn (colSums 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (colSums 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
+  ]
+
+> Scope.run do try shapesAgree
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + sameOn      : (PrimitiveArray a ->{e} r)
+                  -> PrimitiveArray a
+                  -> PrimitiveArray a
+                  ->{e} Boolean
+  + shapesAgree : '{Exception} [Boolean]
+
+  Run `update` to apply these changes to your codebase.
+
+    34 | > Scope.run do try shapesAgree
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
 Again, enough times for the JIT to compile what it compiles.
 
 ``` unison
@@ -1016,6 +1097,7 @@ narrowSums = do
 
 > Scope.run do try do repeated 30 loopsAgree
 > Scope.run do try do repeated 30 sortsAgree
+> Scope.run do try do repeated 30 shapesAgree
 > Scope.run do try do
     first = narrowSums ()
     again i = if i == 40 then true else (narrowSums () Universal.== first) && again (i + 1)
@@ -1040,7 +1122,11 @@ narrowSums = do
            ⧩
            Right true
 
-    35 | > Scope.run do try do
+    35 | > Scope.run do try do repeated 30 shapesAgree
+           ⧩
+           Right true
+
+    36 | > Scope.run do try do
            ⧩
            Right
              ( ( 252360

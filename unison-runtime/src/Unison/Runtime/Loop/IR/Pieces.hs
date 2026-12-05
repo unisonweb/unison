@@ -33,7 +33,8 @@ pieces :: Program -> Program
 pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
   where
     inputs = Set.fromList [v | (v, t) <- ins, t /= InWord]
-    wordArrays = Set.fromList [v | (v, t) <- ins, wordsInput t]
+    -- the arrays a stage can load from itself, with what their elements are
+    loadable = Map.fromList [(v, t) | (v, it) <- ins, Just t <- [loadTag it]]
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       _ -> foldr (\v -> Map.insert v TWord) tys vs
@@ -50,7 +51,7 @@ pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
         tys0 = Map.fromList [(v, Map.findWithDefault TWord v outerTys) | v <- imported]
         viable tys items kind ts =
-          isJust (stage (\v -> Map.findWithDefault TWord v tys) imported (`Set.member` wordArrays) items kind ts)
+          isJust (stage (\v -> Map.findWithDefault TWord v tys) imported (`Map.lookup` loadable) items kind ts)
         -- Statements that only compute, of something that varies in the
         -- block, wait (in order) for the first statement that reads one of
         -- them. If that is a total, those that only it reads go with it,
@@ -68,9 +69,9 @@ pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
                   _ -> Nothing
                 delays = \case
                   Index -> True
-                  Load a _ -> Set.member a wordArrays
-                  LoadRun a _ -> Set.member a wordArrays
-                  LoadStep a _ _ -> Set.member a wordArrays
+                  Load a _ -> Map.member a loadable
+                  LoadRun a _ -> Map.member a loadable
+                  LoadStep a _ _ -> Map.member a loadable
                   e -> kernelable e && any (`Set.member` here) [u | Var u <- expAtoms e]
                 after more = let (ss, e) = go tys' here' [] rest in (more ++ ss, e)
              in case (s, vs) of
