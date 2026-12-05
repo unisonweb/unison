@@ -1486,6 +1486,130 @@ pairsAgree arr xs f =
              ]
 ```
 
+## Functions that call functions
+
+A function given to a loop is partially evaluated before the loop's program is made
+(`Unison.Runtime.Machine.loopFunction`), once for its code: the functions it calls are
+unfolded into it, however deep; a closure it makes and hands to a helper is gone; a
+recursion on a number the code names is so many steps; a constant of the program that is
+a tuple is its numbers; and a constructor built and matched in the one function is not
+built. What the function captured is known by its shape: a tuple or a record it captured is
+its numbers, and a function it captured is unfolded like any other, whatever that one
+captured in turn. Each of these ran on the generic path before. Each is checked against the same
+function over a list.
+
+``` unison
+d1 x = x Nat.+ 1
+d2 x = d1 x Nat.* 3
+d3 x = d2 x Nat.+ 5
+d4 x = Nat.xor (d3 x) 9
+d5 x = d4 x Nat.+ 1
+d6 x = d5 x Nat.* 7
+d7 x = d6 x Nat.+ 2
+d8 x = Nat.drop (d7 x) 4
+d9 x = d8 x Nat.* 3
+d10 x = d9 x Nat.+ d1 x
+d11 x = d10 x Nat.+ 11
+d12 x = d11 x Nat.* d2 x
+
+twice : (Nat -> Nat) -> Nat -> Nat
+twice f x = f (f x)
+
+power : Nat -> Float -> Float
+power n x = if Nat.eq n 0 then 1.0 else x Float.* power (Nat.drop n 1) x
+
+corner : (Nat, Nat)
+corner = (3, 40)
+
+type Tok = Num Nat | Span (Nat, Nat) | Stop
+
+tokOf : Nat -> Tok
+tokOf x = match Nat.mod x 3 with
+  0 -> Tok.Num x
+  1 -> Tok.Span (x, x Nat.* 2)
+  _ -> Tok.Stop
+
+valOf : Tok -> Nat
+valOf = cases
+  Tok.Num n -> n
+  Tok.Span (a, b) -> a Nat.+ b
+  Tok.Stop -> 7
+
+andThen : (a -> b) -> (b -> c) -> a -> c
+andThen f g = x -> g (f x)
+
+mapAgree : [Nat] -> (Nat -> r) ->{Exception} Boolean
+mapAgree xs f =
+  l = Loop.map f (Loop.fromArray (natsI xs) 0 (List.size xs))
+  ImmutableArray.toList (Loop.run (Loop.collectBoxed l)) Universal.== List.map f xs
+
+> try do
+    xs = List.map (i -> Nat.mod (i Nat.* 7919) 1013) (List.range 0 700) ++ [0, 1, 18446744073709551615, 9223372036854775808]
+    k = 17
+    p = (k, 40)
+    rec = Tok.Span (k, 9)
+    g y = y Nat.+ at2 p
+    [ mapAgree xs d12,
+      mapAgree xs (x -> x Nat.* at1 p Nat.+ at2 p),
+      mapAgree xs (x -> valOf rec Nat.+ x),
+      mapAgree xs (x -> g (g x) Nat.* 3),
+      mapAgree xs (andThen g (andThen (Nat.xor k) d2)),
+      mapAgree xs (x -> d12 x Nat.+ k),
+      mapAgree xs (x -> twice (y -> y Nat.* 3 Nat.+ x) x),
+      mapAgree xs (x -> twice (twice d3) x),
+      mapAgree xs (x -> Float.toRepresentation (power 7 (Nat.toFloat x))),
+      mapAgree xs (x -> x Nat.* at1 corner Nat.+ at2 corner),
+      mapAgree xs (x -> valOf (tokOf x)),
+      mapAgree xs (andThen d5 (andThen (Nat.xor 5) d2)),
+      mapAgree xs (x -> if Nat.lt (d6 x) 20000 then d12 x else twice d1 x) ]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + type Tok
+
+  + andThen  : (a ->{g1} b) -> (b ->{g} c) -> a ->{g, g1} c
+  + corner   : (Nat, Nat)
+  + d1       : Nat -> Nat
+  + d10      : Nat -> Nat
+  + d11      : Nat -> Nat
+  + d12      : Nat -> Nat
+  + d2       : Nat -> Nat
+  + d3       : Nat -> Nat
+  + d4       : Nat -> Nat
+  + d5       : Nat -> Nat
+  + d6       : Nat -> Nat
+  + d7       : Nat -> Nat
+  + d8       : Nat -> Nat
+  + d9       : Nat -> Nat
+  + mapAgree : [Nat] -> (Nat -> r) ->{Exception} Boolean
+  + power    : Nat -> Float -> Float
+  + tokOf    : Nat -> Tok
+  + twice    : (Nat ->{g} Nat) -> Nat ->{g} Nat
+  + valOf    : Tok -> Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    45 | > try do
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
 ## Boxed results and sums between nodes
 
 Plans know the type of each word they compute, so a compiled loop builds any result whole:

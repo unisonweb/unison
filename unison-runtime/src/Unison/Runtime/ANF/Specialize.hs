@@ -20,6 +20,8 @@ module Unison.Runtime.ANF.Specialize
     SpecLimits (..),
     defaultSpecLimits,
     specializeLambda,
+    ArgShape (..),
+    specializeShaped,
   )
 where
 
@@ -515,6 +517,30 @@ specializeLambda env lim r i args =
 tooBig :: String
 tooBig = "the size of the generated code"
 
+-- | What is known of an argument without its value: nothing; that it is
+-- a closure of a function, with what is known of each value it captured;
+-- or that it is a constructor, with what is known of its fields. The
+-- parts of which nothing is known are its /leaves/.
+data ArgShape
+  = AnyArg
+  | FnArg Reference Word64 [ArgShape]
+  | DataArg Reference CTag [ArgShape]
+  deriving (Eq, Ord, Show)
+
+-- | 'specializeLambda' on the shapes of the lambda's first arguments, not
+-- their values: the group's entry takes the leaves of those arguments, in
+-- order, then the extra constants, then the remaining parameters. One
+-- group so serves every closure of the shape, whatever numbers it holds
+-- (a function given to a loop: Unison.Runtime.Machine.loopFunction).
+specializeShaped ::
+  SpecEnv ->
+  SpecLimits ->
+  Reference ->
+  Word64 ->
+  [ArgShape] ->
+  IO (Either String (SuperGroup Reference Symbol, [Val]))
+specializeShaped env lim r i shapes = specializeArgs env lim r i (Right shapes)
+
 specializeLambda1 ::
   SpecEnv ->
   SpecLimits ->
@@ -522,10 +548,19 @@ specializeLambda1 ::
   Word64 ->
   [Val] ->
   IO (Either String (SuperGroup Reference Symbol, [Val]))
-specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
+specializeLambda1 env lim r i args = specializeArgs env lim r i (Left args)
+
+specializeArgs ::
+  SpecEnv ->
+  SpecLimits ->
+  Reference ->
+  Word64 ->
+  Either [Val] [ArgShape] ->
+  IO (Either String (SuperGroup Reference Symbol, [Val]))
+specializeArgs env lim r i args0 = case lambdaOf env (Fn r i) of
   Nothing -> pure (Left "no code for the lambda")
   Just (Lambda ccs (ABTN.TAbss vs body), locals)
-    | length vs < length args -> pure (Left "more arguments than parameters")
+    | length vs < nargs -> pure (Left "more arguments than parameters")
     | otherwise ->
         either (\(GiveUp why) -> Left why) id <$> Control.Exception.try @GiveUp do
           fmap (either (\(Reify _) -> Left "a continuation resumed twice, with no request to go back to") id) . Control.Exception.try @Reify $
@@ -534,12 +569,22 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
                 ( Right <$> do
                     newIORef M.empty >>= \loopsRef ->
                       flip evalStateT (S {sFresh = 0, sLetNum = 1, sSteps = 0, sMemo = M.empty, sFns = [], sConsts = [], sBuilding = [], sNextId = 0, sPending = Nothing, sEmitted = 0, sJoins = M.empty, sJoinFns = S.empty, sResumed = S.empty, sKontFns = M.empty, sUnfolding = S.empty, sNextUnfold = 1, sLoops = loopsRef}) . flip runReaderT (SpecCtx env lim) $ do
-                        argSyms <- traverse freshNamed (take (length args) vs)
-                        restSyms <- traverse freshNamed (drop (length args) vs)
-                        let restMems = drop (length args) ccs
+                        -- what is known of each argument, and the entry's
+                        -- parameters for them: a known value's own, or
+                        -- one for each leaf of a shape
+                        (argAbs, argParams) <- case args0 of
+                          Left known -> do
+                            syms <- traverse freshNamed (take nargs vs)
+                            pure (zipWith (\v s -> Known v (Just s)) known syms, map (,BX) syms)
+                          Right shapes -> do
+                            rs <- sequence (zipWith3 shaped (take nargs vs) (take nargs ccs) shapes)
+                            pure (map fst rs, concatMap snd rs)
+                        let argSyms = map fst argParams
+                        restSyms <- traverse freshNamed (drop nargs vs)
+                        let restMems = drop nargs ccs
                             binds =
-                              zip vs (zipWith (\v s -> Known v (Just s)) args argSyms)
-                                ++ zip (drop (length args) vs) (zipWith Dyn restSyms restMems)
+                              zip vs argAbs
+                                ++ zip (drop nargs vs) (zipWith Dyn restSyms restMems)
                             -- the entry is the first call being unfolded
                             -- (its number is 0)
                             e0 = newEnv (localBinds r locals ++ binds) False 0 [(Fn r i, map (keyOf . snd) binds, [], UnfoldId 0)]
@@ -556,7 +601,8 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
                             free = freeNeeds (S.fromList constSyms) fns0
                             mems =
                               M.fromList $
-                                zip restSyms restMems
+                                argParams
+                                  ++ zip restSyms restMems
                                   ++ binderMems body0
                                   ++ concat [zip ps ms ++ binderMems bd | (_, Lambda ms (ABTN.TAbss ps bd)) <- fns0]
                             memOfVar x = M.findWithDefault BX x mems
@@ -571,7 +617,7 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
                             thread = renumberLets . threadConsts needs
                             entry =
                               Lambda
-                                (map (const BX) constSyms ++ restMems)
+                                (map snd argParams ++ map (const BX) consts ++ restMems)
                                 (ABTN.TAbss (constSyms ++ restSyms) (thread body'))
                             fns' =
                               [ (f, Lambda (map (const BX) cs ++ ms) (ABTN.TAbss (cs ++ ps) (thread bd)))
@@ -580,6 +626,12 @@ specializeLambda1 env lim r i args = case lambdaOf env (Fn r i) of
                               ]
                         pure (Rec fns' entry, map snd consts)
                 )
+  where
+    nargs = either length length args0
+    shaped v m = \case
+      AnyArg -> freshNamed v <&> \s -> (Dyn s m, [(s, m)])
+      FnArg r' i' ss -> traverse (shaped v BX) ss <&> \rs -> (Clo (Fn r' i') (map fst rs), concatMap snd rs)
+      DataArg r' t ss -> traverse (shaped v BX) ss <&> \rs -> (Con r' t (map fst rs), concatMap snd rs)
 
 -- | A lambda of a group, with the group's local functions by variable.
 lambdaOf :: SpecEnv -> Fn -> Maybe (SuperNormal Reference Symbol, [(Symbol, Word64)])

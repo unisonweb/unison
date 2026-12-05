@@ -186,6 +186,18 @@ set +e
         diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
         rm -rf "$dir"
         done
+        # numeric-loops.md with the functions given to loops left as they
+        # are (UNISON_OPTIMIZATIONS=-loop_functions): a function that calls
+        # another then runs on the generic path, beside results of the
+        # same run that don't
+        echo ""
+        echo "Running numeric-loops.md with the loops' functions as they are..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
+        UNISON_OPTIMIZATIONS=-loop_functions "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md"
+        echo "Checking for diffs with the loops' functions as they are..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        rm -rf "$dir"
         # numeric-loops.md with the JIT eager: the statements of each
         # program's blocks become compiled code at their first use
         # (Unison.Runtime.Loop.IR.Kernel)

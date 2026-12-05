@@ -45,6 +45,7 @@ import Unison.Runtime.PrimArray.Lambda
     lamNatAdd,
     lamPassthrough,
     lambdaTypedR,
+    normal,
     planBits,
     shapeWidth,
     sumLayout,
@@ -504,8 +505,8 @@ lowerNode env nd b = case nodeOp nd of
     someC = TT.maskTags TT.someTag
     here x = lowerIn env x b
     -- a test of a node's values: a Boolean
-    test f l r =
-      lambdaTypedR [lShape l] f >>= \case
+    test f0 l r =
+      (normal f0 >>= lambdaTypedR [lShape l]) >>= \case
         Just (_, [lam]) -> case lamPassthrough lam of
           -- the Boolean is one of the argument's words
           Just j -> letIn env b r TBool (Truthy (lWords l !! j))
@@ -520,7 +521,8 @@ lowerNode env nd b = case nodeOp nd of
       _ -> refuse
     -- a function of the nodes' values: an atom for each word of its
     -- result
-    planned f ls r = do
+    planned f0 ls r = do
+      f <- normal f0
       (sh, lams) <- maybe refuse pure =<< lambdaTypedR (map lShape ls) f
       let args = concatMap lWords ls
       unless (length lams == shapeWidth (eraseV sh)) refuse
@@ -548,7 +550,8 @@ lowerNode env nd b = case nodeOp nd of
       pure [Var (pvar (at + skip + i)) | i <- [0 .. length (lamCaps lam) - 1]]
     -- a function that combines an accumulator and an element, and the
     -- accumulator it starts from
-    combining same z f l = do
+    combining same z f0 l = do
+      f <- normal f0
       Acc zsh zs zv <- maybe refuse pure (accOf f same (lShape l) z)
       when (same && eraseV (lShape l) /= zsh) refuse
       (rv, lams) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else lShape l] f

@@ -45,6 +45,11 @@ module Unison.Runtime.PrimArray.Lambda
     unifyV,
     sumLayout,
     lambdaTypedR,
+    normal,
+    normalizer,
+    Cap (..),
+    capOf,
+    capLeaves,
     resultShape,
     shapeWidth,
     lamPassthrough,
@@ -101,7 +106,6 @@ import Unison.Runtime.MCode
     GComb (CachedVal, Comb),
     GCombInfo (..),
     GInstr (..),
-    GRef (..),
     GSection (..),
     MLit (..),
     Prim1 (..),
@@ -124,7 +128,7 @@ import Unison.Runtime.PrimArray.Kernels
     shift,
     unary,
   )
-import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unboxedTypeTagFromInt, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unboxedTypeTagFromInt, pattern DataC, pattern PAp, pattern UnboxedTypeTag)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Wide (wideWidth)
 import Unison.Type qualified as Rf
@@ -436,12 +440,6 @@ lamCache :: IORef (Map.Map (CombIx, [VShape], [Maybe WTy]) (Maybe (VShape, [(Pla
 lamCache = unsafePerformIO (newIORef Map.empty)
 {-# NOINLINE lamCache #-}
 
--- | The same for lambdas whose captured values are functions that capture
--- nothing: by the lambda's code and theirs.
-funCache :: IORef (Map.Map (CombIx, [VShape], [CombIx]) (Maybe (VShape, [(Plan, ForeignPtr Int64, PlanInfo)])))
-funCache = unsafePerformIO (newIORef Map.empty)
-{-# NOINLINE funCache #-}
-
 lambda :: Int -> Val -> IO (Maybe Lam)
 lambda nargs f =
   lambdaShaped (replicate nargs AWord) f <&> \case
@@ -555,33 +553,27 @@ lambdaShapedR shapes f = case traverse untyped shapes of
       VTuple vs -> any hasSumV vs
       _ -> False
 
+-- | What 'normal' does: set by the runtime to its partial evaluator
+-- (Unison.Runtime.Machine.loopFunction), which this module can't name.
+-- Until it is set a function is its own normal form.
+normalizer :: IORef (Val -> IO Val)
+normalizer = unsafePerformIO (newIORef pure)
+{-# NOINLINE normalizer #-}
+
+-- | A function given to a loop in the form the planner reads: the same
+-- function, of code in which the calls of known functions are unfolded
+-- and the program's constants are their values. The work is done once
+-- for a function's code, by whoever lowers a graph (a graph's program is
+-- kept by its shape, so not on each run).
+normal :: Val -> IO Val
+normal f = readIORef normalizer >>= \g -> g f
+
 -- | A lambda whose arguments have the given shapes, as one plan for each
 -- field of its result (one for a word; a tuple's fields otherwise), all
 -- over the same arguments: the captured values, then each argument's
 -- leaves. Cached by the code and the shapes. With the shape of the result.
 lambdaTypedR :: [VShape] -> Val -> IO (Maybe (VShape, [Lam]))
 lambdaTypedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
-  | arity == ncaps + length shapes,
-    Nothing <- traverse number caps,
-    Just cs <- traverse capture caps =
-      -- a captured function: planned into the plan where it is called.
-      -- The plan depends on the function, so it is kept by both codes when
-      -- every captured value is a function that captures nothing itself,
-      -- and planned each time otherwise.
-      let fresh = case planShaped cs sect of
-            Nothing -> pure Nothing
-            Just (sh, ps) -> Just . (sh,) <$> traverse (\p -> (p,,planInfo p) <$> encodeProg p) ps
-          lams = fmap (fmap (map (\(p, prog, inf) -> Lam p prog [] inf)))
-       in case traverse bare caps of
-            Nothing -> lams <$> fresh
-            Just fs -> do
-              cache <- readIORef funCache
-              lams <$> case Map.lookup (cix, shapes, fs) cache of
-                Just e -> pure e
-                Nothing -> do
-                  e <- fresh
-                  atomicModifyIORef' funCache \m -> (Map.insert (cix, shapes, fs) e m, ())
-                  pure e
   | arity == ncaps + length shapes,
     Just ws <- traverse number caps,
     capTys <- map valTy caps =
@@ -604,17 +596,31 @@ lambdaTypedR shapes (Val _ (PAp cix (LamI arity _ sect _) seg))
     number :: Val -> Maybe Word64
     number (Val u (UnboxedTypeTag _)) = Just (fromIntegral u)
     number _ = Nothing
-    -- the code of a function that captures nothing
-    bare = \case
-      Val _ (PAp c (LamI {}) sg) | null (segToList sg) -> Just c
-      _ -> Nothing
-    capture v = case number v of
-      Just w -> Just (SW (OConst w) (valTy v))
-      Nothing -> case v of
-        Val _ (PAp _ (LamI {}) _) -> Just (SC v)
-        _ -> Nothing
     planShaped = planTyped shapes
 lambdaTypedR _ _ = pure Nothing
+
+-- | A value a function captured, as far as a loop looks into it: a number;
+-- a closure of a function with what it captured; a constructor (a tuple, a
+-- record) with its fields; or anything else. The numbers and the other
+-- values are its /leaves/. A loop's function in the planner's form
+-- ('normal') is a closure of the leaves of what the function captured, in
+-- order, over code made for the rest: the codes and constructors.
+data Cap = CapNum Val | CapFn CombIx [Cap] | CapData TT.PackedTag [Cap] | CapOther Val
+
+capOf :: Val -> Cap
+capOf v = case v of
+  Val _ (UnboxedTypeTag _) -> CapNum v
+  Val _ (PAp c (LamI {}) sg) -> CapFn c (map capOf (segToList sg))
+  Val _ (DataC t fs) -> CapData t (map capOf fs)
+  _ -> CapOther v
+
+-- | The leaves of captured values, in order.
+capLeaves :: [Cap] -> [Val]
+capLeaves = concatMap \case
+  CapNum v -> [v]
+  CapFn _ cs -> capLeaves cs
+  CapData _ cs -> capLeaves cs
+  CapOther v -> [v]
 
 -- | The frame of a lambda's code: the captured values, then the
 -- arguments, each a word, a tuple of the next fields, or a sum; planned,
@@ -653,17 +659,13 @@ resultShape shapes (Val _ (PAp _ (LamI arity _ sect _) seg))
       capOps <-
         if all isNum caps
           then Just (zipWith (\k v -> SW (OArg k) (valTy v)) [0 ..] caps)
-          else traverse capture caps
+          else Nothing
       fst <$> planTyped shapes capOps sect
   where
     caps = segToList seg
     isNum = \case
       Val _ (UnboxedTypeTag _) -> True
       _ -> False
-    capture v = case v of
-      Val u (UnboxedTypeTag _) -> Just (SW (OConst (fromIntegral u)) (valTy v))
-      Val _ (PAp _ (LamI {}) _) -> Just (SC v)
-      _ -> Nothing
 resultShape _ _ = Nothing
 
 -- | A result that is a Boolean built as a constructor (a literal, or a
@@ -735,25 +737,22 @@ soName = \case
   SW _ _ -> "w"
   SP fs -> "(" ++ unwords (map soName fs) ++ ")"
   SS _ _ cs fs -> "<" ++ show (map fst cs) ++ " " ++ unwords (map soName fs) ++ ">"
-  SC _ -> "fn"
   SJ -> "_"
 
--- | An operand during planning: a word, a tuple (its fields), a sum, or
--- a captured function.
+-- | An operand during planning: a word, a tuple (its fields) or a sum.
 --
 -- A sum is its type's number, a word holding its constructor's number
 -- (the tag), the constructors it can be, and its fields by position:
 -- field j of every constructor shares the value at j (overlapped). Where
 -- one constructor has a field that another doesn't, the value there means
 -- nothing on the other's lanes, which only that constructor's arm reads.
-data SO = SW Opnd (Maybe WTy) | SP [SO] | SS !Word64 Opnd [(Word64, [VShape])] [SO] | SC Val | SJ
+data SO = SW Opnd (Maybe WTy) | SP [SO] | SS !Word64 Opnd [(Word64, [VShape])] [SO] | SJ
 
 leaves :: SO -> [Opnd]
 leaves = \case
   SW o _ -> [o]
   SP fs -> concatMap leaves fs
   SS _ t _ fs -> t : concatMap leaves fs
-  SC _ -> [OArg (-1)]
   SJ -> [OArg (-1)]
 
 tyIn :: [Step] -> Opnd -> Ty
@@ -911,14 +910,6 @@ bodyD depth guard stk acc = \case
   -- a constant of the program, worked out before: its value, a number
   Call _ _ (RComb (CachedVal _ v)) ZArgs
     | Val u (UnboxedTypeTag _) <- v -> Just (acc, SW (OConst (fromIntegral u)) (valTy v))
-  -- a tail call of a captured function: its body, with its captured
-  -- numbers and these arguments
-  App _ (Stk i) args
-    | Just (SC (Val _ (PAp _ (LamI arity _ code _) seg))) <- atM i,
-      Just fcaps <- traverse num (segToList seg),
-      Just as <- traverse at (argList args),
-      arity == length fcaps + length as ->
-        go (zipWith (\w v -> SW (OConst w) (valTy v)) fcaps (segToList seg) ++ as) acc code
   Yield (VArg1 i) -> (acc,) <$> at i
   Yield (VArgR i n) | n == wideWidth -> (acc,) <$> at i
   -- what a primitive pushed (MCode emits this only right after one, which
@@ -955,9 +946,6 @@ bodyD depth guard stk acc = \case
       atM i >>= \case
         SW o _ -> Just o
         _ -> Nothing
-    num = \case
-      Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
-      _ -> Nothing
     -- (plan.c runs at most 64 steps)
     push t st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
     castTy :: Int -> Maybe WTy

@@ -16,7 +16,6 @@ module Unison.Runtime.Loop.IR.Survey
     paramList,
     NodeInfo (..),
     survey,
-    captured,
   )
 where
 
@@ -32,8 +31,9 @@ import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
 import Unison.Runtime.MCode (CombIx, pattern LamI)
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lamConst, lambda)
-import Unison.Runtime.Stack (Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.PrimArray.Lambda (Cap (..), VShape (..), WTy (..), capOf, lamConst, lambda)
+import Unison.Runtime.Stack (Val (..), segToList, pattern PAp)
+import Unison.Runtime.TypeTags qualified as TT
 
 -- | Some of an array's words: from a place, so many.
 data Words = Words !ByteArray !Int !Int
@@ -94,19 +94,6 @@ data Survey = Survey
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
-
--- | A function's captured numbers that its plans take as arguments: all
--- of what it captured, when every one is a number (as
--- 'Unison.Runtime.PrimArray.Lambda.lambdaTypedR' has it).
-captured :: Val -> [Word64]
-captured = \case
-  Val _ (PAp _ (LamI {}) seg)
-    | Just ws <- traverse number (segToList seg) -> ws
-  _ -> []
-  where
-    number = \case
-      Val u (UnboxedTypeTag _) -> Just (fromIntegral u)
-      _ -> Nothing
 
 nParams :: Survey -> Int
 nParams sv = let Words _ _ n = sParams sv in n
@@ -209,23 +196,22 @@ surveyIn pcap kcap scalarOf sinks = do
         case [i | (i, b) <- zip [0 ..] as, P.sameMPrimArr a b] of
           i : _ -> pure i
           [] -> length as <$ writeIORef arrs (as ++ [a])
-      -- a function: its code, and what it captured (numbers that its plans
-      -- take as arguments are values; others are part of the shape)
+      -- a function: its code, and what it captured, as far as a loop
+      -- looks into it ('Cap'): the numbers are values, which its plans
+      -- take as arguments in this order; the codes of the functions it
+      -- captured and the constructors of the data are part of the shape
       fn f = case f of
         Val _ (PAp cix (LamI {}) seg) -> do
           kc cix
           let caps = segToList seg
           ki (length caps)
-          case traverse number caps of
-            Just ws -> forM_ (zip ws caps) \(w, c) -> tag c >> param w
-            Nothing -> forM_ caps \c -> case c of
-              Val u (UnboxedTypeTag _) -> tag c >> kw (fromIntegral u)
-              Val _ (PAp cix' (LamI {}) sg) | null (segToList sg) -> kc cix'
-              _ -> unkept
+          mapM_ (cap . capOf) caps
         _ -> ki (-1)
-      number = \case
-        Val u (UnboxedTypeTag _) -> Just (fromIntegral u :: Word64)
-        _ -> Nothing
+      cap = \case
+        CapNum c@(Val u _) -> tag c >> param (fromIntegral u)
+        CapFn cix cs -> ki 200 >> kc cix >> ki (length cs) >> mapM_ cap cs
+        CapData (TT.PackedTag t) cs -> ki 201 >> kw t >> ki (length cs) >> mapM_ cap cs
+        CapOther _ -> ki (-2) >> unkept
       -- (a number's kind is part of the shape: plans are typed)
       tag v = case valueV v of
         Just sh -> ks sh

@@ -571,7 +571,12 @@ walkFor' run sink = do
   others <- together run sink
   mapM_ (mapM_ (eval run) . scalarInputs run) others
   done0 <- io (readIORef (memo run))
-  let lookup0 nd = scalarOf <$> IM.lookup (key nd) done0
+  -- (only a node of the scalar space: an earlier result of this run that
+  -- the generic path computed leaves the nodes of its loops in the memo
+  -- too, and those are not scalars)
+  let lookup0 nd
+        | IM.lookup (key nd) (depths run) == Just 0 = scalarOf <$> IM.lookup (key nd) done0
+        | otherwise = Nothing
       walk batch =
         io (IR.walk lookup0 batch) >>= \case
           Just rs | length rs == length batch -> True <$ zipWithM_ (record run) batch rs

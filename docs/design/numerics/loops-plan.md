@@ -1544,30 +1544,76 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   analyses of a loaded program (it reads flags). What the interpreter still decides
   depends on a run's numbers: how many segments fit a batch, and strips for segments of
   one small length. No benchmark row moved by more than 8%.
-- **Which functions fall back** (2026-12-05). A function given to `map`, `filter` and the
-  rest runs in a loop's program only if the planner (`bodyD` in `PrimArray/Lambda.hs`)
-  can turn its code into steps; when it can't, the whole result runs on the generic path.
-  About 90 small pipelines were probed for this, and four kinds of function that fell
-  back no longer do: the comparisons that take any two values (`Universal.==`, `<`, `<=`,
-  `>`, `>=`, `compare`) on numbers; the casts (`Nat.toInt`, `Int.toRepresentation`,
-  `Float.toRepresentation`, `Float.fromRepresentation`, `Char.toNat`, `Char.fromNat`);
-  `Nat.pow`, `Int.pow`, `Float.atan2`, and `isEven` and `isOdd` of a Nat or an Int; and a
-  top-level constant that was computed (`tau = 2.0 * pi`). Tested in `numeric-loops.md`,
-  "Comparisons of any values, casts, powers and constants in lambdas". Still falling
-  back, where a user might not expect it:
-  - a captured tuple or record (only captured numbers and functions are taken), and a
-    captured function that itself captured one;
-  - a closure made inside the function and passed to a helper;
-  - `bug` or `todo` in a branch that is never taken;
-  - helpers nested more than 8 calls deep, and more than 60 steps;
+- **Functions in the planner's form** (2026-12-05). A function given to `map`, `filter`
+  and the rest runs in a loop's program only if the planner (`bodyD` in
+  `PrimArray/Lambda.hs`) can turn its code into steps; when it can't, the whole result
+  runs on the generic path. The planner no longer reads the function's own code. It reads
+  code that the partial evaluator behind `specialize`
+  (`ANF/Specialize.hs`, [its design](../../../unison-runtime/src/Unison/Runtime/ANF/Specialize/design.md))
+  made of it, which `Machine.loopFunction` asks for when a graph is lowered:
+  - **What is known and what isn't.** The function's code is known, and so is the
+    *shape* of what its closure captured: the code of each function it captured, the
+    constructor of each tuple or record, and so on inside those (`Cap` in `Lambda.hs`;
+    `ArgShape` and `specializeShaped` in the specializer, a new entry point beside the one
+    that takes values). The numbers inside are not known: each is a *leaf*, and the code
+    made takes the leaves as its parameters, in order. So one code serves every closure
+    of the function that differs only in its numbers, and the planner sees a closure
+    that captured numbers and nothing else.
+  - **What that removes.** Calls of known functions are unfolded, however deep; a closure
+    made for each element and handed to a helper is gone; a recursion on a number the
+    code names is so many steps; a constant of the program is its value; a constructor
+    built and matched in the one function isn't built; a captured tuple, record or
+    function is its numbers.
+  - **When it runs.** Once for a function's code and the shapes of what it captured:
+    the specializer remembers the code it made by a hash of those, and a graph's program
+    is kept by its shape (the survey's key has the same codes and constructors, and its
+    parameters are the same leaves in the same order), so a run that finds its program
+    asks for nothing. Within a budget much smaller than `specialize`'s (20,000 steps):
+    a function a loop can run is small. `numeric-loops.md` takes the same time with it
+    off and on.
+  - **When it gives up,** or the code made needs a constant that isn't a number, the
+    planner gets the function as it is, and refuses it unless everything it captured is a
+    number.
+  - **What the planner lost:** its own handling of captured functions (a plan with a
+    function's body planned in, a cache for those by the codes, plans made on every run
+    for the rest), since no function reaches it with one. It still unfolds a call of a
+    known function itself, to a depth of 8: the builtins that are code (`Nat.isEven`,
+    `Nat.>`) are calls the partial evaluator leaves.
+  - **The switch:** `UNISON_OPTIMIZATIONS=-loop_functions` gives the planner every
+    function as it is. The transcripts proof runs `numeric-loops.md` that way too.
+  - **Measured** (arm64, optimized build, 2 million elements, a function that calls ten
+    helpers and reads a tuple it captured): 735 ns an element on the generic path, and
+    too little to tell from the process's own start once specialized (under 10 ns).
+  - **Tests.** `runtime-tests`, `loopfunctions`: functions that don't plan as their own
+    code and do in the planner's form (helpers ten deep, a closure made inside, a
+    recursion on a known number, a composition), and two that mustn't (a recursion on the
+    element, text). `numeric-loops.md`, "Functions that call functions": thirteen such
+    functions against the same function over a list.
+  - **A bug this found** in the run, not in the functions: a walk asks the run for the
+    scalars it has already, and was given any node the run had, so after the generic path
+    computed one result of a run, the nodes of its loops were read as scalars by the
+    walk of the next result (`walkFor'` in `Loop.hs`). The reference test's seeds 2 and 4
+    gave wrong answers with the switch off. Only nodes of the scalar space are given now.
+- **Functions that still fall back** (2026-12-05; about 90 small pipelines were probed):
+  - `bug` or `todo` in a branch that isn't always taken (a branch never taken at all is
+    gone);
+  - more than 60 steps;
   - a sum type in which one constructor's field is a tuple (or a sum) where another's
-    field at the same position is a number: fields are laid out by position, and two
-    fields at one position must have one shape. Sums whose fields are numbers work,
-    whatever their types and however many constructors.
+    field at the same position is a number, when a value of it passes between two
+    functions: fields are laid out by position, and two fields at one position must have
+    one shape. Sums whose fields are numbers work, whatever their types and however many
+    constructors, and so does any sum built and matched within one function;
+  - a function that captured something that isn't a number, a function or a constructor
+    of those (a list, text, an array);
+  - expected: `Text`, lists, a recursion on the element, `Debug.trace`, abilities.
 
-  Expected to fall back: `Text`, lists, recursion, `Debug.trace`, abilities.
-  `UNISON_LOOP_TRACE=1` prints each result that fell back, and `UNISON_PLAN_TRACE=1` the
-  code the planner stopped at.
+  Earlier the same day the planner learned the comparisons that take any two values
+  (`Universal.==`, `<`, `<=`, `>`, `>=`, `compare`) on numbers, the casts (`Nat.toInt`,
+  `Int.toRepresentation`, `Float.toRepresentation`, `Float.fromRepresentation`,
+  `Char.toNat`, `Char.fromNat`), `Nat.pow`, `Int.pow`, `Float.atan2`, and `isEven` and
+  `isOdd`: `numeric-loops.md`, "Comparisons of any values, casts, powers and constants in
+  lambdas". `UNISON_LOOP_TRACE=1` prints each result that fell back, and
+  `UNISON_PLAN_TRACE=1` the code the planner stopped at.
 - **Decisions made on the way** (each differs from [loop-ir.md](loop-ir.md), which lists
   them at its top): an expression applies a planned lambda's plan rather than a primitive;
   a failed check abandons the run and the generic path redoes it; `into` stores at a
