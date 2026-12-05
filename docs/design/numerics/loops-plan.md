@@ -1514,9 +1514,9 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
       and on in place of `Loop.nats` until every result's loop was cut. Replaced.)
 - **Not done:** stores into buffers and the loop over batches as compiled code; scatters
   by a function with no kernel (refused: the generic path runs them); the random generator
-  extended to depth 4; the full transcript suite, which will also need
-  `all-base-hashes.output.md` regenerated for the new builtins (`Loop.takeThrough`,
-  `Loop.nats`, and the fifteen of arrays stored in fewer bits: below).
+  extended to depth 4. (The full transcript suite ran on 2026-12-05, with the outputs
+  that list the builtins regenerated for `Loop.takeThrough`, `Loop.nats` and the fifteen
+  of arrays stored in fewer bits; the proofs are stale again since.)
 - **For later** (agreed 2026-12-04, not started):
   - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
     Nat`, each element's insertion point in a sorted array. A pure per-slot expression
