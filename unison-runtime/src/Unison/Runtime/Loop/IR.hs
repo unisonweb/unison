@@ -53,7 +53,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.PrimArray (Kind (..), Width (..))
-import Unison.Runtime.PrimArray.Lambda (Lam (..), planBits)
+import Unison.Runtime.PrimArray.Lambda (Lam (..), nativeHalf, planBits)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -433,12 +433,12 @@ wordsInput = \case
 -- | For an array that compiled code can load from itself (a stage:
 -- "Unison.Runtime.Loop.IR.Kernel"), what its elements are: the kind and
 -- the width as one number, as in the array's header (the kind, plus four
--- times the width's place among 64, 32, 16 and 8 bits). Not Bits, and not
--- Floats in 16 bits, whose widening isn't an instruction everywhere: the
--- interpreter loads those.
+-- times the width's place among 64, 32, 16 and 8 bits). Not Bits; and
+-- Floats in 16 bits only where the machine has instructions to widen and
+-- narrow them ('nativeHalf'): elsewhere the interpreter loads those.
 loadTag :: InputTy -> Maybe Int
 loadTag = \case
-  InArray k w | k /= Bits && not (k == Floats && w == W16) -> Just (fromEnum k + 4 * fromEnum w)
+  InArray k w | k /= Bits && (nativeHalf || not (k == Floats && w == W16)) -> Just (fromEnum k + 4 * fromEnum w)
   _ -> Nothing
 
 -- | Whether a 'StoreAt' can store into an input: an array of Floats, Ints

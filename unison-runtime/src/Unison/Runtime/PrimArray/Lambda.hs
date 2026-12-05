@@ -29,6 +29,7 @@ module Unison.Runtime.PrimArray.Lambda
     plan,
     lambdaScatterWith,
     planScatterWith,
+    nativeHalf,
     -- for loops (Unison.Runtime.Loop.IR)
     Arg (..),
     planBits,
@@ -98,7 +99,7 @@ import GHC.Float (castDoubleToWord64)
 import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 import System.Info (arch)
-import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
+import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd, Float_round16, Float_round32))
 import Unison.Runtime.MCode
   ( Args (..),
     Arm (..),
@@ -801,6 +802,12 @@ tyIn steps = \case
   OStep k | Step op _ <- steps !! k -> opTy op
   _ -> TWord
 
+-- | Whether generated code may use LLVM's @half@: where the machine has
+-- instructions to convert a 16-bit float to and from a Float (arm64).
+-- Elsewhere the conversion is the runtime's own, in C.
+nativeHalf :: Bool
+nativeHalf = arch == "aarch64"
+
 -- | The most steps a plan is given: plan.c runs up to 1,024 (MAX_STEPS,
 -- with a block of memory for each), and a few are added after this is
 -- checked.
@@ -878,6 +885,13 @@ bodyD depth guard stk acc = \case
         os <- traverse atW [i, j, l]
         typed TWord os
         push WFloat (Step OpFma os) k
+  -- Float.round32 and Float.round16
+  Ins (ForeignCall _ ff (VArg1 i)) k
+    | Just name <- lookup ff [(Float_round32, "Float.round32"), (Float_round16, "Float.round16")] -> do
+        (_, _, _, m) <- unary name
+        a <- atW i
+        typed TWord [a]
+        push WFloat (Step (Op1 (castFunPtr m)) [a]) k
   -- a constructor as a wide variable (Unison.Runtime.Wide): its value,
   -- above slots for its fields that a plan doesn't read
   Ins (PackWide t _ args) k ->
@@ -1634,6 +1648,16 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
               [ "  %q" ++ sk ++ " = trunc i64 " ++ c ++ " to i1",
                 "  %s" ++ sk ++ " = select i1 %q" ++ sk ++ ", i64 " ++ a ++ ", i64 " ++ b
               ]
+            -- Float.round16 where the machine converts to and from 16-bit
+            -- floats itself (arm64): its instructions, which a loop can
+            -- do several at a time, in place of the conversion in C
+            ("round16_f64", [a])
+              | nativeHalf ->
+                  [ "  %ha" ++ sk ++ " = bitcast i64 " ++ a ++ " to double",
+                    "  %hb" ++ sk ++ " = fptrunc double %ha" ++ sk ++ " to half",
+                    "  %hc" ++ sk ++ " = fpext half %hb" ++ sk ++ " to double",
+                    "  %s" ++ sk ++ " = bitcast double %hc" ++ sk ++ " to i64"
+                  ]
             _ -> ["  %s" ++ sk ++ " = call i64 @unison_op_" ++ nm ++ "(" ++ sargs os ++ ")"]
        in if chk
             then
@@ -1762,6 +1786,19 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
             "ge_i64" -> icmp "sge"
             "sqrt_f64" -> fun1 "llvm.sqrt.v8f64"
             "abs_f64" -> fun1 "llvm.fabs.v8f64"
+            "round32_f64" ->
+              [ asD 0 x,
+                "  " ++ t 1 ++ " = fptrunc " ++ d8 ++ " " ++ t 0 ++ " to <8 x float>",
+                "  " ++ t 2 ++ " = fpext <8 x float> " ++ t 1 ++ " to " ++ d8,
+                fromD (t 2)
+              ]
+            "round16_f64"
+              | nativeHalf ->
+                  [ asD 0 x,
+                    "  " ++ t 1 ++ " = fptrunc " ++ d8 ++ " " ++ t 0 ++ " to <8 x half>",
+                    "  " ++ t 2 ++ " = fpext <8 x half> " ++ t 1 ++ " to " ++ d8,
+                    fromD (t 2)
+                  ]
             "i2f" -> ["  " ++ t 0 ++ " = sitofp " ++ v8 ++ " " ++ x ++ " to " ++ d8, fromD (t 0)]
             "n2f" -> ["  " ++ t 0 ++ " = uitofp " ++ v8 ++ " " ++ x ++ " to " ++ d8, fromD (t 0)]
             -- d2i: NaN gives 0, out of range saturates, as fptosi.sat

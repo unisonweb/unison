@@ -207,6 +207,14 @@ foreign import ccall unsafe "unison_numeric_kmap_xor_u64" kmap_xor_u64 :: KMapU
 
 foreign import ccall "&unison_numeric_kmap_xor_u64" p_kmap_xor_u64 :: FunPtr KMapU
 
+foreign import ccall unsafe "unison_numeric_map_round32_f64" map_round32_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_round32_f64" p_map_round32_f64 :: FunPtr Map1
+
+foreign import ccall unsafe "unison_numeric_map_round16_f64" map_round16_f64 :: Map1
+
+foreign import ccall "&unison_numeric_map_round16_f64" p_map_round16_f64 :: FunPtr Map1
+
 foreign import ccall unsafe "unison_numeric_map_sqrt_f64" map_sqrt_f64 :: Map1
 
 foreign import ccall "&unison_numeric_map_sqrt_f64" p_map_sqrt_f64 :: FunPtr Map1
@@ -807,6 +815,8 @@ unary = \case
   "Float.ceiling" -> Just (map_ceil_f2i, Floats, Ints, p_map_ceil_f2i)
   "Float.floor" -> Just (map_floor_f2i, Floats, Ints, p_map_floor_f2i)
   "Float.abs" -> Just (map_abs_f64, Floats, Floats, p_map_abs_f64)
+  "Float.round32" -> Just (map_round32_f64, Floats, Floats, p_map_round32_f64)
+  "Float.round16" -> Just (map_round16_f64, Floats, Floats, p_map_round16_f64)
   "Float.exp" -> Just (map_exp_f64, Floats, Floats, p_map_exp_f64)
   "Float.log" -> Just (map_log_f64, Floats, Floats, p_map_log_f64)
   "Float.sin" -> Just (map_sin_f64, Floats, Floats, p_map_sin_f64)

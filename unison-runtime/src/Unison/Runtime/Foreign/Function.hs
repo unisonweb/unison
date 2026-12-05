@@ -72,7 +72,7 @@ import Foreign.Storable qualified as Mem
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Conc qualified as STM
 import GHC.Exts (Int (..), indexWord8ArrayAsWord16#, indexWord8ArrayAsWord32#, indexWord8ArrayAsWord64#, readWord8ArrayAsWord16#, readWord8ArrayAsWord32#, readWord8ArrayAsWord64#, writeWord8ArrayAsWord16#, writeWord8ArrayAsWord32#, writeWord8ArrayAsWord64#)
-import GHC.Float (double2Float, float2Double)
+import GHC.Float (castDoubleToWord64, castWord64ToDouble, double2Float, float2Double)
 import GHC.IO (IO (IO))
 import GHC.Ptr (Ptr)
 import GHC.Word (Word16 (W16#), Word32 (W32#), Word64 (W64#))
@@ -1308,6 +1308,10 @@ foreignCallHelper = \case
       checkRange "MutablePrimitiveArray.Bits.count" n off l $
         Right . fromIntegral @Int @Word64 <$> P.countBits m (fromIntegral off) (fromIntegral l)
   Float_mulAdd -> mkForeign $ \(a :: Double, b :: Double, c :: Double) -> pure (c_fma a b c)
+  -- the Float nearest the argument that 32 or 16 bits hold: what a write
+  -- into an array of that width stores and a read gives back
+  Float_round32 -> mkForeign $ \(a :: Double) -> pure (float2Double (double2Float a))
+  Float_round16 -> mkForeign $ \(a :: Double) -> pure (castWord64ToDouble (P.doubleFromHalf (P.halfFromDouble (castDoubleToWord64 a))))
   PrimitiveArray_Floats_fromList -> mkForeign $ primFromList P.Floats
   PrimitiveArray_Ints_fromList -> mkForeign $ primFromList P.Ints
   PrimitiveArray_Nats_fromList -> mkForeign $ primFromList P.Nats

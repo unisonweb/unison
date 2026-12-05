@@ -492,6 +492,9 @@ builtinsSrc =
     B "Float.pow" $ float --> float --> float,
     B "Float.sqrt" $ float --> float,
     B "Float.mulAdd" $ float --> float --> float --> float,
+    -- the Float nearest the argument that 32 or 16 bits hold
+    B "Float.round32" $ float --> float,
+    B "Float.round16" $ float --> float,
     -- Rounding and Remainder Functions
     B "Float.ceiling" $ float --> int,
     B "Float.floor" $ float --> int,

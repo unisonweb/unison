@@ -452,7 +452,7 @@ stage tyOf imports loadTagOf items kind totals
     elemKind a = maybe 2 (`mod` 4) (loadTagOf a)
     elemTy a
       | elemBits a == 64 = "i64"
-      | elemKind a == 0 = "float"
+      | elemKind a == 0 = if elemBits a == 16 then "half" else "float"
       | otherwise = "i" ++ show (elemBits a)
     -- the array of the run (or the run by steps) that an item is
     arrOfItem j = case drop j items of
@@ -689,7 +689,7 @@ stage tyOf imports loadTagOf items kind totals
     -- nearest Float of 32 bits (one rounding)
     narrowTo a x
       | elemBits a == 64 = pure x
-      | elemKind a == 0 = def ("bitcast i64 " ++ x ++ " to double") >>= \d -> def ("fptrunc double " ++ d ++ " to float")
+      | elemKind a == 0 = def ("bitcast i64 " ++ x ++ " to double") >>= \d -> def ("fptrunc double " ++ d ++ " to " ++ elemTy a)
       | otherwise = def ("trunc i64 " ++ x ++ " to " ++ elemTy a)
     -- a product or a sum, and whether it wrapped
     wrapping op x y = do

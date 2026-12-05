@@ -1261,3 +1261,56 @@ narrowSums = do
              , true
              )
 ```
+
+``` ucm :hide
+scratch/main> update
+```
+
+## Arithmetic of 32-bit and 16-bit floats
+
+`Float.round32` gives the Float nearest its argument that 32 bits hold, which is what a
+write into an array of 32-bit Floats stores and a read gives back; `Float.round16` the same
+for 16 bits. An operation followed by one is that operation of 32-bit (or 16-bit) floats, so
+a function written with them computes what a program of those floats would, and a loop of
+it into an array of that width can work in elements of that width. Each loop is checked
+against the same function over a list.
+
+``` unison
+use Nat + - * == <
+
+roundsAgree : '{g, Exception} [Boolean]
+roundsAgree = do
+  n = 300
+  bits = Float.toRepresentation
+  fs = lmap (i -> Nat.toFloat (i * 7919 + 13) Float./ 7.0) (upTo n) List.++ [0.1, 1.0e40, -1.0e40, 1.0e-50, 16777217.0, 0.0 Float./ 0.0, 0.0 Float.* -1.0, 65520.0, 65519.9, 1.0e-8, 3.0e-45]
+  k = List.size fs
+  wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
+  c32 x = Float.round32 (Float.round32 (x Float.* 1.1) Float.+ 0.3)
+  c16 x = Float.round16 (Float.round16 (x Float.* 1.1) Float.+ 0.3)
+  [ lmap bits (lmap Float.round32 fs) Universal.== lmap bits (stored Floats.new32 fs),
+    lmap bits (lmap Float.round16 fs) Universal.== lmap bits (stored Floats.new16 fs),
+    intoSameF (Floats.new32 k) (wide Floats.new32 fs) c32 (stored Floats.new32 (lmap c32 (stored Floats.new32 fs))),
+    intoSameF (Floats.new k) (wide Floats.new fs) c32 (lmap c32 fs),
+    intoSameF (Floats.new16 k) (wide Floats.new16 fs) c16 (stored Floats.new16 (lmap c16 (stored Floats.new16 fs))),
+    intoSameF (Floats.new k) (wide Floats.new32 fs) c16 (lmap c16 (stored Floats.new32 fs)),
+    intoSameF (Floats.new32 k) (wide Floats.new16 fs) c32 (stored Floats.new32 (lmap c32 (stored Floats.new16 fs))) ]
+
+> Scope.run do try roundsAgree
+> Scope.run do try do repeated 30 roundsAgree
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + roundsAgree : '{Exception} [Boolean]
+
+  Run `update` to apply these changes to your codebase.
+
+    20 | > Scope.run do try roundsAgree
+           ⧩
+           Right [true, true, true, true, true, true, true]
+
+    21 | > Scope.run do try do repeated 30 roundsAgree
+           ⧩
+           Right true
+```

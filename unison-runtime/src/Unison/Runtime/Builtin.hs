@@ -1726,6 +1726,8 @@ declareForeigns = do
   declareForeign Untracked 2 PrimitiveArray_Floats_fromByteArray
   declareForeign Untracked 1 PrimitiveArray_toByteArray
   declareForeign Untracked 2 Loop_searchSorted
+  declareForeign Untracked 1 Float_round32
+  declareForeign Untracked 1 Float_round16
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

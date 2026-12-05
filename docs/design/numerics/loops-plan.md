@@ -1616,6 +1616,13 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   `Loop.searchSortedBy`, which takes the order. Tested in `numeric-loops.md`, "Search in a
   sorted array". The transcripts that list the builtins are stale until the full suite is
   run again.
+- **Arithmetic of narrow Floats** (2026-12-05): `Float.round32` and `Float.round16`, each a
+  step of a plan, so that a function that rounds after each operation computes in
+  elements of 32 (or 16) bits; and arrays of 16-bit Floats are loaded and stored by
+  compiled code on arm64. See
+  [storage-design.md](../../../unison-runtime/src/Unison/Runtime/PrimArray/storage-design.md),
+  "As built". Tested in `numeric-array-storage.md`, "Arithmetic of 32-bit and 16-bit
+  floats".
 - **Functions that still fall back** (2026-12-05; about 90 small pipelines were probed):
   - `bug` or `todo` in a branch that isn't always taken (a branch never taken at all is
     gone);

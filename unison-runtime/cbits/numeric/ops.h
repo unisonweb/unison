@@ -10,6 +10,8 @@
 #ifndef UNISON_NUMERIC_OPS_H
 #define UNISON_NUMERIC_OPS_H
 
+#include "array.h"
+
 // Float.atan2 as the interpreter computes it, which is Haskell's atan2
 // for a Double (GHC.Float: by atan of the quotient, not libm's atan2,
 // which differs from it in the last bit for some arguments)
@@ -70,6 +72,10 @@ static inline uint64_t pow_wrap(uint64_t x, uint64_t n) {
   X(xor_u64, x ^ y) \
   X(pow_u64, pow_wrap(x, y))
 
+// Float.round32 and Float.round16 are the Float nearest the argument that
+// 32 or 16 bits hold (what a write into an array of that width stores, and
+// a read of it gives back), so that an operation followed by one is that
+// operation of 32-bit or 16-bit floats.
 // Unary operations that vectorize: Float.sqrt, Int.toFloat and
 // Nat.toFloat, the float to int conversions, and the integer operations,
 // from the element's word w to the result's word.
@@ -82,6 +88,8 @@ static inline uint64_t pow_wrap(uint64_t x, uint64_t n) {
   X(ceil_f2i, ceil_d2i(asd(w))) \
   X(floor_f2i, floor_d2i(asd(w))) \
   X(abs_f64, asw(fabs(asd(w)))) \
+  X(round32_f64, asw((double)(float)asd(w))) \
+  X(round16_f64, arr_double_of_half(arr_half_of_double(w))) \
   X(neg_i64, 0 - w) \
   X(sgn_i64, sgn_i64(w)) \
   X(inc_u64, w + 1) \
