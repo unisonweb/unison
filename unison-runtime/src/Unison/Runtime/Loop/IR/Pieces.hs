@@ -104,9 +104,9 @@ pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
                   Just _ -> []
                   Nothing ->
                     [ (i, inl)
-                      | (i, (kind, t)) <- zip [0 :: Int ..] totals,
-                        let inl = inlined pend (readsOf t) (others i) (length cs == 1),
-                        viable tys (map snd inl) kind [t]
+                    | (i, (kind, t)) <- zip [0 :: Int ..] totals,
+                      let inl = inlined pend (readsOf t) (others i) (length cs == 1),
+                      viable tys (map snd inl) kind [t]
                     ]
                 inl = maybe (concatMap snd singles) id merged
                 staged is l = (Piece (OfCloses is) (length l), []) : map (plain . snd) l

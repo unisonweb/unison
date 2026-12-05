@@ -94,14 +94,14 @@ import Data.Bits
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Unsafe qualified as BS
-import Data.Primitive.ByteArray
 import Data.Int (Int16, Int32, Int8)
+import Data.Primitive.ByteArray
 import Data.Word (Word16, Word32, Word64, Word8, byteSwap16, byteSwap32, byteSwap64)
-import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, float2Double)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (pokeByteOff)
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Exts (Int (..), MutableArray#, newArray#, writeArray#)
+import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, float2Double)
 import GHC.IO (IO (..))
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -396,9 +396,10 @@ copy dst@(MPrimArr d) dOff src@(MPrimArr s) sOff len = do
   sw <- width src
   case k of
     _ | dw /= sw -> forM_ [0 .. len - 1] \i -> getElem src (sOff + i) >>= putElem dst (dOff + i)
-    _ | dw /= W64 ->
-        let b = widthBytes dw
-         in copyMutableByteArray d (8 + b * dOff) s (8 + b * sOff) (b * len)
+    _
+      | dw /= W64 ->
+          let b = widthBytes dw
+           in copyMutableByteArray d (8 + b * dOff) s (8 + b * sOff) (b * len)
     Bits
       -- whole words when both offsets are on word boundaries
       | dOff .&. 63 == 0 && sOff .&. 63 == 0 && len .&. 63 == 0 ->

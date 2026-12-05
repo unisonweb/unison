@@ -24,11 +24,11 @@ import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM_, when)
 import Data.Bits (shiftL, shiftR, xor, (.|.))
 import Data.IORef
-import Data.Primitive.ByteArray
 import Data.IntMap.Strict qualified as IM
+import Data.Primitive.ByteArray
 import Data.Word (Word64)
-import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
 import Unison.Runtime.Loop.Graph
+import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
 import Unison.Runtime.MCode (CombIx, pattern LamI)
 import Unison.Runtime.PrimArray (MPrimArr)
 import Unison.Runtime.PrimArray qualified as P

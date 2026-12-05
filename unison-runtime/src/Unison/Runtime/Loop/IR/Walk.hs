@@ -28,22 +28,21 @@ import Data.Primitive.ByteArray (indexByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
-import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
-import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
-import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), storesInto, wordsInput, Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
-import Unison.Runtime.PrimArray.Fused (fusedAvailable)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, paramList, survey)
+import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..))
+import Unison.Runtime.PrimArray.Fused (fusedAvailable)
+import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
+import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lambdaScatterWith)
+import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Stack (Val)
 
 -- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;
@@ -144,16 +143,17 @@ walkWith whole scalarOf sinks =
             -- started, into the array itself: begun now (what could
             -- abandon it comes before the loop), finished when the run's
             -- writes are (every read of the run before it)
-            Just (c, lens) | mode == ByC ->
-              C.begin c arrays params >>= \case
-                Just rest -> do
-                  let n = \case
-                        Lit w -> w
-                        Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) (paramList sv)))
-                        LitB _ -> 0
-                  -- (the first write is the program's loop, with the others' stores)
-                  pure [RWrite (n len) (if i == (0 :: Int) then () <$ rest arrays else pure ()) | (i, len) <- zip [0 ..] lens]
-                Nothing -> stagedRun
+            Just (c, lens)
+              | mode == ByC ->
+                  C.begin c arrays params >>= \case
+                    Just rest -> do
+                      let n = \case
+                            Lit w -> w
+                            Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) (paramList sv)))
+                            LitB _ -> 0
+                      -- (the first write is the program's loop, with the others' stores)
+                      pure [RWrite (n len) (if i == (0 :: Int) then () <$ rest arrays else pure ()) | (i, len) <- zip [0 ..] lens]
+                    Nothing -> stagedRun
             _ -> stagedRun
     -- (a result the one IR takes: "Unison.Runtime.Loop"'s rule)
     isResult sv nd =
@@ -175,11 +175,16 @@ walkWith whole scalarOf sinks =
       -- store into its array itself. More than one: all in one loop (so that every check
       -- comes before anything is written), of arrays the program doesn't
       -- read
-      let allWrites = not (null sinks) && and [case (nodeOp sk, so) of (Write {}, OutStore _ _) -> True; _ -> False | (sk, so) <- zip sinks outs'] && length sts == length sinks
+      let allWrites = not (null sinks) && and [case (nodeOp sk, so) of { (Write {}, OutStore _ _) -> True; _ -> False } | (sk, so) <- zip sinks outs'] && length sts == length sinks
           words1 = and [storesInto t | (_, _, arr) <- sts, Just t <- [lookup arr (inputs' prog1)]]
-          storeAll = foldM (\acc (nth, (buf, off, arr)) -> case acc of
-              Nothing -> pure Nothing
-              Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore nth buf arr off blk) (Just (blk1, [])) (zip [0 ..] sts)
+          storeAll =
+            foldM
+              ( \acc (nth, (buf, off, arr)) -> case acc of
+                  Nothing -> pure Nothing
+                  Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore nth buf arr off blk
+              )
+              (Just (blk1, []))
+              (zip [0 ..] sts)
       direct <-
         if rewriting && allWrites && words1 && not (abandons blk1)
           then
@@ -200,10 +205,12 @@ walkWith whole scalarOf sinks =
           words' = and [wordsInput t | (_, cols, _) <- found, (a, _) <- cols, Just t <- [lookup a (inputs' prog1)]]
           placed = [(\cs -> (b, cs, len)) <$> traverse (\(a, at) -> (,at) <$> arrayAt a) cols | (b, cols, len) <- found]
       (prog2, sliced) <- case sequence placed of
-        Just ps | words', not (null ps) -> do
-          let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- ps]] blk2
-          when trace (hPutStrLn stderr ("slices:\n" ++ pretty prog'))
-          pure (prog', ps)
+        Just ps
+          | words',
+            not (null ps) -> do
+              let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- ps]] blk2
+              when trace (hPutStrLn stderr ("slices:\n" ++ pretty prog'))
+              pure (prog', ps)
         _ -> pure (prog1, [])
       staged <- C.compile =<< final "staged" prog2
       pure (Entry staged prog2 direct outs' sliced)

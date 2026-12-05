@@ -35,12 +35,12 @@ import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.List (tails)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import System.Environment (lookupEnv)
-import System.IO (hPutStrLn, stderr)
-import System.IO.Unsafe (unsafePerformIO)
 import Data.Primitive.Array qualified as PA
 import Data.Vector qualified as V
 import Data.Word (Word64)
+import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR.Values qualified as Values
@@ -213,7 +213,6 @@ startGeneral root = do
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
-
 
 -- * Segments with no last slot
 

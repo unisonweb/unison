@@ -25,32 +25,32 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
-import System.Environment (lookupEnv)
-import System.IO (hPutStrLn, stderr)
-import System.IO.Unsafe (unsafePerformIO)
 import Control.Monad (forM, when)
 import Data.Bits ((.|.))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..))
-import Unison.Runtime.Loop.IR.Survey (Words (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
-import Unison.Runtime.Loop.IR.Kernel (Item (..), Kernel (..), TotalKind (..), kernel, stage)
-import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedPending)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (Ptr, castFunPtrToPtr, ptrToIntPtr)
 import GHC.Exts (ByteArray#, MutableArray#, MutableByteArray#, RealWorld)
+import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Unsafe (unsafePerformIO)
 import Unison.ABT.Normalized qualified as ABTN
-import Unison.Runtime.Loop.IR.Values (refuse)
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Eval (BufOut (..), Output (..))
+import Unison.Runtime.Loop.IR.Kernel (Item (..), Kernel (..), TotalKind (..), kernel, stage)
 import Unison.Runtime.Loop.IR.Notes (notes)
+import Unison.Runtime.Loop.IR.Survey (Words (..))
+import Unison.Runtime.Loop.IR.Values (refuse)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
 import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedPending)
 import Unison.Runtime.PrimArray.Lambda
   ( Encoded (..),
     Lam (..),
@@ -58,7 +58,6 @@ import Unison.Runtime.PrimArray.Lambda
     lamPassthrough,
     planBits,
   )
-
 
 -- | A program ready to run: what to make an instance of it from, and the
 -- instances not in use. An instance is the interpreter's state for one

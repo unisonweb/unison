@@ -28,11 +28,11 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
+import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.PrimArray (Kind (..))
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Lambda
@@ -42,12 +42,12 @@ import Unison.Runtime.PrimArray.Lambda
     eraseV,
     joinV,
     lamConstPart,
+    lamNatAdd,
     lamPassthrough,
     lambdaTypedR,
     planBits,
     shapeWidth,
     sumLayout,
-    lamNatAdd,
   )
 import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT

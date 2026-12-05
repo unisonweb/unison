@@ -355,7 +355,6 @@ storeV vec ty v p h
         ]
   | otherwise = ["  store " ++ ty ++ " " ++ v ++ ", ptr " ++ p ++ ", align 8"]
 
-
 -- | The totals: what combines the slots of a segment.
 --
 -- 'KStore' is no total: the stage's last statement is a store into an
@@ -424,7 +423,7 @@ type G = State (Int, [String], [String])
 -- function, in one loop.
 stage :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
 stage tyOf imports loadTagOf items kind totals
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of MSlot -> 0; MRun -> 1; MSeg -> 2 | (_, _, m) <- ins] arrays)
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
     lams = concatMap combine totals
@@ -799,18 +798,18 @@ stage tyOf imports loadTagOf items kind totals
             let wt = if vec then v8 else "i64"
                 rt = "{ " ++ wt ++ ", i1 }"
             rs <- forM (zip [0 :: Int ..] lams) \(g, lam) -> do
-             -- (its own total's words of the two values)
-             let (t, ao, kp, xo, nxp) = partOf g
-                 own = take kp (drop ao a) ++ (if serial then take nxp (drop xo b) else take kp (drop ao b))
-             case lamPassthrough lam of
-              Just p -> pure (own !! p, Nothing)
-              Nothing -> do
-                let np = piPlan (lamInfo lam)
-                    args = planFit np (if vec then "zeroinitializer" else "0") (capsOf vec t ++ own)
-                c <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %kt" ++ show g ++ ")")
-                f <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 1")
-                r <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 0")
-                pure (r, Just f)
+              -- (its own total's words of the two values)
+              let (t, ao, kp, xo, nxp) = partOf g
+                  own = take kp (drop ao a) ++ (if serial then take nxp (drop xo b) else take kp (drop ao b))
+              case lamPassthrough lam of
+                Just p -> pure (own !! p, Nothing)
+                Nothing -> do
+                  let np = piPlan (lamInfo lam)
+                      args = planFit np (if vec then "zeroinitializer" else "0") (capsOf vec t ++ own)
+                  c <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %kt" ++ show g ++ ")")
+                  f <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 1")
+                  r <- def ("extractvalue " ++ rt ++ " " ++ c ++ ", 0")
+                  pure (r, Just f)
             fl <- foldM (\acc f -> def ("or i1 " ++ acc ++ ", " ++ f)) "false" [f | (_, Just f) <- rs]
             pure (map fst rs, fl)
           comb' vec a b = do

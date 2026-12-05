@@ -196,8 +196,8 @@ import Unison.Runtime.Foreign.Function.Type
   )
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.Loop qualified as Loop
-import Unison.Runtime.Loop.IR.Walk qualified as LoopIR
 import Unison.Runtime.Loop.Graph qualified as G
+import Unison.Runtime.Loop.IR.Walk qualified as LoopIR
 import Unison.Runtime.MCode
 import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Ops qualified as Ops

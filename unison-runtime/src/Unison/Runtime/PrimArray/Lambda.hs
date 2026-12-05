@@ -82,7 +82,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Debug.Trace (trace)
-import System.Environment (lookupEnv)
 import Foreign.C.String (CString, peekCString)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr, touchForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
@@ -90,6 +89,7 @@ import Foreign.Marshal.Array (pokeArray, withArray)
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, castFunPtrToPtr, nullFunPtr, nullPtr, ptrToIntPtr)
 import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import GHC.Float (castDoubleToWord64)
+import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 import System.Info (arch)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (Float_mulAdd))
@@ -238,39 +238,39 @@ prim1 p = (\(_, _, _, k) -> castFunPtr k) <$> (prim1Name p >>= unary)
 -- | The builtin a one-argument primitive implements.
 prim1Name :: Prim1 -> Maybe Text
 prim1Name p = case p of
-      SQRT -> Just "Float.sqrt"
-      ABSF -> Just "Float.abs"
-      EXPF -> Just "Float.exp"
-      LOGF -> Just "Float.log"
-      SINF -> Just "Float.sin"
-      COSF -> Just "Float.cos"
-      TANF -> Just "Float.tan"
-      ASIN -> Just "Float.asin"
-      ACOS -> Just "Float.acos"
-      ATAN -> Just "Float.atan"
-      SINH -> Just "Float.sinh"
-      COSH -> Just "Float.cosh"
-      TANH -> Just "Float.tanh"
-      ASNH -> Just "Float.asinh"
-      ACSH -> Just "Float.acosh"
-      ATNH -> Just "Float.atanh"
-      ITOF -> Just "Int.toFloat"
-      NTOF -> Just "Nat.toFloat"
-      TRNF -> Just "Float.truncate"
-      RNDF -> Just "Float.round"
-      CEIL -> Just "Float.ceiling"
-      FLOR -> Just "Float.floor"
-      NEGI -> Just "Int.negate"
-      SGNI -> Just "Int.signum"
-      INCI -> Just "Int.increment"
-      INCN -> Just "Nat.increment"
-      COMN -> Just "Nat.complement"
-      COMI -> Just "Int.complement"
-      POPC -> Just "Nat.popCount"
-      LZRO -> Just "Nat.leadingZeros"
-      TZRO -> Just "Nat.trailingZeros"
-      TRNC -> Just "Int.truncate0"
-      _ -> Nothing
+  SQRT -> Just "Float.sqrt"
+  ABSF -> Just "Float.abs"
+  EXPF -> Just "Float.exp"
+  LOGF -> Just "Float.log"
+  SINF -> Just "Float.sin"
+  COSF -> Just "Float.cos"
+  TANF -> Just "Float.tan"
+  ASIN -> Just "Float.asin"
+  ACOS -> Just "Float.acos"
+  ATAN -> Just "Float.atan"
+  SINH -> Just "Float.sinh"
+  COSH -> Just "Float.cosh"
+  TANH -> Just "Float.tanh"
+  ASNH -> Just "Float.asinh"
+  ACSH -> Just "Float.acosh"
+  ATNH -> Just "Float.atanh"
+  ITOF -> Just "Int.toFloat"
+  NTOF -> Just "Nat.toFloat"
+  TRNF -> Just "Float.truncate"
+  RNDF -> Just "Float.round"
+  CEIL -> Just "Float.ceiling"
+  FLOR -> Just "Float.floor"
+  NEGI -> Just "Int.negate"
+  SGNI -> Just "Int.signum"
+  INCI -> Just "Int.increment"
+  INCN -> Just "Nat.increment"
+  COMN -> Just "Nat.complement"
+  COMI -> Just "Int.complement"
+  POPC -> Just "Nat.popCount"
+  LZRO -> Just "Nat.leadingZeros"
+  TZRO -> Just "Nat.trailingZeros"
+  TRNC -> Just "Int.truncate0"
+  _ -> Nothing
 
 -- | What a builtin of numbers gives.
 resultTy :: Text -> WTy
@@ -634,10 +634,11 @@ planTyped shapes capOps code =
               starts = scanl (+) 1 (map (shapeWidth . eraseV) lay)
            in SS r (OArg (head ks)) cs [argOp c (drop st ks) | (c, st) <- zip lay starts]
    in case bodyS (capOps ++ argOps) [] code >>= booleanResult of
-        Just (acc, r) | Just v <- soV r ->
-          let steps = reverse acc
-              os = leaves r
-           in Just (v, [pruned (Plan steps o (tyIn steps o)) | o <- os])
+        Just (acc, r)
+          | Just v <- soV r ->
+              let steps = reverse acc
+                  os = leaves r
+               in Just (v, [pruned (Plan steps o (tyIn steps o)) | o <- os])
         _ -> Nothing
 
 -- | The typed shape of what a lambda gives for arguments of these shapes,
@@ -1249,7 +1250,7 @@ lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
             ren = \case
               OStep j -> OStep (length (takeWhile (/= j) kept))
               x -> x
-            p = Plan [Step op (map ren xs) | j <- kept, let Step op xs = new !! j] (ren o) TWord
+            p = Plan [Step op (map ren xs) | j <- kept, let { Step op xs = new !! j }] (ren o) TWord
         if planFails p
           then pure Nothing
           else do
@@ -1969,4 +1970,3 @@ lambdaScatterWith f dst d src s ix io n
 scatterName :: Val -> Maybe Text
 scatterName (Val _ (PAp _ (LamI 2 _ (Ins (Prim2 p 0 1) (Yield _)) _) _)) = prim2Name p
 scatterName _ = Nothing
-

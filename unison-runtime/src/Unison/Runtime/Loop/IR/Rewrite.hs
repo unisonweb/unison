@@ -26,7 +26,7 @@ import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Lambda (Lam (..), lamAddConstParts, lamPassthrough, Affine (..), lamAffine, lamSum2Parts, planFails)
+import Unison.Runtime.PrimArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -123,9 +123,10 @@ runs supply = \case
               _ | length base == 1 -> []
               _ -> [(Let TWord (Add b (Lit 0)), [bv])]
         -- (what the index's own form needs: 'lamAffine')
-        within <- concat <$> forM guards \(gk, gr) -> do
-          (s0, ok) <- letS supply TBool (Within gr gk len (Lit (2 ^ (62 :: Int))))
-          pure [s0, (Check open ok, [])]
+        within <-
+          concat <$> forM guards \(gk, gr) -> do
+            (s0, ok) <- letS supply TBool (Within gr gk len (Lit (2 ^ (62 :: Int))))
+            pure [s0, (Check open ok, [])]
         if step == Lit 1
           then do
             (s1, sz) <- letS supply TWord (Size arr)
@@ -202,7 +203,8 @@ runs supply = \case
                   -- affine in the slot's number, the rest of the
                   -- enclosing block: a run by steps, from a base, each
                   -- worked out there
-                  _ | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
+                  _
+                    | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
                       all (outer local) [a | (i, a) <- zip [0 :: Int ..] args, i /= at] ->
                         lamAffine at lam >>= \case
                           Just (Affine k r guards) -> do
@@ -238,7 +240,8 @@ invariants supply = \case
     where
       split local = \case
         Then' s@(Let _ e) [v] r
-          | still e, all (outer local) (stmtAtoms s) -> do
+          | still e,
+            all (outer local) (stmtAtoms s) -> do
               (out, r') <- split local r
               pure ((s, [v]) : out, r')
         -- a check that is the same at every slot: once, if the loop has a
@@ -668,13 +671,14 @@ directStore nth buf arr off blk = do
       (s3, bad) <- letS supply TBool (Lt sz end)
       (s4, ok) <- letS supply TBool (Not bad)
       after <-
-        concat <$> mapM
-          ( \b -> do
-              (t1, early) <- letS supply TBool (Lt b off)
-              (t2, fine) <- letS supply TBool (Not early)
-              pure [t1, t2, (Check (LitB True) fine, [])]
-          )
-          (runsIn body')
+        concat
+          <$> mapM
+            ( \b -> do
+                (t1, early) <- letS supply TBool (Lt b off)
+                (t2, fine) <- letS supply TBool (Not early)
+                pure [t1, t2, (Check (LitB True) fine, [])]
+            )
+            (runsIn body')
       let checks = [s1, s2, s3, s4, (Check (LitB True) ok, [])] ++ after
       pure (Just (prepend (before ++ checks) (Then' (Nested len (LitB True) body') vs rest), len))
     _ -> pure Nothing
