@@ -88,6 +88,9 @@ pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
                               else after (flush pend ++ [(s, vs)])
                     | waits -> let (ss, e) = go tys here [] blk' in (flush pend ++ ss, e)
                     | otherwise -> let (ss, e) = go tys' here' pend rest in ((within tys s, vs) : ss, e)
+          -- a loop that only stores, into or from an array of fewer than
+          -- 64 bits: the store and what it reads are one stage
+          End' (Finish []) | Just l <- storing tys pend -> (l, Finish [])
           End' (Finish cs) ->
             let totals = [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- cs]
                 others i = Set.fromList (concat [readsOf t | (j, (_, t)) <- zip [0 :: Int ..] totals, j /= i])
@@ -112,6 +115,14 @@ pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
                   Nothing -> concat [staged [i] l | (i, l) <- singles]
              in (flush (without pend inl) ++ stages, Finish cs)
           End' e -> (flush pend, e)
+        storing tys pend = case reverse pend of
+          IEmit (StoreAt a _) [_] (LitB True) : before
+            | all (\case IEmit {} -> False; _ -> True) before,
+              any narrow (a : [x | ILet _ (LoadRun x _) _ <- before] ++ [x | ILet _ (Load x _) _ <- before] ++ [x | ILet _ (LoadStep x _ _) _ <- before]),
+              viable tys pend KStore [] ->
+                Just ((Piece OfStore (length pend), []) : map plain pend)
+          _ -> Nothing
+        narrow a = maybe False (>= 4) (Map.lookup a loadable)
     readsOf (Total _ zs xs p cs) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
     expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
     itemReads = \case

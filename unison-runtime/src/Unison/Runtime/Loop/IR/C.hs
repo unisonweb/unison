@@ -351,6 +351,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                       mine@((k, _) : _) ->
                         staged (if length is == 1 then show k else show k ++ " of " ++ show (length is)) tys' (map item ss) k (map snd mine)
                       [] -> error "Loop.IR.C: a piece of no close"
+              OfStore -> staged (show KStore) tys' (map item ss) KStore []
             case code of
               Just c -> do
                 modifyIORef' (eCodes enc) (++ [c])
@@ -546,6 +547,10 @@ block enc num outer outerTys blk = do
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
                 native kk f st (if reduces then 8 * words' else words') 1 (fromIntegral (sum (take first sizes))) [words']
+              -- (it gives nothing: its store is its own)
+              (OfStore, CStage kk f, _) -> do
+                st <- state
+                native kk f st 1 0 0 [0]
               _ -> error "Loop.IR.C: a piece and its code don't match"
           (ws ++) <$> go rest
         Then' s vs rest -> (++) <$> stmt s vs <*> go rest

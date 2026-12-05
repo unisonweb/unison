@@ -357,7 +357,15 @@ storeV vec ty v p h
 
 
 -- | The totals: what combines the slots of a segment.
-data TotalKind = KReduce | KFold | KScan | KScanLeft
+--
+-- 'KStore' is no total: the stage's last statement is a store into an
+-- array, at every slot, and the stage is the loop that loads, computes
+-- and stores each element of a segment, one at a time as it is written.
+-- (LLVM makes of that loop one that goes many elements at a time, in
+-- lanes as wide as the elements where the operations give the same low
+-- bits in fewer: the sums, differences, products and bitwise operations
+-- of Ints and Nats, and the arithmetic of Floats stored in 32 bits.)
+data TotalKind = KReduce | KFold | KScan | KScanLeft | KStore
   deriving (Eq, Show)
 
 -- | What a stage works out at each slot, before its total: a variable,
@@ -435,7 +443,7 @@ stage tyOf imports loadTagOf items kind totals
     -- (the total that gives the accumulators' word g)
     partOf g = head ([p | p@(_, ao, kp, _, _) <- parts, g >= ao, g < ao + kp] ++ take 1 parts)
     lets = [(t, e, v) | ILet t e v <- items]
-    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items])
+    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items] ++ [a | IEmit (StoreAt a _) _ _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
     loads a = isJust (loadTagOf a)
     -- how an array's elements are stored: so many bits each, of a kind (0
@@ -459,7 +467,14 @@ stage tyOf imports loadTagOf items kind totals
       ILet _ (LoadStep a b st) _ -> loads a && ofSegment b && ofSegment st
       ILet _ e _ -> kernelable e
       ICheck _ _ -> True
+      -- (a store stage's store: of every slot, from a place that is the
+      -- segment's)
+      IEmit (StoreAt a off) [_] (LitB True) -> kind == KStore && loads a && ofSegment off
       IEmit {} -> False
+    -- a store stage: one store, its last statement
+    storing = case reverse items of
+      IEmit (StoreAt {}) _ _ : before -> all (\case IEmit {} -> False; _ -> True) before
+      _ -> False
     ofSegment = \case
       Var v -> v `elem` imports || v `elem` runVars
       Lit _ -> True
@@ -467,7 +482,7 @@ stage tyOf imports loadTagOf items kind totals
     itemAtoms = \case
       ILet _ e _ -> expAtoms e
       ICheck p ok -> [p, ok]
-      IEmit _ ws p -> ws ++ [p]
+      IEmit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
@@ -482,7 +497,10 @@ stage tyOf imports loadTagOf items kind totals
       (kind == KFold && (pres == LitB True || not canFail))
         || (kind == KReduce && not (null ([() | ILet _ (Load _ _) _ <- items] ++ [() | ILet _ (LoadStep {}) _ <- items])))
     canFail = any (\l -> lamPassthrough l == Nothing && planFails (lamPlan l)) lams
-    supported =
+    supported
+      | kind == KStore = all okItem items && storing && null totals
+      | otherwise = supportedTotals
+    supportedTotals =
       all okItem items
         && all (\l -> isJust (lamPassthrough l) || (piFusable (lamInfo l) && not (planBits (lamPlan l)))) lams
         && length lams == k
@@ -509,10 +527,10 @@ stage tyOf imports loadTagOf items kind totals
     consts = concat [piNums i | (_, i) <- allInfos]
     tyCode t = if t == TBool then 1 else 0 :: Int64
     key =
-      [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft)), fromIntegral (length ins)]
+      [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft) + 5 * fromEnum (kind == KStore)), fromIntegral (length ins)]
         ++ concat [[tyCode t, case m of MSlot -> 0; MSeg -> 1; MRun -> 2] | (_, t, m) <- ins]
         ++ [fromIntegral (length items)]
-        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit {} -> [3] | it <- items]
+        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit (StoreAt a off) ws p -> 3 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey off ++ concatMap atomKey ws ++ atomKey p; IEmit {} -> [3] | it <- items]
         ++ [fromIntegral k]
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
@@ -524,6 +542,14 @@ stage tyOf imports loadTagOf items kind totals
         ++ concat [[fromIntegral kp, fromIntegral nxp, fromIntegral (length (captured t))] | (t, _, kp, _, nxp) <- parts]
         -- (what each array's elements are: the loads are for it)
         ++ [maybe 0 fromIntegral (loadTagOf a) | a <- arrays]
+        ++ (if baked then fromIntegral (length consts) : map fromIntegral consts else [])
+    -- Whether the numbers of the stage's functions (a lambda's literals)
+    -- are written into its code, which is then for those numbers only,
+    -- and not read from where the run gives them. A store stage's are:
+    -- with the numbers before it, LLVM works a loop over elements of
+    -- fewer than 64 bits in lanes of their width (a product by a number
+    -- it doesn't know it keeps in 64).
+    baked = kind == KStore && not (null consts)
     atomKey = \case
       Var v
         | Just i <- inIx v -> [0, fromIntegral i]
@@ -553,6 +579,8 @@ stage tyOf imports loadTagOf items kind totals
       T.pack . unlines $
         foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
+          -- (a store stage's numbers are in its code: see 'baked')
+          ++ ["@" ++ sym ++ "_k = private unnamed_addr constant [" ++ show (length consts) ++ " x i64] [" ++ intercalate ", " ["i64 " ++ lit w | w <- consts] ++ "]" | baked]
           ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg, ptr %arrs) {", "entry:"]
           ++ reverse allocas
           ++ reverse body
@@ -657,6 +685,12 @@ stage tyOf imports loadTagOf items kind totals
       | otherwise = def ("zext " ++ from ++ " " ++ x ++ " to " ++ wt)
       where
         from = if wt == "i64" then elemTy a else "<8 x " ++ elemTy a ++ ">"
+    -- a word as what the array stores for it: its low bits, or the
+    -- nearest Float of 32 bits (one rounding)
+    narrowTo a x
+      | elemBits a == 64 = pure x
+      | elemKind a == 0 = def ("bitcast i64 " ++ x ++ " to double") >>= \d -> def ("fptrunc double " ++ d ++ " to float")
+      | otherwise = def ("trunc i64 " ++ x ++ " to " ++ elemTy a)
     -- a product or a sum, and whether it wrapped
     wrapping op x y = do
       r <- def ("call { i64, i1 } @llvm." ++ op ++ ".with.overflow.i64(i64 " ++ x ++ ", i64 " ++ y ++ ")")
@@ -734,7 +768,7 @@ stage tyOf imports loadTagOf items kind totals
         let sg = show g
         ln ("  %outp" ++ sg ++ " = getelementptr ptr, ptr %outs, i64 " ++ sg)
         ln ("  %out" ++ sg ++ " = load ptr, ptr %outp" ++ sg)
-      forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr %k, i64 " ++ show at)
+      forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr " ++ (if baked then "@" ++ sym ++ "_k" else "%k") ++ ", i64 " ++ show at)
       forM_ (zip [0 :: Int ..] arrays) \(i, _) -> do
         let si = show i
         ln ("  %arrp" ++ si ++ " = getelementptr ptr, ptr %arrs, i64 " ++ si)
@@ -1274,6 +1308,24 @@ stage tyOf imports loadTagOf items kind totals
           br lAfter
           start lSingle
         case kind of
+          KStore -> case reverse items of
+            IEmit (StoreAt a off) [w] _ : _ -> do
+              let ai = arrIx a
+              -- (the piece's elements are in the array, or the run is
+              -- abandoned: the checks before the loop say they are)
+              at0 <- def ("add i64 " ++ atomN False (Map.union segS runS) off ++ ", " ++ from)
+              c1 <- def ("icmp ugt i64 " ++ at0 ++ ", %asz" ++ ai)
+              room <- def ("sub i64 %asz" ++ ai ++ ", " ++ at0)
+              c2 <- def ("icmp ugt i64 " ++ n ++ ", " ++ room)
+              def ("or i1 " ++ c1 ++ ", " ++ c2) >>= failIf
+              d0 <- elemAt a ("%ab" ++ ai) at0
+              loopG "0" n \i -> do
+                pos <- at i
+                env <- element False pos
+                nw <- narrowTo a (atomN False env w)
+                p <- elemAt a d0 i
+                ln ("  store " ++ elemTy a ++ " " ++ nw ++ ", ptr " ++ p ++ ", align " ++ elemAlign a)
+            _ -> pure ()
           _ | serial -> do
             -- (an accumulator's word that a Float operation gives is kept
             -- as a Float: as a word, a select between the old and the new

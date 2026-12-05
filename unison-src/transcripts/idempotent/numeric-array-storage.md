@@ -1060,6 +1060,125 @@ shapesAgree = do
 scratch/main> update
 ```
 
+A loop that only stores, into or from an array of fewer than 64 bits, is compiled as one
+loop that loads, computes and stores each element, in lanes as wide as the elements where
+the operations allow. In place, from an offset, a row at a time, and with values that
+don't fit: each against the same function on lists, stored element by element.
+
+``` unison
+use Nat + - * == <
+
+-- a map from an array into another: whether the loop stored what is expected
+intoSame : MutablePrimitiveArray g a -> PrimitiveArray a -> (a -> a) -> [a] ->{g, Exception} Boolean
+intoSame d src fn expected =
+  k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map fn (Loop.fromArray src)))
+  (k == List.size expected) && (toList d Universal.== expected)
+
+-- (Floats by their bits: a NaN is not equal to itself)
+intoSameF : MutablePrimitiveArray g Float -> PrimitiveArray Float -> (Float -> Float) -> [Float] ->{g, Exception} Boolean
+intoSameF d src fn expected =
+  k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map fn (Loop.fromArray src)))
+  (k == List.size expected) && (lmap Float.toRepresentation (toList d) Universal.== lmap Float.toRepresentation expected)
+
+storesAgree : '{g, Exception} [Boolean]
+storesAgree = do
+  n = 300
+  big = lmap (i -> i * 6700417 + 4294967291) (upTo n)
+  bigInts = lmap (i -> Int.fromRepresentation (i * 6700417) Int.- +1000000007) (upTo n)
+  fs = lmap (i -> Nat.toFloat (i * 7919 + 13) Float./ 7.0) (upTo n) List.++ [0.1, 1.0e40, -1.0e40, 1.0e-50, 16777217.0, 0.0 Float./ 0.0]
+  wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
+  f x = x * 1000003 + 7
+  g x = Int.xor (x Int.* -3) +21845
+  h x = x Float.* 1.1 Float.+ 0.3
+  [ intoSame (Nats.new8 (List.size big)) (wide Nats.new8 big) f (stored Nats.new8 (lmap f (stored Nats.new8 big))), intoSame (Nats.new16 (List.size big)) (wide Nats.new16 big) f (stored Nats.new16 (lmap f (stored Nats.new16 big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new32 big) f (stored Nats.new32 (lmap f (stored Nats.new32 big)))
+  , intoSame (Nats.new8 (List.size big)) (wide Nats.new big) f (stored Nats.new8 (lmap f (stored Nats.new big))), intoSame (Nats.new16 (List.size big)) (wide Nats.new big) f (stored Nats.new16 (lmap f (stored Nats.new big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new big) f (stored Nats.new32 (lmap f (stored Nats.new big)))
+  , intoSame (Nats.new (List.size big)) (wide Nats.new8 big) f (stored Nats.new (lmap f (stored Nats.new8 big))), intoSame (Nats.new (List.size big)) (wide Nats.new16 big) f (stored Nats.new (lmap f (stored Nats.new16 big))), intoSame (Nats.new (List.size big)) (wide Nats.new32 big) f (stored Nats.new (lmap f (stored Nats.new32 big)))
+  , intoSame (Nats.new8 (List.size big)) (wide Nats.new32 big) f (stored Nats.new8 (lmap f (stored Nats.new32 big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new16 big) f (stored Nats.new32 (lmap f (stored Nats.new16 big)))
+  , intoSame (Ints.new8 (List.size bigInts)) (wide Ints.new8 bigInts) g (stored Ints.new8 (lmap g (stored Ints.new8 bigInts))), intoSame (Ints.new16 (List.size bigInts)) (wide Ints.new16 bigInts) g (stored Ints.new16 (lmap g (stored Ints.new16 bigInts))), intoSame (Ints.new32 (List.size bigInts)) (wide Ints.new32 bigInts) g (stored Ints.new32 (lmap g (stored Ints.new32 bigInts)))
+  , intoSame (Ints.new16 (List.size bigInts)) (wide Ints.new bigInts) g (stored Ints.new16 (lmap g (stored Ints.new bigInts))), intoSame (Ints.new (List.size bigInts)) (wide Ints.new8 bigInts) g (stored Ints.new (lmap g (stored Ints.new8 bigInts))), intoSame (Ints.new32 (List.size bigInts)) (wide Ints.new16 bigInts) g (stored Ints.new32 (lmap g (stored Ints.new16 bigInts)))
+  , intoSameF (Floats.new32 (List.size fs)) (wide Floats.new32 fs) h (stored Floats.new32 (lmap h (stored Floats.new32 fs))), intoSameF (Floats.new32 (List.size fs)) (wide Floats.new fs) h (stored Floats.new32 (lmap h (stored Floats.new fs))), intoSameF (Floats.new (List.size fs)) (wide Floats.new32 fs) h (stored Floats.new (lmap h (stored Floats.new32 fs)))
+  , intoSameF (Floats.new16 (List.size fs)) (wide Floats.new16 fs) h (stored Floats.new16 (lmap h (stored Floats.new16 fs))), intoSameF (Floats.new16 (List.size fs)) (wide Floats.new fs) h (stored Floats.new16 (lmap h (stored Floats.new fs))), intoSameF (Floats.new32 (List.size fs)) (wide Floats.new16 fs) h (stored Floats.new32 (lmap h (stored Floats.new16 fs)))
+  , -- in place, and from an offset
+    let
+      d = packed Nats.new8 big
+      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map f (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze d))))
+      (k, toList d) Universal.== (n, stored Nats.new8 (lmap f (stored Nats.new8 big)))
+  , let
+      d = Ints.new16 (n + 10)
+      MutablePrimitiveArray.fill d 0 (n + 10) -7
+      k = Loop.Sink.run (Loop.Sink.into d 5 (Loop.map g (Loop.fromArray (wide Ints.new32 bigInts))))
+      (k, toList d) Universal.== (n, stored Ints.new16 ([-7, -7, -7, -7, -7] List.++ lmap g (stored Ints.new32 bigInts) List.++ [-7, -7, -7, -7, -7]))
+  , -- a row at a time, each element from a place the loop works out
+    let
+      rows = 12
+      cols = 25
+      a = wide Nats.new16 big
+      i = Loop.range rows
+      j = Loop.expand (Loop.map (_ -> cols) i)
+      d = Nats.new8 n
+      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map f (Loop.read a (Loop.zipWith (r c -> r * cols + (cols - 1 - c)) (Loop.broadcast i j) j))))
+      rev = lmap (t -> match List.at ((t Nat./ cols) * cols + (cols - 1 - Nat.mod t cols)) (stored Nats.new16 big) with
+        Some x -> f x
+        None -> 0) (upTo n)
+      (k, toList d) Universal.== (n, stored Nats.new8 rev)
+  ]
+
+> Scope.run do try storesAgree
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + intoSame    : MutablePrimitiveArray g a
+                  -> PrimitiveArray a
+                  -> (a ->{h} a)
+                  -> [a]
+                  ->{g, Exception} Boolean
+  + intoSameF   : MutablePrimitiveArray g Float
+                  -> PrimitiveArray Float
+                  -> (Float ->{h} Float)
+                  -> [Float]
+                  ->{g, Exception} Boolean
+  + storesAgree : '{Exception} [Boolean]
+
+  Run `update` to apply these changes to your codebase.
+
+    58 | > Scope.run do try storesAgree
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
 Again, enough times for the JIT to compile what it compiles.
 
 ``` unison
@@ -1098,6 +1217,7 @@ narrowSums = do
 > Scope.run do try do repeated 30 loopsAgree
 > Scope.run do try do repeated 30 sortsAgree
 > Scope.run do try do repeated 30 shapesAgree
+> Scope.run do try do repeated 30 storesAgree
 > Scope.run do try do
     first = narrowSums ()
     again i = if i == 40 then true else (narrowSums () Universal.== first) && again (i + 1)
@@ -1126,7 +1246,11 @@ narrowSums = do
            ⧩
            Right true
 
-    36 | > Scope.run do try do
+    36 | > Scope.run do try do repeated 30 storesAgree
+           ⧩
+           Right true
+
+    37 | > Scope.run do try do
            ⧩
            Right
              ( ( 252360

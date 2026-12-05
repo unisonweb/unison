@@ -223,6 +223,12 @@ data Piece
     -- read (by their places in it; all of one kind): one loop over a
     -- segment, which works the closes out
     OfCloses [Int]
+  | -- | statements that only a store into an array reads, then the store
+    -- (a 'StoreAt', at every slot): one loop over a segment, which loads,
+    -- computes and stores each element. For arrays whose elements are
+    -- stored in fewer than 64 bits: the loop is then one that works in
+    -- lanes of the elements' width where the operations allow it.
+    OfStore
   deriving (Eq, Show)
 
 -- | One value for each segment, in the enclosing block.
@@ -476,7 +482,7 @@ pretty (Program ins blk) =
       Cut c k -> [ind d ("cut after " ++ atom c ++ " keeps " ++ atom k)]
       Leave c -> [ind d ("leave after " ++ atom c)]
       Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
-      Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is)))]
+      Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is); OfStore -> "a store's"))]
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
