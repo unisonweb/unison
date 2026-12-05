@@ -1383,6 +1383,109 @@ type Shape = Circle Float | Rect Float Float | Blank
           Right true
 ```
 
+## Comparisons of any values, casts, powers and constants in lambdas
+
+A lambda may compare numbers with the comparisons that take any two values
+(`Universal.==`, `Universal.<` and the rest, `Universal.compare`), whose order of Floats is
+not `Float.<`'s (a NaN has a place in it, and equality is of the bits); cast a number to
+another type (`Nat.toInt`, `Float.toRepresentation`, `Char.toNat`); use `Nat.pow`, `Int.pow`,
+`Float.atan2`, `Nat.isEven` and the like; and name a constant of the program that was
+computed. Each is checked on every pair of some awkward numbers against the same function
+over a list.
+
+``` unison
+tau : Float
+tau = 2.0 Float.* Float.sqrt 9.8696
+
+pairsAgree : PrimitiveArray e -> [e] -> (e -> e -> r) ->{Exception} Boolean
+pairsAgree arr xs f =
+  n = List.size xs
+  i = Loop.range (n Nat.* n)
+  l = Loop.zipWith f (Loop.read arr (Loop.map (k -> k Nat./ n) i)) (Loop.read arr (Loop.map (k -> Nat.mod k n) i))
+  model = List.map (k -> f (List.at! (k Nat./ n) xs) (List.at! (Nat.mod k n) xs)) (List.range 0 (n Nat.* n))
+  ImmutableArray.toList (Loop.run (Loop.collectBoxed l)) Universal.== model
+
+> try do
+    bits = Float.toRepresentation
+    fl = [0.0, 0.0 Float.* -1.0, 1.0, -1.0, 2.5, -2.5, 1.0e300, -1.0e300, 5.0e-324, 1.0 Float./ 0.0, -1.0 Float./ 0.0, 0.0 Float./ 0.0, 3.0, 0.1]
+    fa = floatsI fl
+    nl = [0, 1, 2, 3, 63, 64, 65, 1000, 9223372036854775807, 9223372036854775808, 18446744073709551615, 7]
+    na = natsI nl
+    il = [+0, +1, -1, +2, -2, +63, -64, +9223372036854775807, -9223372036854775808, +1000, -1000]
+    ia = intsI il
+    [ pairsAgree fa fl (x y -> bits (Float.atan2 x y)),
+      pairsAgree fa fl (x y -> x Universal.== y),
+      pairsAgree fa fl (x y -> x Universal.< y),
+      pairsAgree fa fl (x y -> x Universal.<= y),
+      pairsAgree fa fl (x y -> x Universal.> y),
+      pairsAgree fa fl (x y -> x Universal.>= y),
+      pairsAgree fa fl (x y -> Universal.compare x y),
+      pairsAgree fa fl (x y -> bits (x Float.* tau Float.+ y)),
+      pairsAgree fa fl (x y -> bits x Nat.+ Int.toRepresentation (Float.truncate y)),
+      pairsAgree fa fl (x y -> if x Universal.< y then bits x else bits (Float.fromRepresentation (bits y Nat.+ 1))),
+      pairsAgree na nl (x y -> x Universal.== y),
+      pairsAgree na nl (x y -> x Universal.< y),
+      pairsAgree na nl (x y -> x Universal.>= y),
+      pairsAgree na nl (x y -> Universal.compare x y),
+      pairsAgree na nl (x y -> Nat.pow x (Nat.mod y 70)),
+      pairsAgree na nl (x y -> Nat.isEven x),
+      pairsAgree na nl (x y -> Boolean.not (Nat.isOdd y) && Nat.isEven x),
+      pairsAgree na nl (x y -> Nat.toInt x Int.+ Nat.toInt y),
+      pairsAgree na nl (x y -> Char.toNat (Char.fromNat (Nat.mod x 1000)) Nat.+ y),
+      pairsAgree na nl (x y -> bits (Float.fromRepresentation x) Nat.+ y),
+      pairsAgree ia il (x y -> x Universal.== y),
+      pairsAgree ia il (x y -> x Universal.< y),
+      pairsAgree ia il (x y -> x Universal.<= y),
+      pairsAgree ia il (x y -> Universal.compare x y),
+      pairsAgree ia il (x y -> Int.pow x (Nat.mod (Int.toRepresentation y) 70)),
+      pairsAgree ia il (x y -> Int.isEven x),
+      pairsAgree ia il (x y -> if Int.isOdd y then Int.toRepresentation x else 3) ]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + pairsAgree : PrimitiveArray e
+                 -> [e]
+                 -> (e -> e -> r)
+                 ->{Exception} Boolean
+  + tau        : Float
+
+  Run `update` to apply these changes to your codebase.
+
+    12 | > try do
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
 ## Boxed results and sums between nodes
 
 Plans know the type of each word they compute, so a compiled loop builds any result whole:

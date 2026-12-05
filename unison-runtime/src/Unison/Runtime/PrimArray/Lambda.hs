@@ -98,7 +98,7 @@ import Unison.Runtime.MCode
     Arm (..),
     CombIx,
     GBranch (..),
-    GComb (Comb),
+    GComb (CachedVal, Comb),
     GCombInfo (..),
     GInstr (..),
     GRef (..),
@@ -124,7 +124,7 @@ import Unison.Runtime.PrimArray.Kernels
     shift,
     unary,
   )
-import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, pattern PAp, pattern UnboxedTypeTag)
+import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), segToList, unboxedTypeTagFromInt, pattern PAp, pattern UnboxedTypeTag)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Wide (wideWidth)
 import Unison.Type qualified as Rf
@@ -293,6 +293,9 @@ prim2Name = \case
   MINF -> Just "Float.min"
   MAXF -> Just "Float.max"
   POWF -> Just "Float.pow"
+  ATN2 -> Just "Float.atan2"
+  POWN -> Just "Nat.pow"
+  POWI -> Just "Int.pow"
   LOGB -> Just "Float.logBase"
   ADDN -> Just "Nat.+"
   ADDI -> Just "Int.+"
@@ -775,18 +778,44 @@ bodyD :: Int -> [(Opnd, Bool)] -> [SO] -> [Step] -> GSection (RComb Val) -> Mayb
 bodyD depth guard stk acc = \case
   Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) (litTy l) : stk) acc k
   Ins (Prim1 NOTB i) k -> do
-    a0 <- atW i
+    -- (a Boolean built as a constructor, what a builtin's own @if@ gives:
+    -- as a word)
+    (accB, a0) <-
+      atM i >>= \case
+        SW o _ -> Just (acc, o)
+        v@SS {}
+          | boolish acc v ->
+              boolWord acc v >>= \case
+                (ac, SW o _) -> Just (ac, o)
+                _ -> Nothing
+        _ -> Nothing
     -- (a Boolean held as a word, 0 or 1: as a bit first)
     (acc1, a) <-
-      if ty a0 == TBits
-        then Just (acc, a0)
-        else prim2 NEQN <&> \ne -> (Step ne [a0, OConst 0] : acc, OStep (length acc))
+      if tyIn (reverse accB) a0 == TBits
+        then Just (accB, a0)
+        else prim2 NEQN <&> \ne -> (Step ne [a0, OConst 0] : accB, OStep (length accB))
     pushAt acc1 WBool (Step OpNot [a]) k
   Ins (Prim1 p i) k -> do
     m <- prim1 p
     a <- atW i
     typed TWord [a]
     push (maybe WNat resultTy (prim1Name p)) (Step (Op1 m) [a]) k
+  -- a cast (Nat.toInt, Float.toRepresentation, Char.toNat): the same
+  -- word, of the type the code names
+  Ins (Prim2 CAST i j) k -> do
+    a <- atW i
+    typed TWord [a]
+    atM j >>= \case
+      SW (OConst t) _ -> go (SW a (castTy (fromIntegral t)) : stk) acc k
+      _ -> Nothing
+  -- the comparisons of any two values, on two numbers of one type: what
+  -- 'Unison.Runtime.Stack.compareVal' gives for them
+  Ins (Prim2 p i j) k
+    | p `elem` [EQLU, LESU, LEQU, CMPU] -> do
+        a <- atM i
+        b <- atM j
+        (acc1, r, t) <- universal p a b
+        go (SW r (Just t) : stk) acc1 k
   Ins (Prim2 p i j) k -> do
     op <- prim2 p
     a <- atW i
@@ -856,6 +885,12 @@ bodyD depth guard stk acc = \case
       ty x == TWord,
       Just (Just def, arms) <- branchArms br ->
         choose x ([(Just u, [], code) | (u, Arm 0 code) <- arms] ++ [(Nothing, [], def)])
+  -- a match of a word a primitive pushed: a Boolean's, or a number's
+  Match i br
+    | Just (SW x t) <- atM i ->
+        if ty x == TBits || t == Just WBool
+          then go stk acc (DMatch (Just Rf.booleanRef) i br)
+          else go stk acc (NMatch Nothing i br)
   -- a binding that plans (an @if@ whose result is used further on): its
   -- result is the next value
   -- (Under the wide convention, Unison.Runtime.MCode.Wide, such a
@@ -873,6 +908,9 @@ bodyD depth guard stk acc = \case
       Just as <- traverse at (argList args),
       arity == length as ->
         bodyD (depth + 1) guard as acc code
+  -- a constant of the program, worked out before: its value, a number
+  Call _ _ (RComb (CachedVal _ v)) ZArgs
+    | Val u (UnboxedTypeTag _) <- v -> Just (acc, SW (OConst (fromIntegral u)) (valTy v))
   -- a tail call of a captured function: its body, with its captured
   -- numbers and these arguments
   App _ (Stk i) args
@@ -922,6 +960,61 @@ bodyD depth guard stk acc = \case
       _ -> Nothing
     -- (plan.c runs at most 64 steps)
     push t st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
+    castTy :: Int -> Maybe WTy
+    castTy t = case unboxedTypeTagFromInt t of
+      NatTag -> Just WNat
+      IntTag -> Just WInt
+      FloatTag -> Just WFloat
+      CharTag -> Just WChar
+      _ -> Nothing
+    -- Equality is of the words (a Float's bits: a NaN equals itself, and
+    -- the two zeros differ). The order is a Nat's, an Int's or a Char's,
+    -- and for Floats the order of 'Unison.Runtime.Stack.compareAsFloat',
+    -- which is an Int's order of each word's key: the word, or for one
+    -- that isn't positive, minus the word without its sign bit.
+    universal p (SW a ta) (SW b tb)
+      | all ((== TWord) . ty) [a, b] = case p of
+          EQLU -> prim2 EQLN <&> \eq -> (Step eq [a, b] : acc, OStep (length acc), WBool)
+          _ -> do
+            t <- maybe tb Just ta
+            (acc1, a', b', lt, le) <- case t of
+              WNat -> (acc,a,b,,) <$> prim2 LESN <*> prim2 LEQN
+              WChar -> (acc,a,b,,) <$> prim2 LESN <*> prim2 LEQN
+              WInt -> (acc,a,b,,) <$> prim2 LESI <*> prim2 LEQI
+              WFloat -> do
+                (ac1, ka) <- floatKey acc a
+                (ac2, kb) <- floatKey ac1 b
+                (ac2,ka,kb,,) <$> prim2 LESI <*> prim2 LEQI
+              WBool -> Nothing
+            case p of
+              LESU -> Just (Step lt [a', b'] : acc1, OStep (length acc1), WBool)
+              LEQU -> Just (Step le [a', b'] : acc1, OStep (length acc1), WBool)
+              -- compare: -1, 0 or 1
+              _ -> do
+                let n = length acc1
+                Just
+                  ( Step OpSelect [OStep n, OConst (fromIntegral (-1 :: Int)), OStep (n + 2)]
+                      : Step OpSelect [OStep (n + 1), OConst 0, OConst 1]
+                      : Step le [a', b']
+                      : Step lt [a', b']
+                      : acc1,
+                    OStep (n + 3),
+                    WInt
+                  )
+    universal _ _ _ = Nothing
+    floatKey ac x = do
+      lt <- prim2 LESI
+      andI <- prim2 ANDI
+      sub <- prim2 SUBI
+      let n = length ac
+      Just
+        ( Step OpSelect [OStep n, x, OStep (n + 2)]
+            : Step sub [OConst 0, OStep (n + 1)]
+            : Step andI [x, OConst 0x7fffffffffffffff]
+            : Step lt [OConst 0, x]
+            : ac,
+          OStep (n + 3)
+        )
     litTy = \case
       MI _ -> Just WInt
       MD _ -> Just WFloat

@@ -407,6 +407,22 @@ foreign import ccall unsafe "unison_numeric_kmap_pow_f64" kmap_pow_f64 :: KMapF
 
 foreign import ccall "&unison_numeric_kmap_pow_f64" p_kmap_pow_f64 :: FunPtr KMapF
 
+foreign import ccall unsafe "unison_numeric_zip_atan2_f64" zip_atan2_f64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_atan2_f64" p_zip_atan2_f64 :: FunPtr Zip
+
+foreign import ccall unsafe "unison_numeric_kmap_atan2_f64" kmap_atan2_f64 :: KMapF
+
+foreign import ccall "&unison_numeric_kmap_atan2_f64" p_kmap_atan2_f64 :: FunPtr KMapF
+
+foreign import ccall unsafe "unison_numeric_zip_pow_u64" zip_pow_u64 :: Zip
+
+foreign import ccall "&unison_numeric_zip_pow_u64" p_zip_pow_u64 :: FunPtr Zip
+
+foreign import ccall unsafe "unison_numeric_kmap_pow_u64" kmap_pow_u64 :: KMapU
+
+foreign import ccall "&unison_numeric_kmap_pow_u64" p_kmap_pow_u64 :: FunPtr KMapU
+
 foreign import ccall unsafe "unison_numeric_zip_logbase_f64" zip_logbase_f64 :: Zip
 
 foreign import ccall "&unison_numeric_zip_logbase_f64" p_zip_logbase_f64 :: FunPtr Zip
@@ -747,6 +763,9 @@ binary = \case
   "Float.max" -> Just (binF (zip_max_f64, p_zip_max_f64) (kmap_max_f64, p_kmap_max_f64))
   "Float.pow" -> Just (binF (zip_pow_f64, p_zip_pow_f64) (kmap_pow_f64, p_kmap_pow_f64))
   "Float.logBase" -> Just (binF (zip_logbase_f64, p_zip_logbase_f64) (kmap_logbase_f64, p_kmap_logbase_f64))
+  "Float.atan2" -> Just (binF (zip_atan2_f64, p_zip_atan2_f64) (kmap_atan2_f64, p_kmap_atan2_f64))
+  "Nat.pow" -> Just (binU Nats Nats (zip_pow_u64, p_zip_pow_u64) (kmap_pow_u64, p_kmap_pow_u64))
+  "Int.pow" -> Just (binU Ints Ints (zip_pow_u64, p_zip_pow_u64) (kmap_pow_u64, p_kmap_pow_u64))
   "Nat.+" -> Just (binU Nats Nats (zip_add_u64, p_zip_add_u64) (kmap_add_u64, p_kmap_add_u64))
   "Nat.*" -> Just (binU Nats Nats (zip_mul_u64, p_zip_mul_u64) (kmap_mul_u64, p_kmap_mul_u64))
   "Nat.-" -> Just (binU Nats Ints (zip_sub_u64, p_zip_sub_u64) (kmap_sub_u64, p_kmap_sub_u64))

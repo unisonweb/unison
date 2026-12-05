@@ -1544,6 +1544,30 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   analyses of a loaded program (it reads flags). What the interpreter still decides
   depends on a run's numbers: how many segments fit a batch, and strips for segments of
   one small length. No benchmark row moved by more than 8%.
+- **Which functions fall back** (2026-12-05). A function given to `map`, `filter` and the
+  rest runs in a loop's program only if the planner (`bodyD` in `PrimArray/Lambda.hs`)
+  can turn its code into steps; when it can't, the whole result runs on the generic path.
+  About 90 small pipelines were probed for this, and four kinds of function that fell
+  back no longer do: the comparisons that take any two values (`Universal.==`, `<`, `<=`,
+  `>`, `>=`, `compare`) on numbers; the casts (`Nat.toInt`, `Int.toRepresentation`,
+  `Float.toRepresentation`, `Float.fromRepresentation`, `Char.toNat`, `Char.fromNat`);
+  `Nat.pow`, `Int.pow`, `Float.atan2`, and `isEven` and `isOdd` of a Nat or an Int; and a
+  top-level constant that was computed (`tau = 2.0 * pi`). Tested in `numeric-loops.md`,
+  "Comparisons of any values, casts, powers and constants in lambdas". Still falling
+  back, where a user might not expect it:
+  - a captured tuple or record (only captured numbers and functions are taken), and a
+    captured function that itself captured one;
+  - a closure made inside the function and passed to a helper;
+  - `bug` or `todo` in a branch that is never taken;
+  - helpers nested more than 8 calls deep, and more than 60 steps;
+  - a sum type in which one constructor's field is a tuple (or a sum) where another's
+    field at the same position is a number: fields are laid out by position, and two
+    fields at one position must have one shape. Sums whose fields are numbers work,
+    whatever their types and however many constructors.
+
+  Expected to fall back: `Text`, lists, recursion, `Debug.trace`, abilities.
+  `UNISON_LOOP_TRACE=1` prints each result that fell back, and `UNISON_PLAN_TRACE=1` the
+  code the planner stopped at.
 - **Decisions made on the way** (each differs from [loop-ir.md](loop-ir.md), which lists
   them at its top): an expression applies a planned lambda's plan rather than a primitive;
   a failed check abandons the run and the generic path redoes it; `into` stores at a

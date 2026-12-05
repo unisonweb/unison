@@ -10,6 +10,40 @@
 #ifndef UNISON_NUMERIC_OPS_H
 #define UNISON_NUMERIC_OPS_H
 
+// Float.atan2 as the interpreter computes it, which is Haskell's atan2
+// for a Double (GHC.Float: by atan of the quotient, not libm's atan2,
+// which differs from it in the last bit for some arguments)
+static inline double hs_atan2_rest(double y, double x) {
+  const double pi = 3.141592653589793;
+  if (x > 0) return atan(y / x);
+  if (x == 0 && y > 0) return pi / 2;
+  if (x < 0 && y > 0) return pi + atan(y / x);
+  if (y == 0 && (x < 0 || (x == 0 && signbit(x)))) return pi;
+  if (x == 0 && y == 0) return y;
+  return x + y;
+}
+
+static inline double hs_atan2(double y, double x) {
+  int ynz = y == 0 && signbit(y), xnz = x == 0 && signbit(x);
+  if (x > 0) return atan(y / x);
+  if (x == 0 && y > 0) return 3.141592653589793 / 2;
+  if (x < 0 && y > 0) return 3.141592653589793 + atan(y / x);
+  if ((x <= 0 && y < 0) || (x < 0 && ynz) || (xnz && ynz)) return -hs_atan2_rest(-y, x);
+  return hs_atan2_rest(y, x);
+}
+
+// Nat.pow and Int.pow: the product of so many of x, wrapping (the same
+// bits for both)
+static inline uint64_t pow_wrap(uint64_t x, uint64_t n) {
+  uint64_t r = 1;
+  while (n) {
+    if (n & 1) r *= x;
+    x *= x;
+    n >>= 1;
+  }
+  return r;
+}
+
 // Float.+ - * / and Float.min, Float.max, which are Haskell's
 // (min x y = if x <= y then x else y), not fmin or the hardware's;
 // Float.pow (C's pow) and Float.logBase (log y / log x)
@@ -21,7 +55,8 @@
   X(min_f64, (x <= y) ? x : y) \
   X(max_f64, (x <= y) ? y : x) \
   X(pow_f64, pow(x, y)) \
-  X(logbase_f64, log(y) / log(x))
+  X(logbase_f64, log(y) / log(x)) \
+  X(atan2_f64, hs_atan2(x, y))
 
 // Nat.+ Int.+, Nat.sub Int.- (wrapping), Nat.* Int.*, Nat.drop
 // (saturating), Nat.and/or/xor, Int.and/or/xor
@@ -32,7 +67,8 @@
   X(drop_u64, (y >= x) ? 0 : x - y) \
   X(and_u64, x & y) \
   X(or_u64, x | y) \
-  X(xor_u64, x ^ y)
+  X(xor_u64, x ^ y) \
+  X(pow_u64, pow_wrap(x, y))
 
 // Unary operations that vectorize: Float.sqrt, Int.toFloat and
 // Nat.toFloat, the float to int conversions, and the integer operations,
