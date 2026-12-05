@@ -1495,7 +1495,9 @@ recursion on a number the code names is so many steps; a constant of the program
 a tuple is its numbers; and a constructor built and matched in the one function is not
 built. What the function captured is known by its shape: a tuple or a record it captured is
 its numbers, and a function it captured is unfolded like any other, whatever that one
-captured in turn. Each of these ran on the generic path before. Each is checked against the same
+captured in turn. Each of these ran on the generic path before. A function may be long
+(the one before last is some hundreds of operations); the last is more than a loop's
+program takes, and runs on the generic path. Each is checked against the same
 function over a list.
 
 ``` unison
@@ -1561,7 +1563,9 @@ mapAgree xs f =
       mapAgree xs (x -> x Nat.* at1 corner Nat.+ at2 corner),
       mapAgree xs (x -> valOf (tokOf x)),
       mapAgree xs (andThen d5 (andThen (Nat.xor 5) d2)),
-      mapAgree xs (x -> if Nat.lt (d6 x) 20000 then d12 x else twice d1 x) ]
+      mapAgree xs (x -> if Nat.lt (d6 x) 20000 then d12 x else twice d1 x),
+      mapAgree xs (twice (twice (twice d12))),
+      mapAgree xs (twice (twice (twice (twice (twice (twice (twice d12))))))) ]
 ```
 
 ``` ucm :added-by-ucm
@@ -1595,6 +1599,8 @@ mapAgree xs f =
            ⧩
            Right
              [ true
+             , true
+             , true
              , true
              , true
              , true

@@ -57,18 +57,18 @@ typedef struct {
 typedef struct {
   int nsteps;
   uint8_t *mem;
-  uint8_t *bcast[3 * 64 + 3];
-  uint64_t bval[3 * 64 + 3];
+  uint8_t **bcast;
+  uint64_t *bval;
   // each step's operation on single words (scalar_go), once worked out
   // for the plan this scratch is with: 0 not yet, 1 ready, -1 not all known
   int sready;
-  uint8_t sop[64];
+  uint8_t *sop;
   // and the plan laid out for it: a table of words (the plan's arguments,
   // the numbers in it, each step's result), and for each step where its
   // three operands are in the table (so that a run looks nothing up in
   // the plan); how many arguments, and where the result is
   uint64_t *sv;
-  uint16_t sat[64][3];
+  uint16_t (*sat)[3];
   int sarity, sres, sbits;
 } scratch;
 
@@ -76,16 +76,29 @@ typedef struct {
 static uint8_t *step_arr(scratch *s, int k) { return s->mem + (size_t)k * ARR_BYTES; }
 static uint8_t *one_arr(scratch *s, int i) { return s->mem + (size_t)s->nsteps * ARR_BYTES + (size_t)i * 16; }
 
+// The most steps a plan may have: what bounds a scratch's memory (a block
+// for each step) and the tables of a run. The planner stops before it
+// (Unison.Runtime.PrimArray.Lambda, maxSteps).
+#define MAX_STEPS 1024
+
+// A scratch for plans of so many steps: its tables are that long.
 void *unison_numeric_plan_scratch(int64_t nsteps) {
-  if (nsteps > 64) return NULL;
+  if (nsteps < 0 || nsteps > MAX_STEPS) return NULL;
   scratch *s = malloc(sizeof(scratch));
   if (!s) return NULL;
+  size_t n = (size_t)nsteps, nb = 3 * n + 3;
   s->nsteps = (int)nsteps;
   s->sready = 0;
   s->sv = NULL;
-  memset(s->bcast, 0, sizeof s->bcast);
-  s->mem = malloc((size_t)nsteps * ARR_BYTES + 4 * 16);
-  if (!s->mem) { free(s); return NULL; }
+  s->bcast = calloc(nb, sizeof *s->bcast);
+  s->bval = calloc(nb, sizeof *s->bval);
+  s->sop = calloc(n + 1, sizeof *s->sop);
+  s->sat = calloc(n + 1, sizeof *s->sat);
+  s->mem = malloc(n * ARR_BYTES + 4 * 16);
+  if (!s->bcast || !s->bval || !s->sop || !s->sat || !s->mem) {
+    free(s->bcast); free(s->bval); free(s->sop); free(s->sat); free(s->mem); free(s);
+    return NULL;
+  }
   return s;
 }
 
@@ -97,7 +110,11 @@ void unison_numeric_plan_scratch_reset(void *p) {
 void unison_numeric_plan_scratch_free(void *p) {
   scratch *s = p;
   if (!s) return;
-  for (size_t i = 0; i < sizeof s->bcast / sizeof s->bcast[0]; i++) free(s->bcast[i]);
+  for (size_t i = 0; i < 3 * (size_t)s->nsteps + 3; i++) free(s->bcast[i]);
+  free(s->bcast);
+  free(s->bval);
+  free(s->sop);
+  free(s->sat);
   free(s->sv);
   free(s->mem);
   free(s);
@@ -212,7 +229,7 @@ static int scalar_step(scratch *s, const int64_t *st, val *ops, uint64_t *res) {
   }
   uint8_t *out = one_arr(s, 3);
   ((uint64_t *)(out + 8))[0] = 0;
-  if (!vec_step(s, 3 * 64, st, v, out, 0, 1)) return 0;
+  if (!vec_step(s, 3 * s->nsteps, st, v, out, 0, 1)) return 0;
   *res = ((uint64_t *)(out + 8))[0];
   return 1;
 }
@@ -251,9 +268,9 @@ static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t d
   }
   // which steps are on numbers only (once, before the blocks), and their
   // values; a step on numbers that refuses refuses the first block
-  val stepv[64];
-  int scalar[64];
-  if (nsteps > 64) { unison_numeric_plan_scratch_free(own); return 0; }
+  if (nsteps > s->nsteps) { unison_numeric_plan_scratch_free(own); return 0; }
+  val stepv[nsteps > 0 ? nsteps : 1];
+  int scalar[nsteps > 0 ? nsteps : 1];
   int64_t done = 0;
   for (int k = 0; k < nsteps; k++) {
     const int64_t *st = plan + HDR_WORDS + k * STEP_WORDS;
@@ -409,7 +426,7 @@ static int scalar_ready(const int64_t *plan, scratch *s) {
   if (s->sready) return s->sready > 0;
   int n = (int)plan[0];
   s->sready = -1;
-  if (n > 64) return 0;
+  if (n > s->nsteps) return 0;
   for (int k = 0; k < n; k++) {
     int op = sop_of_step(plan + HDR_WORDS + k * STEP_WORDS);
     if (!op) return 0;

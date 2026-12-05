@@ -1597,7 +1597,9 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
 - **Functions that still fall back** (2026-12-05; about 90 small pipelines were probed):
   - `bug` or `todo` in a branch that isn't always taken (a branch never taken at all is
     gone);
-  - more than 60 steps;
+  - more than 1,000 steps (it was 60: the interpreter's tables for a plan were of a
+    fixed 64 steps, and are now as long as the plan, to `MAX_STEPS` in `plan.c`, each
+    step having a block of 8 KB in the plan's scratch);
   - a sum type in which one constructor's field is a tuple (or a sum) where another's
     field at the same position is a number, when a value of it passes between two
     functions: fields are laid out by position, and two fields at one position must have

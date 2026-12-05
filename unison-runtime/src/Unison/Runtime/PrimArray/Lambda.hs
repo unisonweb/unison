@@ -760,6 +760,12 @@ tyIn steps = \case
   OStep k | Step op _ <- steps !! k -> opTy op
   _ -> TWord
 
+-- | The most steps a plan is given: plan.c runs up to 1,024 (MAX_STEPS,
+-- with a block of memory for each), and a few are added after this is
+-- checked.
+maxSteps :: Int
+maxSteps = 1000
+
 -- | 'body', with tuples: a @Pack@ of a pair or the unit builds one, a
 -- match of one with its one arm takes it apart, and a match of a
 -- Boolean with two arms that each give a result is a select of the two
@@ -936,7 +942,7 @@ bodyD depth guard stk acc = \case
     safeOutside ac o safe = do
       (ac1, g) <- guardBit ac
       Just (Step OpSelect [g, o, OConst safe] : ac1, OStep (length ac1))
-    pushAt ac t st k = if length ac >= 60 then Nothing else go (SW (OStep (length ac)) (Just t) : stk) (st : ac) k
+    pushAt ac t st k = if length ac >= maxSteps then Nothing else go (SW (OStep (length ac)) (Just t) : stk) (st : ac) k
     atM i = case drop i stk of
       SJ : _ -> Nothing
       o : _ | i >= 0 -> Just o
@@ -946,8 +952,7 @@ bodyD depth guard stk acc = \case
       atM i >>= \case
         SW o _ -> Just o
         _ -> Nothing
-    -- (plan.c runs at most 64 steps)
-    push t st k = if length acc >= 60 then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
+    push t st k = if length acc >= maxSteps then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
     castTy :: Int -> Maybe WTy
     castTy t = case unboxedTypeTagFromInt t of
       NatTag -> Just WNat
@@ -1062,7 +1067,7 @@ bodyD depth guard stk acc = \case
       (accJ, r) <- case reverse rs of
         [] -> Nothing
         (_, rl) : rest -> foldM (\(ac, r) (c, rk) -> c >>= \o -> joinSel o rk r ac) (accN, rl) rest
-      if length accJ > 60 then Nothing else Just (accJ, r)
+      if length accJ > maxSteps then Nothing else Just (accJ, r)
       where
         -- a known tag takes only its own arm (or the default)
         statically k = case t of

@@ -2462,8 +2462,9 @@ baseCCache jit sandboxed = do
 -- every closure of the function that differs only in its numbers.
 --
 -- The closure is returned as it is when the partial evaluator gives up
--- (within much less work than @specialize@ allows: a function a loop can
--- run is small) or the code made needs a constant that isn't in the code.
+-- (within much less work than @specialize@ allows, and code of a size
+-- that doesn't depend on the function's own, which may be a few calls
+-- that unfold to all a loop's program takes) or the code made needs a constant that isn't in the code.
 -- The planner then refuses it unless everything it captured is a number.
 --
 -- 'specialized' remembers the code by a hash of the function's code and
@@ -2529,7 +2530,7 @@ specializedCode cc forLoop val = case val of
               Nothing -> do
                 walked <- case forLoop of
                   Nothing -> SP.specializeLambda (specEnv cc groups names) (specLimits (M.lookup r groups) captured) r i captured
-                  Just shapes -> SP.specializeShaped (specEnv cc groups names) (specLimits (M.lookup r groups) []) {SP.slSteps = 20000, SP.slFunctions = 16} r i shapes
+                  Just shapes -> SP.specializeShaped (specEnv cc groups names) (specLimits (M.lookup r groups) []) {SP.slSteps = 20000, SP.slFunctions = 16, SP.slOutput = 8000} r i shapes
                 when specializeDebug $ do
                   (runs, cut, failed, loads) <- readIORef knownCounts
                   ngroups <- M.size <$> readTVarIO (intermed cc)
