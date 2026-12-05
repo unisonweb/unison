@@ -1162,6 +1162,38 @@ reference a sink is two nested thunks, one per phase.
   every path, and give the answers they gave; `numeric-loops.md` has shifts both ways, a
   scatter reading its destination, a gather written over the array it reads, and the
   nested strips written into the array they read, all through views.
+  - *Arrays whose elements are stored in fewer than 64 bits* (2026-12-04;
+    `unison-runtime/src/Unison/Runtime/PrimArray/storage-design.md`, tests in
+    `numeric-array-storage.md`). A `PrimitiveArray` of Nat or Int stores each element in
+    64, 32, 16 or 8 bits, one of Float in 64, 32 or 16 (IEEE binary32 and binary16). The
+    width is in the array's header beside its kind (the header is now the kind in two
+    bits, the width in two, the length above), and not in its type. A read gives the
+    element's value (a Nat with zeros above, an Int with its sign, a Float exactly); a
+    write stores the low bits of an Int or a Nat, and a Float rounded once to the nearest
+    of the width.
+    - *In a loop.* `Loop.read` of such an array gives the values. `into` and
+      `scatterWith` store as a write does, and `collect` into the array its constructor
+      makes, which is how a loop's result is stored in fewer bits. In the IR an array
+      input carries its width (`InArray Kind Width`), and nothing else changes: a `Load`
+      or a `LoadRun` gives words, a `StoreAt` takes them.
+    - *The interpreter* widens a run of an array into a batch and narrows a batch into
+      an array, each in one loop for the width (`cbits/numeric/array.h`), so no element
+      is tested for what it is.
+    - *Compiled stages* load such an array themselves (a load of the width and its
+      widening), and a new piece, `OfStore`, is a loop whose only result is a store into
+      or from such an array: one stage that loads, computes and stores each element. It
+      is written an element at a time with the lambda's numbers in its code, and LLVM
+      makes it a loop in lanes of the elements' width. Floats in 16 bits stay with the
+      interpreter, whose conversion is the compiler's or, without the type, its own.
+    - *Measured* (4 million elements, picoseconds an element, JIT on, arm64): a sum of
+      Nats stored in 64, 32, 16, 8 bits: 80, 72, 68, 68; of Floats in 64, 32, 16: 75,
+      54, 141. `x * 3 + 1` into an array of the same width, for 64, 32, 8 bits: 180, 84,
+      18; of Floats (`x * 3.0 + 1.0`) for 64, 32, 16: 176, 132, 324. With the JIT off
+      the stages aren't compiled and the same loops take 140 (the sums) and 400 to 550.
+    - *Not done:* a `collect` or a `scatterWith` into such an array is stored from a
+      buffer of words (480 against 390 for 64 bits); kernels (the compiled pieces that
+      aren't stages) still read and write batches of words; the scatter kernels are for
+      arrays of words, so a scatter into fewer bits runs on the generic path.
 - **Not done:** the `Loop.Sink.update` helper (step 5), left for when a use wants it.
 - **Proofs** (2026-12-03): tests and formatting pass (the runtime's builtin declarations
   were regenerated: the loop types had been missing, so `builtin-decls` failed before
@@ -1484,19 +1516,17 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   by a function with no kernel (refused: the generic path runs them); the random generator
   extended to depth 4; the full transcript suite, which will also need
   `all-base-hashes.output.md` regenerated for the new builtins (`Loop.takeThrough`,
-  `Loop.nats`).
+  `Loop.nats`, and the fifteen of arrays stored in fewer bits: below).
 - **For later** (agreed 2026-12-04, not started):
   - *Search as an expression:* `Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d
     Nat`, each element's insertion point in a sorted array. A pure per-slot expression
     like a read: one case in the evaluator, the interpreter and the compiled code. It is
     what bucketing, interpolation tables and merge-style joins need, and nothing today
     can express it as a loop.
-  - *Narrow reads from byte arrays:* loop versions of `ImmutableByteArray.read8`,
-    `read16le`, `read32be` and the rest, and writes of the same widths. The element type
-    stays `Nat` (or `Int`, `Float`): only the read widens and the write narrows, as an
-    extra field of the IR's read. Open: what a narrowing write does with a value that
-    doesn't fit (as the single-element writes do), signed and 32-bit float reads, and
-    whether `Bytes` is read directly.
+  - *Reads of a byte array in another byte order.* (Narrow reads and writes themselves
+    are built, as arrays whose elements are stored in fewer bits: above. A loop reads
+    bytes by making such an array of them, `PrimitiveArray.Nats.fromByteArray`, which is
+    for the least significant byte first.)
   - *A loop with no length under each slot of another* (an unfold per row), and a space
     expanded from the slots of `Loop.nats`. The reference implementation has the second;
     the runtime fails on it.
