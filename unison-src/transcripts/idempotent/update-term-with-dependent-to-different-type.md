@@ -57,11 +57,11 @@ foo = +5
   definitions would no longer typecheck.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in update-main-71752d0a.u.
+  definitions to fix are in update-main-640ea1a4.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load update-main-71752d0a.u
+      scratch/update-main> load update-main-640ea1a4.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -76,7 +76,7 @@ foo = +5
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm update-main-71752d0a.u
+``` unison :added-by-ucm update-main-640ea1a4.u
 foo : Int
 foo = +5
 
