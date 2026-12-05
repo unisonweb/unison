@@ -33,7 +33,10 @@ This also affects commands like find. Notice lack of qualified names in output:
   2. builtin.List.take : Nat -> [a] -> [a]
   3. builtin.Text.take : Nat -> Text -> Text
   4. builtin.io2.MVar.take.impl : MVar a ->{IO} Either Failure a
-  5. builtin.io2.MVar.tryTake : MVar a ->{IO} Optional a
+  5. builtin.Loop.takeThrough : (a -> Boolean)
+                                -> Loop d a
+                                -> Loop d a
+  6. builtin.io2.MVar.tryTake : MVar a ->{IO} Optional a
 ```
 
 The `view` and `display` commands also benefit from this:
