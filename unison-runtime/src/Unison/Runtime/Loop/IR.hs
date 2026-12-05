@@ -32,6 +32,7 @@ module Unison.Runtime.Loop.IR
     BlockF (..),
     Block,
     InputTy (..),
+    wordsInput,
     Program (..),
     defines,
     pattern Then',
@@ -49,7 +50,7 @@ import Data.List (intercalate)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
-import Unison.Runtime.PrimArray (Kind)
+import Unison.Runtime.PrimArray (Kind (..), Width (..))
 import Unison.Runtime.PrimArray.Lambda (Lam (..), planBits)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
@@ -399,11 +400,21 @@ data InputTy
   = -- | a word of the run: a scalar's, a number a function captured, an
     -- offset
     InWord
-  | -- | an array the program reads
-    InArray Kind
+  | -- | an array the program reads or stores into: what its elements
+    -- are, and the width each is stored in
+    InArray Kind Width
   | -- | a buffer of so many words a slot, for 'Store's or for 'Append's
     InBuffer Int
   deriving (Eq, Show)
+
+-- | Whether an input is an array of words: Floats, Ints or Nats stored
+-- in 64 bits, which a load or a store can copy as they are. Of another
+-- array (Bits, or elements stored in fewer bits) a load widens each
+-- element and a store narrows it.
+wordsInput :: InputTy -> Bool
+wordsInput = \case
+  InArray k w -> k /= Bits && w == W64
+  _ -> False
 
 -- | A program: its inputs (the free variables of its block) and its
 -- block, which runs once and ends in 'Results'.

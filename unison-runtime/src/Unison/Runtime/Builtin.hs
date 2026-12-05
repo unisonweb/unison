@@ -1710,6 +1710,21 @@ declareForeigns = do
   declareForeign Tracked 1 FFI_ForeignPtr_Nat_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float32_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float_allocate
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_elementBits
+  declareForeign Untracked 1 PrimitiveArray_elementBits
+  declareForeign Untracked 2 PrimitiveArray_withElementBits
+  declareForeign Untracked 2 PrimitiveArray_Nats_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Ints_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Floats_fromByteArray
+  declareForeign Untracked 1 PrimitiveArray_toByteArray
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

@@ -2420,7 +2420,8 @@ instance Eq Foreign where
   WrapMutableArray l == WrapMutableArray r = l == r
   WrapMutableByteArray l == WrapMutableByteArray r = l == r
   WrapByteArray l == WrapByteArray r = l == r
-  WrapPrimArray l == WrapPrimArray r = primArrVals l == primArrVals r
+  -- (the same elements stored in different widths are different arrays)
+  WrapPrimArray l == WrapPrimArray r = PA.iwidth l == PA.iwidth r && primArrVals l == primArrVals r
   WrapMutablePrimArray l == WrapMutablePrimArray r = PA.sameMPrimArr l r
   WrapLoop l == WrapLoop r = Loop.nodeId l == Loop.nodeId r
   WrapLoopRun l == WrapLoopRun r = l == r
@@ -2478,7 +2479,7 @@ compareForeign tyEq (WrapMap l) (WrapMap r) = mapCmp tyEq l r
 compareForeign tyEq (WrapArray l) (WrapArray r) =
   liftCompare (compareVal tyEq) l r
 compareForeign tyEq (WrapPrimArray l) (WrapPrimArray r) =
-  liftCompare (compareVal tyEq) (primArrVals l) (primArrVals r)
+  liftCompare (compareVal tyEq) (primArrVals l) (primArrVals r) <> compare (PA.iwidth r) (PA.iwidth l)
 compareForeign _tyEq l r
   | foreignId l == foreignId r =
       error $
@@ -2722,7 +2723,7 @@ primArrVals a@(PrimArr arr) = case PA.ikind a of
   where
     n = PA.isize a
     word :: Int -> Int
-    word i = BA.indexByteArray arr (1 + i)
+    word i = fromIntegral (PA.igetElem a i)
 
 instance BuiltinForeign ByteArray where
   builtinName = Tagged "ByteArray"

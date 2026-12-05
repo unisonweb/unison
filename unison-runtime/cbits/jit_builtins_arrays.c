@@ -2,6 +2,7 @@
 // jit_rt.c for the whole, jit_builtins.h for what the parts share, and
 // unison-runtime/src/Unison/Runtime/JIT/design.md for the design.
 #include "jit_builtins.h"
+#include "numeric/array.h"
 
 // ---------------------------------------------------------------------------
 // Arrays and Refs
@@ -229,6 +230,17 @@ void *unison_jit_parray_freeze(UnisonJitCtx *ctx, void *x, int64_t off, int64_t 
   memcpy(b->payload, &a->payload[off], (size_t)len * sizeof(W_));
   return wrap_word(ctx, &AK.array, (StgWord)b);
 }
+
+// --- packed numeric arrays ---
+
+// An element of a packed array of Floats stored in 16 bits (IEEE
+// binary16; cbits/numeric/array.h): a read's, widened to the Float's
+// bits, and a write's, the Float's bits rounded to it. The rest of a
+// packed array's reads and writes are generated code (Codegen.hs, NRead
+// and NWrite); these two are calls so that the code doesn't depend on the
+// host's support for the type.
+int64_t unison_jit_f16_widen(int64_t h) { return (int64_t)arr_double_of_half((uint16_t)h); }
+int64_t unison_jit_f16_narrow(int64_t w) { return (int64_t)arr_half_of_double((uint64_t)w); }
 
 // --- Refs and tickets ---
 

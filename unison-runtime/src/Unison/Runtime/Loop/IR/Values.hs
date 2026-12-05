@@ -18,11 +18,12 @@ module Unison.Runtime.Loop.IR.Values
     packBits,
     copyInto,
     copyWords,
+    storeWords,
   )
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.Int (Int64)
 import Data.Maybe (isJust)
 import Data.Primitive.ByteArray (MutableByteArray (..))
@@ -33,6 +34,7 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimArray (MPrimArr (..))
+import Unison.Runtime.PrimArray qualified as P
 import Unison.Runtime.PrimArray.Kernels (map_copy)
 import Unison.Runtime.PrimArray.Lambda
   ( ArgShape (..),
@@ -257,9 +259,20 @@ wordsIn sh v = case sh of
 packBits :: MPrimArr -> MPrimArr -> Int -> IO ()
 packBits dst src n = c_words_to_bits (arrOf dst) 0 (arrOf src) 0 (arrOf src) 0 (i64 n)
 
--- | The first n words of src into dst.
+-- | The first n words of src as the first n elements of dst, each
+-- stored as a write of it would be.
 copyInto :: MPrimArr -> MPrimArr -> Int -> IO ()
-copyInto dst src n = copyWords dst 0 src 0 n
+copyInto dst src n = storeWords dst 0 src 0 n
+
+-- | So many words of src (an array of words) as elements of dst, an
+-- array of a program's: copied when dst holds words too, else each
+-- stored as a write of it would be (in fewer bits, or as a bit).
+storeWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
+storeWords dst o src so n = do
+  plain <- (&&) <$> ((/= P.Bits) <$> P.kind dst) <*> P.wide dst
+  if plain
+    then copyWords dst o src so n
+    else forM_ [0 .. n - 1] \i -> P.readWord src (so + i) >>= P.putElem dst (o + i)
 
 copyWords :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 copyWords (MPrimArr (MutableByteArray d)) o (MPrimArr (MutableByteArray a)) ao k = map_copy d (i64 o) a (i64 ao) (i64 k)

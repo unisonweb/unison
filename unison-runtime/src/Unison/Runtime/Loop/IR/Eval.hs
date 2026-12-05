@@ -240,7 +240,7 @@ stmt ev env n = \case
         forM_ [0 .. n - 1] \i -> do
           here <- boolAt (at p) i
           when here $ case cols of
-            [c] -> P.writeWord arr (o + i) =<< P.readWord c i
+            [c] -> P.putElem arr (o + i) =<< P.readWord c i
             _ -> error "Loop.IR.Eval: a store of one word"
     pure []
   where
@@ -286,18 +286,14 @@ stmt ev env n = \case
       LoadRun v base -> do
         let arr = arrayOf v
         size <- P.size arr
-        kind <- P.kind arr
         words' n \i -> do
           j <- (+ i) . fromIntegral <$> wordAt (at base) i
           if j < 0 || j >= size
             then pure 0
-            else case kind of
-              Bits -> (\b -> if b then 1 else 0) <$> P.readBit arr j
-              _ -> P.readWord arr j
+            else P.getElem arr j
       LoadStep v base step -> do
         let arr = arrayOf v
         size <- P.size arr
-        kind <- P.kind arr
         words' n \i -> do
           b <- wordAt (at base) i
           s <- wordAt (at step) i
@@ -305,9 +301,7 @@ stmt ev env n = \case
           let j = fromIntegral (b + fromIntegral i * s :: Word64) :: Int
           if j < 0 || j >= size
             then pure 0
-            else case kind of
-              Bits -> (\x -> if x then 1 else 0) <$> P.readBit arr j
-              _ -> P.readWord arr j
+            else P.getElem arr j
       Within base step len bound ->
         bools n \i -> do
           b <- wordAt (at base) i
@@ -320,14 +314,11 @@ stmt ev env n = \case
       Load v ix -> do
         let arr = arrayOf v
         size <- P.size arr
-        kind <- P.kind arr
         words' n \i -> do
           j <- fromIntegral <$> wordAt (at ix) i
           if j < 0 || j >= size
             then pure 0
-            else case kind of
-              Bits -> (\b -> if b then 1 else 0) <$> P.readBit arr j
-              _ -> P.readWord arr j
+            else P.getElem arr j
 
 -- | A segment's value.
 close :: Map.Map V Col -> Int -> Close V -> IO [Word64]

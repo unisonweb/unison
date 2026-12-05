@@ -671,10 +671,10 @@ lower sv scalarOf sinks = do
   rs <- readIORef results
   blk <- assemble topB (Results rs)
   bufs <- readIORef (eInputs env)
-  kinds <- mapM P.kind (sArrays sv)
+  kinds <- mapM (\a -> InArray <$> P.kind a <*> P.width a) (sArrays sv)
   let ps = map pvar [0 .. nParams sv - 1]
       as = map avar [0 .. length kinds - 1]
-      ins = [(p, InWord) | p <- ps] ++ zip as (map InArray kinds) ++ bufs
+      ins = [(p, InWord) | p <- ps] ++ zip as kinds ++ bufs
   sts <- readIORef stores'
   pure (Lowered (Program ins blk) ps as outs' sts)
   where

@@ -9,31 +9,63 @@
 --
 -- One byte array holds a header word, then the elements:
 --
--- * word 0, the header: the element kind in the low two bits, the length
---   in elements above them;
--- * for Floats, Ints and Nats, element @i@ is word @1 + i@ (a Float as its
---   IEEE bits);
+-- * word 0, the header: the element kind in the low two bits, the width
+--   an element is stored in in the next two ('Width': 64 bits, or fewer),
+--   the length in elements above them;
+-- * for Floats, Ints and Nats stored in 64 bits, element @i@ is word
+--   @1 + i@ (a Float as its IEEE bits);
+-- * for those stored in 32, 16 or 8 bits (storage-design.md, beside this
+--   file), element @i@ is the @i@th unit of that width after the header,
+--   in the machine's byte order: an Int or a Nat its low bits, a Float
+--   rounded to an IEEE float of that width. The array has no bytes after
+--   its last element;
 -- * for Bits, element @i@ is bit @i mod 64@ of word @1 + i / 64@. The bits
 --   of the last word past the length are always zero, so whole words can
 --   be counted and compared.
+--
+-- What an element is to a program doesn't depend on its width: a read
+-- widens it to the 64-bit value ('getElem'), a write narrows the value
+-- ('putElem'). 'readWord' and 'writeWord' are for arrays known to be
+-- stored in 64 bits ('wide').
 --
 -- Keeping the kind and length inside the array makes the value one
 -- pointer, as for the other byte arrays, and lets C code find everything
 -- from the array's address.
 module Unison.Runtime.PrimArray
   ( Kind (..),
+    Width (..),
+    widthBits,
+    widthBytes,
+    widthOfBits,
+    validWidth,
     MPrimArr (..),
     PrimArr (..),
     kindCode,
     kindFromCode,
     sizeInWords,
     new,
+    newOf,
     newUninit,
+    newUninitOf,
     newPinnedUninit,
     kind,
     size,
+    width,
+    wide,
+    tag,
     ikind,
     isize,
+    iwidth,
+    getElem,
+    putElem,
+    igetElem,
+    narrow,
+    widen,
+    convert,
+    fromBytesLE,
+    toBytesLE,
+    halfFromDouble,
+    doubleFromHalf,
     readWord,
     writeWord,
     readBit,
@@ -49,8 +81,6 @@ module Unison.Runtime.PrimArray
     retag,
     fromWordBytes,
     toWordBytes,
-    elemsWords,
-    fromWords,
     sameMPrimArr,
     ArrList (..),
     arrList,
@@ -65,7 +95,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Unsafe qualified as BS
 import Data.Primitive.ByteArray
-import Data.Word (Word64, Word8, byteSwap64)
+import Data.Int (Int16, Int32, Int8)
+import Data.Word (Word16, Word32, Word64, Word8, byteSwap16, byteSwap32, byteSwap64)
+import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, float2Double)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (pokeByteOff)
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
@@ -105,6 +137,29 @@ kindCode = fromIntegral . fromEnum
 kindFromCode :: Word64 -> Kind
 kindFromCode w = toEnum (fromIntegral (w .&. 3))
 
+-- | How many bits an element is stored in. Bits arrays are W64 (their
+-- words are).
+data Width = W64 | W32 | W16 | W8
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+widthBits :: Width -> Int
+widthBits = \case W64 -> 64; W32 -> 32; W16 -> 16; W8 -> 8
+
+widthBytes :: Width -> Int
+widthBytes w = widthBits w `shiftR` 3
+
+widthOfBits :: Word64 -> Maybe Width
+widthOfBits = \case 64 -> Just W64; 32 -> Just W32; 16 -> Just W16; 8 -> Just W8; _ -> Nothing
+
+-- | The widths a kind's elements can be stored in.
+validWidth :: Kind -> Width -> Bool
+validWidth Bits w = w == W64
+validWidth Floats w = w /= W8
+validWidth _ _ = True
+
+widthFromHeader :: Word64 -> Width
+widthFromHeader h = toEnum (fromIntegral ((h `shiftR` 2) .&. 3))
+
 -- | A mutable packed array. A newtype, so that its foreign wrapper is told
 -- apart from a plain @MutableByteArray@.
 newtype MPrimArr = MPrimArr (MutableByteArray RealWorld)
@@ -115,43 +170,56 @@ newtype PrimArr = PrimArr ByteArray
 sameMPrimArr :: MPrimArr -> MPrimArr -> Bool
 sameMPrimArr (MPrimArr a) (MPrimArr b) = sameMutableByteArray a b
 
--- | Words of data (not counting the header) for @n@ elements of a kind.
+-- | Words of data (not counting the header) for @n@ elements of a kind
+-- stored in 64 bits.
 sizeInWords :: Kind -> Int -> Int
 sizeInWords Bits n = (n + 63) `shiftR` 6
 sizeInWords _ n = n
 
-header :: Kind -> Int -> Word64
-header k n = (fromIntegral n `shiftL` 2) .|. kindCode k
+-- | Bytes of data (not counting the header) for @n@ elements.
+dataBytes :: Kind -> Width -> Int -> Int
+dataBytes Bits _ n = 8 * ((n + 63) `shiftR` 6)
+dataBytes _ w n = n * widthBytes w
 
--- | A zero-filled array (false for Bits).
+header :: Kind -> Width -> Int -> Word64
+header k w n = (fromIntegral n `shiftL` 4) .|. (fromIntegral (fromEnum w) `shiftL` 2) .|. kindCode k
+
+-- | A zero-filled array (false for Bits), its elements stored in 64 bits.
 new :: Kind -> Int -> IO MPrimArr
-new k n = do
-  let bytes = 8 * (1 + sizeInWords k n)
-  arr <- newByteArray bytes
-  setByteArray arr 0 (1 + sizeInWords k n) (0 :: Word64)
-  writeByteArray arr 0 (header k n)
+new k = newOf k W64
+
+-- | A zero-filled array of elements stored in the width.
+newOf :: Kind -> Width -> Int -> IO MPrimArr
+newOf k w n = do
+  let bytes = dataBytes k w n
+  arr <- newByteArray (8 + bytes)
+  setByteArray arr 8 bytes (0 :: Word8)
+  writeByteArray arr 0 (header k w n)
   pure (MPrimArr arr)
 
 -- | An array whose elements are not set: scratch that is written before
 -- it is read.
 newUninit :: Kind -> Int -> IO MPrimArr
-newUninit k n = do
-  arr <- newByteArray (8 * (1 + sizeInWords k n))
-  writeByteArray arr 0 (header k n)
+newUninit k = newUninitOf k W64
+
+newUninitOf :: Kind -> Width -> Int -> IO MPrimArr
+newUninitOf k w n = do
+  arr <- newByteArray (8 + dataBytes k w n)
+  writeByteArray arr 0 (header k w n)
   pure (MPrimArr arr)
 
--- | An array of words (Floats, Ints or Nats) as another of those kinds,
--- in place: for scratch that nothing else holds.
+-- | An array of words (Floats, Ints or Nats stored in 64 bits) as another
+-- of those kinds, in place: for scratch that nothing else holds.
 retag :: Kind -> MPrimArr -> IO ()
 retag k a@(MPrimArr arr) = do
   n <- size a
-  writeByteArray arr 0 (header k n)
+  writeByteArray arr 0 (header k W64 n)
 
 -- | 'newUninit', pinned: its address doesn't change, so code can keep it.
 newPinnedUninit :: Kind -> Int -> IO MPrimArr
 newPinnedUninit k n = do
   arr <- newPinnedByteArray (8 * (1 + sizeInWords k n))
-  writeByteArray arr 0 (header k n)
+  writeByteArray arr 0 (header k W64 n)
   pure (MPrimArr arr)
 
 hdr :: MPrimArr -> IO Word64
@@ -162,15 +230,140 @@ kind :: MPrimArr -> IO Kind
 kind a = kindFromCode <$> hdr a
 
 size :: MPrimArr -> IO Int
-size a = fromIntegral . (`shiftR` 2) <$> hdr a
+size a = fromIntegral . (`shiftR` 4) <$> hdr a
+
+width :: MPrimArr -> IO Width
+width a = widthFromHeader <$> hdr a
+
+-- | Whether the elements are stored in 64 bits (as a Bits array's words
+-- are): what the kernels and compiled loops over words need.
+wide :: MPrimArr -> IO Bool
+wide a = (\h -> h .&. 12 == 0) <$> hdr a
+{-# INLINE wide #-}
+
+-- | The kind and the width as one number below 16: what code compiled
+-- for an array depends on.
+tag :: MPrimArr -> IO Int
+tag a = (\h -> fromIntegral (h .&. 15)) <$> hdr a
 
 ikind :: PrimArr -> Kind
 ikind (PrimArr arr) = kindFromCode (indexByteArray arr 0)
 
 isize :: PrimArr -> Int
-isize (PrimArr arr) = fromIntegral (indexByteArray arr 0 `shiftR` 2 :: Word64)
+isize (PrimArr arr) = fromIntegral (indexByteArray arr 0 `shiftR` 4 :: Word64)
 
--- | Element @i@ of a Floats, Ints or Nats array, unchecked.
+iwidth :: PrimArr -> Width
+iwidth (PrimArr arr) = widthFromHeader (indexByteArray arr 0)
+
+-- | What is stored for a value's word in a width: the low bits of an Int
+-- or a Nat; a Float rounded to the nearest float of the width, once
+-- (ties to even; a NaN stays one).
+narrow :: Kind -> Width -> Word64 -> Word64
+narrow _ W64 w = w
+narrow Floats W32 w = fromIntegral (castFloatToWord32 (double2Float (castWord64ToDouble w)))
+narrow Floats _ w = fromIntegral (halfFromDouble w)
+narrow _ W32 w = w .&. 0xffffffff
+narrow _ W16 w = w .&. 0xffff
+narrow _ W8 w = w .&. 0xff
+{-# INLINE narrow #-}
+
+-- | The value's word for what is stored: a Nat's bits extended with
+-- zeros, an Int's with its sign, a Float widened (exactly).
+widen :: Kind -> Width -> Word64 -> Word64
+widen _ W64 w = w
+widen Floats W32 w = castDoubleToWord64 (float2Double (castWord32ToFloat (fromIntegral w)))
+widen Floats _ w = doubleFromHalf (fromIntegral w)
+widen Ints W32 w = fromIntegral (fromIntegral w :: Int32)
+widen Ints W16 w = fromIntegral (fromIntegral w :: Int16)
+widen Ints W8 w = fromIntegral (fromIntegral w :: Int8)
+widen _ _ w = w
+{-# INLINE widen #-}
+
+-- | A Float's bits as the nearest IEEE binary16 (ties to even), rounded
+-- once: by way of a 32-bit float some values round twice, to another
+-- answer. Too large is an infinity, a NaN a quiet NaN with the top of
+-- its payload.
+halfFromDouble :: Word64 -> Word16
+halfFromDouble w
+  | e == 0x7ff = sign .|. (if m == 0 then 0x7c00 else 0x7e00 .|. fromIntegral (m `shiftR` 42))
+  | e == 0 = sign -- below 2^-1022: zero
+  | he >= 31 = sign .|. 0x7c00
+  | he >= 1 = sign .|. fromIntegral ((fromIntegral he `shiftL` 10 .|. (m `shiftR` 42)) + up 42 m)
+  | sh >= 64 = sign
+  | otherwise = sign .|. fromIntegral ((sig `shiftR` sh) + up sh sig)
+  where
+    sign = fromIntegral (w `shiftR` 48) .&. 0x8000 :: Word16
+    e = fromIntegral ((w `shiftR` 52) .&. 0x7ff) :: Int
+    m = w .&. 0x000fffffffffffff
+    sig = m .|. 0x0010000000000000
+    -- the binary16 exponent field, were the value normal there
+    he = e - 1023 + 15
+    -- a subnormal: so many bits of the significand are below its last
+    sh = 43 - he
+    -- 1 if the bits of x below position s round the rest up
+    up s x =
+      let rest = x .&. ((1 `shiftL` s) - 1)
+          half = 1 `shiftL` (s - 1) :: Word64
+       in if rest > half || (rest == half && testBit x s) then 1 else 0 :: Word64
+
+-- | The Float (its bits) an IEEE binary16 is, exactly; a NaN is quiet.
+doubleFromHalf :: Word16 -> Word64
+doubleFromHalf h
+  | e == 31 = sign .|. 0x7ff0000000000000 .|. (if m == 0 then 0 else 0x0008000000000000 .|. (m `shiftL` 42))
+  | e == 0 = sign .|. castDoubleToWord64 (fromIntegral m * 5.9604644775390625e-8) -- m * 2^-24
+  | otherwise = sign .|. (fromIntegral (e - 15 + 1023) `shiftL` 52) .|. (m `shiftL` 42)
+  where
+    sign = fromIntegral (h .&. 0x8000) `shiftL` 48 :: Word64
+    e = fromIntegral ((h `shiftR` 10) .&. 31) :: Int
+    m = fromIntegral (h .&. 0x3ff) :: Word64
+
+-- | Element @i@ as its value's word, unchecked, whatever it is stored
+-- in: the bits of a Float, Int or Nat, 0 or 1 for a Boolean.
+getElem :: MPrimArr -> Int -> IO Word64
+getElem a@(MPrimArr arr) i = do
+  h <- hdr a
+  case h .&. 15 of
+    0 -> readByteArray arr (1 + i)
+    1 -> readByteArray arr (1 + i)
+    2 -> readByteArray arr (1 + i)
+    3 -> (\b -> if b then 1 else 0) <$> readBit a i
+    t -> do
+      let k = kindFromCode t
+      case widthFromHeader t of
+        W32 -> widen k W32 . fromIntegral <$> (readByteArray arr (2 + i) :: IO Word32)
+        W16 -> widen k W16 . fromIntegral <$> (readByteArray arr (4 + i) :: IO Word16)
+        _ -> widen k W8 . fromIntegral <$> (readByteArray arr (8 + i) :: IO Word8)
+{-# INLINE getElem #-}
+
+-- | Sets element @i@ from its value's word, narrowed to what the array
+-- stores; unchecked.
+putElem :: MPrimArr -> Int -> Word64 -> IO ()
+putElem a@(MPrimArr arr) i w = do
+  h <- hdr a
+  case h .&. 15 of
+    0 -> writeByteArray arr (1 + i) w
+    1 -> writeByteArray arr (1 + i) w
+    2 -> writeByteArray arr (1 + i) w
+    3 -> writeBit a i (w /= 0)
+    t -> do
+      let k = kindFromCode t
+      case widthFromHeader t of
+        W32 -> writeByteArray arr (2 + i) (fromIntegral (narrow k W32 w) :: Word32)
+        W16 -> writeByteArray arr (4 + i) (fromIntegral (narrow k W16 w) :: Word16)
+        _ -> writeByteArray arr (8 + i) (fromIntegral (narrow k W8 w) :: Word8)
+{-# INLINE putElem #-}
+
+-- | 'getElem' of an immutable array.
+igetElem :: PrimArr -> Int -> Word64
+igetElem a@(PrimArr arr) i = case (ikind a, iwidth a) of
+  (Bits, _) -> if testBit (indexByteArray arr (1 + (i `shiftR` 6)) :: Word64) (i .&. 63) then 1 else 0
+  (_, W64) -> indexByteArray arr (1 + i)
+  (k, W32) -> widen k W32 (fromIntegral (indexByteArray arr (2 + i) :: Word32))
+  (k, W16) -> widen k W16 (fromIntegral (indexByteArray arr (4 + i) :: Word16))
+  (k, W8) -> widen k W8 (fromIntegral (indexByteArray arr (8 + i) :: Word8))
+
+-- | Element @i@ of a Floats, Ints or Nats array stored in 64 bits,
+-- unchecked.
 readWord :: MPrimArr -> Int -> IO Word64
 readWord (MPrimArr arr) i = readByteArray arr (1 + i)
 {-# INLINE readWord #-}
@@ -194,11 +387,18 @@ writeBit (MPrimArr arr) i b = do
 {-# INLINE writeBit #-}
 
 -- | @copy dst dOff src sOff len@, unchecked; the ranges may overlap, as
--- for @memmove@. Both arrays have the same kind.
+-- for @memmove@. Both arrays have the same kind. Between arrays stored
+-- in different widths each element is converted as a write of it would.
 copy :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO ()
 copy dst@(MPrimArr d) dOff src@(MPrimArr s) sOff len = do
   k <- kind dst
+  dw <- width dst
+  sw <- width src
   case k of
+    _ | dw /= sw -> forM_ [0 .. len - 1] \i -> getElem src (sOff + i) >>= putElem dst (dOff + i)
+    _ | dw /= W64 ->
+        let b = widthBytes dw
+         in copyMutableByteArray d (8 + b * dOff) s (8 + b * sOff) (b * len)
     Bits
       -- whole words when both offsets are on word boundaries
       | dOff .&. 63 == 0 && sOff .&. 63 == 0 && len .&. 63 == 0 ->
@@ -211,7 +411,8 @@ copy dst@(MPrimArr d) dOff src@(MPrimArr s) sOff len = do
            in go 0
     _ -> copyMutableByteArray d (8 * (1 + dOff)) s (8 * (1 + sOff)) (8 * len)
 
--- | @fill dst dOff len w@, unchecked. For Bits, @w@ is 0 or 1.
+-- | @fill dst dOff len w@, unchecked: @w@ is the value's word (0 or 1
+-- for Bits), narrowed to what the array stores.
 fill :: MPrimArr -> Int -> Int -> Word64 -> IO ()
 fill dst@(MPrimArr d) dOff len w = do
   k <- kind dst
@@ -220,7 +421,12 @@ fill dst@(MPrimArr d) dOff len w = do
       let b = w /= 0
           go i = when (i < len) $ writeBit dst (dOff + i) b >> go (i + 1)
        in go 0
-    _ -> setByteArray d (1 + dOff) len w
+    _ ->
+      width dst >>= \case
+        W64 -> setByteArray d (1 + dOff) len w
+        W32 -> setByteArray d (2 + dOff) len (fromIntegral (narrow k W32 w) :: Word32)
+        W16 -> setByteArray d (4 + dOff) len (fromIntegral (narrow k W16 w) :: Word16)
+        W8 -> setByteArray d (8 + dOff) len (fromIntegral (narrow k W8 w) :: Word8)
 
 -- | How many bits are true in @mOff .. mOff + len - 1@, unchecked.
 countBits :: MPrimArr -> Int -> Int -> IO Int
@@ -263,14 +469,62 @@ unsafeFreeze (MPrimArr arr) = PrimArr <$> unsafeFreezeByteArray arr
 unsafeThaw :: PrimArr -> IO MPrimArr
 unsafeThaw (PrimArr arr) = MPrimArr <$> unsafeThawByteArray arr
 
--- | The words of an array of Floats, Ints or Nats as an array of another
--- of those kinds: a copy, since the kind is in the array's header.
+-- | The elements' words (a Float's IEEE bits, an Int's two's complement)
+-- as an array of another of Floats, Ints and Nats, stored in 64 bits: a
+-- copy, since the kind is in the array's header.
 recast :: Kind -> PrimArr -> IO PrimArr
 recast k a@(PrimArr arr) = do
   let n = isize a
   m@(MPrimArr out) <- newUninit k n
-  copyByteArray out 8 arr 8 (8 * n)
+  if iwidth a == W64
+    then copyByteArray out 8 arr 8 (8 * n)
+    else forM_ [0 .. n - 1] \i -> writeByteArray out (1 + i) (igetElem a i)
   unsafeFreeze m
+
+-- | The same elements stored in another width, each as a write of it
+-- would store it.
+convert :: Width -> PrimArr -> IO PrimArr
+convert w a
+  | iwidth a == w = pure a
+  | otherwise = do
+      let n = isize a
+      m <- newUninitOf (ikind a) w n
+      forM_ [0 .. n - 1] \i -> putElem m i (igetElem a i)
+      unsafeFreeze m
+
+-- | An array of a width from its elements' bytes, the least significant
+-- first whatever the machine; Nothing for a length that isn't a multiple
+-- of the width.
+fromBytesLE :: Kind -> Width -> ByteArray -> IO (Maybe PrimArr)
+fromBytesLE k w bs
+  | len `mod` b /= 0 = pure Nothing
+  | otherwise = do
+      let n = len `div` b
+      m@(MPrimArr out) <- newUninitOf k w n
+      copyByteArray out 8 bs 0 len
+      when (targetByteOrder == BigEndian) $ swapElems out w (8 `div` b) n
+      Just <$> unsafeFreeze m
+  where
+    len = sizeofByteArray bs
+    b = widthBytes w
+
+-- | The elements' bytes as they are stored, the least significant first
+-- whatever the machine (a Bits array's are its words').
+toBytesLE :: PrimArr -> IO ByteArray
+toBytesLE a@(PrimArr arr) = do
+  let len = sizeofByteArray arr - 8
+  out <- newByteArray len
+  copyByteArray out 0 arr 8 len
+  when (targetByteOrder == BigEndian) $ swapElems out (iwidth a) 0 (len `div` widthBytes (iwidth a))
+  unsafeFreezeByteArray out
+
+-- @n@ elements of a width, from the @at@th, in the other byte order
+swapElems :: MutableByteArray RealWorld -> Width -> Int -> Int -> IO ()
+swapElems out w at n = case w of
+  W64 -> forM_ [at .. at + n - 1] \i -> readByteArray out i >>= writeByteArray out i . byteSwap64
+  W32 -> forM_ [at .. at + n - 1] \i -> readByteArray out i >>= writeByteArray out i . byteSwap32
+  W16 -> forM_ [at .. at + n - 1] \i -> readByteArray out i >>= writeByteArray out i . byteSwap16
+  W8 -> pure ()
 
 -- | Nats from bytes, 8 to each, the most significant first (big-endian)
 -- or last; Nothing for a length that isn't a multiple of 8.
@@ -288,27 +542,10 @@ fromWordBytes big bs
 -- | The bytes of Nats, 8 to each, the most significant first (big-endian)
 -- or last.
 toWordBytes :: Bool -> PrimArr -> IO BS.ByteString
-toWordBytes big a@(PrimArr arr) = do
+toWordBytes big a = do
   let n = isize a
       swap = big /= (targetByteOrder == BigEndian)
   BSI.create (8 * n) \p ->
     forM_ [0 .. n - 1] \i ->
-      let w = indexByteArray arr (1 + i) :: Word64
+      let w = igetElem a i
        in pokeByteOff p (8 * i) (if swap then byteSwap64 w else w)
-
--- | The data words of an immutable array, for serialization and hashing:
--- @size@ words for Floats, Ints and Nats, @ceil(size / 64)@ for Bits.
-elemsWords :: PrimArr -> [Word64]
-elemsWords a@(PrimArr arr) =
-  [indexByteArray arr (1 + i) | i <- [0 .. sizeInWords (ikind a) (isize a) - 1]]
-
--- | The inverse of 'elemsWords'. Padding bits of a Bits array are cleared.
-fromWords :: Kind -> Int -> [Word64] -> IO PrimArr
-fromWords k n ws = do
-  m@(MPrimArr arr) <- new k n
-  let nw = sizeInWords k n
-  sequence_ [writeByteArray arr (1 + i) w | (i, w) <- zip [0 .. nw - 1] ws]
-  when (k == Bits && n .&. 63 /= 0) $ do
-    w <- readByteArray arr nw :: IO Word64
-    writeByteArray arr nw (w .&. ((1 `shiftL` (n .&. 63)) - 1))
-  unsafeFreeze m

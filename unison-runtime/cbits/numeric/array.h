@@ -1,0 +1,106 @@
+// A packed array's header and its elements, whatever width they are stored
+// in (Unison.Runtime.PrimArray, which this follows; storage-design.md
+// beside it). An array is its header word, then its elements:
+//
+//   header = length << 4 | width << 2 | kind
+//   kind:  0 Floats, 1 Ints, 2 Nats, 3 Bits
+//   width: 0 64 bits, 1 32 bits, 2 16 bits, 3 8 bits (Bits: 0, its words)
+//
+// A read widens an element to its value's word (a Nat with zeros, an Int
+// with its sign, a Float exactly); a write narrows the word (the low bits
+// of an Int or a Nat, a Float rounded once to the nearest of the width,
+// ties to even).
+
+#ifndef UNISON_NUMERIC_ARRAY_H
+#define UNISON_NUMERIC_ARRAY_H
+
+#include <stdint.h>
+#include <string.h>
+
+#define PARR_SIZE(h) ((uint64_t)(h) >> 4)
+#define PARR_KIND(h) ((int)((h) & 3))
+#define PARR_TAG(h) ((int)((h) & 15))
+// Floats, Ints or Nats stored in 64 bits: element i is word 1 + i
+#define PARR_WORDS(h) (((h) & 15) < 3)
+#define PARR_BITS(h) (((h) & 15) == 3)
+
+// A Float's bits as the nearest IEEE binary16, rounded once (by way of a
+// 32-bit float some values round twice, to another answer). Too large is
+// an infinity; a NaN is a quiet NaN with the top of its payload.
+static inline uint16_t arr_half_of_double(uint64_t w) {
+  uint16_t sign = (uint16_t)((w >> 48) & 0x8000);
+  int e = (int)((w >> 52) & 0x7ff);
+  uint64_t m = w & 0x000fffffffffffffull;
+  if (e == 0x7ff) return (uint16_t)(sign | (m == 0 ? 0x7c00 : (0x7e00 | (m >> 42))));
+  if (e == 0) return sign; // below 2^-1022: zero
+  int he = e - 1023 + 15; // the binary16 exponent field, were the value normal there
+  if (he >= 31) return (uint16_t)(sign | 0x7c00);
+  uint64_t x;
+  int s;
+  uint64_t top;
+  if (he >= 1) {
+    x = m, s = 42, top = (uint64_t)he << 10 | (m >> 42);
+  } else {
+    // a subnormal: so many bits of the significand are below its last
+    s = 43 - he;
+    if (s >= 64) return sign;
+    x = m | 0x0010000000000000ull, top = x >> s;
+  }
+  uint64_t rest = x & ((1ull << s) - 1), half = 1ull << (s - 1);
+  if (rest > half || (rest == half && ((x >> s) & 1))) top++;
+  return (uint16_t)(sign | top);
+}
+
+// The Float (its bits) an IEEE binary16 is, exactly; a NaN is quiet.
+static inline uint64_t arr_double_of_half(uint16_t h) {
+  uint64_t sign = (uint64_t)(h & 0x8000) << 48;
+  int e = (h >> 10) & 31;
+  uint64_t m = h & 0x3ff;
+  if (e == 31) return sign | 0x7ff0000000000000ull | (m == 0 ? 0 : (0x0008000000000000ull | (m << 42)));
+  if (e == 0) {
+    double d = (double)m * 0x1p-24;
+    uint64_t w;
+    memcpy(&w, &d, 8);
+    return sign | w;
+  }
+  return sign | ((uint64_t)(e - 15 + 1023) << 52) | (m << 42);
+}
+
+// element j of the array at a (its header word), as its value's word
+static inline uint64_t arr_get(const uint64_t *a, uint64_t j) {
+  const uint8_t *p = (const uint8_t *)(a + 1);
+  switch (a[0] & 15) {
+  case 0: case 1: case 2: return a[1 + j];
+  case 3: return (a[1 + (j >> 6)] >> (j & 63)) & 1;
+  case 4: { float f; double d; uint64_t w; memcpy(&f, p + 4 * j, 4); d = (double)f; memcpy(&w, &d, 8); return w; }
+  case 5: { int32_t v; memcpy(&v, p + 4 * j, 4); return (uint64_t)(int64_t)v; }
+  case 6: { uint32_t v; memcpy(&v, p + 4 * j, 4); return v; }
+  case 8: { uint16_t v; memcpy(&v, p + 2 * j, 2); return arr_double_of_half(v); }
+  case 9: { int16_t v; memcpy(&v, p + 2 * j, 2); return (uint64_t)(int64_t)v; }
+  case 10: { uint16_t v; memcpy(&v, p + 2 * j, 2); return v; }
+  case 13: return (uint64_t)(int64_t)(int8_t)p[j];
+  case 14: return p[j];
+  default: return 0;
+  }
+}
+
+// sets element j from its value's word
+static inline void arr_put(uint64_t *a, uint64_t j, uint64_t w) {
+  uint8_t *p = (uint8_t *)(a + 1);
+  switch (a[0] & 15) {
+  case 0: case 1: case 2: a[1 + j] = w; return;
+  case 3: {
+    uint64_t m = 1ull << (j & 63);
+    if (w) a[1 + (j >> 6)] |= m; else a[1 + (j >> 6)] &= ~m;
+    return;
+  }
+  case 4: { double d; float f; memcpy(&d, &w, 8); f = (float)d; memcpy(p + 4 * j, &f, 4); return; }
+  case 5: case 6: { uint32_t v = (uint32_t)w; memcpy(p + 4 * j, &v, 4); return; }
+  case 8: { uint16_t v = arr_half_of_double(w); memcpy(p + 2 * j, &v, 2); return; }
+  case 9: case 10: { uint16_t v = (uint16_t)w; memcpy(p + 2 * j, &v, 2); return; }
+  case 13: case 14: p[j] = (uint8_t)w; return;
+  default: return;
+  }
+}
+
+#endif

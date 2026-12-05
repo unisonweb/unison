@@ -87,6 +87,8 @@ void *unison_jit_barray_contents(UnisonJitCtx *ctx, void *x);
 void *unison_jit_wrap_ptr(UnisonJitCtx *ctx, int64_t addr);
 void *unison_jit_parray_new(UnisonJitCtx *ctx, int64_t n, int64_t has_init, int64_t u, void *b);
 int64_t unison_jit_parray_copy(void *dst, int64_t doff, void *src, int64_t soff, int64_t l, int64_t kind);
+int64_t unison_jit_f16_widen(int64_t h);
+int64_t unison_jit_f16_narrow(int64_t w);
 void *unison_jit_parray_freeze(UnisonJitCtx *ctx, void *x, int64_t off, int64_t len, int64_t in_place);
 void *unison_jit_ref_new(UnisonJitCtx *ctx, int64_t u, void *b);
 void *unison_jit_ref_read_for_cas(UnisonJitCtx *ctx, void *ref);

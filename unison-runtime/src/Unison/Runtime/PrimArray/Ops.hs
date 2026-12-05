@@ -108,7 +108,21 @@ matrixMultiply name (c@(P.MPrimArr (MutableByteArray c#)), co) (a@(P.MPrimArr (M
   slice name bs
   disjoint name cs as
   disjoint name cs bs
-  lift (c_matmul c# (fromIntegral co) a# (fromIntegral ao) b# (fromIntegral bo) (fromIntegral m) (fromIntegral k) (fromIntegral n) 1)
+  plain <- lift (allWords [c, a, b])
+  lift $
+    if plain
+      then c_matmul c# (fromIntegral co) a# (fromIntegral ao) b# (fromIntegral bo) (fromIntegral m) (fromIntegral k) (fromIntegral n) 1
+      else do
+        -- (an array stored in fewer bits: the product of the widened
+        -- matrices, each element then stored as a write would)
+        let widened x xo len = do
+              t <- P.newUninit Floats (fromIntegral len)
+              t <$ forM_ (upTo len) \i -> P.getElem x (fromIntegral (xo + i)) >>= P.writeWord t (fromIntegral i)
+        P.MPrimArr (MutableByteArray wa#) <- widened a ao (m * k)
+        P.MPrimArr (MutableByteArray wb#) <- widened b bo (k * n)
+        wc@(P.MPrimArr (MutableByteArray wc#)) <- P.new Floats (fromIntegral (m * n))
+        c_matmul wc# 0 wa# 0 wb# 0 (fromIntegral m) (fromIntegral k) (fromIntegral n) 1
+        forM_ (upTo (m * n)) \i -> P.readWord wc (fromIntegral i) >>= P.putElem c (fromIntegral (co + i))
 
 foreign import ccall unsafe "unison_numeric_matmul"
   c_matmul :: MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Int64 -> Int64 -> Int64 -> IO ()
@@ -116,27 +130,34 @@ foreign import ccall unsafe "unison_numeric_matmul"
 -- every index[iOff + i] < bound, for i < len
 indicesBelow :: Text -> MPrimArr -> Word64 -> Word64 -> Word64 -> Check ()
 indicesBelow name ix@(P.MPrimArr (MutableByteArray a)) io n bound = do
-  r <- lift (c_first_index_at_least a (fromIntegral io) (fromIntegral n) bound)
-  when (r >= 0) do
-    j <- lift (P.readWord ix (fromIntegral io + fromIntegral r))
-    outOfBounds name j
+  plain <- lift (P.wide ix)
+  if plain
+    then do
+      r <- lift (c_first_index_at_least a (fromIntegral io) (fromIntegral n) bound)
+      when (r >= 0) do
+        j <- lift (P.readWord ix (fromIntegral io + fromIntegral r))
+        outOfBounds name j
+    else forM_ (upTo n) \i -> do
+      j <- lift (P.getElem ix (fromIntegral (io + i)))
+      when (j >= bound) $ outOfBounds name j
 
 foreign import ccall unsafe "unison_numeric_first_index_at_least"
   c_first_index_at_least :: MutableByteArray# RealWorld -> Int64 -> Int64 -> Word64 -> IO Int64
 
 -- | An element as a word: its bits for Floats, Ints and Nats, 0 or 1 for
--- Bits.
+-- Bits; whatever width it is stored in.
 getElem :: MPrimArr -> Int -> IO Word64
-getElem a i =
-  P.kind a >>= \case
-    Bits -> (\b -> if b then 1 else 0) <$> P.readBit a i
-    _ -> P.readWord a i
+getElem = P.getElem
 
 putElem :: MPrimArr -> Int -> Word64 -> IO ()
-putElem a i w =
-  P.kind a >>= \case
-    Bits -> P.writeBit a i (w /= 0)
-    _ -> P.writeWord a i w
+putElem = P.putElem
+
+-- | Whether every one of the arrays holds words: Floats, Ints or Nats
+-- stored in 64 bits, which is what the C kernels work on. The others
+-- (Bits, and elements stored in fewer bits) take the definitions here,
+-- element at a time.
+allWords :: [MPrimArr] -> IO Bool
+allWords as = and <$> mapM (\a -> (&&) <$> ((/= Bits) <$> P.kind a) <*> P.wide a) as
 
 -- compress dst dOff mask mOff src sOff len: the count written
 compress :: Text -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check Word64
@@ -144,9 +165,9 @@ compress name dst d m mo src s n = do
   mapM_ (slice name) [(dst, d, n), (m, mo, n), (src, s, n)]
   disjoint name (dst, d, n) (m, mo, n)
   exactOrDisjoint name (dst, d, n) (src, s, n)
-  k <- lift (P.kind src)
+  plain <- lift (allWords [dst, src])
   lift $
-    if k /= Bits
+    if plain
       then fromIntegral <$> c_compress (arr dst) (i64 d) (arr m) (i64 mo) (arr src) (i64 s) (i64 n)
       else go 0 0
   where
@@ -179,12 +200,12 @@ gatherOr name def dst d src s sl ix io n = do
 -- word elements
 gatherWith :: Word64 -> MPrimArr -> Word64 -> MPrimArr -> Word64 -> Word64 -> MPrimArr -> Word64 -> Word64 -> Check ()
 gatherWith def dst d src s sl ix io n = do
-  k <- lift (P.kind src)
+  plain <- lift (allWords [dst, src, ix])
   lift $
-    if k /= Bits
+    if plain
       then c_gather (arr dst) (i64 d) (arr src) (i64 s) sl def (arr ix) (i64 io) (i64 n)
       else forM_ (upTo n) \i -> do
-        j <- P.readWord ix (fromIntegral (io + i))
+        j <- P.getElem ix (fromIntegral (io + i))
         w <- if j < sl then getElem src (fromIntegral (s + j)) else pure def
         putElem dst (fromIntegral (d + i)) w
 
@@ -207,7 +228,7 @@ bitsIndices name dst d m mo n = do
       | otherwise = do
           b <- P.readBit m (fromIntegral (mo + i))
           if b
-            then P.writeWord dst (fromIntegral (d + k)) i >> go (i + 1) (k + 1)
+            then P.putElem dst (fromIntegral (d + k)) i >> go (i + 1) (k + 1)
             else go (i + 1) k
 
 -- Nats.range dst dOff start step len
@@ -215,7 +236,7 @@ natsRange :: Text -> MPrimArr -> Word64 -> Word64 -> Word64 -> Word64 -> Check (
 natsRange name dst d start step n = do
   slice name (dst, d, n)
   lift $ forM_ (upTo n) \i ->
-    P.writeWord dst (fromIntegral (d + i)) (start + i * step)
+    P.putElem dst (fromIntegral (d + i)) (start + i * step)
 
 -- | The sorting family, the same for every element type.
 data SortOp
@@ -270,7 +291,8 @@ sortOpWith fast name op args = case (op, args) of
         slice name (src, s, n)
         exactOrDisjoint name (dst, d, n) (src, s, n)
         k <- lift (P.kind src)
-        if fast && k /= Bits
+        plain <- lift (allWords [dst, src])
+        if fast && plain
           then
             cSort name dst d src s n k (op `elem` [SortDescending, SortDescendingIndices]) (op `elem` [SortIndices, SortDescendingIndices]) n
           else do
@@ -287,7 +309,8 @@ sortOpWith fast name op args = case (op, args) of
         slice name (src, s, n)
         when (n == 0) $ outOfBounds name s
         k <- lift (P.kind src)
-        if fast && k /= Bits
+        plain <- lift (allWords [src])
+        if fast && plain
           then lift $ fromIntegral <$> c_extreme_index (arr src) (i64 s) (i64 n) (kindCode k) (if op == MaxIndex then 1 else 0)
           else do
             xs <- lift (elems src s n)
@@ -299,7 +322,8 @@ sortOpWith fast name op args = case (op, args) of
     disjoint name (dst, d, n) (sorted, s, sl)
     exactOrDisjoint name (dst, d, n) (qs, qo, n)
     k <- lift (P.kind sorted)
-    if fast && k /= Bits
+    plain <- lift (allWords [dst, sorted, qs])
+    if fast && plain
       then lift $ c_search (arr dst) (i64 d) (arr sorted) (i64 s) (i64 sl) (arr qs) (i64 qo) (i64 n) (kindCode k)
       else lift $ forM_ (upTo n) \i -> do
         q <- getElem qs (fromIntegral (qo + i))
@@ -320,7 +344,8 @@ sortOpWith fast name op args = case (op, args) of
         slice name (src, s, n)
         exactOrDisjoint name (dst, d, kk) (src, s, n)
         k <- lift (P.kind src)
-        if fast && k /= Bits
+        plain <- lift (allWords [dst, src])
+        if fast && plain
           then cSort name dst d src s n k (op == LargestIndices) True kk
           else do
             xs <- lift (elems src s n)

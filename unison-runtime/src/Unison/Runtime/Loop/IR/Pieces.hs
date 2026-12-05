@@ -24,7 +24,6 @@ import Data.Set qualified as Set
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Kernel (Item (..), TotalKind (..), kernelable, stage)
-import Unison.Runtime.PrimArray (Kind (..))
 
 type S = (Stmt V Block, [V])
 
@@ -34,7 +33,7 @@ pieces :: Program -> Program
 pieces (Program ins blk0) = Program ins (outer Map.empty blk0)
   where
     inputs = Set.fromList [v | (v, t) <- ins, t /= InWord]
-    wordArrays = Set.fromList [v | (v, InArray kd) <- ins, kd /= Bits]
+    wordArrays = Set.fromList [v | (v, t) <- ins, wordsInput t]
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       _ -> foldr (\v -> Map.insert v TWord) tys vs

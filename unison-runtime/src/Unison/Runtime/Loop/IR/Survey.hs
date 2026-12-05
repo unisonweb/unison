@@ -279,9 +279,11 @@ surveyIn pcap kcap scalarOf sinks = do
         Expand _ -> plain 2
         Index _ -> plain 3
         Read a _ -> do
-          kind <- P.kind a
+          -- (the kind and the width its elements are stored in: the
+          -- program made for the pipeline depends on both)
+          kind <- P.tag a
           i <- array a
-          (i, Nothing) <$ (ki 4 >> ki (fromEnum kind) >> ki i)
+          (i, Nothing) <$ (ki 4 >> ki kind >> ki i)
         Map f _ -> do
           ki 5
           fn f
@@ -301,9 +303,9 @@ surveyIn pcap kcap scalarOf sinks = do
         OrElse _ _ -> plain 14
         Somes _ -> plain 15
         Write dst off _ -> do
-          kind <- P.kind dst
+          kind <- P.tag dst
           i <- array dst
-          ki 16 >> ki (fromEnum kind) >> ki i
+          ki 16 >> ki kind >> ki i
           param off
           pure (i, Nothing)
         Scatter _ _ _ _ -> plain 17

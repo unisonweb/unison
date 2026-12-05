@@ -13,6 +13,7 @@
 #include "Rts.h"
 #include <stddef.h>
 #include "common.h"
+#include "array.h"
 
 #define BLOCK 1024
 
@@ -1273,8 +1274,8 @@ static int ir_stream_ok(irrun *R, irblock *pb, irblock *b, int64_t q, int64_t st
   for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1]) {
     if (st[0] != IR_LOADRUN) continue;
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    uint64_t size = a[0] >> 2, base;
-    if ((a[0] & 3) == 3) return 0;
+    uint64_t size = PARR_SIZE(a[0]), base;
+    if (!PARR_WORDS(a[0])) return 0;
     if (st[4] == 1) base = (uint64_t)st[5];
     else {
       int o = -1;
@@ -1650,24 +1651,25 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   }
   case IR_SIZE: {
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    ir_const(b, (int)st[2], a[0] >> 2);
+    ir_const(b, (int)st[2], PARR_SIZE(a[0]));
     return 1;
   }
   case IR_LOAD: {
     int dst = (int)st[2];
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    uint64_t size = a[0] >> 2;
-    int isbits = (a[0] & 3) == 3;
+    uint64_t size = PARR_SIZE(a[0]);
+    // (not words: Bits, or elements stored in fewer bits, each widened)
+    int other = !PARR_WORDS(a[0]);
     irw ix = ir_atom(b, st + 4);
     if (ix.k) {
-      ir_const(b, dst, ix.w < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)ix.w) : a[1 + ix.w]) : 0);
+      ir_const(b, dst, ix.w < size ? (other ? arr_get(a, ix.w) : a[1 + ix.w]) : 0);
       return 1;
     }
     uint64_t *d = ir_data(b, dst);
     // (a slot that isn't present can hold any index: out of bounds, 0)
     for (int64_t i = 0; i < T; i++) {
       uint64_t j = WAT(ix, i);
-      d[i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+      d[i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
     }
     b->isk[dst] = 0;
     return 1;
@@ -1677,13 +1679,14 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     // segment (the enclosing block has checked the run)
     int dst = (int)st[2];
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    uint64_t size = a[0] >> 2;
-    int isbits = (a[0] & 3) == 3;
+    uint64_t size = PARR_SIZE(a[0]);
+    // (not words: Bits, or elements stored in fewer bits, each widened)
+    int other = !PARR_WORDS(a[0]);
     irw base = ir_atom(b, st + 4);
     b->view[dst] = NULL;
     b->isk[dst] = 0;
     // one piece of a segment: the array's own memory stands for the slot
-    if (b->nseg == 1 && !isbits) {
+    if (b->nseg == 1 && !other) {
       uint64_t from = WAT(base, 0) + (uint64_t)b->segstart[0];
       if (from <= size && (uint64_t)T <= size - from) {
         b->view[dst] = (uint8_t *)(a + from);
@@ -1696,11 +1699,11 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int s = 0; s < b->nseg; s++) {
       int64_t n = b->segcount[s];
       uint64_t from = WAT(base, t) + (uint64_t)b->segstart[s];
-      if (!isbits && from <= size && (uint64_t)n <= size - from) memcpy(d + t, a + 1 + from, (size_t)n * 8);
+      if (!other && from <= size && (uint64_t)n <= size - from) memcpy(d + t, a + 1 + from, (size_t)n * 8);
       else
         for (int64_t i = 0; i < n; i++) {
           uint64_t j = from + (uint64_t)i;
-          d[t + i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+          d[t + i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
         }
       t += n;
     }
@@ -1712,8 +1715,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     // base plus each slot's place in its segment times the step
     int dst = (int)st[2];
     const uint64_t *a = (const uint64_t *)R->arrs[st[3]]->payload;
-    uint64_t size = a[0] >> 2;
-    int isbits = (a[0] & 3) == 3;
+    uint64_t size = PARR_SIZE(a[0]);
+    // (not words: Bits, or elements stored in fewer bits, each widened)
+    int other = !PARR_WORDS(a[0]);
     irw base = ir_atom(b, st + 4), step = ir_atom(b, st + 6);
     if (T > IRB) return -1;
     uint64_t *d = ir_data(b, dst);
@@ -1722,7 +1726,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t n = b->segcount[s];
       uint64_t sp = WAT(step, t), j = WAT(base, t) + (uint64_t)b->segstart[s] * sp;
       for (int64_t i = 0; i < n; i++, j += sp)
-        d[t + i] = j < size ? (isbits ? (uint64_t)get_bit(a + 1, (int64_t)j) : a[1 + j]) : 0;
+        d[t + i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
       t += n;
     }
     b->isk[dst] = 0;

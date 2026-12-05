@@ -207,8 +207,12 @@ decompileForeign spec backref topTerms = \case
         (ref () ibarrayFromBytesRef)
         (decompileBytes . By.fromWord8s $ byteArrayToList a)
   WrapPrimArray a ->
-    app () (ref () (Builtin ("PrimitiveArray." <> DT.pack (show (PA.ikind a)) <> ".fromList"))) . list ()
-      <$> traverse (decompile spec backref topTerms) (primArrVals a)
+    -- (elements stored in fewer than 64 bits: the list's array, converted)
+    let stored t = case PA.iwidth a of
+          PA.W64 -> t
+          w -> apps' (ref () (Builtin "PrimitiveArray.withElementBits")) [nat () (fromIntegral (PA.widthBits w)), t]
+     in stored . app () (ref () (Builtin ("PrimitiveArray." <> DT.pack (show (PA.ikind a)) <> ".fromList"))) . list ()
+          <$> traverse (decompile spec backref topTerms) (primArrVals a)
   WrapMap m -> do
     let decompileEntry k v = pair <$> decompile spec backref topTerms k <*> decompile spec backref topTerms v
     kvs <- traverse (uncurry decompileEntry) (Map.toList m)

@@ -762,6 +762,31 @@ builtinsSrc =
       nat --> Type.effect1 () g (mprimarrayt g nat),
     B "MutablePrimitiveArray.Bits.new" . forall1 "g" $ \g ->
       nat --> Type.effect1 () g (mprimarrayt g boolean),
+    B "MutablePrimitiveArray.Nats.new8" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.new16" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.new32" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Ints.new8" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g int),
+    B "MutablePrimitiveArray.Ints.new16" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g int),
+    B "MutablePrimitiveArray.Ints.new32" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g int),
+    B "MutablePrimitiveArray.Floats.new16" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g float),
+    B "MutablePrimitiveArray.Floats.new32" . forall1 "g" $ \g ->
+      nat --> Type.effect1 () g (mprimarrayt g float),
+    B "MutablePrimitiveArray.elementBits" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat,
+    B "PrimitiveArray.elementBits" . forall1 "a" $ \a -> iprimarrayt a --> nat,
+    B "PrimitiveArray.withElementBits" . forall1 "a" $ \a ->
+      nat --> iprimarrayt a --> Type.effect () [DD.exceptionType ()] (iprimarrayt a),
+    B "PrimitiveArray.Nats.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt nat),
+    B "PrimitiveArray.Ints.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt int),
+    B "PrimitiveArray.Floats.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt float),
+    B "PrimitiveArray.toByteArray" . forall1 "a" $ \a -> iprimarrayt a --> ibytearrayt,
     B "MutablePrimitiveArray.size" . forall2 "g" "a" $ \g a ->
       mprimarrayt g a --> nat,
     B "MutablePrimitiveArray.read" . forall2 "g" "a" $ \g a ->

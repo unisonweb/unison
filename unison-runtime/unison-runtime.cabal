@@ -29,6 +29,7 @@ extra-source-files:
     unisonrt/bundle-section
     cbits/numeric/vector.inc
     cbits/numeric/common.h
+    cbits/numeric/array.h
     cbits/numeric/jit.c
     cbits/numeric/jit.ll
     cbits/numeric/ops.h

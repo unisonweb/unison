@@ -905,13 +905,13 @@ scanOrder z f xs = go z 0 []
 primRead :: MPrimArr -> Int -> IO Val
 primRead a i =
   P.kind a >>= \case
-    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.readWord a i
-    P.Ints -> IntVal . fromIntegral <$> P.readWord a i
-    P.Nats -> NatVal <$> P.readWord a i
+    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.getElem a i
+    P.Ints -> IntVal . fromIntegral <$> P.getElem a i
+    P.Nats -> NatVal <$> P.getElem a i
     P.Bits -> BoolVal <$> P.readBit a i
 
 primWrite :: MPrimArr -> Int -> Val -> IO ()
 primWrite a i v =
   P.kind a >>= \case
     P.Bits -> P.writeBit a i (case v of BoolVal b -> b; _ -> False)
-    _ -> P.writeWord a i (fromIntegral (getUnboxedVal v) :: Word64)
+    _ -> P.putElem a i (fromIntegral (getUnboxedVal v) :: Word64)

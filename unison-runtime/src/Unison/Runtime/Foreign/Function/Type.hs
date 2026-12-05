@@ -586,6 +586,21 @@ data ForeignFunc
   | Loop_internal_step
   | Loop_internal_function
   | Loop_internal_argument
+  | MutablePrimitiveArray_Nats_new8
+  | MutablePrimitiveArray_Nats_new16
+  | MutablePrimitiveArray_Nats_new32
+  | MutablePrimitiveArray_Ints_new8
+  | MutablePrimitiveArray_Ints_new16
+  | MutablePrimitiveArray_Ints_new32
+  | MutablePrimitiveArray_Floats_new16
+  | MutablePrimitiveArray_Floats_new32
+  | MutablePrimitiveArray_elementBits
+  | PrimitiveArray_elementBits
+  | PrimitiveArray_withElementBits
+  | PrimitiveArray_Nats_fromByteArray
+  | PrimitiveArray_Ints_fromByteArray
+  | PrimitiveArray_Floats_fromByteArray
+  | PrimitiveArray_toByteArray
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1167,3 +1182,18 @@ foreignFuncBuiltinName = \case
   IO_signal_subscribe -> "IO.signal.subscribe"
   IO_signal_Subscription_await -> "IO.signal.Subscription.await"
   IO_signal_Subscription_close -> "IO.signal.Subscription.close"
+  MutablePrimitiveArray_Nats_new8 -> "MutablePrimitiveArray.Nats.new8"
+  MutablePrimitiveArray_Nats_new16 -> "MutablePrimitiveArray.Nats.new16"
+  MutablePrimitiveArray_Nats_new32 -> "MutablePrimitiveArray.Nats.new32"
+  MutablePrimitiveArray_Ints_new8 -> "MutablePrimitiveArray.Ints.new8"
+  MutablePrimitiveArray_Ints_new16 -> "MutablePrimitiveArray.Ints.new16"
+  MutablePrimitiveArray_Ints_new32 -> "MutablePrimitiveArray.Ints.new32"
+  MutablePrimitiveArray_Floats_new16 -> "MutablePrimitiveArray.Floats.new16"
+  MutablePrimitiveArray_Floats_new32 -> "MutablePrimitiveArray.Floats.new32"
+  MutablePrimitiveArray_elementBits -> "MutablePrimitiveArray.elementBits"
+  PrimitiveArray_elementBits -> "PrimitiveArray.elementBits"
+  PrimitiveArray_withElementBits -> "PrimitiveArray.withElementBits"
+  PrimitiveArray_Nats_fromByteArray -> "PrimitiveArray.Nats.fromByteArray"
+  PrimitiveArray_Ints_fromByteArray -> "PrimitiveArray.Ints.fromByteArray"
+  PrimitiveArray_Floats_fromByteArray -> "PrimitiveArray.Floats.fromByteArray"
+  PrimitiveArray_toByteArray -> "PrimitiveArray.toByteArray"

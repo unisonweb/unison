@@ -1256,6 +1256,24 @@ foreignCallHelper = \case
   MutablePrimitiveArray_Ints_new -> mkForeign $ \(n :: Word64) -> P.new P.Ints (fromIntegral n)
   MutablePrimitiveArray_Nats_new -> mkForeign $ \(n :: Word64) -> P.new P.Nats (fromIntegral n)
   MutablePrimitiveArray_Bits_new -> mkForeign $ \(n :: Word64) -> P.new P.Bits (fromIntegral n)
+  MutablePrimitiveArray_Nats_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Nats_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Nats_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Ints_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Ints_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Ints_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Floats_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Floats_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_elementBits -> mkForeign $ \(a :: P.MPrimArr) -> primBits <$> P.kind a <*> P.width a
+  PrimitiveArray_elementBits -> mkForeign $ \(a :: P.PrimArr) -> pure (primBits (P.ikind a) (P.iwidth a))
+  PrimitiveArray_withElementBits -> mkForeignExn $ \(bits :: Word64, a :: P.PrimArr) ->
+    case primWidth (P.ikind a) bits of
+      Just w -> Right <$> P.convert w a
+      Nothing -> pure (Left (F.Failure Ty.arrayFailureRef "PrimitiveArray.withElementBits: the elements can't be stored in that many bits" (natValue bits)))
+  PrimitiveArray_Nats_fromByteArray -> mkForeignExn $ primOfBytes "PrimitiveArray.Nats.fromByteArray" P.Nats
+  PrimitiveArray_Ints_fromByteArray -> mkForeignExn $ primOfBytes "PrimitiveArray.Ints.fromByteArray" P.Ints
+  PrimitiveArray_Floats_fromByteArray -> mkForeignExn $ primOfBytes "PrimitiveArray.Floats.fromByteArray" P.Floats
+  PrimitiveArray_toByteArray -> mkForeign P.toBytesLE
   MutablePrimitiveArray_size -> mkForeign $ \(a :: P.MPrimArr) ->
     fromIntegral @Int @Word64 <$> P.size a
   MutablePrimitiveArray_read -> mkForeignExn $ \(a :: P.MPrimArr, i :: Word64) -> do
@@ -1313,7 +1331,8 @@ foreignCallHelper = \case
     primWrite a (fromIntegral i) v
   MutablePrimitiveArray_internal_newLike -> mkForeign $ \(a :: P.MPrimArr, n :: Word64) -> do
     k <- P.kind a
-    P.new k (fromIntegral n)
+    w <- P.width a
+    P.newOf k w (fromIntegral n)
   -- Loops (docs/design/numeric-loops.md): each operation allocates a node
   Loop_scalar -> mkForeignVals \case
     [x] -> loopNode (G.Scalar x)
@@ -3672,11 +3691,35 @@ process (str, pos, ff) = case derivedBase32Hex str pos of
 primRead :: P.MPrimArr -> Int -> IO Val
 primRead a i =
   P.kind a >>= \case
-    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.readWord a i
-    P.Ints -> IntVal . fromIntegral <$> P.readWord a i
-    P.Nats -> NatVal <$> P.readWord a i
+    P.Floats -> (\w -> Val (fromIntegral w) floatTypeTag) <$> P.getElem a i
+    P.Ints -> IntVal . fromIntegral <$> P.getElem a i
+    P.Nats -> NatVal <$> P.getElem a i
     P.Bits -> BoolVal <$> P.readBit a i
 {-# INLINE primRead #-}
+
+-- | How many bits an element is stored in: 1 for a Boolean.
+primBits :: P.Kind -> P.Width -> Word64
+primBits P.Bits _ = 1
+primBits _ w = fromIntegral (P.widthBits w)
+
+-- | The width of so many bits, if the kind's elements can be stored in
+-- it.
+primWidth :: P.Kind -> Word64 -> Maybe P.Width
+primWidth P.Bits 1 = Just P.W64
+primWidth P.Bits _ = Nothing
+primWidth k bits = case P.widthOfBits bits of
+  Just w | P.validWidth k w -> Just w
+  _ -> Nothing
+
+-- | An array from its elements' bytes, each element so many bits, the
+-- least significant byte first.
+primOfBytes :: Text -> P.Kind -> (Word64, PA.ByteArray) -> IO (Either Failure P.PrimArr)
+primOfBytes name k (bits, bs) = case primWidth k bits of
+  Nothing -> pure (Left (F.Failure Ty.arrayFailureRef (name <> ": the elements can't be stored in that many bits") (natValue bits)))
+  Just w ->
+    P.fromBytesLE k w bs <&> \case
+      Just a -> Right a
+      Nothing -> Left (F.Failure Ty.arrayFailureRef (name <> ": the length isn't a multiple of the element's bytes") (natValue (fromIntegral (PA.sizeofByteArray bs))))
 
 -- | Nats from bytes, 8 to each; a failure for a length that isn't a
 -- multiple of 8.
@@ -3696,7 +3739,7 @@ primWrite :: P.MPrimArr -> Int -> Val -> IO ()
 primWrite a i v =
   P.kind a >>= \case
     P.Bits -> P.writeBit a i (primWord P.Bits v /= 0)
-    k -> P.writeWord a i (primWord k v)
+    k -> P.putElem a i (primWord k v)
 {-# INLINE primWrite #-}
 
 -- | The word a value is stored as: its unboxed bits for a Float, Int or

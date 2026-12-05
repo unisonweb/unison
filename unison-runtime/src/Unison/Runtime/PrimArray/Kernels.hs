@@ -670,12 +670,14 @@ foreign import ccall "&unison_numeric_zip3_muladd_f64"
     FunPtr (MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO ())
 
 -- | Runs a scatter kernel if the destination and source have one of its
--- kinds.
+-- kinds, stored in 64 bits (as its indices are: the caller's to see).
 scatterWithKernel :: Scatter -> [Kind] -> MPrimArr -> Int -> MPrimArr -> Int -> MPrimArr -> Int -> Int -> IO Bool
 scatterWithKernel k ks dst@(MPrimArr (MutableByteArray d)) dOff src@(MPrimArr (MutableByteArray s)) sOff (MPrimArr (MutableByteArray x)) iOff n = do
   dk <- P.kind dst
   sk <- P.kind src
-  if dk == sk && dk `elem` ks
+  -- (the kernels are over words: elements stored in 64 bits)
+  plain <- (&&) <$> P.wide dst <*> P.wide src
+  if plain && dk == sk && dk `elem` ks
     then True <$ k d (i64 dOff) s (i64 sOff) x (i64 iOff) (i64 n)
     else pure False
 

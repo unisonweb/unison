@@ -235,8 +235,8 @@ instantiate (Program ins blk0) = do
       <*> newIORef []
       <*> newIORef []
       <*> pure [v | (v, InWord) <- ins]
-      <*> pure (Map.fromList (zip [v | (v, InArray _) <- ins] [0 ..]))
-      <*> pure (Set.fromList [v | (v, InArray kd) <- ins, kd /= Bits])
+      <*> pure (Map.fromList (zip [v | (v, InArray _ _) <- ins] [0 ..]))
+      <*> pure (Set.fromList [v | (v, t) <- ins, wordsInput t])
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
   ready <- resolve enc (Program ins blk0)
   let Program _ blk = notes ready

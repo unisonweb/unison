@@ -140,11 +140,16 @@ renderValue names = TL.toStrict . TB.toLazyText . value top
       WrapByteArray a -> parens nested ("ImmutableByteArray.fromBytes 0xs" <> foldMap hex (byteArrayToList a))
       WrapPrimArray a ->
         parens nested $
-          "PrimitiveArray."
+          ( case PA.iwidth a of
+              PA.W64 -> ""
+              w -> "PrimitiveArray.withElementBits " <> TB.fromString (show (PA.widthBits w)) <> " ("
+          )
+            <> "PrimitiveArray."
             <> TB.fromString (show (PA.ikind a))
             <> ".fromList ["
             <> commas (value top <$> primArrVals a)
             <> "]"
+            <> (if PA.iwidth a == PA.W64 then "" else ")")
       WrapMap m ->
         parens nested $
           "Map.fromList ["

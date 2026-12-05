@@ -28,12 +28,12 @@ import Data.Primitive.ByteArray (indexByteArray)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse)
+import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
 import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
 import Unison.Runtime.PrimArray.Lambda (lambdaScatterWith)
 import Unison.Runtime.PrimArray.Ops qualified as Ops
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), wordsInput, Program (..), Sink (..), Stmt (..), V, endless, pretty, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
@@ -176,7 +176,7 @@ walkWith whole scalarOf sinks =
       -- comes before anything is written), of arrays the program doesn't
       -- read
       let allWrites = not (null sinks) && and [case (nodeOp sk, so) of (Write {}, OutStore _ _) -> True; _ -> False | (sk, so) <- zip sinks outs'] && length sts == length sinks
-          words1 = and [k /= Bits | (_, _, arr) <- sts, Just (InArray k) <- [lookup arr (inputs' prog1)]]
+          words1 = and [wordsInput t | (_, _, arr) <- sts, Just t <- [lookup arr (inputs' prog1)]]
           storeAll = foldM (\acc (nth, (buf, off, arr)) -> case acc of
               Nothing -> pure Nothing
               Just (blk, lens) -> fmap (\(blk', len) -> (blk', lens ++ [len])) <$> directStore nth buf arr off blk) (Just (blk1, [])) (zip [0 ..] sts)
@@ -197,7 +197,7 @@ walkWith whole scalarOf sinks =
             Nothing | rewriting -> slices blk1
             _ -> (blk1, [])
           arrayAt a = lookup a (zip (arrayVars prog1) [0 :: Int ..])
-          words' = and [k /= Bits | (_, cols, _) <- found, (a, _) <- cols, Just (InArray k) <- [lookup a (inputs' prog1)]]
+          words' = and [wordsInput t | (_, cols, _) <- found, (a, _) <- cols, Just t <- [lookup a (inputs' prog1)]]
           placed = [(\cs -> (b, cs, len)) <$> traverse (\(a, at) -> (,at) <$> arrayAt a) cols | (b, cols, len) <- found]
       (prog2, sliced) <- case sequence placed of
         Just ps | words', not (null ps) -> do
@@ -233,7 +233,7 @@ walkWith whole scalarOf sinks =
       Then' _ _ rest -> hasEndless rest
       End' _ -> False
     wordVars prog = [v | (v, InWord) <- inputs' prog]
-    arrayVars prog = [v | (v, InArray _) <- inputs' prog]
+    arrayVars prog = [v | (v, InArray _ _) <- inputs' prog]
     runBy :: C.Compiled -> Program -> [MPrimArr] -> Words -> IO Eval.Output
     runBy c prog arrays params@(Words pa at n) =
       let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray pa (at + i) | i <- [0 .. n - 1]])
@@ -305,7 +305,9 @@ fromSlices out sk so b (cols, n) = case (nodeOp sk, cols) of
     dk <- P.kind dst
     xk <- P.kind xs
     ik <- P.kind is
-    if dk /= Bits && xk == dk && ik == Nats && not (P.sameMPrimArr dst is) && not (P.sameMPrimArr dst xs)
+    -- (the kernels' arrays are of words)
+    plain <- and <$> mapM P.wide [dst, xs, is]
+    if plain && dk /= Bits && xk == dk && ik == Nats && not (P.sameMPrimArr dst is) && not (P.sameMPrimArr dst xs)
       then scatterFrom f dst (is, io) (xs, xo) n
       else copied
   _ -> copied
@@ -335,17 +337,12 @@ result out sk = \case
       size <- P.size dst
       -- (out of bounds: the slow path's, which raises as it should)
       when (fromIntegral off > size || n > size - fromIntegral off) refuse
-      kind <- P.kind dst
       let o = fromIntegral off
           write
-            | whole && kind /= Bits = copyWords dst o col 0 n
+            | whole = storeWords dst o col 0 n
             | otherwise = forM_ [0 .. n - 1] \j -> do
-                here <- if whole then pure 1 else P.readWord fl j
-                when (here /= 0) do
-                  w <- P.readWord col j
-                  case kind of
-                    Bits -> P.writeBit dst (o + j) (w /= 0)
-                    _ -> P.writeWord dst (o + j) w
+                here <- P.readWord fl j
+                when (here /= 0) $ P.readWord col j >>= P.putElem dst (o + j)
       pure (RWrite (fromIntegral n) write)
     _ -> refuse
   OutAppend b sh -> case nodeOp sk of
@@ -369,7 +366,8 @@ result out sk = \case
       case cols of
         [is, xs] -> do
           dk <- P.kind dst
-          when (dk == Bits) refuse
+          plain <- P.wide dst
+          when (dk == Bits || not plain) refuse
           P.retag dk xs
           scatterFrom f dst (is, 0) (xs, 0) n
         _ -> refuse

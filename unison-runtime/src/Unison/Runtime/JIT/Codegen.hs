@@ -338,6 +338,8 @@ modulePrelude =
       "declare ptr @unison_jit_barray_contents(ptr, ptr)",
       "declare ptr @unison_jit_parray_new(ptr, i64, i64, i64, ptr)",
       "declare i64 @unison_jit_parray_copy(ptr, i64, ptr, i64, i64, i64)",
+      "declare i64 @unison_jit_f16_widen(i64)",
+      "declare i64 @unison_jit_f16_narrow(i64)",
       "declare ptr @unison_jit_parray_freeze(ptr, ptr, i64, i64, i64)",
       "declare ptr @unison_jit_ref_new(ptr, i64, ptr)",
       "declare ptr @unison_jit_ref_read_for_cas(ptr, ptr)",
@@ -5790,33 +5792,73 @@ genArrayForeign fe d op srcs instr sect = do
       result fe d (feTagNat fe) size
     (NSize imm, ka :<| Empty) -> do
       Pair _ h <- primArray fe slow imm ka
-      len <- binop "lshr" h "2"
+      len <- binop "lshr" h "4"
       result fe d (feTagNat fe) len
     (NRead imm, ka :<| ki :<| Empty) -> do
       Pair arr h <- primArray fe slow imm ka
       i <- loadU ki
-      kind <- primInBounds slow h i
+      tag <- primInBounds slow h i
+      kind <- binop "and" tag "3"
       wordsL <- freshLabel "pwords"
       bitsL <- freshLabel "pbits"
       joinL <- freshLabel "pread.done"
-      isBits <- fresh "isbits"
-      emit (isBits <> " = icmp eq i64 " <> kind <> ", 3")
-      emit ("br i1 " <> isBits <> ", label %" <> bitsL <> ", label %" <> wordsL)
-      startBlock wordsL
-      p <- primElem fe arr i
-      v <- fresh "elem"
-      emit (v <> " = load i64, ptr " <> p <> ", align 8")
       -- the type tag from the kind: 0 Floats, 1 Ints, 2 Nats
       isF <- fresh "isf"
       emit (isF <> " = icmp eq i64 " <> kind <> ", 0")
       isI <- fresh "isi"
       emit (isI <> " = icmp eq i64 " <> kind <> ", 1")
-      t1 <- fresh "tag"
-      emit (t1 <> " = select i1 " <> isI <> ", ptr " <> feTagInt fe <> ", ptr " <> feTagNat fe)
-      t <- fresh "tag"
-      emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
-      result fe d t v
-      emit ("br label %" <> joinL)
+      let done v = do
+            t1 <- fresh "tag"
+            emit (t1 <> " = select i1 " <> isI <> ", ptr " <> feTagInt fe <> ", ptr " <> feTagNat fe)
+            t <- fresh "tag"
+            emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
+            result fe d t v
+            emit ("br label %" <> joinL)
+      -- by what the header says of the elements: words, bits, or
+      -- elements stored in 32, 16 or 8 bits, widened here
+      narrow <- primNarrowSwitch tag wordsL bitsL slow
+      startBlock wordsL
+      p <- primElem fe arr i
+      v <- fresh "elem"
+      emit (v <> " = load i64, ptr " <> p <> ", align 8")
+      done v
+      forM_ narrow \(Pair bits l) -> do
+        startBlock l
+        let ity = "i" <> tshow bits
+        np <- primNarrowElem fe arr i bits
+        raw <- fresh "nelem"
+        emit (raw <> " = load " <> ity <> ", ptr " <> np <> ", align " <> tshow (bits `div` 8))
+        z <- fresh "zext"
+        emit (z <> " = zext " <> ity <> " " <> raw <> " to i64")
+        sx <- fresh "sext"
+        emit (sx <> " = sext " <> ity <> " " <> raw <> " to i64")
+        n <- fresh "nint"
+        emit (n <> " = select i1 " <> isI <> ", i64 " <> sx <> ", i64 " <> z)
+        v' <- case bits of
+          -- (a Float in 32 bits widens exactly)
+          32 -> do
+            f <- fresh "f32"
+            emit (f <> " = bitcast i32 " <> raw <> " to float")
+            dd <- fresh "f64"
+            emit (dd <> " = fpext float " <> f <> " to double")
+            w <- fresh "fbits"
+            emit (w <> " = bitcast double " <> dd <> " to i64")
+            sel <- fresh "nval"
+            emit (sel <> " = select i1 " <> isF <> ", i64 " <> w <> ", i64 " <> n)
+            pure sel
+          16 -> do
+            -- (a call only for a Float: its widening is a function's)
+            fl <- freshLabel "phalf"
+            il <- freshLabel "pint16"
+            emit ("br i1 " <> isF <> ", label %" <> fl <> ", label %" <> il)
+            startBlock fl
+            w <- fresh "hbits"
+            emit (w <> " = call i64 @unison_jit_f16_widen(i64 " <> z <> ")")
+            done w
+            startBlock il
+            pure n
+          _ -> pure n
+        done v'
       -- a Bits element: bit i mod 64 of word i / 64, as the boolean closure
       startBlock bitsL
       Pair wp sh <- primBit fe arr i
@@ -5834,18 +5876,57 @@ genArrayForeign fe d op srcs instr sect = do
     (NWrite, ka :<| ki :<| kv :<| Empty) | Just ux <- unitIx -> do
       Pair arr h <- primArray fe slow False ka
       i <- loadU ki
-      kind <- primInBounds slow h i
+      tag <- primInBounds slow h i
       wordsL <- freshLabel "pwords"
       bitsL <- freshLabel "pbits"
       joinL <- freshLabel "pwrite.done"
-      isBits <- fresh "isbits"
-      emit (isBits <> " = icmp eq i64 " <> kind <> ", 3")
-      emit ("br i1 " <> isBits <> ", label %" <> bitsL <> ", label %" <> wordsL)
+      narrow <- primNarrowSwitch tag wordsL bitsL slow
       startBlock wordsL
       v <- loadU kv
       p <- primElem fe arr i
       emit ("store i64 " <> v <> ", ptr " <> p <> ", align 8")
       emit ("br label %" <> joinL)
+      -- an element stored in fewer bits: the low bits of an Int or a Nat,
+      -- a Float rounded once to the nearest of the width
+      forM_ narrow \(Pair bits l) -> do
+        startBlock l
+        let ity = "i" <> tshow bits
+        nv <- loadU kv
+        kind <- binop "and" tag "3"
+        isF <- fresh "isf"
+        emit (isF <> " = icmp eq i64 " <> kind <> ", 0")
+        low <- fresh "low"
+        emit (low <> " = trunc i64 " <> nv <> " to " <> ity)
+        n <- case bits of
+          32 -> do
+            dd <- fresh "f64"
+            emit (dd <> " = bitcast i64 " <> nv <> " to double")
+            f <- fresh "f32"
+            emit (f <> " = fptrunc double " <> dd <> " to float")
+            w <- fresh "fbits"
+            emit (w <> " = bitcast float " <> f <> " to i32")
+            sel <- fresh "nval"
+            emit (sel <> " = select i1 " <> isF <> ", i32 " <> w <> ", i32 " <> low)
+            pure sel
+          16 -> do
+            -- (a call only for a Float: its rounding is a function's)
+            fl <- freshLabel "phalf"
+            il <- freshLabel "pint16"
+            emit ("br i1 " <> isF <> ", label %" <> fl <> ", label %" <> il)
+            startBlock fl
+            hw <- fresh "hbits"
+            emit (hw <> " = call i64 @unison_jit_f16_narrow(i64 " <> nv <> ")")
+            h16 <- fresh "h16"
+            emit (h16 <> " = trunc i64 " <> hw <> " to i16")
+            hp <- primNarrowElem fe arr i bits
+            emit ("store i16 " <> h16 <> ", ptr " <> hp <> ", align 2")
+            emit ("br label %" <> joinL)
+            startBlock il
+            pure low
+          _ -> pure low
+        np <- primNarrowElem fe arr i bits
+        emit ("store " <> ity <> " " <> n <> ", ptr " <> np <> ", align " <> tshow (bits `div` 8))
+        emit ("br label %" <> joinL)
       -- a Bits element: set or clear bit i mod 64 of word i / 64
       startBlock bitsL
       c <- loadBoolean fe kv slow
@@ -5999,9 +6080,10 @@ byteArray fe slow ka kind = do
   pure (Pair arr size)
 
 -- | A packed numeric array (Unison.Runtime.PrimArray): the address of its
--- byte array and its header word (the kind in the low two bits, the length
--- above), or @slow@ if the value is not one: a mutable one, or an immutable
--- one (@imm@), which has the same bytes.
+-- byte array and its header word (the kind in the low two bits, the width
+-- an element is stored in in the next two, the length above), or @slow@ if
+-- the value is not one: a mutable one, or an immutable one (@imm@), which
+-- has the same bytes.
 primArray :: FnEnv -> Text -> Bool -> Int -> Gen (Pair Text Text)
 primArray fe slow imm ka = do
   let ls = envLayouts (feEnv fe)
@@ -6016,14 +6098,47 @@ primArray fe slow imm ka = do
   h <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
   pure (Pair arr h)
 
--- | Index @i@ is in range, else @slow@; the kind (3 for Bits).
+-- | Index @i@ is in range, else @slow@; the header's low four bits: the
+-- kind (3 for Bits) and, above it, the width (0 for 64 bits).
 primInBounds :: Text -> Text -> Text -> Gen Text
 primInBounds slow h i = do
-  len <- binop "lshr" h "2"
+  len <- binop "lshr" h "4"
   oob <- fresh "oob"
   emit (oob <> " = icmp uge i64 " <> i <> ", " <> len)
   branchIf "pinbounds" oob slow
-  binop "and" h "3"
+  binop "and" h "15"
+
+-- | Branches on an array's kind and width (the header's low four bits):
+-- to @wordsL@ for Floats, Ints and Nats stored in 64 bits, to @bitsL@ for
+-- Bits, to one of the labels given back for elements stored in so many
+-- bits (32, 16 or 8), and to @other@ for a header that says none of
+-- these.
+primNarrowSwitch :: Text -> Text -> Text -> Text -> Gen [Pair Int Text]
+primNarrowSwitch tag wordsL bitsL other = do
+  l32 <- freshLabel "p32"
+  l16 <- freshLabel "p16"
+  l8 <- freshLabel "p8"
+  let to t l = "i64 " <> tshow (t :: Int) <> ", label %" <> l
+      cases =
+        [to 0 wordsL, to 1 wordsL, to 2 wordsL, to 3 bitsL]
+          ++ [to t l32 | t <- [4, 5, 6]]
+          ++ [to t l16 | t <- [8, 9, 10]]
+          ++ [to t l8 | t <- [13, 14]]
+  emit ("switch i64 " <> tag <> ", label %" <> other <> " [ " <> intercalateT " " (D.fromList cases) <> " ]")
+  pure [Pair 32 l32, Pair 16 l16, Pair 8 l8]
+
+-- | A pointer to element @i@ of a packed array whose elements are stored
+-- in so many bits.
+primNarrowElem :: FnEnv -> Text -> Text -> Int -> Gen Text
+primNarrowElem fe arr i bits = do
+  let rts = envRts (feEnv fe)
+  -- the payload, then the header word, then the elements
+  base <- binop "add" arr (tshow (8 * (rBytesHeader rts + 1)))
+  baseP <- fresh "pnarrow.base"
+  emit (baseP <> " = inttoptr i64 " <> base <> " to ptr")
+  ep <- fresh "pnarrow.p"
+  emit (ep <> " = getelementptr i" <> tshow bits <> ", ptr " <> baseP <> ", i64 " <> i)
+  pure ep
 
 -- | For element @i@ of a Bits array: a pointer to the word holding it
 -- (word @i / 64@ of the elements) and its bit's position in that word.

@@ -252,6 +252,8 @@ static const JitHelper unison_jit_helpers[] = {
     HELPER(unison_jit_parray_new),
     HELPER(unison_jit_parray_copy),
     HELPER(unison_jit_parray_freeze),
+    HELPER(unison_jit_f16_widen),
+    HELPER(unison_jit_f16_narrow),
     HELPER(unison_jit_ref_new),
     HELPER(unison_jit_ref_read_for_cas),
     HELPER(unison_jit_ref_cas),
