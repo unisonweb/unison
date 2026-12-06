@@ -14,15 +14,18 @@ This proposal lets an array be a **view**: an array whose elements are bytes tha
 
 ## The new builtins
 
-Eight new builtins, and a change to four existing ones. Borrowed bytes are always read first as Nats of a chosen width; conversions then give the same bytes as Ints or Floats, without copying.
+Eleven new builtins, and a change to four existing ones. Borrowed bytes are always read first as Nats of a chosen width; conversions then give the same bytes as Ints or Floats, without copying.
 
 ### Nats from a pinned buffer
 
 ```unison
-MutablePrimitiveArray.Nats.fromPinnedByteArray : Nat -> PinnedByteArray g -> Nat -> Nat -> {Exception} MutablePrimitiveArray g Nat
+MutablePrimitiveArray.Nats.fromPinnedByteArray8  : PinnedByteArray g -> Nat -> Nat -> {Exception} MutablePrimitiveArray g Nat
+MutablePrimitiveArray.Nats.fromPinnedByteArray16 : PinnedByteArray g -> Nat -> Nat -> {Exception} MutablePrimitiveArray g Nat
+MutablePrimitiveArray.Nats.fromPinnedByteArray32 : PinnedByteArray g -> Nat -> Nat -> {Exception} MutablePrimitiveArray g Nat
+MutablePrimitiveArray.Nats.fromPinnedByteArray   : PinnedByteArray g -> Nat -> Nat -> {Exception} MutablePrimitiveArray g Nat
 ```
 
-`fromPinnedByteArray bits buffer offset count` is `count` Nats of `bits` bits each (8, 16, 32 or 64), starting `offset` bytes into `buffer`, sharing its bytes. Elements are little-endian, as in `fromByteArray`, which is the machine's own order on x86-64 and arm64. It raises when the range runs past the end of the buffer, when the width isn't one of those four, or when `offset` isn't a multiple of the element's size (see the open questions).
+`fromPinnedByteArray32 buffer offset count` is `count` 32-bit Nats starting `offset` bytes into `buffer`, sharing its bytes; the others are the same at 8, 16 and 64 bits. The names follow the array constructors (`MutablePrimitiveArray.Nats.new8`, `new16`, `new32`, and `new` for 64 bits). Elements are little-endian, as in `fromByteArray`, which is the machine's own order on x86-64 and arm64. It raises when the range runs past the end of the buffer or when `offset` isn't a multiple of the element's size (see the open questions).
 
 The array has the buffer's region `g`, so an array over a `Scope.pinnedByteArray` can't escape its scope. This connects the existing buffer I/O (`IO.fillBuf`, `IO.getBufSome`, `IO.putBuf`, `IO.socketReceiveBuf`, `IO.socketSendBuf`) to arrays without copying: refilling the buffer refills the array.
 
@@ -50,7 +53,7 @@ Reading a socket into 32-bit Floats:
 
 ```unison
 buf = IO.pinnedByteArray 65536
-floats = MutablePrimitiveArray.Nats.fromPinnedByteArray 32 buf 0 16384 |> Floats.fromRepresentation
+floats = MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 0 16384 |> Floats.fromRepresentation
 n = fillBuf.impl h buf 65536   -- floats now holds what was read
 ```
 
@@ -79,7 +82,7 @@ A whole file of 32-bit Floats after a 16-byte header:
 ```unison
 buf = IO.mmap.read path
 n = (PinnedByteArray.size buf - 16) / 4
-floats = MutablePrimitiveArray.Nats.fromPinnedByteArray 32 buf 16 n |> Floats.fromRepresentation
+floats = MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 16 n |> Floats.fromRepresentation
 ```
 
 **`PinnedByteArray.cast` and mapped buffers.** `cast : PinnedByteArray g -> MutableByteArray g` gives the same object as a `MutableByteArray`. A mapped region isn't a GHC heap byte array, so `cast` of a mapped buffer fails (as an internal error would: its type has no `Exception`). Code reads a mapped file's bytes through `fromPinnedByteArray` instead of through `MutableByteArray.read8` and the like.
@@ -98,7 +101,7 @@ A `PinnedByteArray` becomes either a heap byte array, as now, or a mapped region
 
 ## Open questions
 
-1. **Misaligned offsets.** Should `fromPinnedByteArray` accept an offset that isn't a multiple of the element's size (64-bit Floats starting at byte 3, as in packed file formats)? The proposal raises. Allowing it means every load in kernels and compiled code must assume misaligned addresses: cheap on arm64 and x86-64, but it touches every load, and C code reading through typed pointers would need `memcpy`-style loads.
+1. **Misaligned offsets.** Should `fromPinnedByteArray16` (and the others) accept an offset that isn't a multiple of the element's size (64-bit Floats starting at byte 3, as in packed file formats)? The proposal raises. Allowing it means every load in kernels and compiled code must assume misaligned addresses: cheap on arm64 and x86-64, but it touches every load, and C code reading through typed pointers would need `memcpy`-style loads.
 
 2. **Files that change underneath.** If another process changes a file while it's mapped, the buffer and every view of it change with it, even a view that was frozen into an immutable `PrimitiveArray`; if the file shrinks, reading past the new end crashes the process (`SIGBUS`). NumPy's `memmap` has the same problem. Proposal: document it, don't guard against it.
 
@@ -108,4 +111,4 @@ A `PinnedByteArray` becomes either a heap byte array, as now, or a mapped region
 
 5. **Windows.** Mapping uses `mmap` and `msync` on POSIX systems and `CreateFileMapping` and `FlushViewOfFile` on Windows. Do we want to support both from the start, perhaps through the `mmap` Haskell package?
 
-6. **Big-endian files.** Arrays over buffers are little-endian only; data stored big-endian must be converted (a loop does it at memory speed). A byte-order argument to `fromPinnedByteArray` would avoid that, at the cost of a byte swap in every load. Proposal: no flag.
+6. **Big-endian files.** Arrays over buffers are little-endian only; data stored big-endian must be converted (a loop does it at memory speed). Big-endian versions of `fromPinnedByteArray16` and the others would avoid that, at the cost of a byte swap in every load. Proposal: no flag.
