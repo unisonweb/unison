@@ -1530,6 +1530,23 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   - *A read of an array along `Loop.nats` in the IR:* its bounds are checked for the
     whole loop, so the program is abandoned for the generic path. A check of the batch
     would keep it.
+  - *Loops that store 64-bit arrays as one stage* (measured 2026-12-05, not started). An
+    `OfStore` piece, the stage that loads, computes and stores each element, is made
+    only when an array the loop reads or stores is narrower than 64 bits (`storing` in
+    `IR/Pieces.hs`). A loop from 64-bit arrays into a 64-bit array instead runs its
+    function as a kernel over batches and stores afterwards, at about 40 to 70 ps an
+    operation: six arithmetic operations on 64-bit Nats take 418 ps an element where the
+    same chain at 32 bits takes 84, and a byte swap of 64-bit Nats with shifts and masks
+    takes 620 to 1,440 against 170 for a copy. Dropping the narrowness condition (one
+    line; the patch was tried and reverted) makes the swaps 170, the six operations 263
+    and a `Float.round32` chain into 64 bits 177 (from 209), and leaves the rest of the
+    width benchmarks (`nsb.md`) as they were, but for `x * 3 + 1` on 64-bit Nats, 184 to
+    296: arm64 has no vector multiply of 64-bit integers, and LLVM's emulation of one in
+    the stage is slower than the kernel. To do: make the stage for 64-bit arrays too,
+    keeping a loop whose function multiplies 64-bit integers on the kernel path (or
+    telling LLVM not to vectorize it), then run the numeric transcripts across the JIT
+    and IR modes. This is what makes big-endian data cheap for arrays over borrowed
+    bytes ([borrowed-arrays.md](borrowed-arrays.md), question 6).
 - **The backends decide nothing** (2026-12-04; [loop-ir.md](loop-ir.md) 9.5). What was
   decided where a program was encoded for the interpreter, and by the interpreter when it
   loaded one, is now four rewrites that write what they find into the program as
