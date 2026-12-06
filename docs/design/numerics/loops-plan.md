@@ -1546,7 +1546,7 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
     keeping a loop whose function multiplies 64-bit integers on the kernel path (or
     telling LLVM not to vectorize it), then run the numeric transcripts across the JIT
     and IR modes. This is what makes big-endian data cheap for arrays over borrowed
-    bytes ([borrowed-arrays.md](borrowed-arrays.md), question 6).
+    bytes ([borrowed-arrays.md](borrowed-arrays.md), decision 6).
 - **The backends decide nothing** (2026-12-04; [loop-ir.md](loop-ir.md) 9.5). What was
   decided where a program was encoded for the interpreter, and by the interpreter when it
   loaded one, is now four rewrites that write what they find into the program as
