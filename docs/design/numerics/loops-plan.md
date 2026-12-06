@@ -1640,6 +1640,12 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   [storage-design.md](../../../unison-runtime/src/Unison/Runtime/PrimArray/storage-design.md),
   "As built". Tested in `numeric-array-storage.md`, "Arithmetic of 32-bit and 16-bit
   floats".
+- **Arrays over borrowed bytes** (2026-12-05; [borrowed-arrays.md](borrowed-arrays.md),
+  tests in `numeric-borrowed-arrays.md`). An array can be a view of bytes another value
+  owns: a pinned buffer, a memory-mapped file (`IO.mmap.read`, `write`, `create`), memory
+  from C (`PinnedByteArray.fromForeignPtr`) or another array (`fromRepresentation`). Loops,
+  kernels and compiled code find any array's elements through one accessor, so a view goes
+  wherever an array does, at the same speed (borrowed-arrays.md, "As built").
 - **Functions that still fall back** (2026-12-05; about 90 small pipelines were probed):
   - `bug` or `todo` in a branch that isn't always taken (a branch never taken at all is
     gone);

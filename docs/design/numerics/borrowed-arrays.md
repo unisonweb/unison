@@ -1,6 +1,6 @@
 # Arrays over borrowed bytes
 
-Status: proposal, with its questions decided (2026-12-05). Nothing here is built.
+Status: built (2026-12-05), as below, with what differs listed under "As built" at the end. Tests: `unison-src/transcripts/idempotent/numeric-borrowed-arrays.md`.
 
 ## The problem
 
@@ -124,3 +124,16 @@ Made 2026-12-05.
 5. **Windows is supported from the start:** `mmap`, `msync` and `munmap` on POSIX systems; `CreateFileMapping`, `MapViewOfFile`, `FlushViewOfFile` and `UnmapViewOfFile` on Windows. Whether through the `mmap` Haskell package or a small C file of our own is for the implementation (the package is old; it is worth checking that it builds with our GHC and supports private mappings on both).
 
 6. **Big-endian data: no byte-swap builtins and no big-endian variants.** Arrays over buffers are little-endian, which is the host's order on every machine Unison runs on (x86-64, arm64). A loop over the Nats array swaps the bytes with shifts and masks, in place, and `fromRepresentation` then gives Ints or Floats. Measured (arm64, JIT on, 4 million elements, picoseconds an element): at 16 and 32 bits the swap costs what a copy does (39 and 84). At 64 bits it costs 620 to 1,440 against 170 for a copy, because a loop from a 64-bit array into a 64-bit array isn't compiled as one stage; with that limit lifted it is 170. Lifting it, while keeping loops that multiply 64-bit integers on the kernel path (arm64 has no vector multiply of 64-bit integers), is in [loops-plan.md](loops-plan.md) ("Loops that store 64-bit arrays as one stage").
+
+## As built
+
+What differs from the text above, and what was measured (2026-12-05).
+
+- **A view in memory.** An array that isn't a view is laid out as it was: its header word, then its elements. A view's byte array is two words: its header with bit 63 set (no length reaches it), then the address of its first element. Every reader finds the elements through one accessor: `arr_data` in C (`cbits/numeric/array.h`, used by the kernels and the plan interpreter), the compiled loops' entry (`Loop/IR/Kernel.hs`), the JIT's inline reads and writes (`Codegen.primArray`, where a view's address is on a branch of its own, so an array that isn't one pays no extra load), and `dataPtr` in `Unison.Runtime.PrimArray`. The plan interpreter used to make an array of a column by stepping back one word from its elements; it now writes a view's two words on the stack instead.
+- **Keeping the owner alive.** A view holds its owner (the pinned buffer's heap array, the mapping's or C's `ForeignPtr`, or the array it converts) by a GHC weak pointer whose key is the view's byte array: the owner lives as long as the view does. Nothing changed in the Haskell type of arrays or in how the JIT finds them.
+- **Every array is allocated pinned**, so any array's elements stay at one address: the conversions can always share, and `contents` always has an address. An array that comes from serialized code is copied into pinned memory when it's loaded (`fromStored`).
+- **`MutablePrimitiveArray.contents` has no `Exception`** in its type (`MutablePrimitiveArray g a -> Ptr Nat8`): since every array is pinned, it never fails.
+- **A `PinnedByteArray` outside the heap** is a new runtime value (`Unison.Runtime.Borrowed`): an address, a size, and the `ForeignPtr` that keeps the bytes valid. `PinnedByteArray.cast` of one is a crash, as an internal error would be (the JIT's inline `cast` already sent anything but a heap byte array to the interpreter); `contents`, the buffer I/O builtins, `size`, `flush` and FFI arguments take either kind.
+- **Mapping** is `cbits/mmap.c`, of our own (not the `mmap` package): `mmap`, `msync` and `munmap` on POSIX systems, `CreateFileMapping`, `MapViewOfFile`, `FlushViewOfFile` with `FlushFileBuffers`, and `UnmapViewOfFile` on Windows. Only the POSIX side has been run (macOS, arm64). An empty file is a buffer of no bytes at no address.
+- **Speed** (arm64, JIT on, 4 million elements, picoseconds an element; `nsb.md` and a benchmark of views). The width benchmarks are as they were before views, apart from `PrimitiveArray.read` in a loop (661 before, 680 after). Over a view, against an array of its own: a sum of 32-bit Nats 54 against 55, of 32-bit Floats 54 against 54 (and 52 over a mapped file), `x * 3 + 1` into an array 140 against 142, a sort of 64-bit Nats 4,091 against 4,095; a sum of 64-bit Nats 86 against 76, not looked into.
+- **Not done:** big-endian data is converted by a loop (decision 6), which wants the 64-bit stage in loops-plan.md. `MutablePrimitiveArray.Nats.new` and the other constructors (`Nat ->{g} MutablePrimitiveArray g Nat`) can't be given a particular region, even with a signature (the check that `MutablePrimitiveArray {} Nat` is `MutablePrimitiveArray {IO} Nat` fails), which was so before this; the transcript makes arrays in `IO` over buffers instead.

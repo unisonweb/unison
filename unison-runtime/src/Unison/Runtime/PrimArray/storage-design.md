@@ -83,10 +83,10 @@ An `ImmutableByteArray` converts to 8-bit `Nat` storage without copying. A cast 
 
 What differs from the text above, and what was measured.
 
-- **Conversion from bytes copies.** An array's header word is the first word of its own bytes, so an `ImmutableByteArray` (which has none) can't be shared: `fromByteArray` copies the bytes after a new header. Sharing would need an array to be a view of bytes kept elsewhere.
+- **Conversion from bytes** shares a pinned `ImmutableByteArray` (the array is a view of it, docs/design/numerics/borrowed-arrays.md) and copies any other: an array's header word is the first word of its own bytes, and an unpinned byte array can move.
 - **Ordering** compares the elements first, as it did, and then the widths (the narrower array first), not the raw bytes. Equality and hashing are as written.
 - **Serialization** writes the array's bytes as they are in memory, as it did before for 64-bit arrays. That is little-endian on x86-64 and arm64; nothing swaps them on a big-endian machine.
-- **The casts** (`toRepresentation`, `fromRepresentation`, `Bytes.fromNats64be`) work on the elements' values and give 64-bit storage.
+- **The casts** `toRepresentation` and `fromRepresentation` give the same bits as another kind at the same width, sharing the bytes (since 2026-12-05; before, they worked on the values and gave 64-bit storage). `Bytes.fromNats64be` and `le` work on the values.
 - **`fromList`** has no variants for a storage: `withElementBits` converts its result.
 - **JIT, single-element path.** A read or a write tests for 64-bit storage first, then branches on the header for the rest; a 16-bit Float is converted by a call. The header's load is not marked invariant and nothing hoists the test out of a loop: a loop of single reads costs 0.65 ns an element on 64-bit storage and about 1.0 ns on narrow storage. The `Bits` branch is still there.
 - **Loop compiler.** Built: compiled reductions and folds load narrow elements directly, and a loop that only stores (`Loop.Sink.into`) into or from narrow storage is compiled as one loop.
