@@ -2,8 +2,8 @@
 -- implementation. It typechecks against @unison/base, and the examples at the end give
 -- the results noted next to them. Base's data.Array stands in for PrimitiveArray and its
 -- mutable.Array for MutablePrimitiveArray: the reads and writes are the same. Nothing here
--- raises: what the runtime raises (spaces that do not match, an index out of bounds) is a
--- bug in the program, and here a call to bug.
+-- raises: what the runtime raises (an index out of bounds) is a bug in the program, and
+-- here a call to bug.
 --
 -- unison-src/transcripts/idempotent/numeric-loops.md loads this file as it is, with the few
 -- base names it uses defined there, and runs it beside the runtime on random pipelines.
@@ -45,23 +45,33 @@ Seg.toList = cases
 Seg.map : (Optional a -> Optional b) -> Seg a -> Seg b
 Seg.map f = cases Seg n ended g -> Seg n ended (i -> f (g i))
 
--- Two segments, slot by slot. `ends` says whether the result has ended by a slot, given
--- whether each of the two has: where f gives a gap if either slot is one, when either
--- has (endsEither); where it gives a gap only if both are, when both have (endsBoth).
-Seg.zipWith : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
-Seg.zipWith ends f s t = match (s, t) with
+-- Two segments, slot by slot, as far as the shorter: it has ended where either has. f
+-- gives a gap where either slot is one.
+Seg.zipWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
+Seg.zipWith f s t = match (s, t) with
   (Seg n d g, Seg m e h) ->
     shorter = match (n, m) with
       (Some a, Some b) -> Some (Nat.min a b)
       (None, b) -> b
       (a, None) -> a
-    Seg shorter (i -> ends (d i) (e i)) (i -> f (g i) (h i))
+    Seg shorter (i -> d i || e i) (i -> f (g i) (h i))
 
-endsEither : Boolean -> Boolean -> Boolean
-endsEither a b = a || b
+-- Two segments, slot by slot, as far as the longer: past the end of one, that side is a
+-- gap. It has ended where both have, so one with no last slot makes one with no last
+-- slot. f gives a gap only where both slots are.
+Seg.alignWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
+Seg.alignWith f s t = match (s, t) with
+  (Seg n d g, Seg m e h) ->
+    longer = match (n, m) with
+      (Some a, Some b) -> Some (if Nat.gt a b then a else b)
+      _ -> None
+    Seg longer (i -> d i && e i) (i -> f (if d i then None else g i) (if e i then None else h i))
 
-endsBoth : Boolean -> Boolean -> Boolean
-endsBoth a b = a && b
+-- Whether two segments have the same length. Two with no last slot count as the same: a
+-- length that only running could find isn't compared.
+Seg.sameLength : Seg a -> Seg b -> Boolean
+Seg.sameLength s t = match (s, t) with
+  (Seg n _ _, Seg m _ _) -> Universal.eq n m
 
 -- A segment's length. One with no last slot has none: asking for it is a bug.
 Seg.size : Seg a -> Nat
@@ -92,12 +102,41 @@ Loop.scalarSlot = cases Loop.Scalar o -> o
 Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
 Loop.parent = cases Loop.Nest p -> p
 
--- Two loops' slots, slot by slot: at each level, a parent gap where either has one and
--- a segment the length of the shorter. Loops in the same space line up exactly.
-Loop.zipSlots : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipSlots ends f m n = match m with
+-- Two loops' slots, slot by slot, three ways. They differ only where two segments under
+-- one parent slot have different lengths, so loops in the same space give the same slots
+-- each way (with f's gaps).
+
+-- The intersection: at each level, a parent gap where either has one, and a segment the
+-- length of the shorter.
+Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
-  Loop.Nest p   -> Loop.Nest (Loop.zipSlots endsEither (Optional.map2 (Seg.zipWith ends f)) p (Loop.parent n))
+  Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
+
+-- The union: at each level, a parent gap only where both have one, and a segment the
+-- length of the longer; under one side's parent gap, the other side's segment, with gaps
+-- for the first. f gives a gap for two gaps.
+Loop.alignSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   ->
+    segs s t = match (s, t) with
+      (Some s, Some t) -> Some (Seg.alignWith f s t)
+      (Some s, None)   -> Some (Seg.map (x -> f x None) s)
+      (None, Some t)   -> Some (Seg.map (y -> f None y) t)
+      (None, None)     -> None
+    Loop.Nest (Loop.alignSlots segs p (Loop.parent n))
+
+-- The exact intersection: at each level, a parent gap where either has one or where the
+-- two segments' lengths differ; elsewhere the segments line up exactly.
+Loop.exactSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.exactSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   ->
+    segs s t = match (s, t) with
+      (Some s, Some t) | Seg.sameLength s t -> Some (Seg.zipWith f s t)
+      _ -> None
+    Loop.Nest (Loop.exactSlots segs p (Loop.parent n))
 
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
@@ -206,17 +245,33 @@ Loop.takeThrough p =
       Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j kept))
   Loop.mapSegments cutSeg
 
--- Two loops in the same space, slot by slot; a gap where either has one. Loops in different
--- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
+-- Two loops, slot by slot, where both have them: a gap where either has one, and at each
+-- level the shorter segment. Zipping with Loop.nats, which has no last slot, numbers the
+-- other's slots.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipWith f = Loop.zipSlots endsEither (Optional.map2 f)
+Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 
--- Two loops in the same space, slot by slot: the first's slot where it holds a value, else
--- the second's; a gap only where both have one. Two complementary filters of one loop merge
--- back into it. Loops of one space have the same parent gaps, so only the deepest level
--- differs.
+-- Two loops, slot by slot, where either has them: at each level the longer segment, and a
+-- gap only where both have one. A slot with a value on one side only goes to left or
+-- right, and one with values on both to both: the three cases of These.
+Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignWith left right both = Loop.alignSlots cases
+  Some x, Some y -> Some (both x y)
+  Some x, None   -> Some (left x)
+  None, Some y   -> Some (right y)
+  None, None     -> None
+
+-- As zipWith, but where two segments under one parent slot have different lengths, a gap
+-- in that parent slot: no segment. At a root, whose one parent is the scalar slot, a
+-- difference leaves no slots at all; in a nested space it drops only the rows that differ.
+-- A reduce gives a gap for each dropped row, which alignWith can fill.
+Loop.zipExactWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipExactWith f = Loop.exactSlots (Optional.map2 f)
+
+-- The first's slot where it holds a value, else the second's; a gap only where both have
+-- one. Two complementary filters of one loop merge back into it.
 Loop.orElse : Loop d a -> Loop d a -> Loop d a
-Loop.orElse = Loop.zipSlots endsBoth Optional.orElse
+Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 
 -- A slot holding Some x holds x; one holding None is a gap. The other way, map Some, turns
 -- gaps into Nones only where there are slots to hold them, so it is not derived: a gap needs
@@ -228,7 +283,7 @@ Loop.somes = Loop.mapSlots Optional.flatten
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast a c =
   spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-  Loop.Nest (Loop.zipSlots endsEither spread a (Loop.parent c))
+  Loop.Nest (Loop.zipSlots spread a (Loop.parent c))
 
 -- Every slot of a loop of any depth gets the scalar's slot; a gap where either has one.
 -- The scalar space is above every space, so there is nothing to check.
@@ -747,6 +802,23 @@ test.fill =
 test.somes =
   half x = if Nat.eq (Nat.mod x 2) 0 then Some (x Nat.* 10) else None
   toSlots (Loop.somes (Loop.map half (Loop.filter (x -> Nat.neq x 3) (fromList [0, 1, 2, 3, 4]))))
+-- roots of different lengths, each way
+test.zipRoots = toSlots (Loop.zipWith (Nat.+) (Loop.range 3) (Loop.range 5))
+test.alignRoots = toSlots (Loop.alignWith (x -> x) (y -> y Nat.* 10) (Nat.+) (Loop.range 2) (Loop.range 4))
+test.orElseRoots = toSlots (Loop.orElse (Loop.range 2) (Loop.map (y -> y Nat.* 10) (Loop.range 4)))
+test.zipExactRoots =
+  (toSlots (Loop.reduce 0 (Nat.+) (Loop.zipExactWith (Nat.+) (Loop.range 3) (Loop.range 3))),
+   toSlots (Loop.reduce 0 (Nat.+) (Loop.zipExactWith (Nat.+) (Loop.range 3) (Loop.range 4))))
+-- rows of lengths 2, 1, 3 against 2, 2, 3: only the middle row differs
+test.zipRows =
+  toSlots (Loop.zipWith (Nat.+) (Loop.expand (fromList [2, 1, 3])) (Loop.expand (fromList [2, 2, 3])))
+test.alignRows =
+  toSlots (Loop.alignWith (x -> x) (y -> y Nat.* 10) (Nat.+) (Loop.expand (fromList [2, 1, 3])) (Loop.expand (fromList [2, 2, 3])))
+test.zipExactRows =
+  rows = Loop.zipExactWith (Nat.+) (Loop.expand (fromList [2, 1, 3])) (Loop.expand (fromList [2, 2, 3]))
+  sums = Loop.reduce 0 (Nat.+) rows
+  -- the dropped row's gap, filled by alignWith with the parent's loop
+  (toSlots rows, toSlots sums, toSlots (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 3)))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -845,6 +917,20 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some 0, Some 9, Some 9]
 > test.somes
   -- [Some 0, None, Some 20, None, Some 40]
+> test.zipRoots
+  -- [Some 0, Some 2, Some 4]
+> test.alignRoots
+  -- [Some 0, Some 2, Some 20, Some 30]
+> test.orElseRoots
+  -- [Some 0, Some 1, Some 20, Some 30]
+> test.zipExactRoots
+  -- ([Some 6], [None])
+> test.zipRows
+  -- [Some 0, Some 2, Some 0, Some 0, Some 2, Some 4]
+> test.alignRows
+  -- [Some 0, Some 2, Some 0, Some 10, Some 0, Some 2, Some 4]
+> test.zipExactRows
+  -- ([Some 0, Some 2, Some 0, Some 2, Some 4], [Some 2, None, Some 6], [Some 2, Some 999, Some 6])
 > test.reduceOrder
   -- true
 > test.scanOrder

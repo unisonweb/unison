@@ -67,7 +67,9 @@ These come from numeric-loops.md and are used throughout.
   holds one value.
 - **Space.** The arrangement of slots a loop has: how many segments, and how long each is.
   `Loop.zipWith` and the other operations that combine two loops require both to have the
-  same space, which is checked when the program runs.
+  same space, which is checked when the program runs. (Decided on 2026-12-06 and not yet
+  built: loops of different spaces combine, by the shorter or longer of two segments or with
+  a parent gap; numeric-loops.md, Combining spaces.)
 - **Graph.** `Loop.map f l` doesn't compute anything; it records "a map of `f` over `l`".
   A loop value is therefore a graph of such records, which we call **nodes**. `Loop.run`
   receives the whole graph.
@@ -628,6 +630,8 @@ Loop design says they may be combined only if their spaces are equal, and that t
 checked at run time. So lowering merges the two `Nested` statements into one, and appends
 to the enclosing block a `Check` that the two lengths are equal (and that the two `open`
 Booleans are equal). If the check fails, the run fails with "different spaces", as today.
+(Under the decision to combine loops of different spaces, a failed `Check` will instead
+switch to lowering that reads each side at its own offset; loops-plan.md, Decisions.)
 Lowering decides which `expand` nodes to merge before it starts appending statements, by
 going over the graph and noting every pair that some operation combines.
 

@@ -95,7 +95,8 @@ are not loops but [sinks](#results-and-sinks), which `Loop.Sink.run` runs once.
   levels say which, so using one at the wrong depth is a type error, and a function on
   nested slots needs no case for the scalar.
 - **A loop's *space*** is its shape: the size of each segment, level by level, and where the
-  parent gaps are. Loops in the same space line up.
+  parent gaps are. Loops in the same space line up. Two loops of one depth combine
+  whatever their shapes, in one of three ways ([Combining spaces](#combining-spaces)).
 - **A run's result is a scalar.** Reductions end there; `Loop.run` gives its value, and is
   pure. A sink gives a value too: what it wrote, or the array it made.
 
@@ -106,8 +107,8 @@ Each operation is defined below, as Unison code. With the orders of `reduce` and
 [numeric-loops.u](numeric-loops.u), a reference implementation that typechecks against
 `@unison/base`; the examples' results are noted in the file. Base's `data.Array` stands
 in for `PrimitiveArray` and its `mutable.Array` for `MutablePrimitiveArray`. Nothing in the
-definitions raises: what the runtime raises (loops in different spaces, an index out of
-bounds) is a bug in the program, and here a call to `bug`.
+definitions raises: what the runtime raises (an index out of bounds) is a bug in the
+program, and here a call to `bug`.
 
 The helpers on slots, used throughout. A segment is a function, so a level that an
 operation examines twice is computed twice; `materialize` computes each level once, into an
@@ -132,23 +133,34 @@ Seg.toList = cases
 Seg.map : (Optional a -> Optional b) -> Seg a -> Seg b
 Seg.map f = cases Seg n ended g -> Seg n ended (i -> f (g i))
 
--- Two segments, slot by slot. `ends` says whether the result has ended by a slot, given
--- whether each of the two has: where f gives a gap if either slot is one, when either
--- has (endsEither); where it gives a gap only if both are, when both have (endsBoth).
-Seg.zipWith : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
-Seg.zipWith ends f s t = match (s, t) with
+-- Two segments, slot by slot, as far as the shorter: it has ended where either has. f
+-- gives a gap where either slot is one.
+Seg.zipWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
+Seg.zipWith f s t = match (s, t) with
   (Seg n d g, Seg m e h) ->
     shorter = match (n, m) with
       (Some a, Some b) -> Some (Nat.min a b)
       (None, b) -> b
       (a, None) -> a
-    Seg shorter (i -> ends (d i) (e i)) (i -> f (g i) (h i))
+    Seg shorter (i -> d i || e i) (i -> f (g i) (h i))
 
-endsEither : Boolean -> Boolean -> Boolean
-endsEither a b = a || b
+-- Two segments, slot by slot, as far as the longer: past the end of one, that side is a
+-- gap. It has ended where both have, so one with no last slot makes one with no last
+-- slot. f gives a gap only where both slots are.
+Seg.alignWith : (Optional a -> Optional b -> Optional c) -> Seg a -> Seg b -> Seg c
+Seg.alignWith f s t = match (s, t) with
+  (Seg n d g, Seg m e h) ->
+    longer = match (n, m) with
+      (Some a, Some b) -> Some (if Nat.gt a b then a else b)
+      _ -> None
+    Seg longer (i -> d i && e i) (i -> f (if d i then None else g i) (if e i then None else h i))
 
-endsBoth : Boolean -> Boolean -> Boolean
-endsBoth a b = a && b
+-- Whether two segments have the same length. Two with no last slot count as the same: a
+-- length that only running could find isn't compared.
+Seg.sameLength : Seg a -> Seg b -> Boolean
+Seg.sameLength s t = match (s, t) with
+  (Seg n _ _, Seg m _ _) -> Universal.eq n m
+
 
 -- A segment's length. One with no last slot has none: asking for it is a bug.
 Seg.size : Seg a -> Nat
@@ -179,12 +191,41 @@ Loop.scalarSlot = cases Loop.Scalar o -> o
 Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
 Loop.parent = cases Loop.Nest p -> p
 
--- Two loops' slots, slot by slot: at each level, a parent gap where either has one and
--- a segment the length of the shorter. Loops in the same space line up exactly.
-Loop.zipSlots : (Boolean -> Boolean -> Boolean) -> (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipSlots ends f m n = match m with
+-- Two loops' slots, slot by slot, three ways. They differ only where two segments under
+-- one parent slot have different lengths, so loops in the same space give the same slots
+-- each way (with f's gaps).
+
+-- The intersection: at each level, a parent gap where either has one, and a segment the
+-- length of the shorter.
+Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipSlots f m n = match m with
   Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
-  Loop.Nest p   -> Loop.Nest (Loop.zipSlots endsEither (Optional.map2 (Seg.zipWith ends f)) p (Loop.parent n))
+  Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
+
+-- The union: at each level, a parent gap only where both have one, and a segment the
+-- length of the longer; under one side's parent gap, the other side's segment, with gaps
+-- for the first. f gives a gap for two gaps.
+Loop.alignSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   ->
+    segs s t = match (s, t) with
+      (Some s, Some t) -> Some (Seg.alignWith f s t)
+      (Some s, None)   -> Some (Seg.map (x -> f x None) s)
+      (None, Some t)   -> Some (Seg.map (y -> f None y) t)
+      (None, None)     -> None
+    Loop.Nest (Loop.alignSlots segs p (Loop.parent n))
+
+-- The exact intersection: at each level, a parent gap where either has one or where the
+-- two segments' lengths differ; elsewhere the segments line up exactly.
+Loop.exactSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.exactSlots f m n = match m with
+  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.Nest p   ->
+    segs s t = match (s, t) with
+      (Some s, Some t) | Seg.sameLength s t -> Some (Seg.zipWith f s t)
+      _ -> None
+    Loop.Nest (Loop.exactSlots segs p (Loop.parent n))
 
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
@@ -286,35 +327,64 @@ Loop.searchSortedBy before sorted =
   Loop.mapSlots (Optional.map place)
 ```
 
-**`zipWith`** takes two loops in the same [space](#equal-spaces), slot by slot, with a gap
-where either has one. Matching one side's slots fixes the depth of both, so `Loop.scalarSlot`
-and `Loop.parent` take the other apart with no case for a mismatch. Nothing is checked, so
-the zip is lazy: at each level a parent gap where either has one, and a segment the length
-of the shorter, which for loops in the same space is both:
+**Combining two loops.** Two loops of one depth combine slot by slot in one of three ways.
+Matching one side's slots fixes the depth of both, so `Loop.scalarSlot` and `Loop.parent`
+take the other apart with no case for a mismatch: the type rules out combining loops of
+different depths, which has no meaning. Their shapes may differ, and the three ways differ
+only there, where two segments under one parent slot have different lengths. For loops in
+the same space they agree (see [Combining spaces](#combining-spaces)).
+
+- **`zipWith`** is the intersection: a value where both sides have one, and at each level
+  a parent gap where either has one and the shorter of two segments. Zipping with
+  `Loop.nats`, which has no last slot, numbers the other's slots, and a filter's gaps drop
+  the other side's values the same way.
+- **`alignWith`** is the union: a value where either side has one, and at each level a
+  parent gap only where both have one and the longer of two segments, the shorter side
+  being gaps past its end. It takes three functions, the cases of a `These`: a value on
+  the left only, on the right only, and on both.
+- **`zipExactWith`** is the intersection where the shapes match: where two segments'
+  lengths differ, a gap in their parent slot, so no segment there. At a root the one
+  parent is the scalar slot, so a difference leaves no slots at all; in a nested space it
+  drops only the rows that differ. A `reduce` back to the parent gives a gap for each
+  dropped row, which `alignWith` against the parent's loop can fill, or `Loop.run` raises
+  on at a root.
 
 ```unison
--- Two loops in the same space, slot by slot; a gap where either has one. Loops in different
--- spaces are a bug (the runtime raises), so nothing is checked: the zip is lazy.
+-- Two loops, slot by slot, where both have them: a gap where either has one, and at each
+-- level the shorter segment. Zipping with Loop.nats, which has no last slot, numbers the
+-- other's slots.
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-Loop.zipWith f = Loop.zipSlots endsEither (Optional.map2 f)
+Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
+
+-- Two loops, slot by slot, where either has them: at each level the longer segment, and a
+-- gap only where both have one. A slot with a value on one side only goes to left or
+-- right, and one with values on both to both: the three cases of These.
+Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignWith left right both = Loop.alignSlots cases
+  Some x, Some y -> Some (both x y)
+  Some x, None   -> Some (left x)
+  None, Some y   -> Some (right y)
+  None, None     -> None
+
+-- As zipWith, but where two segments under one parent slot have different lengths, a gap
+-- in that parent slot: no segment. At a root, whose one parent is the scalar slot, a
+-- difference leaves no slots at all; in a nested space it drops only the rows that differ.
+-- A reduce gives a gap for each dropped row, which alignWith can fill.
+Loop.zipExactWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipExactWith f = Loop.exactSlots (Optional.map2 f)
 ```
 
-**`orElse`** is the other way to combine two loops in one space: it keeps what either
-has, the first's slot where it holds a value and the second's otherwise, with a gap only
-where both have one. A zip would lose a slot where either side has a gap; this is the merge
-of two branches, each a filter of the same loop, as for a `match` (see
-[sums](#derived-operations) below), and with a constant it fills gaps (`fill`). Parent gaps
-belong to the space (only `expand` of a gap makes one; `broadcast` puts gaps in a child's
-slots and keeps its segments), so two loops of one space have the same ones, and `orElse`
-is a zip whose combination keeps either side:
+**`orElse`** keeps what either side has: the first's slot where it holds a value, the
+second's otherwise, and a gap only where both have one. A zip would lose a slot where either
+side has a gap; this is the merge of two branches, each a filter of the same loop, as for a
+`match` (see [sums](#derived-operations) below), and with a constant it fills gaps (`fill`).
+It is an `alignWith`:
 
 ```unison
--- Two loops in the same space, slot by slot: the first's slot where it holds a value, else
--- the second's; a gap only where both have one. Two complementary filters of one loop merge
--- back into it. Loops of one space have the same parent gaps, so only the deepest level
--- differs.
+-- The first's slot where it holds a value, else the second's; a gap only where both have
+-- one. Two complementary filters of one loop merge back into it.
 Loop.orElse : Loop d a -> Loop d a -> Loop d a
-Loop.orElse = Loop.zipSlots endsBoth Optional.orElse
+Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 ```
 
 **`somes`** turns `None`s into gaps: a slot holding `Some x` holds `x`, one holding `None`
@@ -341,7 +411,7 @@ zipped:
 Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
 Loop.broadcast a c =
   spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
-  Loop.Nest (Loop.zipSlots endsEither spread a (Loop.parent c))
+  Loop.Nest (Loop.zipSlots spread a (Loop.parent c))
 ```
 
 **`spread`** gives every slot of a loop of any depth the scalar's value. The scalar space is
@@ -446,9 +516,9 @@ slots:
 
 - `takeThrough p` makes it ended by every slot after the first that passes `p`;
 - `map`, `filter`, `somes`, `read`, `scan`, `scanLeft`, `broadcast` and `spread` give a gap
-  for a gap, so the result has ended where their loop had; a `zipWith` gives a gap where
-  either slot is one, so it has ended where either loop had; an `orElse` only where both
-  had;
+  for a gap, so the result has ended where their loop had; a `zipWith` or `zipExactWith`
+  gives a gap where either slot is one, so it has ended where either loop had; an
+  `alignWith` or `orElse` only where both had;
 - `Loop.index` holds a number at every slot, so it never ends.
 
 What consumes a segment (`reduce`, `fold`, `collect`, `collectBoxed`, `scatterWith`) reads
@@ -698,18 +768,50 @@ running it on eight consecutive paths at once.
 - **Sharing does not show** in these definitions: a loop used twice is run twice against
   the same arrays, so it gives the same slots.
 
-### Equal spaces
+### Combining spaces
 
 Two loops are in the same space when their shapes are equal (`Loop.shape`, above): the
 size of each segment, level by level, and where the parent gaps are. Their depths are
 already equal, by their types, and every scalar space is the same. Equality is by shape,
-however the loops were computed: two `range n` loops zip, and `expand (map (x -> x)
+however the loops were computed: two `range n` loops line up, and `expand (map (x -> x)
 lengths)` lines up with `expand lengths`. A parent gap and an empty segment are different
-shapes, which is how `reduce` gives a gap for one and `z` for the other. Combining loops
-from different spaces raises when they run (in the reference, which checks nothing, it is a
-bug). The implementation compares the subgraphs that
-compute the lengths first (their shapes and arguments), and compares the lengths themselves,
-during the loop, only where those differ.
+shapes, which is how `reduce` gives a gap for one and `z` for the other.
+
+Loops in different spaces combine too. `zipWith` takes the shorter of two segments,
+`alignWith` the longer, and `zipExactWith` neither, leaving a parent gap
+([Combining two loops](#the-operations)). This is the same rule a filter already follows:
+its gaps drop the other side's values in a zip, and nothing raises. A program that wants
+its spaces to match says so with `zipExactWith`, and finds out where they don't from the
+gaps it leaves.
+
+Rows of lengths 2, 1 and 3 against rows of 2, 2 and 3, combined by `Nat.+` (`alignWith`'s
+right side alone times 10), each slot holding its index in its row; only the middle row
+differs (from the reference's examples):
+
+```
+a                    = [0, 1] [0]        [0, 1, 2]
+b                    = [0, 1] [0, 1]     [0, 1, 2]
+zipWith (+) a b      = [0, 2] [0]        [0, 2, 4]
+alignWith ... a b    = [0, 2] [0, 10]    [0, 2, 4]
+zipExactWith (+) a b = [0, 2] (gap)      [0, 2, 4]
+  reduce 0 (+)       =  2      gap        6
+  then alignWith against range 3, a gap becoming 999
+                     =  2      999        6
+```
+
+At a root, `zipExactWith (+) (range 3) (range 4)` has no slots, and its `reduce` is a gap
+where `range 3` against itself gives 6.
+
+In the same space the three agree, and that is the case the runtime makes fast: it compares
+the subgraphs that compute the lengths first (their shapes and arguments), and compares the
+lengths themselves, during the loop, only where those differ. Where they turn out to differ,
+the two sides no longer share one flat position in a nested space: each side reads at its
+own offset in each segment, as a gather does, which is slower and needed only there.
+
+> **The runtime doesn't do this yet** (2026-12-06): combining loops whose shapes differ raises
+> `different spaces`, as it did before this was decided, and there is no `alignWith` or
+> `zipExactWith`. `orElse` is still the runtime's own builtin. See
+> [loops-plan.md](numerics/loops-plan.md), Decisions.
 
 ## The basis
 
@@ -741,7 +843,11 @@ Loop.searchSorted : PrimitiveArray a -> Loop d a -> Loop d Nat
 -- Within a space
 Loop.map     : (a -> b) -> Loop d a -> Loop d b
 Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
-               -- two loops in the same space
+               -- where both have values; the shorter of two segments
+Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+               -- where either has values; the longer of two segments
+Loop.zipExactWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+               -- as zipWith, with a parent gap where two segments' lengths differ
 Loop.orElse  : Loop d a -> Loop d a -> Loop d a
                -- the first's slot where it has a value, else the second's
 Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
@@ -791,8 +897,8 @@ Seventeen operations on loops and eight on sinks, and two types. Six look at mor
 - **What each operation means** is defined in [The operations](#the-operations), gaps and
   orders included. In short, a gap stays a gap through `map`, `filter`, `read` and
   `somes` (which makes one of each `None`);
-  `zipWith`, `broadcast` and `spread` give a gap where either side has one, and `orElse`
-  only where both do; `expand` puts no
+  `zipWith`, `zipExactWith`, `broadcast` and `spread` give a gap where either side has one,
+  and `alignWith` and `orElse` only where both do; `expand` puts no
   segment under a gap; `scan` and `scanLeft` pass their accumulators past a gap; `reduce` gives `z` for an
   empty segment and a gap for a parent gap; `fold` skips gaps.
 - **Orders:** `reduce` and `scan` combine each segment's slots in path order, with `z` in the
@@ -1156,7 +1262,8 @@ are now.
 - **Checked operations count only live lanes:** a failure check reduces `fail & mask`, so a
   division by zero in a gap does not raise. A real failure stops at the start of its vector
   and reruns that vector one lane at a time, for the exact error and the exact writes.
-- **`orElse` is a select** on the first loop's mask, and its mask is the two or'd.
+- **`orElse` is a select** on the first loop's mask, and its mask is the two or'd;
+  `alignWith` is three selects, one for each of its functions, with the same mask.
 - **Results use the mask.** `reduce` selects `z` into dead lanes. `into` is a masked store.
   `collect` is a compress-store: `vpcompressq` on AVX-512; on NEON a table lookup, or
   advancing the output by a population count.
@@ -1220,8 +1327,7 @@ are now.
 
 ## Not covered
 
-- **`flatMap` with an arbitrary inner loop,** such as one that zips two sources of different
-  lengths. One whose inner loop is a `range` of a computed length, with maps and filters on
+- **`flatMap` with an arbitrary inner loop.** One whose inner loop is a `range` of a computed length, with maps and filters on
   it, is `expand` (above); an inner loop with its own `expand` is a deeper tree.
 - **A loop with no length under each slot of another** (an unfold per row): `Loop.nats` is
   one segment under the scalar. A space expanded from its slots has a meaning (the

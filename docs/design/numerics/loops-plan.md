@@ -1702,6 +1702,28 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
 
 ## Decisions
 
+- **Loops of different shapes combine; three ways to do it** (2026-12-06; not yet built).
+  Combining two loops whose shapes differ raised `different spaces`. The depth is in the
+  type, so loops of different depths still can't be combined; but within a depth, a filter
+  already drops the other side's values silently, and a zip with `Loop.nats` already takes
+  the shorter length, so raising only for a difference in lengths was inconsistent. Instead,
+  as numeric-loops.md's Combining spaces and the reference say:
+  `zipWith` takes the intersection (the shorter of two segments), `alignWith` the union (the
+  longer; three functions, the cases of a `These`, so no new type), and `zipExactWith` gives
+  a parent gap where two segments' lengths differ, which `alignWith` can fill after a
+  `reduce`. `orElse` becomes `alignWith (x -> x) (y -> y) (x _ -> x)`. `scatterWith`,
+  `broadcast` and `spread` follow `zipWith`. A program can check lengths itself, but in a
+  nested space that costs computing them, a pass the runtime avoids by comparing the
+  subgraphs, so the exact form is a builtin.
+
+  **To build:** each side's own offset per segment where the length subgraphs differ (the
+  generic path, the blocks in C and the fused loop); the union's reads past one side's end;
+  `alignWith` and `zipExactWith` as builtins, with planned lambdas for each function;
+  `orElse` as a definition; the `different spaces` failures removed from `Loop.hs` and the
+  tests in `numeric-loops.md` that expect them changed. Until then the reference, which
+  `numeric-loops.md` loads, is ahead of the runtime, and the random graphs compared with it
+  have matching shapes.
+
 - **Loops are pure; writes are sinks** (2026-12-02; L9). `Loop` has no ability; reads are
   from immutable arrays (`unsafeFreeze` to read a mutable one); `Loop.Sink g r` holds
   the writes, `into`, `scatterWith` and `collect`, combined applicatively and run once.
