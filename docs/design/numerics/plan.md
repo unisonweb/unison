@@ -129,8 +129,7 @@ Left to do (as of 2026-11-30):
 - **Kernels look slower under `jit=on` at 1,000 elements** (map 0.42 against 0.37 ns per
   element, reduce 0.30 against 0.25; the same at 100,000). The JIT's kernel copies compile to
   the same vector code, so the call from native code is the likely cost; not measured.
-- **Upstream:** the branch is on the fork only. `new.scope` and `new.io` belong in the base
-  library.
+- **Upstream:** the branch is on the fork only.
 
 Additions to numeric.md's API, and deviations:
 
@@ -145,10 +144,13 @@ Additions to numeric.md's API, and deviations:
 
 Decisions:
 
-- **The constructors stay polymorphic in `g`.** The typechecker solves a `g` that appears only
-  in the result (`new`, `thaw`, `unsafeThaw`) as `{}`, so an unannotated helper gets
-  `MutablePrimitiveArray {} a`. Convenience functions `new.scope` and `new.io`, fixing `g` to
-  a `Scope` or to `IO`, belong in the base library, not among the builtins.
+- **The constructors fix the region** (2026-12-06, reversing an earlier decision to keep them
+  polymorphic in `g`). A `g` that appears only in the result (`new`, `thaw`, `unsafeThaw`)
+  lets the caller tie a new array to any ability, or to none; the typechecker solved it as
+  `{}`, so the array could be written from code with no `IO` or `Scope`, and a signature
+  couldn't give it a region either. Each constructor now comes in an `IO` and a `Scope`
+  version, as `IO.arrayOf` and `Scope.arrayOf` do: `MutablePrimitiveArray.Nats.IO.new`,
+  `MutablePrimitiveArray.Nats.Scope.new`, `MutablePrimitiveArray.IO.thaw`, and so on.
 - **No chunking.** Kernels run to completion in one `unsafe` call. The delay this adds to GC and
   preemption on large arrays is accepted: the kernels are fast enough not to matter.
 - **Name clashes are the user's to resolve.** Names such as `MutablePrimitiveArray.foldLeft`
