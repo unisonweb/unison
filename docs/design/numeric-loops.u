@@ -361,11 +361,16 @@ Loop.scanLeft z f =
 Loop.collectBoxed : Loop d a -> Loop Scalar (data.Array a)
 Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.slots l))))
 
--- The scalar's value.
+-- The scalar's value, or None if it is a gap: a reduce of a parent gap, such as a
+-- zipExactWith of two roots of different lengths gives.
+Loop.runOptional : Loop Scalar r -> Optional r
+Loop.runOptional l = Loop.scalarSlot l
+
+-- Derived: the scalar's value, which must not be a gap (the runtime raises).
 Loop.run : Loop Scalar r -> r
-Loop.run l = match Loop.scalarSlot l with
+Loop.run l = match Loop.runOptional l with
   Some r -> r
-  None   -> bug "run: the result is a gap"
+  None   -> bug "run: the result is empty"
 
 -- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
 -- of several is one pass. Running one makes the writes in the order the sinks were
@@ -377,10 +382,20 @@ type Loop.Sink g r = Sink ('{g} r)
 Loop.Sink.pure : r -> Loop.Sink g r
 Loop.Sink.pure r = Loop.Sink.Sink do r
 
--- A loop's result, written nowhere.
-Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
-Loop.Sink.value l = Loop.Sink.Sink do Loop.run l
+-- A loop's result, written nowhere: None if it is a gap.
+Loop.Sink.valueOptional : Loop Scalar r -> Loop.Sink g (Optional r)
+Loop.Sink.valueOptional l = Loop.Sink.Sink do Loop.runOptional l
 
+-- Derived: a loop's result, which must not be a gap (the runtime raises).
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l =
+  present = cases
+    Some r -> r
+    None   -> bug "Sink.value: the result is empty"
+  Loop.Sink.map present (Loop.Sink.valueOptional l)
+
+-- map's and map2's functions run once, on the results, after the walk; in the runtime they
+-- may raise (here, bug), which is how value is derived.
 Loop.Sink.map : (a ->{} b) -> Loop.Sink g a -> Loop.Sink g b
 Loop.Sink.map f s = Loop.Sink.Sink do f (Loop.Sink.run s)
 
@@ -819,6 +834,13 @@ test.zipExactRows =
   sums = Loop.reduce 0 (Nat.+) rows
   -- the dropped row's gap, filled by alignWith with the parent's loop
   (toSlots rows, toSlots sums, toSlots (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 3)))
+-- an empty result is None, not a failure
+test.runOptional =
+  mismatched = Loop.reduce 0 (Nat.+) (Loop.zipExactWith (Nat.+) (Loop.range 3) (Loop.range 4))
+  (Loop.runOptional mismatched, Loop.runOptional (Loop.reduce 0 (Nat.+) (Loop.range 4)))
+test.valueOptional =
+  mismatched = Loop.reduce 0 (Nat.+) (Loop.zipExactWith (Nat.+) (Loop.range 3) (Loop.range 4))
+  Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.valueOptional mismatched) (Loop.Sink.value (Loop.reduce 0 (Nat.+) (Loop.range 4))))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -931,6 +953,10 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some 0, Some 2, Some 0, Some 10, Some 0, Some 2, Some 4]
 > test.zipExactRows
   -- ([Some 0, Some 2, Some 0, Some 2, Some 4], [Some 2, None, Some 6], [Some 2, Some 999, Some 6])
+> test.runOptional
+  -- (None, Some 6)
+> test.valueOptional
+  -- (None, 6)
 > test.reduceOrder
   -- true
 > test.scanOrder

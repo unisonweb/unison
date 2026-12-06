@@ -1702,6 +1702,25 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
 
 ## Decisions
 
+- **An empty result is `None`; `Exception` is for bugs** (2026-12-06; not yet built).
+  `Loop.run` raised when its result was a gap, which `zipExactWith`, a `filter` of a scalar
+  or `somes` make on purpose. The builtin becomes `Loop.runOptional : Loop Scalar r
+  ->{Exception} Optional r`, and `Loop.Sink.value` becomes `Loop.Sink.valueOptional : Loop
+  Scalar r -> Loop.Sink g (Optional r)`. `Loop.run` and `Loop.Sink.value` are derived,
+  raising where there is no value; so a run raises only for a bug (an index out of bounds,
+  a builtin failing in a function, a loop with no last slot read as a whole). For
+  `Sink.value` to be derived, `Sink.map`'s and `Sink.map2`'s functions may raise: they run
+  once, on the results, after the walk, so nothing in the fused loop depends on their being
+  pure. `run` stays derived from a pure builtin rather than from `Sink.run` because the
+  specializer refuses `Sink.run` by name (`stateBuiltin`, since sinks write) and would then
+  refuse every `run`.
+
+  **To build:** rename the builtins (`Loop_run` is `Loop.Sink.run`'s driver, `loopRunE`,
+  under a second name, which returns the slot as an `Optional` instead of failing);
+  `valueOptional`; `{Exception}` in `Sink.map`'s and `map2`'s types; `run` and `value`
+  defined in each transcript that uses them (and, later, base); the transcripts' expected
+  `the result is a gap` failures become `None`s.
+
 - **Loops of different shapes combine; three ways to do it** (2026-12-06; not yet built).
   Combining two loops whose shapes differ raised `different spaces`. The depth is in the
   type, so loops of different depths still can't be combined; but within a depth, a filter
@@ -1720,7 +1739,8 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   generic path, the blocks in C and the fused loop); the union's reads past one side's end;
   `alignWith` and `zipExactWith` as builtins, with planned lambdas for each function;
   `orElse` as a definition; the `different spaces` failures removed from `Loop.hs` and the
-  tests in `numeric-loops.md` that expect them changed. Until then the reference, which
+  tests in `numeric-loops.md` that expect them changed, and with them `Loop.broadcast: not a
+  child of the first loop's space`, since `broadcast` follows `zipWith`. Until then the reference, which
   `numeric-loops.md` loads, is ahead of the runtime, and the random graphs compared with it
   have matching shapes.
 

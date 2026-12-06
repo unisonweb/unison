@@ -97,8 +97,8 @@ are not loops but [sinks](#results-and-sinks), which `Loop.Sink.run` runs once.
 - **A loop's *space*** is its shape: the size of each segment, level by level, and where the
   parent gaps are. Loops in the same space line up. Two loops of one depth combine
   whatever their shapes, in one of three ways ([Combining spaces](#combining-spaces)).
-- **A run's result is a scalar.** Reductions end there; `Loop.run` gives its value, and is
-  pure. A sink gives a value too: what it wrote, or the array it made.
+- **A run's result is a scalar.** Reductions end there; `Loop.runOptional` gives its
+  value, or `None` if it is a gap, and is pure. A sink gives a value too: what it wrote, or the array it made.
 
 ### The operations
 
@@ -346,8 +346,8 @@ the same space they agree (see [Combining spaces](#combining-spaces)).
   lengths differ, a gap in their parent slot, so no segment there. At a root the one
   parent is the scalar slot, so a difference leaves no slots at all; in a nested space it
   drops only the rows that differ. A `reduce` back to the parent gives a gap for each
-  dropped row, which `alignWith` against the parent's loop can fill, or `Loop.run` raises
-  on at a root.
+  dropped row, which `alignWith` against the parent's loop can fill; at a root,
+  `Loop.runOptional` gives `None`.
 
 ```unison
 -- Two loops, slot by slot, where both have them: a gap where either has one, and at each
@@ -623,18 +623,27 @@ Loop.index = Loop.mapSegments (cases
 
 ### Results and sinks
 
-**`collectBoxed`** makes a new boxed array of the occupied slots, in order, and **`run`**
-gives the scalar's value. Both are pure:
+**`collectBoxed`** makes a new boxed array of the occupied slots, in order, and
+**`runOptional`** gives the scalar's value, or `None` where it is a gap. An empty result
+is an ordinary outcome (a `zipExactWith` of roots of different lengths, a `filter` of a
+scalar), so it is in the type, and a run raises only for a bug: an index out of bounds, a
+builtin failing in a function, a loop with no last slot read as a whole. **`run`** is
+derived: the value, raising if there is none. Both builtins are pure, and so `run` is too:
 
 ```unison
 Loop.collectBoxed : Loop d a -> Loop Scalar (data.Array a)
 Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.slots l))))
 
--- The scalar's value.
+-- The scalar's value, or None if it is a gap: a reduce of a parent gap, such as a
+-- zipExactWith of two roots of different lengths gives.
+Loop.runOptional : Loop Scalar r -> Optional r
+Loop.runOptional l = Loop.scalarSlot l
+
+-- Derived: the scalar's value, which must not be a gap (the runtime raises).
 Loop.run : Loop Scalar r -> r
-Loop.run l = match Loop.scalarSlot l with
+Loop.run l = match Loop.runOptional l with
   Some r -> r
-  None   -> bug "run: the result is a gap"
+  None   -> bug "run: the result is empty"
 ```
 
 **Sinks** write a loop's results into existing arrays. A sink has an ability, the arrays',
@@ -642,8 +651,10 @@ and gives a value; sinks combine applicatively, with `map2`, so several outputs 
 scatters, new arrays, and loops' values through `value`) are one run, and one walk. Running
 a sink makes the writes in the order the sinks were combined. Every read sees the arrays as
 they were before the run: here because a loop reads immutable arrays, in the runtime
-because every read happens before the run's first write. `map`'s and `map2`'s functions are
-pure; effects on the results can follow the run.
+because every read happens before the run's first write. `map`'s and `map2`'s functions run
+once, on the results, after the walk; they may raise, and have no other effect (effects on
+the results can follow the run). `valueOptional` gives a loop's result as an `Optional`,
+and `value`, derived from it by `map`, raises where it is empty.
 
 ```unison
 -- Sinks: a loop's results written into arrays of g. Sinks combine applicatively, so a run
@@ -656,10 +667,20 @@ type Loop.Sink g r = Sink ('{g} r)
 Loop.Sink.pure : r -> Loop.Sink g r
 Loop.Sink.pure r = Loop.Sink.Sink do r
 
--- A loop's result, written nowhere.
-Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
-Loop.Sink.value l = Loop.Sink.Sink do Loop.run l
+-- A loop's result, written nowhere: None if it is a gap.
+Loop.Sink.valueOptional : Loop Scalar r -> Loop.Sink g (Optional r)
+Loop.Sink.valueOptional l = Loop.Sink.Sink do Loop.runOptional l
 
+-- Derived: a loop's result, which must not be a gap (the runtime raises).
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l =
+  present = cases
+    Some r -> r
+    None   -> bug "Sink.value: the result is empty"
+  Loop.Sink.map present (Loop.Sink.valueOptional l)
+
+-- map's and map2's functions run once, on the results, after the walk; in the runtime they
+-- may raise (here, bug), which is how value is derived.
 Loop.Sink.map : (a ->{} b) -> Loop.Sink g a -> Loop.Sink g b
 Loop.Sink.map f s = Loop.Sink.Sink do f (Loop.Sink.run s)
 
@@ -848,8 +869,6 @@ Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -
                -- where either has values; the longer of two segments
 Loop.zipExactWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
                -- as zipWith, with a parent gap where two segments' lengths differ
-Loop.orElse  : Loop d a -> Loop d a -> Loop d a
-               -- the first's slot where it has a value, else the second's
 Loop.filter  : (a -> Boolean) -> Loop d a -> Loop d a
                -- makes gaps
 Loop.somes   : Loop d (Optional a) -> Loop d a
@@ -873,7 +892,8 @@ Loop.fold      : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
 
 -- Results
 Loop.collectBoxed : Loop d a -> Loop Scalar (ImmutableArray a)
-Loop.run          : Loop Scalar r ->{Exception} r
+Loop.runOptional  : Loop Scalar r ->{Exception} Optional r
+                    -- None where the result is a gap; Exception only for a bug
 
 -- Sinks: writes into existing arrays, combined applicatively, run once
 Loop.Sink.into        : MPA g a -> Nat -> Loop d a -> Loop.Sink g Nat
@@ -883,14 +903,29 @@ Loop.Sink.scatterWith : (a -> b -> a) -> MPA g a -> Loop d Nat -> Loop d b -> Lo
 Loop.Sink.collect     : (Nat ->{g} MPA g a) -> Loop d a -> Loop.Sink g (MPA g a)
                         -- a new array of the occupied slots, in order; the argument is one of
                         -- the constructors, e.g. MPA.Floats.Scope.new
-Loop.Sink.value       : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.valueOptional : Loop Scalar r -> Loop.Sink g (Optional r)
 Loop.Sink.pure        : r -> Loop.Sink g r
-Loop.Sink.map         : (a -> b) -> Loop.Sink g a -> Loop.Sink g b
-Loop.Sink.map2        : (a -> b -> c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+Loop.Sink.map         : (a ->{Exception} b) -> Loop.Sink g a -> Loop.Sink g b
+Loop.Sink.map2        : (a ->{Exception} b ->{Exception} c) -> Loop.Sink g a -> Loop.Sink g b -> Loop.Sink g c
+                        -- the functions run once, on the results; they may raise
 Loop.Sink.run         : Loop.Sink g r ->{g, Exception} r
+
+-- Derived
+Loop.orElse     : Loop d a -> Loop d a -> Loop d a
+Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
+                  -- the first's slot where it has a value, else the second's
+Loop.run        : Loop Scalar r ->{Exception} r
+Loop.run l = match Loop.runOptional l with
+  Some r -> r
+  None   -> Exception.raise (failure "Loop.run: the result is empty" l)
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l = Loop.Sink.map (cases
+    Some r -> r
+    None   -> Exception.raise (failure "Loop.Sink.value: the result is empty" ())) (Loop.Sink.valueOptional l)
 ```
 
-Seventeen operations on loops and eight on sinks, and two types. Six look at more than one path (`expand`, `reduce`,
+Twenty-one operations on loops and eight on sinks, and two types, with `orElse`, `run` and
+`Sink.value` derived from them. Six look at more than one path (`expand`, `reduce`,
 `fold`, `scan`, `scanLeft`, `index`) and two connect levels (`broadcast`, `spread`). `range` is derived:
 `expand (scalar n)`.
 
@@ -910,7 +945,7 @@ Seventeen operations on loops and eight on sinks, and two types. Six look at mor
   Reading an array is a node, `read`, rather than something a lambda does, so the compiler
   sees every access; `scalar` and `expand` produce only values and indices.
 - **Loops are pure, and writes are sinks.** A loop reads immutable arrays, so it has no
-  ability, and `Loop.run` is pure. Only a sink, which writes into existing arrays, has the
+  ability, and `Loop.runOptional` is pure. Only a sink, which writes into existing arrays, has the
   arrays' ability.
 - **A filtered reduction** combines over the loop's paths with `z` in the gaps, which
   vectorizes with one select per vector. There is no order over the occupied slots alone:
