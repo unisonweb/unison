@@ -99,15 +99,15 @@ array holds zeros. `elementBits` gives the width (1 for an array of Booleans).
 ``` unison
 > Scope.run do
     use MutablePrimitiveArray elementBits
-    ( elementBits (Nats.new 3), elementBits (Nats.new32 3), elementBits (Nats.new16 3), elementBits (Nats.new8 3)
-    , elementBits (Ints.new 3), elementBits (Ints.new32 3), elementBits (Ints.new16 3), elementBits (Ints.new8 3)
-    , elementBits (Floats.new 3), elementBits (Floats.new32 3), elementBits (Floats.new16 3)
-    , elementBits (Bits.new 3) )
+    ( elementBits (Nats.Scope.new 3), elementBits (Nats.Scope.new32 3), elementBits (Nats.Scope.new16 3), elementBits (Nats.Scope.new8 3)
+    , elementBits (Ints.Scope.new 3), elementBits (Ints.Scope.new32 3), elementBits (Ints.Scope.new16 3), elementBits (Ints.Scope.new8 3)
+    , elementBits (Floats.Scope.new 3), elementBits (Floats.Scope.new32 3), elementBits (Floats.Scope.new16 3)
+    , elementBits (Bits.Scope.new 3) )
 
-> Scope.run do (toList (Nats.new8 3), toList (Ints.new16 2), toList (Floats.new32 2), toList (Floats.new16 2))
+> Scope.run do (toList (Nats.Scope.new8 3), toList (Ints.Scope.new16 2), toList (Floats.Scope.new32 2), toList (Floats.Scope.new16 2))
 
 > Scope.run do
-    a = Nats.new8 5
+    a = Nats.Scope.new8 5
     (MutablePrimitiveArray.size a, PrimitiveArray.size (MutablePrimitiveArray.freeze a))
 ```
 
@@ -120,7 +120,7 @@ array holds zeros. `elementBits` gives the width (1 for an array of Booleans).
           ⧩
           (64, 32, 16, 8, 64, 32, 16, 8, 64, 32, 16, 1)
 
-    8 | > Scope.run do (toList (Nats.new8 3), toList (Ints.new16 2), toList (Floats.new32 2), toList (Floats.new16 2))
+    8 | > Scope.run do (toList (Nats.Scope.new8 3), toList (Ints.Scope.new16 2), toList (Floats.Scope.new32 2), toList (Floats.Scope.new16 2))
           ⧩
           ([0, 0, 0], [+0, +0], [0.0, 0.0], [0.0, 0.0])
 
@@ -133,12 +133,12 @@ A Nat or an Int is stored as its low bits. A Nat reads back with zeros above the
 with its sign.
 
 ``` unison
-> Scope.run do try do stored Nats.new8 [0, 1, 255, 256, 300, 65535, 18446744073709551615]
-> Scope.run do try do stored Nats.new16 [0, 255, 65535, 65536, 65537, 18446744073709551615]
-> Scope.run do try do stored Nats.new32 [0, 65536, 4294967295, 4294967296, 4294967297, 18446744073709551615]
-> Scope.run do try do stored Ints.new8 [+0, +127, +128, -128, -129, -1, +255, +256]
-> Scope.run do try do stored Ints.new16 [+32767, +32768, -32768, -32769, -1, +65536]
-> Scope.run do try do stored Ints.new32 [+2147483647, +2147483648, -2147483648, -2147483649, -1]
+> Scope.run do try do stored Nats.Scope.new8 [0, 1, 255, 256, 300, 65535, 18446744073709551615]
+> Scope.run do try do stored Nats.Scope.new16 [0, 255, 65535, 65536, 65537, 18446744073709551615]
+> Scope.run do try do stored Nats.Scope.new32 [0, 65536, 4294967295, 4294967296, 4294967297, 18446744073709551615]
+> Scope.run do try do stored Ints.Scope.new8 [+0, +127, +128, -128, -129, -1, +255, +256]
+> Scope.run do try do stored Ints.Scope.new16 [+32767, +32768, -32768, -32769, -1, +65536]
+> Scope.run do try do stored Ints.Scope.new32 [+2147483647, +2147483648, -2147483648, -2147483649, -1]
 ```
 
 ``` ucm :added-by-ucm
@@ -146,27 +146,27 @@ with its sign.
 
   No changes found.
 
-    1 | > Scope.run do try do stored Nats.new8 [0, 1, 255, 256, 300, 65535, 18446744073709551615]
+    1 | > Scope.run do try do stored Nats.Scope.new8 [0, 1, 255, 256, 300, 65535, 18446744073709551615]
           ⧩
           Right [0, 1, 255, 0, 44, 255, 255]
 
-    2 | > Scope.run do try do stored Nats.new16 [0, 255, 65535, 65536, 65537, 18446744073709551615]
+    2 | > Scope.run do try do stored Nats.Scope.new16 [0, 255, 65535, 65536, 65537, 18446744073709551615]
           ⧩
           Right [0, 255, 65535, 0, 1, 65535]
 
-    3 | > Scope.run do try do stored Nats.new32 [0, 65536, 4294967295, 4294967296, 4294967297, 18446744073709551615]
+    3 | > Scope.run do try do stored Nats.Scope.new32 [0, 65536, 4294967295, 4294967296, 4294967297, 18446744073709551615]
           ⧩
           Right [0, 65536, 4294967295, 0, 1, 4294967295]
 
-    4 | > Scope.run do try do stored Ints.new8 [+0, +127, +128, -128, -129, -1, +255, +256]
+    4 | > Scope.run do try do stored Ints.Scope.new8 [+0, +127, +128, -128, -129, -1, +255, +256]
           ⧩
           Right [+0, +127, -128, -128, +127, -1, -1, +0]
 
-    5 | > Scope.run do try do stored Ints.new16 [+32767, +32768, -32768, -32769, -1, +65536]
+    5 | > Scope.run do try do stored Ints.Scope.new16 [+32767, +32768, -32768, -32769, -1, +65536]
           ⧩
           Right [+32767, -32768, -32768, +32767, -1, +0]
 
-    6 | > Scope.run do try do stored Ints.new32 [+2147483647, +2147483648, -2147483648, -2147483649, -1]
+    6 | > Scope.run do try do stored Ints.Scope.new32 [+2147483647, +2147483648, -2147483648, -2147483649, -1]
           ⧩
           Right
             [ +2147483647
@@ -184,8 +184,8 @@ infinity, too small a subnormal or zero, and a NaN stays a NaN.
 nan = 0.0 Float./ 0.0
 inf = 1.0 Float./ 0.0
 
-> Scope.run do try do stored Floats.new32 [0.0, -0.0, 1.0, 0.1, 16777217.0, 3.4028234663852886e38, 3.5e38, -3.5e38, 1.0e-45, 1.0e-46, inf, nan]
-> Scope.run do try do stored Floats.new16 [0.0, -0.0, 1.0, 0.1, 2049.0, 65504.0, 65519.9, 65520.0, -65520.0, 1.0e5, inf, nan]
+> Scope.run do try do stored Floats.Scope.new32 [0.0, -0.0, 1.0, 0.1, 16777217.0, 3.4028234663852886e38, 3.5e38, -3.5e38, 1.0e-45, 1.0e-46, inf, nan]
+> Scope.run do try do stored Floats.Scope.new16 [0.0, -0.0, 1.0, 0.1, 2049.0, 65504.0, 65519.9, 65520.0, -65520.0, 1.0e5, inf, nan]
 ```
 
 ``` ucm :added-by-ucm
@@ -196,7 +196,7 @@ inf = 1.0 Float./ 0.0
 
   Run `update` to apply these changes to your codebase.
 
-    4 | > Scope.run do try do stored Floats.new32 [0.0, -0.0, 1.0, 0.1, 16777217.0, 3.4028234663852886e38, 3.5e38, -3.5e38, 1.0e-45, 1.0e-46, inf, nan]
+    4 | > Scope.run do try do stored Floats.Scope.new32 [0.0, -0.0, 1.0, 0.1, 16777217.0, 3.4028234663852886e38, 3.5e38, -3.5e38, 1.0e-45, 1.0e-46, inf, nan]
           ⧩
           Right
             [ 0.0
@@ -213,7 +213,7 @@ inf = 1.0 Float./ 0.0
             , NaN
             ]
 
-    5 | > Scope.run do try do stored Floats.new16 [0.0, -0.0, 1.0, 0.1, 2049.0, 65504.0, 65519.9, 65520.0, -65520.0, 1.0e5, inf, nan]
+    5 | > Scope.run do try do stored Floats.Scope.new16 [0.0, -0.0, 1.0, 0.1, 2049.0, 65504.0, 65519.9, 65520.0, -65520.0, 1.0e5, inf, nan]
           ⧩
           Right
             [ 0.0
@@ -235,7 +235,7 @@ The smallest 16-bit float is 2^-24. Half of it is a tie between it and zero, whi
 zero (the even one); anything more goes up.
 
 ``` unison
-> Scope.run do try do stored Floats.new16 [5.960464477539063e-8, 2.9802322387695312e-8, 2.9802322387695316e-8, 8.940696716308594e-8, 1.0e-10, -2.9802322387695316e-8]
+> Scope.run do try do stored Floats.Scope.new16 [5.960464477539063e-8, 2.9802322387695312e-8, 2.9802322387695316e-8, 8.940696716308594e-8, 1.0e-10, -2.9802322387695316e-8]
 ```
 
 ``` ucm :added-by-ucm
@@ -243,7 +243,7 @@ zero (the even one); anything more goes up.
 
   No changes found.
 
-    1 | > Scope.run do try do stored Floats.new16 [5.960464477539063e-8, 2.9802322387695312e-8, 2.9802322387695316e-8, 8.940696716308594e-8, 1.0e-10, -2.9802322387695316e-8]
+    1 | > Scope.run do try do stored Floats.Scope.new16 [5.960464477539063e-8, 2.9802322387695312e-8, 2.9802322387695316e-8, 8.940696716308594e-8, 1.0e-10, -2.9802322387695316e-8]
           ⧩
           Right
             [ 5.960464477539063e-8
@@ -260,7 +260,7 @@ middle of two 16-bit floats, so it goes up, to 1 + 2^-10. Rounded to 32 bits fir
 be 1 + 2^-11, exactly the middle, and go down to 1.
 
 ``` unison
-> Scope.run do try do stored Floats.new16 [1.0004882812509095, 1.00048828125]
+> Scope.run do try do stored Floats.Scope.new16 [1.0004882812509095, 1.00048828125]
 ```
 
 ``` ucm :added-by-ucm
@@ -268,7 +268,7 @@ be 1 + 2^-11, exactly the middle, and go down to 1.
 
   No changes found.
 
-    1 | > Scope.run do try do stored Floats.new16 [1.0004882812509095, 1.00048828125]
+    1 | > Scope.run do try do stored Floats.Scope.new16 [1.0004882812509095, 1.00048828125]
           ⧩
           Right [1.0009765625, 1.0]
 ```
@@ -316,7 +316,7 @@ halfTies = do
   bytes = bytesOf (lmap (i -> if mod i 2 == 0 then mod (i / 2) 256 else (i / 2) / 256) (upTo (2 * n)))
   a = PrimitiveArray.Floats.fromByteArray 16 bytes
   one x = Scope.run do
-    h = Floats.new16 1
+    h = Floats.Scope.new16 1
     MutablePrimitiveArray.write h 0 x
     MutablePrimitiveArray.read h 0
   next x = Float.fromRepresentation (Float.toRepresentation x + 1)
@@ -356,17 +356,17 @@ write would.
 ``` unison
 > Scope.run do try do
     use MutablePrimitiveArray elementBits
-    a = packed Nats.new8 [1, 2, 3]
+    a = packed Nats.Scope.new8 [1, 2, 3]
     f = MutablePrimitiveArray.freeze a
-    ( PrimitiveArray.elementBits f, elementBits (MutablePrimitiveArray.thaw f)
+    ( PrimitiveArray.elementBits f, elementBits (MutablePrimitiveArray.Scope.thaw f)
     , PrimitiveArray.elementBits (MutablePrimitiveArray.unsafeFreeze a), PrimitiveArray.toList f )
 
 > Scope.run do try do
-    wide = packed Nats.new [1, 255, 256, 65537, 4294967298]
-    n8 = Nats.new8 5
-    n16 = Nats.new16 7
-    n32 = Nats.new32 5
-    back = Nats.new 5
+    wide = packed Nats.Scope.new [1, 255, 256, 65537, 4294967298]
+    n8 = Nats.Scope.new8 5
+    n16 = Nats.Scope.new16 7
+    n32 = Nats.Scope.new32 5
+    back = Nats.Scope.new 5
     MutablePrimitiveArray.copyTo n8 0 wide 0 5
     MutablePrimitiveArray.copyTo n16 1 wide 0 5
     MutablePrimitiveArray.copyTo n32 0 n16 1 5
@@ -374,23 +374,23 @@ write would.
     (toList n8, toList n16, toList n32, toList back)
 
 > Scope.run do try do
-    a = packed Ints.new16 [+1, -2, +3, -4, +5, -6]
+    a = packed Ints.Scope.new16 [+1, -2, +3, -4, +5, -6]
     MutablePrimitiveArray.copyTo a 1 a 0 4
-    b = packed Ints.new16 [+1, -2, +3, -4, +5, -6]
+    b = packed Ints.Scope.new16 [+1, -2, +3, -4, +5, -6]
     MutablePrimitiveArray.copyTo b 0 b 2 4
     (toList a, toList b)
 
 > Scope.run do try do
-    a = Nats.new8 4
+    a = Nats.Scope.new8 4
     MutablePrimitiveArray.fill a 1 2 258
-    f = Floats.new16 3
+    f = Floats.Scope.new16 3
     MutablePrimitiveArray.fill f 0 3 0.1
-    i = Ints.new32 3
+    i = Ints.Scope.new32 3
     MutablePrimitiveArray.fill i 2 1 -1
     (toList a, toList f, toList i)
 
 > Scope.run do try do
-    a = Nats.new8 4
+    a = Nats.Scope.new8 4
     (try do MutablePrimitiveArray.read a 4, try do MutablePrimitiveArray.write a 4 1, try do MutablePrimitiveArray.copyTo a 2 a 0 3, try do MutablePrimitiveArray.fill a 3 2 0)
 ```
 
@@ -744,13 +744,13 @@ use Nat + - * == <
 
 ints = [+5, -3, +7, -128, +127, +0, -3, +99, -1, +12]
 
-sortsAgree : '{g, Exception} [Boolean]
+sortsAgree : '{Scope s, Exception} [Boolean]
 sortsAgree = do
   use MutablePrimitiveArray.Ints sort sort.descending sort.indices sort.descending.indices
   use MutablePrimitiveArray.Ints min.index max.index search.indices smallest.indices largest.indices
   n = List.size ints
-  wide = packed Ints.new ints
-  small = packed Ints.new8 ints
+  wide = packed Ints.Scope.new ints
+  small = packed Ints.Scope.new8 ints
   -- an operation that fills a destination of n: on 64 bits throughout, and on fewer
   both op newWide newSmall =
     a = newWide n
@@ -758,36 +758,36 @@ sortsAgree = do
     b = newSmall n
     op b small
     toList a Universal.== toList b
-  sortedWide = Ints.new n
+  sortedWide = Ints.Scope.new n
   sort sortedWide 0 wide 0 n
-  sortedSmall = Ints.new16 n
+  sortedSmall = Ints.Scope.new16 n
   sort sortedSmall 0 small 0 n
-  queries = packed Ints.new8 [-128, -4, +0, +6, +127]
-  [ both (d s -> sort d 0 s 0 n) Ints.new Ints.new8
-  , both (d s -> sort.descending d 0 s 0 n) Ints.new Ints.new16
-  , both (d s -> sort.indices d 0 s 0 n) Nats.new Nats.new8
-  , both (d s -> sort.descending.indices d 0 s 0 n) Nats.new Nats.new32
-  , both (d s -> smallest.indices 4 d 0 s 0 n) Nats.new Nats.new8
-  , both (d s -> largest.indices 4 d 0 s 0 n) Nats.new Nats.new16
+  queries = packed Ints.Scope.new8 [-128, -4, +0, +6, +127]
+  [ both (d s -> sort d 0 s 0 n) Ints.Scope.new Ints.Scope.new8
+  , both (d s -> sort.descending d 0 s 0 n) Ints.Scope.new Ints.Scope.new16
+  , both (d s -> sort.indices d 0 s 0 n) Nats.Scope.new Nats.Scope.new8
+  , both (d s -> sort.descending.indices d 0 s 0 n) Nats.Scope.new Nats.Scope.new32
+  , both (d s -> smallest.indices 4 d 0 s 0 n) Nats.Scope.new Nats.Scope.new8
+  , both (d s -> largest.indices 4 d 0 s 0 n) Nats.Scope.new Nats.Scope.new16
   , min.index wide 0 n == min.index small 0 n
   , max.index wide 0 n == max.index small 0 n
   , toList sortedWide Universal.== toList sortedSmall
   , let
-      a = Nats.new 5
-      search.indices a 0 sortedWide 0 n (packed Ints.new [-128, -4, +0, +6, +127]) 0 5
-      b = Nats.new8 5
+      a = Nats.Scope.new 5
+      search.indices a 0 sortedWide 0 n (packed Ints.Scope.new [-128, -4, +0, +6, +127]) 0 5
+      b = Nats.Scope.new8 5
       search.indices b 0 sortedSmall 0 n queries 0 5
       toList a Universal.== toList b ]
 
 floats = [0.1, -2.5, 3.0e10, 0.0, -0.0, 7.25, 1.0e-3, 65504.0]
 
-movesAgree : '{g, Exception} [Boolean]
+movesAgree : '{Scope s, Exception} [Boolean]
 movesAgree = do
   n = List.size floats
-  wide = packed Floats.new floats
-  half = packed Floats.new16 floats
-  single = packed Floats.new32 floats
-  mask = packed Bits.new [true, false, true, true, false, false, true, true]
+  wide = packed Floats.Scope.new floats
+  half = packed Floats.Scope.new16 floats
+  single = packed Floats.Scope.new32 floats
+  mask = packed Bits.Scope.new [true, false, true, true, false, false, true, true]
   ix = [7, 0, 3, 3, 1]
   rounded new = stored new floats
   compressed new src =
@@ -804,22 +804,22 @@ movesAgree = do
     toList d
   -- (the elements a narrow array holds are the rounded ones: an operation on it is the
   -- operation on an array of 64 bits holding those)
-  wideHalves = packed Floats.new (rounded Floats.new16)
-  [ compressed Floats.new16 half Universal.== compressed Floats.new wideHalves
-  , compressed Floats.new half Universal.== compressed Floats.new wideHalves
-  , compressed Floats.new32 wide Universal.== (match compressed Floats.new wide with (k, xs) -> (k, stored Floats.new32 xs))
-  , gathered Floats.new16 Nats.new8 half Universal.== gathered Floats.new Nats.new wideHalves
-  , gathered Floats.new Nats.new16 half Universal.== gathered Floats.new Nats.new wideHalves
-  , gatheredOr Floats.new16 Nats.new8 half Universal.== stored Floats.new16 (gatheredOr Floats.new Nats.new wideHalves)
-  , gatheredOr Floats.new32 Nats.new single Universal.== stored Floats.new32 (gatheredOr Floats.new Nats.new (packed Floats.new (rounded Floats.new32))) ]
+  wideHalves = packed Floats.Scope.new (rounded Floats.Scope.new16)
+  [ compressed Floats.Scope.new16 half Universal.== compressed Floats.Scope.new wideHalves
+  , compressed Floats.Scope.new half Universal.== compressed Floats.Scope.new wideHalves
+  , compressed Floats.Scope.new32 wide Universal.== (match compressed Floats.Scope.new wide with (k, xs) -> (k, stored Floats.Scope.new32 xs))
+  , gathered Floats.Scope.new16 Nats.Scope.new8 half Universal.== gathered Floats.Scope.new Nats.Scope.new wideHalves
+  , gathered Floats.Scope.new Nats.Scope.new16 half Universal.== gathered Floats.Scope.new Nats.Scope.new wideHalves
+  , gatheredOr Floats.Scope.new16 Nats.Scope.new8 half Universal.== stored Floats.Scope.new16 (gatheredOr Floats.Scope.new Nats.Scope.new wideHalves)
+  , gatheredOr Floats.Scope.new32 Nats.Scope.new single Universal.== stored Floats.Scope.new32 (gatheredOr Floats.Scope.new Nats.Scope.new (packed Floats.Scope.new (rounded Floats.Scope.new32))) ]
 
 > Scope.run do try sortsAgree
 > Scope.run do try movesAgree
 
 > Scope.run do try do
-    d = Nats.new8 6
-    k = MutablePrimitiveArray.Bits.indices d 1 (packed Bits.new [true, false, true, true]) 0 4
-    r = Nats.new8 5
+    d = Nats.Scope.new8 6
+    k = MutablePrimitiveArray.Bits.indices d 1 (packed Bits.Scope.new [true, false, true, true]) 0 4
+    r = Nats.Scope.new8 5
     MutablePrimitiveArray.Nats.range r 0 250 3 5
     (k, toList d, toList r)
 
@@ -827,11 +827,11 @@ movesAgree = do
     use MutablePrimitiveArray.Floats matrixMultiply
     as = [1.0, 2.5, -3.0, 0.1, 4.0, 0.5]
     bs = [0.25, -1.0, 2.0, 3.0, 0.1, 7.0]
-    c = Floats.new 4
-    matrixMultiply c 0 (packed Floats.new (stored Floats.new32 as)) 0 (packed Floats.new (stored Floats.new16 bs)) 0 2 3 2
-    d = Floats.new32 4
-    matrixMultiply d 0 (packed Floats.new32 as) 0 (packed Floats.new16 bs) 0 2 3 2
-    (toList d, toList d Universal.== stored Floats.new32 (toList c))
+    c = Floats.Scope.new 4
+    matrixMultiply c 0 (packed Floats.Scope.new (stored Floats.Scope.new32 as)) 0 (packed Floats.Scope.new (stored Floats.Scope.new16 bs)) 0 2 3 2
+    d = Floats.Scope.new32 4
+    matrixMultiply d 0 (packed Floats.Scope.new32 as) 0 (packed Floats.Scope.new16 bs) 0 2 3 2
+    (toList d, toList d Universal.== stored Floats.Scope.new32 (toList c))
 ```
 
 ``` ucm :added-by-ucm
@@ -839,8 +839,8 @@ movesAgree = do
 
   + floats     : [Float]
   + ints       : [Int]
-  + movesAgree : '{Exception} [Boolean]
-  + sortsAgree : '{Exception} [Boolean]
+  + movesAgree : '{Exception, Scope s} [Boolean]
+  + sortsAgree : '{Exception, Scope s} [Boolean]
 
   Run `update` to apply these changes to your codebase.
 
@@ -904,45 +904,45 @@ sampleInts = lmap (i -> Int.fromRepresentation (Nat.mod (i * 7919 + 13) 1000) In
 sampleFloats = lmap (i -> Nat.toFloat (Nat.mod (i * 7919 + 13) 1000) Float./ 7.0) (upTo 300)
 
 -- a loop over an array of 64 bits and over the same elements stored in fewer
-loopsAgree : '{g, Exception} [Boolean]
+loopsAgree : '{Scope s, Exception} [Boolean]
 loopsAgree = do
-  nats8 = stored Nats.new8 samples
-  ints16 = stored Ints.new16 sampleInts
-  halves = stored Floats.new16 sampleFloats
-  singles = stored Floats.new32 sampleFloats
+  nats8 = stored Nats.Scope.new8 samples
+  ints16 = stored Ints.Scope.new16 sampleInts
+  halves = stored Floats.Scope.new16 sampleFloats
+  singles = stored Floats.Scope.new32 sampleFloats
   wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
   [ -- reads
-    Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.new8 samples))) == Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.new nats8)))
-  , Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.new16 sampleInts))) Universal.== Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.new ints16)))
-  , Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.new16 sampleFloats))) Universal.== Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.new halves)))
-  , Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.new32 sampleFloats)))) Universal.== Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.new singles))))
+    Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.Scope.new8 samples))) == Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.Scope.new nats8)))
+  , Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.Scope.new16 sampleInts))) Universal.== Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.Scope.new ints16)))
+  , Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new16 sampleFloats))) Universal.== Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new halves)))
+  , Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.Scope.new32 sampleFloats)))) Universal.== Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.Scope.new singles))))
   , -- into
     let
-      d = Nats.new8 300
-      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map (x -> x * 3) (Loop.fromArray (wide Nats.new samples))))
-      (k, toList d) Universal.== (300, stored Nats.new8 (lmap (x -> x * 3) samples))
+      d = Nats.Scope.new8 300
+      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map (x -> x * 3) (Loop.fromArray (wide Nats.Scope.new samples))))
+      (k, toList d) Universal.== (300, stored Nats.Scope.new8 (lmap (x -> x * 3) samples))
   , let
-      d = Floats.new16 300
-      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map (x -> x Float./ 3.0) (Loop.fromArray (wide Floats.new32 sampleFloats))))
-      (k, toList d) Universal.== (300, stored Floats.new16 (lmap (x -> x Float./ 3.0) singles))
+      d = Floats.Scope.new16 300
+      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map (x -> x Float./ 3.0) (Loop.fromArray (wide Floats.Scope.new32 sampleFloats))))
+      (k, toList d) Universal.== (300, stored Floats.Scope.new16 (lmap (x -> x Float./ 3.0) singles))
   , let
-      d = Ints.new8 300
-      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.filter (x -> Int.gt x +0) (Loop.fromArray (wide Ints.new16 sampleInts))))
+      d = Ints.Scope.new8 300
+      k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.filter (x -> Int.gt x +0) (Loop.fromArray (wide Ints.Scope.new16 sampleInts))))
       k == 300
   , -- collect
     let
-      d = Loop.Sink.run (Loop.Sink.collect Nats.new16 (Loop.zipWith (+) (Loop.fromArray (wide Nats.new8 samples)) (Loop.fromArray (wide Nats.new32 nats8))))
-      (MutablePrimitiveArray.elementBits d, toList d) Universal.== (16, stored Nats.new16 (lmap (x -> x + x) nats8))
+      d = Loop.Sink.run (Loop.Sink.collect Nats.Scope.new16 (Loop.zipWith (+) (Loop.fromArray (wide Nats.Scope.new8 samples)) (Loop.fromArray (wide Nats.Scope.new32 nats8))))
+      (MutablePrimitiveArray.elementBits d, toList d) Universal.== (16, stored Nats.Scope.new16 (lmap (x -> x + x) nats8))
   , let
-      d = Loop.Sink.run (Loop.Sink.collect Floats.new32 (Loop.map (x -> x Float.* x) (Loop.fromArray (wide Floats.new16 sampleFloats))))
-      (MutablePrimitiveArray.elementBits d, toList d) Universal.== (32, stored Floats.new32 (lmap (x -> x Float.* x) halves))
+      d = Loop.Sink.run (Loop.Sink.collect Floats.Scope.new32 (Loop.map (x -> x Float.* x) (Loop.fromArray (wide Floats.Scope.new16 sampleFloats))))
+      (MutablePrimitiveArray.elementBits d, toList d) Universal.== (32, stored Floats.Scope.new32 (lmap (x -> x Float.* x) halves))
   , -- scatterWith
     let
-      d = Nats.new8 10
-      Loop.Sink.run (Loop.Sink.scatterWith (+) d (Loop.map (x -> Nat.mod x 10) (Loop.fromArray (wide Nats.new16 samples))) (Loop.fromArray (wide Nats.new8 samples)))
-      e = Nats.new 10
-      Loop.Sink.run (Loop.Sink.scatterWith (+) e (Loop.map (x -> Nat.mod x 10) (Loop.fromArray (wide Nats.new samples))) (Loop.fromArray (wide Nats.new nats8)))
-      toList d Universal.== stored Nats.new8 (toList e)
+      d = Nats.Scope.new8 10
+      Loop.Sink.run (Loop.Sink.scatterWith (+) d (Loop.map (x -> Nat.mod x 10) (Loop.fromArray (wide Nats.Scope.new16 samples))) (Loop.fromArray (wide Nats.Scope.new8 samples)))
+      e = Nats.Scope.new 10
+      Loop.Sink.run (Loop.Sink.scatterWith (+) e (Loop.map (x -> Nat.mod x 10) (Loop.fromArray (wide Nats.Scope.new samples))) (Loop.fromArray (wide Nats.Scope.new nats8)))
+      toList d Universal.== stored Nats.Scope.new8 (toList e)
   ]
 
 > Scope.run do try loopsAgree
@@ -953,7 +953,7 @@ loopsAgree = do
 
   + Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
   + Loop.range     : Nat -> Loop (Nest Scalar) Nat
-  + loopsAgree     : '{Exception} [Boolean]
+  + loopsAgree     : '{Exception, Scope s} [Boolean]
   + sampleFloats   : [Float]
   + sampleInts     : [Int]
   + samples        : [Nat]
@@ -989,7 +989,7 @@ use Nat + - * == <
 sameOn : (PrimitiveArray a ->{e} r) -> PrimitiveArray a -> PrimitiveArray a ->{e} Boolean
 sameOn f x y = f x Universal.== f y
 
-shapesAgree : '{g, Exception} [Boolean]
+shapesAgree : '{Scope s, Exception} [Boolean]
 shapesAgree = do
   rows = 12
   cols = 25
@@ -1009,12 +1009,12 @@ shapesAgree = do
   ns = lmap (i -> Nat.mod (i * 7919 + 13) 70000) (upTo n)
   is = lmap (i -> Int.fromRepresentation (Nat.mod (i * 7919 + 13) 70000) Int.- +35000) (upTo n)
   fs = lmap (i -> Nat.toFloat (Nat.mod (i * 7919 + 13) 1000) Float./ 7.0) (upTo n)
-  [ sameOn (gathered 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (gathered 0 (+)) (wide Nats.new16 ns) (wide Nats.new (stored Nats.new16 ns)), sameOn (gathered 0 (+)) (wide Nats.new32 ns) (wide Nats.new (stored Nats.new32 ns))
-  , sameOn (gathered +0 (Int.+)) (wide Ints.new8 is) (wide Ints.new (stored Ints.new8 is)), sameOn (gathered +0 (Int.+)) (wide Ints.new16 is) (wide Ints.new (stored Ints.new16 is)), sameOn (gathered +0 (Int.+)) (wide Ints.new32 is) (wide Ints.new (stored Ints.new32 is))
-  , sameOn (gathered 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (gathered 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
-  , sameOn (stepped 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (stepped +0 (Int.+)) (wide Ints.new16 is) (wide Ints.new (stored Ints.new16 is)), sameOn (stepped 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (stepped 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
-  , sameOn (rowSums 0 (+)) (wide Nats.new16 ns) (wide Nats.new (stored Nats.new16 ns)), sameOn (rowSums +0 (Int.+)) (wide Ints.new8 is) (wide Ints.new (stored Ints.new8 is)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
-  , sameOn (colSums 0 (+)) (wide Nats.new8 ns) (wide Nats.new (stored Nats.new8 ns)), sameOn (colSums +0 (Int.+)) (wide Ints.new32 is) (wide Ints.new (stored Ints.new32 is)), sameOn (colSums 0.0 (Float.+)) (wide Floats.new32 fs) (wide Floats.new (stored Floats.new32 fs)), sameOn (colSums 0.0 (Float.+)) (wide Floats.new16 fs) (wide Floats.new (stored Floats.new16 fs))
+  [ sameOn (gathered 0 (+)) (wide Nats.Scope.new8 ns) (wide Nats.Scope.new (stored Nats.Scope.new8 ns)), sameOn (gathered 0 (+)) (wide Nats.Scope.new16 ns) (wide Nats.Scope.new (stored Nats.Scope.new16 ns)), sameOn (gathered 0 (+)) (wide Nats.Scope.new32 ns) (wide Nats.Scope.new (stored Nats.Scope.new32 ns))
+  , sameOn (gathered +0 (Int.+)) (wide Ints.Scope.new8 is) (wide Ints.Scope.new (stored Ints.Scope.new8 is)), sameOn (gathered +0 (Int.+)) (wide Ints.Scope.new16 is) (wide Ints.Scope.new (stored Ints.Scope.new16 is)), sameOn (gathered +0 (Int.+)) (wide Ints.Scope.new32 is) (wide Ints.Scope.new (stored Ints.Scope.new32 is))
+  , sameOn (gathered 0.0 (Float.+)) (wide Floats.Scope.new32 fs) (wide Floats.Scope.new (stored Floats.Scope.new32 fs)), sameOn (gathered 0.0 (Float.+)) (wide Floats.Scope.new16 fs) (wide Floats.Scope.new (stored Floats.Scope.new16 fs))
+  , sameOn (stepped 0 (+)) (wide Nats.Scope.new8 ns) (wide Nats.Scope.new (stored Nats.Scope.new8 ns)), sameOn (stepped +0 (Int.+)) (wide Ints.Scope.new16 is) (wide Ints.Scope.new (stored Ints.Scope.new16 is)), sameOn (stepped 0.0 (Float.+)) (wide Floats.Scope.new32 fs) (wide Floats.Scope.new (stored Floats.Scope.new32 fs)), sameOn (stepped 0.0 (Float.+)) (wide Floats.Scope.new16 fs) (wide Floats.Scope.new (stored Floats.Scope.new16 fs))
+  , sameOn (rowSums 0 (+)) (wide Nats.Scope.new16 ns) (wide Nats.Scope.new (stored Nats.Scope.new16 ns)), sameOn (rowSums +0 (Int.+)) (wide Ints.Scope.new8 is) (wide Ints.Scope.new (stored Ints.Scope.new8 is)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.Scope.new32 fs) (wide Floats.Scope.new (stored Floats.Scope.new32 fs)), sameOn (rowSums 0.0 (Float.+)) (wide Floats.Scope.new16 fs) (wide Floats.Scope.new (stored Floats.Scope.new16 fs))
+  , sameOn (colSums 0 (+)) (wide Nats.Scope.new8 ns) (wide Nats.Scope.new (stored Nats.Scope.new8 ns)), sameOn (colSums +0 (Int.+)) (wide Ints.Scope.new32 is) (wide Ints.Scope.new (stored Ints.Scope.new32 is)), sameOn (colSums 0.0 (Float.+)) (wide Floats.Scope.new32 fs) (wide Floats.Scope.new (stored Floats.Scope.new32 fs)), sameOn (colSums 0.0 (Float.+)) (wide Floats.Scope.new16 fs) (wide Floats.Scope.new (stored Floats.Scope.new16 fs))
   ]
 
 > Scope.run do try shapesAgree
@@ -1027,7 +1027,7 @@ shapesAgree = do
                   -> PrimitiveArray a
                   -> PrimitiveArray a
                   ->{e} Boolean
-  + shapesAgree : '{Exception} [Boolean]
+  + shapesAgree : '{Exception, Scope s} [Boolean]
 
   Run `update` to apply these changes to your codebase.
 
@@ -1081,7 +1081,7 @@ intoSameF d src fn expected =
   k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map fn (Loop.fromArray src)))
   (k == List.size expected) && (lmap Float.toRepresentation (toList d) Universal.== lmap Float.toRepresentation expected)
 
-storesAgree : '{g, Exception} [Boolean]
+storesAgree : '{Scope s, Exception} [Boolean]
 storesAgree = do
   n = 300
   big = lmap (i -> i * 6700417 + 4294967291) (upTo n)
@@ -1091,37 +1091,37 @@ storesAgree = do
   f x = x * 1000003 + 7
   g x = Int.xor (x Int.* -3) +21845
   h x = x Float.* 1.1 Float.+ 0.3
-  [ intoSame (Nats.new8 (List.size big)) (wide Nats.new8 big) f (stored Nats.new8 (lmap f (stored Nats.new8 big))), intoSame (Nats.new16 (List.size big)) (wide Nats.new16 big) f (stored Nats.new16 (lmap f (stored Nats.new16 big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new32 big) f (stored Nats.new32 (lmap f (stored Nats.new32 big)))
-  , intoSame (Nats.new8 (List.size big)) (wide Nats.new big) f (stored Nats.new8 (lmap f (stored Nats.new big))), intoSame (Nats.new16 (List.size big)) (wide Nats.new big) f (stored Nats.new16 (lmap f (stored Nats.new big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new big) f (stored Nats.new32 (lmap f (stored Nats.new big)))
-  , intoSame (Nats.new (List.size big)) (wide Nats.new8 big) f (stored Nats.new (lmap f (stored Nats.new8 big))), intoSame (Nats.new (List.size big)) (wide Nats.new16 big) f (stored Nats.new (lmap f (stored Nats.new16 big))), intoSame (Nats.new (List.size big)) (wide Nats.new32 big) f (stored Nats.new (lmap f (stored Nats.new32 big)))
-  , intoSame (Nats.new8 (List.size big)) (wide Nats.new32 big) f (stored Nats.new8 (lmap f (stored Nats.new32 big))), intoSame (Nats.new32 (List.size big)) (wide Nats.new16 big) f (stored Nats.new32 (lmap f (stored Nats.new16 big)))
-  , intoSame (Ints.new8 (List.size bigInts)) (wide Ints.new8 bigInts) g (stored Ints.new8 (lmap g (stored Ints.new8 bigInts))), intoSame (Ints.new16 (List.size bigInts)) (wide Ints.new16 bigInts) g (stored Ints.new16 (lmap g (stored Ints.new16 bigInts))), intoSame (Ints.new32 (List.size bigInts)) (wide Ints.new32 bigInts) g (stored Ints.new32 (lmap g (stored Ints.new32 bigInts)))
-  , intoSame (Ints.new16 (List.size bigInts)) (wide Ints.new bigInts) g (stored Ints.new16 (lmap g (stored Ints.new bigInts))), intoSame (Ints.new (List.size bigInts)) (wide Ints.new8 bigInts) g (stored Ints.new (lmap g (stored Ints.new8 bigInts))), intoSame (Ints.new32 (List.size bigInts)) (wide Ints.new16 bigInts) g (stored Ints.new32 (lmap g (stored Ints.new16 bigInts)))
-  , intoSameF (Floats.new32 (List.size fs)) (wide Floats.new32 fs) h (stored Floats.new32 (lmap h (stored Floats.new32 fs))), intoSameF (Floats.new32 (List.size fs)) (wide Floats.new fs) h (stored Floats.new32 (lmap h (stored Floats.new fs))), intoSameF (Floats.new (List.size fs)) (wide Floats.new32 fs) h (stored Floats.new (lmap h (stored Floats.new32 fs)))
-  , intoSameF (Floats.new16 (List.size fs)) (wide Floats.new16 fs) h (stored Floats.new16 (lmap h (stored Floats.new16 fs))), intoSameF (Floats.new16 (List.size fs)) (wide Floats.new fs) h (stored Floats.new16 (lmap h (stored Floats.new fs))), intoSameF (Floats.new32 (List.size fs)) (wide Floats.new16 fs) h (stored Floats.new32 (lmap h (stored Floats.new16 fs)))
+  [ intoSame (Nats.Scope.new8 (List.size big)) (wide Nats.Scope.new8 big) f (stored Nats.Scope.new8 (lmap f (stored Nats.Scope.new8 big))), intoSame (Nats.Scope.new16 (List.size big)) (wide Nats.Scope.new16 big) f (stored Nats.Scope.new16 (lmap f (stored Nats.Scope.new16 big))), intoSame (Nats.Scope.new32 (List.size big)) (wide Nats.Scope.new32 big) f (stored Nats.Scope.new32 (lmap f (stored Nats.Scope.new32 big)))
+  , intoSame (Nats.Scope.new8 (List.size big)) (wide Nats.Scope.new big) f (stored Nats.Scope.new8 (lmap f (stored Nats.Scope.new big))), intoSame (Nats.Scope.new16 (List.size big)) (wide Nats.Scope.new big) f (stored Nats.Scope.new16 (lmap f (stored Nats.Scope.new big))), intoSame (Nats.Scope.new32 (List.size big)) (wide Nats.Scope.new big) f (stored Nats.Scope.new32 (lmap f (stored Nats.Scope.new big)))
+  , intoSame (Nats.Scope.new (List.size big)) (wide Nats.Scope.new8 big) f (stored Nats.Scope.new (lmap f (stored Nats.Scope.new8 big))), intoSame (Nats.Scope.new (List.size big)) (wide Nats.Scope.new16 big) f (stored Nats.Scope.new (lmap f (stored Nats.Scope.new16 big))), intoSame (Nats.Scope.new (List.size big)) (wide Nats.Scope.new32 big) f (stored Nats.Scope.new (lmap f (stored Nats.Scope.new32 big)))
+  , intoSame (Nats.Scope.new8 (List.size big)) (wide Nats.Scope.new32 big) f (stored Nats.Scope.new8 (lmap f (stored Nats.Scope.new32 big))), intoSame (Nats.Scope.new32 (List.size big)) (wide Nats.Scope.new16 big) f (stored Nats.Scope.new32 (lmap f (stored Nats.Scope.new16 big)))
+  , intoSame (Ints.Scope.new8 (List.size bigInts)) (wide Ints.Scope.new8 bigInts) g (stored Ints.Scope.new8 (lmap g (stored Ints.Scope.new8 bigInts))), intoSame (Ints.Scope.new16 (List.size bigInts)) (wide Ints.Scope.new16 bigInts) g (stored Ints.Scope.new16 (lmap g (stored Ints.Scope.new16 bigInts))), intoSame (Ints.Scope.new32 (List.size bigInts)) (wide Ints.Scope.new32 bigInts) g (stored Ints.Scope.new32 (lmap g (stored Ints.Scope.new32 bigInts)))
+  , intoSame (Ints.Scope.new16 (List.size bigInts)) (wide Ints.Scope.new bigInts) g (stored Ints.Scope.new16 (lmap g (stored Ints.Scope.new bigInts))), intoSame (Ints.Scope.new (List.size bigInts)) (wide Ints.Scope.new8 bigInts) g (stored Ints.Scope.new (lmap g (stored Ints.Scope.new8 bigInts))), intoSame (Ints.Scope.new32 (List.size bigInts)) (wide Ints.Scope.new16 bigInts) g (stored Ints.Scope.new32 (lmap g (stored Ints.Scope.new16 bigInts)))
+  , intoSameF (Floats.Scope.new32 (List.size fs)) (wide Floats.Scope.new32 fs) h (stored Floats.Scope.new32 (lmap h (stored Floats.Scope.new32 fs))), intoSameF (Floats.Scope.new32 (List.size fs)) (wide Floats.Scope.new fs) h (stored Floats.Scope.new32 (lmap h (stored Floats.Scope.new fs))), intoSameF (Floats.Scope.new (List.size fs)) (wide Floats.Scope.new32 fs) h (stored Floats.Scope.new (lmap h (stored Floats.Scope.new32 fs)))
+  , intoSameF (Floats.Scope.new16 (List.size fs)) (wide Floats.Scope.new16 fs) h (stored Floats.Scope.new16 (lmap h (stored Floats.Scope.new16 fs))), intoSameF (Floats.Scope.new16 (List.size fs)) (wide Floats.Scope.new fs) h (stored Floats.Scope.new16 (lmap h (stored Floats.Scope.new fs))), intoSameF (Floats.Scope.new32 (List.size fs)) (wide Floats.Scope.new16 fs) h (stored Floats.Scope.new32 (lmap h (stored Floats.Scope.new16 fs)))
   , -- in place, and from an offset
     let
-      d = packed Nats.new8 big
+      d = packed Nats.Scope.new8 big
       k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map f (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze d))))
-      (k, toList d) Universal.== (n, stored Nats.new8 (lmap f (stored Nats.new8 big)))
+      (k, toList d) Universal.== (n, stored Nats.Scope.new8 (lmap f (stored Nats.Scope.new8 big)))
   , let
-      d = Ints.new16 (n + 10)
+      d = Ints.Scope.new16 (n + 10)
       MutablePrimitiveArray.fill d 0 (n + 10) -7
-      k = Loop.Sink.run (Loop.Sink.into d 5 (Loop.map g (Loop.fromArray (wide Ints.new32 bigInts))))
-      (k, toList d) Universal.== (n, stored Ints.new16 ([-7, -7, -7, -7, -7] List.++ lmap g (stored Ints.new32 bigInts) List.++ [-7, -7, -7, -7, -7]))
+      k = Loop.Sink.run (Loop.Sink.into d 5 (Loop.map g (Loop.fromArray (wide Ints.Scope.new32 bigInts))))
+      (k, toList d) Universal.== (n, stored Ints.Scope.new16 ([-7, -7, -7, -7, -7] List.++ lmap g (stored Ints.Scope.new32 bigInts) List.++ [-7, -7, -7, -7, -7]))
   , -- a row at a time, each element from a place the loop works out
     let
       rows = 12
       cols = 25
-      a = wide Nats.new16 big
+      a = wide Nats.Scope.new16 big
       i = Loop.range rows
       j = Loop.expand (Loop.map (_ -> cols) i)
-      d = Nats.new8 n
+      d = Nats.Scope.new8 n
       k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map f (Loop.read a (Loop.zipWith (r c -> r * cols + (cols - 1 - c)) (Loop.broadcast i j) j))))
-      rev = lmap (t -> match List.at ((t Nat./ cols) * cols + (cols - 1 - Nat.mod t cols)) (stored Nats.new16 big) with
+      rev = lmap (t -> match List.at ((t Nat./ cols) * cols + (cols - 1 - Nat.mod t cols)) (stored Nats.Scope.new16 big) with
         Some x -> f x
         None -> 0) (upTo n)
-      (k, toList d) Universal.== (n, stored Nats.new8 rev)
+      (k, toList d) Universal.== (n, stored Nats.Scope.new8 rev)
   ]
 
 > Scope.run do try storesAgree
@@ -1140,7 +1140,7 @@ storesAgree = do
                   -> (Float ->{h} Float)
                   -> [Float]
                   ->{g, Exception} Boolean
-  + storesAgree : '{Exception} [Boolean]
+  + storesAgree : '{Exception, Scope s} [Boolean]
 
   Run `update` to apply these changes to your codebase.
 
@@ -1194,13 +1194,13 @@ repeated n f =
   go 0 true
 
 -- single reads and writes, in loops the JIT compiles
-narrowSums : '{g, Exception} (Nat, Int, Float, Float)
+narrowSums : '{Scope s, Exception} (Nat, Int, Float, Float)
 narrowSums = do
   n = 2000
-  a = Nats.new8 n
-  b = Ints.new16 n
-  c = Floats.new32 n
-  d = Floats.new16 n
+  a = Nats.Scope.new8 n
+  b = Ints.Scope.new16 n
+  c = Floats.Scope.new32 n
+  d = Floats.Scope.new16 n
   fillAll i =
     if i == n then ()
     else
@@ -1228,7 +1228,7 @@ narrowSums = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + narrowSums : '{Exception} (Nat, Int, Float, Float)
+  + narrowSums : '{Exception, Scope s} (Nat, Int, Float, Float)
   + repeated   : Nat
                  -> '{g, Exception} [Boolean]
                  ->{g, Exception} Boolean
@@ -1279,7 +1279,7 @@ against the same function over a list.
 ``` unison
 use Nat + - * == <
 
-roundsAgree : '{g, Exception} [Boolean]
+roundsAgree : '{Scope s, Exception} [Boolean]
 roundsAgree = do
   n = 300
   bits = Float.toRepresentation
@@ -1288,13 +1288,13 @@ roundsAgree = do
   wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
   c32 x = Float.round32 (Float.round32 (x Float.* 1.1) Float.+ 0.3)
   c16 x = Float.round16 (Float.round16 (x Float.* 1.1) Float.+ 0.3)
-  [ lmap bits (lmap Float.round32 fs) Universal.== lmap bits (stored Floats.new32 fs),
-    lmap bits (lmap Float.round16 fs) Universal.== lmap bits (stored Floats.new16 fs),
-    intoSameF (Floats.new32 k) (wide Floats.new32 fs) c32 (stored Floats.new32 (lmap c32 (stored Floats.new32 fs))),
-    intoSameF (Floats.new k) (wide Floats.new fs) c32 (lmap c32 fs),
-    intoSameF (Floats.new16 k) (wide Floats.new16 fs) c16 (stored Floats.new16 (lmap c16 (stored Floats.new16 fs))),
-    intoSameF (Floats.new k) (wide Floats.new32 fs) c16 (lmap c16 (stored Floats.new32 fs)),
-    intoSameF (Floats.new32 k) (wide Floats.new16 fs) c32 (stored Floats.new32 (lmap c32 (stored Floats.new16 fs))) ]
+  [ lmap bits (lmap Float.round32 fs) Universal.== lmap bits (stored Floats.Scope.new32 fs),
+    lmap bits (lmap Float.round16 fs) Universal.== lmap bits (stored Floats.Scope.new16 fs),
+    intoSameF (Floats.Scope.new32 k) (wide Floats.Scope.new32 fs) c32 (stored Floats.Scope.new32 (lmap c32 (stored Floats.Scope.new32 fs))),
+    intoSameF (Floats.Scope.new k) (wide Floats.Scope.new fs) c32 (lmap c32 fs),
+    intoSameF (Floats.Scope.new16 k) (wide Floats.Scope.new16 fs) c16 (stored Floats.Scope.new16 (lmap c16 (stored Floats.Scope.new16 fs))),
+    intoSameF (Floats.Scope.new k) (wide Floats.Scope.new32 fs) c16 (lmap c16 (stored Floats.Scope.new32 fs)),
+    intoSameF (Floats.Scope.new32 k) (wide Floats.Scope.new16 fs) c32 (stored Floats.Scope.new32 (lmap c32 (stored Floats.Scope.new16 fs))) ]
 
 > Scope.run do try roundsAgree
 > Scope.run do try do repeated 30 roundsAgree
@@ -1303,7 +1303,7 @@ roundsAgree = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + roundsAgree : '{Exception} [Boolean]
+  + roundsAgree : '{Exception, Scope s} [Boolean]
 
   Run `update` to apply these changes to your codebase.
 

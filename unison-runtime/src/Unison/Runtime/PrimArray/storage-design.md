@@ -35,14 +35,16 @@ Narrow elements are stored in the machine's native byte order. The header's kind
 Storage is chosen when an array is allocated and never changes. There is one constructor per width, beside the existing 64-bit ones:
 
 ```
-MutablePrimitiveArray.Nats.new      -- 64-bit, as today
-MutablePrimitiveArray.Nats.new8
-MutablePrimitiveArray.Nats.new16
-MutablePrimitiveArray.Nats.new32
-MutablePrimitiveArray.Ints.new8     -- likewise new16, new32
-MutablePrimitiveArray.Floats.new32
-MutablePrimitiveArray.Floats.new16
+MutablePrimitiveArray.Nats.Scope.new      -- 64-bit, as today
+MutablePrimitiveArray.Nats.Scope.new8
+MutablePrimitiveArray.Nats.Scope.new16
+MutablePrimitiveArray.Nats.Scope.new32
+MutablePrimitiveArray.Ints.Scope.new8     -- likewise new16, new32
+MutablePrimitiveArray.Floats.Scope.new32
+MutablePrimitiveArray.Floats.Scope.new16
 ```
+
+Each comes in an `IO` version too (`MutablePrimitiveArray.Nats.IO.new8` and so on), as the region is fixed by the constructor.
 
 The 64-bit kinds remain the default, so existing code behaves as before. Each array-producing operation has a fixed rule for the storage of its result:
 

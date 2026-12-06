@@ -58,16 +58,16 @@ bench name n act =
   t1 = now()
   (name, n, (t1 - t0) * 1000 / (reps * n))
 
-floats : Nat -> MutablePrimitiveArray {} Float
+floats : Nat ->{IO} MutablePrimitiveArray {IO} Float
 floats n =
-  a = MutablePrimitiveArray.Floats.new n
+  a = MutablePrimitiveArray.Floats.IO.new n
   go i = if i == n then () else
     MutablePrimitiveArray.write a i (Nat.toFloat (Nat.mod (i * 7919) 1000) Float./ 7.0)
     go (i + 1)
   match catch '(go 0) with _ -> ()
   a
 
-catch : '{Exception} a -> Either Failure a
+catch : '{g, Exception} a ->{g} Either Failure a
 catch c = handle c() with cases
   { a } -> Right a
   { Exception.raise f -> _ } -> Left f
@@ -75,12 +75,12 @@ catch c = handle c() with cases
 sink : a -> ()
 sink _ = ()
 
-handSum : MutablePrimitiveArray {} Float -> Nat ->{Exception} Float
+handSum : MutablePrimitiveArray {IO} Float -> Nat ->{IO, Exception} Float
 handSum a n =
   go acc i = if i == n then acc else go (acc Float.+ MutablePrimitiveArray.read a i) (i + 1)
   go 0.0 0
 
-handScale : MutablePrimitiveArray {} Float -> MutablePrimitiveArray {} Float -> Nat ->{Exception} ()
+handScale : MutablePrimitiveArray {IO} Float -> MutablePrimitiveArray {IO} Float -> Nat ->{IO, Exception} ()
 handScale d a n =
   go i = if i == n then () else
     MutablePrimitiveArray.write d i (2.0 Float.* MutablePrimitiveArray.read a i)
@@ -154,9 +154,9 @@ rows n =
   am = floats n
   a = view am
   b = view (floats n)
-  d = MutablePrimitiveArray.Floats.new n
-  d2 = MutablePrimitiveArray.Floats.new n
-  nd = MutablePrimitiveArray.Nats.new n
+  d = MutablePrimitiveArray.Floats.IO.new n
+  d2 = MutablePrimitiveArray.Floats.IO.new n
+  nd = MutablePrimitiveArray.Nats.IO.new n
   c = 3.0
   m = if n == 1000 then 31 else 316
   [ bench "fold (acc x -> acc * 0.5 + x)" n do sink (Loop.run (fold 0.0 (acc x -> acc Float.* 0.5 Float.+ x) (fromArray a n))),
@@ -191,7 +191,7 @@ rows n =
     bench "row folds by a lambda, rows of 8" n do sink (Loop.Sink.run (into d 0 (rowFolds a 8 n))),
     bench "row folds by a lambda, rows of 100" n do sink (Loop.Sink.run (into d 0 (rowFolds a 100 n))),
     bench "matrix product (per multiply-add)" (m * m * m) do sink (Loop.Sink.run (into d 0 (matProd a b m))),
-    bench "filter then map, collected" n do sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (map (x -> x Float.* 2.0) (filter (x -> Float.lt x c) (fromArray a n))))) ]
+    bench "filter then map, collected" n do sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (map (x -> x Float.* 2.0) (filter (x -> Float.lt x c) (fromArray a n))))) ]
 
 main : '{IO, Exception} [(Text, Nat, Nat)]
 main = do rows 1000 List.++ rows 100000

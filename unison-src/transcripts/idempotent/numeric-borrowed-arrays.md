@@ -56,10 +56,6 @@ bufferOf n f =
   go 0
   buf
 
--- n zero Nats in IO, over a buffer of their own
-newNats : Nat ->{IO, Exception} MutablePrimitiveArray {IO} Nat
-newNats n = MutablePrimitiveArray.Nats.fromPinnedByteArray (IO.pinnedByteArrayOf 0 (8 * n)) 0 n
-
 elems : MutablePrimitiveArray g a ->{g} [a]
 elems a = PrimitiveArray.toList (MutablePrimitiveArray.freeze a)
 
@@ -281,11 +277,11 @@ bulk = do
   -- the low half of each word, as a 32-bit array over the same buffer
   halves = MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 0 (2 * n)
   halfTotal = Loop.run (Loop.reduce 0 (Nat.+) (fromArray (MutablePrimitiveArray.unsafeFreeze halves)))
-  sorted = newNats n
+  sorted = MutablePrimitiveArray.Nats.IO.new n
   MutablePrimitiveArray.Nats.sort sorted 0 words 0 n
   -- sorted into the buffer itself
   MutablePrimitiveArray.Nats.sort words 0 sorted 0 n
-  copy = newNats 4
+  copy = MutablePrimitiveArray.Nats.IO.new 4
   MutablePrimitiveArray.copyTo copy 0 words 996 4
   ( total,
     halfTotal,
@@ -402,7 +398,7 @@ withC = do
   a = MutablePrimitiveArray.Nats.fromPinnedByteArray buf 0 4
   MutablePrimitiveArray.write a 2 99
   fromC = IO.keepAlive fp do FFI.Ptr.Nat.getAt (FFI.ForeignPtr.unsafeContents fp) 2
-  b = MutablePrimitiveArray.Nats.new 4
+  b = MutablePrimitiveArray.Nats.IO.new 4
   MutablePrimitiveArray.write b 1 7
   p = MutablePrimitiveArray.contents b
   fromArray = IO.keepAlive b do FFI.Ptr.Nat.getAt (FFI.Ptr.cast p) 1

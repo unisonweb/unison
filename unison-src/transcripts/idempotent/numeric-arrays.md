@@ -136,18 +136,18 @@ The constructors fill with zero, or `false` for `Bits`.
 use Nat == + -
 use MutablePrimitiveArray read write size
 
-zeros : '{g} ([Float], [Int], [Nat], [Boolean])
+zeros : '{Scope s} ([Float], [Int], [Nat], [Boolean])
 zeros = do
-  ( toList (Floats.new 3), toList (Ints.new 3), toList (Nats.new 3), toList (Bits.new 3) )
+  ( toList (Floats.Scope.new 3), toList (Ints.Scope.new 3), toList (Nats.Scope.new 3), toList (Bits.Scope.new 3) )
 
 > Scope.run zeros
 
-readWrite : '{g} Either Text ([Float], [Int], [Nat], [Boolean])
+readWrite : '{Scope s} Either Text ([Float], [Int], [Nat], [Boolean])
 readWrite = do try do
-  fs = Floats.new 4
-  is = Ints.new 4
-  ns = Nats.new 4
-  bs = Bits.new 70
+  fs = Floats.Scope.new 4
+  is = Ints.Scope.new 4
+  ns = Nats.Scope.new 4
+  bs = Bits.Scope.new 70
   tabulate fs 4 (i -> Nat.toFloat i Float.* 1.5)
   tabulate is 4 (i -> Int.negate (Nat.toInt i))
   tabulate ns 4 (i -> Nat.pow 10 (i Nat.* 5))
@@ -158,8 +158,8 @@ readWrite = do try do
 > Scope.run readWrite
 
 -- the sizes, and an empty array of each kind
-sizes : '{g} [Nat]
-sizes = do [size (Floats.new 0), size (Ints.new 1), size (Nats.new 1000), size (Bits.new 65)]
+sizes : '{Scope s} [Nat]
+sizes = do [size (Floats.Scope.new 0), size (Ints.Scope.new 1), size (Nats.Scope.new 1000), size (Bits.Scope.new 65)]
 
 > Scope.run sizes
 ```
@@ -167,9 +167,10 @@ sizes = do [size (Floats.new 0), size (Ints.new 1), size (Nats.new 1000), size (
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + readWrite : 'Either Text ([Float], [Int], [Nat], [Boolean])
-  + sizes     : '[Nat]
-  + zeros     : '([Float], [Int], [Nat], [Boolean])
+  + readWrite : '{Scope s} Either
+                  Text ([Float], [Int], [Nat], [Boolean])
+  + sizes     : '{Scope s} [Nat]
+  + zeros     : '{Scope s} ([Float], [Int], [Nat], [Boolean])
 
   Run `update` to apply these changes to your codebase.
 
@@ -201,15 +202,15 @@ An index out of range raises.
 use Nat == + -
 use MutablePrimitiveArray read write
 
-outOfRange : '{g} [Either Text ()]
+outOfRange : '{Scope s} [Either Text ()]
 outOfRange = do
-  fs = Floats.new 4
-  bs = Bits.new 64
+  fs = Floats.Scope.new 4
+  bs = Bits.Scope.new 64
   [ try '(ignore (read fs 4)),
     try '(write fs 4 1.0),
     try '(ignore (read bs 64)),
     try '(write bs 100 true),
-    try '(ignore (read (Ints.new 0) 0)) ]
+    try '(ignore (read (Ints.Scope.new 0) 0)) ]
 
 > Scope.run outOfRange
 ```
@@ -217,7 +218,7 @@ outOfRange = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + outOfRange : '[Either Text ()]
+  + outOfRange : '{Scope s} [Either Text ()]
 
   Run `update` to apply these changes to your codebase.
 
@@ -244,9 +245,9 @@ outOfRange = do
 use Nat == + -
 use MutablePrimitiveArray read write
 
-specials : '{g} Either Text [Float]
+specials : '{Scope s} Either Text [Float]
 specials = do try do
-  fs = Floats.new 5
+  fs = Floats.Scope.new 5
   write fs 0 -0.0
   write fs 1 (1.0 Float./ 0.0)
   write fs 2 (-1.0 Float./ 0.0)
@@ -257,9 +258,9 @@ specials = do try do
 > Scope.run specials
 
 -- NaN survives: it is the only value not equal to itself
-nanBack : '{g} Either Text Boolean
+nanBack : '{Scope s} Either Text Boolean
 nanBack = do try do
-  fs = Floats.new 1
+  fs = Floats.Scope.new 1
   write fs 0 (0.0 Float./ 0.0)
   x = read fs 0
   Boolean.not (Float.eq x x)
@@ -267,7 +268,7 @@ nanBack = do try do
 > Scope.run nanBack
 
 > Float.toRepresentation (Scope.run do
-    fs = Floats.new 1
+    fs = Floats.Scope.new 1
     match try '(write fs 0 -0.0) with _ -> ()
     match try '(read fs 0) with
       Right x -> x
@@ -277,8 +278,8 @@ nanBack = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + nanBack  : 'Either Text Boolean
-  + specials : 'Either Text [Float]
+  + nanBack  : '{Scope s} Either Text Boolean
+  + specials : '{Scope s} Either Text [Float]
 
   Run `update` to apply these changes to your codebase.
 
@@ -309,17 +310,17 @@ nanBack = do try do
 use Nat == + -
 use MutablePrimitiveArray copyTo fill
 
-copies : '{g} Either Text ([Nat], [Nat], [Nat])
+copies : '{Scope s} Either Text ([Nat], [Nat], [Nat])
 copies = do try do
-  a = Nats.new 8
+  a = Nats.Scope.new 8
   tabulate a 8 (i -> i)
-  b = Nats.new 8
+  b = Nats.Scope.new 8
   copyTo b 2 a 0 4
   -- overlapping, both directions
-  c = Nats.new 8
+  c = Nats.Scope.new 8
   tabulate c 8 (i -> i)
   copyTo c 2 c 0 6
-  d = Nats.new 8
+  d = Nats.Scope.new 8
   tabulate d 8 (i -> i)
   copyTo d 0 d 2 6
   (toList b, toList c, toList d)
@@ -327,12 +328,12 @@ copies = do try do
 > Scope.run copies
 
 -- Bits at offsets that are not multiples of 64, overlapping
-bitCopies : '{g} Either Text ([Boolean], [Boolean])
+bitCopies : '{Scope s} Either Text ([Boolean], [Boolean])
 bitCopies = do try do
-  a = Bits.new 10
+  a = Bits.Scope.new 10
   tabulate a 10 (i -> Nat.mod i 2 == 0)
   copyTo a 3 a 0 6
-  b = Bits.new 200
+  b = Bits.Scope.new 200
   tabulate b 200 (i -> Nat.mod i 7 == 0)
   copyTo b 1 b 64 128
   (toList a, PrimitiveArray.toList (MutablePrimitiveArray.freeze b) |> List.take 20)
@@ -342,20 +343,20 @@ a |> f = f a
 
 > Scope.run bitCopies
 
-fills : '{g} Either Text ([Float], [Boolean])
+fills : '{Scope s} Either Text ([Float], [Boolean])
 fills = do try do
-  a = Floats.new 5
+  a = Floats.Scope.new 5
   fill a 1 3 2.5
-  b = Bits.new 130
+  b = Bits.Scope.new 130
   fill b 60 10 true
   (toList a, List.drop 58 (toList b) |> List.take 14)
 
 > Scope.run fills
 
-copyErrors : '{g} [Either Text ()]
+copyErrors : '{Scope s} [Either Text ()]
 copyErrors = do
-  a = Nats.new 4
-  b = Nats.new 8
+  a = Nats.Scope.new 4
+  b = Nats.Scope.new 8
   [ try '(copyTo a 0 b 0 5),
     try '(copyTo b 6 a 0 4),
     try '(copyTo a 18446744073709551615 b 0 2),
@@ -368,10 +369,10 @@ copyErrors = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + bitCopies  : 'Either Text ([Boolean], [Boolean])
-  + copies     : 'Either Text ([Nat], [Nat], [Nat])
-  + copyErrors : '[Either Text ()]
-  + fills      : 'Either Text ([Float], [Boolean])
+  + bitCopies  : '{Scope s} Either Text ([Boolean], [Boolean])
+  + copies     : '{Scope s} Either Text ([Nat], [Nat], [Nat])
+  + copyErrors : '{Scope s} [Either Text ()]
+  + fills      : '{Scope s} Either Text ([Float], [Boolean])
   + (|>)       : a -> (a ->{g} b) ->{g} b
 
   Run `update` to apply these changes to your codebase.
@@ -462,21 +463,21 @@ copyErrors = do
 use Nat == + -
 use MutablePrimitiveArray.Bits count
 
-counts : '{g} Either Text [Nat]
+counts : '{Scope s} Either Text [Nat]
 counts = do try do
-  b = Bits.new 300
+  b = Bits.Scope.new 300
   tabulate b 300 (i -> Nat.mod i 3 == 0)
   [count b 0 300, count b 1 2, count b 0 0, count b 63 2, count b 5 250, count b 299 1]
 
 > Scope.run counts
 
-> Scope.run do try '(count (Bits.new 10) 5 6)
+> Scope.run do try '(count (Bits.Scope.new 10) 5 6)
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + counts : 'Either Text [Nat]
+  + counts : '{Scope s} Either Text [Nat]
 
   Run `update` to apply these changes to your codebase.
 
@@ -484,7 +485,7 @@ counts = do try do
            ⧩
            Right [100, 0, 0, 1, 83, 0]
 
-    12 | > Scope.run do try '(count (Bits.new 10) 5 6)
+    12 | > Scope.run do try '(count (Bits.Scope.new 10) 5 6)
            ⧩
            Left
              "MutablePrimitiveArray.Bits.count: array index out of bounds"
@@ -496,11 +497,12 @@ counts = do try do
 
 ``` unison
 use Nat == + -
-use MutablePrimitiveArray freeze thaw unsafeFreeze unsafeThaw write
+use MutablePrimitiveArray freeze unsafeFreeze write
+use MutablePrimitiveArray.Scope thaw unsafeThaw
 
-sharing : '{g} Either Text ([Int], [Int], [Int], [Int])
+sharing : '{Scope s} Either Text ([Int], [Int], [Int], [Int])
 sharing = do try do
-  a = Ints.new 2
+  a = Ints.Scope.new 2
   copied = freeze a
   shared = unsafeFreeze a
   write a 0 +7
@@ -516,11 +518,12 @@ sharing = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + sharing : 'Either Text ([Int], [Int], [Int], [Int])
+  + sharing : '{Scope s} Either
+                Text ([Int], [Int], [Int], [Int])
 
   Run `update` to apply these changes to your codebase.
 
-    16 | > Scope.run sharing
+    17 | > Scope.run sharing
            ⧩
            Right ([+0, -9], [+7, +0], [+0, +8], [+0, -9])
 ```
@@ -655,8 +658,8 @@ repeatFold n z op f =
 -- writes of each kind in a compiled loop, across a Bits word boundary, read back
 bitsWritten : Nat ->{Exception} Nat
 bitsWritten k = Scope.run do
-  bs = MutablePrimitiveArray.Bits.new 130
-  ns = MutablePrimitiveArray.Nats.new 130
+  bs = MutablePrimitiveArray.Bits.Scope.new 130
+  ns = MutablePrimitiveArray.Nats.Scope.new 130
   go i = if Nat.lt i 130 then
            MutablePrimitiveArray.write bs i (Nat.eq (Nat.mod (i + k) 3) 0)
            MutablePrimitiveArray.write ns i (i + k)
@@ -893,13 +896,13 @@ rand seed n =
 randFloats : Nat -> Nat -> [Float]
 randFloats seed n = lmap (x -> Nat.toFloat x Float./ 1000.0 Float.- 1000000.0) (rand seed n)
 
-natsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Nats.fromList xs)
+natsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList xs)
 
-intsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Ints.fromList xs)
+intsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Ints.fromList xs)
 
-floatsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Floats.fromList xs)
+floatsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList xs)
 
-bitsOf xs = MutablePrimitiveArray.thaw (PrimitiveArray.Bits.fromList xs)
+bitsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Bits.fromList xs)
 
 -- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
 -- combined in a fixed tree, then the last elements in order
@@ -1022,13 +1025,13 @@ scratch/main> update
 use Nat + - * == <
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-maps : '{g} Either Text ([Nat], [Float], [Nat], [Int])
+maps : '{Scope s} Either Text ([Nat], [Float], [Nat], [Int])
 maps = do try do
   a = natsOf [1, 2, 3, 4, 5]
   b = natsOf [0, 0, 0, 0, 0, 0]
   map (x -> x * 10) b 1 a 0 5
   -- a different element type out
-  fs = Floats.new 3
+  fs = Floats.Scope.new 3
   map Nat.toFloat fs 0 a 2 3
   -- exactly in place
   map (x -> x + 100) a 0 a 0 5
@@ -1039,7 +1042,7 @@ maps = do try do
 > Scope.run maps
 
 -- against the model, at every length up to 40 and some offsets
-mapsAgree : '{g} Either Text Boolean
+mapsAgree : '{Scope s} Either Text Boolean
 mapsAgree = do try do
   check n =
     xs = rand n (n + 8)
@@ -1048,7 +1051,7 @@ mapsAgree = do try do
     a = natsOf xs
     b = natsOf ys
     c = natsOf zs
-    d = Nats.new (n + 9)
+    d = Nats.Scope.new (n + 9)
     map (x -> x * 3 + 1) d 2 a 3 n
     m1 = List.take n (List.drop 2 (toList d)) === lmap (x -> x * 3 + 1) (List.take n (List.drop 3 xs))
     zipWith (x y -> x * 7 - y) d 1 a 5 b 2 n
@@ -1064,8 +1067,9 @@ mapsAgree = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + maps      : 'Either Text ([Nat], [Float], [Nat], [Int])
-  + mapsAgree : 'Either Text Boolean
+  + maps      : '{Scope s} Either
+                  Text ([Nat], [Float], [Nat], [Int])
+  + mapsAgree : '{Scope s} Either Text Boolean
 
   Run `update` to apply these changes to your codebase.
 
@@ -1089,12 +1093,12 @@ mapsAgree = do try do
 use Nat + - * == <
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-filters : '{g} Either Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
+filters : '{Scope s} Either Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
 filters = do try do
   a = natsOf [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5]
-  d = Nats.new 11
+  d = Nats.Scope.new 11
   k = filter (x -> Nat.mod x 2 == 1) d 0 a 0 11
-  ix = Nats.new 11
+  ix = Nats.Scope.new 11
   j = L.filter.indices (x -> 4 < x) ix 0 a 0 11
   -- exactly in place
   k2 = filter (x -> x < 5) a 2 a 2 9
@@ -1102,14 +1106,14 @@ filters = do try do
 
 > Scope.run filters
 
-filtersAgree : '{g} Either Text Boolean
+filtersAgree : '{Scope s} Either Text Boolean
 filtersAgree = do try do
   check n =
     xs = rand (n * 3) n
     p x = Nat.mod x 3 == 0
-    d = Nats.new n
+    d = Nats.Scope.new n
     k = filter p d 0 (natsOf xs) 0 n
-    ix = Nats.new n
+    ix = Nats.Scope.new n
     j = L.filter.indices p ix 0 (natsOf xs) 0 n
     (List.take k (toList d) === lfilter p xs)
       && (List.take j (toList ix) === lfilter (i -> p (at i xs)) (range 0 n))
@@ -1121,9 +1125,9 @@ filtersAgree = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + filters      : 'Either
+  + filters      : '{Scope s} Either
                      Text (Nat, [Nat], Nat, [Nat], Nat, [Nat])
-  + filtersAgree : 'Either Text Boolean
+  + filtersAgree : '{Scope s} Either Text Boolean
 
   Run `update` to apply these changes to your codebase.
 
@@ -1154,7 +1158,7 @@ the defined one.
 use Nat + - * == <
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-folds : '{g} Either Text (Nat, Nat, Nat)
+folds : '{Scope s} Either Text (Nat, Nat, Nat)
 folds = do try do
   a = natsOf [1, 2, 3, 4, 5]
   (foldLeft 7 mix a 0 5, foldLeft 7 mix a 2 0, reduce 0 (Nat.+) a 1 4)
@@ -1162,7 +1166,7 @@ folds = do try do
 > Scope.run folds
 
 -- the lengths that cross every step: the tail, each step of the step-down, the rounds
-reduceAgrees : '{g} Either Text [Nat]
+reduceAgrees : '{Scope s} Either Text [Nat]
 reduceAgrees = do try do
   lens = range 0 300 ++ [383, 384, 511, 512, 1000, 1027, 2047]
   xs = rand 42 2060
@@ -1174,7 +1178,7 @@ reduceAgrees = do try do
 > Scope.run reduceAgrees
 
 -- the float sum; the sum of nothing is -0.0, the identity of Float.+
-floatSums : '{g} Either Text (Boolean, Nat, Nat)
+floatSums : '{Scope s} Either Text (Boolean, Nat, Nat)
 floatSums = do try do
   xs = randFloats 7 1000
   a = floatsOf xs
@@ -1188,9 +1192,9 @@ floatSums = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + floatSums    : 'Either Text (Boolean, Nat, Nat)
-  + folds        : 'Either Text (Nat, Nat, Nat)
-  + reduceAgrees : 'Either Text [Nat]
+  + floatSums    : '{Scope s} Either Text (Boolean, Nat, Nat)
+  + folds        : '{Scope s} Either Text (Nat, Nat, Nat)
+  + reduceAgrees : '{Scope s} Either Text [Nat]
 
   Run `update` to apply these changes to your codebase.
 
@@ -1216,10 +1220,10 @@ Inclusive, in the block order numeric.md defines.
 use Nat + - * == <
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-scans : '{g} Either Text ([Nat], [Nat])
+scans : '{Scope s} Either Text ([Nat], [Nat])
 scans = do try do
   a = natsOf (range 1 11)
-  d = Nats.new 10
+  d = Nats.Scope.new 10
   scan 0 (Nat.+) d 0 a 0 10
   -- exactly in place
   scan 100 (Nat.+) a 0 a 0 10
@@ -1227,11 +1231,11 @@ scans = do try do
 
 > Scope.run scans
 
-scanAgrees : '{g} Either Text [Nat]
+scanAgrees : '{Scope s} Either Text [Nat]
 scanAgrees = do try do
   xs = rand 9 300
   bad n =
-    d = Nats.new n
+    d = Nats.Scope.new n
     scan 7 mix d 0 (natsOf xs) 3 n
     Boolean.not (toList d === scanModel 7 mix (List.take n (List.drop 3 xs)))
   lfilter bad (range 0 120 ++ [255, 256, 290])
@@ -1242,8 +1246,8 @@ scanAgrees = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + scanAgrees : 'Either Text [Nat]
-  + scans      : 'Either Text ([Nat], [Nat])
+  + scanAgrees : '{Scope s} Either Text [Nat]
+  + scans      : '{Scope s} Either Text ([Nat], [Nat])
 
   Run `update` to apply these changes to your codebase.
 
@@ -1275,18 +1279,18 @@ scanAgrees = do try do
 use Nat + - * == <
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-convolutions : '{g} Either Text ([Float], [Float], Boolean)
+convolutions : '{Scope s} Either Text ([Float], [Float], Boolean)
 convolutions = do try do
   k = floatsOf [0.25, 0.5, 0.25]
   x = floatsOf [0.0, 4.0, 8.0, 4.0, 0.0, 0.0]
-  d = Floats.new 4
+  d = Floats.Scope.new 4
   convolve (acc k x -> Float.mulAdd k x acc) 0.0 d 0 k 0 3 x 0 4
-  e = Floats.new 4
+  e = Floats.Scope.new 4
   convolve (acc k x -> acc Float.+ k Float.* x) 0.0 e 0 k 0 3 x 0 4
   -- an order-sensitive step, against the model
   ks = rand 1 5
   xs = rand 2 40
-  out = Nats.new 30
+  out = Nats.Scope.new 30
   step acc k x = mix (mix acc k) x
   convolve step 3 out 0 (natsOf ks) 0 5 (natsOf xs) 4 30
   (toList d, toList e, toList out === convolveModel step 3 ks (List.drop 4 xs) 30)
@@ -1297,7 +1301,8 @@ convolutions = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + convolutions : 'Either Text ([Float], [Float], Boolean)
+  + convolutions : '{Scope s} Either
+                     Text ([Float], [Float], Boolean)
 
   Run `update` to apply these changes to your codebase.
 
@@ -1314,21 +1319,21 @@ use Nat + - * == <
 use MutablePrimitiveArray compress gather gatherOr
 use L scatterWith
 
-gathers : '{g} Either Text (Nat, [Nat], [Float], [Float], [Nat], [Nat])
+gathers : '{Scope s} Either Text (Nat, [Nat], [Float], [Float], [Nat], [Nat])
 gathers = do try do
   src = natsOf [10, 11, 12, 13, 14, 15]
   m = bitsOf [true, false, false, true, true, false]
-  d = Nats.new 6
+  d = Nats.Scope.new 6
   k = compress d 0 m 0 src 0 6
   fs = floatsOf [0.5, 1.5, 2.5, 3.5]
   ix = natsOf [3, 0, 3, 1]
-  g1 = Floats.new 4
+  g1 = Floats.Scope.new 4
   gather g1 0 fs 0 4 ix 0 4
   -- out of range in the slice (sLen 2): the default
-  g2 = Floats.new 4
+  g2 = Floats.Scope.new 4
   gatherOr -1.0 g2 0 fs 1 2 ix 0 4
   -- scatter-add, a histogram of bins
-  hist = Nats.new 4
+  hist = Nats.Scope.new 4
   bins = natsOf [0, 2, 2, 3, 2, 0]
   scatterWith (Nat.+) hist 0 4 (natsOf [1, 1, 1, 1, 1, 1]) 0 bins 0 6
   -- duplicates apply in index order
@@ -1338,7 +1343,7 @@ gathers = do try do
 
 > Scope.run gathers
 
-scatterAgrees : '{g} Either Text Boolean
+scatterAgrees : '{Scope s} Either Text Boolean
 scatterAgrees = do try do
   check n =
     idx = lmap (x -> Nat.mod x 7) (rand n n)
@@ -1351,12 +1356,12 @@ scatterAgrees = do try do
 
 > Scope.run scatterAgrees
 
-indices : '{g} Either Text (Nat, [Nat], [Nat])
+indices : '{Scope s} Either Text (Nat, [Nat], [Nat])
 indices = do try do
   m = bitsOf (lmap (i -> Nat.mod i 5 == 0) (range 0 70))
-  ix = Nats.new 70
+  ix = Nats.Scope.new 70
   k = Bits.indices ix 0 m 3 67
-  r = Nats.new 5
+  r = Nats.Scope.new 5
   Nats.range r 0 7 3 5
   (k, List.take k (toList ix), toList r)
 
@@ -1366,7 +1371,7 @@ indices = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + gathers       : 'Either
+  + gathers       : '{Scope s} Either
                       Text
                       ( Nat,
                         [Nat],
@@ -1374,8 +1379,8 @@ indices = do try do
                         [Float],
                         [Nat],
                         [Nat])
-  + indices       : 'Either Text (Nat, [Nat], [Nat])
-  + scatterAgrees : 'Either Text Boolean
+  + indices       : '{Scope s} Either Text (Nat, [Nat], [Nat])
+  + scatterAgrees : '{Scope s} Either Text Boolean
 
   Run `update` to apply these changes to your codebase.
 
@@ -1432,17 +1437,17 @@ inf = 1.0 Float./ 0.0
 specials = [3.0, nan, -0.0, inf, 0.0, -1.0, (-1.0 Float./ 0.0), -0.0, 3.0, nan]
 
 -- NaNs print alike, so their positions show the order
-floatSorts : '{g} Either Text ([Float], [Float], [Nat], [Nat], (Nat, Nat), Boolean)
+floatSorts : '{Scope s} Either Text ([Float], [Float], [Nat], [Nat], (Nat, Nat), Boolean)
 floatSorts = do try do
   n = List.size specials
   a = floatsOf specials
-  s = Floats.new n
+  s = Floats.Scope.new n
   sort s 0 a 0 n
-  sd = Floats.new n
+  sd = Floats.Scope.new n
   sort.descending sd 0 a 0 n
-  i = Nats.new n
+  i = Nats.Scope.new n
   sort.indices i 0 a 0 n
-  j = Nats.new n
+  j = Nats.Scope.new n
   sort.descending.indices j 0 a 0 n
   bits xs = lmap Float.toRepresentation xs
   ( toList s, toList sd, toList i, toList j, (min.index a 0 n, max.index a 0 n),
@@ -1452,43 +1457,43 @@ floatSorts = do try do
 
 -- -0.0 before +0.0, shown by their bits
 > Scope.run do try do
-    s = Floats.new 2
+    s = Floats.Scope.new 2
     sort s 0 (floatsOf [0.0, -0.0]) 0 2
     lmap Float.toRepresentation (toList s)
 
-searches : '{g} Either Text ([Nat], [Nat], [Nat])
+searches : '{Scope s} Either Text ([Nat], [Nat], [Nat])
 searches = do try do
   sorted = floatsOf [1.0, 2.0, 2.0, 3.0, inf, nan]
   qs = floatsOf [0.0, 2.0, 2.5, 3.0, 100.0, nan, (-1.0 Float./ 0.0)]
-  r = Nats.new 7
+  r = Nats.Scope.new 7
   search.indices r 0 sorted 0 6 qs 0 7
-  sm = Nats.new 3
+  sm = Nats.Scope.new 3
   smallest.indices 3 sm 0 (floatsOf specials) 0 10
-  lg = Nats.new 3
+  lg = Nats.Scope.new 3
   largest.indices 3 lg 0 (floatsOf specials) 0 10
   (toList r, toList sm, toList lg)
 
 > Scope.run searches
 
 -- the other element types, against the model
-otherSorts : '{g} Either Text (Boolean, Boolean, [Int], [Boolean], [Nat])
+otherSorts : '{Scope s} Either Text (Boolean, Boolean, [Int], [Boolean], [Nat])
 otherSorts = do try do
   xs = rand 5 200
-  s = Nats.new 200
+  s = Nats.Scope.new 200
   MutablePrimitiveArray.Nats.sort s 0 (natsOf xs) 0 200
   ok1 = toList s === sortModel (<) xs
   -- stable by key: sort indices by the low byte only, via gather
   keys = lmap (x -> Nat.mod x 16) xs
-  ix = Nats.new 200
+  ix = Nats.Scope.new 200
   MutablePrimitiveArray.Nats.sort.indices ix 0 (natsOf keys) 0 200
   ok2 = toList ix === sortModel (i j -> at i keys < at j keys) (range 0 200)
   is = intsOf [+5, -3, +0, -9223372036854775808, +9223372036854775807, -3]
-  si = Ints.new 6
+  si = Ints.Scope.new 6
   MutablePrimitiveArray.Ints.sort.descending si 0 is 0 6
   bs = bitsOf [true, false, true, false, false]
-  sb = Bits.new 5
+  sb = Bits.Scope.new 5
   MutablePrimitiveArray.Bits.sort sb 0 bs 0 5
-  bi = Nats.new 5
+  bi = Nats.Scope.new 5
   MutablePrimitiveArray.Bits.sort.indices bi 0 bs 0 5
   (ok1, ok2, toList si, toList sb, toList bi)
 
@@ -1498,7 +1503,7 @@ otherSorts = do try do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + floatSorts : 'Either
+  + floatSorts : '{Scope s} Either
                    Text
                    ( [Float],
                      [Float],
@@ -1508,10 +1513,10 @@ otherSorts = do try do
                      Boolean)
   + inf        : Float
   + nan        : Float
-  + otherSorts : 'Either
+  + otherSorts : '{Scope s} Either
                    Text
                    (Boolean, Boolean, [Int], [Boolean], [Nat])
-  + searches   : 'Either Text ([Nat], [Nat], [Nat])
+  + searches   : '{Scope s} Either Text ([Nat], [Nat], [Nat])
   + specials   : [Float]
 
   Run `update` to apply these changes to your codebase.
@@ -1584,14 +1589,14 @@ use Nat + - * / == <
 use MutablePrimitiveArray read write
 use MutablePrimitiveArray.Floats matrixMultiply
 
-products : '{g} Either Text ([Float], [Float], [Float], [Float])
+products : '{Scope s} Either Text ([Float], [Float], [Float], [Float])
 products = do try do
   a = floatsOf [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
   b = floatsOf [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
   -- 2 by 3 times 3 by 2, and 3 by 2 times 2 by 3
-  c = Floats.new 4
+  c = Floats.Scope.new 4
   matrixMultiply c 0 a 0 b 0 2 3 2
-  d = Floats.new 9
+  d = Floats.Scope.new 9
   matrixMultiply d 0 b 0 a 0 3 2 3
   -- from offsets: [2, 3] times [9, 10] as a column
   e = floatsOf [-1.0, -1.0, -1.0]
@@ -1614,33 +1619,33 @@ productModel out a b m k n =
   toList out
 
 -- larger ones, of several shapes, against the model; a matrix times itself
-larger : '{g} Either Text [Boolean]
+larger : '{Scope s} Either Text [Boolean]
 larger = do try do
   one m k n =
-    a = Floats.new (m * k)
-    b = Floats.new (k * n)
+    a = Floats.Scope.new (m * k)
+    b = Floats.Scope.new (k * n)
     tabulate a (m * k) (i -> Nat.toFloat (Nat.mod (i * 7919) 10))
     tabulate b (k * n) (i -> 5.0 Float.- Nat.toFloat (Nat.mod (i * 104729) 13))
-    c = Floats.new (m * n)
+    c = Floats.Scope.new (m * n)
     matrixMultiply c 0 a 0 b 0 m k n
-    toList c Universal.== productModel (Floats.new (m * n)) a b m k n
+    toList c Universal.== productModel (Floats.Scope.new (m * n)) a b m k n
   sq =
-    a = Floats.new 144
+    a = Floats.Scope.new 144
     tabulate a 144 (i -> Nat.toFloat (Nat.mod (i * 7919) 10))
-    c = Floats.new 144
+    c = Floats.Scope.new 144
     matrixMultiply c 0 a 0 a 0 12 12 12
-    toList c Universal.== productModel (Floats.new 144) a a 12 12 12
+    toList c Universal.== productModel (Floats.Scope.new 144) a a 12 12 12
   [one 37 29 41, one 1 100 1, one 100 1 100, one 5 67 3, one 64 64 64, sq]
 
 > Scope.run larger
 
 -- a range outside its array (three), the destination over an input, the destination beside
 -- an input in one array (allowed), a size past every array, and one that is fine
-productRefusals : '{g} [Either Text ()]
+productRefusals : '{Scope s} [Either Text ()]
 productRefusals = do
   a = floatsOf [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
   b = floatsOf [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
-  c = Floats.new 4
+  c = Floats.Scope.new 4
   [ try '(matrixMultiply c 0 a 0 b 0 2 3 3),
     try '(matrixMultiply c 1 a 0 b 0 2 3 2),
     try '(matrixMultiply c 0 a 0 b 1 2 3 2),
@@ -1655,7 +1660,7 @@ productRefusals = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + larger          : 'Either Text [Boolean]
+  + larger          : '{Scope s} Either Text [Boolean]
   + productModel    : MutablePrimitiveArray g Float
                       -> MutablePrimitiveArray g Float
                       -> MutablePrimitiveArray g Float
@@ -1663,8 +1668,8 @@ productRefusals = do
                       -> Nat
                       -> Nat
                       ->{g, Exception} [Float]
-  + productRefusals : '[Either Text ()]
-  + products        : 'Either
+  + productRefusals : '{Scope s} [Either Text ()]
+  + products        : '{Scope s} Either
                         Text
                         ([Float], [Float], [Float], [Float])
 
@@ -1719,9 +1724,9 @@ use Nat + - * == <
 use MutablePrimitiveArray gather compress
 use L map zipWith zipWith3 filter foldLeft reduce scan convolve scatterWith
 
-refusals : '{g} [Either Text [Nat]]
+refusals : '{Scope s} [Either Text [Nat]]
 refusals = do
-  run : (MutablePrimitiveArray {} Nat ->{Exception} ()) -> Either Text [Nat]
+  run : (MutablePrimitiveArray (Scope s) Nat ->{Scope s, Exception} ()) ->{Scope s} Either Text [Nat]
   run op =
     a = natsOf [1, 2, 3, 4, 5, 6]
     match try '(op a) with
@@ -1754,7 +1759,7 @@ refusals = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + refusals : '[Either Text [Nat]]
+  + refusals : '{Scope s} [Either Text [Nat]]
 
   Run `update` to apply these changes to your codebase.
 
@@ -1826,11 +1831,11 @@ floatZips =
   (as, bs) = pairs hardFloats
   n = List.size as
   run f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     zipWith f d 0 (floatsOf as) 0 (floatsOf bs) 0 n
     fbits (toList d))
   runH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handZip f d 0 (floatsOf as) 0 (floatsOf bs) 0 n
     fbits (toList d))
   check name f g = if run f === runH g then [] else [name]
@@ -1848,11 +1853,11 @@ natZips =
   (as, bs) = pairs hardNats
   n = List.size as
   run f = ok (Scope.run do try do
-    d = Nats.new n
+    d = Nats.Scope.new n
     zipWith f d 0 (natsOf as) 0 (natsOf bs) 0 n
     toList d)
   runH f = ok (Scope.run do try do
-    d = Nats.new n
+    d = Nats.Scope.new n
     handZip f d 0 (natsOf as) 0 (natsOf bs) 0 n
     toList d)
   check name f g = if run f === runH g then [] else [name]
@@ -1870,11 +1875,11 @@ intZips =
   (as, bs) = pairs hardInts
   n = List.size as
   run f = ok (Scope.run do try do
-    d = Ints.new n
+    d = Ints.Scope.new n
     zipWith f d 0 (intsOf as) 0 (intsOf bs) 0 n
     toList d)
   runH f = ok (Scope.run do try do
-    d = Ints.new n
+    d = Ints.Scope.new n
     handZip f d 0 (intsOf as) 0 (intsOf bs) 0 n
     toList d)
   check name f g = if run f === runH g then [] else [name]
@@ -1892,20 +1897,20 @@ scalarMaps : [Text]
 scalarMaps =
   n = List.size hardFloats
   runF f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     map f d 0 (floatsOf hardFloats) 0 n
     fbits (toList d))
   runFH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handMap f d 0 (floatsOf hardFloats) 0 n
     fbits (toList d))
   m = List.size hardNats
   runN f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
   runNH f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     handMap f d 0 (natsOf hardNats) 0 m
     toList d)
   checkF name f g = if runF f === runFH g then [] else [name]
@@ -1926,29 +1931,29 @@ conversions : [Text]
 conversions =
   n = List.size hardNats
   run f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     map f d 0 (natsOf hardNats) 0 n
     fbits (toList d))
   runH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handMap f d 0 (natsOf hardNats) 0 n
     fbits (toList d))
   runI f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     map f d 0 (intsOf hardInts) 0 n
     fbits (toList d))
   runIH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handMap f d 0 (intsOf hardInts) 0 n
     fbits (toList d))
   runS f = ok (Scope.run do try do
     m = List.size hardFloats
-    d = Floats.new m
+    d = Floats.Scope.new m
     map f d 0 (floatsOf hardFloats) 0 m
     fbits (toList d))
   runSH f = ok (Scope.run do try do
     m = List.size hardFloats
-    d = Floats.new m
+    d = Floats.Scope.new m
     handMap f d 0 (floatsOf hardFloats) 0 m
     fbits (toList d))
   (if run Nat.toFloat === runH Nat.toFloat then [] else ["Nat.toFloat"])
@@ -1966,11 +1971,11 @@ foldsAndScans =
   sumF n f = ok (Scope.run do try do Float.toRepresentation (reduce 0.25 f (floatsOf xs) 3 n))
   sumN n f = ok (Scope.run do try do reduce 9 f (natsOf ns) 2 n)
   scanF n f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     scan -0.0 f d 0 (floatsOf xs) 5 n
     fbits (toList d))
   scanN n f = ok (Scope.run do try do
-    d = Nats.new n
+    d = Nats.Scope.new n
     scan 3 f d 0 (natsOf ns) 1 n
     toList d)
   bad n =
@@ -2048,32 +2053,32 @@ comparisons =
   (ia, ib) = pairs (List.take 30 hardInts)
   runF f = ok (Scope.run do try do
     n = List.size fa
-    d = Bits.new (n + 3)
+    d = Bits.Scope.new (n + 3)
     zipWith f d 3 (floatsOf fa) 0 (floatsOf fb) 0 n
     toList d)
   runFH f = ok (Scope.run do try do
     n = List.size fa
-    d = Bits.new (n + 3)
+    d = Bits.Scope.new (n + 3)
     handZip f d 3 (floatsOf fa) 0 (floatsOf fb) 0 n
     toList d)
   runN f = ok (Scope.run do try do
     n = List.size na
-    d = Bits.new n
+    d = Bits.Scope.new n
     zipWith f d 0 (natsOf na) 0 (natsOf nb) 0 n
     toList d)
   runNH f = ok (Scope.run do try do
     n = List.size na
-    d = Bits.new n
+    d = Bits.Scope.new n
     handZip f d 0 (natsOf na) 0 (natsOf nb) 0 n
     toList d)
   runI f = ok (Scope.run do try do
     n = List.size ia
-    d = Bits.new n
+    d = Bits.Scope.new n
     zipWith f d 0 (intsOf ia) 0 (intsOf ib) 0 n
     toList d)
   runIH f = ok (Scope.run do try do
     n = List.size ia
-    d = Bits.new n
+    d = Bits.Scope.new n
     handZip f d 0 (intsOf ia) 0 (intsOf ib) 0 n
     toList d)
   checkF name f g = if runF f === runFH g then [] else [name]
@@ -2103,27 +2108,27 @@ scalarComparisons =
   n = List.size hardFloats
   m = List.size hardNats
   bitsF f = ok (Scope.run do try do
-    d = Bits.new n
+    d = Bits.Scope.new n
     map f d 0 (floatsOf hardFloats) 0 n
     toList d)
   bitsFH f = ok (Scope.run do try do
-    d = Bits.new n
+    d = Bits.Scope.new n
     handMap f d 0 (floatsOf hardFloats) 0 n
     toList d)
   filterF f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     k = filter f d 0 (floatsOf hardFloats) 0 n
     fbits (List.take k (toList d)))
   filterFH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     k = handFilter f d 0 (floatsOf hardFloats) 0 n
     fbits (List.take k (toList d)))
   filterN f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     k = filter f d 0 (natsOf hardNats) 0 m
     List.take k (toList d))
   filterNH f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     k = handFilter f d 0 (natsOf hardNats) 0 m
     List.take k (toList d))
   forF k =
@@ -2168,11 +2173,11 @@ mulAdds =
   n = List.size as
   cs = lmap (x -> x Float.* 0.375) bs
   run f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     zipWith3 f d 0 (floatsOf as) 0 (floatsOf bs) 0 (floatsOf cs) 0 n
     fbits (toList d))
   runH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handZip3 f d 0 (floatsOf as) 0 (floatsOf bs) 0 (floatsOf cs) 0 n
     fbits (toList d))
   run Float.mulAdd === runH Float.mulAdd
@@ -2232,83 +2237,83 @@ unaries =
   n = List.size convFloats
   m = List.size hardNats
   fToF f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     map f d 0 (floatsOf convFloats) 0 n
     fbits (toList d))
   fToFH f = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     handMap f d 0 (floatsOf convFloats) 0 n
     fbits (toList d))
   fToI f = ok (Scope.run do try do
-    d = Ints.new n
+    d = Ints.Scope.new n
     map f d 0 (floatsOf convFloats) 0 n
     toList d)
   fToIH f = ok (Scope.run do try do
-    d = Ints.new n
+    d = Ints.Scope.new n
     handMap f d 0 (floatsOf convFloats) 0 n
     toList d)
   fToN f = ok (Scope.run do try do
-    d = Nats.new n
+    d = Nats.Scope.new n
     map f d 0 (floatsOf convFloats) 0 n
     toList d)
   fToNH f = ok (Scope.run do try do
-    d = Nats.new n
+    d = Nats.Scope.new n
     handMap f d 0 (floatsOf convFloats) 0 n
     toList d)
   nToF f = ok (Scope.run do try do
-    d = Floats.new m
+    d = Floats.Scope.new m
     map f d 0 (natsOf hardNats) 0 m
     fbits (toList d))
   nToFH f = ok (Scope.run do try do
-    d = Floats.new m
+    d = Floats.Scope.new m
     handMap f d 0 (natsOf hardNats) 0 m
     fbits (toList d))
   iToI f = ok (Scope.run do try do
-    d = Ints.new m
+    d = Ints.Scope.new m
     map f d 0 (intsOf hardInts) 0 m
     toList d)
   iToIH f = ok (Scope.run do try do
-    d = Ints.new m
+    d = Ints.Scope.new m
     handMap f d 0 (intsOf hardInts) 0 m
     toList d)
   iToN f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     map f d 0 (intsOf hardInts) 0 m
     toList d)
   iToNH f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     handMap f d 0 (intsOf hardInts) 0 m
     toList d)
   nToN f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
   nToNH f = ok (Scope.run do try do
-    d = Nats.new m
+    d = Nats.Scope.new m
     handMap f d 0 (natsOf hardNats) 0 m
     toList d)
   nToI f = ok (Scope.run do try do
-    d = Ints.new m
+    d = Ints.Scope.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
   nToIH f = ok (Scope.run do try do
-    d = Ints.new m
+    d = Ints.Scope.new m
     handMap f d 0 (natsOf hardNats) 0 m
     toList d)
   iToB f = ok (Scope.run do try do
-    d = Bits.new (m + 5)
+    d = Bits.Scope.new (m + 5)
     map f d 5 (intsOf hardInts) 0 m
     toList d)
   iToBH f = ok (Scope.run do try do
-    d = Bits.new (m + 5)
+    d = Bits.Scope.new (m + 5)
     handMap f d 5 (intsOf hardInts) 0 m
     toList d)
   nToB f = ok (Scope.run do try do
-    d = Bits.new m
+    d = Bits.Scope.new m
     map f d 0 (natsOf hardNats) 0 m
     toList d)
   nToBH f = ok (Scope.run do try do
-    d = Bits.new m
+    d = Bits.Scope.new m
     handMap f d 0 (natsOf hardNats) 0 m
     toList d)
   c name a b = if a === b then [] else [name]
@@ -2370,72 +2375,72 @@ binaries =
   (fa, fb) = pairs (List.take 30 convFloats)
   zipN f xs ys = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   zipNH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   zipI f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     zipWith f d 0 (intsOf xs) 0 (intsOf ys) 0 n
     toList d
   zipIH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     handZip f d 0 (intsOf xs) 0 (intsOf ys) 0 n
     toList d
   zipSubN f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   zipSubNH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   shN f xs ys = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     zipWith f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   shNH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     handZip f d 0 (natsOf xs) 0 (natsOf ys) 0 n
     toList d
   shI f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     zipWith f d 0 (intsOf xs) 0 (natsOf ys) 0 n
     toList d
   shIH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Ints.new n
+    d = Ints.Scope.new n
     handZip f d 0 (intsOf xs) 0 (natsOf ys) 0 n
     toList d
   zipF f xs ys = Scope.run do try do
     n = List.size xs
-    d = Floats.new n
+    d = Floats.Scope.new n
     zipWith f d 0 (floatsOf xs) 0 (floatsOf ys) 0 n
     fbits (toList d)
   zipFH f xs ys = Scope.run do try do
     n = List.size xs
-    d = Floats.new n
+    d = Floats.Scope.new n
     handZip f d 0 (floatsOf xs) 0 (floatsOf ys) 0 n
     fbits (toList d)
   mapN f xs = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     map f d 0 (natsOf xs) 0 n
     toList d
   mapNH f xs = Scope.run do try do
     n = List.size xs
-    d = Nats.new n
+    d = Nats.Scope.new n
     handMap f d 0 (natsOf xs) 0 n
     toList d
   c name a b = if a === b then [] else [name]
@@ -2546,26 +2551,26 @@ lambdaMaps =
   b = 7.0
   k = 5
   fl f h = ok (Scope.run do try do
-    d1 = Floats.new (m + 2)
-    d2 = Floats.new (m + 2)
+    d1 = Floats.Scope.new (m + 2)
+    d2 = Floats.Scope.new (m + 2)
     map f d1 2 (floatsOf xs) 0 m
     handMap h d2 2 (floatsOf xs) 0 m
     fbits (toList d1) === fbits (toList d2))
   nn f h = ok (Scope.run do try do
-    d1 = Nats.new mn
-    d2 = Nats.new mn
+    d1 = Nats.Scope.new mn
+    d2 = Nats.Scope.new mn
     map f d1 0 (natsOf ns) 0 mn
     handMap h d2 0 (natsOf ns) 0 mn
     toList d1 === toList d2)
   nf f h = ok (Scope.run do try do
-    d1 = Floats.new mn
-    d2 = Floats.new mn
+    d1 = Floats.Scope.new mn
+    d2 = Floats.Scope.new mn
     map f d1 0 (natsOf ns) 0 mn
     handMap h d2 0 (natsOf ns) 0 mn
     fbits (toList d1) === fbits (toList d2))
   fi f h = ok (Scope.run do try do
-    d1 = Ints.new m
-    d2 = Ints.new m
+    d1 = Ints.Scope.new m
+    d2 = Ints.Scope.new m
     map f d1 0 (floatsOf xs) 0 m
     handMap h d2 0 (floatsOf xs) 0 m
     toList d1 === toList d2)
@@ -2611,20 +2616,20 @@ lambdaZips =
   m = List.size xs
   c = 1.5
   zf f h = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     handZip h d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     fbits (toList d1) === fbits (toList d2))
   znf f h = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     zipWith f d1 0 (natsOf ns) 0 (floatsOf ys) 0 m
     handZip h d2 0 (natsOf ns) 0 (floatsOf ys) 0 m
     fbits (toList d1) === fbits (toList d2))
   z3 f h = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     zipWith3 f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 (floatsOf zs) 0 m
     handZip3 h d2 0 (floatsOf xs) 0 (floatsOf ys) 0 (floatsOf zs) 0 m
     fbits (toList d1) === fbits (toList d2))
@@ -2648,7 +2653,7 @@ lambdaConvolves =
   kl = List.size ks
   model step z = convolveModel step z ks xs n
   run step z = ok (Scope.run do try do
-    d = Floats.new n
+    d = Floats.Scope.new n
     convolve step z d 0 (floatsOf ks) 0 kl (floatsOf xs) 0 n
     fbits (toList d))
   c1 name r = if r then [] else [name]
@@ -2667,12 +2672,12 @@ lambdaScatters =
   xs = randFloats 42 n
   ns = rand 43 n
   sf f = ok (Scope.run do try do
-    d = Floats.new dl
+    d = Floats.Scope.new dl
     MutablePrimitiveArray.fill d 0 dl 0.5
     scatterWith f d 0 dl (floatsOf xs) 0 (natsOf idx) 0 n
     fbits (toList d))
   sn f = ok (Scope.run do try do
-    d = Nats.new dl
+    d = Nats.Scope.new dl
     scatterWith f d 0 dl (natsOf ns) 0 (natsOf idx) 0 n
     toList d)
   modelF f = fbits (scatterModel f (lmap (_ -> 0.5) (range 0 dl)) idx xs)
@@ -2699,14 +2704,14 @@ lambdaPredicates =
   c = 1.0e5
   k = 3
   ff p = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     c1 = filter p d1 0 (floatsOf xs) 0 m
     c2 = handFilter p d2 0 (floatsOf xs) 0 m
     (c1, fbits (List.take c1 (toList d1))) === (c2, fbits (List.take c2 (toList d2))))
   fn p = ok (Scope.run do try do
-    d1 = Nats.new mn
-    d2 = Nats.new mn
+    d1 = Nats.Scope.new mn
+    d2 = Nats.Scope.new mn
     c1 = filter p d1 0 (natsOf ns) 0 mn
     c2 = handFilter p d2 0 (natsOf ns) 0 mn
     (c1, List.take c1 (toList d1)) === (c2, List.take c2 (toList d2)))
@@ -2717,8 +2722,8 @@ lambdaPredicates =
     c2 = handFilter p a2 0 a2 0 mn
     (c1, List.take c1 (toList a1)) === (c2, List.take c2 (toList a2)))
   bf p = ok (Scope.run do try do
-    d1 = Bits.new (m + 3)
-    d2 = Bits.new (m + 3)
+    d1 = Bits.Scope.new (m + 3)
+    d2 = Bits.Scope.new (m + 3)
     map p d1 3 (floatsOf xs) 0 m
     handMap p d2 3 (floatsOf xs) 0 m
     toList d1 === toList d2)
@@ -2753,80 +2758,80 @@ lambdaOps =
   mn = List.size ns
   c = 2.5
   ff f = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     map f d1 0 (floatsOf xs) 0 m
     handMap f d2 0 (floatsOf xs) 0 m
     fbits (toList d1) === fbits (toList d2))
   fi f = ok (Scope.run do try do
-    d1 = Ints.new m
-    d2 = Ints.new m
+    d1 = Ints.Scope.new m
+    d2 = Ints.Scope.new m
     map f d1 0 (floatsOf xs) 0 m
     handMap f d2 0 (floatsOf xs) 0 m
     toList d1 === toList d2)
   fb f = ok (Scope.run do try do
-    d1 = Bits.new (m + 5)
-    d2 = Bits.new (m + 5)
+    d1 = Bits.Scope.new (m + 5)
+    d2 = Bits.Scope.new (m + 5)
     map f d1 5 (floatsOf xs) 0 m
     handMap f d2 5 (floatsOf xs) 0 m
     toList d1 === toList d2)
   ii f = ok (Scope.run do try do
-    d1 = Ints.new mi
-    d2 = Ints.new mi
+    d1 = Ints.Scope.new mi
+    d2 = Ints.Scope.new mi
     map f d1 0 (intsOf is) 0 mi
     handMap f d2 0 (intsOf is) 0 mi
     toList d1 === toList d2)
   ifl f = ok (Scope.run do try do
-    d1 = Floats.new mi
-    d2 = Floats.new mi
+    d1 = Floats.Scope.new mi
+    d2 = Floats.Scope.new mi
     map f d1 0 (intsOf is) 0 mi
     handMap f d2 0 (intsOf is) 0 mi
     fbits (toList d1) === fbits (toList d2))
   inn f = ok (Scope.run do try do
-    d1 = Nats.new mi
-    d2 = Nats.new mi
+    d1 = Nats.Scope.new mi
+    d2 = Nats.Scope.new mi
     map f d1 0 (intsOf is) 0 mi
     handMap f d2 0 (intsOf is) 0 mi
     toList d1 === toList d2)
   ib f = ok (Scope.run do try do
-    d1 = Bits.new mi
-    d2 = Bits.new mi
+    d1 = Bits.Scope.new mi
+    d2 = Bits.Scope.new mi
     map f d1 0 (intsOf is) 0 mi
     handMap f d2 0 (intsOf is) 0 mi
     toList d1 === toList d2)
   nn f = ok (Scope.run do try do
-    d1 = Nats.new mn
-    d2 = Nats.new mn
+    d1 = Nats.Scope.new mn
+    d2 = Nats.Scope.new mn
     map f d1 0 (natsOf ns) 0 mn
     handMap f d2 0 (natsOf ns) 0 mn
     toList d1 === toList d2)
   nb f = ok (Scope.run do try do
-    d1 = Bits.new mn
-    d2 = Bits.new mn
+    d1 = Bits.Scope.new mn
+    d2 = Bits.Scope.new mn
     map f d1 0 (natsOf ns) 0 mn
     handMap f d2 0 (natsOf ns) 0 mn
     toList d1 === toList d2)
   zf f = ok (Scope.run do try do
-    d1 = Floats.new m
-    d2 = Floats.new m
+    d1 = Floats.Scope.new m
+    d2 = Floats.Scope.new m
     zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     handZip f d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     fbits (toList d1) === fbits (toList d2))
   zfb f = ok (Scope.run do try do
-    d1 = Bits.new m
-    d2 = Bits.new m
+    d1 = Bits.Scope.new m
+    d2 = Bits.Scope.new m
     zipWith f d1 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     handZip f d2 0 (floatsOf xs) 0 (floatsOf ys) 0 m
     toList d1 === toList d2)
   zi f = ok (Scope.run do try do
-    d1 = Ints.new mi
-    d2 = Ints.new mi
+    d1 = Ints.Scope.new mi
+    d2 = Ints.Scope.new mi
     zipWith f d1 0 (intsOf is) 0 (intsOf js) 0 mi
     handZip f d2 0 (intsOf is) 0 (intsOf js) 0 mi
     toList d1 === toList d2)
   zn f = ok (Scope.run do try do
-    d1 = Nats.new mn
-    d2 = Nats.new mn
+    d1 = Nats.Scope.new mn
+    d2 = Nats.Scope.new mn
     zipWith f d1 0 (natsOf ns) 0 (natsOf ms) 0 mn
     handZip f d2 0 (natsOf ns) 0 (natsOf ms) 0 mn
     toList d1 === toList d2)

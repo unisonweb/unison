@@ -69,16 +69,16 @@ bench name n act =
   t1 = now()
   (name, n, (t1 - t0) * 1000 / (reps * n))
 
-floats : Nat -> MutablePrimitiveArray {} Float
+floats : Nat ->{IO} MutablePrimitiveArray {IO} Float
 floats n =
-  a = MutablePrimitiveArray.Floats.new n
+  a = MutablePrimitiveArray.Floats.IO.new n
   go i = if i == n then () else
     MutablePrimitiveArray.write a i (Nat.toFloat (Nat.mod (i * 7919) 1000) Float./ 7.0)
     go (i + 1)
   match catch '(go 0) with _ -> ()
   a
 
-catch : '{Exception} a -> Either Failure a
+catch : '{g, Exception} a ->{g} Either Failure a
 catch c = handle c() with cases
   { a } -> Right a
   { Exception.raise f -> _ } -> Left f
@@ -86,12 +86,12 @@ catch c = handle c() with cases
 sink : a -> ()
 sink _ = ()
 
-handSum : MutablePrimitiveArray {} Float -> Nat ->{Exception} Float
+handSum : MutablePrimitiveArray {IO} Float -> Nat ->{IO, Exception} Float
 handSum a n =
   go acc i = if i == n then acc else go (acc Float.+ MutablePrimitiveArray.read a i) (i + 1)
   go 0.0 0
 
-handScale : MutablePrimitiveArray {} Float -> MutablePrimitiveArray {} Float -> Nat ->{Exception} ()
+handScale : MutablePrimitiveArray {IO} Float -> MutablePrimitiveArray {IO} Float -> Nat ->{IO, Exception} ()
 handScale d a n =
   go i = if i == n then () else
     MutablePrimitiveArray.write d i (2.0 Float.* MutablePrimitiveArray.read a i)
@@ -145,16 +145,16 @@ rows n =
   am = floats n
   a = view am
   b = view (floats n)
-  d = MutablePrimitiveArray.Floats.new n
-  is = MutablePrimitiveArray.Ints.new n
+  d = MutablePrimitiveArray.Floats.IO.new n
+  is = MutablePrimitiveArray.Ints.IO.new n
   ks = view (floats 5)
-  idx = MutablePrimitiveArray.Nats.new n
+  idx = MutablePrimitiveArray.Nats.IO.new n
   _ = Loop.Sink.run (into idx 0 (map (x -> Nat.mod (Int.truncate0 (Float.truncate x)) 64) (fromArray a n)))
   e = floats n
   ev = view e
   idxv = view idx
-  nd = MutablePrimitiveArray.Nats.new n
-  hist = MutablePrimitiveArray.Nats.new 64
+  nd = MutablePrimitiveArray.Nats.IO.new n
+  hist = MutablePrimitiveArray.Nats.IO.new 64
   c = 3.0
   [ bench "reduce Float.+" n do sink (Loop.run (reduce -0.0 (Float.+) (fromArray a n))),
     bench "reduce Float.+, generic" n do sink (Loop.run (reduce -0.0 (x y -> opaque x Float.+ y) (fromArray a n))),
@@ -176,7 +176,7 @@ rows n =
     bench "scan Float.+" n do sink (Loop.Sink.run (into d 0 (scan -0.0 (Float.+) (fromArray a n)))),
     bench "scan Float.+, generic" n do sink (Loop.Sink.run (into d 0 (scan -0.0 (x y -> opaque x Float.+ y) (fromArray a n)))),
     bench "filter (x -> x < c), packed into an array" n do sink (Loop.Sink.run (into d 0 (compact (filter (x -> Float.lt x c) (fromArray a n))))),
-    bench "filter (x -> x < c), collected" n do sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (filter (x -> Float.lt x c) (fromArray a n)))),
+    bench "filter (x -> x < c), collected" n do sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (filter (x -> Float.lt x c) (fromArray a n)))),
     bench "filter, map, reduce" n do sink (Loop.run (reduce -0.0 (Float.+) (map (x -> 2.0 Float.* x) (filter (x -> Float.lt x c) (fromArray a n))))),
     bench "convolve mulAdd 5 taps" n do sink (Loop.Sink.run (into d 0 (convolve (acc k x -> Float.mulAdd k x acc) 0.0 ks 0 5 a 0 (n Nat.- 4)))),
     bench "windows of 5 times 5 taps, summed" n do sink (Loop.Sink.run (into d 0 (dots ks 5 a (n Nat.- 4)))),

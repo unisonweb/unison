@@ -778,30 +778,54 @@ builtinsSrc =
       bytes --> ibytearrayt,
     B "PinnedByteArray.cast" $ forall1 "g" $ \g -> pinnedByteArrayt g --> mbytearrayt g,
     -- Packed numeric arrays (docs/design/numeric.md)
-    B "MutablePrimitiveArray.Floats.new" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g float),
-    B "MutablePrimitiveArray.Ints.new" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g int),
-    B "MutablePrimitiveArray.Nats.new" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g nat),
-    B "MutablePrimitiveArray.Bits.new" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g boolean),
-    B "MutablePrimitiveArray.Nats.new8" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g nat),
-    B "MutablePrimitiveArray.Nats.new16" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g nat),
-    B "MutablePrimitiveArray.Nats.new32" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g nat),
-    B "MutablePrimitiveArray.Ints.new8" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g int),
-    B "MutablePrimitiveArray.Ints.new16" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g int),
-    B "MutablePrimitiveArray.Ints.new32" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g int),
-    B "MutablePrimitiveArray.Floats.new16" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g float),
-    B "MutablePrimitiveArray.Floats.new32" . forall1 "g" $ \g ->
-      nat --> Type.effect1 () g (mprimarrayt g float),
+    B "MutablePrimitiveArray.Floats.IO.new" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
+    B "MutablePrimitiveArray.Ints.IO.new" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Nats.IO.new" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Bits.IO.new" $
+      nat --> io (mprimarrayt iot boolean),
+    B "MutablePrimitiveArray.Bits.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) boolean),
+    B "MutablePrimitiveArray.Nats.IO.new8" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new8" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Nats.IO.new16" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Nats.IO.new32" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Ints.IO.new8" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new8" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Ints.IO.new16" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Ints.IO.new32" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Floats.IO.new16" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
+    B "MutablePrimitiveArray.Floats.IO.new32" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
     B "MutablePrimitiveArray.elementBits" . forall2 "g" "a" $ \g a ->
       mprimarrayt g a --> nat,
     B "PrimitiveArray.elementBits" . forall1 "a" $ \a -> iprimarrayt a --> nat,
@@ -828,12 +852,16 @@ builtinsSrc =
       mprimarrayt g a --> nat --> nat --> a --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.freeze" . forall2 "g" "a" $ \g a ->
       mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
-    B "MutablePrimitiveArray.thaw" . forall2 "g" "a" $ \g a ->
-      iprimarrayt a --> Type.effect1 () g (mprimarrayt g a),
+    B "MutablePrimitiveArray.IO.thaw" . forall1 "a" $ \a ->
+      iprimarrayt a --> io (mprimarrayt iot a),
+    B "MutablePrimitiveArray.Scope.thaw" . forall2 "s" "a" $ \s a ->
+      iprimarrayt a --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) a),
     B "MutablePrimitiveArray.unsafeFreeze" . forall2 "g" "a" $ \g a ->
       mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
-    B "MutablePrimitiveArray.unsafeThaw" . forall2 "g" "a" $ \g a ->
-      iprimarrayt a --> Type.effect1 () g (mprimarrayt g a),
+    B "MutablePrimitiveArray.IO.unsafeThaw" . forall1 "a" $ \a ->
+      iprimarrayt a --> io (mprimarrayt iot a),
+    B "MutablePrimitiveArray.Scope.unsafeThaw" . forall2 "s" "a" $ \s a ->
+      iprimarrayt a --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) a),
     B "PrimitiveArray.Floats.fromList" $ list float --> iprimarrayt float,
     B "PrimitiveArray.Ints.fromList" $ list int --> iprimarrayt int,
     B "PrimitiveArray.Nats.fromList" $ list nat --> iprimarrayt nat,

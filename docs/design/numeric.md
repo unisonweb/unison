@@ -41,11 +41,14 @@ place of the closure calls. Either way the result is the same bits.
 builtin type MutablePrimitiveArray g a     -- written MPA below
 builtin type PrimitiveArray a              -- immutable
 
--- create: zero-filled (false for Bits)
-MPA.Floats.new : Nat ->{g} MPA g Float
-MPA.Ints.new   : Nat ->{g} MPA g Int
-MPA.Nats.new   : Nat ->{g} MPA g Nat
-MPA.Bits.new   : Nat ->{g} MPA g Boolean    -- packed, one bit per element
+-- create: zero-filled (false for Bits). The constructor fixes the region, IO or a Scope,
+-- as IO.arrayOf and Scope.arrayOf do: a constructor free in g would let the caller tie the
+-- array to any ability, or to none.
+MPA.Floats.IO.new    : Nat ->{IO} MPA {IO} Float
+MPA.Floats.Scope.new : Nat ->{Scope s} MPA (Scope s) Float
+MPA.Ints.IO.new      : Nat ->{IO} MPA {IO} Int          -- and Ints.Scope.new
+MPA.Nats.IO.new      : Nat ->{IO} MPA {IO} Nat          -- and Nats.Scope.new
+MPA.Bits.IO.new      : Nat ->{IO} MPA {IO} Boolean      -- and Bits.Scope.new; one bit per element
 
 MPA.size   : MPA g a -> Nat
 MPA.read   : MPA g a -> Nat ->{g, Exception} a
@@ -55,9 +58,11 @@ MPA.copyTo : MPA g a -> Nat -> MPA g a -> Nat -> Nat ->{g, Exception} ()
 MPA.fill   : MPA g a -> Nat -> Nat -> a ->{g, Exception} ()
              -- dst dstOff len value
 MPA.freeze       : MPA g a ->{g} PrimitiveArray a      -- copies
-MPA.thaw         : PrimitiveArray a ->{g} MPA g a      -- copies
 MPA.unsafeFreeze : MPA g a ->{g} PrimitiveArray a      -- shares
-MPA.unsafeThaw   : PrimitiveArray a ->{g} MPA g a      -- shares
+MPA.IO.thaw          : PrimitiveArray a ->{IO} MPA {IO} a              -- copies
+MPA.Scope.thaw       : PrimitiveArray a ->{Scope s} MPA (Scope s) a    -- copies
+MPA.IO.unsafeThaw    : PrimitiveArray a ->{IO} MPA {IO} a              -- shares
+MPA.Scope.unsafeThaw : PrimitiveArray a ->{Scope s} MPA (Scope s) a    -- shares
 
 -- how many bits are true in mask[mOff], ..., mask[mOff + len - 1]
 MPA.Bits.count : MPA g Boolean -> Nat -> Nat ->{g, Exception} Nat

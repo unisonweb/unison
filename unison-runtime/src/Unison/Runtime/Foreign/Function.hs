@@ -1258,18 +1258,30 @@ foreignCallHelper = \case
   -- marshalling a function-pointer argument needs just the pointer.
   FFI_funcType -> mkForeign $ \(_ :: FFSpec) -> pure Fun
   FFI_freeCallback -> mkForeign $ \(cf :: CDynFunc) -> freeCallback cf
-  MutablePrimitiveArray_Floats_new -> mkForeign $ \(n :: Word64) -> P.new P.Floats (fromIntegral n)
-  MutablePrimitiveArray_Ints_new -> mkForeign $ \(n :: Word64) -> P.new P.Ints (fromIntegral n)
-  MutablePrimitiveArray_Nats_new -> mkForeign $ \(n :: Word64) -> P.new P.Nats (fromIntegral n)
-  MutablePrimitiveArray_Bits_new -> mkForeign $ \(n :: Word64) -> P.new P.Bits (fromIntegral n)
-  MutablePrimitiveArray_Nats_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W8 (fromIntegral n)
-  MutablePrimitiveArray_Nats_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W16 (fromIntegral n)
-  MutablePrimitiveArray_Nats_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W32 (fromIntegral n)
-  MutablePrimitiveArray_Ints_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W8 (fromIntegral n)
-  MutablePrimitiveArray_Ints_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W16 (fromIntegral n)
-  MutablePrimitiveArray_Ints_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W32 (fromIntegral n)
-  MutablePrimitiveArray_Floats_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W16 (fromIntegral n)
-  MutablePrimitiveArray_Floats_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Floats_Scope_new -> mkForeign $ \(n :: Word64) -> P.new P.Floats (fromIntegral n)
+  MutablePrimitiveArray_Floats_IO_new -> mkForeign $ \(n :: Word64) -> P.new P.Floats (fromIntegral n)
+  MutablePrimitiveArray_Ints_Scope_new -> mkForeign $ \(n :: Word64) -> P.new P.Ints (fromIntegral n)
+  MutablePrimitiveArray_Ints_IO_new -> mkForeign $ \(n :: Word64) -> P.new P.Ints (fromIntegral n)
+  MutablePrimitiveArray_Nats_Scope_new -> mkForeign $ \(n :: Word64) -> P.new P.Nats (fromIntegral n)
+  MutablePrimitiveArray_Nats_IO_new -> mkForeign $ \(n :: Word64) -> P.new P.Nats (fromIntegral n)
+  MutablePrimitiveArray_Bits_Scope_new -> mkForeign $ \(n :: Word64) -> P.new P.Bits (fromIntegral n)
+  MutablePrimitiveArray_Bits_IO_new -> mkForeign $ \(n :: Word64) -> P.new P.Bits (fromIntegral n)
+  MutablePrimitiveArray_Nats_Scope_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Nats_IO_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Nats_Scope_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Nats_IO_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Nats_Scope_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Nats_IO_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Nats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Ints_Scope_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Ints_IO_new8 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W8 (fromIntegral n)
+  MutablePrimitiveArray_Ints_Scope_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Ints_IO_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Ints_Scope_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Ints_IO_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Ints P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Floats_Scope_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Floats_IO_new16 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W16 (fromIntegral n)
+  MutablePrimitiveArray_Floats_Scope_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W32 (fromIntegral n)
+  MutablePrimitiveArray_Floats_IO_new32 -> mkForeign $ \(n :: Word64) -> P.newOf P.Floats P.W32 (fromIntegral n)
   MutablePrimitiveArray_elementBits -> mkForeign $ \(a :: P.MPrimArr) -> primBits <$> P.kind a <*> P.width a
   PrimitiveArray_elementBits -> mkForeign $ \(a :: P.PrimArr) -> pure (primBits (P.ikind a) (P.iwidth a))
   PrimitiveArray_withElementBits -> mkForeignExn $ \(bits :: Word64, a :: P.PrimArr) ->
@@ -1305,9 +1317,11 @@ foreignCallHelper = \case
       checkRange "MutablePrimitiveArray.fill" dn doff l $
         Right <$> P.fill dst (fromIntegral doff) (fromIntegral l) (primWord k v)
   MutablePrimitiveArray_freeze -> mkForeign P.freeze
-  MutablePrimitiveArray_thaw -> mkForeign P.thaw
+  MutablePrimitiveArray_Scope_thaw -> mkForeign P.thaw
+  MutablePrimitiveArray_IO_thaw -> mkForeign P.thaw
   MutablePrimitiveArray_unsafeFreeze -> mkForeign P.unsafeFreeze
-  MutablePrimitiveArray_unsafeThaw -> mkForeign P.unsafeThaw
+  MutablePrimitiveArray_Scope_unsafeThaw -> mkForeign P.unsafeThaw
+  MutablePrimitiveArray_IO_unsafeThaw -> mkForeign P.unsafeThaw
   MutablePrimitiveArray_Bits_count -> mkForeignExn $
     \(m :: P.MPrimArr, off :: Word64, l :: Word64) -> do
       n <- P.size m

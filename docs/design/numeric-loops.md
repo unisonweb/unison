@@ -776,7 +776,7 @@ Loop.Sink.scatterWith : (a -> b -> a) -> MPA g a -> Loop d Nat -> Loop d b -> Lo
                         -- dst[i] = f dst[i] v at each path, in path order; indices checked first
 Loop.Sink.collect     : (Nat ->{g} MPA g a) -> Loop d a -> Loop.Sink g (MPA g a)
                         -- a new array of the occupied slots, in order; the argument is one of
-                        -- the four constructors, e.g. MPA.Floats.new
+                        -- the constructors, e.g. MPA.Floats.Scope.new
 Loop.Sink.value       : Loop Scalar r -> Loop.Sink g r
 Loop.Sink.pure        : r -> Loop.Sink g r
 Loop.Sink.map         : (a -> b) -> Loop.Sink g a -> Loop.Sink g b
@@ -1086,7 +1086,7 @@ A loop is a value, and sharing is a `let`:
 y   = Loop.map (x -> x Float.* 2.0) xs                      -- used three times
 pos = Loop.filter (v -> v Float.> 0.0) y
 d   = Loop.zipWith (Float.-) y (Loop.map Float.sqrt pos)
-Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.value (Loop.reduce -0.0 (Float.+) d)) (Loop.Sink.collect MPA.Floats.new pos))
+Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.value (Loop.reduce -0.0 (Float.+) d)) (Loop.Sink.collect MPA.Floats.Scope.new pos))
 ```
 
 - **Every combinator allocates a node with an identity.** A run walks the graph back

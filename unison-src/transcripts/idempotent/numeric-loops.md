@@ -149,7 +149,7 @@ toSlots l =
   opts = Loop.reduce None pick (Loop.broadcast (Loop.map Some l) one)
   ImmutableArray.toList (Loop.run (Loop.collectBoxed opts))
 
-nats xs = MutablePrimitiveArray.thaw (PrimitiveArray.Nats.fromList xs)
+nats xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList xs)
 
 -- arrays to read
 natsI xs = PrimitiveArray.Nats.fromList xs
@@ -158,9 +158,9 @@ floatsI xs = PrimitiveArray.Floats.fromList xs
 
 intsI xs = PrimitiveArray.Ints.fromList xs
 
-floats xs = MutablePrimitiveArray.thaw (PrimitiveArray.Floats.fromList xs)
+floats xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList xs)
 
-ints xs = MutablePrimitiveArray.thaw (PrimitiveArray.Ints.fromList xs)
+ints xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Ints.fromList xs)
 ```
 
 ``` ucm :hide
@@ -533,7 +533,7 @@ segment, so it stays. Loops in different spaces raise, as for `zipWith`. `somes`
     half x = if Nat.eq (Nat.mod x 2) 0 then Some (x Nat.* 10) else None
     toSlots (Loop.somes (Loop.map half (Loop.filter (x -> Nat.neq x 3) (fromNats [0, 1, 2, 3, 4]))))
 > try do Scope.run do
-    MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.somes (Loop.map Some (Loop.filter (x -> Nat.gt x 1) (fromNats [3, 1, 2]))))))
+    MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.somes (Loop.map Some (Loop.filter (x -> Nat.gt x 1) (fromNats [3, 1, 2]))))))
 ```
 
 ``` ucm :added-by-ucm
@@ -603,14 +603,14 @@ sumsAgree n =
     Left k -> Nat.toFloat k Float.* 2.0
     Right f -> f Float.+ 0.5) es
   slots = try do toSlots (sumBranches es)
-  collected = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (sumBranches es)))
+  collected = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.Scope.new (sumBranches es)))
   (slots Universal.== Right (List.map Some model)) && (collected Universal.== Right model)
 
 filled : Nat -> Boolean
 filled n =
   xs = List.map (i -> Nat.mod (i Nat.* 5) 11) (List.range 0 n)
   model = List.map (x -> if Nat.lt x 4 then x else 99) xs
-  got = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.fill 99 (Loop.filter (x -> Nat.lt x 4) (fromNats xs)))))
+  got = try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.fill 99 (Loop.filter (x -> Nat.lt x 4) (fromNats xs)))))
   got Universal.== Right model
 ```
 
@@ -765,10 +765,10 @@ A gap leaves its element alone; a root's bounds are checked before anything is w
     dst = nats [9, 9]
     Loop.Sink.run (Loop.Sink.into dst 0 (fromNats [1, 2, 3]))
 > try do Scope.run do
-    arr = Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.filter (x -> Nat.gt x 2) (fromNats [1, 5, 2, 7])))
+    arr = Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.filter (x -> Nat.gt x 2) (fromNats [1, 5, 2, 7])))
     MutablePrimitiveArray.toList arr
 > try do Scope.run do
-    arr = Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.take 2 (fromNats [5, 6, 7, 8])))
+    arr = Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.take 2 (fromNats [5, 6, 7, 8])))
     MutablePrimitiveArray.toList arr
 > try do Scope.run do
     dst = nats [0, 0, 0]
@@ -1020,7 +1020,7 @@ scanned n = Scope.run do
   k = n + 3
   f a b = mix a b + k
   keep x = Nat.neq (Nat.mod x 3) 0
-  d = MutablePrimitiveArray.Nats.new n
+  d = MutablePrimitiveArray.Nats.Scope.new n
   c = Loop.Sink.run (Loop.Sink.into d 0 (Loop.scan 7 mix src))
   withK = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 f src)))
   gaps = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.scan 7 mix (Loop.filter keep src))))
@@ -1208,7 +1208,7 @@ pipeline seed = Scope.run do
         map2 Tuple.pair (value (Loop.zipWith Tuple.pair (Loop.reduce 7 mix l) (Loop.reduce 0 (Nat.+) l)))
           (map2 Tuple.pair (value (Loop.fold 1 mix l)) (Loop.Sink.into dst 0 l))
       ((r, sum), (f, c)) = Loop.Sink.run results
-      collected = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new l))
+      collected = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new l))
       boxed = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
       Nat.eq r (reduceModel 7 mix (List.map (getOrElse 7) xs))
         && Nat.eq sum (List.foldLeft (Nat.+) 0 (List.somes xs))
@@ -1296,7 +1296,7 @@ other branch is chosen) must not fail the run.
     ok n =
       xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
       a = natsI xs
-      d = MutablePrimitiveArray.Nats.new n
+      d = MutablePrimitiveArray.Nats.Scope.new n
       f x = if Nat.eq x 0 then 5 else Nat.mod 1000 x
       g x = (if Nat.lt x 6 then x * 3 else x + 100) + 1
       c = Loop.Sink.run (Loop.Sink.into d 0 (Loop.map f (Loop.fromArray a 0 n)))
@@ -1359,8 +1359,8 @@ type Shape = Circle Float | Rect Float Float | Blank
     ok n =
       xs = List.map (i -> Nat.mod (i * 7919) 13) (List.range 0 n)
       src = Loop.fromArray (natsI xs) 0 n
-      nats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.map f src))) Universal.== List.map f xs
-      floats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.new (Loop.map f src))) Universal.== List.map f xs
+      nats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.map f src))) Universal.== List.map f xs
+      floats f = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.Scope.new (Loop.map f src))) Universal.== List.map f xs
       nats (x -> orZero (half x))
         && nats (x -> orZero (safeDiv x))
         && floats (x -> area (shapeOf x))
@@ -1797,7 +1797,7 @@ tupled n = Scope.run do
   k = n + 5
   -- fibs, wrapping past 2^64
   fs = ImmutableArray.toList (Loop.run (Loop.collectBoxed (fibs n)))
-  d = MutablePrimitiveArray.Nats.new n
+  d = MutablePrimitiveArray.Nats.Scope.new n
   c = Loop.Sink.run (Loop.Sink.into d 0 (fibs n))
   mf = at2 (List.foldLeft (acc _ -> match acc with ((a, b), out) -> ((b, a + b), out :+ b)) ((0, 1), []) (List.range 0 n))
   -- the least and the greatest
@@ -2272,7 +2272,7 @@ products = cases (r, c, len) -> Scope.run do
     cb = colOf yb q
     List.map (t -> (List.at! t ra, List.at! t cb)) (List.range 0 len)
   bits = Float.toRepresentation
-  d = MutablePrimitiveArray.Nats.new (r * c)
+  d = MutablePrimitiveArray.Nats.Scope.new (r * c)
   written = Loop.Sink.run (Loop.Sink.into d 0 (Loop.reduce 7 mix (Loop.zipWith (x y -> x * y + cap) as bs)))
   dl = List.map (i -> MutablePrimitiveArray.read d i) outs
   -- each output's pairs, once
@@ -2353,8 +2353,8 @@ strips = cases (r, c, len) -> Scope.run do
   b = natsI xb
   outs = List.range 0 (r * c)
   model = List.map (stripsModel a b c len) outs
-  collected = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (stripsLoop a b r c len)))
-  d = MutablePrimitiveArray.Nats.new (r * c)
+  collected = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (stripsLoop a b r c len)))
+  d = MutablePrimitiveArray.Nats.Scope.new (r * c)
   written = Loop.Sink.run (Loop.Sink.into d 0 (stripsLoop a b r c len))
   -- into the array it reads, which has room for the results after what is read
   both = nats (xa List.++ List.map (_ -> 0) outs)
@@ -2364,7 +2364,7 @@ strips = cases (r, c, len) -> Scope.run do
     else true
   -- b one slot short: the last parent of every row reads past its end
   short = natsI (List.take (len * c - 1) xb)
-  e = MutablePrimitiveArray.Nats.new (r * c)
+  e = MutablePrimitiveArray.Nats.Scope.new (r * c)
   failed = handle Loop.Sink.run (Loop.Sink.into e 0 (stripsLoop a short r c len)) with cases
     { _ } -> false
     { Exception.raise _ -> _ } -> true
@@ -2770,7 +2770,7 @@ there does, and writes nothing.
     use Nat + *
     xs = List.map (i -> Nat.mod (i * 7919) 1000) (List.range 0 1700)
     a = natsI xs
-    dst = MutablePrimitiveArray.Nats.new 1200
+    dst = MutablePrimitiveArray.Nats.Scope.new 1200
     i = Loop.range 1200
     j = Loop.expand (Loop.map (_ -> 500) i)
     sums = Loop.reduce 0 (Nat.+) (Loop.read a (Loop.zipWith (Nat.+) (Loop.broadcast i j) j))
@@ -2785,7 +2785,7 @@ there does, and writes nothing.
     (written, MutablePrimitiveArray.toList dst Universal.== model, Nat.eq total (List.foldLeft (Nat.+) 0 model))
 > try do Scope.run do
     a = natsI (List.range 0 100)
-    dst = MutablePrimitiveArray.Nats.new 60
+    dst = MutablePrimitiveArray.Nats.Scope.new 60
     i = Loop.range 60
     j = Loop.expand (Loop.map (_ -> 50) i)
     sums = Loop.reduce 0 (Nat.+) (Loop.read a (Loop.zipWith (Nat.+) (Loop.broadcast i j) j))
@@ -3089,7 +3089,7 @@ shaped seed = Scope.run do
   r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
   -- a fold, a collect and a scatter of computed values
   r7 = Loop.run (Loop.fold 3 mix (Loop.filter keep zipped))
-  c8 = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.map (x -> x + off) (Loop.filter keep zipped)))))
+  c8 = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.map (x -> x + off) (Loop.filter keep zipped)))))
   bins = List.map (i -> i * 2) (List.range 0 8)
   h9 = nats bins
   _ = Loop.Sink.run (Loop.Sink.scatterWith (Nat.+) h9 (Loop.map (x -> Nat.mod x 8) zipped) (Loop.map (x -> x + k) zipped))
@@ -3245,7 +3245,7 @@ masked n = Scope.run do
   off = Nat.mod n 70
   old = List.map (i -> Nat.eq (Nat.mod i 3) 0) (List.range 0 (n + 80))
   placed vals = List.take off old List.++ vals List.++ List.drop (off + List.size vals) old
-  bits bs = MutablePrimitiveArray.thaw (PrimitiveArray.Bits.fromList bs)
+  bits bs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Bits.fromList bs)
   big x = Nat.lt 500 x
   keep x = Nat.neq (Nat.mod x 3) 0
   -- a comparison, mapped
@@ -3257,7 +3257,7 @@ masked n = Scope.run do
   _ = Loop.Sink.run (Loop.Sink.into d2 off (Loop.zipWith (x y -> Nat.lt x y) (Loop.filter keep (Loop.fromArray a 0 n)) (Loop.fromArray b 0 n)))
   m2 = placed (List.map (i -> if keep (List.at! i xs) then Nat.lt (List.at! i xs) (List.at! i ys) else List.at! (off + i) old) (List.range 0 n))
   -- collected
-  c3 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Bits.new (Loop.map big (Loop.filter keep (Loop.fromArray a 0 n)))))
+  c3 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Bits.Scope.new (Loop.map big (Loop.filter keep (Loop.fromArray a 0 n)))))
   m3 = List.foldLeft (acc x -> if keep x then acc :+ big x else acc) [] xs
   -- a Bits array read, and written at another offset
   d4 = bits old
@@ -3429,7 +3429,7 @@ searchAgree before sorted sl queries ql =
       Loop.run (Loop.reduce 0 (Nat.+) (Loop.searchSorted ba (Loop.filter (x -> Nat.eq (Nat.mod x 3) 1) (Loop.fromArray qa 0 700)))) Universal.== List.foldLeft (Nat.+) 0 (model (keep (x -> Nat.eq (Nat.mod x 3) 1) bq)),
       -- a histogram over bin edges: one pass
       (Scope.run do
-        h = MutablePrimitiveArray.Nats.new (n Nat.+ 1)
+        h = MutablePrimitiveArray.Nats.Scope.new (n Nat.+ 1)
         Loop.Sink.run (Loop.Sink.scatterWith (Nat.+) h (Loop.searchSorted ba (Loop.fromArray qa 0 700)) (Loop.map (_ -> 1) (Loop.range 700)))
         MutablePrimitiveArray.toList h) Universal.== List.map (b -> List.size (keep (p -> Nat.eq p b) (model bq))) (List.range 0 (n Nat.+ 1)) ]
 
@@ -3498,7 +3498,7 @@ scatterAgree f init dst idx vals vs =
     k = 3
     init = List.map (i -> 500 Nat.+ i) (List.range 0 13)
     narrow xs =
-      a = MutablePrimitiveArray.Nats.new8 (List.size xs)
+      a = MutablePrimitiveArray.Nats.Scope.new8 (List.size xs)
       _ = Loop.Sink.run (Loop.Sink.into a 0 (Loop.fromArray (natsI xs) 0 (List.size xs)))
       a
     [ scatterAgree natMin init (nats init) idx vl vs,
@@ -3558,7 +3558,7 @@ fromChild n = Scope.run do
   keep x = Nat.lt (Nat.mod x 7) 3
   src = Loop.fromArray arr 0 n
   -- positions
-  ps = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.positions keep src))))
+  ps = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.positions keep src))))
   mp = List.foldLeft (acc i -> if keep (List.at! i xs) then acc :+ i else acc) [] (List.range 0 n)
   -- segments of x mod 4 slots, each x + its index in the segment, the odd ones left out
   j = Loop.expand (Loop.map (x -> Nat.mod x 4) src)
@@ -3636,13 +3636,13 @@ flattened seed = Scope.run do
   flat f = List.foldLeft (acc p -> acc List.++ f p) [] (List.range 0 n)
   total = List.size (flat window)
   -- the windows as they are, collected
-  c1 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new vs))
+  c1 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new vs))
   -- running sums within each window, written
-  d2 = MutablePrimitiveArray.Nats.new (total + 2)
+  d2 = MutablePrimitiveArray.Nats.Scope.new (total + 2)
   n2 = Loop.Sink.run (Loop.Sink.into d2 1 (Loop.scan 0 (Nat.+) vs))
   m2 = [0] List.++ flat (p -> running 0 (Nat.+) (window p)) List.++ [0]
   -- scanLeft by mix of the slots that pass, collected
-  c3 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.scanLeft 5 mix (Loop.filter keep vs))))
+  c3 = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.scanLeft 5 mix (Loop.filter keep vs))))
   m3 = flat (p -> running 5 mix (List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] (window p)))
   (c1 Universal.== flat window)
     && (MutablePrimitiveArray.toList d2 Universal.== m2)
@@ -3658,7 +3658,7 @@ scratch/main> update
 > try do List.foldLeft (bad s -> if flattened s then bad else bad :+ s) [] (List.range 0 2)
 > try do Scope.run do
     -- one segment of 70,000 slots
-    out = Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.new (Loop.map (t -> t Nat.* 2) (Loop.expand (Loop.map (_ -> 70000) (Loop.range 1)))))
+    out = Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.map (t -> t Nat.* 2) (Loop.expand (Loop.map (_ -> 70000) (Loop.range 1)))))
     (MutablePrimitiveArray.size out, MutablePrimitiveArray.read out 69999)
 ```
 
@@ -3699,28 +3699,28 @@ short n = match try do Scope.run do
     f x = x * 3 + 1
     g x y = x * 7 + y
     p x = Nat.eq (Nat.mod x 3) 0
-    d1 = Nats.new (n + 3)
+    d1 = Nats.Scope.new (n + 3)
     k1 = Loop.Sink.run (Loop.Sink.into d1 2 (Loop.map f (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 3 n)))
-    d2 = Nats.new (n + 1)
+    d2 = Nats.Scope.new (n + 1)
     k2 = Loop.Sink.run (Loop.Sink.into d2 1 (Loop.zipWith g (Loop.map f (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 5 n)) (Loop.fromArray b 2 n)))
     sum = Loop.run (Loop.reduce 0 (Nat.+) (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 1 n))
-    d3 = Nats.new n
+    d3 = Nats.Scope.new n
     k3 = Loop.Sink.run (Loop.Sink.into d3 0 (Loop.scan 0 (Nat.+) (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 2 n)))
-    d4 = Nats.new (n + 1)
+    d4 = Nats.Scope.new (n + 1)
     k4 = Loop.Sink.run (Loop.Sink.into d4 1 (Loop.compact (Loop.filter p (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 4 n))))
-    c5 = Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.filter p (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 0 n)))
+    c5 = Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.filter p (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 0 n)))
     r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.map f (Loop.filter p (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 2 n))))
     ixs = List.map (x -> Nat.mod x 7) xs
     ix = natsI ixs
     pairs = List.zipWith (i x -> (i, x)) (from 1 ixs) (from 2 xs)
     bins h z = List.map (b -> List.foldLeft (acc -> cases (i, x) -> if Nat.eq i b then h acc x else acc) z pairs) (List.range 0 7)
-    d8 = Nats.new 7
+    d8 = Nats.Scope.new 7
     _ = Loop.Sink.run (Loop.Sink.scatterWith (Nat.+) d8 (Loop.fromArray ix 1 n) (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 2 n))
     d9 = nats [9, 9, 9, 9, 9, 9, 9]
     _ = Loop.Sink.run (Loop.Sink.scatter d9 (Loop.fromArray ix 1 n) (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 2 n))
     d10 = nats [1, 1, 1, 1, 1, 1, 1]
     _ = Loop.Sink.run (Loop.Sink.scatterWith (acc x -> acc * 3 + x) d10 (Loop.fromArray ix 1 n) (Loop.fromArray (MutablePrimitiveArray.unsafeFreeze a) 2 n))
-    d11 = Nats.new n
+    d11 = Nats.Scope.new n
     taps = natsI [5, 3, 1, 2]
     k11 = Loop.Sink.run (Loop.Sink.into d11 0 (Loop.convolve (acc k x -> acc + k * x) 0 taps 1 3 (MutablePrimitiveArray.unsafeFreeze a) 1 n))
     conv i = match (List.at (1 + i) xs, List.at (2 + i) xs, List.at (3 + i) xs) with
@@ -3753,7 +3753,7 @@ short n = match try do Scope.run do
 > try do List.foldLeft (bad n -> if short n then bad else bad :+ n) [] (List.range 0 71)
 > try do Scope.run do
     a = natsI [1, 2, 3, 4]
-    d = Nats.new 4
+    d = Nats.Scope.new 4
     [ try do Loop.Sink.run (Loop.Sink.into d 0 (Loop.map (x -> x Nat.+ 1) (Loop.fromArray a 2 3))),
       try do Loop.Sink.run (Loop.Sink.into d 2 (Loop.map (x -> x Nat.+ 1) (Loop.fromArray a 0 3))),
       try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fromArray a 3 2)),
@@ -3769,7 +3769,7 @@ short n = match try do Scope.run do
     (r, MutablePrimitiveArray.toList d)
 > try do Scope.run do
     a = natsI [5, 1, 6, 2]
-    d = Nats.new 2
+    d = Nats.Scope.new 2
     -- more slots than the destination holds, fewer that pass: the write fits
     k = Loop.Sink.run (Loop.Sink.into d 0 (Loop.compact (Loop.filter (x -> Nat.gt x 4) (Loop.fromArray a 0 4))))
     (k, MutablePrimitiveArray.toList d)
@@ -3841,7 +3841,7 @@ cutsAgree : Nat -> Boolean
 cutsAgree n =
   use Nat + * /
   xs = List.map (i -> Nat.mod (i * 7919 + n) 23) (List.range 0 n)
-  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new l))
+  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new l))
   sumOf = List.foldLeft (Nat.+) 0
   flat c = match try do Scope.run do
       above x = Nat.gt x c
@@ -3867,7 +3867,7 @@ cutsAgree n =
   flat 5 && flat 21 && flat 100 && rows 5 1 && rows 21 3 && rows 12 4 && rows 100 7
 
 > List.all cutsAgree (List.range 0 41)
-> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
+> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
 ```
 
 ``` ucm :added-by-ucm
@@ -3889,7 +3889,7 @@ cutsAgree n =
            ⧩
            true
 
-    47 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
+    47 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
            ⧩
            Right [3, 1, 4, 1, 5]
 ```
@@ -3931,7 +3931,7 @@ unfoldModel s0 step =
 unfoldsAgree : Nat -> Boolean
 unfoldsAgree k =
   use Nat + *
-  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new l))
+  collected l = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new l))
   squares s = if Nat.eq s k then None else Some (s * s, s + 1)
   pairs = cases (a, b) -> if Nat.gteq a k then None else Some (a + b, (b, a + b + 1))
   texts s = if Nat.eq s (Nat.mod k 300) then None else Some (Nat.toText s, s + 1)
@@ -3954,13 +3954,13 @@ collatz : Nat -> Optional (Nat, Nat)
 collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then s Nat./ 2 else 3 Nat.* s Nat.+ 1)
 
 > List.all unfoldsAgree [0, 1, 2, 3, 100, 127, 128, 129, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191, 8192, 8193, 20000]
-> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.unfold 6 collatz)))
+> try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.unfold 6 collatz)))
 > try do List.map (firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6])) [3, 1, 9, 6]
 > try do firstAt (natsI [3, 1, 4, 1, 5, 9, 2, 6]) 7
 > try do Scope.run do
     use Nat + *
     upTo c = Loop.takeThrough (i -> Nat.gt i c) Loop.nats
-    both = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.zipWith (Nat.+) (upTo 700) (Loop.map (i -> i * 2) (upTo 5)))))
+    both = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.zipWith (Nat.+) (upTo 700) (Loop.map (i -> i * 2) (upTo 5)))))
     either = Loop.run (Loop.fold 0 (n _ -> n + 1) (Loop.orElse (upTo 700) (upTo 300)))
     total = Loop.run (Loop.fold 0 (_ acc -> acc) (Loop.takeThrough (acc -> Nat.gt acc 100000) (Loop.scanLeft 0 (Nat.+) Loop.nats)))
     (both, either, total)
@@ -3983,7 +3983,7 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
            ⧩
            true
 
-    46 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.new (Loop.unfold 6 collatz)))
+    46 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.unfold 6 collatz)))
            ⧩
            Right [6, 3, 10, 5, 16, 8, 4, 2]
 
@@ -4407,7 +4407,7 @@ sameResults k root child = match (root, child) with
     agree together refTogether
       && (lists d1 e1 h1 Universal.== (boxed d2, boxed e2, boxed h2))
       && agree (try do ImmutableArray.toList (builtin.Loop.run (builtin.Loop.collectBoxed m))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
-      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.new l))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
+      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.Scope.new l))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
 
 -- filters that leave gaps at any length (and those of the pipelines above, which call a
 -- function or keep everything below a bound)

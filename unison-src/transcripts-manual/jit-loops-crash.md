@@ -175,11 +175,11 @@ toSlots l =
   opts = Loop.reduce None pick (Loop.broadcast (Loop.map Some l) one)
   ImmutableArray.toList (Loop.run (Loop.collectBoxed opts))
 
-nats xs = MutablePrimitiveArray.thaw (PrimitiveArray.Nats.fromList xs)
+nats xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList xs)
 
-floats xs = MutablePrimitiveArray.thaw (PrimitiveArray.Floats.fromList xs)
+floats xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList xs)
 
-ints xs = MutablePrimitiveArray.thaw (PrimitiveArray.Ints.fromList xs)
+ints xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Ints.fromList xs)
 ```
 
 ``` ucm :hide

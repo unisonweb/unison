@@ -481,19 +481,19 @@ data ForeignFunc
     FFI_Spec_variadic
   | FFI_funcType
   | FFI_freeCallback
-  | MutablePrimitiveArray_Floats_new
-  | MutablePrimitiveArray_Ints_new
-  | MutablePrimitiveArray_Nats_new
-  | MutablePrimitiveArray_Bits_new
+  | MutablePrimitiveArray_Floats_Scope_new
+  | MutablePrimitiveArray_Ints_Scope_new
+  | MutablePrimitiveArray_Nats_Scope_new
+  | MutablePrimitiveArray_Bits_Scope_new
   | MutablePrimitiveArray_size
   | MutablePrimitiveArray_read
   | MutablePrimitiveArray_write
   | MutablePrimitiveArray_copyTo
   | MutablePrimitiveArray_fill
   | MutablePrimitiveArray_freeze
-  | MutablePrimitiveArray_thaw
+  | MutablePrimitiveArray_Scope_thaw
   | MutablePrimitiveArray_unsafeFreeze
-  | MutablePrimitiveArray_unsafeThaw
+  | MutablePrimitiveArray_Scope_unsafeThaw
   | MutablePrimitiveArray_Bits_count
   | Float_mulAdd
   | PrimitiveArray_Floats_fromList
@@ -586,14 +586,14 @@ data ForeignFunc
   | Loop_internal_step
   | Loop_internal_function
   | Loop_internal_argument
-  | MutablePrimitiveArray_Nats_new8
-  | MutablePrimitiveArray_Nats_new16
-  | MutablePrimitiveArray_Nats_new32
-  | MutablePrimitiveArray_Ints_new8
-  | MutablePrimitiveArray_Ints_new16
-  | MutablePrimitiveArray_Ints_new32
-  | MutablePrimitiveArray_Floats_new16
-  | MutablePrimitiveArray_Floats_new32
+  | MutablePrimitiveArray_Nats_Scope_new8
+  | MutablePrimitiveArray_Nats_Scope_new16
+  | MutablePrimitiveArray_Nats_Scope_new32
+  | MutablePrimitiveArray_Ints_Scope_new8
+  | MutablePrimitiveArray_Ints_Scope_new16
+  | MutablePrimitiveArray_Ints_Scope_new32
+  | MutablePrimitiveArray_Floats_Scope_new16
+  | MutablePrimitiveArray_Floats_Scope_new32
   | MutablePrimitiveArray_elementBits
   | PrimitiveArray_elementBits
   | PrimitiveArray_withElementBits
@@ -617,6 +617,20 @@ data ForeignFunc
   | PinnedByteArray_flush
   | PinnedByteArray_size
   | PinnedByteArray_fromForeignPtr
+  | MutablePrimitiveArray_Floats_IO_new
+  | MutablePrimitiveArray_Ints_IO_new
+  | MutablePrimitiveArray_Nats_IO_new
+  | MutablePrimitiveArray_Bits_IO_new
+  | MutablePrimitiveArray_Nats_IO_new8
+  | MutablePrimitiveArray_Nats_IO_new16
+  | MutablePrimitiveArray_Nats_IO_new32
+  | MutablePrimitiveArray_Ints_IO_new8
+  | MutablePrimitiveArray_Ints_IO_new16
+  | MutablePrimitiveArray_Ints_IO_new32
+  | MutablePrimitiveArray_Floats_IO_new16
+  | MutablePrimitiveArray_Floats_IO_new32
+  | MutablePrimitiveArray_IO_thaw
+  | MutablePrimitiveArray_IO_unsafeThaw
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1008,19 +1022,19 @@ foreignFuncBuiltinName = \case
   FFI_Spec_variadic -> "FFI.Spec.variadic"
   FFI_funcType -> "FFI.functionPtr"
   FFI_freeCallback -> "FFI.freeCallback"
-  MutablePrimitiveArray_Floats_new -> "MutablePrimitiveArray.Floats.new"
-  MutablePrimitiveArray_Ints_new -> "MutablePrimitiveArray.Ints.new"
-  MutablePrimitiveArray_Nats_new -> "MutablePrimitiveArray.Nats.new"
-  MutablePrimitiveArray_Bits_new -> "MutablePrimitiveArray.Bits.new"
+  MutablePrimitiveArray_Floats_Scope_new -> "MutablePrimitiveArray.Floats.Scope.new"
+  MutablePrimitiveArray_Ints_Scope_new -> "MutablePrimitiveArray.Ints.Scope.new"
+  MutablePrimitiveArray_Nats_Scope_new -> "MutablePrimitiveArray.Nats.Scope.new"
+  MutablePrimitiveArray_Bits_Scope_new -> "MutablePrimitiveArray.Bits.Scope.new"
   MutablePrimitiveArray_size -> "MutablePrimitiveArray.size"
   MutablePrimitiveArray_read -> "MutablePrimitiveArray.read"
   MutablePrimitiveArray_write -> "MutablePrimitiveArray.write"
   MutablePrimitiveArray_copyTo -> "MutablePrimitiveArray.copyTo"
   MutablePrimitiveArray_fill -> "MutablePrimitiveArray.fill"
   MutablePrimitiveArray_freeze -> "MutablePrimitiveArray.freeze"
-  MutablePrimitiveArray_thaw -> "MutablePrimitiveArray.thaw"
+  MutablePrimitiveArray_Scope_thaw -> "MutablePrimitiveArray.Scope.thaw"
   MutablePrimitiveArray_unsafeFreeze -> "MutablePrimitiveArray.unsafeFreeze"
-  MutablePrimitiveArray_unsafeThaw -> "MutablePrimitiveArray.unsafeThaw"
+  MutablePrimitiveArray_Scope_unsafeThaw -> "MutablePrimitiveArray.Scope.unsafeThaw"
   MutablePrimitiveArray_Bits_count -> "MutablePrimitiveArray.Bits.count"
   Float_mulAdd -> "Float.mulAdd"
   PrimitiveArray_Floats_fromList -> "PrimitiveArray.Floats.fromList"
@@ -1198,14 +1212,14 @@ foreignFuncBuiltinName = \case
   IO_signal_subscribe -> "IO.signal.subscribe"
   IO_signal_Subscription_await -> "IO.signal.Subscription.await"
   IO_signal_Subscription_close -> "IO.signal.Subscription.close"
-  MutablePrimitiveArray_Nats_new8 -> "MutablePrimitiveArray.Nats.new8"
-  MutablePrimitiveArray_Nats_new16 -> "MutablePrimitiveArray.Nats.new16"
-  MutablePrimitiveArray_Nats_new32 -> "MutablePrimitiveArray.Nats.new32"
-  MutablePrimitiveArray_Ints_new8 -> "MutablePrimitiveArray.Ints.new8"
-  MutablePrimitiveArray_Ints_new16 -> "MutablePrimitiveArray.Ints.new16"
-  MutablePrimitiveArray_Ints_new32 -> "MutablePrimitiveArray.Ints.new32"
-  MutablePrimitiveArray_Floats_new16 -> "MutablePrimitiveArray.Floats.new16"
-  MutablePrimitiveArray_Floats_new32 -> "MutablePrimitiveArray.Floats.new32"
+  MutablePrimitiveArray_Nats_Scope_new8 -> "MutablePrimitiveArray.Nats.Scope.new8"
+  MutablePrimitiveArray_Nats_Scope_new16 -> "MutablePrimitiveArray.Nats.Scope.new16"
+  MutablePrimitiveArray_Nats_Scope_new32 -> "MutablePrimitiveArray.Nats.Scope.new32"
+  MutablePrimitiveArray_Ints_Scope_new8 -> "MutablePrimitiveArray.Ints.Scope.new8"
+  MutablePrimitiveArray_Ints_Scope_new16 -> "MutablePrimitiveArray.Ints.Scope.new16"
+  MutablePrimitiveArray_Ints_Scope_new32 -> "MutablePrimitiveArray.Ints.Scope.new32"
+  MutablePrimitiveArray_Floats_Scope_new16 -> "MutablePrimitiveArray.Floats.Scope.new16"
+  MutablePrimitiveArray_Floats_Scope_new32 -> "MutablePrimitiveArray.Floats.Scope.new32"
   MutablePrimitiveArray_elementBits -> "MutablePrimitiveArray.elementBits"
   PrimitiveArray_elementBits -> "PrimitiveArray.elementBits"
   PrimitiveArray_withElementBits -> "PrimitiveArray.withElementBits"
@@ -1229,3 +1243,17 @@ foreignFuncBuiltinName = \case
   PinnedByteArray_flush -> "PinnedByteArray.flush"
   PinnedByteArray_size -> "PinnedByteArray.size"
   PinnedByteArray_fromForeignPtr -> "PinnedByteArray.fromForeignPtr"
+  MutablePrimitiveArray_Floats_IO_new -> "MutablePrimitiveArray.Floats.IO.new"
+  MutablePrimitiveArray_Ints_IO_new -> "MutablePrimitiveArray.Ints.IO.new"
+  MutablePrimitiveArray_Nats_IO_new -> "MutablePrimitiveArray.Nats.IO.new"
+  MutablePrimitiveArray_Bits_IO_new -> "MutablePrimitiveArray.Bits.IO.new"
+  MutablePrimitiveArray_Nats_IO_new8 -> "MutablePrimitiveArray.Nats.IO.new8"
+  MutablePrimitiveArray_Nats_IO_new16 -> "MutablePrimitiveArray.Nats.IO.new16"
+  MutablePrimitiveArray_Nats_IO_new32 -> "MutablePrimitiveArray.Nats.IO.new32"
+  MutablePrimitiveArray_Ints_IO_new8 -> "MutablePrimitiveArray.Ints.IO.new8"
+  MutablePrimitiveArray_Ints_IO_new16 -> "MutablePrimitiveArray.Ints.IO.new16"
+  MutablePrimitiveArray_Ints_IO_new32 -> "MutablePrimitiveArray.Ints.IO.new32"
+  MutablePrimitiveArray_Floats_IO_new16 -> "MutablePrimitiveArray.Floats.IO.new16"
+  MutablePrimitiveArray_Floats_IO_new32 -> "MutablePrimitiveArray.Floats.IO.new32"
+  MutablePrimitiveArray_IO_thaw -> "MutablePrimitiveArray.IO.thaw"
+  MutablePrimitiveArray_IO_unsafeThaw -> "MutablePrimitiveArray.IO.unsafeThaw"
