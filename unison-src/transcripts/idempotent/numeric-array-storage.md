@@ -588,7 +588,8 @@ scratch/main> run roundTrips
   (true, true, 8)
 ```
 
-The casts between kinds work on the values, and give arrays that store 64 bits.
+The casts between kinds give the same bits as another kind, at the same width, sharing the
+array's bytes (`numeric-borrowed-arrays.md`).
 
 ``` unison
 > try do PrimitiveArray.Floats.toRepresentation (PrimitiveArray.withElementBits 32 (PrimitiveArray.Floats.fromList [0.1, 1.0]))
@@ -605,16 +606,16 @@ The casts between kinds work on the values, and give arrays that store 64 bits.
     1 | > try do PrimitiveArray.Floats.toRepresentation (PrimitiveArray.withElementBits 32 (PrimitiveArray.Floats.fromList [0.1, 1.0]))
           ⧩
           Right
-            (Nats.fromList
-              [4591870180174331904, 4607182418800017408])
+            (withElementBits
+              32 (Nats.fromList [1036831949, 1065353216]))
 
     2 | > try do PrimitiveArray.Ints.toRepresentation (PrimitiveArray.withElementBits 8 (PrimitiveArray.Ints.fromList [-1, +2]))
           ⧩
-          Right (Nats.fromList [18446744073709551615, 2])
+          Right (withElementBits 8 (Nats.fromList [255, 2]))
 
     3 | > try do PrimitiveArray.Ints.fromRepresentation (PrimitiveArray.withElementBits 8 (PrimitiveArray.Nats.fromList [255, 2]))
           ⧩
-          Right (Ints.fromList [+255, +2])
+          Right (withElementBits 8 (Ints.fromList [-1, +2]))
 
     4 | > try do Bytes.fromNats64be (PrimitiveArray.withElementBits 8 (PrimitiveArray.Nats.fromList [258, 3]))
           ⧩

@@ -1,5 +1,6 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UndecidableInstances #-}
@@ -67,7 +68,7 @@ import Data.X509.Validation as X
 import Foreign.ForeignPtr qualified as FgnPtr
 import Foreign.ForeignPtr.Unsafe qualified as FgnPtr
 import Foreign.Marshal.Alloc qualified as Mem
-import Foreign.Ptr (castFunPtr, nullPtr)
+import Foreign.Ptr (castFunPtr, nullPtr, plusPtr)
 import Foreign.Storable qualified as Mem
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.Conc qualified as STM
@@ -182,6 +183,7 @@ import Unison.Runtime.ANF.MurmurHash.Untyped as ANFH
 import Unison.Runtime.ANF.Rehash (checkGroupHashes)
 import Unison.Runtime.ANF.Serialize qualified as ANF
 import Unison.Runtime.Array qualified as PA
+import Unison.Runtime.Borrowed (Borrowed (..), MapMode (..), Pinned (..), flushBorrowed, fromForeignPtr, mapFile, pinnedSize, withPinnedPtr)
 import Unison.Runtime.Builtin
 import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Crypto.P256 qualified as P256
@@ -298,24 +300,24 @@ foreignCallHelper = \case
   IO_putBytes_impl_v3 -> mkForeignIOF $ \(h, bs) -> do
     hPut h (Bytes.toArray bs)
   -- TODO: Use `PA.withMutableByteArrayContents` here once we have Data.Primitive v9.
-  IO_fillBuf_impl_v1 -> mkForeignIOF $ \(h, arr, n) -> do
-    sizeof <- PA.getSizeofMutableByteArray arr
+  IO_fillBuf_impl_v1 -> mkForeignIOF $ \(h, arr :: Pinned, n) -> do
+    sizeof <- pinnedSize arr
     r <- checkBoundsPrim "IO.fillBuf.impl.v1" sizeof n 0 . pure $ Right ()
     case r of
       Left (F.Failure _ err _) -> ioError (userError (Util.Text.unpack err))
-      Right _ -> PA.withMutableByteArrayContents arr (\ptr -> hGetBuf h ptr (fromIntegral n))
-  IO_putBuf_impl_v1 -> mkForeignIOF $ \(h, arr, n) -> do
-    sizeof <- PA.getSizeofMutableByteArray arr
+      Right _ -> withPinnedPtr arr (\ptr -> hGetBuf h ptr (fromIntegral n))
+  IO_putBuf_impl_v1 -> mkForeignIOF $ \(h, arr :: Pinned, n) -> do
+    sizeof <- pinnedSize arr
     r <- checkBoundsPrim "IO.putBuf.impl.v1" sizeof n 0 . pure $ Right ()
     case r of
       Left (F.Failure _ err _) -> ioError (userError (Util.Text.unpack err))
-      Right _ -> PA.withMutableByteArrayContents arr (\ptr -> hPutBuf h ptr (fromIntegral n))
-  IO_getBufSome_impl_v1 -> mkForeignIOF $ \(h, arr, n) -> do
-    sizeof <- PA.getSizeofMutableByteArray arr
+      Right _ -> withPinnedPtr arr (\ptr -> hPutBuf h ptr (fromIntegral n))
+  IO_getBufSome_impl_v1 -> mkForeignIOF $ \(h, arr :: Pinned, n) -> do
+    sizeof <- pinnedSize arr
     r <- checkBoundsPrim "IO.getBufSome.impl.v1" sizeof n 0 . pure $ Right ()
     case r of
       Left (F.Failure _ err _) -> ioError (userError (Util.Text.unpack err))
-      Right _ -> PA.withMutableByteArrayContents arr (\ptr -> hGetBufSome h ptr (fromIntegral n))
+      Right _ -> withPinnedPtr arr (\ptr -> hGetBufSome h ptr (fromIntegral n))
   IO_systemTime_impl_v3 -> mkForeignIOF $
     \() -> getPOSIXTime
   IO_systemTimeMicroseconds_v1 -> mkForeign $
@@ -406,19 +408,19 @@ foreignCallHelper = \case
     \(hs, n) ->
       maybe mempty Bytes.fromArray <$> SYS.recv hs n
   IO_socketSendBuf_impl_v1 -> mkForeignIOF $
-    \(sk, buf, n) -> do
-      sizeof <- PA.getSizeofMutableByteArray buf
+    \(sk, buf :: Pinned, n) -> do
+      sizeof <- pinnedSize buf
       r <- checkBoundsPrim "IO.socketSendBuf.impl.v1" sizeof n 0 . pure $ Right ()
       case r of
         Left (F.Failure _ err _) -> ioError (userError (Util.Text.unpack err))
-        Right _ -> PA.withMutableByteArrayContents buf (\ptr -> SYS.sendBuf sk ptr (fromIntegral n))
+        Right _ -> withPinnedPtr buf (\ptr -> SYS.sendBuf sk ptr (fromIntegral n))
   IO_socketReceiveBuf_impl_v1 -> mkForeignIOF $
-    \(sk, buf, n) -> do
-      sizeof <- PA.getSizeofMutableByteArray buf
+    \(sk, buf :: Pinned, n) -> do
+      sizeof <- pinnedSize buf
       r <- checkBoundsPrim "IO.socketReceiveBuf.impl.v1" sizeof n 0 . pure $ Right ()
       case r of
         Left (F.Failure _ err _) -> ioError (userError (Util.Text.unpack err))
-        Right _ -> PA.withMutableByteArrayContents buf (\ptr -> SYS.recvBuf sk ptr (fromIntegral n))
+        Right _ -> withPinnedPtr buf (\ptr -> SYS.recvBuf sk ptr (fromIntegral n))
   IO_kill_impl_v3 -> mkForeignIOF killThread
   IO_delay_impl_v3 -> mkForeignIOF customDelay
   IO_stdHandle -> mkForeign $
@@ -984,7 +986,11 @@ foreignCallHelper = \case
               Bytes.fromByteArray (fromIntegral off) (fromIntegral len) ba
   ImmutableByteArray_fromBytes -> mkForeign $ \(ba :: Bytes.Bytes) ->
     evaluate $ Bytes.toByteArray ba
-  PinnedByteArray_cast -> mkForeign $ \(ba :: PA.MutableByteArray PA.RealWorld) -> pure ba
+  PinnedByteArray_cast -> mkForeign $ \case
+    PinnedHeap ba -> pure ba
+    -- (a mapped file or memory from C isn't a heap byte array; the type
+    -- has no Exception, so this is a crash, as a failed check would be)
+    PinnedOut _ -> die [] "PinnedByteArray.cast: the bytes are outside the heap (a mapped file or memory from C)"
   IO_array -> mkForeign $
     \n -> PA.newArray n emptyVal
   IO_arrayOf -> mkForeign $
@@ -1312,6 +1318,25 @@ foreignCallHelper = \case
   -- into an array of that width stores and a read gives back
   Float_round32 -> mkForeign $ \(a :: Double) -> pure (float2Double (double2Float a))
   Float_round16 -> mkForeign $ \(a :: Double) -> pure (castWord64ToDouble (P.doubleFromHalf (P.halfFromDouble (castDoubleToWord64 a))))
+  MutablePrimitiveArray_Nats_fromPinnedByteArray8 -> mkForeignExn $ pinnedNats "MutablePrimitiveArray.Nats.fromPinnedByteArray8" P.W8
+  MutablePrimitiveArray_Nats_fromPinnedByteArray16 -> mkForeignExn $ pinnedNats "MutablePrimitiveArray.Nats.fromPinnedByteArray16" P.W16
+  MutablePrimitiveArray_Nats_fromPinnedByteArray32 -> mkForeignExn $ pinnedNats "MutablePrimitiveArray.Nats.fromPinnedByteArray32" P.W32
+  MutablePrimitiveArray_Nats_fromPinnedByteArray -> mkForeignExn $ pinnedNats "MutablePrimitiveArray.Nats.fromPinnedByteArray" P.W64
+  MutablePrimitiveArray_Ints_fromRepresentation -> mkForeign $ P.reinterpret P.Ints
+  MutablePrimitiveArray_Floats_fromRepresentation -> mkForeignExn $ \(a :: P.MPrimArr) ->
+    P.width a >>= \case
+      P.W8 -> pure (Left (eightBitFloats "MutablePrimitiveArray.Floats.fromRepresentation"))
+      _ -> Right <$> P.reinterpret P.Floats a
+  MutablePrimitiveArray_contents -> mkForeign $ \(a :: P.MPrimArr) -> P.dataPtr a
+  IO_mmap_read -> mkForeignIOExn $ \(path :: Text) -> PinnedOut <$> mapFile (unpack path) MapRead
+  IO_mmap_write -> mkForeignIOExn $ \(path :: Text) -> PinnedOut <$> mapFile (unpack path) MapWrite
+  IO_mmap_create -> mkForeignIOExn $ \(path :: Text, n :: Word64) -> PinnedOut <$> mapFile (unpack path) (MapCreate (fromIntegral n))
+  PinnedByteArray_flush -> mkForeignIOExn $ \case
+    PinnedOut b -> flushBorrowed b
+    PinnedHeap _ -> pure ()
+  PinnedByteArray_size -> mkForeign $ \(b :: Pinned) -> fromIntegral @Int @Word64 <$> pinnedSize b
+  PinnedByteArray_fromForeignPtr -> mkForeign $ \(fp :: FgnPtr.ForeignPtr (), n :: Word64) ->
+    pure (PinnedOut (fromForeignPtr fp (fromIntegral n)))
   PrimitiveArray_Floats_fromList -> mkForeign $ primFromList P.Floats
   PrimitiveArray_Ints_fromList -> mkForeign $ primFromList P.Ints
   PrimitiveArray_Nats_fromList -> mkForeign $ primFromList P.Nats
@@ -1319,7 +1344,10 @@ foreignCallHelper = \case
   PrimitiveArray_toList -> mkForeign $ \(a :: P.PrimArr) -> pure (Sq.fromList (primArrVals a))
   PrimitiveArray_size -> mkForeign $ \(a :: P.PrimArr) -> pure (fromIntegral @Int @Word64 (P.isize a))
   PrimitiveArray_Floats_toRepresentation -> mkForeign $ P.recast P.Nats
-  PrimitiveArray_Floats_fromRepresentation -> mkForeign $ P.recast P.Floats
+  PrimitiveArray_Floats_fromRepresentation -> mkForeignExn $ \(a :: P.PrimArr) ->
+    if P.iwidth a == P.W8
+      then pure (Left (eightBitFloats "PrimitiveArray.Floats.fromRepresentation"))
+      else Right <$> P.recast P.Floats a
   PrimitiveArray_Ints_toRepresentation -> mkForeign $ P.recast P.Nats
   PrimitiveArray_Ints_fromRepresentation -> mkForeign $ P.recast P.Ints
   PrimitiveArray_Nats_fromBytes64be -> mkForeignExn $ wordsOfBytes "PrimitiveArray.Nats.fromBytes64be" True
@@ -1624,16 +1652,18 @@ foreignCallHelper = \case
   FFI_Ptr_Ptr_setAt -> mkForeign $ pokeAt @(Ptr ())
   FFI_Ptr_free -> mkForeign $ Mem.free @()
   FFI_Ptr_null -> mkForeign $ \() -> pure (nullPtr @())
-  PinnedByteArray_contents -> mkForeignExn $ \(ba :: PA.MutableByteArray PA.RealWorld) ->
-    -- The type says pinned, but at run time a PinnedByteArray and a
-    -- MutableByteArray are the same object, so code that bypassed the
-    -- typechecker can pass an unpinned one, whose address the collector
-    -- would move out from under the Ptr.
-    -- (strictly: GHC 9.10's primop, like the JIT's C copy in
-    -- jit_builtins_arrays.c, counts only arrays made pinned, not merely large)
-    if PA.isMutableByteArrayPinned ba
-      then Right <$> evaluate (PA.mutableByteArrayContents ba)
-      else pure . Left $ F.Failure Ty.arrayFailureRef "PinnedByteArray.contents: the array is not pinned" unitValue
+  PinnedByteArray_contents -> mkForeignExn $ \case
+    PinnedOut b -> pure (Right (bAddr b))
+    PinnedHeap ba ->
+      -- The type says pinned, but at run time a PinnedByteArray and a
+      -- MutableByteArray are the same object, so code that bypassed the
+      -- typechecker can pass an unpinned one, whose address the collector
+      -- would move out from under the Ptr.
+      -- (strictly: GHC 9.10's primop, like the JIT's C copy in
+      -- jit_builtins_arrays.c, counts only arrays made pinned, not merely large)
+      if PA.isMutableByteArrayPinned ba
+        then Right <$> evaluate (PA.mutableByteArrayContents ba)
+        else pure . Left $ F.Failure Ty.arrayFailureRef "PinnedByteArray.contents: the array is not pinned" unitValue
   FFI_ForeignPtr_new_foreign -> mkForeign \(fin0, ptr) ->
     let fin | CDynFunc _ _ f _ <- fin0 = castFunPtr f
      in FgnPtr.newForeignPtr @() fin ptr
@@ -3400,6 +3430,25 @@ instance ForeignConvention Closure where
   readAtIndex = bpeekOff
   writeBack = bpoke
 
+-- | A @PinnedByteArray@: a heap byte array or bytes outside the heap
+-- (Unison.Runtime.Borrowed).
+instance ForeignConvention Pinned where
+  decodeVal (BoxedVal (Foreign (WrapMutableByteArray m))) = pure (PinnedHeap m)
+  decodeVal (BoxedVal (Foreign (WrapBorrowed b))) = pure (PinnedOut b)
+  decodeVal v = foreignConventionError "PinnedByteArray" v
+  encodeVal (PinnedHeap m) = BoxedVal (Foreign (WrapMutableByteArray m))
+  encodeVal (PinnedOut b) = BoxedVal (Foreign (WrapBorrowed b))
+
+  readAtIndex stk i =
+    bpeekOff stk i >>= \case
+      Foreign (WrapMutableByteArray m) -> pure (PinnedHeap m)
+      Foreign (WrapBorrowed b) -> pure (PinnedOut b)
+      c -> foreignConventionError "PinnedByteArray" (BoxedVal c)
+  writeBack stk =
+    bpoke stk . \case
+      PinnedHeap m -> Foreign (WrapMutableByteArray m)
+      PinnedOut b -> Foreign (WrapBorrowed b)
+
 instance ForeignConvention Foreign where
   decodeVal (BoxedVal (Foreign f)) = pure f
   decodeVal v = foreignConventionError "Foreign" v
@@ -3721,6 +3770,28 @@ primWidth k bits = case P.widthOfBits bits of
 
 -- | An array from its elements' bytes, each element so many bits, the
 -- least significant byte first.
+-- | The failure of a Floats array from 8-bit Nats: there are no 8-bit
+-- Floats.
+eightBitFloats :: Text -> Failure
+eightBitFloats name = F.Failure Ty.arrayFailureRef (name <> ": there are no 8-bit Floats") (natValue 8)
+
+-- | @count@ Nats of the width from byte @offset@ of a pinned buffer,
+-- sharing its bytes.
+pinnedNats :: Text -> P.Width -> (Pinned, Word64, Word64) -> IO (Either Failure P.MPrimArr)
+pinnedNats name w (buf, off, count) = do
+  size <- fromIntegral @Int @Word64 <$> pinnedSize buf
+  let b = fromIntegral (P.widthBytes w) :: Word64
+  if
+    | off `mod` b /= 0 ->
+        pure (Left (F.Failure Ty.arrayFailureRef (name <> ": the offset isn't a multiple of the element's size") (natValue off)))
+    | off > size || count > (size - off) `div` b ->
+        pure (Left (F.Failure Ty.arrayFailureRef (name <> ": the elements run past the end of the buffer") (natValue count)))
+    | otherwise -> withPinnedPtr buf \p -> do
+        let at = p `plusPtr` fromIntegral off
+        Right <$> case buf of
+          PinnedHeap m -> P.newView P.Nats w (fromIntegral count) at m
+          PinnedOut o -> P.newView P.Nats w (fromIntegral count) at (bKeep o)
+
 primOfBytes :: Text -> P.Kind -> (Word64, PA.ByteArray) -> IO (Either Failure P.PrimArr)
 primOfBytes name k (bits, bs) = case primWidth k bits of
   Nothing -> pure (Left (F.Failure Ty.arrayFailureRef (name <> ": the elements can't be stored in that many bits") (natValue bits)))

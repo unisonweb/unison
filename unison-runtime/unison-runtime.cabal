@@ -160,6 +160,7 @@ library core
       Unison.Runtime.ANF.Serialize.ValueV5
       Unison.Runtime.ANF.Specialize
       Unison.Runtime.Array
+      Unison.Runtime.Borrowed
       Unison.Runtime.Builtin
       Unison.Runtime.Builtin.Decls
       Unison.Runtime.Builtin.Numeric
@@ -272,6 +273,7 @@ library core
       cbits/jit_llvm.c
       cbits/jit_rt.c
       cbits/bundle.c
+      cbits/mmap.c
       cbits/numeric/kernels.c
       cbits/numeric/plan.c
       cbits/numeric/matmul.c

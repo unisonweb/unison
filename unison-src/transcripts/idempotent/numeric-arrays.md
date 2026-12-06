@@ -719,8 +719,9 @@ bitsWritten k = Scope.run do
 ## Casts and bytes
 
 `Floats.toRepresentation` and the rest give an array's words as another kind (the bits of
-each `Float`, `Int` or `Nat`), as `Float.toRepresentation` does for one; a copy, since an
-array's kind is in its header. `Nats.fromBytes64be` and `le` read 8 bytes to a `Nat`, the
+each `Float`, `Int` or `Nat`), as `Float.toRepresentation` does for one, sharing the array's
+bytes (`numeric-borrowed-arrays.md`). `Floats.fromRepresentation` raises for Nats stored in 8
+bits, since there are no 8-bit Floats. `Nats.fromBytes64be` and `le` read 8 bytes to a `Nat`, the
 most significant first or last, as `Bytes.decodeNat64be` does, and fail on a length that
 isn't a multiple of 8; `Bytes.fromNats64be` and `le` go back.
 
@@ -731,7 +732,7 @@ raw = Bytes.fromList [0, 0, 0, 0, 0, 0, 1, 2, 255, 0, 0, 0, 0, 0, 0, 0]
 
 > PrimitiveArray.Floats.toRepresentation fs2
 > PrimitiveArray.toList (PrimitiveArray.Floats.toRepresentation fs2) Universal.== [Float.toRepresentation 1.0, Float.toRepresentation -2.5, Float.toRepresentation 0.0]
-> PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
+> try do PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
 > PrimitiveArray.Ints.toRepresentation is2
 > PrimitiveArray.Ints.fromRepresentation (PrimitiveArray.Ints.toRepresentation is2) Universal.== is2
 > try do PrimitiveArray.Nats.fromBytes64be raw
@@ -762,9 +763,9 @@ raw = Bytes.fromList [0, 0, 0, 0, 0, 0, 1, 2, 255, 0, 0, 0, 0, 0, 0, 0]
           ⧩
           true
 
-    7 | > PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
+    7 | > try do PrimitiveArray.Floats.fromRepresentation (PrimitiveArray.Floats.toRepresentation fs2) Universal.== fs2
           ⧩
-          true
+          Right true
 
     8 | > PrimitiveArray.Ints.toRepresentation is2
           ⧩

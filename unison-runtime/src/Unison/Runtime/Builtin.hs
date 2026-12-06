@@ -1728,6 +1728,19 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_searchSorted
   declareForeign Untracked 1 Float_round32
   declareForeign Untracked 1 Float_round16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray8
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray32
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_fromRepresentation
+  declareForeign Tracked 1 MutablePrimitiveArray_contents
+  declareForeign Tracked 1 IO_mmap_read
+  declareForeign Tracked 1 IO_mmap_write
+  declareForeign Tracked 2 IO_mmap_create
+  declareForeign Tracked 1 PinnedByteArray_flush
+  declareForeign Untracked 1 PinnedByteArray_size
+  declareForeign Tracked 2 PinnedByteArray_fromForeignPtr
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

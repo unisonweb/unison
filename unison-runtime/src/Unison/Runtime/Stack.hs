@@ -253,6 +253,7 @@ import Unison.Reference (Reference)
 import Unison.Referent (Referent)
 import Unison.Runtime.ANF (Code, PackedTag, Value, maskTags)
 import Unison.Runtime.Array as PA
+import Unison.Runtime.Borrowed (Borrowed (..))
 import Unison.Runtime.Builtin.Decls as Ty
 import Unison.Runtime.FFI.DLL
 import Unison.Runtime.Foreign.Dynamic
@@ -2288,6 +2289,9 @@ data Foreign
     WrapLoop !(Loop.Node Val)
   | -- | a run of a loop on the generic path, in progress
     WrapLoopRun !(IORef (Loop.Phase Val))
+  | -- | a @PinnedByteArray@ of bytes outside the heap (a mapped file, memory
+    -- from C); one on the heap is a 'WrapMutableByteArray'
+    WrapBorrowed !Borrowed
 
 -- Convenience class for (un)wrapping Haskell values automatically
 
@@ -2318,6 +2322,7 @@ foreignRef WrapInteger {} = Ty.integerRef
 foreignRef WrapListenSocket {} = Ty.udpListenSocketRef
 foreignRef WrapMap {} = Ty.hmapRef
 foreignRef WrapMutableByteArray {} = Ty.mbytearrayRef
+foreignRef WrapBorrowed {} = Ty.pinnedByteArrayRef
 foreignRef WrapMutableArray {} = Ty.marrayRef
 foreignRef WrapMVar {} = Ty.mvarRef
 foreignRef WrapNatural {} = Ty.naturalRef
@@ -2364,6 +2369,7 @@ foreignName WrapInteger {} = "Integer"
 foreignName WrapListenSocket {} = "ListenSocket"
 foreignName WrapMap {} = "Map"
 foreignName WrapMutableByteArray {} = "MutableByteArray"
+foreignName WrapBorrowed {} = "PinnedByteArray"
 foreignName WrapMutableArray {} = "MutableArray"
 foreignName WrapMVar {} = "MVar"
 foreignName WrapNatural {} = "Natural"
@@ -2419,6 +2425,7 @@ instance Eq Foreign where
   WrapMap l == WrapMap r = mapEq l r
   WrapMutableArray l == WrapMutableArray r = l == r
   WrapMutableByteArray l == WrapMutableByteArray r = l == r
+  WrapBorrowed l == WrapBorrowed r = bKeep l == bKeep r && bAddr l == bAddr r && bSize l == bSize r
   WrapByteArray l == WrapByteArray r = l == r
   -- (the same elements stored in different widths are different arrays)
   WrapPrimArray l == WrapPrimArray r = PA.iwidth l == PA.iwidth r && primArrVals l == primArrVals r

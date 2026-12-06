@@ -495,6 +495,27 @@ builtinsSrc =
     -- the Float nearest the argument that 32 or 16 bits hold
     B "Float.round32" $ float --> float,
     B "Float.round16" $ float --> float,
+    -- Arrays over borrowed bytes (docs/design/numerics/borrowed-arrays.md)
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray8" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray16" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray32" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Ints.fromRepresentation" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> mprimarrayt g int,
+    B "MutablePrimitiveArray.Floats.fromRepresentation" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g float),
+    B "MutablePrimitiveArray.contents" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> ptr nat8,
+    B "IO.mmap.read" $ text --> ioexn (pinnedByteArrayt iot),
+    B "IO.mmap.write" $ text --> ioexn (pinnedByteArrayt iot),
+    B "IO.mmap.create" $ text --> nat --> ioexn (pinnedByteArrayt iot),
+    B "PinnedByteArray.flush" . forall1 "g" $ \g -> pinnedByteArrayt g --> ioexn unit,
+    B "PinnedByteArray.size" . forall1 "g" $ \g -> pinnedByteArrayt g --> nat,
+    B "PinnedByteArray.fromForeignPtr" . forall1 "a" $ \a -> foreignptr a --> nat --> io (pinnedByteArrayt iot),
     -- Rounding and Remainder Functions
     B "Float.ceiling" $ float --> int,
     B "Float.floor" $ float --> int,
@@ -820,7 +841,7 @@ builtinsSrc =
     B "PrimitiveArray.toList" . forall1 "a" $ \a -> iprimarrayt a --> list a,
     B "PrimitiveArray.size" . forall1 "a" $ \a -> iprimarrayt a --> nat,
     B "PrimitiveArray.Floats.toRepresentation" $ iprimarrayt float --> iprimarrayt nat,
-    B "PrimitiveArray.Floats.fromRepresentation" $ iprimarrayt nat --> iprimarrayt float,
+    B "PrimitiveArray.Floats.fromRepresentation" $ iprimarrayt nat --> Type.effect () [DD.exceptionType ()] (iprimarrayt float),
     B "PrimitiveArray.Ints.toRepresentation" $ iprimarrayt int --> iprimarrayt nat,
     B "PrimitiveArray.Ints.fromRepresentation" $ iprimarrayt nat --> iprimarrayt int,
     B "PrimitiveArray.Nats.fromBytes64be" $ bytes --> Type.effect () [DD.exceptionType ()] (iprimarrayt nat),

@@ -94,6 +94,8 @@ internal-libraries:
       - cbits/jit_rt.c
       # where a bundle finds its program (Unison.Runtime.Bundle)
       - cbits/bundle.c
+      # memory-mapped files (Unison.Runtime.Borrowed)
+      - cbits/mmap.c
       # the vector kernels of the numeric array operations
       # (docs/design/numerics/plan.md); the file turns float contraction
       # off itself and refuses fast math, and includes the kernels that

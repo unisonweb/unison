@@ -604,6 +604,19 @@ data ForeignFunc
   | Loop_searchSorted
   | Float_round32
   | Float_round16
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray8
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray16
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray32
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray
+  | MutablePrimitiveArray_Ints_fromRepresentation
+  | MutablePrimitiveArray_Floats_fromRepresentation
+  | MutablePrimitiveArray_contents
+  | IO_mmap_read
+  | IO_mmap_write
+  | IO_mmap_create
+  | PinnedByteArray_flush
+  | PinnedByteArray_size
+  | PinnedByteArray_fromForeignPtr
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1203,3 +1216,16 @@ foreignFuncBuiltinName = \case
   Loop_searchSorted -> "Loop.searchSorted"
   Float_round32 -> "Float.round32"
   Float_round16 -> "Float.round16"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray8 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray8"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray16 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray16"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray32 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray32"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray -> "MutablePrimitiveArray.Nats.fromPinnedByteArray"
+  MutablePrimitiveArray_Ints_fromRepresentation -> "MutablePrimitiveArray.Ints.fromRepresentation"
+  MutablePrimitiveArray_Floats_fromRepresentation -> "MutablePrimitiveArray.Floats.fromRepresentation"
+  MutablePrimitiveArray_contents -> "MutablePrimitiveArray.contents"
+  IO_mmap_read -> "IO.mmap.read"
+  IO_mmap_write -> "IO.mmap.write"
+  IO_mmap_create -> "IO.mmap.create"
+  PinnedByteArray_flush -> "PinnedByteArray.flush"
+  PinnedByteArray_size -> "PinnedByteArray.size"
+  PinnedByteArray_fromForeignPtr -> "PinnedByteArray.fromForeignPtr"

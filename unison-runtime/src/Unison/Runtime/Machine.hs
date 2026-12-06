@@ -122,7 +122,9 @@ import Unison.Runtime.ANF.Serialize (serializeCode, deserializeCode)
 #endif
 import Data.Text qualified as Text
 import Data.Vector qualified as V
+import Foreign.ForeignPtr (withForeignPtr)
 import Unison.Runtime.Array as PA
+import Unison.Runtime.Borrowed (Borrowed (..))
 import Unison.Runtime.Builtin hiding (unitValue)
 import Unison.Runtime.Exception (RuntimeExn (BU, PE), die, exn)
 import Unison.Runtime.Foreign.Callback qualified as Callback
@@ -778,10 +780,15 @@ copyArgs !stk tys p0 h0 next = go 2 tys p0 h0
       peekOffN stk i >>= Store.poke (castPtr p) . tu8 >> nx
     store DLL.F32 i p nx =
       peekOffD stk i >>= Store.poke (castPtr p) . tf32 >> nx
-    store DLL.MBArr i p nx = do
-      mb <- peekOffBi stk i
-      withMutableByteArrayContents mb \ptr ->
-        Store.poke (castPtr p) ptr >> nx
+    store DLL.MBArr i p nx =
+      -- (a PinnedByteArray: on the heap, or outside it, Unison.Runtime.Borrowed)
+      bpeekOff stk i >>= \case
+        Foreign (WrapBorrowed b) ->
+          withForeignPtr (bKeep b) \_ -> Store.poke (castPtr p) (bAddr b) >> nx
+        _ -> do
+          mb <- peekOffBi stk i
+          withMutableByteArrayContents mb \ptr ->
+            Store.poke (castPtr p) ptr >> nx
     store DLL.Ptr i p nx = do
       peekOffBi @(Ptr ()) stk i >>= Store.poke (castPtr p) >> nx
     store DLL.Fun i p nx = do
