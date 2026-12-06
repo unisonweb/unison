@@ -50,31 +50,31 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #isbna6dijd
+  ⊙ 1. #oc7mggms96
 
     + Adds / updates:
     
       x
 
-  ⊙ 2. #ba2uumvl09
+  ⊙ 2. #b4le98v1lb
 
     + Adds / updates:
     
       x
 
-  ⊙ 3. #paemk54ohq
+  ⊙ 3. #gv5v9ls50i
 
     + Adds / updates:
     
       x
 
-  ⊙ 4. #57j00lv2qi
+  ⊙ 4. #99r4daep00
 
     + Adds / updates:
     
       x
 
-  □ 5. #mmq399v54i (start of history)
+  □ 5. #g2s8nl6cfp (start of history)
 
 scratch/squashed> history
 
@@ -83,5 +83,5 @@ scratch/squashed> history
 
 
 
-  □ 1. #q9hqiinmta (start of history)
+  □ 1. #a47ten7458 (start of history)
 ```

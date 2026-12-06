@@ -100,6 +100,9 @@ widths = do
 ``` ucm
 scratch/main> update
 
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
   Done.
 
 scratch/main> run widths
@@ -145,6 +148,9 @@ lmap' f = cases
 ``` ucm
 scratch/main> update
 
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
   Done.
 
 scratch/main> run sharing
@@ -178,6 +184,9 @@ raises = do
 
 ``` ucm
 scratch/main> update
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
 
   Done.
 
@@ -237,6 +246,9 @@ conversions = do
 
 ``` ucm
 scratch/main> update
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
 
   Done.
 
@@ -299,6 +311,9 @@ bulk = do
 ``` ucm
 scratch/main> update
 
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
   Done.
 
 scratch/main> run bulk
@@ -358,6 +373,9 @@ mapped = do
 ``` ucm
 scratch/main> update
 
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
   Done.
 
 scratch/main> run mapped
@@ -401,6 +419,9 @@ withC = do
 
 ``` ucm
 scratch/main> update
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
 
   Done.
 
