@@ -17,12 +17,19 @@
 #include <stdint.h>
 #include <string.h>
 
-#define PARR_SIZE(h) ((uint64_t)(h) >> 4)
+#define PARR_SIZE(h) (((uint64_t)(h) << 1) >> 5)
+#define PARR_VIEW(h) ((uint64_t)(h) >> 63)
 #define PARR_KIND(h) ((int)((h) & 3))
 #define PARR_TAG(h) ((int)((h) & 15))
-// Floats, Ints or Nats stored in 64 bits: element i is word 1 + i
+// Floats, Ints or Nats stored in 64 bits: element i is word i of arr_data
 #define PARR_WORDS(h) (((h) & 15) < 3)
 #define PARR_BITS(h) (((h) & 15) == 3)
+
+// The address of the elements of the array at a: after its header, or
+// where a view says they are.
+static inline uint64_t *arr_data(const uint64_t *a) {
+  return PARR_VIEW(a[0]) ? (uint64_t *)(uintptr_t)a[1] : (uint64_t *)(a + 1);
+}
 
 // A Float's bits as the nearest IEEE binary16, rounded once (by way of a
 // 32-bit float some values round twice, to another answer). Too large is
@@ -68,10 +75,10 @@ static inline uint64_t arr_double_of_half(uint16_t h) {
 
 // element j of the array at a (its header word), as its value's word
 static inline uint64_t arr_get(const uint64_t *a, uint64_t j) {
-  const uint8_t *p = (const uint8_t *)(a + 1);
+  const uint8_t *p = (const uint8_t *)arr_data(a);
   switch (a[0] & 15) {
-  case 0: case 1: case 2: return a[1 + j];
-  case 3: return (a[1 + (j >> 6)] >> (j & 63)) & 1;
+  case 0: case 1: case 2: return ((const uint64_t *)p)[j];
+  case 3: return (((const uint64_t *)p)[j >> 6] >> (j & 63)) & 1;
   case 4: { float f; double d; uint64_t w; memcpy(&f, p + 4 * j, 4); d = (double)f; memcpy(&w, &d, 8); return w; }
   case 5: { int32_t v; memcpy(&v, p + 4 * j, 4); return (uint64_t)(int64_t)v; }
   case 6: { uint32_t v; memcpy(&v, p + 4 * j, 4); return v; }
@@ -86,12 +93,12 @@ static inline uint64_t arr_get(const uint64_t *a, uint64_t j) {
 
 // sets element j from its value's word
 static inline void arr_put(uint64_t *a, uint64_t j, uint64_t w) {
-  uint8_t *p = (uint8_t *)(a + 1);
+  uint8_t *p = (uint8_t *)arr_data(a);
   switch (a[0] & 15) {
-  case 0: case 1: case 2: a[1 + j] = w; return;
+  case 0: case 1: case 2: ((uint64_t *)p)[j] = w; return;
   case 3: {
     uint64_t m = 1ull << (j & 63);
-    if (w) a[1 + (j >> 6)] |= m; else a[1 + (j >> 6)] &= ~m;
+    if (w) ((uint64_t *)p)[j >> 6] |= m; else ((uint64_t *)p)[j >> 6] &= ~m;
     return;
   }
   case 4: { double d; float f; memcpy(&d, &w, 8); f = (float)d; memcpy(p + 4 * j, &f, 4); return; }
@@ -121,9 +128,10 @@ static inline uint64_t arr_sort_key(uint64_t w, int kind) {
 static inline uint64_t arr_search(const uint64_t *a, uint64_t q) {
   int kind = PARR_KIND(a[0]), words = PARR_WORDS(a[0]);
   uint64_t qk = arr_sort_key(q, kind), lo = 0, m = PARR_SIZE(a[0]);
+  const uint64_t *d = arr_data(a);
   while (m > 0) {
     uint64_t h = m / 2;
-    uint64_t x = words ? a[1 + lo + h] : arr_get(a, lo + h);
+    uint64_t x = words ? d[lo + h] : arr_get(a, lo + h);
     if (arr_sort_key(x, kind) < qk) { lo = lo + h + 1; m = m - h - 1; }
     else m = h;
   }
@@ -163,10 +171,10 @@ static inline uint16_t arr_narrow_half(uint64_t w) { return arr_half_of_double(w
 // n elements of the array at a, from element `from`, as words into d: one
 // loop for the array's width, with nothing decided inside it
 static inline void arr_widen_run(const uint64_t *a, uint64_t from, int64_t n, uint64_t *d) {
-  const uint8_t *p = (const uint8_t *)(a + 1);
+  const uint8_t *p = (const uint8_t *)arr_data(a);
   switch (a[0] & 15) {
-  case 0: case 1: case 2: memcpy(d, a + 1 + from, (size_t)n * 8); return;
-  case 3: for (int64_t i = 0; i < n; i++) d[i] = (a[1 + ((from + (uint64_t)i) >> 6)] >> ((from + (uint64_t)i) & 63)) & 1; return;
+  case 0: case 1: case 2: memcpy(d, (const uint64_t *)p + from, (size_t)n * 8); return;
+  case 3: for (int64_t i = 0; i < n; i++) d[i] = (((const uint64_t *)p)[(from + (uint64_t)i) >> 6] >> ((from + (uint64_t)i) & 63)) & 1; return;
   case 4: {
     const uint8_t *q = p + 4 * from;
     for (int64_t i = 0; i < n; i++) { float f; double x; memcpy(&f, q + 4 * i, 4); x = (double)f; memcpy(d + i, &x, 8); }
@@ -206,9 +214,9 @@ static inline void arr_widen_run(const uint64_t *a, uint64_t from, int64_t n, ui
 // n words of s as the elements of the array at a from element `at`, each
 // as a write of it would store it: again one loop for the array's width
 static inline void arr_narrow_run(uint64_t *a, uint64_t at, int64_t n, const uint64_t *s) {
-  uint8_t *p = (uint8_t *)(a + 1);
+  uint8_t *p = (uint8_t *)arr_data(a);
   switch (a[0] & 15) {
-  case 0: case 1: case 2: memmove(a + 1 + at, s, (size_t)n * 8); return;
+  case 0: case 1: case 2: memmove((uint64_t *)p + at, s, (size_t)n * 8); return;
   case 3: for (int64_t i = 0; i < n; i++) arr_put(a, at + (uint64_t)i, s[i]); return;
   case 4: {
     uint8_t *q = p + 4 * at;

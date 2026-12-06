@@ -206,7 +206,7 @@ typedef int64_t VS(tr_mask) __attribute__((vector_size(64)));
   } \
   VATTR static inline VS(trv_##name) VS(vld_##name)(const T *p) { VS(trv_##name) r; memcpy(&r, p, 64); return r; } \
   VFN(T, unison_numeric_reduce_##name, (const uint8_t *arr, int64_t off, int64_t n, T z), (arr, off, n, z)) { \
-    const T *xs = (const T *)(arr + 8) + off; \
+    const T *xs = (const T *)arr_bytes(arr) + off; \
     T a[8], t[8]; \
     VS(trv_##name) av; \
     for (int j = 0; j < 8; j++) a[j] = z; \
@@ -258,19 +258,19 @@ TREE_REDUCE(xor_u64, uint64_t, x ^ y, x ^ y)
   VFNV(unison_numeric_cmp_##name, \
        (uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, const uint8_t *b, int64_t boff, int64_t n), \
        (d, doff, a, aoff, b, boff, n)) { \
-    uint64_t *o = (uint64_t *)(d + 8); const T *xs = (const T *)(a + 8) + aoff; \
-    const T *ys = (const T *)(b + 8) + boff; \
+    uint64_t *o = (uint64_t *)arr_bytes(d); const T *xs = (const T *)arr_bytes(a) + aoff; \
+    const T *ys = (const T *)arr_bytes(b) + boff; \
     for (int64_t i = 0; i < n; i++) { T x = xs[i], y = ys[i]; put_bit(o, doff + i, (expr)); } \
   } \
   VFNV(unison_numeric_kcmp_##name, (uint8_t *d, int64_t doff, T y0, const uint8_t *a, int64_t aoff, int64_t n), \
        (d, doff, y0, a, aoff, n)) { \
-    uint64_t *o = (uint64_t *)(d + 8); const T *xs = (const T *)(a + 8) + aoff; \
+    uint64_t *o = (uint64_t *)arr_bytes(d); const T *xs = (const T *)arr_bytes(a) + aoff; \
     for (int64_t i = 0; i < n; i++) { T x = y0, y = xs[i]; put_bit(o, doff + i, (expr)); } \
   } \
   /* filter (cmp k): the elements x with cmp(k, x), in order; the count. dst may be exactly src. */ \
   VFN(int64_t, unison_numeric_kfilter_##name, (uint8_t *d, int64_t doff, T y0, const uint8_t *a, int64_t aoff, int64_t n), \
       (d, doff, y0, a, aoff, n)) { \
-    T *o = (T *)(d + 8) + doff; const T *xs = (const T *)(a + 8) + aoff; \
+    T *o = (T *)arr_bytes(d) + doff; const T *xs = (const T *)arr_bytes(a) + aoff; \
     int64_t c = 0; \
     for (int64_t i = 0; i < n; i++) { T x = y0, y = xs[i]; if (expr) o[c++] = y; } \
     return c; \

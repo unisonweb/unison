@@ -31,6 +31,19 @@
 -- Keeping the kind and length inside the array makes the value one
 -- pointer, as for the other byte arrays, and lets C code find everything
 -- from the array's address.
+--
+-- An array can also be a /view/: its elements are bytes another value
+-- owns (a pinned buffer, a mapped file, memory from C, or another array;
+-- docs/design/numerics/borrowed-arrays.md). A view's byte array is two
+-- words: the header with bit 63 set ('viewBit'), then the address of its
+-- first element. The view keeps its owner alive by a weak pointer whose
+-- key is the view's byte array. Every reader finds an array's elements
+-- with 'dataPtr' (in C, @arr_data@ in cbits/numeric/array.h); an array
+-- that isn't a view is laid out as above.
+--
+-- Arrays are allocated pinned, so the address of any array's elements
+-- stays put: a view of an array, and 'dataPtr' of one, are good for as
+-- long as the array is alive.
 module Unison.Runtime.PrimArray
   ( Kind (..),
     Width (..),
@@ -48,6 +61,13 @@ module Unison.Runtime.PrimArray
     newUninit,
     newUninitOf,
     newPinnedUninit,
+    newView,
+    isView,
+    viewBit,
+    dataPtr,
+    withData,
+    fromStored,
+    stored,
     kind,
     size,
     width,
@@ -97,13 +117,15 @@ import Data.ByteString.Unsafe qualified as BS
 import Data.Int (Int16, Int32, Int8)
 import Data.Primitive.ByteArray
 import Data.Word (Word16, Word32, Word64, Word8, byteSwap16, byteSwap32, byteSwap64)
-import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (pokeByteOff)
+import Control.Monad.Primitive (touch)
+import Foreign.Marshal.Utils (moveBytes)
+import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, plusPtr, ptrToIntPtr)
+import Foreign.Storable (peekByteOff, pokeByteOff)
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
-import GHC.Exts (Int (..), MutableArray#, newArray#, writeArray#)
+import GHC.Exts (Int (..), MutableArray#, mkWeakNoFinalizer#, newArray#, writeArray#)
 import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble, double2Float, float2Double)
 import GHC.IO (IO (..))
-import System.IO.Unsafe (unsafePerformIO)
+import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 
 -- | Any number of arrays as one argument of an unsafe foreign call, which
 -- gets a pointer to as many pointers to the arrays' heap objects (the
@@ -184,6 +206,15 @@ dataBytes _ w n = n * widthBytes w
 header :: Kind -> Width -> Int -> Word64
 header k w n = (fromIntegral n `shiftL` 4) .|. (fromIntegral (fromEnum w) `shiftL` 2) .|. kindCode k
 
+-- | The header's bit that says the array is a view.
+viewBit :: Word64
+viewBit = 1 `shiftL` 63
+
+-- | The length a header gives.
+headerSize :: Word64 -> Int
+headerSize h = fromIntegral ((h .&. complement viewBit) `shiftR` 4)
+{-# INLINE headerSize #-}
+
 -- | A zero-filled array (false for Bits), its elements stored in 64 bits.
 new :: Kind -> Int -> IO MPrimArr
 new k = newOf k W64
@@ -192,7 +223,7 @@ new k = newOf k W64
 newOf :: Kind -> Width -> Int -> IO MPrimArr
 newOf k w n = do
   let bytes = dataBytes k w n
-  arr <- newByteArray (8 + bytes)
+  arr <- newPinnedByteArray (8 + bytes)
   setByteArray arr 8 bytes (0 :: Word8)
   writeByteArray arr 0 (header k w n)
   pure (MPrimArr arr)
@@ -204,7 +235,7 @@ newUninit k = newUninitOf k W64
 
 newUninitOf :: Kind -> Width -> Int -> IO MPrimArr
 newUninitOf k w n = do
-  arr <- newByteArray (8 + dataBytes k w n)
+  arr <- newPinnedByteArray (8 + dataBytes k w n)
   writeByteArray arr 0 (header k w n)
   pure (MPrimArr arr)
 
@@ -215,12 +246,71 @@ retag k a@(MPrimArr arr) = do
   n <- size a
   writeByteArray arr 0 (header k W64 n)
 
--- | 'newUninit', pinned: its address doesn't change, so code can keep it.
+-- | 'newUninit' (every array is pinned: its address doesn't change, so
+-- code can keep it).
 newPinnedUninit :: Kind -> Int -> IO MPrimArr
-newPinnedUninit k n = do
-  arr <- newPinnedByteArray (8 * (1 + sizeInWords k n))
-  writeByteArray arr 0 (header k W64 n)
+newPinnedUninit = newUninit
+
+-- | A view: @n@ elements of the kind and width at the address, which
+-- @owner@ keeps valid; the view keeps @owner@ alive.
+newView :: Kind -> Width -> Int -> Ptr Word8 -> owner -> IO MPrimArr
+newView k w n p owner = do
+  arr@(MutableByteArray a) <- newByteArray 16
+  writeByteArray arr 0 (header k w n .|. viewBit)
+  writeByteArray arr 1 (fromIntegral (ptrToIntPtr p) :: Word64)
+  IO \s -> case mkWeakNoFinalizer# a owner s of (# s', _ #) -> (# s', () #)
   pure (MPrimArr arr)
+
+isView :: MPrimArr -> IO Bool
+isView a = (`testBit` 63) <$> hdr a
+{-# INLINE isView #-}
+
+-- | The address of the first element: good while the array is alive
+-- (see 'withData').
+dataPtr :: MPrimArr -> IO (Ptr Word8)
+dataPtr a@(MPrimArr arr) = do
+  h <- hdr a
+  if testBit h 63
+    then viewAddr arr
+    else pure (mutableByteArrayContents arr `plusPtr` 8)
+{-# INLINE dataPtr #-}
+
+viewAddr :: MutableByteArray RealWorld -> IO (Ptr Word8)
+viewAddr arr = (\w -> intPtrToPtr (fromIntegral (w :: Word64))) <$> readByteArray arr 1
+{-# INLINE viewAddr #-}
+
+-- | 'dataPtr', with the array kept alive while the action runs.
+withData :: MPrimArr -> (Ptr Word8 -> IO r) -> IO r
+withData a@(MPrimArr arr) f = do
+  p <- dataPtr a
+  r <- f p
+  touch arr
+  pure r
+{-# INLINE withData #-}
+
+-- | An immutable array from the bytes it is stored as (the header, then
+-- the elements: what 'stored' gives), pinned.
+fromStored :: ByteArray -> IO PrimArr
+fromStored ba
+  | isByteArrayPinned ba = pure (PrimArr ba)
+  | otherwise = do
+      let n = sizeofByteArray ba
+      c <- newPinnedByteArray n
+      copyByteArray c 0 ba 0 n
+      PrimArr <$> unsafeFreezeByteArray c
+
+-- | The bytes an array is stored as: its header, then its elements (a
+-- view's elements copied after a header without the view bit).
+stored :: PrimArr -> IO ByteArray
+stored a@(PrimArr ba)
+  | testBit (indexByteArray ba 0 :: Word64) 63 = do
+      MPrimArr c <- unsafeThaw a >>= freezeOwned
+      unsafeFreezeByteArray c
+  | otherwise = pure ba
+  where
+    freezeOwned m = do
+      PrimArr f <- freeze m
+      MPrimArr <$> unsafeThawByteArray f
 
 hdr :: MPrimArr -> IO Word64
 hdr (MPrimArr arr) = readByteArray arr 0
@@ -230,7 +320,7 @@ kind :: MPrimArr -> IO Kind
 kind a = kindFromCode <$> hdr a
 
 size :: MPrimArr -> IO Int
-size a = fromIntegral . (`shiftR` 4) <$> hdr a
+size a = headerSize <$> hdr a
 
 width :: MPrimArr -> IO Width
 width a = widthFromHeader <$> hdr a
@@ -250,7 +340,7 @@ ikind :: PrimArr -> Kind
 ikind (PrimArr arr) = kindFromCode (indexByteArray arr 0)
 
 isize :: PrimArr -> Int
-isize (PrimArr arr) = fromIntegral (indexByteArray arr 0 `shiftR` 4 :: Word64)
+isize (PrimArr arr) = headerSize (indexByteArray arr 0)
 
 iwidth :: PrimArr -> Width
 iwidth (PrimArr arr) = widthFromHeader (indexByteArray arr 0)
@@ -322,7 +412,7 @@ doubleFromHalf h
 getElem :: MPrimArr -> Int -> IO Word64
 getElem a@(MPrimArr arr) i = do
   h <- hdr a
-  case h .&. 15 of
+  if testBit h 63 then viewGet a h i else case h .&. 15 of
     0 -> readByteArray arr (1 + i)
     1 -> readByteArray arr (1 + i)
     2 -> readByteArray arr (1 + i)
@@ -340,7 +430,7 @@ getElem a@(MPrimArr arr) i = do
 putElem :: MPrimArr -> Int -> Word64 -> IO ()
 putElem a@(MPrimArr arr) i w = do
   h <- hdr a
-  case h .&. 15 of
+  if testBit h 63 then viewPut a h i w else case h .&. 15 of
     0 -> writeByteArray arr (1 + i) w
     1 -> writeByteArray arr (1 + i) w
     2 -> writeByteArray arr (1 + i) w
@@ -353,37 +443,79 @@ putElem a@(MPrimArr arr) i w = do
         _ -> writeByteArray arr (8 + i) (fromIntegral (narrow k W8 w) :: Word8)
 {-# INLINE putElem #-}
 
+-- | Element @i@ of a view, as 'getElem' gives it.
+viewGet :: MPrimArr -> Word64 -> Int -> IO Word64
+viewGet a h i = withData a \p -> case h .&. 15 of
+  3 -> (\w -> if testBit (w :: Word64) (i .&. 63) then 1 else 0) <$> peekByteOff p (8 * (i `shiftR` 6))
+  t -> do
+    let k = kindFromCode t
+    case widthFromHeader t of
+      W64 -> peekByteOff p (8 * i)
+      W32 -> widen k W32 . fromIntegral <$> (peekByteOff p (4 * i) :: IO Word32)
+      W16 -> widen k W16 . fromIntegral <$> (peekByteOff p (2 * i) :: IO Word16)
+      W8 -> widen k W8 . fromIntegral <$> (peekByteOff p i :: IO Word8)
+
+-- | Sets element @i@ of a view, as 'putElem' does.
+viewPut :: MPrimArr -> Word64 -> Int -> Word64 -> IO ()
+viewPut a h i w = withData a \p -> case h .&. 15 of
+  3 -> do
+    let o = 8 * (i `shiftR` 6)
+    x <- peekByteOff p o :: IO Word64
+    pokeByteOff p o (if w /= 0 then setBit x (i .&. 63) else clearBit x (i .&. 63))
+  t -> do
+    let k = kindFromCode t
+    case widthFromHeader t of
+      W64 -> pokeByteOff p (8 * i) w
+      W32 -> pokeByteOff p (4 * i) (fromIntegral (narrow k W32 w) :: Word32)
+      W16 -> pokeByteOff p (2 * i) (fromIntegral (narrow k W16 w) :: Word16)
+      W8 -> pokeByteOff p i (fromIntegral (narrow k W8 w) :: Word8)
+
 -- | 'getElem' of an immutable array.
 igetElem :: PrimArr -> Int -> Word64
-igetElem a@(PrimArr arr) i = case (ikind a, iwidth a) of
-  (Bits, _) -> if testBit (indexByteArray arr (1 + (i `shiftR` 6)) :: Word64) (i .&. 63) then 1 else 0
-  (_, W64) -> indexByteArray arr (1 + i)
-  (k, W32) -> widen k W32 (fromIntegral (indexByteArray arr (2 + i) :: Word32))
-  (k, W16) -> widen k W16 (fromIntegral (indexByteArray arr (4 + i) :: Word16))
-  (k, W8) -> widen k W8 (fromIntegral (indexByteArray arr (8 + i) :: Word8))
+igetElem a@(PrimArr arr) i
+  | testBit (indexByteArray arr 0 :: Word64) 63 =
+      unsafeDupablePerformIO (unsafeThaw a >>= \m -> getElem m i)
+  | otherwise = case (ikind a, iwidth a) of
+      (Bits, _) -> if testBit (indexByteArray arr (1 + (i `shiftR` 6)) :: Word64) (i .&. 63) then 1 else 0
+      (_, W64) -> indexByteArray arr (1 + i)
+      (k, W32) -> widen k W32 (fromIntegral (indexByteArray arr (2 + i) :: Word32))
+      (k, W16) -> widen k W16 (fromIntegral (indexByteArray arr (4 + i) :: Word16))
+      (k, W8) -> widen k W8 (fromIntegral (indexByteArray arr (8 + i) :: Word8))
 
 -- | Element @i@ of a Floats, Ints or Nats array stored in 64 bits,
 -- unchecked.
 readWord :: MPrimArr -> Int -> IO Word64
-readWord (MPrimArr arr) i = readByteArray arr (1 + i)
+readWord a@(MPrimArr arr) i = do
+  h <- hdr a
+  if testBit h 63 then withData a \p -> peekByteOff p (8 * i) else readByteArray arr (1 + i)
 {-# INLINE readWord #-}
 
 writeWord :: MPrimArr -> Int -> Word64 -> IO ()
-writeWord (MPrimArr arr) i w = writeByteArray arr (1 + i) w
+writeWord a@(MPrimArr arr) i w = do
+  h <- hdr a
+  if testBit h 63 then withData a \p -> pokeByteOff p (8 * i) w else writeByteArray arr (1 + i) w
 {-# INLINE writeWord #-}
 
 -- | Element @i@ of a Bits array, unchecked.
 readBit :: MPrimArr -> Int -> IO Bool
-readBit (MPrimArr arr) i = do
-  w <- readByteArray arr (1 + (i `shiftR` 6)) :: IO Word64
+readBit a@(MPrimArr arr) i = do
+  h <- hdr a
+  w <-
+    if testBit h 63
+      then withData a \p -> peekByteOff p (8 * (i `shiftR` 6))
+      else readByteArray arr (1 + (i `shiftR` 6)) :: IO Word64
   pure (testBit w (i .&. 63))
 {-# INLINE readBit #-}
 
 writeBit :: MPrimArr -> Int -> Bool -> IO ()
-writeBit (MPrimArr arr) i b = do
-  let wi = 1 + (i `shiftR` 6)
-  w <- readByteArray arr wi :: IO Word64
-  writeByteArray arr wi (if b then setBit w (i .&. 63) else clearBit w (i .&. 63))
+writeBit a@(MPrimArr arr) i b = do
+  h <- hdr a
+  if testBit h 63
+    then viewPut a h i (if b then 1 else 0)
+    else do
+      let wi = 1 + (i `shiftR` 6)
+      w <- readByteArray arr wi :: IO Word64
+      writeByteArray arr wi (if b then setBit w (i .&. 63) else clearBit w (i .&. 63))
 {-# INLINE writeBit #-}
 
 -- | @copy dst dOff src sOff len@, unchecked; the ranges may overlap, as
@@ -394,8 +526,20 @@ copy dst@(MPrimArr d) dOff src@(MPrimArr s) sOff len = do
   k <- kind dst
   dw <- width dst
   sw <- width src
+  views <- (||) <$> isView dst <*> isView src
   case k of
     _ | dw /= sw -> forM_ [0 .. len - 1] \i -> getElem src (sOff + i) >>= putElem dst (dOff + i)
+    _
+      | views,
+        k /= Bits || (dOff .&. 63 == 0 && sOff .&. 63 == 0 && len .&. 63 == 0) ->
+          let b = widthBytes dw
+              (at, n) = if k == Bits then (\o -> o `shiftR` 3, len `shiftR` 3) else ((* b), b * len)
+           in withData dst \dp -> withData src \sp -> moveBytes (dp `plusPtr` at dOff) (sp `plusPtr` at sOff) n
+      | views ->
+          -- (bit by bit, in the order that is right if the ranges overlap)
+          let go i = when (i >= 0) $ readBit src (sOff + i) >>= writeBit dst (dOff + i) >> go (i - 1)
+              up i = when (i < len) $ readBit src (sOff + i) >>= writeBit dst (dOff + i) >> up (i + 1)
+           in if dOff > sOff then go (len - 1) else up 0
     _
       | dw /= W64 ->
           let b = widthBytes dw
@@ -417,7 +561,9 @@ copy dst@(MPrimArr d) dOff src@(MPrimArr s) sOff len = do
 fill :: MPrimArr -> Int -> Int -> Word64 -> IO ()
 fill dst@(MPrimArr d) dOff len w = do
   k <- kind dst
+  v <- isView dst
   case k of
+    _ | v -> forM_ [dOff .. dOff + len - 1] \i -> putElem dst i w
     Bits ->
       let b = w /= 0
           go i = when (i < len) $ writeBit dst (dOff + i) b >> go (i + 1)
@@ -431,7 +577,7 @@ fill dst@(MPrimArr d) dOff len w = do
 
 -- | How many bits are true in @mOff .. mOff + len - 1@, unchecked.
 countBits :: MPrimArr -> Int -> Int -> IO Int
-countBits (MPrimArr arr) mOff len
+countBits a mOff len
   | len == 0 = pure 0
   | otherwise = go (mOff `shiftR` 6) 0
   where
@@ -440,7 +586,7 @@ countBits (MPrimArr arr) mOff len
     go !wi !acc
       | wi > lastW = pure acc
       | otherwise = do
-          w <- readByteArray arr (1 + wi) :: IO Word64
+          w <- readWord a wi
           let lo = max mOff (wi `shiftL` 6) - (wi `shiftL` 6)
               hi = min end ((wi + 1) `shiftL` 6) - (wi `shiftL` 6) -- exclusive, 1..64
               m
@@ -448,21 +594,32 @@ countBits (MPrimArr arr) mOff len
                 | otherwise = ((1 `shiftL` (hi - lo)) - 1) `shiftL` lo
           go (wi + 1) (acc + popCount (w .&. m))
 
--- | A copy.
+-- | A copy (of a view, an array of its own).
 freeze :: MPrimArr -> IO PrimArr
-freeze (MPrimArr arr) = do
-  n <- getSizeofMutableByteArray arr
-  c <- newByteArray n
-  copyMutableByteArray c 0 arr 0 n
-  PrimArr <$> unsafeFreezeByteArray c
+freeze a = copyOwned a >>= unsafeFreeze
 
--- | A copy.
+-- | A copy (of a view, an array of its own).
 thaw :: PrimArr -> IO MPrimArr
-thaw (PrimArr arr) = do
-  let n = sizeofByteArray arr
-  c <- newByteArray n
-  copyByteArray c 0 arr 0 n
-  pure (MPrimArr c)
+thaw a = unsafeThaw a >>= copyOwned
+
+-- | An array of its own with the same header and elements.
+copyOwned :: MPrimArr -> IO MPrimArr
+copyOwned a@(MPrimArr arr) = do
+  h <- hdr a
+  if testBit h 63
+    then do
+      let k = kindFromCode h
+          w = widthFromHeader h
+          n = headerSize h
+      m <- newUninitOf k w n
+      when (k == Bits && n .&. 63 /= 0) $ writeWord m (sizeInWords k n - 1) 0
+      copy m 0 a 0 n
+      pure m
+    else do
+      n <- getSizeofMutableByteArray arr
+      c <- newPinnedByteArray n
+      copyMutableByteArray c 0 arr 0 n
+      pure (MPrimArr c)
 
 unsafeFreeze :: MPrimArr -> IO PrimArr
 unsafeFreeze (MPrimArr arr) = PrimArr <$> unsafeFreezeByteArray arr
@@ -474,12 +631,10 @@ unsafeThaw (PrimArr arr) = MPrimArr <$> unsafeThawByteArray arr
 -- as an array of another of Floats, Ints and Nats, stored in 64 bits: a
 -- copy, since the kind is in the array's header.
 recast :: Kind -> PrimArr -> IO PrimArr
-recast k a@(PrimArr arr) = do
+recast k a = do
   let n = isize a
   m@(MPrimArr out) <- newUninit k n
-  if iwidth a == W64
-    then copyByteArray out 8 arr 8 (8 * n)
-    else forM_ [0 .. n - 1] \i -> writeByteArray out (1 + i) (igetElem a i)
+  forM_ [0 .. n - 1] \i -> writeByteArray out (1 + i) (igetElem a i)
   unsafeFreeze m
 
 -- | The same elements stored in another width, each as a write of it
@@ -512,7 +667,8 @@ fromBytesLE k w bs
 -- | The elements' bytes as they are stored, the least significant first
 -- whatever the machine (a Bits array's are its words').
 toBytesLE :: PrimArr -> IO ByteArray
-toBytesLE a@(PrimArr arr) = do
+toBytesLE a0 = do
+  a@(PrimArr arr) <- stored a0 >>= fromStored
   let len = sizeofByteArray arr - 8
   out <- newByteArray len
   copyByteArray out 0 arr 8 len

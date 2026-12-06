@@ -219,7 +219,7 @@ import Control.Monad.State.Strict (StateT (..))
 -- import for `Foreign` section
 import Crypto.Hash qualified as Hash
 import Data.Atomics qualified as Atomic
-import Data.Bits (clearBit, shiftR, testBit, (.&.))
+import Data.Bits (clearBit)
 import Data.Char qualified as Char
 import Data.Functor.Classes (Eq1 (..), Ord1 (..))
 import Data.IORef (IORef)
@@ -2715,11 +2715,11 @@ instance BuiltinForeign (IORef (Loop.Phase Val)) where
 -- | The elements of a packed array as values, for equality, ordering and
 -- printing: the same as reading each one.
 primArrVals :: PrimArr -> [Val]
-primArrVals a@(PrimArr arr) = case PA.ikind a of
+primArrVals a = case PA.ikind a of
   PA.Floats -> [Val (word i) floatTypeTag | i <- [0 .. n - 1]]
   PA.Ints -> [IntVal (word i) | i <- [0 .. n - 1]]
   PA.Nats -> [NatVal (fromIntegral (word i)) | i <- [0 .. n - 1]]
-  PA.Bits -> [BoolVal (testBit (BA.indexByteArray arr (1 + (i `shiftR` 6)) :: Word64) (i .&. 63)) | i <- [0 .. n - 1]]
+  PA.Bits -> [BoolVal (PA.igetElem a i /= 0) | i <- [0 .. n - 1]]
   where
     n = PA.isize a
     word :: Int -> Int

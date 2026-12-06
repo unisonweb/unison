@@ -99,6 +99,9 @@ void *unison_numeric_plan_scratch(int64_t nsteps) {
     free(s->bcast); free(s->bval); free(s->sop); free(s->sat); free(s->mem); free(s);
     return NULL;
   }
+  // (each block's header word: none is a view, array.h)
+  for (size_t k = 0; k < n; k++) memset(s->mem + k * ARR_BYTES, 0, 8);
+  memset(s->mem + n * ARR_BYTES, 0, 4 * 16);
   return s;
 }
 
@@ -125,6 +128,7 @@ static uint8_t *broadcast(scratch *s, int b, uint64_t w) {
   if (!s->bcast[b]) {
     s->bcast[b] = malloc(ARR_BYTES);
     if (!s->bcast[b]) return NULL;
+    memset(s->bcast[b], 0, 8);
   } else if (s->bval[b] == w) {
     return s->bcast[b];
   }
@@ -135,7 +139,7 @@ static uint8_t *broadcast(scratch *s, int b, uint64_t w) {
 }
 
 static void fill_words(uint8_t *arr, int64_t off, uint64_t w, int64_t n) {
-  uint64_t *o = (uint64_t *)(arr + 8) + off;
+  uint64_t *o = (uint64_t *)arr_bytes(arr) + off;
   for (int64_t i = 0; i < n; i++) o[i] = w;
 }
 
@@ -184,20 +188,20 @@ static int vec_step(scratch *s, int bslot, const int64_t *st, val *ops, uint8_t 
     // the condition (Bits, a step's) chooses b or c, lane by lane; a
     // condition that is a number chooses one of them for every lane
     if (nops != 3) return 0;
-    uint64_t *o = (uint64_t *)(out + 8) + oo;
+    uint64_t *o = (uint64_t *)arr_bytes(out) + oo;
     if (!ops[0].vec) {
       int which = (int)(ops[0].w & 1);
       val v = ops[which ? 1 : 2];
-      if (v.vec) memmove(o, (uint64_t *)(v.arr + 8) + v.off, (size_t)n * 8);
+      if (v.vec) memmove(o, (uint64_t *)arr_bytes(v.arr) + v.off, (size_t)n * 8);
       else for (int64_t i = 0; i < n; i++) o[i] = v.w;
       return 1;
     }
-    const uint64_t *cw = (const uint64_t *)(ops[0].arr + 8);
+    const uint64_t *cw = (const uint64_t *)arr_bytes(ops[0].arr);
     int64_t co0 = ops[0].off;
     for (int64_t i = 0; i < n; i++) {
       int bit = get_bit(cw, co0 + i);
       val v = ops[bit ? 1 : 2];
-      o[i] = v.vec ? ((const uint64_t *)(v.arr + 8))[v.off + i] : v.w;
+      o[i] = v.vec ? ((const uint64_t *)arr_bytes(v.arr))[v.off + i] : v.w;
     }
     return 1;
   }
@@ -322,15 +326,15 @@ static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t d
     if (r.vec) {
       if (!(r.arr == dst && r.off == doff + i)) {
         if (rbits) {
-          const uint64_t *src = (const uint64_t *)(r.arr + 8);
-          uint64_t *o = (uint64_t *)(dst + 8);
+          const uint64_t *src = (const uint64_t *)arr_bytes(r.arr);
+          uint64_t *o = (uint64_t *)arr_bytes(dst);
           for (int64_t j = 0; j < m; j++) put_bit(o, doff + i + j, get_bit(src, r.off + j));
         } else {
-          memmove((uint64_t *)(dst + 8) + doff + i, (uint64_t *)(r.arr + 8) + r.off, (size_t)m * 8);
+          memmove((uint64_t *)arr_bytes(dst) + doff + i, (uint64_t *)arr_bytes(r.arr) + r.off, (size_t)m * 8);
         }
       }
     } else if (rbits) {
-      uint64_t *o = (uint64_t *)(dst + 8);
+      uint64_t *o = (uint64_t *)arr_bytes(dst);
       for (int64_t j = 0; j < m; j++) put_bit(o, doff + i + j, (int)(r.w & 1));
     } else {
       fill_words(dst, doff + i, r.w, m);
@@ -559,7 +563,7 @@ static int64_t run2(const lam *L, uint8_t *dst, int64_t doff, const uint8_t *a, 
 }
 
 static inline int live(const uint8_t *mask, int64_t i) {
-  return !mask || get_bit((const uint64_t *)(mask + 8), i);
+  return !mask || get_bit((const uint64_t *)arr_bytes(mask), i);
 }
 
 static uint8_t *new_arr(int64_t n) {
@@ -589,7 +593,7 @@ static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
 static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
                  uint8_t *out) {
   if (g == 1) {
-    memmove(out + 8, src + 8 + soff * 8, (size_t)nvec * 64);
+    memmove(out + 8, arr_bytes(src) + soff * 8, (size_t)nvec * 64);
     return 1;
   }
   // the first level's halves and result: thread-local for a walk's block,
@@ -603,7 +607,7 @@ static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, i
   int64_t coff = soff, v = nvec;
   // each level into w, which has room for the first level's nvec / 2
   while (ok && g > 1) {
-    for (int64_t k = 0; k < v; k++) memcpy(((k & 1) ? r : l) + 8 + (k >> 1) * 64, cur + 8 + (coff + k * 8) * 8, 64);
+    for (int64_t k = 0; k < v; k++) memcpy(((k & 1) ? r : l) + 8 + (k >> 1) * 64, arr_bytes(cur) + (coff + k * 8) * 8, 64);
     v /= 2;
     ok = run2(L, w, 0, l, 0, r, 0, v * 8) == v * 8;
     cur = w;
@@ -685,8 +689,8 @@ int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, const u
   int64_t rounds = n / 128;
   if (rounds == 0) return 1;
   switch (sum_plan(plan, (int)ncaps)) {
-  case 1: rounds_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, rounds); return 1;
-  case 2: rounds_add_u64((uint64_t *)(acc + 8), (const uint64_t *)(src + 8) + soff, rounds); return 1;
+  case 1: rounds_add_f64((double *)arr_bytes(acc), (const double *)arr_bytes(src) + soff, rounds); return 1;
+  case 2: rounds_add_u64((uint64_t *)arr_bytes(acc), (const uint64_t *)arr_bytes(src) + soff, rounds); return 1;
   default: break;
   }
   uint8_t *t = new_arr(rounds * 8);
@@ -706,11 +710,11 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const u
   lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
   switch (sum_plan(plan, (int)ncaps)) {
   case 1: {
-    double d = finish_add_f64((double *)(acc + 8), (const double *)(src + 8) + soff, n);
+    double d = finish_add_f64((double *)arr_bytes(acc), (const double *)arr_bytes(src) + soff, n);
     memcpy(res, &d, 8);
     return 1;
   }
-  case 2: *res = finish_add_u64((uint64_t *)(acc + 8), (const uint64_t *)(src + 8) + soff, n); return 1;
+  case 2: *res = finish_add_u64((uint64_t *)arr_bytes(acc), (const uint64_t *)arr_bytes(src) + soff, n); return 1;
   default: break;
   }
   int64_t i = 0;
@@ -726,13 +730,13 @@ int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const u
   }
   free(t);
   if (!ok) return 0;
-  const uint64_t *a = (const uint64_t *)(acc + 8);
+  const uint64_t *a = (const uint64_t *)arr_bytes(acc);
   uint64_t p04, p26, p15, p37, p0, p1, s;
   if (!(apply1(L, a[0], a[4], &p04) && apply1(L, a[2], a[6], &p26) &&
         apply1(L, a[1], a[5], &p15) && apply1(L, a[3], a[7], &p37) &&
         apply1(L, p04, p26, &p0) && apply1(L, p15, p37, &p1) && apply1(L, p0, p1, &s)))
     return 0;
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
+  const uint64_t *x = (const uint64_t *)arr_bytes(src) + soff;
   for (; i < n; i++)
     if (!apply1(L, s, x[i], &s)) return 0;
   *res = s;
@@ -848,15 +852,15 @@ static int64_t serial_core(int op, int op2, int64_t form, uint64_t cst, uint64_t
 // kind and width, from an offset in each: stored as a write of each would
 // be (array.h).
 void unison_numeric_loop_store_words(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff, int64_t n) {
-  arr_narrow_run((uint64_t *)dst, (uint64_t)doff, n, (const uint64_t *)(src + 8) + soff);
+  arr_narrow_run((uint64_t *)dst, (uint64_t)doff, n, (const uint64_t *)arr_bytes(src) + soff);
 }
 
 // n words of src (each 0 or 1) as bits into dst from a bit offset, where
 // the mask (bit i for word i) is set, or everywhere without one.
 void unison_numeric_loop_words_to_bits(uint8_t *dst, int64_t doff, const uint8_t *src, int64_t soff,
                                        const uint8_t *mask, int64_t has_mask, int64_t n) {
-  uint64_t *o = (uint64_t *)(dst + 8);
-  const uint64_t *w = (const uint64_t *)(src + 8) + soff;
+  uint64_t *o = (uint64_t *)arr_bytes(dst);
+  const uint64_t *w = (const uint64_t *)arr_bytes(src) + soff;
   int64_t i = 0;
   // bit by bit to a word of the destination, then a word of it at a time
   for (; i < n && ((doff + i) & 63); i++)
@@ -891,8 +895,8 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
 int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *dst,
                                       int64_t doff, const uint8_t *src, int64_t soff, int64_t n, uint64_t *carry) {
   lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
-  const uint64_t *x = (const uint64_t *)(src + 8) + soff;
-  uint64_t *o = (uint64_t *)(dst + 8) + doff;
+  const uint64_t *x = (const uint64_t *)arr_bytes(src) + soff;
+  uint64_t *o = (uint64_t *)arr_bytes(dst) + doff;
   uint64_t c = *carry;
   // arrays of one block for the plan runner: a word of header, then 8
   uint64_t p[9], a[9], b[9], r[9];
@@ -938,8 +942,8 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
   uint64_t args[k + nx], next[k];
   const uint64_t *src[nx > 0 ? nx : 1];
   uint64_t *out[k];
-  for (int64_t j = 0; j < nx; j++) src[j] = (const uint64_t *)((uint8_t *)srcs[j]->payload + 8) + offs[j];
-  for (int64_t f = 0; f < k; f++) out[f] = with_outs ? (uint64_t *)((uint8_t *)outs[f]->payload + 8) : NULL;
+  for (int64_t j = 0; j < nx; j++) src[j] = (const uint64_t *)arr_bytes((uint8_t *)srcs[j]->payload) + offs[j];
+  for (int64_t f = 0; f < k; f++) out[f] = with_outs ? (uint64_t *)arr_bytes((uint8_t *)outs[f]->payload) : NULL;
   for (int64_t i = 0; i < n; i++) {
     if (!live(mask, i)) continue;
     for (int64_t f = 0; f < k; f++) args[f] = acc[f];
@@ -990,7 +994,7 @@ int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *cons
   if (k < 1) return 0;
   tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps}, *T = &T0;
   const uint64_t *x[k];
-  for (int g = 0; g < k; g++) x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + offs[g];
+  for (int g = 0; g < k; g++) x[g] = (const uint64_t *)arr_bytes((uint8_t *)srcs[g]->payload) + offs[g];
   uint64_t acc[8][k], v[8][k], stack[5][8][k];
   for (int l = 0; l < 8; l++)
     for (int g = 0; g < k; g++) acc[l][g] = z[g];
@@ -1075,8 +1079,8 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
   const uint64_t *x[k];
   uint64_t *o[k];
   for (int g = 0; g < k; g++) {
-    x[g] = (const uint64_t *)((uint8_t *)srcs[g]->payload + 8) + soffs[g];
-    o[g] = (uint64_t *)((uint8_t *)dsts[g]->payload + 8) + doffs[g];
+    x[g] = (const uint64_t *)arr_bytes((uint8_t *)srcs[g]->payload) + soffs[g];
+    o[g] = (uint64_t *)arr_bytes((uint8_t *)dsts[g]->payload) + doffs[g];
   }
   return scan_tuple_run(&T0, carry, x, o, n);
 }
@@ -1172,14 +1176,25 @@ typedef struct {
 
 // A word operand: one value, or a column.
 typedef struct { int k; uint64_t w; const uint64_t *p; } irw;
+// The words at p as an array for a kernel: a view's two words in buf
+// (array.h), so nothing is read before p.
+static inline uint8_t *as_arr(uint64_t *buf, const uint64_t *p) {
+  buf[0] = 1ull << 63;
+  buf[1] = (uint64_t)(uintptr_t)p;
+  return (uint8_t *)buf;
+}
+
 #define WAT(o, i) ((o).k ? (o).w : (o).p[i])
 #define BAT(o, i) ((o).k ? (int)((o).w & 1) : get_bit((o).p, (i)))
 
 static void ir_import(irblock *b, int i);
 
 static uint64_t *ir_data(irblock *b, int s) {
-  if (b->view[s]) return (uint64_t *)(b->view[s] + 8);
-  if (!b->col[s]) b->col[s] = malloc((IRB + 2) * 8);
+  if (b->view[s]) return (uint64_t *)b->view[s];
+  if (!b->col[s]) {
+    b->col[s] = malloc((IRB + 2) * 8);
+    if (b->col[s]) memset(b->col[s], 0, 8);
+  }
   if (b->lazy[s]) {
     int i = b->lazy[s] - 1;
     b->lazy[s] = 0;
@@ -1615,18 +1630,19 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint8_t *arr[nargs > 0 ? nargs : 1];
     int64_t off[nargs > 0 ? nargs : 1];
     uint64_t w[nargs > 0 ? nargs : 1];
+    uint64_t fake[nargs > 0 ? nargs : 1][2], dfake[2];
     int allk = 1;
     for (int i = 0; i < nargs; i++) {
       irw o = ir_atom(b, st + 5 + 2 * i);
       off[i] = 0;
       w[i] = o.w;
-      arr[i] = o.k ? NULL : (uint8_t *)o.p - 8;
+      arr[i] = o.k ? NULL : as_arr(fake[i], o.p);
       allk &= o.k;
     }
     uint64_t *d = ir_data(b, dst);
     int64_t n = allk ? 1 : T;
     if (bits) memset(d, 0, (size_t)((n + 63) / 64) * 8);
-    if (n > 0 && run_plan_n(plan, (void *)(intptr_t)pl[1], (uint8_t *)d - 8, 0, arr, off, w, n) != n) return -1;
+    if (n > 0 && run_plan_n(plan, (void *)(intptr_t)pl[1], as_arr(dfake, d), 0, arr, off, w, n) != n) return -1;
     if (allk) ir_const(b, dst, bits ? (d[0] & 1) : d[0]);
     else b->isk[dst] = 0;
     return 1;
@@ -1732,14 +1748,14 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     int other = !PARR_WORDS(a[0]);
     irw ix = ir_atom(b, st + 4);
     if (ix.k) {
-      ir_const(b, dst, ix.w < size ? (other ? arr_get(a, ix.w) : a[1 + ix.w]) : 0);
+      ir_const(b, dst, ix.w < size ? (other ? arr_get(a, ix.w) : arr_data(a)[ix.w]) : 0);
       return 1;
     }
     uint64_t *d = ir_data(b, dst);
     // (a slot that isn't present can hold any index: out of bounds, 0)
     for (int64_t i = 0; i < T; i++) {
       uint64_t j = WAT(ix, i);
-      d[i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
+      d[i] = j < size ? (other ? arr_get(a, j) : arr_data(a)[j]) : 0;
     }
     b->isk[dst] = 0;
     return 1;
@@ -1759,7 +1775,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     if (b->nseg == 1 && !other) {
       uint64_t from = WAT(base, 0) + (uint64_t)b->segstart[0];
       if (from <= size && (uint64_t)T <= size - from) {
-        b->view[dst] = (uint8_t *)(a + from);
+        b->view[dst] = (uint8_t *)(arr_data(a) + from);
         return 1;
       }
     }
@@ -1775,7 +1791,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       else
         for (int64_t i = 0; i < n; i++) {
           uint64_t j = from + (uint64_t)i;
-          d[t + i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
+          d[t + i] = j < size ? (other ? arr_get(a, j) : arr_data(a)[j]) : 0;
         }
       t += n;
     }
@@ -1798,7 +1814,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t n = b->segcount[s];
       uint64_t sp = WAT(step, t), j = WAT(base, t) + (uint64_t)b->segstart[s] * sp;
       for (int64_t i = 0; i < n; i++, j += sp)
-        d[t + i] = j < size ? (other ? arr_get(a, j) : a[1 + j]) : 0;
+        d[t + i] = j < size ? (other ? arr_get(a, j) : arr_data(a)[j]) : 0;
       t += n;
     }
     b->isk[dst] = 0;
@@ -1988,7 +2004,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     }
     for (int s = 0; s < b->nseg; s++) {
       int64_t n = b->segcount[s];
-      uint64_t *o = a + 1 + WAT(off, t) + (uint64_t)b->segstart[s];
+      uint64_t *o = arr_data(a) + WAT(off, t) + (uint64_t)b->segstart[s];
       if (p.k && (p.w & 1) && !v.k) {
         // (already there, if the Apply wrote the array itself)
         if (v.p + t != o) memmove(o, v.p + t, (size_t)n * 8);
@@ -2040,7 +2056,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       const uint64_t *x[1];
       ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, (int)st[2], 1), x);
       int sp = sum_plan(plans[0], L.ncaps);
-      uint8_t *xa = (uint8_t *)x[0] - 8, *oa = (uint8_t *)o[0] - 8;
+      uint64_t xfake[2], ofake[2];
+      uint8_t *xa = as_arr(xfake, x[0]), *oa = as_arr(ofake, o[0]);
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
         int64_t n = b->segcount[s];
@@ -2212,7 +2229,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         }
         const uint64_t *x[1];
         ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);
-        uint8_t *xa = (uint8_t *)x[0] - 8;
+        uint64_t xfake[2];
+        uint8_t *xa = as_arr(xfake, x[0]);
         int64_t t = 0;
         for (int s = 0; s < b->nseg; s++) {
           int64_t n = b->segcount[s];
@@ -2357,7 +2375,7 @@ static int ir_block(irrun *R, irblock *b) {
     irw off = ir_atom(b, sa + 3);
     if (b->nseg == 1 && sa[7] == 2 && sa[8] == 1 && off.k) {
       uint64_t *a = (uint64_t *)R->arrs[sa[2]]->payload;
-      b->view[vs] = (uint8_t *)(a + off.w + (uint64_t)b->segstart[0]);
+      b->view[vs] = (uint8_t *)(arr_data(a) + off.w + (uint64_t)b->segstart[0]);
     }
   }
   for (;;) {
@@ -2641,8 +2659,8 @@ int64_t unison_loop_ir_run(void *h, StgArrBytes **arrs, int64_t budget) {
   for (int i = 0; i < R->nbufs; i++) {
     irbuf *u = &R->bufs[i];
     if (u->ext < 0) continue;
-    for (int j = 0; j < u->width; j++) u->cols[j] = (uint64_t *)arrs[u->ext + j]->payload + 1;
-    u->flags = (uint64_t *)arrs[u->ext + u->width]->payload + 1;
+    for (int j = 0; j < u->width; j++) u->cols[j] = arr_data((uint64_t *)arrs[u->ext + j]->payload);
+    u->flags = arr_data((uint64_t *)arrs[u->ext + u->width]->payload);
   }
   for (;;) {
     const int64_t *st = R->pc;
@@ -2698,7 +2716,7 @@ void unison_loop_ir_buf_ext(void *h, int64_t b, int64_t at, int64_t cap) {
 // words.
 void unison_loop_ir_buf_copy(void *h, int64_t b, int64_t col, uint8_t *dst) {
   irbuf *u = &((irrun *)h)->bufs[b];
-  if (u->count > 0) memcpy(dst + 8, col < 0 ? u->flags : u->cols[col], (size_t)u->count * 8);
+  if (u->count > 0) memcpy(arr_bytes(dst), col < 0 ? u->flags : u->cols[col], (size_t)u->count * 8);
 }
 
 void unison_loop_ir_free(void *h) {

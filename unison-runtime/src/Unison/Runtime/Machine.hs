@@ -144,7 +144,7 @@ import Unison.Runtime.Machine.Primops
 import Unison.Runtime.Machine.Types hiding (baseCCache)
 import Unison.Runtime.Machine.Types qualified as Types
 import Unison.Runtime.Optimizations (Optimization (LoopFunctions), optimizationSetting)
-import Unison.Runtime.PrimArray (PrimArr (..))
+import Unison.Runtime.PrimArray qualified as NumArr
 import Unison.Runtime.PrimArray.Lambda qualified as Lambda
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
@@ -3310,7 +3310,7 @@ reflectValue0 placeholders cmbs bns rty rtm = goV0
       WrapValue v -> ANF.Quote <$> canonicalizeReferenced v
       WrapCode g -> ANF.Code <$> canonicalizeReferenced g
       WrapByteArray a -> pure (ANF.BArr a)
-      WrapPrimArray (PrimArr a) -> pure (ANF.PArr a)
+      WrapPrimArray a -> ANF.PArr <$> UnliftIO.liftIO (NumArr.stored a)
       WrapArray a -> ANF.Arr <$> traverse goV a
       WrapMap m ->
         ANF.Map
@@ -3526,7 +3526,7 @@ reifyValue0Canon combs tys tms rty rtm rrLookup rfms bns = goV
     goL (ANF.Quote v) = pure $ encodeVal (WithRefs tys tms v)
     goL (ANF.Code g) = pure $ encodeVal (WithRefs tys tms g)
     goL (ANF.BArr a) = pure $ encodeVal a
-    goL (ANF.PArr a) = pure $ encodeVal (PrimArr a)
+    goL (ANF.PArr a) = encodeVal <$> NumArr.fromStored a
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?
@@ -3662,7 +3662,7 @@ reifyValue0 (combs, rty, rtm, rrLookup, rfms, bns) = goV
     goL (ANF.Quote v) = pure $ encodeVal (Plain v)
     goL (ANF.Code g) = pure $ encodeVal (Plain g)
     goL (ANF.BArr a) = pure $ encodeVal a
-    goL (ANF.PArr a) = pure $ encodeVal (PrimArr a)
+    goL (ANF.PArr a) = encodeVal <$> NumArr.fromStored a
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?

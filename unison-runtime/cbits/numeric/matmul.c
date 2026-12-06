@@ -18,6 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "array.h"
+
+static inline uint8_t *arr_bytes(const uint8_t *arr) { return (uint8_t *)arr_data((const uint64_t *)arr); }
+
 #if defined(_WIN32)
 #include <windows.h>
 static void *lib_open(const char *path) { return (void *)LoadLibraryA(path); }
@@ -134,8 +138,8 @@ MM_LOOP(mm_loop_fma, __attribute__((target("avx2,fma"))))
 // installed.
 void unison_numeric_matmul(uint8_t *c, int64_t coff, const uint8_t *a, int64_t aoff, const uint8_t *b,
                            int64_t boff, int64_t m, int64_t k, int64_t n, int64_t lib) {
-  double *cp = (double *)(c + 8) + coff;
-  const double *ap = (const double *)(a + 8) + aoff, *bp = (const double *)(b + 8) + boff;
+  double *cp = (double *)arr_bytes(c) + coff;
+  const double *ap = (const double *)arr_bytes(a) + aoff, *bp = (const double *)arr_bytes(b) + boff;
   if (lib && m > 0 && k > 0 && n > 0 && m <= INT32_MAX && k <= INT32_MAX && n <= INT32_MAX && blas_ready()) {
     blas_dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, (int)m, (int)n, (int)k, 1.0, ap, (int)k, bp, (int)n, 0.0, cp, (int)n);
     return;

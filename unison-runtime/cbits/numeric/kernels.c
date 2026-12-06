@@ -201,7 +201,7 @@ MAP1_LIBM_OPS(MAP1_LIBM_KERNEL)
 // Boolean.not over Bits: dst bit dOff + i = not src bit aOff + i (the
 // result of a compiled lambda's not, in a block of its own).
 void unison_numeric_not_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
-  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = (const uint64_t *)(a + 8);
+  uint64_t *o = (uint64_t *)arr_bytes(d); const uint64_t *xs = (const uint64_t *)arr_bytes(a);
   for (int64_t i = 0; i < n; i++) {
     int64_t p = aoff + i;
     put_bit(o, doff + i, !((xs[p >> 6] >> (p & 63)) & 1));
@@ -214,12 +214,12 @@ void unison_numeric_map_copy(uint8_t *d, int64_t doff, const uint8_t *a, int64_t
 }
 
 void unison_numeric_map_even_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
-  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = u64s(a, aoff);
+  uint64_t *o = (uint64_t *)arr_bytes(d); const uint64_t *xs = u64s(a, aoff);
   for (int64_t i = 0; i < n; i++) put_bit(o, doff + i, !(xs[i] & 1));
 }
 
 void unison_numeric_map_odd_bits(uint8_t *d, int64_t doff, const uint8_t *a, int64_t aoff, int64_t n) {
-  uint64_t *o = (uint64_t *)(d + 8); const uint64_t *xs = u64s(a, aoff);
+  uint64_t *o = (uint64_t *)arr_bytes(d); const uint64_t *xs = u64s(a, aoff);
   for (int64_t i = 0; i < n; i++) put_bit(o, doff + i, (int)(xs[i] & 1));
 }
 
@@ -382,7 +382,7 @@ void unison_numeric_search(uint8_t *darr, int64_t doff, const uint8_t *sarr, int
 // order; the count. dst may be exactly src; the mask is disjoint from dst.
 int64_t unison_numeric_compress(uint8_t *d, int64_t doff, const uint8_t *m, int64_t moff, const uint8_t *s,
                                 int64_t soff, int64_t n) {
-  uint64_t *o = u64sw(d, doff); const uint64_t *mw = (const uint64_t *)(m + 8); const uint64_t *xs = u64s(s, soff);
+  uint64_t *o = u64sw(d, doff); const uint64_t *mw = (const uint64_t *)arr_bytes(m); const uint64_t *xs = u64s(s, soff);
   int64_t c = 0;
   for (int64_t i = 0; i < n; i++) {
     int64_t pos = moff + i;
@@ -420,7 +420,7 @@ void unison_numeric_gather(uint8_t *d, int64_t doff, const uint8_t *s, int64_t s
 #define SCATTER_KERNEL(name, T, expr) \
   __attribute__((aligned(64))) void unison_numeric_scatter_##name(uint8_t *d, int64_t doff, const uint8_t *s, int64_t soff, \
                                      const uint8_t *ix, int64_t ioff, int64_t n) { \
-    T *o = (T *)(d + 8) + doff; const T *ys = (const T *)(s + 8) + soff; \
+    T *o = (T *)arr_bytes(d) + doff; const T *ys = (const T *)arr_bytes(s) + soff; \
     const uint64_t *js = u64s(ix, ioff); \
     for (int64_t i = 0; i < n; i++) { T x = o[js[i]], y = ys[i]; (void)x; o[js[i]] = (expr); } \
   }

@@ -6080,10 +6080,11 @@ byteArray fe slow ka kind = do
   pure (Pair arr size)
 
 -- | A packed numeric array (Unison.Runtime.PrimArray): the address of its
--- byte array and its header word (the kind in the low two bits, the width
--- an element is stored in in the next two, the length above), or @slow@ if
--- the value is not one: a mutable one, or an immutable one (@imm@), which
--- has the same bytes.
+-- first element and its header word without the view bit (the kind in the
+-- low two bits, the width an element is stored in in the next two, the
+-- length above), or @slow@ if the value is not one: a mutable one, or an
+-- immutable one (@imm@), which has the same bytes. A view's elements are
+-- at the address after its header word; anyone else's follow the header.
 primArray :: FnEnv -> Text -> Bool -> Int -> Gen (Pair Text Text)
 primArray fe slow imm ka = do
   let ls = envLayouts (feEnv fe)
@@ -6095,8 +6096,27 @@ primArray fe slow imm ka = do
   wrapped <- loadAt fo "wrap" "i64" (lHeaderBytes ls)
   w <- taggedObjectTag "parray" wrapped (if imm then lPrimArrayWrap ls else lMutablePrimArrayWrap ls) slow
   arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
-  h <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
-  pure (Pair arr h)
+  raw <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
+  own <- binop "add" arr (tshow (8 * (rBytesHeader rts + 1)))
+  isView <- fresh "pview"
+  emit (isView <> " = icmp slt i64 " <> raw <> ", 0")
+  -- (a view's address, on a branch of its own: an array that isn't a
+  -- view pays no load for it)
+  from <- curLabel
+  viewL <- freshLabel "pview.at"
+  joinL <- freshLabel "pview.done"
+  emit ("br i1 " <> isView <> ", label %" <> viewL <> ", label %" <> joinL <> unlikely)
+  startBlock viewL
+  atP <- fresh "pview.p"
+  emit (atP <> " = inttoptr i64 " <> own <> " to ptr")
+  addr <- fresh "pview.addr"
+  emit (addr <> " = load i64, ptr " <> atP <> ", align 8")
+  emit ("br label %" <> joinL)
+  startBlock joinL
+  base <- fresh "pbase"
+  emit (base <> " = phi i64 [ " <> own <> ", %" <> from <> " ], [ " <> addr <> ", %" <> viewL <> " ]")
+  h <- binop "and" raw "9223372036854775807"
+  pure (Pair base h)
 
 -- | Index @i@ is in range, else @slow@; the header's low four bits: the
 -- kind (3 for Bits) and, above it, the width (0 for 64 bits).
@@ -6136,10 +6156,7 @@ primNarrowSwitch tag wordsL bitsL other = do
 -- | A pointer to element @i@ of a packed array whose elements are stored
 -- in so many bits.
 primNarrowElem :: FnEnv -> Text -> Text -> Int -> Gen Text
-primNarrowElem fe arr i bits = do
-  let rts = envRts (feEnv fe)
-  -- the payload, then the header word, then the elements
-  base <- binop "add" arr (tshow (8 * (rBytesHeader rts + 1)))
+primNarrowElem _ base i bits = do
   baseP <- fresh "pnarrow.base"
   emit (baseP <> " = inttoptr i64 " <> base <> " to ptr")
   ep <- fresh "pnarrow.p"
@@ -6174,14 +6191,11 @@ boolClosure c = do
 
 -- | A pointer to element @i@ (a word) of a packed numeric array.
 primElem :: FnEnv -> Text -> Text -> Gen Text
-primElem fe arr i = do
-  let rts = envRts (feEnv fe)
+primElem _ base i = do
   arrP <- fresh "parr.p"
-  emit (arrP <> " = inttoptr i64 " <> arr <> " to ptr")
-  -- the payload, then the header word, then the elements
-  off <- binop "add" i (tshow (rBytesHeader rts + 1))
+  emit (arrP <> " = inttoptr i64 " <> base <> " to ptr")
   ep <- fresh "pelem.p"
-  emit (ep <> " = getelementptr i64, ptr " <> arrP <> ", i64 " <> off)
+  emit (ep <> " = getelementptr i64, ptr " <> arrP <> ", i64 " <> i)
   pure ep
 
 -- | A pointer to byte @i@ of the array, once @width@ bytes from there are

@@ -24,6 +24,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "array.h"
+
+// The bytes of the elements of the array whose byte array starts at arr
+// (arr_data, array.h).
+static inline uint8_t *arr_bytes(const uint8_t *arr) { return (uint8_t *)arr_data((const uint64_t *)arr); }
+
 typedef double v8 __attribute__((vector_size(64))); // 8 lanes of double
 
 // shuffle two v8 by 8 indices into their concatenation (0 to 15): clang's
@@ -39,10 +45,10 @@ typedef int64_t v8i __attribute__((vector_size(64)));
 // Scalar helpers, shared by every copy (inlined into each).
 
 // the first element of an array's data
-static inline const double *f64s(const uint8_t *arr, int64_t off) { return (const double *)(arr + 8) + off; }
-static inline double *f64sw(uint8_t *arr, int64_t off) { return (double *)(arr + 8) + off; }
-static inline const uint64_t *u64s(const uint8_t *arr, int64_t off) { return (const uint64_t *)(arr + 8) + off; }
-static inline uint64_t *u64sw(uint8_t *arr, int64_t off) { return (uint64_t *)(arr + 8) + off; }
+static inline const double *f64s(const uint8_t *arr, int64_t off) { return (const double *)arr_bytes(arr) + off; }
+static inline double *f64sw(uint8_t *arr, int64_t off) { return (double *)arr_bytes(arr) + off; }
+static inline const uint64_t *u64s(const uint8_t *arr, int64_t off) { return (const uint64_t *)arr_bytes(arr) + off; }
+static inline uint64_t *u64sw(uint8_t *arr, int64_t off) { return (uint64_t *)arr_bytes(arr) + off; }
 
 static inline double asd(uint64_t w) { double d; memcpy(&d, &w, 8); return d; }
 static inline uint64_t asw(double d) { uint64_t w; memcpy(&w, &d, 8); return w; }
