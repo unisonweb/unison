@@ -23,6 +23,12 @@ A few definitions the base library would normally provide, and a way to catch a 
 ``` unison :hide
 use Nat + - == <
 
+-- derived, as base would define it: a run's value, raising where there is none
+Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run l = match Loop.runOptional l with
+  Some r -> r
+  None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
+
 (Nat.-) : Nat -> Nat -> Nat
 (Nat.-) a b = Nat.drop a b
 

@@ -827,12 +827,8 @@ In the same space the three agree, and that is the case the runtime makes fast: 
 the subgraphs that compute the lengths first (their shapes and arguments), and compares the
 lengths themselves, during the loop, only where those differ. Where they turn out to differ,
 the two sides no longer share one flat position in a nested space: each side reads at its
-own offset in each segment, as a gather does, which is slower and needed only there.
-
-> **The runtime doesn't do this yet** (2026-12-06): combining loops whose shapes differ raises
-> `different spaces`, as it did before this was decided, and there is no `alignWith` or
-> `zipExactWith`. `orElse` is still the runtime's own builtin. See
-> [loops-plan.md](numerics/loops-plan.md), Decisions.
+own offset in each segment, as a gather does, which is slower and needed only there. (As
+built, that case is the generic path's; [loops-plan.md](numerics/loops-plan.md), Decisions.)
 
 ## The basis
 

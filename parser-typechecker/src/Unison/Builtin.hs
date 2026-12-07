@@ -940,8 +940,10 @@ builtinsSrc =
       (a --> b) --> loopt d a --> loopt d b,
     B "Loop.zipWith" . forall4 "d" "a" "b" "c" $ \d a b c ->
       (a --> b --> c) --> loopt d a --> loopt d b --> loopt d c,
-    B "Loop.orElse" . forall2 "d" "a" $ \d a ->
-      loopt d a --> loopt d a --> loopt d a,
+    B "Loop.alignWith" . forall4 "d" "a" "b" "c" $ \d a b c ->
+      (a --> c) --> (b --> c) --> (a --> b --> c) --> loopt d a --> loopt d b --> loopt d c,
+    B "Loop.zipExactWith" . forall4 "d" "a" "b" "c" $ \d a b c ->
+      (a --> b --> c) --> loopt d a --> loopt d b --> loopt d c,
     B "Loop.somes" . forall2 "d" "a" $ \d a ->
       loopt d (optionalt a) --> loopt d a,
     B "Loop.filter" . forall2 "d" "a" $ \d a ->
@@ -962,20 +964,21 @@ builtinsSrc =
       b --> (b --> a --> b) --> loopt (nestt d) a --> loopt d b,
     B "Loop.collectBoxed" . forall2 "d" "a" $ \d a ->
       loopt d a --> loopt scalart (iarrayt a),
-    B "Loop.run" . forall1 "r" $ \r ->
-      loopt scalart r --> Type.effect () [DD.exceptionType ()] r,
+    B "Loop.runOptional" . forall1 "r" $ \r ->
+      loopt scalart r --> Type.effect () [DD.exceptionType ()] (optionalt r),
     B "Loop.Sink.into" . forall3 "g" "d" "a" $ \g d a ->
       mprimarrayt g a --> nat --> loopt d a --> sinkt g nat,
     B "Loop.Sink.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
       (a --> b --> a) --> mprimarrayt g a --> loopt d nat --> loopt d b --> sinkt g unit,
     B "Loop.Sink.collect" . forall3 "g" "d" "a" $ \g d a ->
       (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt d a --> sinkt g (mprimarrayt g a),
-    B "Loop.Sink.value" . forall2 "g" "r" $ \g r -> loopt scalart r --> sinkt g r,
+    B "Loop.Sink.valueOptional" . forall2 "g" "r" $ \g r -> loopt scalart r --> sinkt g (optionalt r),
     B "Loop.Sink.pure" . forall2 "g" "r" $ \g r -> r --> sinkt g r,
+    -- (the functions run once, on the results: they may raise)
     B "Loop.Sink.map" . forall3 "g" "a" "b" $ \g a b ->
-      (a --> b) --> sinkt g a --> sinkt g b,
+      (a --> Type.effect1 () (DD.exceptionType ()) b) --> sinkt g a --> sinkt g b,
     B "Loop.Sink.map2" . forall4 "g" "a" "b" "c" $ \g a b c ->
-      (a --> b --> c) --> sinkt g a --> sinkt g b --> sinkt g c,
+      (a --> b --> Type.effect1 () (DD.exceptionType ()) c) --> sinkt g a --> sinkt g b --> sinkt g c,
     B "Loop.Sink.run" . forall2 "g" "r" $ \g r ->
       sinkt g r --> Type.effect () [g, DD.exceptionType ()] r,
     B "Scope.array" . forall2 "s" "a" $ \s a ->

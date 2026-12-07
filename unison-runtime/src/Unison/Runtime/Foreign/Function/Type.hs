@@ -562,7 +562,7 @@ data ForeignFunc
   | Loop_read
   | Loop_map
   | Loop_zipWith
-  | Loop_orElse
+  | Loop_alignWith
   | Loop_somes
   | Loop_filter
   | Loop_takeThrough
@@ -577,7 +577,7 @@ data ForeignFunc
   | Loop_Sink_into
   | Loop_Sink_scatterWith
   | Loop_Sink_collect
-  | Loop_Sink_value
+  | Loop_Sink_valueOptional
   | Loop_Sink_pure
   | Loop_Sink_map
   | Loop_Sink_map2
@@ -631,6 +631,7 @@ data ForeignFunc
   | MutablePrimitiveArray_Floats_IO_new32
   | MutablePrimitiveArray_IO_thaw
   | MutablePrimitiveArray_IO_unsafeThaw
+  | Loop_zipExactWith
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1103,7 +1104,7 @@ foreignFuncBuiltinName = \case
   Loop_read -> "Loop.read"
   Loop_map -> "Loop.map"
   Loop_zipWith -> "Loop.zipWith"
-  Loop_orElse -> "Loop.orElse"
+  Loop_alignWith -> "Loop.alignWith"
   Loop_somes -> "Loop.somes"
   Loop_filter -> "Loop.filter"
   Loop_takeThrough -> "Loop.takeThrough"
@@ -1118,7 +1119,7 @@ foreignFuncBuiltinName = \case
   Loop_Sink_into -> "Loop.Sink.into"
   Loop_Sink_scatterWith -> "Loop.Sink.scatterWith"
   Loop_Sink_collect -> "Loop.Sink.collect"
-  Loop_Sink_value -> "Loop.Sink.value"
+  Loop_Sink_valueOptional -> "Loop.Sink.valueOptional"
   Loop_Sink_pure -> "Loop.Sink.pure"
   Loop_Sink_map -> "Loop.Sink.map"
   Loop_Sink_map2 -> "Loop.Sink.map2"
@@ -1257,3 +1258,4 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_Floats_IO_new32 -> "MutablePrimitiveArray.Floats.IO.new32"
   MutablePrimitiveArray_IO_thaw -> "MutablePrimitiveArray.IO.thaw"
   MutablePrimitiveArray_IO_unsafeThaw -> "MutablePrimitiveArray.IO.unsafeThaw"
+  Loop_zipExactWith -> "Loop.zipExactWith"

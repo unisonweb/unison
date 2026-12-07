@@ -116,15 +116,20 @@ ifTrue b t f = do
 
 numericBuiltins :: [(Text, SuperNormal Reference Symbol)]
 numericBuiltins =
-  [ ("Loop.run", loopRunE),
+  [ ("Loop.runOptional", loopRunOptionalE),
     ("Loop.Sink.run", loopRunE),
     ("Loop.internal.drive", loopDrive)
   ]
 
--- Loop.run l: the generic path (Unison.Runtime.Loop) runs the graph in
+-- Loop.Sink.run l: the generic path (Unison.Runtime.Loop) runs the graph in
 -- Haskell, and stops each time it needs a function applied; this code
 -- applies it and resumes the run with the result.
-loopRunE, loopDrive :: SuperNormal Reference Symbol
+loopRunE, loopRunOptionalE, loopDrive :: SuperNormal Reference Symbol
+-- Loop.runOptional l: the run of the sink valueOptional l, whose result is
+-- the scalar's slot as an Optional
+loopRunOptionalE = lam 1 \[l] -> do
+  s <- fop Loop_Sink_valueOptional [l]
+  tailB "Loop.Sink.run" [s]
 loopRunE = lam 1 \[l] -> do
   -- the commonest graphs are done in this one call
   -- (Unison.Runtime.Loop.wholeDone); the rest start a run and step it

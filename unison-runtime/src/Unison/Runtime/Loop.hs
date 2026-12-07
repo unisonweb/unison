@@ -25,11 +25,11 @@ module Unison.Runtime.Loop
   )
 where
 
-import Control.Applicative ((<|>))
 import Control.Exception (Exception, throwIO, try)
 import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM, zipWithM_)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Cont (ContT (..))
+import Data.Functor ((<&>))
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
@@ -154,6 +154,11 @@ start root
 -- first: the result, without the run's bookkeeping. Nothing if the graph
 -- isn't that, or the program was abandoned (nothing has been written).
 whole :: Node Val -> IO (Maybe (Step Val))
+-- (a scalar as an Optional: the scalar's run, a gap giving None)
+whole (Node _ (Optionally n)) =
+  IR.walkWhole n <&> \case
+    Just (Values.RScalar v) -> Just (Done (optionalVal v))
+    _ -> Nothing
 whole root =
   IR.walkWhole root >>= \case
     Nothing -> pure Nothing
@@ -235,6 +240,9 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       CollectBoxed _ -> False
       Broadcast _ c -> has m c
       Spread _ t -> has m t
+      -- (of one with no last slot and one with a length: a parent gap,
+      -- since the lengths differ, so over no space; 'evalOp' gives it)
+      ZipExact _ a b -> has m a && has m b
       op -> any (has m) (children op)
     has m n = IS.member (key n) m
 
@@ -254,6 +262,9 @@ endlessly run nd = case nodeOp nd of
   op
     | not (any over (children op)) -> pure False
     | over nd -> pure False
+  -- (of one with no last slot and one with a length: 'evalOp' gives its
+  -- parent gap)
+  ZipExact {} -> pure False
   Expand _ -> failWith "Loop.expand: a space under the slots of Loop.nats"
   Write {} -> failWith "Loop.Sink.into: a loop with no last slot has no number of slots"
   op | not (result op) -> failWith (Util.Text.pack (opName op) <> ": of a loop with no last slot")
@@ -265,16 +276,34 @@ endlessly run nd = case nodeOp nd of
       failWith (Util.Text.pack (opName (nodeOp nd)) <> ": of a loop with no last slot that no Loop.takeThrough ends")
     let pending = [c | c <- nodes run, key c /= key nd, IM.notMember (key c) done, result (nodeOp c), any over (children (nodeOp c)), cut c]
         -- (one whose scalars are computed, or need no result over the space)
-        free c = all (\i -> IM.member (key i) done || not (any over (graph i))) (snd (upstream [c]))
+        free c = all (\i -> IM.member (key i) done || not (any over (graph i))) (let (_, ss, _) = upstream [c] in ss)
         results = nd : filter free pending
-        (_, scalars) = upstream results
+        (_, scalars, withLength) = upstream results
     given <- IM.fromList <$> forM scalars \i -> (key i,) . scalarOf <$> eval run i
+    -- the root loops with a length combined with these: whole
+    bounded <- IM.fromList <$> forM withLength \i -> (key i,) <$> eval run i
+    let -- whether a loop over the space has a gap for the root's one parent
+        -- slot (no segment): from a loop with a length that has one, as
+        -- the two line up
+        rootGap x
+          | not (over x) = case IM.lookup (key x) bounded of
+              Just sl -> case shape sl of
+                [lvl] -> maybe True (const False) (join (lvl V.!? 0))
+                _ -> False
+              Nothing -> False
+          | otherwise = case nodeOp x of
+              ZipWith _ a b -> rootGap a || rootGap b
+              ZipExact _ a b -> rootGap a || rootGap b
+              AlignWith _ _ _ a b -> rootGap a && rootGap b
+              Broadcast _ c -> rootGap c
+              Spread _ t -> rootGap t
+              op -> any rootGap (children op)
     carried <- io (newIORef IM.empty)
     let go :: Int -> IM.IntMap [Maybe Val] -> IM.IntMap Int -> M (IM.IntMap [Maybe Val], IM.IntMap Int)
         go j kept ends = do
           -- a slot: only what a result that hasn't ended reads of it
           seen <- io (newIORef IM.empty)
-          let need = slot (endless run) given j seen carried
+          let need = slot (endless run) bounded given j seen carried
               -- whether a result's loop has ended by the slot
               endedBy c = case nodeOp c of
                 -- (a pair where both hold one)
@@ -295,7 +324,10 @@ endlessly run nd = case nodeOp nd of
       let n = ends IM.! key c
           mine = filter over (children (nodeOp c))
       forM_ mine \x ->
-        io (modifyIORef' (memo run) (IM.insert (key x) (Slots [V.singleton (Just n)] (V.fromList (take n (reverse (IM.findWithDefault [] (key x) kept)))))))
+        io . modifyIORef' (memo run) . IM.insert (key x) $
+          if rootGap x
+            then Slots [V.singleton Nothing] V.empty
+            else Slots [V.singleton (Just n)] (V.fromList (take n (reverse (IM.findWithDefault [] (key x) kept))))
       s <- evalOp run (nodeOp c)
       io (modifyIORef' (memo run) (\m -> IM.insert (key c) s (foldr (IM.delete . key) m mine)))
     pure True
@@ -313,26 +345,30 @@ endlessly run nd = case nodeOp nd of
       Scatter _ _ i v -> ends i || ends v
       op -> all ends (filter over (children op))
     ends n = case nodeOp n of
+      -- (a loop with a length)
+      _ | not (over n) -> True
       TakeThrough {} -> True
       Naturals -> False
       Index _ -> False
       ZipWith _ a b -> ends a || ends b
-      OrElse a b -> ends a && ends b
+      ZipExact _ a b -> ends a || ends b
+      AlignWith _ _ _ a b -> ends a && ends b
       Broadcast _ c -> ends c
       Spread _ t -> ends t
       op -> any ends (filter over (children op))
     -- the nodes over the space that some results read, children first,
-    -- and the scalars those read
+    -- the scalars those read, and the root loops with a length they are
+    -- combined with
     upstream cs =
-      let visit (seen, ls, ss) n
-            | IS.member (key n) seen = (seen, ls, ss)
+      let visit (seen, ls, ss, bs) n
+            | IS.member (key n) seen = (seen, ls, ss, bs)
             | over n =
-                let (seen', ls', ss') = foldl visit (IS.insert (key n) seen, ls, ss) (children (nodeOp n))
-                 in (seen', n : ls', ss')
-            | depths run IM.! key n == 0 = (IS.insert (key n) seen, ls, n : ss)
-            | otherwise = (seen, ls, ss)
-          (_, ls0, ss0) = foldl visit (IS.empty, [], []) (concatMap (filter over . children . nodeOp) cs)
-       in (reverse ls0, reverse ss0)
+                let (seen', ls', ss', bs') = foldl visit (IS.insert (key n) seen, ls, ss, bs) (children (nodeOp n))
+                 in (seen', n : ls', ss', bs')
+            | depths run IM.! key n == 0 = (IS.insert (key n) seen, ls, n : ss, bs)
+            | otherwise = (IS.insert (key n) seen, ls, ss, n : bs)
+          (_, ls0, ss0, bs0) = foldl visit (IS.empty, [], [], []) (concatMap (filter over . children . nodeOp) cs)
+       in (reverse ls0, reverse ss0, reverse bs0)
 
 -- | What a node keeps from one slot of a segment to the next.
 data Carried
@@ -350,8 +386,8 @@ data Carried
 -- a @takeThrough@ that a slot has passed) isn't run. Given the nodes over
 -- the space, the scalars' values, the slot's values so far and what the
 -- nodes carry from slot to slot.
-slot :: IS.IntSet -> IM.IntMap (Maybe Val) -> Int -> IORef (IM.IntMap (Maybe Val, Bool)) -> IORef (IM.IntMap Carried) -> Node Val -> M (Maybe Val, Bool)
-slot over given j seen carrying nd =
+slot :: IS.IntSet -> IM.IntMap Slots -> IM.IntMap (Maybe Val) -> Int -> IORef (IM.IntMap (Maybe Val, Bool)) -> IORef (IM.IntMap Carried) -> Node Val -> M (Maybe Val, Bool)
+slot over bounded given j seen carrying nd =
   io (IM.lookup k <$> readIORef seen) >>= \case
     Just r -> pure r
     Nothing -> do
@@ -363,11 +399,15 @@ slot over given j seen carrying nd =
   where
     k = key nd
     number = Just (NatVal (fromIntegral j))
-    -- (a loop of a length, with one of none: not one space)
     at :: Text -> Node Val -> M (Maybe Val, Bool)
     at name x
-      | IS.member (key x) over = slot over given j seen carrying x
-      | otherwise = failWith (name <> ": different spaces")
+      | IS.member (key x) over = slot over bounded given j seen carrying x
+      -- a root loop with a length: its slot, and whether it has ended by
+      -- it (a parent gap: no slots)
+      | Just s <- IM.lookup (key x) bounded = pure case shape s of
+          [lvl] | Just (Just n) <- lvl V.!? 0 -> (if j < n then vals s V.! j else Nothing, j >= n)
+          _ -> (Nothing, True)
+      | otherwise = failWith (name <> ": not a loop of a root space")
     work :: IM.IntMap Carried -> M (Maybe Val, Bool, Maybe Carried)
     work carried = case nodeOp nd of
       Naturals -> pure (number, False, Nothing)
@@ -408,20 +448,21 @@ slot over given j seen carrying nd =
             (Just a, e) -> do
               hit <- apply p [a] >>= boolOf
               pure (Just a, e, if hit then Just Passed else Nothing)
-      ZipWith f a b ->
-        at "Loop.zipWith" a >>= \case
-          -- (the other isn't read again)
-          (_, True) -> pure (Nothing, True, Nothing)
-          (va, False) -> do
-            (vb, eb) <- at "Loop.zipWith" b
-            r <- case (va, vb) of
-              (Just x, Just y) -> Just <$> apply f [x, y]
-              _ -> pure Nothing
-            pure (r, eb, Nothing)
-      OrElse a b -> do
-        (va, ea) <- at "Loop.orElse" a
-        (vb, eb) <- at "Loop.orElse" b
-        pure (va <|> vb, ea && eb, Nothing)
+      ZipWith f a b -> zipSlot "Loop.zipWith" f a b
+      -- (both with no last slot: the lengths aren't compared)
+      ZipExact f a b -> zipSlot "Loop.zipExactWith" f a b
+      AlignWith l r f a b -> do
+        (va, ea) <- at "Loop.alignWith" a
+        (vb, eb) <- at "Loop.alignWith" b
+        -- (past one side's end, that side is a gap)
+        let va' = if ea then Nothing else va
+            vb' = if eb then Nothing else vb
+        v <- case (va', vb') of
+          (Just x, Just y) -> Just <$> apply f [x, y]
+          (Just x, Nothing) -> Just <$> apply l [x]
+          (Nothing, Just y) -> Just <$> apply r [y]
+          (Nothing, Nothing) -> pure Nothing
+        pure (v, ea && eb, Nothing)
       ScanLeft z f x -> do
         (v, e) <- at "Loop.scanLeft" x
         let acc = case IM.lookup k carried of
@@ -451,6 +492,16 @@ slot over given j seen carrying nd =
         (v, e) <- at "Loop.spread" t
         pure (join (IM.lookup (key s) given) <* v, e, Nothing)
       op -> failWith (Util.Text.pack (opName op) <> ": not of the slots of a loop with no last slot")
+    zipSlot name f a b =
+      at name a >>= \case
+        -- (the other isn't read again)
+        (_, True) -> pure (Nothing, True, Nothing)
+        (va, False) -> do
+          (vb, eb) <- at name b
+          r <- case (va, vb) of
+            (Just x, Just y) | not eb -> Just <$> apply f [x, y]
+            _ -> pure Nothing
+          pure (r, eb, Nothing)
 
 -- | The nodes reachable from the root, each once, children first.
 graph :: Node Val -> [Node Val]
@@ -509,7 +560,8 @@ runLoop run root = do
   sequence_ [w | (_, _, w) <- ws ++ ws']
   case V.toList (vals s) of
     [Just r] -> pure r
-    _ -> failWith "Loop.run: the result is a gap"
+    -- (a sink's result is never a gap: valueOptional makes a gap None)
+    _ -> failWith "Loop.Sink.run: the result is a gap"
 
 -- | Two writes to one array whose indices meet raise, before anything is
 -- written.
@@ -679,20 +731,26 @@ evalOp run = \case
     s <- eval run n
     vs <- forM (vals s) (traverse \x -> apply f [x])
     pure s {vals = vs}
-  ZipWith f a b -> do
+  ZipWith f a b -> zippedWith run Shorter f a b
+  ZipExact f a b
+    | IS.member (key a) (endless run) /= IS.member (key b) (endless run) ->
+        -- (a root whose one parent slot is a gap: one side has a length,
+        -- the other none)
+        pure (Slots [V.singleton Nothing] V.empty)
+    | otherwise -> zippedWith run Exact f a b
+  AlignWith l r f a b -> do
     s <- eval run a
     t <- eval run b
-    sameShape "Loop.zipWith: different spaces" s t
-    vs <- V.zipWithM both (vals s) (vals t)
-    pure s {vals = vs}
-    where
-      both (Just x) (Just y) = Just <$> apply f [x, y]
-      both _ _ = pure Nothing
-  OrElse a b -> do
-    s <- eval run a
-    t <- eval run b
-    sameShape "Loop.orElse: different spaces" s t
-    pure s {vals = V.zipWith (<|>) (vals s) (vals t)}
+    let (sh, ps) = pairsOf Longer s t
+    vs <- forM ps \case
+      (Just x, Just y) -> Just <$> apply f [x, y]
+      (Just x, Nothing) -> Just <$> apply l [x]
+      (Nothing, Just y) -> Just <$> apply r [y]
+      (Nothing, Nothing) -> pure Nothing
+    pure (Slots sh (V.fromList vs))
+  Optionally n -> do
+    s <- eval run n
+    pure (scalarSlots (Just (optionalVal (scalarOf s))))
   Somes n -> do
     s <- eval run n
     vs <- traverse (fmap join . traverse optionalOf) (vals s)
@@ -732,15 +790,22 @@ evalOp run = \case
       (_, out) <- foldM step (z, []) (V.toList seg)
       pure (V.fromList (reverse out))
     pure (withSegments s segs)
+  -- the parent's slots lined up with the child's parent space (the
+  -- child's shape less its last level) as zipWith lines up two loops,
+  -- each child segment taking its parent's slot
   Broadcast p c -> do
     a <- eval run p
     s <- eval run c
-    when (depth s == 0) $ failWith "Loop.broadcast: not a child of the first loop's space"
-    -- the child's parent space is the child's shape less its last level
-    unless (shape a == init (shape s) && V.length (vals a) == V.length (last (shape s))) $
-      failWith "Loop.broadcast: not a child of the first loop's space"
-    let segs = zipWith (\x -> fmap (fmap (\y -> x <* y))) (V.toList (vals a)) (segments s)
-    pure (withSegments s segs)
+    when (depth s /= depth a + 1) $ failWith "Loop.broadcast: not a child of the first loop's space"
+    let lastLevel = last (shape s)
+        starts = V.prescanl' (+) 0 (V.map (fromMaybe 0) lastLevel)
+        (sh, ps) = lineUp Shorter (shape a) (init (shape s))
+        segOf i = (\n -> V.slice (starts V.! i) n (vals s)) <$> (lastLevel V.! i)
+        rows = [(ia >>= (vals a V.!), ic >>= segOf) | (ia, ic) <- ps]
+    pure $
+      Slots
+        (sh ++ [V.fromList [V.length <$> seg | (_, seg) <- rows]])
+        (V.concat [fmap (x <*) seg | (x, Just seg) <- rows])
   Spread v t -> do
     x <- scalarOf <$> eval run v
     s <- eval run t
@@ -777,10 +842,10 @@ evalOp run = \case
         name = "Loop.Sink.scatterWith"
     is <- eval run ix
     s <- eval run vs
-    sameShape (name <> ": different spaces") is s
     size <- io (P.size dst)
+    -- (the indices and the values lined up as zipWith lines them up)
     pairs <-
-      fmap catMaybes . forM (zip (V.toList (vals is)) (V.toList (vals s))) $ \case
+      fmap catMaybes . forM (snd (pairsOf Shorter is s)) $ \case
         (Just i, Just x) -> do
           j <- natOf i
           pure (Just (j, x))
@@ -808,6 +873,17 @@ evalOp run = \case
     let arr :: PA.Array Val = PA.arrayFromList (catMaybes (V.toList (vals s)))
     pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
 
+-- | Two loops, where both have values.
+zippedWith :: Run -> LineUp -> Val -> Node Val -> Node Val -> M Slots
+zippedWith run how f a b = do
+  s <- eval run a
+  t <- eval run b
+  let (sh, ps) = pairsOf how s t
+  vs <- forM ps \case
+    (Just x, Just y) -> Just <$> apply f [x, y]
+    _ -> pure Nothing
+  pure (Slots sh (V.fromList vs))
+
 addWrite :: Run -> MPrimArr -> IS.IntSet -> M () -> M ()
 addWrite run dst is w = io (modifyIORef' (writes run) ((dst, is, w) :))
 
@@ -817,10 +893,63 @@ scalarOf s = case V.toList (vals s) of
   [x] | null (shape s) -> x
   _ -> Nothing
 
--- | Spaces are the same when their segment sizes are, level by level.
-sameShape :: Text -> Slots -> Slots -> M ()
-sameShape msg s t =
-  unless (shape s == shape t && V.length (vals s) == V.length (vals t)) $ failWith msg
+-- | How two loops' slots line up, where two segments under one parent
+-- slot have different lengths (docs/design/numeric-loops.md, Combining
+-- spaces): the shorter ('Loop.zipWith'), the longer ('Loop.alignWith'),
+-- or neither, leaving a parent gap ('Loop.zipExactWith'). Loops in the same
+-- space line up the same way each time.
+data LineUp = Shorter | Longer | Exact
+
+-- | Two spaces of one depth lined up, level by level from the scalar's
+-- one slot: the result's shape, and for each slot of its deepest level
+-- the slot of each side there (Nothing past that side's end, or under its
+-- parent gap).
+lineUp :: LineUp -> [V.Vector (Maybe Int)] -> [V.Vector (Maybe Int)] -> ([V.Vector (Maybe Int)], [(Maybe Int, Maybe Int)])
+lineUp how ss0 ts0
+  | ss0 == ts0 = (ss0, [(Just i, Just i) | i <- [0 .. width ss0 - 1]])
+  | otherwise = go [(Just 0, Just 0)] ss0 ts0
+  where
+    -- (the slots of the deepest level)
+    width = \case
+      [] -> 1
+      sh -> sum (map (fromMaybe 0) (V.toList (last sh)))
+    go ps (s : ss) (t : ts) =
+      let starts v = V.prescanl' (+) 0 (V.map (fromMaybe 0) v)
+          (os, ot) = (starts s, starts t)
+          -- (where a parent's segment starts, and its length)
+          seg v o mi = mi >>= \i -> (o V.! i,) <$> (v V.! i)
+          from a n = [Just (a + i) | i <- [0 .. n - 1]]
+          one (ms, mt) = case (seg s os ms, seg t ot mt) of
+            (Just (a, n), Just (b, m)) -> case how of
+              Shorter -> let k = min n m in (Just k, zip (from a k) (from b k))
+              Exact
+                | n == m -> (Just n, zip (from a n) (from b n))
+                | otherwise -> (Nothing, [])
+              Longer ->
+                let k = max n m
+                    side c l i = if i < l then Just (c + i) else Nothing
+                 in (Just k, [(side a n i, side b m i) | i <- [0 .. k - 1]])
+            (Just (a, n), Nothing) | Longer <- how -> (Just n, [(x, Nothing) | x <- from a n])
+            (Nothing, Just (b, m)) | Longer <- how -> (Just m, [(Nothing, y) | y <- from b m])
+            _ -> (Nothing, [])
+          rs = map one ps
+          (sh, deepest) = go (concatMap snd rs) ss ts
+       in (V.fromList (map fst rs) : sh, deepest)
+    go ps _ _ = ([], ps)
+
+-- | Two loops' slots lined up: the result's shape, and each slot's pair of
+-- values.
+pairsOf :: LineUp -> Slots -> Slots -> ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)])
+pairsOf how s t = (sh, [(at s a, at t b) | (a, b) <- ps])
+  where
+    (sh, ps) = lineUp how (shape s) (shape t)
+    at x = (>>= (vals x V.!))
+
+-- | An Optional, as a value.
+optionalVal :: Maybe Val -> Val
+optionalVal = \case
+  Nothing -> BoxedVal (F.Enum TT.noneTag)
+  Just v -> BoxedVal (F.Data1 TT.someTag v)
 
 natOf :: Val -> M Int
 natOf = \case

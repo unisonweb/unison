@@ -1405,9 +1405,12 @@ foreignCallHelper = \case
   Loop_zipWith -> mkForeignVals \case
     [f, a, b] -> loopNode =<< (G.ZipWith f <$> dv a <*> dv b)
     vs -> loopArity "zipWith" vs
-  Loop_orElse -> mkForeignVals \case
-    [a, b] -> loopNode =<< (G.OrElse <$> dv a <*> dv b)
-    vs -> loopArity "orElse" vs
+  Loop_alignWith -> mkForeignVals \case
+    [l, r, f, a, b] -> loopNode =<< (G.AlignWith l r f <$> dv a <*> dv b)
+    vs -> loopArity "alignWith" vs
+  Loop_zipExactWith -> mkForeignVals \case
+    [f, a, b] -> loopNode =<< (G.ZipExact f <$> dv a <*> dv b)
+    vs -> loopArity "zipExactWith" vs
   Loop_somes -> mkForeignVals \case
     [a] -> loopNode =<< (G.Somes <$> dv a)
     vs -> loopArity "somes" vs
@@ -1452,9 +1455,10 @@ foreignCallHelper = \case
   Loop_Sink_collect -> mkForeignVals \case
     [new, n] -> loopNode . G.Collect new =<< dv n
     vs -> loopArity "Sink.collect" vs
-  Loop_Sink_value -> mkForeignVals \case
-    [n] -> pure (Right n)
-    vs -> loopArity "Sink.value" vs
+  -- (the scalar's slot as an Optional: None for a gap)
+  Loop_Sink_valueOptional -> mkForeignVals \case
+    [n] -> loopNode . G.Optionally =<< dv n
+    vs -> loopArity "Sink.valueOptional" vs
   Loop_Sink_pure -> mkForeignVals \case
     [x] -> loopNode (G.Scalar x)
     vs -> loopArity "Sink.pure" vs

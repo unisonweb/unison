@@ -42,9 +42,16 @@ data Op v
     -- elements are less than it, by a binary search
     Search MPrimArr (Node v)
   | Map v (Node v)
-  | ZipWith v (Node v) (Node v)
-  | -- | the first's slot where it holds a value, else the second's
-    OrElse (Node v) (Node v)
+  | -- | where both have values: at each level the shorter of two segments
+    ZipWith v (Node v) (Node v)
+  | -- | where either has values: at each level the longer of two segments.
+    -- The functions for a value on the left only, on the right only, and
+    -- on both
+    AlignWith v v v (Node v) (Node v)
+  | -- | as 'ZipWith', with a parent gap where two segments' lengths differ
+    ZipExact v (Node v) (Node v)
+  | -- | the scalar's slot as an @Optional@: @None@ for a gap
+    Optionally (Node v)
   | -- | a slot holding @Some x@ holds @x@; one holding @None@ is a gap
     Somes (Node v)
   | Filter v (Node v)
@@ -78,7 +85,9 @@ children = \case
   Search _ n -> [n]
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
-  OrElse a b -> [a, b]
+  AlignWith _ _ _ a b -> [a, b]
+  ZipExact _ a b -> [a, b]
+  Optionally n -> [n]
   Somes n -> [n]
   Filter _ n -> [n]
   TakeThrough _ n -> [n]
@@ -103,7 +112,9 @@ opName = \case
   Search _ _ -> "Loop.searchSorted"
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"
-  OrElse _ _ -> "Loop.orElse"
+  AlignWith {} -> "Loop.alignWith"
+  ZipExact {} -> "Loop.zipExactWith"
+  Optionally _ -> "Loop.Sink.valueOptional"
   Somes _ -> "Loop.somes"
   Filter _ _ -> "Loop.filter"
   TakeThrough _ _ -> "Loop.takeThrough"

@@ -290,7 +290,10 @@ surveyIn pcap kcap scalarOf sinks = do
         Spread _ _ -> plain 11
         Reduce z f _ -> plain 12 <* (value z >> fn f)
         Fold z f _ -> plain 13 <* (value z >> fn f)
-        OrElse _ _ -> plain 14
+        -- (its three functions' numbers in order: left, right, both)
+        AlignWith l r f _ _ -> plain 14 <* (fn l >> fn r >> fn f)
+        ZipExact f _ _ -> plain 23 <* fn f
+        Optionally _ -> plain 24
         Somes _ -> plain 15
         Write dst off _ -> do
           kind <- P.tag dst

@@ -1397,7 +1397,7 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_read
   declareForeign Untracked 2 Loop_map
   declareForeign Untracked 3 Loop_zipWith
-  declareForeign Untracked 2 Loop_orElse
+  declareForeign Untracked 5 Loop_alignWith
   declareForeign Untracked 1 Loop_somes
   declareForeign Untracked 2 Loop_filter
   declareForeign Untracked 2 Loop_takeThrough
@@ -1412,7 +1412,7 @@ declareForeigns = do
   declareForeign Untracked 3 Loop_Sink_into
   declareForeign Untracked 4 Loop_Sink_scatterWith
   declareForeign Untracked 2 Loop_Sink_collect
-  declareForeign Untracked 1 Loop_Sink_value
+  declareForeign Untracked 1 Loop_Sink_valueOptional
   declareForeign Untracked 1 Loop_Sink_pure
   declareForeign Untracked 2 Loop_Sink_map
   declareForeign Untracked 3 Loop_Sink_map2
@@ -1755,6 +1755,7 @@ declareForeigns = do
   declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new32
   declareForeign Tracked 1 MutablePrimitiveArray_IO_thaw
   declareForeign Tracked 1 MutablePrimitiveArray_IO_unsafeThaw
+  declareForeign Untracked 3 Loop_zipExactWith
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

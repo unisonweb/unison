@@ -26,6 +26,7 @@ import Data.IntMap.Strict qualified as IM
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
@@ -124,6 +125,8 @@ data Env = Env
     eFresh :: IORef Word64,
     eBlockIds :: IORef Int,
     eMemo :: IORef (Map.Map (Int, Int) L),
+    -- | the nodes being lowered, each with its block
+    eLowering :: IORef (Set.Set (Int, Int)),
     eInputs :: IORef [(V, InputTy)],
     eTop :: BlockB
   }
@@ -264,7 +267,9 @@ spaces env sinks = mapM_ visit sinks
       G.Scan _ _ x -> set nd =<< sp x
       G.ScanLeft _ _ x -> set nd =<< sp x
       ZipWith _ a b -> both a b >>= set nd
-      OrElse a b -> both a b >>= set nd
+      ZipExact _ a b -> both a b >>= set nd
+      AlignWith _ _ _ a b -> both a b >>= set nd
+      Optionally _ -> set nd 0
       Broadcast p c -> do
         ps <- sp p
         cs <- sp c
@@ -382,9 +387,16 @@ lowerIn env nd b =
   Map.lookup (key nd, bId b) <$> readIORef (eMemo env) >>= \case
     Just l -> pure l
     Nothing -> do
+      -- a node that needs itself: a space whose lengths are computed from
+      -- a reduction over it (two expands zipped, one of the other's sums),
+      -- which no loop can run; the generic path computes it in order
+      busy <- Set.member (key nd, bId b) <$> readIORef (eLowering env)
+      when busy refuse
+      modifyIORef' (eLowering env) (Set.insert (key nd, bId b))
       l <- case eScalar env nd of
         Just v -> scalar v
         Nothing -> lowerNode env nd b
+      modifyIORef' (eLowering env) (Set.delete (key nd, bId b))
       modifyIORef' (eMemo env) (Map.insert (key nd, bId b) l)
       pure l
   where
@@ -433,13 +445,11 @@ lowerNode env nd b = case nodeOp nd of
     l <- here x
     (sh, ws) <- planned f [l] (lRound l)
     pure (L ws (lPresent l) sh (lRound l))
-  ZipWith f x y -> do
-    lx <- here x
-    ly <- here y
-    let r = max (lRound lx) (lRound ly)
-    (sh, ws) <- planned f [lx, ly] r
-    p <- andIn env b r (lPresent lx) (lPresent ly)
-    pure (L ws p sh r)
+  ZipWith f x y -> zipped f x y
+  -- (in one space, which the space's 'Check' has said: a zipWith; where
+  -- the lengths differ the program is abandoned, and the generic path
+  -- leaves the parent gaps)
+  ZipExact f x y -> zipped f x y
   Filter f x -> do
     l <- here x
     keep <- test f l (lRound l)
@@ -461,15 +471,30 @@ lowerNode env nd b = case nodeOp nd of
     kept <- andIn env b r (lPresent l) first
     emit b r (Cut (Var c) kept) []
     pure l {lPresent = kept}
-  OrElse x y -> do
+  -- in one space (the space's 'Check' has said so): each of the three
+  -- functions on every slot, and the one for what is present selected.
+  -- (A function that fails on a slot it isn't selected for abandons the
+  -- program, and the generic path, which doesn't apply it there, runs.)
+  AlignWith fl fr fb x y -> do
     lx <- here x
     ly <- here y
     let r = max (lRound lx) (lRound ly)
-    unless (eraseV (lShape lx) == eraseV (lShape ly)) refuse
-    sh <- maybe refuse pure (joinV (lShape lx) (lShape ly))
-    ws <- case lPresent lx of
-      LitB True -> pure (lWords lx)
-      px -> forM (zip (lWords lx) (lWords ly)) \(u, v) -> letIn env b r TWord (Select px u v)
+    (shL, wl, nl) <- plannedAt 0 fl [lx] r
+    (shR, wr, nr) <- plannedAt nl fr [ly] r
+    (shB, wb, _) <- plannedAt (nl + nr) fb [lx, ly] r
+    -- (an empty result says nothing of how many numbers it captured)
+    when (null wl || null wr) refuse
+    unless (eraseV shL == eraseV shR && eraseV shL == eraseV shB) refuse
+    sh <- maybe refuse pure (joinV shL shR >>= joinV shB)
+    ws <- forM (zip3 wl wr wb) \(u, v, w) -> do
+      -- both where the right is present, else the left
+      inner <- case lPresent ly of
+        LitB True -> pure w
+        py -> letIn env b r TWord (Select py w u)
+      -- that where the left is present, else the right
+      case lPresent lx of
+        LitB True -> pure inner
+        px -> letIn env b r TWord (Select px inner v)
     p <- case (lPresent lx, lPresent ly) of
       (LitB True, _) -> pure (LitB True)
       (_, LitB True) -> pure (LitB True)
@@ -527,16 +552,27 @@ lowerNode env nd b = case nodeOp nd of
     one l = case lWords l of
       [w] -> pure w
       _ -> refuse
+    zipped f x y = do
+      lx <- here x
+      ly <- here y
+      let r = max (lRound lx) (lRound ly)
+      (sh, ws) <- planned f [lx, ly] r
+      p <- andIn env b r (lPresent lx) (lPresent ly)
+      pure (L ws p sh r)
     -- a function of the nodes' values: an atom for each word of its
     -- result
-    planned f0 ls r = do
+    planned f0 ls r = (\(sh, ws, _) -> (sh, ws)) <$> plannedAt 0 f0 ls r
+    -- the same, for a function whose captured numbers are the node's
+    -- parameters after so many others (a node of several functions), and
+    -- how many it captured
+    plannedAt skip f0 ls r = do
       f <- normal f0
       (sh, lams) <- maybe refuse pure =<< lambdaTypedR (map lShape ls) f
       let args = concatMap lWords ls
       unless (length lams == shapeWidth (eraseV sh)) refuse
       baked <- niBaked <$> info env nd
       ws <- forM lams \lam -> do
-        caps <- capsOf 0 lam
+        caps <- capsOf skip lam
         case lamPassthrough lam of
           Just j | j < length args -> pure (args !! j)
           -- a function that gives a number whatever its arguments: the
@@ -550,7 +586,7 @@ lowerNode env nd b = case nodeOp nd of
                 bit <- letIn env b r TBool (Apply lam (caps ++ args))
                 letIn env b r TWord (ToWord bit)
             | otherwise -> letIn env b r TWord (Apply lam (caps ++ args))
-      pure (sh, ws)
+      pure (sh, ws, case lams of lam : _ -> length (lamCaps lam); [] -> 0)
     -- the numbers a function captured: parameters, after so many others
     -- of the node
     capsOf skip lam = do
@@ -636,6 +672,7 @@ lower sv scalarOf sinks = do
       <*> newIORef 1
       <*> newIORef 1
       <*> newIORef Map.empty
+      <*> newIORef Set.empty
       <*> newIORef []
       <*> pure topB
   spaces env sinks

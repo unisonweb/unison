@@ -1702,7 +1702,7 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
 
 ## Decisions
 
-- **An empty result is `None`; `Exception` is for bugs** (2026-12-06; not yet built).
+- **An empty result is `None`; `Exception` is for bugs** (2026-12-06; built the same day).
   `Loop.run` raised when its result was a gap, which `zipExactWith`, a `filter` of a scalar
   or `somes` make on purpose. The builtin becomes `Loop.runOptional : Loop Scalar r
   ->{Exception} Optional r`, and `Loop.Sink.value` becomes `Loop.Sink.valueOptional : Loop
@@ -1715,13 +1715,13 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   specializer refuses `Sink.run` by name (`stateBuiltin`, since sinks write) and would then
   refuse every `run`.
 
-  **To build:** rename the builtins (`Loop_run` is `Loop.Sink.run`'s driver, `loopRunE`,
-  under a second name, which returns the slot as an `Optional` instead of failing);
-  `valueOptional`; `{Exception}` in `Sink.map`'s and `map2`'s types; `run` and `value`
-  defined in each transcript that uses them (and, later, base); the transcripts' expected
-  `the result is a gap` failures become `None`s.
+  **As built:** `valueOptional` is a node of the scalar space (`Optionally`) giving the
+  slot as an `Optional`, and `runOptional l` is `Sink.run (valueOptional l)` in intermediate
+  code, so it is the same driver. A run that is one result of the IR (`wholeDone`) takes an
+  `Optionally` at its root too, so the derived `run` costs no more than the builtin did.
+  `run` and `value` are defined in each transcript that uses them (base, later).
 
-- **Loops of different shapes combine; three ways to do it** (2026-12-06; not yet built).
+- **Loops of different shapes combine; three ways to do it** (2026-12-06; built the same day).
   Combining two loops whose shapes differ raised `different spaces`. The depth is in the
   type, so loops of different depths still can't be combined; but within a depth, a filter
   already drops the other side's values silently, and a zip with `Loop.nats` already takes
@@ -1735,14 +1735,26 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   nested space that costs computing them, a pass the runtime avoids by comparing the
   subgraphs, so the exact form is a builtin.
 
-  **To build:** each side's own offset per segment where the length subgraphs differ (the
-  generic path, the blocks in C and the fused loop); the union's reads past one side's end;
-  `alignWith` and `zipExactWith` as builtins, with planned lambdas for each function;
-  `orElse` as a definition; the `different spaces` failures removed from `Loop.hs` and the
-  tests in `numeric-loops.md` that expect them changed, and with them `Loop.broadcast: not a
-  child of the first loop's space`, since `broadcast` follows `zipWith`. Until then the reference, which
-  `numeric-loops.md` loads, is ahead of the runtime, and the random graphs compared with it
-  have matching shapes.
+  **As built:** the generic path lines two spaces up level by level (`lineUp` in
+  `Loop.hs`: the shorter, the longer or neither of two segments), for `zipWith`,
+  `alignWith`, `zipExactWith`, `scatterWith`'s indices and values, and `broadcast`. The IR
+  lowers all three in one space as before: a space's `Check` that the lengths are equal
+  fails where they differ, the program is abandoned, and the generic path runs, so loops of
+  different shapes are correct and slow, and loops of one shape lose nothing. `alignWith`
+  in the IR runs its three functions on every slot and selects; `orElse` is
+  `alignWith (x -> x) (y -> y) (x _ -> x)`, defined in the transcripts. Over `Loop.nats` a
+  loop with a length is read whole and combined slot by slot (`zipWith` ends where it
+  does); a `zipExactWith` of the two is a parent gap. `numeric-loops.md`'s random pipelines
+  now zip, merge and broadcast nodes of any shape, with `alignWith` and `zipExactWith`, and
+  agree with the reference (on 200 seeds once, 11 in the transcript). They found a node
+  that needs itself: two expands zipped, one of the other's sums, so the space's lengths
+  are computed from a reduction over it. Lowering went round it until the stack ran out;
+  `lowerIn` now refuses a node already being lowered in the block, and the generic path
+  computes it in order. (It could arise before too, where the lengths happened to match.)
+
+  **Left:** per-side offsets in the blocks in C and the fused loop, so loops of different
+  shapes run fast too. A root's lengths are known before the loop, so taking the shorter
+  of two roots is the first and simplest case.
 
 - **Loops are pure; writes are sinks** (2026-12-02; L9). `Loop` has no ability; reads are
   from immutable arrays (`unsafeFreeze` to read a mutable one); `Loop.Sink g r` holds

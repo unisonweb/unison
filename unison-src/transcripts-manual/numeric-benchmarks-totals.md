@@ -14,6 +14,19 @@ scratch/main> builtins.mergeio
 ```
 
 ``` unison :hide
+-- derived, as base would define it: a run's value, raising where there is none
+Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run l = match Loop.runOptional l with
+  Some r -> r
+  None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
+
+Loop.Sink.value : Loop Loop.Scalar r -> Loop.Sink g r
+Loop.Sink.value l =
+  present = cases
+    Some r -> r
+    None -> Exception.raise (Failure (typeLink Loop) "Loop.Sink.value: the result is empty" (Any ()))
+  Loop.Sink.map present (Loop.Sink.valueOptional l)
+
 (Nat.-) : Nat -> Nat -> Nat
 (Nat.-) a b = Nat.drop a b
 
