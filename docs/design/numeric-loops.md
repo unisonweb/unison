@@ -828,7 +828,9 @@ the subgraphs that compute the lengths first (their shapes and arguments), and c
 lengths themselves, during the loop, only where those differ. Where they turn out to differ,
 the two sides no longer share one flat position in a nested space: each side reads at its
 own offset in each segment, as a gather does, which is slower and needed only there. (As
-built, that case is the generic path's; [loops-plan.md](numerics/loops-plan.md), Decisions.)
+built, a combination of two spaces is a loop of its own, as long as the shorter or the
+longer segment, in which each side's nodes are worked out again; a mismatched `zipWith`
+runs at the speed of a matching one. [loops-plan.md](numerics/loops-plan.md), Decisions.)
 
 ## The basis
 

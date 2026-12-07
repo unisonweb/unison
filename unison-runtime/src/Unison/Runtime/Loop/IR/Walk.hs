@@ -25,17 +25,18 @@ import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (indexByteArray)
+import Data.Word (Word64)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
-import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, paramList, survey)
+import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
 import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
 import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimArray qualified as P
@@ -77,11 +78,73 @@ trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_
 -- loop's length), and where each result is.
 data Entry
   = Refuses
-  | Entry C.Compiled Program (Maybe (C.Compiled, [Atom V])) [SinkOut] [(V, [(Int, Int)], Int)]
+  | Entry C.Compiled Program (Maybe (C.Compiled, [Len])) [SinkOut] [(V, [(Int, Int)], Int)]
 
-kept :: IORef (IM.IntMap [(Key, Entry)])
+-- | A program's own block's variables that are one 'Let' each.
+topDefs :: Block -> Map.Map V (Exp V)
+topDefs = \case
+  Then' (Let _ e) [v] rest -> Map.insert v e (topDefs rest)
+  Then' _ _ rest -> topDefs rest
+  End' _ -> Map.empty
+
+-- | A word of a program's own block (a loop's length) as a function of
+-- the run's parameters: one of them, a number, or the shorter or longer
+-- of two lengths as lowering works them out. Worked out once for a
+-- program, so a run only reads its parameters.
+data Len
+  = LParam !Int
+  | LWord !Word64
+  | LLt Len Len
+  | LEq Len Len
+  | LAnd Len Len
+  | LOr Len Len
+  | LNot Len
+  | LSelect Len Len Len
+  | LAdd Len Len
+
+-- | Nothing for a word that is anything else.
+lenOf :: Map.Map V (Exp V) -> [V] -> Atom V -> Maybe Len
+lenOf defs params = go
+  where
+    places = Map.fromList (zip params [0 ..])
+    go = \case
+      Lit w -> Just (LWord w)
+      LitB b -> Just (LWord (if b then 1 else 0))
+      Var v -> case Map.lookup v places of
+        Just i -> Just (LParam i)
+        Nothing -> Map.lookup v defs >>= ex
+    ex = \case
+      Lt a b -> LLt <$> go a <*> go b
+      Eq a b -> LEq <$> go a <*> go b
+      And a b -> LAnd <$> go a <*> go b
+      Or a b -> LOr <$> go a <*> go b
+      Not a -> LNot <$> go a
+      Select c t f -> LSelect <$> go c <*> go t <*> go f
+      ToWord a -> go a
+      Add a b -> LAdd <$> go a <*> go b
+      _ -> Nothing
+
+lenIn :: Words -> Len -> Word64
+lenIn (Words pa at _) = go
+  where
+    bool b = if b then 1 else 0
+    go = \case
+      LParam i -> indexByteArray pa (at + i)
+      LWord w -> w
+      LLt a b -> bool (go a < go b)
+      LEq a b -> bool (go a == go b)
+      LAnd a b -> bool (go a /= 0 && go b /= 0)
+      LOr a b -> bool (go a /= 0 || go b /= 0)
+      LNot a -> bool (go a == 0)
+      LSelect c t f -> if go c /= 0 then go t else go f
+      LAdd a b -> go a + go b
+
+kept, keptAligned :: IORef (IM.IntMap [(Key, Entry)])
 kept = unsafePerformIO (newIORef IM.empty)
 {-# NOINLINE kept #-}
+-- (the programs whose alignWiths take loops of different shapes: 'lower')
+keptAligned = unsafePerformIO (newIORef IM.empty)
+{-# NOINLINE keptAligned #-}
 
 -- | The results (nodes of the scalar space), given the scalars the run
 -- has; Nothing if the graph under them doesn't lower or the program was
@@ -105,21 +168,32 @@ walkWhole root =
 
 walkWith :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
 walkWith whole scalarOf sinks =
-  try go >>= \case
+  try (go False) >>= \case
     Right rs -> pure (Just rs)
-    Left Refused -> do
+    -- an alignWith of loops of different shapes: the program that takes
+    -- them (the first, abandoned, has left no trace)
+    Left Refused | aligns -> either (\Refused -> refused) (pure . Just) =<< try (go True)
+    Left Refused -> refused
+  where
+    refused = do
       when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks)))
       pure Nothing
-  where
-    go = do
+    aligns = any (\nd -> case nodeOp nd of AlignWith {} -> True; _ -> False) (reach IM.empty sinks)
+    reach seen = \case
+      [] -> IM.elems seen
+      nd : rest
+        | IM.member (fromIntegral (nodeId nd)) seen -> reach seen rest
+        | otherwise -> reach (IM.insert (fromIntegral (nodeId nd)) nd seen) (children (nodeOp nd) ++ rest)
+    go aligned = do
+      let keptHere = if aligned then keptAligned else kept
       sv <- survey scalarOf sinks
       when (whole && not (sWhole sv && all (isResult sv) sinks)) refuse
       entry <-
-        (filter (keyIs sv . fst) . IM.findWithDefault [] (sHash sv) <$> readIORef kept) >>= \case
+        (filter (keyIs sv . fst) . IM.findWithDefault [] (sHash sv) <$> readIORef keptHere) >>= \case
           (_, e) : _ -> pure e
           [] -> do
-            e <- either (\Refused -> Refuses) id <$> try (build sv)
-            when (sKeep sv) (atomicModifyIORef' kept \m -> (IM.insertWith (++) (sHash sv) [(keyOf sv, e)] m, ()))
+            e <- either (\Refused -> Refuses) id <$> try (build aligned sv)
+            when (sKeep sv) (atomicModifyIORef' keptHere \m -> (IM.insertWith (++) (sHash sv) [(keyOf sv, e)] m, ()))
             pure e
       case entry of
         Refuses -> refuse
@@ -146,13 +220,9 @@ walkWith whole scalarOf sinks =
             Just (c, lens)
               | mode == ByC ->
                   C.begin c arrays params >>= \case
-                    Just rest -> do
-                      let n = \case
-                            Lit w -> w
-                            Var v -> fromMaybe 0 (lookup v (zip (wordVars prog) (paramList sv)))
-                            LitB _ -> 0
+                    Just rest ->
                       -- (the first write is the program's loop, with the others' stores)
-                      pure [RWrite (n len) (if i == (0 :: Int) then () <$ rest arrays else pure ()) | (i, len) <- zip [0 ..] lens]
+                      pure [RWrite (lenIn params len) (if i == (0 :: Int) then () <$ rest arrays else pure ()) | (i, len) <- zip [0 ..] lens]
                     Nothing -> stagedRun
             _ -> stagedRun
     -- (a result the one IR takes: "Unison.Runtime.Loop"'s rule)
@@ -166,8 +236,8 @@ walkWith whole scalarOf sinks =
             CollectBoxed x -> depth x >= 1
             Scatter _ _ i x -> depth i >= 1 && depth x == depth i
             _ -> False
-    build sv = do
-      Lowered prog0 _ _ outs' sts <- lower sv scalarOf sinks
+    build aligned sv = do
+      Lowered prog0 _ _ outs' sts <- lower aligned sv scalarOf sinks
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
@@ -194,7 +264,9 @@ walkWith whole scalarOf sinks =
                     let prog' = Program [i | i@(u, _) <- inputs' prog1, u `notElem` [b | (b, _, _) <- sts]] blk
                     when trace (hPutStrLn stderr ("direct:\n" ++ pretty prog'))
                     c <- C.compile =<< final "direct" prog'
-                    pure (Just (c, lens))
+                    -- (each loop's length, which the result gives: no
+                    -- store into the array itself where it isn't known)
+                    pure ((c,) <$> mapM (lenOf (topDefs blk) [v | (v, InWord) <- inputs' prog']) lens)
               _ -> pure Nothing
           else pure Nothing
       -- (a store's own program has the array itself written)

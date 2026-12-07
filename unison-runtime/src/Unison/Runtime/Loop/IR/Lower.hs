@@ -109,11 +109,27 @@ data BlockB = BlockB
     -- | its loops: each child block, by space and round
     bKids :: IORef [BlockB],
     -- | its closes, last first, each with what it defines in the parent
-    bCloses :: IORef [(Close V, [V])]
+    bCloses :: IORef [(Close V, [V])],
+    -- | for its space and each space it is combined from ('derive'): that
+    -- space's own length and whether it has a segment, atoms of the parent
+    bSides :: IM.IntMap (Atom V, Atom V),
+    -- | for a space it is combined from: whether a slot is one of that
+    -- space's ('maskOf'), once worked out
+    bMasks :: IORef (IM.IntMap (Atom V))
   }
+
+-- | How two spaces of one depth are combined where two segments under
+-- one parent slot have different lengths (docs/design/numeric-loops.md,
+-- Combining spaces): the shorter (zipWith), the longer (alignWith), or
+-- neither, leaving a parent gap (zipExactWith).
+data How = Shorter | Longer | Exact
+  deriving (Eq, Ord, Show)
 
 data Env = Env
   { eScalar :: Node Val -> Maybe (Maybe Val),
+    -- | whether the two loops of an @alignWith@ may be of different
+    -- shapes ('lower')
+    eAligned :: Bool,
     eSurvey :: Survey,
     -- | each node's space, as first given (see 'find')
     eSpace :: IORef (IM.IntMap Int),
@@ -122,6 +138,10 @@ data Env = Env
     eParent :: IORef (IM.IntMap Int),
     -- | a space's expand nodes
     eExpands :: IORef (IM.IntMap [Node Val]),
+    -- | the spaces that are two others combined ('derive'), and the one
+    -- there is for each pair
+    eDerived :: IORef (IM.IntMap (How, Int, Int)),
+    eDerivedOf :: IORef (Map.Map (How, Int, Int) Int),
     eFresh :: IORef Word64,
     eBlockIds :: IORef Int,
     eMemo :: IORef (Map.Map (Int, Int) L),
@@ -168,11 +188,6 @@ relayout from to as = case (from, to) of
 
 fresh :: Env -> IO V
 fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
-
-newBlock :: Env -> Maybe BlockB -> Int -> Int -> Atom V -> Atom V -> IO BlockB
-newBlock env parent space rnd len open = do
-  i <- atomicModifyIORef' (eBlockIds env) \n -> (n + 1, n)
-  BlockB i parent space rnd len open <$> newIORef [] <*> newIORef [] <*> newIORef []
 
 -- | Appends a statement to a block, in a round.
 emit :: BlockB -> Int -> Stmt V Block -> [V] -> IO ()
@@ -221,11 +236,77 @@ unify env a b = do
   unless (ra == rb) do
     -- (the scalar's space and a loop's: not something the types allow)
     when (ra == 0 || rb == 0) refuse
+    -- (a combined space has no lengths of its own to compare)
+    ds <- readIORef (eDerived env)
+    when (IM.member ra ds || IM.member rb ds) refuse
     pa <- parentOf env ra
     pb <- parentOf env rb
     modifyIORef' (eLink env) (IM.insert rb ra)
     modifyIORef' (eExpands env) \m -> IM.insertWith (flip (++)) ra (fromMaybe [] (IM.lookup rb m)) m
     unify env pa pb
+
+-- | The space of two loops combined slot by slot: theirs if it is one,
+-- else a space of its own, under their parents' combined the same way.
+-- Its loop has, for each parent slot, the shorter of the two segments,
+-- the longer, or neither where they differ ('childOf'); each side's nodes
+-- are lowered in that loop as in their own, a node being a function of
+-- its slot's number and the slots before it. Nothing is checked, and the
+-- two spaces keep their own loops for what reads one of them alone (a
+-- reduction, whose order is by the segment's length).
+derive :: Env -> How -> Int -> Int -> IO Int
+derive env how a b = do
+  ra <- find env a
+  rb <- find env b
+  if ra == rb
+    then pure ra
+    else do
+      when (ra == 0 || rb == 0) refuse
+      pa <- parts ra
+      pb <- parts rb
+      let k = (how, min ra rb, max ra rb)
+      known <- Map.lookup k <$> readIORef (eDerivedOf env)
+      case known of
+        -- (one of them combined with a part of itself, the same way)
+        _ | Set.isSubsetOf pa pb -> pure rb
+        _ | Set.isSubsetOf pb pa -> pure ra
+        Just s -> pure s
+        Nothing -> do
+          qa <- parentOf env ra
+          qb <- parentOf env rb
+          q <- derive env how qa qb
+          n <- IM.size <$> readIORef (eDerived env)
+          -- (a node's space is its number and 1: at least 1)
+          let s = negate (n + 1)
+          modifyIORef' (eParent env) (IM.insert s q)
+          modifyIORef' (eDerived env) (IM.insert s (how, ra, rb))
+          modifyIORef' (eDerivedOf env) (Map.insert k s)
+          pure s
+  where
+    -- the spaces a space is, combined this way
+    parts s =
+      IM.lookup s <$> readIORef (eDerived env) >>= \case
+        Just (h, x, y) | h == how -> Set.union <$> (parts =<< find env x) <*> (parts =<< find env y)
+        _ -> pure (Set.singleton s)
+
+-- | Whether a space is the other, or is combined from it.
+covers :: Env -> Int -> Int -> IO Bool
+covers env c0 s0 = do
+  c <- find env c0
+  s <- find env s0
+  if c == s
+    then pure True
+    else
+      IM.lookup c <$> readIORef (eDerived env) >>= \case
+        Just (_, x, y) -> covers env x s >>= \inX -> if inX then pure True else covers env y s
+        Nothing -> pure False
+
+-- | The expand nodes of a space, or of the spaces it is combined from.
+expandsOf :: Env -> Int -> IO [Node Val]
+expandsOf env c0 = do
+  c <- find env c0
+  IM.lookup c <$> readIORef (eDerived env) >>= \case
+    Just (_, x, y) -> (++) <$> expandsOf env x <*> expandsOf env y
+    Nothing -> fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
 
 -- | Gives every node reachable from the sinks its space.
 spaces :: Env -> [Node Val] -> IO ()
@@ -266,9 +347,15 @@ spaces env sinks = mapM_ visit sinks
       Somes x -> set nd =<< sp x
       G.Scan _ _ x -> set nd =<< sp x
       G.ScanLeft _ _ x -> set nd =<< sp x
-      ZipWith _ a b -> both a b >>= set nd
-      ZipExact _ a b -> both a b >>= set nd
-      AlignWith _ _ _ a b -> both a b >>= set nd
+      ZipWith _ a b -> both Shorter a b >>= set nd
+      ZipExact _ a b -> both Exact a b >>= set nd
+      AlignWith _ _ _ a b
+        | eAligned env -> both Longer a b >>= set nd
+        -- (one space, which the loop's 'Check' says)
+        | otherwise -> do
+            sa <- sp a
+            sb <- sp b
+            if sa == 0 && sb == 0 then set nd 0 else unify env sa sb >> sp a >>= set nd
       Optionally _ -> set nd 0
       Broadcast p c -> do
         ps <- sp p
@@ -283,18 +370,20 @@ spaces env sinks = mapM_ visit sinks
       Write _ _ _ -> set nd 0
       Collect _ _ -> set nd 0
       CollectBoxed _ -> set nd 0
-      Scatter _ _ i x -> both i x >> set nd 0
-    both a b = do
+      Scatter _ _ i x -> both Shorter i x >> set nd 0
+    both how a b = do
       sa <- sp a
       sb <- sp b
-      if sa == 0 && sb == 0 then pure 0 else unify env sa sb >> sp a
+      derive env how sa sb
 
--- | Whether a space is the other or below it.
+-- | Whether a space is the other, one it is combined from, or below one.
 inside :: Env -> Int -> Int -> IO Bool
-inside env c s
-  | s == c = pure True
-  | s == 0 = pure False
-  | otherwise = inside env c =<< parentOf env s
+inside env c s =
+  covers env c s >>= \case
+    True -> pure True
+    False
+      | s == 0 -> pure False
+      | otherwise -> inside env c =<< parentOf env s
 
 -- | The nodes of a space's parent that a node of the space (or below it)
 -- reads, directly or through other nodes of the space and below: what
@@ -312,10 +401,12 @@ outerDeps env c roots = do
           isIn <- inside env c s
           if isIn
             then mapM_ visit (children (nodeOp nd))
-            else when (s == p && p /= 0) (modifyIORef' acc (nd :))
+            else do
+              inP <- if p == 0 then pure False else covers env p s
+              when inP (modifyIORef' acc (nd :))
   mapM_ visit roots
   -- the lengths of the space's own loops, each compared with the first
-  es <- fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
+  es <- expandsOf env c
   when (p /= 0) $ forM_ es \e -> case nodeOp e of
     Expand x -> visit x
     _ -> pure ()
@@ -338,46 +429,158 @@ blockFor env c nodes
 childOf :: Env -> BlockB -> Int -> [Node Val] -> IO BlockB
 childOf env pb c deps = do
   ls <- mapM (\d -> lowerIn env d pb) deps
-  -- every loop of the space has the same lengths: the first's are the
-  -- loop's, the others' are checked against them
-  es <- fromMaybe [] . IM.lookup c <$> readIORef (eExpands env)
-  lens <- forM es \e -> case nodeOp e of
-    Expand x -> lowerIn env x pb
-    -- (no last slot: a loop that only a Leave ends)
-    Naturals -> pure (L [Lit endless] (LitB True) (VWord (Just WNat)) 0)
-    _ -> refuse
-  let q = maximum (0 : map lRound (ls ++ lens))
+  tree <- lengths c
+  let q = maximum (0 : map lRound (ls ++ leaves tree))
   kids <- readIORef (bKids pb)
   matching <- filterM' (\k -> (\s -> s == c && bRound k == q) <$> find env (bSpace k)) kids
   case matching of
     k : _ -> pure k
-    [] -> case lens of
-      [] -> refuse
-      l0 : rest -> do
-        len0 <- word l0
-        forM_ rest \l -> do
-          len <- word l
-          unless (len == len0 && lPresent l == lPresent l0) do
-            sameLen <- if len == len0 then pure (LitB True) else letIn env pb q TBool (Eq len len0)
-            -- (both present, or neither)
-            sameOpen <-
-              if lPresent l == lPresent l0
-                then pure (LitB True)
-                else do
-                  a <- letIn env pb q TBool (And (lPresent l) (lPresent l0))
-                  o <- letIn env pb q TBool (Or (lPresent l) (lPresent l0))
-                  n <- letIn env pb q TBool (Not o)
-                  letIn env pb q TBool (Or a n)
-            ok <- andIn env pb q sameLen sameOpen
-            emit pb q (Check (LitB True) ok) []
-        k <- newBlock env (Just pb) c q len0 (lPresent l0)
-        modifyIORef' (bKids pb) (++ [k])
-        pure k
+    [] -> do
+      (len, open, sides) <- build q tree
+      i <- atomicModifyIORef' (eBlockIds env) \n -> (n + 1, n)
+      k <- BlockB i (Just pb) c q len open <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure (IM.fromList sides) <*> newIORef IM.empty
+      modifyIORef' (bKids pb) (++ [k])
+      pure k
   where
+    -- the lengths a space's loop is made from: its own loops', or those
+    -- of the two spaces it combines
+    lengths s0 = do
+      s <- find env s0
+      IM.lookup s <$> readIORef (eDerived env) >>= \case
+        Just (how, x, y) -> Both how s <$> lengths x <*> lengths y
+        Nothing -> do
+          es <- fromMaybe [] . IM.lookup s <$> readIORef (eExpands env)
+          when (null es) refuse
+          fmap (Own s) . forM es $ \e -> case nodeOp e of
+            Expand x -> lowerIn env x pb
+            -- (no last slot: a loop that only a Leave ends)
+            Naturals -> pure (L [Lit endless] (LitB True) (VWord (Just WNat)) 0)
+            _ -> refuse
+    leaves = \case
+      Own _ ls -> ls
+      Both _ _ x y -> leaves x ++ leaves y
+    -- a loop's length and whether a slot has a segment, in round q of the
+    -- parent, and those of each space it is made from
+    build q = \case
+      -- every loop of the space has the same lengths: the first's are
+      -- the loop's, the others' are checked against them
+      Own s ls -> case ls of
+        [] -> refuse
+        l0 : rest -> do
+          len0 <- word l0
+          forM_ rest \l -> do
+            len <- word l
+            unless (len == len0 && lPresent l == lPresent l0) do
+              sameLen <- if len == len0 then pure (LitB True) else letIn env pb q TBool (Eq len len0)
+              -- (both present, or neither)
+              sameOpen <-
+                if lPresent l == lPresent l0
+                  then pure (LitB True)
+                  else do
+                    a <- letIn env pb q TBool (And (lPresent l) (lPresent l0))
+                    o <- letIn env pb q TBool (Or (lPresent l) (lPresent l0))
+                    n <- letIn env pb q TBool (Not o)
+                    letIn env pb q TBool (Or a n)
+              ok <- andIn env pb q sameLen sameOpen
+              emit pb q (Check (LitB True) ok) []
+          pure (len0, lPresent l0, [(s, (len0, lPresent l0))])
+      Both how s x y -> do
+        (la, oa, sa) <- build q x
+        (lb, ob, sb) <- build q y
+        (len, open) <- case how of
+          -- a segment where both have one, as long as the shorter
+          Shorter -> (,) <$> least la lb <*> andIn env pb q oa ob
+          -- a segment where either has one, as long as the longer (a
+          -- side with none: of no slots)
+          Longer -> do
+            la' <- orZero oa la
+            lb' <- orZero ob lb
+            (,) <$> most la' lb' <*> orIn oa ob
+          -- a segment where both have one of the same length
+          Exact -> do
+            same <- equal la lb
+            (la,) <$> (andIn env pb q oa ob >>= andIn env pb q same)
+        pure (len, open, (s, (len, open)) : sa ++ sb)
+      where
+        least a b
+          | a == b = pure a
+          | a == Lit endless = pure b
+          | b == Lit endless = pure a
+          | Lit m <- a, Lit n <- b = pure (Lit (min m n))
+          | otherwise = letIn env pb q TBool (Lt a b) >>= \lt -> letIn env pb q TWord (Select lt a b)
+        most a b
+          | a == b = pure a
+          | a == Lit endless || b == Lit endless = pure (Lit endless)
+          | a == Lit 0 = pure b
+          | b == Lit 0 = pure a
+          | Lit m <- a, Lit n <- b = pure (Lit (max m n))
+          | otherwise = letIn env pb q TBool (Lt a b) >>= \lt -> letIn env pb q TWord (Select lt b a)
+        orZero o l = case o of
+          LitB True -> pure l
+          LitB False -> pure (Lit 0)
+          _ -> letIn env pb q TWord (Select o l (Lit 0))
+        orIn a b = case (a, b) of
+          (LitB True, _) -> pure a
+          (_, LitB True) -> pure b
+          (LitB False, _) -> pure b
+          (_, LitB False) -> pure a
+          _ | a == b -> pure a
+          _ -> letIn env pb q TBool (Or a b)
+        equal a b
+          | a == b = pure (LitB True)
+          | Lit _ <- a, Lit _ <- b = pure (LitB False)
+          | otherwise = letIn env pb q TBool (Eq a b)
     word l = case lWords l of
       [w] -> pure w
       _ -> refuse
     filterM' f = foldM (\acc x -> f x >>= \ok -> pure (if ok then acc ++ [x] else acc)) []
+
+-- | What a space's loop is as long as: its own loops' lengths (nodes of
+-- its parent, lowered), or two spaces' combined.
+data Lengths = Own Int [L] | Both How Int Lengths Lengths
+
+-- | Whether a slot of a block is one of a space the block's is combined
+-- from: every slot of the shorter of two segments, or of two of one
+-- length, is a slot of both; a slot of the longer is one of a side that
+-- has a segment there, of more slots than the slot's number. What
+-- makes a slot of a space (an expand's numbers, @Loop.nats@'s, the
+-- numbers @Loop.index@ gives) is present only where this is true, so
+-- nothing of the shorter side is read past its end.
+maskOf :: Env -> BlockB -> Int -> IO (Atom V)
+maskOf env b s0 = do
+  s <- find env s0
+  IM.lookup s <$> readIORef (bMasks b) >>= \case
+    Just m -> pure m
+    Nothing -> do
+      m <- go s =<< find env (bSpace b)
+      m <$ modifyIORef' (bMasks b) (IM.insert s m)
+  where
+    go s c
+      | c == s = pure (LitB True)
+      | otherwise =
+          IM.lookup c <$> readIORef (eDerived env) >>= \case
+            Nothing -> pure (LitB True)
+            Just (how, x0, y0) -> do
+              x <- find env x0
+              y <- find env y0
+              inX <- covers env x s
+              inY <- covers env y s
+              if not (inX || inY)
+                then pure (LitB True)
+                else do
+                  let side = if inX then x else y
+                  rest <- go s side
+                  case how of
+                    Longer -> do
+                      (len, open) <- maybe refuse pure (IM.lookup side (bSides b))
+                      within <-
+                        if len == Lit endless
+                          then pure (LitB True)
+                          else do
+                            i <- letIn env b 0 TWord Index
+                            letIn env b 0 TBool (Lt i len)
+                      andIn env b 0 within open >>= andIn env b 0 rest
+                    _ -> pure rest
 
 -- * Nodes
 
@@ -414,15 +617,19 @@ lowerNode env nd b = case nodeOp nd of
   Scalar _ -> refuse
   Naturals -> do
     i <- letIn env b 0 TWord Index
-    pure (L [i] (LitB True) nat 0)
+    p <- maskOf env b =<< spaceOf env nd
+    pure (L [i] p nat 0)
   -- the node of an expand is its slots' numbers
   Expand _ -> do
     i <- letIn env b 0 TWord Index
-    pure (L [i] (LitB True) nat 0)
+    p <- maskOf env b =<< spaceOf env nd
+    pure (L [i] p nat 0)
+  -- (a number at every slot of its loop's space)
   G.Index x -> do
     l <- here x
     i <- letIn env b (lRound l) TWord Index
-    pure (L [i] (LitB True) nat (lRound l))
+    p <- maskOf env b =<< spaceOf env x
+    pure (L [i] p nat (lRound l))
   Read arr x -> do
     l <- here x
     i <- one l
@@ -664,15 +871,24 @@ assemble b ending = do
 -- space: reductions, folds, writes and collects), given each node's depth
 -- and the scalars the run has already. Refuses ('Blocks.Refused') a graph
 -- with a function that doesn't plan or a value that isn't words.
-lower :: Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
-lower sv scalarOf sinks = do
-  topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef []
+--
+-- The two loops of an @alignWith@ are taken to be in one space, which a
+-- 'Check' says, unless the first argument is True: then they have a space
+-- of their own, as long as the longer, where each side's slots are
+-- present only before its own end. That costs the reads of an array
+-- their runs (a read past the shorter side's end must not happen), so it
+-- is for the runs where the first program's check fails.
+lower :: Bool -> Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
+lower aligned sv scalarOf sinks = do
+  topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure IM.empty <*> newIORef IM.empty
   env <-
-    Env known sv
+    Env known aligned sv
       <$> newIORef IM.empty
       <*> newIORef IM.empty
       <*> newIORef IM.empty
       <*> newIORef IM.empty
+      <*> newIORef IM.empty
+      <*> newIORef Map.empty
       <*> newIORef 1
       <*> newIORef 1
       <*> newIORef Map.empty
@@ -702,7 +918,9 @@ lower sv scalarOf sinks = do
       OutAppend buf (lShape l) <$ emitIn env x (Emit (Append buf) (lWords l) (lPresent l))
     -- the pairs of index and value, in order: applied after the run
     Scatter _ _ i x -> do
-      c <- spaceOf env x
+      si <- spaceOf env i
+      sx <- spaceOf env x
+      c <- derive env Shorter si sx
       when (c == 0) refuse
       b <- blockFor env c [i, x]
       li <- lowerIn env i b

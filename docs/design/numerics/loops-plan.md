@@ -1737,10 +1737,9 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
 
   **As built:** the generic path lines two spaces up level by level (`lineUp` in
   `Loop.hs`: the shorter, the longer or neither of two segments), for `zipWith`,
-  `alignWith`, `zipExactWith`, `scatterWith`'s indices and values, and `broadcast`. The IR
-  lowers all three in one space as before: a space's `Check` that the lengths are equal
-  fails where they differ, the program is abandoned, and the generic path runs, so loops of
-  different shapes are correct and slow, and loops of one shape lose nothing. `alignWith`
+  `alignWith`, `zipExactWith`, `scatterWith`'s indices and values, and `broadcast`. (The IR
+  at first lowered all three in one space under a `Check`, leaving different shapes to the
+  generic path; see "Different shapes in the IR" below.) `alignWith`
   in the IR runs its three functions on every slot and selects; `orElse` is
   `alignWith (x -> x) (y -> y) (x _ -> x)`, defined in the transcripts. Over `Loop.nats` a
   loop with a length is read whole and combined slot by slot (`zipWith` ends where it
@@ -1752,9 +1751,33 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   `lowerIn` now refuses a node already being lowered in the block, and the generic path
   computes it in order. (It could arise before too, where the lengths happened to match.)
 
-  **Left:** per-side offsets in the blocks in C and the fused loop, so loops of different
-  shapes run fast too. A root's lengths are known before the loop, so taking the shorter
-  of two roots is the first and simplest case.
+  **Different shapes in the IR** (2026-12-07). A zip of two spaces is lowered as a space
+  of its own (`derive` in `Lower.hs`), under the two parents' combined the same way: its
+  loop is, for each parent slot, as long as the shorter of the two segments, the longer,
+  or (for `zipExactWith`) theirs where they are equal, with no segment where they aren't.
+  The lengths are a `Select` of the two in the enclosing block, so there is no `Check` to
+  fail, and no new construct for the backends. Each side's nodes are lowered in that loop
+  as in their own, which is sound because a node is a function of its slot's number and
+  the slots before it; the two spaces keep loops of their own for what reads one alone (a
+  `reduce`, whose order is by its segment's length). `scatterWith`'s indices and values
+  are a `zipWith`.
+
+  For `alignWith` a slot past the shorter side's end must not be read, so in the longer
+  loop what makes a slot of a side (an expand's numbers, `Loop.index`'s) is present only
+  before that side's end (`maskOf`). That costs an array's reads their runs, so an
+  `alignWith` is first lowered as before, in one space under a `Check`, and the program
+  with the masks is the second try, where the first is abandoned (`lower`'s first
+  argument; `walkWith`).
+
+  At 100,000 elements with the JIT (ps an element, before / after): `zipWith` of roots of
+  n and n - 1, 709,996 / 124 (a dot product of one shape: 125); `alignWith` of the same,
+  702,451 / 886; a `zipWith` of rows of different lengths, 1,155,987 / 971. Loops of one
+  shape are as they were.
+
+  **Left:** a `broadcast` of a loop that isn't in the child's parent space is still one
+  space under a `Check`, and the generic path's where it fails. An `alignWith` of
+  different shapes loads its arrays an element at a time (886 where the same shape is
+  219): runs up to each side's end would mend that.
 
 - **Loops are pure; writes are sinks** (2026-12-02; L9). `Loop` has no ability; reads are
   from immutable arrays (`unsafeFreeze` to read a mutable one); `Loop.Sink g r` holds
