@@ -8,7 +8,6 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (displayException, mask)
 import Control.Lens ((?~))
 import Control.Lens.Lens
-import Crypto.Random qualified as Random
 import Data.IORef
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NEL
@@ -55,7 +54,6 @@ import Unison.Server.CodebaseServer qualified as Server
 import Unison.Share.Codeserver (isCustomCodeserver)
 import Unison.Share.Codeserver qualified as Codeserver
 import Unison.Symbol (Symbol)
-import Unison.Syntax.Parser qualified as Parser
 import Unison.Util.Pretty qualified as P
 import UnliftIO qualified
 import UnliftIO.STM
@@ -254,7 +252,9 @@ main dir welcome ppIds initialInputs runtime sbRuntime codebase serverBaseUrl uc
                         )
                 ]
 
-      let initialState = Cli.loopState0 ppIds
+      initialState <- do
+        uniqueNameSeed <- Cli.newRandomUniqueNameSeed
+        pure (Cli.loopState0 ppIds) {Cli.uniqueNameSeed = uniqueNameSeed}
       initialInputsRef <- newIORef $ Welcome.run welcome ++ initialInputs ++ invalidProjectNamesInputs
       initialEcho <- hGetEcho stdin
       let restoreEcho = (\currentEcho -> when (currentEcho /= initialEcho) $ hSetEcho stdin initialEcho)
@@ -309,7 +309,6 @@ main dir welcome ppIds initialInputs runtime sbRuntime codebase serverBaseUrl uc
                 loadSource = defaultLoadSourceFile,
                 lspCheckForChanges,
                 writeSource = defaultWriteSourceFile,
-                generateUniqueName = Parser.uniqueBase32Namegen <$> Random.getSystemDRG,
                 notify,
                 notifyNumbered = \o ->
                   let (p, args) = notifyNumbered o

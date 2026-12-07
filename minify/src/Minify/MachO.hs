@@ -20,6 +20,7 @@ module Minify.MachO
     symbolName,
     sectionsInOrder,
     segments,
+    machoSDKMajor,
     cpuArm64,
     cpuX86_64,
 
@@ -50,6 +51,7 @@ module Minify.MachO
     lcCodeSignature,
     lcMain,
     lcUuid,
+    lcBuildVersion,
   )
 where
 
@@ -69,7 +71,7 @@ import qualified Minify.Format as F
 
 -- * Load commands
 
-lcSegment64, lcSymtab, lcDysymtab, lcDyldInfo, lcDyldInfoOnly, lcFunctionStarts, lcDataInCode, lcCodeSignature, lcMain, lcUuid :: Word32
+lcSegment64, lcSymtab, lcDysymtab, lcDyldInfo, lcDyldInfoOnly, lcFunctionStarts, lcDataInCode, lcCodeSignature, lcMain, lcUuid, lcBuildVersion :: Word32
 lcSegment64 = 0x19
 lcSymtab = 0x2
 lcDysymtab = 0xb
@@ -80,6 +82,17 @@ lcDataInCode = 0x29
 lcCodeSignature = 0x1d
 lcMain = 0x80000028
 lcUuid = 0x1b
+lcBuildVersion = 0x32
+
+-- | The major version of the SDK that LC_BUILD_VERSION names, 0 if there is
+-- no such command. dyld uses it to decide how strict to be about segment
+-- order: macOS 27 rejects a Mach-O whose segments are not in address order
+-- when the SDK is 27 or later.
+machoSDKMajor :: MachO -> Int
+machoSDKMajor mo =
+  case [fromIntegral (u32 raw 16 `shiftR` 16) | LCOther cmd raw <- moCommands mo, cmd == lcBuildVersion, B.length raw >= 20, u32 raw 8 == 1] of
+    v : _ -> v
+    [] -> 0
 
 data MSection = MSection
   { secName :: !B.ByteString,

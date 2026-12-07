@@ -18,6 +18,34 @@ Other ways to build: [with Nix](./nix/README.md), [with Cabal](./docs/building-w
 
 On startup, Unison prints a URL for the codebase UI. If you did step 2, visiting that URL in a browser gives you an interface to your codebase.
 
+### Minified ucm
+
+macOS releases ship ucm minified ([minify](minify/README.md)). To build a minified ucm locally and make it the one `stack exec unison` runs:
+
+```bash
+scripts/minify-ucm.sh
+```
+
+The script builds `unison` and `minify`, keeps the unminified executable as `unison-unminified` next to `unison` in `$(stack path --local-install-root)/bin`, and puts the minified one at `unison`. So `stack exec unison` runs the minified ucm. Rerun it after rebuilding ucm. To go back to the unminified executable:
+
+```bash
+cp "$(stack path --local-install-root)/bin/unison-unminified" "$(stack path --local-install-root)/bin/unison"
+```
+
+To write a minified ucm somewhere else without changing the installed one:
+
+```bash
+scripts/minify-ucm.sh /tmp/ucm-min
+```
+
+The script minifies the build directory's `unison`, which still has the symbol table minify needs (Stack strips the copies it installs on Linux). The minified output is stripped, so it can't be minified again or symbolicated.
+
+minify keeps the segments in address order when the input was built with SDK 27 or later, as macOS 27's dyld requires; with the data-first layout it uses for older SDKs, that dyld refuses the executable (`segment '__DATA_1' file offset out of order`). Address order limits the holes to 11, so the minified ucm is larger there, but it runs. `--text-in-order` forces that layout for an older SDK.
+
+This is for macOS. On Linux, minify needs the executable linked with its relocations, which only `unisonrt` is ([`unison-runtime/package.yaml`](unison-runtime/package.yaml)); releases don't minify ucm there.
+
+CI's macOS transcripts job minifies ucm and the `transcripts` runner the same way ([`test.yaml`](.github/workflows/test.yaml)), so minify is exercised on every run.
+
 ## Running tests
 
 * `stack test --fast` builds and runs most test suites. Most suites take a prefix to select tests: `stack test unison-parser-typechecker --fast --test-arguments my-test-prefix`.

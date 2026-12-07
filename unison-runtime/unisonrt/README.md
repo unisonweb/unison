@@ -2,7 +2,7 @@
 
 `unisonrt` runs a compiled Unison program, a `.uc` file, without a codebase.
 
-`unisonrt`, its bundles and ucm's `bundle` command are experimental. Releases ship `unisonrt` minified ([minify](../../minify/README.md)), and minify is new: a bug in it could break a bundle or a `unisonrt` run, though never ucm itself, which ships as it is built. Run a bundle before relying on it. ucm's `compile` command writes the file:
+`unisonrt`, its bundles and ucm's `bundle` command are experimental. Releases ship `unisonrt` minified ([minify](../../minify/README.md)), and on macOS ucm minified too. minify is new: a bug in it could break a bundle, a `unisonrt` run, or on macOS ucm itself. Run a bundle before relying on it. ucm's `compile` command writes the file:
 
 ```
 scratch/main> compile main hello
@@ -52,7 +52,7 @@ stack exec -- minify $(stack exec -- which unisonrt) -o unisonrt-min --strip --v
 UNISONRT=unisonrt-min ucm bundle demo/main:apps.hello.main
 ```
 
-Releases minify `unisonrt` on macOS and Linux arm64. On Windows, which minify doesn't read, and on Linux x86-64, which minify isn't ready for, it ships whole. Every package is compiled with `-split-sections` ([`stack.yaml`](../../stack.yaml)). On Linux x86-64 that lets the linker drop the definitions nothing uses, which halves `unisonrt`, except in GHC's own libraries, which come prebuilt without it. It made no difference on Windows, where `unisonrt` is about 70 MB. On Linux, minify needs `unisonrt` linked with its relocations kept, which [`package.yaml`](../package.yaml) asks for.
+Releases minify `unisonrt` on macOS and Linux arm64, and ucm on macOS. On Windows, which minify doesn't read, and on Linux x86-64, which minify isn't ready for, it ships whole. Every package is compiled with `-split-sections` ([`stack.yaml`](../../stack.yaml)). On Linux x86-64 that lets the linker drop the definitions nothing uses, which halves `unisonrt`, except in GHC's own libraries, which come prebuilt without it. It made no difference on Windows, where `unisonrt` is about 70 MB. On Linux, minify needs `unisonrt` linked with its relocations kept, which [`package.yaml`](../package.yaml) asks for.
 
 `unisonrt bundle` makes a bundle from a `.uc` file, with the unisonrt running it, minified or not:
 
