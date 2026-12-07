@@ -486,15 +486,19 @@ lowerNode env nd b = case nodeOp nd of
     when (null wl || null wr) refuse
     unless (eraseV shL == eraseV shR && eraseV shL == eraseV shB) refuse
     sh <- maybe refuse pure (joinV shL shR >>= joinV shB)
+    -- (a select of one atom either way is that atom: orElse, whose both
+    -- is its left, is one select)
+    let select c t f
+          | t == f = pure t
+          | otherwise = case c of
+              LitB True -> pure t
+              LitB False -> pure f
+              _ -> letIn env b r TWord (Select c t f)
     ws <- forM (zip3 wl wr wb) \(u, v, w) -> do
-      -- both where the right is present, else the left
-      inner <- case lPresent ly of
-        LitB True -> pure w
-        py -> letIn env b r TWord (Select py w u)
-      -- that where the left is present, else the right
-      case lPresent lx of
-        LitB True -> pure inner
-        px -> letIn env b r TWord (Select px inner v)
+      -- both where the right is present, else the left; that where the
+      -- left is present, else the right
+      inner <- select (lPresent ly) w u
+      select (lPresent lx) inner v
     p <- case (lPresent lx, lPresent ly) of
       (LitB True, _) -> pure (LitB True)
       (_, LitB True) -> pure (LitB True)
