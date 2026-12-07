@@ -2473,7 +2473,12 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     }
     int filled = b->nseg > 0;
     while (!filled && q < pb->T && b->nseg < IRSEG) {
-      if (!BAT(open, q)) { q++; start = 0; continue; }
+      if (!BAT(open, q)) {
+        // (no segment: what the loop defines is of no use there, and is 0,
+        // as the evaluator has it, so that the two can be compared)
+        for (int g = 0; g < (int)st[8]; g++) { ir_data(pb, (int)st[9 + g])[q] = 0; pb->isk[st[9 + g]] = 0; }
+        q++; start = 0; continue;
+      }
       int64_t L = (int64_t)WAT(len, q), rem = L - start, cap = IRB - b->T, take;
       if (rem <= cap) take = rem;
       else if (b->stream && b->T == 0 && ir_stream_ok(R, pb, b, q, start, rem < IRSTREAM ? rem : IRSTREAM))

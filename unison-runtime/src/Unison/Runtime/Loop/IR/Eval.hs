@@ -178,6 +178,8 @@ stmt ev env n = \case
     outs <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
     forM_ [0 .. n - 1] \j -> do
       o <- boolAt (at open) j
+      -- (no segment: what the loop defines is of no use there, and is 0)
+      unless o (forM_ outs \arr -> P.writeWord arr j 0)
       when o do
         l <- fromIntegral <$> wordAt (at len) j
         -- the enclosing slot's values, for the variables the body reads
