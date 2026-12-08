@@ -2,8 +2,7 @@
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
--- | The C backend of the one IR (docs/design/numerics/loop-ir.md, section
--- 7): a program as the words that the interpreter in cbits/numeric/plan.c
+-- | The C backend of the one IR ("Unison.Runtime.Loop.IR"): a program as the words that the interpreter in cbits/numeric/plan.c
 -- reads, and runs of it.
 --
 -- A variable becomes a slot of its block, an atom two words, a statement

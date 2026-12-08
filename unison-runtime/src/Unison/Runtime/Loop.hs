@@ -1,8 +1,8 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | The generic path of loops (docs/design/numerics/loops-plan.md, L1): a
--- run materializes the graph node by node, the way the reference
--- implementation (docs/design/numeric-loops.u) defines each operation.
+-- | The generic path of loops (Loop/README.md, beside this file): a run
+-- materializes the graph node by node, the way the reference
+-- implementation (Loop/reference.u) defines each operation.
 -- Every faster path is checked against this one.
 --
 -- A node's slots are a value or a gap at each path of its space. The
@@ -222,7 +222,7 @@ key = fromIntegral . nodeId
 
 -- * Segments with no last slot
 
--- | The nodes over the space of @Loop.nats@ (docs/design/numeric-loops.md):
+-- | The nodes over the space of @Loop.nats@ (Loop/README.md):
 -- it, and the loops made from it slot by slot. Given the graph's nodes,
 -- children first.
 endlessOf :: [Node Val] -> IS.IntSet
@@ -894,8 +894,7 @@ scalarOf s = case V.toList (vals s) of
   _ -> Nothing
 
 -- | How two loops' slots line up, where two segments under one parent
--- slot have different lengths (docs/design/numeric-loops.md, Combining
--- spaces): the shorter ('Loop.zipWith'), the longer ('Loop.alignWith'),
+-- slot have different lengths (Loop/README.md, Combining two loops): the shorter ('Loop.zipWith'), the longer ('Loop.alignWith'),
 -- or neither, leaving a parent gap ('Loop.zipExactWith'). Loops in the same
 -- space line up the same way each time.
 data LineUp = Shorter | Longer | Exact
@@ -968,7 +967,7 @@ boolOf = \case
   BoolVal b -> pure b
   _ -> failWith "Loop.filter: expected a Boolean"
 
--- | numeric.md's order of reduce: rounds of trees of 16 vectors of 8 lanes
+-- | the Loop README's order of reduce: rounds of trees of 16 vectors of 8 lanes
 -- into 8 accumulators, then the step down, then the lanes, then the rest
 -- one at a time.
 reduceOrder :: Val -> Val -> [Val] -> M Val
@@ -1010,7 +1009,7 @@ reduceOrder z f xs = do
           pure (a', i + 8 * k)
       | otherwise = pure (a, i)
 
--- | numeric.md's order of scan: a tree within each block of 8, a running
+-- | the Loop README's order of scan: a tree within each block of 8, a running
 -- value across blocks, then the last elements one at a time.
 scanOrder :: Val -> Val -> [Val] -> M [Val]
 scanOrder z f xs = go z 0 []
@@ -1045,7 +1044,7 @@ scanOrder z f xs = go z 0 []
           pure (concat (reverse out) ++ reverse rest)
 
 -- | A value's place in a sorted array: the binary search of
--- @search.indices@ (docs/design/numeric.md, "Sorting and indices") over
+-- @search.indices@ (PrimitiveArray/README.md) over
 -- the whole array, in the sort's order. On a sorted array that is how
 -- many of its elements are less than the value.
 searchIn :: MPrimArr -> Val -> IO Val

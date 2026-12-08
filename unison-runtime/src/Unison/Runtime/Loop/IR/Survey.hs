@@ -1,5 +1,5 @@
 -- | A run's graph as its /shape/ and its /values/
--- (docs/design/numerics/loop-ir.md): the shape is what a program lowered
+-- ("Unison.Runtime.Loop.IR"): the shape is what a program lowered
 -- from the graph depends on (the operations and how they are joined, the
 -- code of each function, the kinds of the arrays, the shapes of the
 -- scalars), and the values are everything else (the scalars' words, the

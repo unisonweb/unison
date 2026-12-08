@@ -1,21 +1,65 @@
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE PatternSynonyms #-}
 
--- | The one intermediate representation of loops
--- (docs/design/numerics/loop-ir.md): a typed loop nest that every graph of
--- loops is lowered to ("Unison.Runtime.Loop.IR.Lower"), that an evaluator
--- defines the meaning of ("Unison.Runtime.Loop.IR.Eval"), and that each
--- backend translates one construct at a time.
+-- | The one intermediate representation of loops: a typed loop nest that
+-- every graph of loops is lowered to ("Unison.Runtime.Loop.IR.Lower"),
+-- that an evaluator defines the meaning of
+-- ("Unison.Runtime.Loop.IR.Eval"), and that each backend translates one
+-- construct at a time ("Unison.Runtime.Loop.IR.C",
+-- "Unison.Runtime.Loop.IR.Kernel"). Every speed improvement is a function
+-- from a program to a program ("Unison.Runtime.Loop.IR.Rewrite"), so a
+-- program runs correctly without any of them.
 --
--- A *block* is statements and then an ending. It runs once for each slot
+-- = An example
+--
+-- This Unison program reads @xs[0]@ to @xs[n-1]@, keeps the elements
+-- below 10, doubles them and adds them up:
+--
+-- > Loop.run
+-- >   (Loop.reduce 0 (Nat.+)
+-- >     (Loop.map (x -> x * 2)
+-- >       (Loop.filter (x -> x < 10)
+-- >         (Loop.read xs (Loop.range n)))))
+--
+-- In the IR, written informally ('pretty' prints the real thing), it is:
+--
+-- > program (xs : array of Nat, n : Nat)
+-- >   loop n times                     -- a Nested: its body runs once per slot
+-- >     i    = index                   -- which slot this is: 0, 1, 2, ...
+-- >     size = size of xs
+-- >     inb  = i < size
+-- >     check inb                      -- else abandon the run
+-- >     x    = xs[i]
+-- >     keep = x < 10
+-- >     y    = x * 2
+-- >     finish with
+-- >       total = reduce (+) from 0 over y where keep
+-- >   result total
+--
+-- = The pieces
+--
+-- A /block/ is statements and then an ending. It runs once for each slot
 -- of the loop it is the body of (the program's own block: once). A
--- *variable* is a value of the block that defines it: one word, or one
+-- /variable/ is a value of the block that defines it: one word, or one
 -- Boolean, for each slot. A statement that defines variables is followed
 -- by the rest of its block under a binder for each (an abstract binding
--- tree: "Unison.ABT.Normalized", as the runtime's ANF is).
+-- tree: "Unison.ABT.Normalized", as the runtime's ANF is). Statements
+-- have no hidden state, and no order beyond a variable being defined
+-- before it is used.
 --
 -- A gap is not a notion of the IR: whether a slot holds a value is a
--- Boolean variable like any other, named where it matters.
+-- Boolean variable like any other (@keep@ above), named where it
+-- matters. Statements compute their results for every slot, present or
+-- not, which is harmless because they have no effect; the ones where
+-- presence matters take the Boolean as an argument, as the @reduce@
+-- above does.
+--
+-- A value of more than one word (a tuple, a sum type) is one variable for
+-- each word; "Unison.Runtime.Loop.IR.Values" has the layout.
+--
+-- A 'Check' states what the program assumed. One that fails abandons the
+-- run before anything it wrote is seen, and the generic path
+-- ("Unison.Runtime.Loop") computes the run and raises what it should.
 module Unison.Runtime.Loop.IR
   ( V,
     Ty (..),
@@ -162,7 +206,7 @@ data Stmt v e
     -- (a segment). The body ends in 'Finish'; this defines the variables
     -- its closes give, in order.
     Nested (Atom v) (Atom v) e
-  | -- | The running value at each slot, in scan's order (numeric.md), with
+  | -- | The running value at each slot, in scan's order (the Loop README), with
     -- the starting value where a slot isn't present. Defines as many
     -- variables as the starting value has words.
     Scan (Total v)
@@ -237,7 +281,7 @@ data Piece
 
 -- | One value for each segment, in the enclosing block.
 data Close v
-  = -- | in reduce's order (numeric.md), the starting value where a slot
+  = -- | in reduce's order (the Loop README), the starting value where a slot
     -- isn't present
     Reduce (Total v)
   | -- | left to right, skipping slots that aren't present

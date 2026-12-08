@@ -18,6 +18,7 @@ import System.FilePath
     splitFileName,
     takeDirectory,
     takeExtensions,
+    takeFileName,
     (</>),
   )
 import System.IO.CodePage (withCP65001)
@@ -163,6 +164,23 @@ buildTests TestConfig {..} testBuilder inputDir outputDir = do
     -- prefix matches.
     _ -> tests (testBuilder inputDir (fromMaybe inputDir outputDir) prelude <$> transcripts)
 
+-- | Documentation that is a transcript: each is run in place, as the idempotent transcripts are, so its examples'
+-- output stays what the document shows. The prefix given on the command line is matched against the file's name.
+documentationTranscripts :: [FilePath]
+documentationTranscripts =
+  [ "unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop" </> "README.md"
+  ]
+
+buildDocumentationTests :: TestConfig -> TestBuilder -> [FilePath] -> Test ()
+buildDocumentationTests TestConfig {..} testBuilder files = do
+  io . putStrLn . unlines $
+    [ "",
+      "Running the documentation that is a transcript"
+    ]
+  case filter (\f -> maybe True (`isPrefixOf` takeFileName f) matchPrefix) files of
+    [] -> pure ()
+    transcripts -> tests [testBuilder (takeDirectory f) (takeDirectory f) [] (takeFileName f) | f <- transcripts]
+
 -- Transcripts that exit successfully get cleaned-up by the transcript parser.
 -- Any remaining folders matching "transcript-.*" are output directories
 -- of failed transcripts and should be moved under the "test-output" folder
@@ -192,6 +210,7 @@ test config = do
   buildTests config (testBuilder False False recordFailure) ("unison-src" </> "transcripts-using-base") Nothing
   buildTests config (testBuilder True False recordFailure) ("unison-src" </> "transcripts" </> "errors") Nothing
   enumerateTests config (testBuilder False False recordFailure) $ [] -- add any explicitly named transcript files here
+  buildDocumentationTests config (testBuilder False True recordFailure) documentationTranscripts
   failures <- io $ STM.readTVarIO failuresVar
   -- Print all aggregated failures
   when (not $ null failures) . io $ Text.putStrLn $ "Failures:"

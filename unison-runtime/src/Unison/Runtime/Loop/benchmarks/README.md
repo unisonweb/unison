@@ -1,0 +1,23 @@
+# Benchmark runs
+
+One file for each run, named `<yyyy-mm-dd>-<what-it-measured>.md`: what the run was (build,
+mode, how many runs), the table, then what it showed. The programs are transcripts in
+[`unison-src/transcripts-manual/`](../../../../../../unison-src/transcripts-manual/); each
+says at its top how to run it. Use an optimized build
+(`stack build --work-dir .stack-work-opt unison-cli-main:exe:unison`), and run with
+`UNISON_JIT=on` and `UNISON_JIT=off`.
+
+| Program | What it times |
+| --- | --- |
+| `loop-readme-benchmarks.md` | each example of the [Loop README](../README.md), at 100,000 elements |
+| `numeric-benchmarks.md` | the array operations as loops, beside loops written by hand over `read` and `write` |
+| `numeric-benchmarks-totals.md` | folds, reductions and scans, flat and within segments |
+
+| Run | What it answered |
+| --- | --- |
+| [2026-11-29 numeric arrays](2026-11-29-numeric-arrays.md) | the first kernels: `reduce` at 0.066 ns an element, the generic loops at 3.6 to 12 ns under the JIT, the radix sort |
+| [2026-12-02 against NumPy](2026-12-02-against-numpy.md) | ten computations beside NumPy on Accelerate: ahead wherever NumPy makes an intermediate array, four times behind `np.dot` |
+| [2026-12-07 different shapes](2026-12-07-different-shapes.md) | loops of different shapes lowered to the IR: a mismatched `zipWith` from 710,000 ps an element to 124 |
+| [2026-12-08 the README's examples](2026-12-08-readme-examples.md) | every example of the README, JIT on and off: 8 to 16 billion elements a second for sequential work, 2 to 3 million on the generic path |
+
+The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).

@@ -1,5 +1,4 @@
--- | The LLVM backend of the one IR (docs/design/numerics/loop-ir.md,
--- section 8), in two kinds of function that the interpreter
+-- | The LLVM backend of the one IR ("Unison.Runtime.Loop.IR"), in two kinds of function that the interpreter
 -- (cbits/numeric/plan.c) calls in place of the statements they are:
 --
 -- * a 'kernel': consecutive 'Let's of a block that only compute, over the
@@ -1377,7 +1376,7 @@ stage tyOf imports loadTagOf items kind totals
               c8 <- def ("shl i64 " ++ c ++ ", 3")
               pos <- at c8
               (p0, _) <- elems True pos
-              -- numeric.md's order: three steps within the eight, then
+              -- the Loop README's order: three steps within the eight, then
               -- each with the running value
               -- (the lanes a step leaves alone combine what the step does
               -- elsewhere, so that nothing fails that wouldn't; or, if the
@@ -1428,7 +1427,7 @@ stage tyOf imports loadTagOf items kind totals
             notLast <- def ("xor i1 " ++ lastP ++ ", true")
             whenG notLast (keep "i64" carry stWord)
           _ -> do
-            -- reduce (numeric.md): rounds of sixteen eights in a tree, into
+            -- reduce (the Loop README): rounds of sixteen eights in a tree, into
             -- the eight accumulators; at the segment's end what is left in
             -- trees of 8, 4, 2 and 1 eights, the lanes in their tree, and
             -- the last slots one by one. A whole segment shorter than

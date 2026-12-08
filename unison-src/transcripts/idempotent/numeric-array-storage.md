@@ -1,7 +1,7 @@
 # Arrays whose elements are stored in fewer than 64 bits
 
 A `PrimitiveArray Nat`, `Int` or `Float` can store its elements in fewer than 64 bits
-(`unison-runtime/src/Unison/Runtime/PrimitiveArray/storage-design.md`): a Nat or an Int in 32,
+(`unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md`): a Nat or an Int in 32,
 16 or 8, a Float in 32 or 16 (IEEE binary32 and binary16). The width is the array's, set
 when it is made, and is not in its type. A read gives the 64-bit value the element stands
 for; a write stores the value in the array's width, and never fails for the value written.

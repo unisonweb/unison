@@ -1,7 +1,7 @@
 # Loops
 
-Loops over packed arrays (`docs/design/numeric-loops.md`). Each example is one of the
-reference implementation's (`docs/design/numeric-loops.u`), with the result the reference
+Loops over packed arrays (`unison-runtime/src/Unison/Runtime/Loop/README.md`). Each example is one of the
+reference implementation's (`unison-runtime/src/Unison/Runtime/Loop/reference.u`), with the result the reference
 gives, and a few more; the last section runs the reference itself, beside the runtime, on
 random pipelines. The transcript is run with the JIT off and on, and the output must be
 the same (`scripts/proofs/transcripts.sh`).
@@ -95,7 +95,7 @@ List.at! i xs = match List.at i xs with
   Some x -> x
   None -> bug "List.at!"
 
--- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
+-- reduce, as the Loop README defines it: eight lanes, rounds of tree(16), a step-down, the lanes
 -- combined in a fixed tree, then the last elements in order (from numeric-arrays.md)
 reduceModel : a -> (a -> a -> a) -> [a] -> a
 reduceModel z f xs =
@@ -117,7 +117,7 @@ reduceModel z f xs =
   rounds acc i = if n - i < 128 then down acc i 8 else rounds (lanes2 acc (tree 16 i)) (i + 128)
   rounds (List.map (_ -> z) (List.range 0 8)) 0
 
--- scan, as numeric.md defines it: each block of 8 by a three-step tree, joined to the running
+-- scan, as the Loop README defines it: each block of 8 by a three-step tree, joined to the running
 -- value; the last elements serially (from numeric-arrays.md)
 scanModel : a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f xs =
@@ -1010,7 +1010,7 @@ view (the reads see it as it was).
 
 For an associative function the orders don't show; for `mix`, which is neither associative
 nor commutative, every grouping and order gives a different answer. Each segment's result is
-`numeric.md`'s order (the models above), at every length up to 300 for `reduce` and 60 for
+the Loop README's order (the models above), at every length up to 300 for `reduce` and 60 for
 `scan`, as roots and as segments of one loop. Text concatenation shows `reduce`'s tree: the
 reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
 
@@ -1047,7 +1047,7 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
 ```
 
 `reduce` by `Float.+`, which has a loop of its own in the runner, gives the bits of
-`numeric.md`'s order (the model above), at lengths on both sides of the blocks.
+the Loop README's order (the model above), at lengths on both sides of the blocks.
 
 ``` unison
 > try do Scope.run do
@@ -1071,7 +1071,7 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
 
 ## Scans by any function
 
-`scan` by a function that isn't one of the sums with a loop of their own, in `numeric.md`'s
+`scan` by a function that isn't one of the sums with a loop of their own, in the Loop README's
 order (the model above): by `mix`, for which every order gives a different answer, over an
 array at every length to 70 and on both sides of the blocks, with a captured number, and
 over a filtered loop (a gap takes the starting value, and stays a gap).
@@ -2800,7 +2800,7 @@ scratch/main> update
           Right []
 ```
 
-Windows of floats summed: the bits of `numeric.md`'s order, at lengths on both sides of the
+Windows of floats summed: the bits of the Loop README's order, at lengths on both sides of the
 vectors and the rounds.
 
 ``` unison
@@ -2876,7 +2876,7 @@ there does, and writes nothing.
 
 ## Tuples reduced and scanned
 
-`reduce` and `scan` over values that are tuples of numbers, in `numeric.md`'s orders (the
+`reduce` and `scan` over values that are tuples of numbers, in the Loop README's orders (the
 models above, which combine whatever they are given): by a function that is neither
 associative nor commutative, so that every order gives a different answer; `fibsByMatrix`,
 a scan of 2 by 2 matrices; and each window of an array reduced as pairs. With some slots
@@ -3438,7 +3438,7 @@ may be computed and the places used by what follows, in one pass: a histogram ov
 edges is a search and a scatter. Each is checked against the same search over a list.
 
 ``` unison
--- the search of numeric.md, "Sorting and indices", over a list, by a function that says
+-- the search of the PrimitiveArray README, over a list, by a function that says
 -- whether one element is before another in the sort's order
 searchModel : (a -> a -> Boolean) -> [a] -> a -> Nat
 searchModel before sorted q =
@@ -4156,7 +4156,7 @@ one loop, two writes of one loop, a write and a total.
 
 ## Against the reference implementation
 
-The reference implementation itself, `docs/design/numeric-loops.u`, loaded as it is. It is
+The reference implementation itself, `unison-runtime/src/Unison/Runtime/Loop/reference.u`, loaded as it is. It is
 written against base, so it gets a branch of its own, with base's few names it uses defined
 there, and comes into this one as `lib.ref`. A loop there is its slots, each segment a
 function from an index to a value or a gap, so it is as plain as a definition can be and
@@ -4181,155 +4181,12 @@ scratch/ref> alias.term lib.builtins.ImmutableArray.read data.Array.read
 scratch/ref> alias.term lib.builtins.ImmutableArray.size data.Array.size
 
 scratch/ref> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
-```
 
-``` unison :hide
-(Nat.-) : Nat -> Nat -> Nat
-(Nat.-) a b = Nat.drop a b
+scratch/ref> load unison-runtime/src/Unison/Runtime/Loop/reference-base.u
 
-(Nat.==) : Nat -> Nat -> Boolean
-(Nat.==) a b = Nat.eq a b
-
-(Nat.<=) : Nat -> Nat -> Boolean
-(Nat.<=) a b = Nat.lteq a b
-
-(Nat.>=) : Nat -> Nat -> Boolean
-(Nat.>=) a b = Nat.gteq a b
-
-Nat.min : Nat -> Nat -> Nat
-Nat.min a b = if Nat.lt a b then a else b
-
-Nat.neq : Nat -> Nat -> Boolean
-Nat.neq a b = not (Nat.eq a b)
-
-Text.neq : Text -> Text -> Boolean
-Text.neq a b = not (Text.eq a b)
-
-Universal.eq : a -> a -> Boolean
-Universal.eq a b = a Universal.== b
-
-Tuple.pair : a -> b -> (a, b)
-Tuple.pair a b = (a, b)
-
-at1 : (a, b) -> a
-at1 = cases (a, _) -> a
-
-at2 : (a, b) -> b
-at2 = cases (_, b) -> b
-
-Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
-Optional.map f = cases
-  Some a -> Some (f a)
-  None -> None
-
-Optional.map2 : (a ->{g} b ->{g} c) -> Optional a -> Optional b ->{g} Optional c
-Optional.map2 f a b = match (a, b) with
-  (Some x, Some y) -> Some (f x y)
-  _ -> None
-
-Optional.filter : (a ->{g} Boolean) -> Optional a ->{g} Optional a
-Optional.filter p = cases
-  Some x | p x -> Some x
-  _ -> None
-
-Optional.flatten : Optional (Optional a) -> Optional a
-Optional.flatten = cases
-  Some o -> o
-  None -> None
-
-Optional.orElse : Optional a -> Optional a -> Optional a
-Optional.orElse a b = match a with
-  None -> b
-  _ -> a
-
-Optional.getOrElse : a -> Optional a -> a
-Optional.getOrElse z = cases
-  Some x -> x
-  None -> z
-
-List.foldLeft : (b -> a ->{g} b) -> b -> [a] ->{g} b
-List.foldLeft f z xs =
-  go acc i = match List.at i xs with
-    Some x -> go (f acc x) (Nat.increment i)
-    None -> acc
-  go z 0
-
-List.range : Nat -> Nat -> [Nat]
-List.range lo hi =
-  go acc i = if Nat.lt i hi then go (acc :+ i) (Nat.increment i) else acc
-  go [] lo
-
-List.map : (a ->{g} b) -> [a] ->{g} [b]
-List.map f xs = List.foldLeft (acc x -> acc :+ f x) [] xs
-
-List.flatMap : (a ->{g} [b]) -> [a] ->{g} [b]
-List.flatMap f xs = List.foldLeft (acc x -> acc ++ f x) [] xs
-
-List.all : (a ->{g} Boolean) -> [a] ->{g} Boolean
-List.all p = cases
-  [] -> true
-  x +: rest -> if p x then List.all p rest else false
-
-List.any : (a ->{g} Boolean) -> [a] ->{g} Boolean
-List.any p = cases
-  [] -> false
-  x +: rest -> if p x then true else List.any p rest
-
-List.somes : [Optional a] -> [a]
-List.somes = List.foldLeft (acc -> cases
-  Some x -> acc :+ x
-  None -> acc) []
-
-List.head : [a] -> Optional a
-List.head = List.at 0
-
-List.unsafeAt : Nat -> [a] -> a
-List.unsafeAt i xs = match List.at i xs with
-  Some x -> x
-  None -> bug "List.unsafeAt: out of bounds"
-
-List.slice : Nat -> Nat -> [a] -> [a]
-List.slice lo hi xs = List.take (hi Nat.- lo) (List.drop lo xs)
-
-List.replicate : Nat -> '{g} a ->{g} [a]
-List.replicate n x = List.map (_ -> x()) (List.range 0 n)
-
-List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
-List.zipWith f xs ys =
-  go acc i = match (List.at i xs, List.at i ys) with
-    (Some x, Some y) -> go (acc :+ f x y) (Nat.increment i)
-    _ -> acc
-  go [] 0
-
-type Nonempty a = Nonempty a [a]
-
-Nonempty.tail : Nonempty a -> [a]
-Nonempty.tail = cases Nonempty _ t -> t
-
-List.scanLeft : (b -> a ->{g} b) -> b -> [a] ->{g} Nonempty b
-List.scanLeft f z xs =
-  go acc out = cases
-    [] -> out
-    x +: rest ->
-      acc' = f acc x
-      go acc' (out :+ acc') rest
-  Nonempty z (go z [] xs)
-
-mutable.Array.freeze : mutable.Array g a ->{g} data.Array a
-mutable.Array.freeze a = MutableArray.freeze a 0 (MutableArray.size a)
-
-data.Array.toList : data.Array a -> [a]
-data.Array.toList a =
-  at i = handle ImmutableArray.read a i with cases
-    { x } -> x
-    { Exception.raise e -> _ } -> bug e
-  List.map at (List.range 0 (ImmutableArray.size a))
-```
-
-``` ucm :hide
 scratch/ref> update
 
-scratch/ref> load docs/design/numeric-loops.u
+scratch/ref> load unison-runtime/src/Unison/Runtime/Loop/reference.u
 
 scratch/ref> update
 

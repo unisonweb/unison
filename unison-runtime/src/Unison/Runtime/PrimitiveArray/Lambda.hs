@@ -5,7 +5,7 @@
 {-# LANGUAGE UnliftedFFITypes #-}
 {-# LANGUAGE ViewPatterns #-}
 
--- | Compiled lambdas (numeric.md, "Compiling lambdas"): a function given to
+-- | Compiled lambdas (the PrimitiveArray README): a function given to
 -- a numeric array operation whose body is a straight line of numeric
 -- builtins runs as passes over blocks, each pass a builtin's kernel (in C,
 -- cbits/numeric/plan.c), or under the JIT as one fused loop over the

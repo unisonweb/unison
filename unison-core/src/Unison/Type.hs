@@ -346,12 +346,12 @@ mbytearrayRef = Reference.Builtin "MutableByteArray"
 pinnedByteArrayRef :: TypeReference
 pinnedByteArrayRef = Reference.Builtin "PinnedByteArray"
 
--- | Packed arrays of Float, Int, Nat or Boolean (docs/design/numeric.md)
+-- | Packed arrays of Float, Int, Nat or Boolean (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
 iprimarrayRef, mprimarrayRef :: TypeReference
 iprimarrayRef = Reference.Builtin "PrimitiveArray"
 mprimarrayRef = Reference.Builtin "MutablePrimitiveArray"
 
--- | Loops over packed arrays (docs/design/numeric-loops.md): @Loop d a@,
+-- | Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md): @Loop d a@,
 -- the phantom depths @Loop.Scalar@ and @Loop.Nest d@, and @Loop.Sink g r@,
 -- a loop's results written into arrays of @g@
 loopRef, loopScalarRef, loopNestRef, loopSinkRef :: TypeReference

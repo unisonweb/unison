@@ -1,10 +1,11 @@
 # Numeric arrays: the first numbers
 
-The operations on packed numeric arrays (`docs/design/numeric.md`) after M2, the first
-kernels and the JIT's inline `read` and `write` (`80f34f593`). Optimized build, one run of
+The operations on packed numeric arrays when each was a builtin of its own (`reduce`,
+`map`, `zipWith`, `scan`; they are now a few lines over `Loop`), with the first kernels and
+the JIT's inline `read` and `write` (`80f34f593`). Optimized build, one run of
 `unison-src/transcripts-manual/numeric-benchmarks.md` with `UNISON_JIT=off` and with
-`UNISON_JIT=on`, on Apple M6. Nanoseconds per element; each
-row runs until about 20 million elements have gone by, after an untimed warm-up run.
+`UNISON_JIT=on`, on Apple M6. Nanoseconds per element; each row runs until about 20 million
+elements have gone by, after an untimed warm-up run.
 
 "Kernel" is the operation given a builtin it recognizes (`reduce -0.0 Float.+`, `map
 (Float.* 2.0)`); "generic" is the same function wrapped in a lambda, so the generic loop runs
@@ -34,9 +35,8 @@ sum under the JIT (40 ns), which had not been compiled yet when its row ran.
 
 What it shows:
 
-- **The kernels are at the limits numeric.md names.** `reduce` at 0.066 ns per element is
-  near the doc's 0.052 on an M1 (this is an M6); `scan` at 0.20 matches the doc's
-  0.22. On arm64 the baseline build already uses NEON, so dispatch by CPU would mostly help
+- **The kernels are at the speed of loading and storing.** `reduce` runs at 0.066 ns per
+  element and `scan` at 0.20. On arm64 the baseline build already uses NEON, so dispatch by CPU would mostly help
   x86-64, where the baseline is SSE2.
 - **Under the JIT the generic loops are native.** `UNISON_JIT_STATS=1` counts 23,224 exits over
   the whole run, against hundreds of millions of elements: they stay in native code, and cost

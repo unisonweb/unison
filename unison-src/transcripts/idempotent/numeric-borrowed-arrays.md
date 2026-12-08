@@ -1,7 +1,7 @@
 # Arrays over borrowed bytes
 
 An array can be a view of bytes that something else owns: a pinned buffer, a memory-mapped
-file, or memory from C (`docs/design/numerics/borrowed-arrays.md`). Writes through the array
+file, or memory from C (`unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md`). Writes through the array
 change those bytes, and changes to those bytes show through the array. The array keeps what
 it borrows from alive.
 

@@ -5,7 +5,7 @@
 
 -- | Packed arrays of Float, Int, Nat and Boolean: the representation of
 -- @MutablePrimitiveArray g a@ and @PrimitiveArray a@
--- (docs/design/numeric.md, docs/design/numerics/plan.md).
+-- (PrimitiveArray/README.md, beside this file).
 --
 -- One byte array holds a header word, then the elements:
 --
@@ -14,8 +14,7 @@
 --   the length in elements above them;
 -- * for Floats, Ints and Nats stored in 64 bits, element @i@ is word
 --   @1 + i@ (a Float as its IEEE bits);
--- * for those stored in 32, 16 or 8 bits (storage-design.md, beside this
---   file), element @i@ is the @i@th unit of that width after the header,
+-- * for those stored in 32, 16 or 8 bits (PrimitiveArray/README.md), element @i@ is the @i@th unit of that width after the header,
 --   in the machine's byte order: an Int or a Nat its low bits, a Float
 --   rounded to an IEEE float of that width. The array has no bytes after
 --   its last element;
@@ -34,7 +33,7 @@
 --
 -- An array can also be a /view/: its elements are bytes another value
 -- owns (a pinned buffer, a mapped file, memory from C, or another array;
--- docs/design/numerics/borrowed-arrays.md). A view's byte array is two
+-- PrimitiveArray/README.md). A view's byte array is two
 -- words: the header with bit 63 set ('viewBit'), then the address of its
 -- first element. The view keeps its owner alive by a weak pointer whose
 -- key is the view's byte array. Every reader finds an array's elements

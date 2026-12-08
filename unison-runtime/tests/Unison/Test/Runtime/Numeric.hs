@@ -1,10 +1,10 @@
 -- | The numeric array operations against a reference model written from
--- docs/design/numeric.md (docs/design/numerics/plan.md, M0).
+-- unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md.
 --
 -- The model ('Model') is the doc's definitions translated literally, over
 -- lists, generic in the combining function. It is the oracle: kernels are
 -- compared with it bit for bit, except that any two NaNs are equal, since
--- numeric.md lets a NaN's sign and payload differ between targets.
+-- the PrimitiveArray README lets a NaN's sign and payload differ between targets.
 module Unison.Test.Runtime.Numeric (test) where
 
 import Control.Monad (forM_, unless)
@@ -27,7 +27,7 @@ test =
 
 -- * The model
 
--- | reduce z f, numeric.md "The order of reduce".
+-- | reduce z f, the Loop README.
 reduceModel :: a -> (a -> a -> a) -> [a] -> a
 reduceModel z f xs0 = rounds (replicate 8 z) xs0
   where
@@ -46,7 +46,7 @@ reduceModel z f xs0 = rounds (replicate 8 z) xs0
       foldl' f (f (f (f a0 a4) (f a2 a6)) (f (f a1 a5) (f a3 a7))) xs
     finish _ _ = error "reduceModel: eight lanes"
 
--- | scan z f, inclusive, numeric.md "The order of scan".
+-- | scan z f, inclusive, the Loop README.
 scanModel :: a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f = blocks z
   where

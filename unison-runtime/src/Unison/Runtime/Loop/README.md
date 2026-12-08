@@ -1,0 +1,1790 @@
+# Loops
+
+`Loop` is a small set of combinators that describe a whole computation over
+[packed arrays](../PrimitiveArray/README.md): maps, filters, zips, gathers, nested
+segments, reductions and several outputs. The combinators only build a description. Running
+it is where the runtime sees the whole pipeline, and it compiles the pipeline to one loop
+(nested loops where the data is nested) with no intermediate arrays. Every result is the
+same bits on every machine, whether the loop was interpreted or compiled.
+
+This file is a tutorial and a test. It is a Unison transcript: every example below is run
+by `transcripts`, and its output is checked in.
+
+  - [The model](#the-model) defines what a loop is, with a reference implementation.
+  - [Making loops](#making-loops) to [Results and sinks](#results-and-sinks) introduce the
+    operations one at a time, each with its reference definition and examples.
+  - [Rules](#rules) collects what holds for every loop: orders, failures, sharing.
+  - [Implementation](#implementation) is a tour of the code.
+
+**Speeds.** Each example states the speed of the same pipeline at 100,000 elements, in
+elements per second, with the JIT on, on an Apple M-series laptop. An element is one slot
+of the largest space the pipeline walks. The program that measures them is
+[`loop-readme-benchmarks.md`](../../../../../unison-src/transcripts-manual/loop-readme-benchmarks.md),
+and the runs are in [benchmarks](benchmarks/README.md).
+
+## Setup
+
+The runtime's `Loop` is a builtin type, and its operations are builtins. The
+[reference implementation](reference.u) defines the same names in plain Unison. Here the
+builtins are at the top of the namespace and the reference is under `reference.`, so
+`Loop.map` is the builtin and `reference.Loop.map` is its definition.
+
+``` ucm :hide
+scratch/reference> builtins.mergeio lib.builtins
+
+scratch/reference> alias.type lib.builtins.MutableArray mutable.Array
+
+scratch/reference> alias.type lib.builtins.ImmutableArray data.Array
+
+scratch/reference> alias.term lib.builtins.MutableArray.read mutable.Array.read
+
+scratch/reference> alias.term lib.builtins.MutableArray.write mutable.Array.write
+
+scratch/reference> alias.term lib.builtins.MutableArray.size mutable.Array.size
+
+scratch/reference> alias.term lib.builtins.ImmutableArray.read data.Array.read
+
+scratch/reference> alias.term lib.builtins.ImmutableArray.size data.Array.size
+
+scratch/reference> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
+
+scratch/reference> load unison-runtime/src/Unison/Runtime/Loop/reference-base.u
+
+scratch/reference> update
+
+scratch/reference> load unison-runtime/src/Unison/Runtime/Loop/reference.u
+
+scratch/reference> update
+
+scratch/main> builtins.mergeio lib.builtins
+
+scratch/main> move lib.builtins.Loop Loop
+
+scratch/main> alias.type Loop.Nest Nest
+
+scratch/main> alias.type Loop.Scalar Scalar
+
+scratch/main> fork /reference: reference
+```
+
+## The model
+
+A loop's values sit in *slots*. One level of slots is a *segment*: some number of slots,
+each holding a value or a *gap*. The reference represents a segment as its length (`None`
+if it has no last slot), a function that says whether it has ended by a slot, and a
+function from a slot's index to its value or `None` for a gap.
+
+Segments nest. At the top is the *scalar* space, which has exactly one slot. Below any
+space is a space with one segment under each slot of the space above. A loop's type carries
+its depth: `Loop Scalar a` is one value, `Loop (Nest Scalar) a` is one segment (a *root*),
+and `Loop (Nest (Nest Scalar)) a` is a segment under each slot of a root.
+
+``` ucm
+scratch/main> view reference.Seg reference.Loop reference.Scalar reference.Nest
+
+  type reference.Loop d a where
+    Loop.Nest :
+      reference.Loop d (Seg a)
+      -> reference.Loop (reference.Nest d) a
+    Loop.Scalar :
+      Optional a -> reference.Loop reference.Scalar a
+
+  type reference.Nest d
+    = 
+
+  type reference.Scalar
+    = 
+
+  type reference.Seg a
+    = Seg (Optional Nat) (Nat -> Boolean) (Nat -> Optional a)
+```
+
+  - **A path** names a slot: its index in each segment from the top. The scalar's one path is
+    `[]`. A root has paths `[0]`, `[1]`, and so on. Slots are ordered by path.
+  - **A gap** is a slot with no value. A filter makes gaps. It does not renumber the slots
+    after them, so two loops stay lined up across a filter.
+  - **A parent gap** is a gap above the deepest level. It has no segment under it. That is
+    different from an empty segment, and operations treat the two differently.
+  - **A space** is a loop's shape: the length of each segment, level by level, and where the
+    parent gaps are.
+
+A root of three slots holding segments of 1, 4 and 2 slots has depth 2 and these paths:
+
+``` 
+[0, 0] | [1, 0] [1, 1] [1, 2] [1, 3] | [2, 0] [2, 1]
+```
+
+A loop is a pure value. Building one runs nothing. A loop of depth 0 is run with
+`Loop.runOptional`, and writes into arrays are described separately, as
+[sinks](#results-and-sinks).
+
+### Helpers for the examples
+
+`Loop.runOptional` gives a scalar loop's value, or `None` if its slot is a gap. A few
+operations are not builtins but a line or two over them. These are used throughout:
+
+``` unison
+use Nat +
+
+-- In these examples a failure (an index out of bounds) is a bug.
+noFail : '{g, Exception} a ->{g} a
+noFail f = handle f() with cases
+  { a } -> a
+  { Exception.raise e -> _ } -> bug e
+
+-- A root of n slots, slot i holding i.
+Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range n = Loop.expand (Loop.scalar n)
+
+-- The elements of an array, in a root.
+Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+Loop.fromArray a = Loop.read a (Loop.range (PrimitiveArray.size a))
+
+-- A scalar loop's value, raising if its slot is a gap.
+Loop.run : Loop Scalar r ->{Exception} r
+Loop.run l = match Loop.runOptional l with
+  Some r -> r
+  None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
+
+-- The values of a root, in order, without its gaps.
+Loop.toList : Loop (Nest Scalar) a -> [a]
+Loop.toList l = noFail do Loop.run (Loop.fold [] (acc x -> acc :+ x) l)
+
+-- Every slot as Some of its value, or None for a gap. (How this works is under alignWith.)
+Loop.optionals : Loop d a -> Loop d (Optional a)
+Loop.optionals l = Loop.alignWith Some (_ -> None) (x _ -> Some x) l (Loop.index l)
+
+-- The slots of a root, gaps included.
+Loop.toSlots : Loop (Nest Scalar) a -> [Optional a]
+Loop.toSlots l = Loop.toList (Loop.optionals l)
+
+-- The segments of a loop of depth 2, each as a list of its values.
+Loop.rows : Loop (Nest (Nest Scalar)) a -> [[a]]
+Loop.rows l = Loop.toList (Loop.fold [] (acc x -> acc :+ x) l)
+
+> Loop.toList (Loop.range 5)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+  + Loop.optionals : Loop d a -> Loop d (Optional a)
+  + Loop.range     : Nat -> Loop (Nest Scalar) Nat
+  + Loop.rows      : Loop (Nest (Nest Scalar)) a -> [[a]]
+  + Loop.run       : Loop Scalar r ->{Exception} r
+  + Loop.toList    : Loop (Nest Scalar) a -> [a]
+  + Loop.toSlots   : Loop (Nest Scalar) a -> [Optional a]
+  + noFail         : '{g, Exception} a ->{g} a
+      (also named reference.orBug)
+
+  Run `update` to apply these changes to your codebase.
+
+    39 | > Loop.toList (Loop.range 5)
+           ⧩
+           [0, 1, 2, 3, 4]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+`Loop.toList` builds a list one element at a time, so it is for looking at small loops.
+A `range` alone, reduced to a sum, runs at 77 billion elements per second.
+
+## Making loops
+
+### `scalar` and `expand`
+
+`Loop.scalar x` is the scalar space's one slot, holding `x`. `Loop.expand` goes one level
+down: under each slot holding a length `n` it puts a segment of `n` slots, holding `0` to
+`n - 1`. A gap gets no segment (a parent gap). `Loop.range` above is `expand` of a scalar.
+
+``` ucm
+scratch/main> view reference.Loop.scalar reference.Loop.expand
+
+  reference.Loop.expand :
+    reference.Loop d Nat
+    -> reference.Loop (reference.Nest d) Nat
+  reference.Loop.expand l =
+    Nest (mapSlots (Optional.map rangeSeg) l)
+
+  reference.Loop.scalar : a -> reference.Loop reference.Scalar a
+  reference.Loop.scalar x = Scalar (Some x)
+```
+
+``` unison
+-- a segment of 0, 1, 2 and 3 slots under the four slots of a range
+> Loop.rows (Loop.expand (Loop.range 4))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    2 | > Loop.rows (Loop.expand (Loop.range 4))
+          ⧩
+          [[], [0], [0, 1], [0, 1, 2]]
+```
+
+An `expand` of rows of 16 slots, each row summed, runs at 5.3 billion elements per second.
+
+### `read`
+
+`Loop.read array indices` reads the array at each index. It is a gather: the indices can be
+any loop of `Nat`s. An index out of bounds raises an `Exception`. Indices that are a range
+plus an offset are checked once, before the loop runs, and the read is a plain sequential
+load.
+
+``` ucm
+scratch/main> view reference.Loop.read
+
+  reference.Loop.read :
+    data.Array a -> reference.Loop d Nat -> reference.Loop d a
+  reference.Loop.read xs =
+    mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
+```
+
+``` unison
+xs = PrimitiveArray.Nats.fromList [10, 20, 30, 40]
+
+> Loop.toList (Loop.read xs (Loop.range 4))
+> Loop.toList (Loop.read xs (Loop.read (PrimitiveArray.Nats.fromList [3, 0, 3]) (Loop.range 3)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + xs : PrimitiveArray Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    3 | > Loop.toList (Loop.read xs (Loop.range 4))
+          ⧩
+          [10, 20, 30, 40]
+
+    4 | > Loop.toList (Loop.read xs (Loop.read (PrimitiveArray.Nats.fromList [3, 0, 3]) (Loop.range 3)))
+          ⧩
+          [40, 10, 40]
+```
+
+A sequential read, summed, runs at 10 billion elements per second. A gather through an array of indices runs
+at 1.8 billion elements per second.
+
+A loop reads immutable arrays. To read a mutable array without copying it, use
+`MutablePrimitiveArray.unsafeFreeze`; see [Reads and writes](#reads-and-writes).
+
+### `searchSorted`
+
+`Loop.searchSorted sorted values` gives, for each value, the number of elements of the
+sorted array that are less than it, which is where the value would be inserted. The order
+is the one the array's sort uses: for floats, `-0.0` is before `+0.0` and every NaN is
+equal and last. The reference's version takes the order as an argument.
+
+``` ucm
+scratch/main> view reference.Loop.searchSortedBy
+
+  reference.Loop.searchSortedBy :
+    (a -> a -> Boolean)
+    -> data.Array a
+    -> reference.Loop d a
+    -> reference.Loop d Nat
+  reference.Loop.searchSortedBy before sorted =
+    place q =
+      use Nat + /
+      go lo m =
+        if Nat.eq m 0 then lo
+        else
+          h = m / 2
+          if before (orBug do data.Array.read sorted (lo + h)) q then
+            go (lo + h + 1) (Nat.drop m (h + 1))
+          else go lo h
+      go 0 (data.Array.size sorted)
+    mapSlots (Optional.map place)
+```
+
+``` unison
+bounds = PrimitiveArray.Nats.fromList [10, 20, 30]
+
+> Loop.toList (Loop.searchSorted bounds (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 20, 25, 99])))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + bounds : PrimitiveArray Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    3 | > Loop.toList (Loop.searchSorted bounds (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 20, 25, 99])))
+          ⧩
+          [0, 1, 2, 3]
+```
+
+100,000 values searched in a sorted array of 1,024 run at 130 million elements per second.
+
+### `index`
+
+`Loop.index l` holds each slot's index in its segment. It has a value at every slot of
+every segment, gaps included, so it is also how a gap is given a value.
+
+``` ucm
+scratch/main> view reference.Loop.index
+
+  reference.Loop.index :
+    reference.Loop d a -> reference.Loop d Nat
+  reference.Loop.index = mapSegments cases
+    Seg (Some n) _ _ -> sized n (i -> Some i)
+    Seg None _ _     -> Seg None (_ -> false) (i -> Some i)
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> Loop.toList (Loop.index (Loop.filter (x -> x > 15) (Loop.fromArray (PrimitiveArray.Nats.fromList [10, 20, 30]))))
+> Loop.rows (Loop.index (Loop.expand (Loop.range 4)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > Loop.toList (Loop.index (Loop.filter (x -> x > 15) (Loop.fromArray (PrimitiveArray.Nats.fromList [10, 20, 30]))))
+          ⧩
+          [0, 1, 2]
+
+    4 | > Loop.rows (Loop.index (Loop.expand (Loop.range 4)))
+          ⧩
+          [[], [0], [0, 1], [0, 1, 2]]
+```
+
+### `nats`
+
+`Loop.nats` is `0, 1, 2, ...`: one segment with no last slot. Zipped with a loop that has a
+length, it numbers that loop's slots. On its own it has to be cut by `takeThrough` before
+anything reads it whole; reading an endless loop whole raises.
+
+``` ucm
+scratch/main> view reference.Loop.nats
+
+  reference.Loop.nats :
+    reference.Loop (reference.Nest reference.Scalar) Nat
+  reference.Loop.nats =
+    Nest (Scalar (Some (Seg None (_ -> false) (i -> Some i))))
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> Loop.toList (Loop.zipWith (i x -> (i, x)) Loop.nats (Loop.fromArray (PrimitiveArray.Nats.fromList [7, 8, 9])))
+> Loop.toList (Loop.takeThrough (i -> i >= 4) Loop.nats)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > Loop.toList (Loop.zipWith (i x -> (i, x)) Loop.nats (Loop.fromArray (PrimitiveArray.Nats.fromList [7, 8, 9])))
+          ⧩
+          [(0, 7), (1, 8), (2, 9)]
+
+    4 | > Loop.toList (Loop.takeThrough (i -> i >= 4) Loop.nats)
+          ⧩
+          [0, 1, 2, 3, 4]
+```
+
+## Within a space
+
+These operations give a loop in the same space as their argument: the same segments, slot
+for slot.
+
+### `map`
+
+``` ucm
+scratch/main> view reference.Loop.map
+
+  reference.Loop.map :
+    (a -> b) -> reference.Loop d a -> reference.Loop d b
+  reference.Loop.map f = mapSlots (Optional.map f)
+```
+
+``` unison
+> Loop.toList (Loop.map (x -> x Nat.* 2 + 1) (Loop.range 5))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > Loop.toList (Loop.map (x -> x Nat.* 2 + 1) (Loop.range 5))
+          ⧩
+          [1, 3, 5, 7, 9]
+```
+
+A `map` of an array's elements, summed, runs at 10 billion elements per second. A `map` written into a new
+array runs at 2.8 billion elements per second.
+
+### `filter`
+
+`Loop.filter` turns the slots that fail the test into gaps. It does not remove them. What
+comes after sees the same slots at the same paths, so a filtered loop still lines up with
+the loop it came from. Gaps are dropped only where results are produced: a `reduce` skips
+them, and `collect` packs the values that remain.
+
+``` ucm
+scratch/main> view reference.Loop.filter
+
+  reference.Loop.filter :
+    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
+  reference.Loop.filter keep = mapSlots (Optional.filter keep)
+```
+
+``` unison
+use Universal < > <= >= ==
+
+evens = Loop.filter (x -> Nat.mod x 2 == 0) (Loop.range 6)
+
+> Loop.toSlots evens
+> Loop.toList evens
+> Loop.toSlots (Loop.zipWith (+) evens (Loop.range 6))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + evens : Loop (Nest Scalar) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    5 | > Loop.toSlots evens
+          ⧩
+          [Some 0, None, Some 2, None, Some 4, None]
+
+    6 | > Loop.toList evens
+          ⧩
+          [0, 2, 4]
+
+    7 | > Loop.toSlots (Loop.zipWith (+) evens (Loop.range 6))
+          ⧩
+          [Some 0, None, Some 4, None, Some 8, None]
+```
+
+A `filter`, then a `map`, then a sum runs at 2.3 billion elements per second.
+
+### `somes`
+
+`Loop.somes` takes a loop of `Optional`s: a slot holding `Some x` holds `x`, and a slot
+holding `None` becomes a gap. A `map` to an `Optional` followed by `somes` is a map and a
+filter in one function.
+
+``` ucm
+scratch/main> view reference.Loop.somes
+
+  reference.Loop.somes :
+    reference.Loop d (Optional a) -> reference.Loop d a
+  reference.Loop.somes = mapSlots Optional.flatten
+```
+
+``` unison
+use Universal < > <= >= ==
+
+half x = if Nat.mod x 2 == 0 then Some (x Nat./ 2) else None
+
+> Loop.toSlots (Loop.somes (Loop.map half (Loop.range 6)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + half : Nat -> Optional Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    5 | > Loop.toSlots (Loop.somes (Loop.map half (Loop.range 6)))
+          ⧩
+          [Some 0, None, Some 1, None, Some 2, None]
+```
+
+This pipeline, summed, runs at 760 million elements per second.
+
+### `takeThrough`
+
+`Loop.takeThrough p` keeps each segment up to and including its first slot that passes
+`p`. The slots after it are gaps. It is how a loop ends early, and the only way to end
+`Loop.nats`.
+
+``` ucm
+scratch/main> view reference.Loop.takeThrough
+
+  reference.Loop.takeThrough :
+    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
+  reference.Loop.takeThrough p =
+    cutSeg : Seg a -> Seg a
+    cutSeg = cases
+      Seg None ended f ->
+        passed i =
+          go j =
+            if Nat.gteq j i then false
+            else
+              match f j with
+                Some x | p x -> true
+                _      -> go (Nat.increment j)
+          go 0
+        Seg
+          None
+          (i -> ended i || passed i)
+          (i -> (if passed i then None else f i))
+      s ->
+        step = cases
+          (true, out), _   -> (true, out :+ None)
+          (_, out), Some x -> (p x, out :+ Some x)
+          (_, out), None   -> (false, out :+ None)
+        (_, kept) = foldLeft step (false, []) (Seg.toList s)
+        sized
+          (Seg.size s) (j -> Optional.flatten (List.at j kept))
+    mapSegments cutSeg
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 6))
+
+-- the first power of two above 1000: nothing after it is computed
+> Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 6))
+          ⧩
+          [Some 0, Some 1, Some 2, Some 3, None, None]
+
+    6 | > Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
+          ⧩
+          [1024]
+```
+
+A search for the first element above a bound, found at the last of 100,000 elements, runs
+at 2.0 billion elements per second.
+
+### `scan`
+
+`Loop.scan z f` is the running combination of each segment: slot `i` holds the combination
+of slots `0` to `i`. A gap stays a gap and contributes `z`. `f` must be associative and `z`
+its identity, because the order in which elements are combined is a fixed tree, not left to
+right ([Orders](#orders)). Each segment is scanned on its own.
+
+``` ucm
+scratch/main> view reference.Loop.scan
+
+  reference.Loop.scan :
+    a
+    -> (a -> a -> a)
+    -> reference.Loop d a
+    -> reference.Loop d a
+  reference.Loop.scan z f =
+    use reference List.map
+    scanSeg : Seg a -> Seg a
+    scanSeg = cases
+      Seg None ended h ->
+        at j =
+          use Nat * + / <=
+          xs =
+            List.map
+              (i -> (if i <= j then getOrElse z (h i) else z))
+              (List.range 0 ((j / 8 + 1) * 8))
+          unsafeAt j (scanList z f xs)
+        Seg None ended (j -> Optional.map (_ -> at j) (h j))
+      s0 ->
+        s = Seg.materialize s0
+        sums =
+          scanList z f (List.map (getOrElse z) (Seg.toList s))
+        (Seg k ended h) = s
+        Seg
+          k
+          ended
+          (j -> Optional.map (_ -> unsafeAt j sums) (h j))
+    mapSegments scanSeg
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> Loop.toList (Loop.scan 0 (+) (Loop.range 6))
+> Loop.toSlots (Loop.scan 0 (+) (Loop.filter (x -> Nat.mod x 3 < 2) (Loop.range 6)))
+> Loop.rows (Loop.scan 0 (+) (Loop.expand (Loop.range 5)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > Loop.toList (Loop.scan 0 (+) (Loop.range 6))
+          ⧩
+          [0, 1, 3, 6, 10, 15]
+
+    4 | > Loop.toSlots (Loop.scan 0 (+) (Loop.filter (x -> Nat.mod x 3 < 2) (Loop.range 6)))
+          ⧩
+          [Some 0, Some 1, None, Some 4, Some 8, None]
+
+    5 | > Loop.rows (Loop.scan 0 (+) (Loop.expand (Loop.range 5)))
+          ⧩
+          [[], [0], [0, 1], [0, 1, 3], [0, 1, 3, 6]]
+```
+
+A running sum of floats written into a new array runs at 2.5 billion elements per second.
+
+### `scanLeft`
+
+`Loop.scanLeft z f` is the running left fold of each segment, with any function and any
+accumulator type. A gap stays a gap and passes the accumulator on. It runs one slot after
+another within a segment, so it is slower than `scan`.
+
+``` ucm
+scratch/main> view reference.Loop.scanLeft
+
+  reference.Loop.scanLeft :
+    b
+    -> (b -> a -> b)
+    -> reference.Loop d a
+    -> reference.Loop d b
+  reference.Loop.scanLeft z f =
+    scanSeg : Seg a -> Seg b
+    scanSeg = cases
+      Seg None ended h ->
+        step acc = cases
+          Some x -> f acc x
+          None   -> acc
+        upTo j =
+          foldLeft
+            step
+            z
+            (reference.List.map
+              h (List.range 0 (Nat.increment j)))
+        Seg None ended (j -> Optional.map (_ -> upTo j) (h j))
+      s ->
+        step = cases
+          (acc, out), Some x ->
+            acc' = f acc x
+            (acc', out :+ Some acc')
+          (acc, out), None   -> (acc, out :+ None)
+        (_, outs) = foldLeft step (z, []) (Seg.toList s)
+        sized
+          (Seg.size s) (j -> Optional.flatten (List.at j outs))
+    mapSegments scanSeg
+```
+
+``` unison
+-- Fibonacci numbers: the accumulator is a pair
+fibs n = Loop.map (cases (a, _) -> a) (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a + b)) (Loop.range n))
+
+> Loop.toList (fibs 12)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + fibs : Nat -> Loop (Nest Scalar) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    4 | > Loop.toList (fibs 12)
+          ⧩
+          [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]
+```
+
+A `scanLeft` that carries a pair of numbers, as here, runs at 3.4 billion elements per second.
+
+## Combining two loops
+
+Two loops of the same depth combine slot by slot. Loops of different depths don't
+combine: that is a type error. When the two loops are in the same space, the three
+operations below give the same slots. They differ only where two segments under one parent
+slot have different lengths.
+
+| Operation | Where lengths differ | A gap where |
+| --- | --- | --- |
+| `zipWith` | the shorter segment | either side has a gap |
+| `alignWith` | the longer segment | both sides have a gap |
+| `zipExactWith` | no segment: a gap in the parent slot | either side has a gap |
+
+### `zipWith`
+
+The intersection. A slot has a value where both sides do, so a filter on either side
+filters the result.
+
+``` ucm
+scratch/main> view reference.Loop.zipWith reference.Loop.zipSlots reference.Seg.zipWith
+
+  reference.Loop.zipSlots :
+    (Optional a -> Optional b -> Optional c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.zipSlots f m n =
+    match m with
+      Scalar o -> Scalar (f o (scalarSlot n))
+      Nest p ->
+        Nest
+          (reference.Loop.zipSlots
+            (Optional.map2 (Seg.zipWith f)) p (parent n))
+
+  reference.Loop.zipWith :
+    (a -> b -> c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.zipWith f = zipSlots (Optional.map2 f)
+
+  reference.Seg.zipWith :
+    (Optional a -> Optional b -> Optional c)
+    -> Seg a
+    -> Seg b
+    -> Seg c
+  reference.Seg.zipWith f = cases
+    Seg n d g, Seg m e h ->
+      shorter = match (n, m) with
+        (Some a, Some b) -> Some (Nat.min a b)
+        (None, b)        -> b
+        (a, None)        -> a
+      Seg shorter (i -> d i || e i) (i -> f (g i) (h i))
+```
+
+``` unison
+> Loop.toList (Loop.zipWith (+) (Loop.range 3) (Loop.range 3))
+> Loop.toList (Loop.zipWith (+) (Loop.range 3) (Loop.range 5))
+
+-- rows of lengths 2, 1, 3 against rows of 2, 2, 3
+left = Loop.expand (Loop.fromArray (PrimitiveArray.Nats.fromList [2, 1, 3]))
+right = Loop.expand (Loop.fromArray (PrimitiveArray.Nats.fromList [2, 2, 3]))
+
+> Loop.rows left
+> Loop.rows right
+> Loop.rows (Loop.zipWith (+) left right)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + left  : Loop (Nest (Nest Scalar)) Nat
+  + right : Loop (Nest (Nest Scalar)) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    1 | > Loop.toList (Loop.zipWith (+) (Loop.range 3) (Loop.range 3))
+          ⧩
+          [0, 2, 4]
+
+    2 | > Loop.toList (Loop.zipWith (+) (Loop.range 3) (Loop.range 5))
+          ⧩
+          [0, 2, 4]
+
+    8 | > Loop.rows left
+          ⧩
+          [[0, 1], [0], [0, 1, 2]]
+
+    9 | > Loop.rows right
+          ⧩
+          [[0, 1], [0, 1], [0, 1, 2]]
+
+    10 | > Loop.rows (Loop.zipWith (+) left right)
+           ⧩
+           [[0, 2], [0], [0, 2, 4]]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+A dot product of two arrays of one length runs at 7.9 billion elements per second. With lengths `n` and
+`n - 1` it runs at 7.9 billion elements per second: the loop is as long as the shorter side, and
+nothing else changes. Rows of different lengths zipped and summed run at
+4.6 billion elements per second.
+
+### `alignWith`
+
+The union. It takes three functions: for a value on the left only, on the right only, and
+on both. A slot is a gap only where both sides are. Past the end of the shorter segment,
+that side counts as a gap.
+
+``` ucm
+scratch/main> view reference.Loop.alignWith reference.Loop.alignSlots reference.Seg.alignWith
+
+  reference.Loop.alignSlots :
+    (Optional a -> Optional b -> Optional c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.alignSlots f m n = match m with
+    Scalar o -> Scalar (f o (scalarSlot n))
+    Nest p   ->
+      use Seg map
+      segs = cases
+        Some s, Some t -> Some (Seg.alignWith f s t)
+        Some s, None   -> Some (map (x -> f x None) s)
+        None, Some t   -> Some (map (y -> f None y) t)
+        None, None     -> None
+      Nest (reference.Loop.alignSlots segs p (parent n))
+
+  reference.Loop.alignWith :
+    (a -> c)
+    -> (b -> c)
+    -> (a -> b -> c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.alignWith left right both = alignSlots cases
+    Some x, Some y -> Some (both x y)
+    Some x, None   -> Some (left x)
+    None, Some y   -> Some (right y)
+    None, None     -> None
+
+  reference.Seg.alignWith :
+    (Optional a -> Optional b -> Optional c)
+    -> Seg a
+    -> Seg b
+    -> Seg c
+  reference.Seg.alignWith f = cases
+    Seg n d g, Seg m e h ->
+      longer = match (n, m) with
+        (Some a, Some b) -> Some (if Nat.gt a b then a else b)
+        _                -> None
+      Seg
+        longer
+        (i -> d i && e i)
+        (i ->
+          f
+            (if d i then None else g i)
+            (if e i then None else h i))
+```
+
+``` unison
+> Loop.toList (Loop.alignWith (x -> x) (y -> y Nat.* 10) (+) (Loop.range 2) (Loop.range 4))
+> Loop.rows (Loop.alignWith (x -> x) (y -> y Nat.* 10) (+) left right)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > Loop.toList (Loop.alignWith (x -> x) (y -> y Nat.* 10) (+) (Loop.range 2) (Loop.range 4))
+          ⧩
+          [0, 2, 20, 30]
+
+    2 | > Loop.rows (Loop.alignWith (x -> x) (y -> y Nat.* 10) (+) left right)
+          ⧩
+          [[0, 2], [0, 10], [0, 2, 4]]
+```
+
+`Loop.optionals` above is an `alignWith` against `Loop.index`, which has a value at every
+slot: a slot with a value on both sides is `Some`, and a slot only `index` has is `None`.
+
+Under a parent gap on one side, the other side's segment is kept whole. Two derived
+operations are `alignWith`s:
+
+``` unison
+use Universal < > <= >= ==
+
+-- The first loop's value where it has one, else the second's.
+Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
+
+-- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap.
+Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
+
+xs = Loop.range 6
+small = Loop.filter (x -> x < 2) xs
+big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> x > 3) xs)
+
+> Loop.toSlots (Loop.orElse small big)
+> Loop.toList (Loop.fill 99 (Loop.orElse small big))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + big         : Loop (Nest Scalar) Nat
+  + Loop.fill   : a -> Loop d a -> Loop d a
+  + Loop.orElse : Loop d a -> Loop d a -> Loop d a
+  + small       : Loop (Nest Scalar) Nat
+  + xs          : Loop (Nest Scalar) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    15 | > Loop.toSlots (Loop.orElse small big)
+           ⧩
+           [Some 0, Some 1, None, None, Some 40, Some 50]
+
+    16 | > Loop.toList (Loop.fill 99 (Loop.orElse small big))
+           ⧩
+           [0, 1, 99, 99, 40, 50]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+An `alignWith` of two arrays of one length, summed, runs at 8.0 billion elements per second. With lengths
+`n` and `n - 1` it runs at 1.1 billion elements per second, because each side is then read one element
+at a time. An `orElse` of two complementary filters runs at 2.8 billion elements per second.
+
+### `zipExactWith`
+
+The exact intersection: where two segments under one parent slot have different lengths,
+the parent slot becomes a gap and there is no segment. It is how a program says that two
+shapes must match, and it finds out where they don't from the gaps. Nothing raises.
+
+``` ucm
+scratch/main> view reference.Loop.zipExactWith reference.Loop.exactSlots
+
+  reference.Loop.exactSlots :
+    (Optional a -> Optional b -> Optional c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.exactSlots f m n =
+    match m with
+      Scalar o -> Scalar (f o (scalarSlot n))
+      Nest p ->
+        segs s t =
+          match (s, t) with
+            (Some s, Some t)| sameLength s t  ->
+              Some (Seg.zipWith f s t)
+            _ -> None
+        Nest (reference.Loop.exactSlots segs p (parent n))
+
+  reference.Loop.zipExactWith :
+    (a -> b -> c)
+    -> reference.Loop d a
+    -> reference.Loop d b
+    -> reference.Loop d c
+  reference.Loop.zipExactWith f = exactSlots (Optional.map2 f)
+```
+
+In a nested space only the rows that differ are dropped. A `reduce` gives a gap for each
+dropped row, and `alignWith` can fill it:
+
+``` unison
+exact = Loop.zipExactWith (+) left right
+sums = Loop.reduce 0 (+) exact
+
+> Loop.rows exact
+> Loop.toSlots sums
+> Loop.toList (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 3))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + exact : Loop (Nest (Nest Scalar)) Nat
+  + sums  : Loop (Nest Scalar) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    4 | > Loop.rows exact
+          ⧩
+          [[0, 2], [0, 2, 4]]
+
+    5 | > Loop.toSlots sums
+          ⧩
+          [Some 2, None, Some 6]
+
+    6 | > Loop.toList (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 3))
+          ⧩
+          [2, 999, 6]
+```
+
+At a root the one parent is the scalar slot, so a difference in length leaves no slots at
+all, and a `reduce` of it is a gap: `Loop.runOptional` gives `None`.
+
+``` unison
+> noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 3) (Loop.range 3)))
+> noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 3) (Loop.range 4)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 3) (Loop.range 3)))
+          ⧩
+          Some 6
+
+    2 | > noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 3) (Loop.range 4)))
+          ⧩
+          None
+```
+
+A `zipExactWith` of two arrays of one length, summed, runs at 7.9 billion elements per second.
+
+## Across levels
+
+### `reduce`
+
+`Loop.reduce z f` combines each segment into its parent's slot, so the result is one level
+up. A gap contributes `z`, an empty segment gives `z`, and a parent gap gives a gap. `f`
+must be associative and commutative, and `z` its identity: the elements are combined in a
+fixed tree ([Orders](#orders)), which is what lets a reduction run eight elements at a time and still
+give the same bits everywhere.
+
+``` ucm
+scratch/main> view reference.Loop.reduce
+
+  reference.Loop.reduce :
+    a
+    -> (a -> a -> a)
+    -> reference.Loop (reference.Nest d) a
+    -> reference.Loop d a
+  reference.Loop.reduce z f l =
+    group seg =
+      reduceList
+        z f (reference.List.map (getOrElse z) (Seg.toList seg))
+    mapSlots (Optional.map group) (parent l)
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> noFail do Loop.run (Loop.reduce 0 (+) (Loop.range 5))
+
+-- each row's sum: an empty row gives 0
+> Loop.toList (Loop.reduce 0 (+) (Loop.expand (Loop.range 5)))
+
+-- a parent gap gives a gap
+> Loop.toSlots (Loop.reduce 0 (+) (Loop.expand (Loop.filter (n -> Nat.mod n 3 < 2) (Loop.range 5))))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > noFail do Loop.run (Loop.reduce 0 (+) (Loop.range 5))
+          ⧩
+          10
+
+    6 | > Loop.toList (Loop.reduce 0 (+) (Loop.expand (Loop.range 5)))
+          ⧩
+          [0, 0, 1, 3, 6]
+
+    9 | > Loop.toSlots (Loop.reduce 0 (+) (Loop.expand (Loop.filter (n -> Nat.mod n 3 < 2) (Loop.range 5))))
+          ⧩
+          [Some 0, Some 0, None, Some 3, Some 6]
+```
+
+A sum of an array of floats runs at 16 billion elements per second. Sums of rows of 16 run at
+5.3 billion elements per second.
+
+### `fold`
+
+`Loop.fold z f` folds each segment from the left, in order, skipping gaps, with any
+function and any accumulator type. It needs no law of `f`. It runs one slot after another,
+so where `f` is associative and commutative `reduce` is faster.
+
+``` ucm
+scratch/main> view reference.Loop.fold
+
+  reference.Loop.fold :
+    b
+    -> (b -> a -> b)
+    -> reference.Loop (reference.Nest d) a
+    -> reference.Loop d b
+  reference.Loop.fold z f l =
+    step acc = cases
+      Some x -> f acc x
+      None   -> acc
+    fold seg = foldLeft step z (Seg.toList seg)
+    mapSlots (Optional.map fold) (parent l)
+```
+
+``` unison
+use Universal < > <= >= ==
+
+> noFail do Loop.run (Loop.fold "" (acc x -> acc Text.++ Nat.toText x) (Loop.range 5))
+
+-- a count and a sum in one accumulator
+> noFail do Loop.run (Loop.fold (0, 0) (cases (n, s), x -> (n + 1, s + x)) (Loop.filter (x -> x > 1) (Loop.range 5)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    3 | > noFail do Loop.run (Loop.fold "" (acc x -> acc Text.++ Nat.toText x) (Loop.range 5))
+          ⧩
+          "01234"
+
+    6 | > noFail do Loop.run (Loop.fold (0, 0) (cases (n, s), x -> (n + 1, s + x)) (Loop.filter (x -> x > 1) (Loop.range 5)))
+          ⧩
+          (3, 9)
+```
+
+A `fold` whose accumulator is a pair of numbers, as in the second example, runs at
+6.8 billion elements per second. A `fold` that builds `Text`, as in the first, takes the
+[generic path](#what-runs-fast), at 3.1 million elements per second.
+
+### `broadcast` and `spread`
+
+`Loop.broadcast parent child` gives each slot of the child's space its parent's value. The
+second argument only supplies the space. `Loop.spread` does the same from the scalar space
+down to a loop of any depth.
+
+``` ucm
+scratch/main> view reference.Loop.broadcast reference.Loop.spread
+
+  reference.Loop.broadcast :
+    reference.Loop d a
+    -> reference.Loop (reference.Nest d) b
+    -> reference.Loop (reference.Nest d) a
+  reference.Loop.broadcast a c =
+    spread x =
+      Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
+    Nest (zipSlots spread a (parent c))
+
+  reference.Loop.spread :
+    reference.Loop reference.Scalar a
+    -> reference.Loop d b
+    -> reference.Loop d a
+  reference.Loop.spread v t =
+    x = scalarSlot v
+    mapSlots (y -> Optional.map2 (a _ -> a) x y) t
+```
+
+``` unison
+use Universal < > <= >= ==
+
+lens = Loop.fromArray (PrimitiveArray.Nats.fromList [2, 0, 3])
+js = Loop.expand lens
+
+-- each row's length, on each of its slots
+> Loop.rows (Loop.broadcast lens js)
+
+-- each element less the smallest
+smallest = Loop.reduce 1000 (x y -> if x < y then x else y) (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8]))
+> Loop.toList (Loop.zipWith Nat.drop (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 3)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + js       : Loop (Nest (Nest Scalar)) Nat
+  + lens     : Loop (Nest Scalar) Nat
+  + smallest : Loop Scalar Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    7 | > Loop.rows (Loop.broadcast lens js)
+          ⧩
+          [[2, 2], [], [3, 3, 3]]
+
+    11 | > Loop.toList (Loop.zipWith Nat.drop (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 3)))
+           ⧩
+           [2, 0, 5]
+```
+
+The second example reads its array twice: the smallest element must be known before the
+subtraction starts, so the run makes two passes. Each element less the mean of all of
+them, written into a new array, runs at 2.1 billion elements per second.
+
+### Derived operations over levels
+
+`expand`, `broadcast` and `reduce` are enough for the operations that change how many
+elements there are. The values that pass a filter, packed, are a level of segments of one
+slot each: there is no "filtered length" to know in advance.
+
+``` unison
+use Universal < > <= >= ==
+
+-- The values that pass, one level down: a segment of one under each, none under a gap.
+Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- Each slot k times.
+Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
+Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
+
+-- A segment of len x slots under each x, holding elem x j.
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith len elem l =
+  js = Loop.expand (Loop.map len l)
+  Loop.zipWith elem (Loop.broadcast l js) js
+
+> Loop.rows (Loop.replicate 2 (Loop.range 3))
+> Loop.rows (Loop.expandWith (x -> x) (x j -> x Nat.* 10 + j) (Loop.range 4))
+> Loop.rows (Loop.compact (Loop.filter (x -> x > 2) (Loop.range 5)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + Loop.compact    : Loop d a -> Loop (Nest d) a
+  + Loop.expandWith : (a ->{g2} Nat)
+                      -> (a ->{g1} Nat ->{g} b)
+                      -> Loop d a
+                      -> Loop (Nest d) b
+  + Loop.replicate  : Nat -> Loop d a -> Loop (Nest d) a
+
+  Run `update` to apply these changes to your codebase.
+
+    17 | > Loop.rows (Loop.replicate 2 (Loop.range 3))
+           ⧩
+           [[0, 0], [1, 1], [2, 2]]
+
+    18 | > Loop.rows (Loop.expandWith (x -> x) (x j -> x Nat.* 10 + j) (Loop.range 4))
+           ⧩
+           [[], [10], [20, 21], [30, 31, 32]]
+
+    19 | > Loop.rows (Loop.compact (Loop.filter (x -> x > 2) (Loop.range 5)))
+           ⧩
+           [[3], [4]]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+An `expandWith` of three slots under each element, summed, runs at 21 billion elements per second.
+
+## Results and sinks
+
+A run's result is a scalar. `Loop.runOptional` gives its value, or `None` if the scalar's
+slot is a gap, which a `zipExactWith` of different lengths or a `filter` of a scalar makes.
+An empty result is an ordinary outcome, so it is in the type. An `Exception` from a run is
+a bug in the program: an index out of bounds, a builtin failing inside a function (a
+division by zero), or an endless loop read whole.
+
+``` ucm
+scratch/main> view reference.Loop.runOptional reference.Loop.collectBoxed
+
+  reference.Loop.collectBoxed :
+    reference.Loop d a
+    -> reference.Loop reference.Scalar (data.Array a)
+  reference.Loop.collectBoxed l =
+    Scalar (Some (Array.fromList (List.somes (slots l))))
+
+  reference.Loop.runOptional :
+    reference.Loop reference.Scalar r -> Optional r
+  reference.Loop.runOptional l = scalarSlot l
+```
+
+`Loop.collectBoxed` gives a new boxed array of a loop's values, for elements of any type.
+
+``` unison
+> noFail do Loop.run (Loop.collectBoxed (Loop.map (x -> (x, Nat.toText x)) (Loop.range 3)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > noFail do Loop.run (Loop.collectBoxed (Loop.map (x -> (x, Nat.toText x)) (Loop.range 3)))
+          ⧩
+          Array.fromList [(0, "0"), (1, "1"), (2, "2")]
+```
+
+### Sinks
+
+Writes into packed arrays are not loops. A `Loop.Sink g r` describes writes into arrays of
+region `g` and a result `r`. Sinks combine with `Loop.Sink.map2`, and `Loop.Sink.run` runs
+the combination as one pass over the data, however many outputs it has.
+
+| Sink | What it does | Its result |
+| --- | --- | --- |
+| `Loop.Sink.into dst off l` | writes slot number `i` to `dst[off + i]`; a gap leaves the element alone | the number of slots |
+| `Loop.Sink.collect new l` | makes a new array, with `new`, of the values in order | the array |
+| `Loop.Sink.scatterWith f dst idx vals` | `dst[i] = f dst[i] v` for each index `i` and value `v`, in path order | `()` |
+| `Loop.Sink.valueOptional l` | writes nothing | the scalar's value, or `None` |
+| `Loop.Sink.pure r` | writes nothing | `r` |
+
+``` ucm
+scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect reference.Loop.Sink.scatterWith
+
+  reference.Loop.Sink.collect :
+    (Nat ->{g} mutable.Array g a)
+    -> reference.Loop d a
+    -> reference.Loop.Sink g (mutable.Array g a)
+  reference.Loop.Sink.collect new l = Sink do
+    xs = List.somes (slots l)
+    arr = new (List.size xs)
+    go i = cases
+      []        -> ()
+      x +: rest ->
+        orBug do Array.write arr i x
+        go (Nat.increment i) rest
+    go 0 xs
+    arr
+
+  reference.Loop.Sink.into :
+    mutable.Array g a
+    -> Nat
+    -> reference.Loop d a
+    -> reference.Loop.Sink g Nat
+  reference.Loop.Sink.into dst off l = Sink do
+    use Nat +
+    _ = shape l
+    slots = Loop.slots l
+    go i = cases
+      []        -> ()
+      o +: rest ->
+        match o with
+          Some x -> orBug do Array.write dst (off + i) x
+          None   -> ()
+        go (Nat.increment i) rest
+    go 0 slots
+    List.size slots
+
+  reference.Loop.Sink.scatterWith :
+    (a -> b -> a)
+    -> mutable.Array g a
+    -> reference.Loop d Nat
+    -> reference.Loop d b
+    -> reference.Loop.Sink g ()
+  reference.Loop.Sink.scatterWith f dst idx vals = 
+    Sink do
+      pairs =
+        List.somes
+          (slots (reference.Loop.zipWith pair idx vals))
+      go = cases
+        [] -> ()
+        (i, v) +: rest ->
+          orBug do
+            Array.write dst i (f (mutable.Array.read dst i) v)
+          go rest
+      go pairs
+```
+
+`collect` takes one of the array constructors, which says what kind of array to make and
+where. The number of values need not be known first. `into` keeps gaps as positions; to
+pack the values that pass a filter into an existing array, write a `compact` of them.
+
+``` unison
+use Universal < > <= >= ==
+
+-- A sink's value, raising if it is a gap.
+Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value l =
+  present = cases
+    Some r -> r
+    None -> Exception.raise (Failure (typeLink Loop) "Loop.Sink.value: the result is empty" (Any ()))
+  Loop.Sink.map present (Loop.Sink.valueOptional l)
+
+-- A new immutable array of a loop's values.
+collectNats : Loop d Nat -> PrimitiveArray Nat
+collectNats l = Scope.run do
+  noFail do MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new l))
+
+> PrimitiveArray.toList (collectNats (Loop.filter (x -> x > 2) (Loop.map (x -> x Nat.* 2) (Loop.range 5))))
+
+-- into keeps positions: the gap leaves the 9 where it was
+> Scope.run do
+    dst = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList [9, 9, 9, 9])
+    n = noFail do Loop.Sink.run (Loop.Sink.into dst 1 (Loop.filter (x -> Nat.mod x 2 == 0) (Loop.range 3)))
+    (n, PrimitiveArray.toList (MutablePrimitiveArray.freeze dst))
+
+-- a histogram: how many values fall on each index
+> Scope.run do
+    counts = MutablePrimitiveArray.Nats.Scope.new 4
+    values = Loop.fromArray (PrimitiveArray.Nats.fromList [3, 0, 3, 1, 3])
+    noFail do Loop.Sink.run (Loop.Sink.scatterWith (+) counts values (Loop.map (_ -> 1) values))
+    PrimitiveArray.toList (MutablePrimitiveArray.freeze counts)
+
+-- two results from one pass: the values above 2, and the sum of all of them
+> Scope.run do
+    xs = Loop.map (x -> x Nat.* 3) (Loop.range 5)
+    above = Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.filter (x -> x > 2) xs)
+    total = Loop.Sink.value (Loop.reduce 0 (+) xs)
+    (arr, s) = noFail do Loop.Sink.run (Loop.Sink.map2 (arr s -> (arr, s)) above total)
+    (PrimitiveArray.toList (MutablePrimitiveArray.freeze arr), s)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + collectNats     : Loop d Nat -> PrimitiveArray Nat
+  + Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+
+  Run `update` to apply these changes to your codebase.
+
+    16 | > PrimitiveArray.toList (collectNats (Loop.filter (x -> x > 2) (Loop.map (x -> x Nat.* 2) (Loop.range 5))))
+           ⧩
+           [4, 6, 8]
+
+    19 | > Scope.run do
+           ⧩
+           (3, [9, 0, 9, 2])
+
+    25 | > Scope.run do
+           ⧩
+           [1, 1, 0, 3]
+
+    32 | > Scope.run do
+           ⧩
+           ([3, 6, 9, 12], 30)
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+  - A `collect` of the elements that pass a filter runs at 1.3 billion elements per second.
+  - An `into` of a `map` over an existing array runs at 7.2 billion elements per second.
+  - A histogram of 100,000 values into 1,024 counts runs at 930 million elements per second.
+  - A `collect` and a sum in one run, as in the last example, run at 1.6 billion elements per second.
+
+### Reads and writes
+
+  - **Every read sees the arrays as they were before the run.** A loop may read (through
+    `unsafeFreeze`) an array that a sink of the same run writes. A map written back over its
+    own input runs in place. Any other read of a destination reads the old values; the
+    runtime copies the input first unless it can see that each element is read before it is
+    written.
+  - **Two `into`s whose destinations overlap raise** before anything is written.
+  - **`into` from a space whose length is known up front** checks that the destination is
+    long enough before writing. From a space one level down (a `compact`), the length is only
+    known by running, so it writes until the destination is full and then raises.
+  - **`scatterWith` checks every index** before anything is written.
+
+``` unison
+-- the old values are read: each element becomes the one before it
+> Scope.run do
+    a = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList [1, 2, 3])
+    old = Loop.read (MutablePrimitiveArray.unsafeFreeze a) (Loop.range 2)
+    _ = noFail do Loop.Sink.run (Loop.Sink.into a 1 old)
+    PrimitiveArray.toList (MutablePrimitiveArray.freeze a)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    2 | > Scope.run do
+          ⧩
+          [1, 1, 2]
+```
+
+## Larger examples
+
+Each of these is written with the operations above and runs as one loop, or as a loop
+nest.
+
+``` unison
+use Universal < > <= >= ==
+
+-- The mean of each segment: two reductions of one pass.
+mean : Loop (Nest d) Float -> Loop d Float
+mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+
+-- The mean of each window of w consecutive elements: a segment of w taps under each start.
+slidingMean : Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+slidingMean w x =
+  i = Loop.range (Nat.drop (PrimitiveArray.size x + 1) w)
+  j = Loop.expand (Loop.map (_ -> w) i)
+  mean (Loop.read x (Loop.zipWith (+) (Loop.broadcast i j) j))
+
+-- A sparse matrix times a vector, the matrix in compressed sparse row form: row r's
+-- nonzeros are vals[rowPtr[r]] to vals[rowPtr[r + 1] - 1], in columns cols[...].
+csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+csrTimes rowPtr vals cols x =
+  r = Loop.range (Nat.drop (PrimitiveArray.size rowPtr) 1)
+  starts = Loop.read rowPtr r
+  lengths = Loop.zipWith Nat.drop (Loop.read rowPtr (Loop.map Nat.increment r)) starts
+  js = Loop.expand lengths
+  k = Loop.zipWith (+) (Loop.broadcast starts js) js
+  Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k)))
+
+-- The index of the first smallest value of each segment, or None if it has none.
+minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+minIndex l =
+  pick = cases
+    None, b -> b
+    a, None -> a
+    Some (x, i), Some (y, j) -> if (y < x) || ((y == x) && (j < i)) then Some (y, j) else Some (x, i)
+  Loop.map (Optional.map (cases (_, i) -> i)) (Loop.reduce None pick (Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)))
+
+Optional.map : (a -> b) -> Optional a -> Optional b
+Optional.map f = cases
+  Some a -> Some (f a)
+  None -> None
+
+> noFail do Loop.run (mean (Loop.fromArray (PrimitiveArray.Floats.fromList [1.0, 2.0, 6.0])))
+> Loop.toList (slidingMean 3 (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+
+-- [5 0 0 2; 0 0 0 0; 0 3 0 0] times [1, 2, 3, 4]
+> Loop.toList (csrTimes (PrimitiveArray.Nats.fromList [0, 2, 2, 3]) (PrimitiveArray.Floats.fromList [5.0, 2.0, 3.0]) (PrimitiveArray.Nats.fromList [0, 3, 1]) (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0]))
+> noFail do Loop.run (minIndex (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 2, 7, 2])))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + csrTimes     : PrimitiveArray Nat
+                   -> PrimitiveArray Float
+                   -> PrimitiveArray Nat
+                   -> PrimitiveArray Float
+                   -> Loop (Nest Scalar) Float
+  + mean         : Loop (Nest d) Float -> Loop d Float
+  + minIndex     : Loop (Nest d) Nat -> Loop d (Optional Nat)
+  + Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
+      (also named reference.Optional.map)
+  + slidingMean  : Nat
+                   -> PrimitiveArray Float
+                   -> Loop (Nest Scalar) Float
+
+  Run `update` to apply these changes to your codebase.
+
+    39 | > noFail do Loop.run (mean (Loop.fromArray (PrimitiveArray.Floats.fromList [1.0, 2.0, 6.0])))
+           ⧩
+           3.0
+
+    40 | > Loop.toList (slidingMean 3 (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+           ⧩
+           [2.0, 3.0, 4.0, 5.0]
+
+    43 | > Loop.toList (csrTimes (PrimitiveArray.Nats.fromList [0, 2, 2, 3]) (PrimitiveArray.Floats.fromList [5.0, 2.0, 3.0]) (PrimitiveArray.Nats.fromList [0, 3, 1]) (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0]))
+           ⧩
+           [13.0, -0.0, 6.0]
+
+    44 | > noFail do Loop.run (minIndex (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 2, 7, 2])))
+           ⧩
+           Some 1
+```
+
+  - The mean of an array runs at 11 billion elements per second.
+  - A sliding mean of 8 runs at 2.8 billion elements per second, counting each tap as an element.
+  - A sparse matrix with 8 nonzeros in each row, times a vector, runs at 340 million elements per second,
+    counting nonzeros.
+  - `minIndex` of an array runs at 2.6 billion elements per second.
+
+More derived operations (`take`, `drop`, `unfold`, `convolve`, `positions`, a stencil) are
+at the end of [reference.u](reference.u), with examples.
+
+## Rules
+
+### Orders
+
+`reduce` and `scan` combine elements in a fixed order that is not left to right. The order
+is part of their meaning, so a sum of floats is the same bits whether it ran in the
+interpreter, in C or in compiled vector code, on any machine. `fold` and `scanLeft` go left
+to right.
+
+**The order of `reduce`.** A vector is 8 consecutive elements; `f` on vectors applies `f`
+lane by lane. `tree(1, i)` is the vector at index `i`, and
+`tree(2k, i) = f(tree(k, i), tree(k, i + 8k))`.
+
+1.  An accumulator vector `a` starts with `z` in every lane.
+2.  While at least 128 elements remain: `a = f(a, tree(16, i))`, and `i` advances by 128.
+3.  For `k` = 8, 4, 2, 1 in that order: if at least `8k` elements remain, `a = f(a, tree(k, i))`,
+    and `i` advances by `8k`.
+4.  `s = f(f(f(a0, a4), f(a2, a6)), f(f(a1, a5), f(a3, a7)))`.
+5.  The remaining 0 to 7 elements are combined in order: `s = f(s, x[i])`.
+
+Lane `j` holds only elements whose index is `j` mod 8, so this reorders elements as well as
+regrouping them: it equals a left fold only for an `f` that is associative and commutative.
+`z` enters once per lane.
+
+**The order of `scan`** (inclusive). `f(l, r)` always has the earlier run on the left, so for
+an associative `f` it equals the left scan.
+
+1.  Within each block `p` of 8 elements, three steps, each on the values the previous step
+    left: lanes 1, 3, 5, 7 become `f(p[j - 1], p[j])`; lanes 2, 3 become `f(p[1], p[j])` and
+    lanes 6, 7 become `f(p[5], p[j])`; lanes 4 to 7 become `f(p[3], p[j])`.
+2.  A running value `c` starts at `z`. The block's output lane `j` is `f(c, p[j])`; then `c`
+    becomes output lane 7.
+3.  The remaining 0 to 7 elements continue serially: `c = f(c, x[i])`, and the output is `c`.
+
+The reference implementation has both orders as functions over lists, `reduceList` and
+`scanList`:
+
+``` ucm
+scratch/main> view reference.reduceList
+
+  reference.reduceList : a -> (a -> a ->{g} a) -> [a] ->{g} a
+  reference.reduceList z f xs =
+    use Nat * + / <= ==
+    n = List.size xs
+    lanes a b = List.zipWith f a b
+    tree k i =
+      if k == 1 then slice i (i + 8) xs
+      else
+        lanes (tree (k / 2) i) (tree (k / 2) (i + 8 * (k / 2)))
+    rounds a i =
+      if i + 128 <= n then
+        rounds (lanes a (tree 16 i)) (i + 128)
+      else (a, i)
+    stepDown = cases
+      (a, i), k ->
+        if i + 8 * k <= n then (lanes a (tree k i), i + 8 * k)
+        else (a, i)
+    (a, i) =
+      foldLeft
+        stepDown (rounds (List.replicate 8 do z) 0) [8, 4, 2, 1]
+    at j = unsafeAt j a
+    s =
+      f
+        (f (f (at 0) (at 4)) (f (at 2) (at 6)))
+        (f (f (at 1) (at 5)) (f (at 3) (at 7)))
+    foldLeft f s (List.drop i xs)
+```
+
+With an associative and commutative function and its identity, `reduce`'s order can't be
+seen. With anything else it can:
+
+``` unison
+> noFail do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+> noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > noFail do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+          ⧩
+          "084122106141951331171516171819"
+
+    2 | > noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+          ⧩
+          "012345678910111213141516171819"
+```
+
+### Failures
+
+  - **A run raises only for a bug:** an index out of bounds, a builtin that fails inside a
+    function, an endless loop read whole, overlapping `into`s. An empty result is `None`.
+  - **A failure in a gap doesn't count.** A function is not applied at a gap, so a division
+    by zero there raises nothing, in every runner.
+  - **Which failure, when several slots fail,** is not specified: a run raises one of them.
+    When one slot fails, every runner raises that failure.
+  - **What was written before a failure** in the elementwise work stays written.
+
+### Sharing
+
+A loop is a value, and using it twice in one run computes it once: each combinator makes a
+node, and a run walks the graph of nodes back from its results. Several sinks combined
+into one `Loop.Sink.run` read their common inputs once. A loop used by two separate runs is
+computed twice.
+
+### What runs fast
+
+A run takes the fast path when every function in the pipeline is one the runtime can turn
+into straight-line code, and every value is made of numbers:
+
+  - `Float`, `Int`, `Nat`, `Boolean` and `Char` values, and tuples, records and sum types
+    (`Optional`, `Either`, your own) built from them. A tuple or a sum that a later function
+    takes apart is never built: each field is carried on its own.
+  - Functions made of arithmetic, comparisons, conversions, `if`, `match`, `let`, and calls
+    to other such functions. Captured numbers are fine.
+
+Anything else (`Text`, lists, a recursive function, an ability, a captured array) runs the
+*generic path*: the same pipeline, one slot at a time through the functions' closures. It
+gives the same results and still makes no intermediate arrays, but a `map` and a sum run
+at 2.0 million elements per second there, in place of billions. It applies to a whole run, not to
+one node.
+
+Set `UNISON_LOOP_TRACE=1` to print each run that took the generic path and why.
+
+## Implementation
+
+A run goes through these stages. Each links to the module that documents it.
+
+1.  **The graph.** Each `Loop` builtin allocates a node holding its operation and
+    arguments ([`Graph.hs`](Graph.hs)). The builtins are declared in
+    [`Builtin.hs`](../../../../../parser-typechecker/src/Unison/Builtin.hs) and
+    [`Builtin/Numeric.hs`](../Builtin/Numeric.hs).
+2.  **The survey.** `Loop.Sink.run` walks the graph back from the results and splits it into
+    a *shape* (the operations, how they are joined, each function's code, the kinds of the
+    arrays) and *values* (numbers, offsets, the arrays themselves) ([`IR/Survey.hs`](IR/Survey.hs)).
+    A compiled program is kept for each shape, so later runs of the same pipeline only bind
+    values ([`IR/Walk.hs`](IR/Walk.hs)).
+3.  **Lowering.** The graph becomes a program of the loop IR, a typed loop nest, by one rule
+    for each operation ([`IR/Lower.hs`](IR/Lower.hs); the IR itself is [`IR.hs`](IR.hs)).
+    Each function becomes straight-line steps
+    ([`PrimitiveArray/Lambda.hs`](../PrimitiveArray/Lambda.hs)). Lowering is the one place
+    that can refuse a graph; a refused graph runs the generic path.
+4.  **Rewrites.** Functions from a program to a faster program with the same meaning:
+    sequential reads become runs with one bounds check, values that don't vary move out of
+    loops, stores go straight to their destination ([`IR/Rewrite.hs`](IR/Rewrite.hs),
+    [`IR/Pieces.hs`](IR/Pieces.hs), [`IR/Notes.hs`](IR/Notes.hs)).
+5.  **Running.** An interpreter in C runs the program a batch of slots at a time
+    ([`IR/C.hs`](IR/C.hs), [`plan.c`](../../../../cbits/numeric/plan.c)). With the JIT on,
+    the straight-line parts of each block and its totals are compiled through LLVM to vector
+    code, eight slots at a time, and the interpreter calls them
+    ([`IR/Kernel.hs`](IR/Kernel.hs)).
+6.  **Checks.** A program checks what it assumed (a bound, a length). A failed check
+    abandons the program before anything it wrote is seen, and the generic path computes the
+    run and raises what should be raised.
+
+Two more runners define what the others must give: the generic path
+([`Loop.hs`](../Loop.hs)), which follows the reference implementation node by node, and
+the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program means.
+
+### Where the code is
+
+| File | What it is |
+| --- | --- |
+| [`reference.u`](reference.u) | The reference implementation: what each operation means, in plain Unison |
+| [`reference-base.u`](reference-base.u) | The names of the base library that `reference.u` uses, for a codebase with only builtins |
+| [`../Loop.hs`](../Loop.hs) | The generic path, and the driver of a run |
+| [`Graph.hs`](Graph.hs) | The graph a `Loop` or `Loop.Sink` value is |
+| [`IR.hs`](IR.hs) | The loop IR: blocks, statements, expressions, types, with a worked example |
+| [`IR/Survey.hs`](IR/Survey.hs) | A graph as its shape and its values |
+| [`IR/Lower.hs`](IR/Lower.hs) | Lowering: from a graph to the IR, one rule for each operation |
+| [`IR/Rewrite.hs`](IR/Rewrite.hs) | Rewrites that make a program fast |
+| [`IR/Pieces.hs`](IR/Pieces.hs) | Which statements compiled code takes together |
+| [`IR/Notes.hs`](IR/Notes.hs) | What the interpreter can skip, noted in the program |
+| [`IR/Eval.hs`](IR/Eval.hs) | The evaluator: what a program means |
+| [`IR/C.hs`](IR/C.hs) | The C backend: a program encoded for the interpreter |
+| [`IR/Kernel.hs`](IR/Kernel.hs) | The LLVM backend: kernels and stages |
+| [`IR/Values.hs`](IR/Values.hs) | Values as words and back; the refusal that sends a graph to the generic path |
+| [`IR/Walk.hs`](IR/Walk.hs) | A run by the IR: survey, find or build the program, run it |
+| [`../../../../cbits/numeric/plan.c`](../../../../cbits/numeric/plan.c) | The interpreter of IR programs and of functions' plans, in C |
+| [`../Builtin/Numeric.hs`](../Builtin/Numeric.hs) | The builtins' intermediate code, including `Loop.runOptional` |
+| [`../PrimitiveArray/Lambda.hs`](../PrimitiveArray/Lambda.hs) | The planner: a function's code as straight-line steps |
+| [`../PrimitiveArray/Fused.hs`](../PrimitiveArray/Fused.hs) | Where compiled code is asked of the JIT and kept by shape |
+
+### Switches
+
+| Variable | Effect |
+| --- | --- |
+| `UNISON_JIT=off`, `on`, `eager` | whether, and when, compiled code is used |
+| `UNISON_LOOP_IR=off` | every run takes the generic path |
+| `UNISON_LOOP_IR=check` | each program is also run by the evaluator, and a difference fails |
+| `UNISON_LOOP_IR=eval` | programs are run by the evaluator alone |
+| `UNISON_LOOP_IR_REWRITE=off` | programs run as lowered, with no rewrites |
+| `UNISON_OPTIMIZATIONS=-kernels` | no kernels and no compiled loops anywhere |
+| `UNISON_LOOP_TRACE=1` | print each run that took the generic path, and why |
+| `UNISON_LOOP_IR_TRACE=1` | print each program as it is lowered |
+| `UNISON_PLAN_TRACE=1` | print the code at which the planner stopped on a function |
+
+### Tests
+
+  - **This file** runs every example above.
+  - [`numeric-loops.md`](../../../../../unison-src/transcripts/idempotent/numeric-loops.md)
+    checks each compiled form against a model, and builds random pipelines twice, by the
+    runtime and by the reference implementation, comparing every node's slots.
+  - [`numeric-arrays.md`](../../../../../unison-src/transcripts/idempotent/numeric-arrays.md)
+    defines the array operations (`map`, `filter`, `convolve`, ...) as loops and checks them
+    against models over lists.
+  - `scripts/proofs/transcripts.sh` runs all of them with the JIT off, on and `eager`, with
+    kernels off, and under `UNISON_LOOP_IR=check`. The output must be the same each way.
+  - [`tests/Unison/Test/Runtime/`](../../../../tests/Unison/Test/Runtime/) has unit tests
+    of the planner and the C kernels.
+
+Benchmark runs are in [benchmarks](benchmarks/README.md). Ideas and known slow spots are in
+[scratch.md](scratch.md).

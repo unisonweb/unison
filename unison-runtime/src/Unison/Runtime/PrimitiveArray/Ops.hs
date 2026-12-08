@@ -3,9 +3,9 @@
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | The operations on packed numeric arrays that take no function, and the
--- argument checks of those that do (docs/design/numeric.md). These are
+-- argument checks of those that do (README.md, beside this file). These are
 -- the definitions: plain and slow, element at a time. Kernels that replace
--- them are tested against them (docs/design/numerics/plan.md).
+-- them are tested against them.
 --
 -- Every operation checks all of its arguments before it writes anything:
 --
@@ -252,7 +252,7 @@ data SortOp
   | LargestIndices
   deriving (Eq, Show, Enum, Bounded)
 
--- | The key an element sorts by, as an unsigned word: numeric.md's order.
+-- | The key an element sorts by, as an unsigned word: the PrimitiveArray README's order.
 -- Floats: @-0.0@ before @+0.0@, every NaN equal to every other and after
 -- @+inf@. (Mapping the sign bit flipped for positive numbers and every bit
 -- flipped for negative ones orders the non-NaN floats.)

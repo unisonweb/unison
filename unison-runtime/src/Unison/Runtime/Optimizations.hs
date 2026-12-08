@@ -53,7 +53,7 @@ data Optimization
     Replacements
   | -- | @kernels@: the numeric array operations run a vector kernel in
     -- place of their generic loop when they recognize the function
-    -- (docs/design/numeric.md); on by default. Off, every operation runs
+    -- (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md); on by default. Off, every operation runs
     -- its generic loop, which is what the differential tests compare with
     Kernels
   | -- | @loop_functions@: a function given to a loop (@Loop.map@ and the

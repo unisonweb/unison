@@ -1,11 +1,48 @@
 -- | Lowering: from a graph of loops to the one IR
--- (docs/design/numerics/loop-ir.md, section 6).
+-- ("Unison.Runtime.Loop.IR").
 --
 -- Each node of the graph is visited once for each block it is needed in,
 -- and what is recorded for it is only where its value is: the atoms of
 -- its words, the Boolean atom that says whether a slot holds a value, and
 -- its typed shape. A node's rule appends statements to its block and
--- never asks how its inputs were made.
+-- never asks how its inputs were made, so a rule can't work for some
+-- combinations of operations and fail for others.
+--
+-- = The example of "Unison.Runtime.Loop.IR", step by step
+--
+-- 1. @Loop.range n@ is @expand (scalar n)@. @scalar n@ records: in the
+--    program's block, the word @n@, present. @expand@ appends a 'Nested'
+--    of length @n@ there, with a new block for its body, and appends
+--    @i = index@ to the body. It records: in the body, the word @i@,
+--    present.
+-- 2. @Loop.read xs@ appends the size, the comparison, the 'Check' and the
+--    load. It records the word @x@, present.
+-- 3. @Loop.filter@ appends its function applied to @x@, a Boolean @keep@.
+--    Its words are its input's; its presence is @keep@. No slot is
+--    removed.
+-- 4. @Loop.map@ appends @y = x * 2@ and records the word @y@, with its
+--    input's presence.
+-- 5. @Loop.reduce@ adds a 'Reduce' to the ending of the block it reads
+--    and records its result in the enclosing block.
+-- 6. The run makes that a result of the program.
+--
+-- = Spaces
+--
+-- Two nodes combined slot by slot must be in one block. Several expands
+-- that a @broadcast@ makes one space are merged into one 'Nested', under
+-- a 'Check' that their lengths are equal ('unify'). A @zipWith@,
+-- @alignWith@ or @zipExactWith@ of two spaces makes a third ('derive'):
+-- one 'Nested' whose length is the shorter of the two lengths, the
+-- longer, or theirs with no segment where they differ, each a 'Select'
+-- or a comparison in the enclosing block, and whose body computes both
+-- sides' nodes again. Nothing is checked. For @alignWith@ a slot past
+-- the shorter side's end must not be read, so there what makes a slot of
+-- a side is present only before that side's end ('maskOf'); that costs
+-- reads their runs, so the program with masks is the second try
+-- ('lower' with its first argument set), after one that assumes one
+-- space under a 'Check'.
+--
+-- = Rounds
 --
 -- A block is built as a list of statements, each with a /round/: the
 -- statements of round r, then the loops of round r (each a 'Nested'
@@ -13,6 +50,15 @@
 -- r + 1 can read. A loop that needs a total of its own space (a segment's
 -- mean, subtracted from its elements) is a second loop over the same
 -- space, in a later round, which computes what it needs again.
+--
+-- = Refusing
+--
+-- Lowering is the one place that refuses a graph
+-- ('Unison.Runtime.Loop.IR.Values.refuse'): where a function can't be
+-- planned ("Unison.Runtime.PrimitiveArray.Lambda"), where a node's
+-- values are not made of words (text, lists, functions), and where a
+-- space's lengths depend on a total over that space. The whole run then
+-- takes the generic path. @UNISON_LOOP_TRACE=1@ prints what refused.
 module Unison.Runtime.Loop.IR.Lower
   ( Lowered (..),
     SinkOut (..),
@@ -119,8 +165,8 @@ data BlockB = BlockB
   }
 
 -- | How two spaces of one depth are combined where two segments under
--- one parent slot have different lengths (docs/design/numeric-loops.md,
--- Combining spaces): the shorter (zipWith), the longer (alignWith), or
+-- one parent slot have different lengths (Loop/README.md, Combining two
+-- loops): the shorter (zipWith), the longer (alignWith), or
 -- neither, leaving a parent gap (zipExactWith).
 data How = Shorter | Longer | Exact
   deriving (Eq, Ord, Show)

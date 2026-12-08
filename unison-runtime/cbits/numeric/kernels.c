@@ -1,5 +1,5 @@
 // Vector kernels for the operations on packed numeric arrays
-// (docs/design/numeric.md, docs/design/numerics/plan.md).
+// (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md).
 //
 // Every kernel returns the bits of the operation's definition, the generic
 // loop in Unison.Runtime.Builtin.Numeric, on every target. Two things make
@@ -255,7 +255,7 @@ void unison_numeric_map_odd_bits(uint8_t *d, int64_t doff, const uint8_t *a, int
 CHK_OPS(CHK_KERNELS)
 
 // ---------------------------------------------------------------------------
-// Sorting: numeric.md, "Sorting and indices". A stable LSD radix sort over
+// Sorting: the PrimitiveArray README. A stable LSD radix sort over
 // 64-bit keys that map each element type onto the doc's order:
 //   Floats: -0.0 before +0.0, every NaN equal to every other and after +inf
 //           (the sign bit flipped for positive numbers, every bit flipped
@@ -359,7 +359,7 @@ int64_t unison_numeric_extreme_index(const uint8_t *sarr, int64_t soff, int64_t 
   return best;
 }
 
-// search.indices: for each query q, numeric.md's binary search in the
+// search.indices: for each query q, the PrimitiveArray README's binary search in the
 // sort's order. dst may be exactly the queries.
 void unison_numeric_search(uint8_t *darr, int64_t doff, const uint8_t *sarr, int64_t soff, int64_t slen,
                            const uint8_t *qarr, int64_t qoff, int64_t n, int64_t kind) {

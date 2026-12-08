@@ -2,7 +2,7 @@
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | What a program of the one IR means
--- (docs/design/numerics/loop-ir.md, 4.8): an evaluator written to be
+-- ("Unison.Runtime.Loop.IR"): an evaluator written to be
 -- plainly right, not fast. A block is run over one segment at a time, each
 -- variable an array of the segment's slots; a 'Nested' statement runs its
 -- body once for each slot's segment; the totals are the C routines that

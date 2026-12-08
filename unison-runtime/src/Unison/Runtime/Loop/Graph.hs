@@ -1,5 +1,4 @@
--- | The graph a @Loop g d a@ value is (docs/design/numeric-loops.md,
--- docs/design/numerics/loops-plan.md, L1).
+-- | The graph a @Loop g d a@ value is (unison-runtime/src/Unison/Runtime/Loop/README.md).
 --
 -- Each of the basis operations allocates a node: a fresh id, the
 -- operation and its arguments (functions, arrays, earlier nodes). Nothing

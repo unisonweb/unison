@@ -781,7 +781,7 @@ data ArgShape
 
 An `AnyArg` becomes a `Dyn`, a `FnArg` a `Clo` and a `DataArg` a `Con`, so the walk is the one described above. The parts of which nothing is known are the *leaves*, and the generated entry takes the leaves as its parameters, in order, where `specialize`'s takes the known values.
 
-`Unison.Runtime.Machine.loopFunction` uses it on a function given to a loop: the shapes are those of what the function's closure captured, with every number a leaf. The code made serves every closure of the function that differs only in its numbers, so it is made once for the function (it is remembered by a hash of the function's code and the shapes), within a budget of 20,000 steps. The loops' planner reads that code in place of the function's own ([loops-plan.md](../../../../../../docs/design/numerics/loops-plan.md), "Functions in the planner's form"). `UNISON_OPTIMIZATIONS=-loop_functions` turns it off.
+`Unison.Runtime.Machine.loopFunction` uses it on a function given to a loop: the shapes are those of what the function's closure captured, with every number a leaf. The code made serves every closure of the function that differs only in its numbers, so it is made once for the function (it is remembered by a hash of the function's code and the shapes), within a budget of 20,000 steps. The loops' planner reads that code in place of the function's own ([Loop/README.md](../../Loop/README.md), "What runs fast"). `UNISON_OPTIMIZATIONS=-loop_functions` turns it off.
 
 ## Failing safely
 

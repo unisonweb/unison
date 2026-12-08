@@ -48,8 +48,10 @@ PATTERNS=(
     'unison-src/**/*.md'
     'unison-src/*.u'
     'unison-src/**/*.u'
-    # The loops reference implementation, which numeric-loops.md loads
-    'docs/design/numeric-loops.u'
+    # The loops reference implementation, which numeric-loops.md loads, and the loops'
+    # README, which is a transcript
+    'unison-runtime/src/Unison/Runtime/Loop/*.u'
+    'unison-runtime/src/Unison/Runtime/Loop/README.md'
     # This script (for hash integrity)
     '**/transcripts.sh'
 )

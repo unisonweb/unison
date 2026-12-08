@@ -1,6 +1,6 @@
 # Numeric array benchmarks
 
-The operations on packed numeric arrays, as loops (`docs/design/numeric-loops.md`), each
+The operations on packed numeric arrays, as loops (`unison-runtime/src/Unison/Runtime/Loop/README.md`), each
 by a builtin function and by lambdas the runtime compiles, beside the same loop written by
 hand in Unison over `read` and `write`. (The rows marked generic call a function through
 another, which the planner now sees through: they were the generic path's rows when the
@@ -118,7 +118,7 @@ fromArray a n = Loop.read a (range n)
 compact : Loop d a -> Loop (Nest d) a
 compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
--- the reference's convolve (docs/design/numeric-loops.u): a fold over pairs of tap and
+-- the reference's convolve (unison-runtime/src/Unison/Runtime/Loop/reference.u): a fold over pairs of tap and
 -- input under each output, which the runtime recognizes
 convolve : (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
 convolve step z kernel kOff kLen x xOff len =

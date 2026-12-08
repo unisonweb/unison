@@ -110,7 +110,7 @@ List.at! i xs = match List.at i xs with
   Some x -> x
   None -> bug "List.at!"
 
--- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
+-- reduce, as the Loop README defines it: eight lanes, rounds of tree(16), a step-down, the lanes
 -- combined in a fixed tree, then the last elements in order (from numeric-arrays.md)
 reduceModel : a -> (a -> a -> a) -> [a] -> a
 reduceModel z f xs =
@@ -132,7 +132,7 @@ reduceModel z f xs =
   rounds acc i = if n - i < 128 then down acc i 8 else rounds (lanes2 acc (tree 16 i)) (i + 128)
   rounds (List.map (_ -> z) (List.range 0 8)) 0
 
--- scan, as numeric.md defines it: each block of 8 by a three-step tree, joined to the running
+-- scan, as the Loop README defines it: each block of 8 by a three-step tree, joined to the running
 -- value; the last elements serially (from numeric-arrays.md)
 scanModel : a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f xs =

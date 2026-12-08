@@ -246,7 +246,7 @@ sgni stk m = pokeI stk (signum m)
 absf :: Stack -> Double -> IO ()
 absf stk d = pokeD stk (abs d)
 
--- Float to Int (numeric.md, "Recognized functions"): truncate saturates,
+-- Float to Int (the PrimitiveArray README): truncate saturates,
 -- with NaN giving 0, on every target, as the JIT's fptosi.sat and the
 -- numeric kernels; round is rint (half to even) then that; ceiling and
 -- floor are the truncation, then plus or minus one, wrapping, when the

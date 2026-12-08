@@ -3,8 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The functions given to loops, in the form the loops' planner reads
--- (Unison.Runtime.Machine.loopFunction, docs/design/numerics/loops-plan.md,
--- "Functions in the planner's form"): each function here doesn't plan as
+-- (Unison.Runtime.Machine.loopFunction): each function here doesn't plan as
 -- its own code, so a loop of it ran on the generic path, and plans once
 -- the partial evaluator has unfolded the functions it calls. The last
 -- ones don't plan either way, and must be left as they are.

@@ -3,7 +3,7 @@
 -- | Bytes outside the heap, as a @PinnedByteArray@: a memory-mapped file
 -- (@IO.mmap.read@, @IO.mmap.write@, @IO.mmap.create@) or memory from C
 -- (@PinnedByteArray.fromForeignPtr@)
--- (docs/design/numerics/borrowed-arrays.md).
+-- (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md).
 --
 -- A @PinnedByteArray@ is one of two things at run time ('Pinned'): a
 -- pinned heap byte array, as it always was, or a 'Borrowed', which is an

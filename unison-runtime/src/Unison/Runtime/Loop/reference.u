@@ -1,12 +1,15 @@
--- The meaning of the Loop operations in docs/design/numeric-loops.md, as a reference
--- implementation. It typechecks against @unison/base, and the examples at the end give
--- the results noted next to them. Base's data.Array stands in for PrimitiveArray and its
--- mutable.Array for MutablePrimitiveArray: the reads and writes are the same. Nothing here
--- raises: what the runtime raises (an index out of bounds) is a bug in the program, and
--- here a call to bug.
+-- The meaning of the Loop operations, as a reference implementation. README.md, beside
+-- this file, introduces the operations one at a time and shows these definitions next to
+-- the runtime's results.
 --
--- unison-src/transcripts/idempotent/numeric-loops.md loads this file as it is, with the few
--- base names it uses defined there, and runs it beside the runtime on random pipelines.
+-- It typechecks against @unison/base, and the examples at the end give the results noted
+-- next to them. Base's data.Array stands in for PrimitiveArray and its mutable.Array for
+-- MutablePrimitiveArray: the reads and writes are the same. Nothing here raises: what the
+-- runtime raises (an index out of bounds) is a bug in the program, and here a call to bug.
+--
+-- README.md and unison-src/transcripts/idempotent/numeric-loops.md load this file as it
+-- is, after reference-base.u, which defines the few base names it uses. numeric-loops.md
+-- runs it beside the runtime on random pipelines.
 
 -- One level of slots, each a value or a gap (None): its length, or None if it has no last
 -- slot; whether it has ended by a slot (every slot from that one on is a gap); and the
@@ -197,8 +200,8 @@ Loop.nats = Loop.Nest (Loop.Scalar (Some (Seg None (_ -> false) (i -> Some i))))
 Loop.read : data.Array a -> Loop d Nat -> Loop d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 
--- Each value's place in a sorted array: the binary search of numeric.md's search.indices
--- over the whole array, which on a sorted array gives how many of its elements are before
+-- Each value's place in a sorted array: the binary search of
+-- MutablePrimitiveArray.Nats.search.indices over the whole array, which on a sorted array gives how many of its elements are before
 -- the value. `before` is the array's order. (The runtime's Loop.searchSorted takes no
 -- order: it uses the sort's order of the array's elements, in which -0.0 is before +0.0
 -- and every NaN is equal and last.)
@@ -303,9 +306,10 @@ Loop.reduce z f l =
 -- gap.
 Loop.fold : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
 Loop.fold z f l =
-  fold seg = List.foldLeft (acc -> cases
+  step acc = cases
     Some x -> f acc x
-    None   -> acc) z (Seg.toList seg)
+    None   -> acc
+  fold seg = List.foldLeft step z (Seg.toList seg)
   Loop.mapSlots (Optional.map fold) (Loop.parent l)
 
 -- Each slot's index in its segment, gaps included.
@@ -344,9 +348,10 @@ Loop.scanLeft z f =
   scanSeg = cases
     Seg None ended h ->
       -- each slot from the slots up to it
-      upTo j = List.foldLeft (acc -> cases
+      step acc = cases
         Some x -> f acc x
-        None   -> acc) z (List.map h (List.range 0 (Nat.increment j)))
+        None   -> acc
+      upTo j = List.foldLeft step z (List.map h (List.range 0 (Nat.increment j)))
       Seg None ended (j -> Optional.map (_ -> upTo j) (h j))
     s ->
       step = cases
@@ -543,7 +548,7 @@ mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0
 centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 
--- numeric.md's convolve: output i is step folded over the taps, in kernel order, from z:
+-- A convolution: output i is step folded over the taps, in kernel order, from z:
 -- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
 Loop.convolve :
   (b -> k -> a -> b) -> b -> data.Array k -> Nat -> Nat -> data.Array a -> Nat -> Nat -> Loop (Nest Scalar) b
@@ -622,7 +627,7 @@ Loop.minIndex l =
   pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
   Loop.map (Optional.map at2) (Loop.reduce None pick pairs)
 
--- The order of reduce (numeric.md): vectors of 8, trees of them, then the lanes, then the
+-- The order of reduce: vectors of 8, trees of them, then the lanes, then the
 -- last elements one at a time.
 reduceList : a -> (a -> a -> a) -> [a] -> a
 reduceList z f xs =
@@ -640,7 +645,7 @@ reduceList z f xs =
   s = f (f (f (at 0) (at 4)) (f (at 2) (at 6))) (f (f (at 1) (at 5)) (f (at 3) (at 7)))
   List.foldLeft f s (List.drop i xs)
 
--- The order of scan (numeric.md): a tree within each block of 8, a running value across
+-- The order of scan: a tree within each block of 8, a running value across
 -- blocks, then the last elements one at a time.
 scanList : a -> (a -> a -> a) -> [a] -> [a]
 scanList z f xs =

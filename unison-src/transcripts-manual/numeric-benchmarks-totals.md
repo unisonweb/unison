@@ -7,7 +7,7 @@ Results are in picoseconds per element (per multiply-add for the product), at 1,
 elements and 100,000.
 
 Run it as `numeric-benchmarks.md` is run: an optimized build, with the JIT off and on, and
-with `UNISON_LOOP_IR=c` for the one IR of loops (docs/design/numerics/loop-ir.md).
+with `UNISON_LOOP_IR=c` for the one IR of loops ("Unison.Runtime.Loop.IR").
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
@@ -114,7 +114,7 @@ fromArray a n = Loop.read a (range n)
 compact : Loop d a -> Loop (Nest d) a
 compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
--- the reference's convolve (docs/design/numeric-loops.u): a fold over pairs of tap and
+-- the reference's convolve (unison-runtime/src/Unison/Runtime/Loop/reference.u): a fold over pairs of tap and
 -- input under each output, which the runtime recognizes
 convolve : (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
 convolve step z kernel kOff kLen x xOff len =

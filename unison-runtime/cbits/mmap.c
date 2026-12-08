@@ -1,6 +1,6 @@
 // Memory-mapped files: IO.mmap.read, IO.mmap.write, IO.mmap.create and
 // PinnedByteArray.flush (Unison.Runtime.Borrowed,
-// docs/design/numerics/borrowed-arrays.md), on POSIX systems and Windows.
+// unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md), on POSIX systems and Windows.
 //
 // A mapping is the whole file. One opened for reading is private: writes
 // to it stay in the process (copy-on-write) and never reach the file. One

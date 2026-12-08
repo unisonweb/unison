@@ -1,5 +1,5 @@
-// MutablePrimitiveArray.Floats.matrixMultiply (docs/design/numeric.md,
-// "Matrix product"): c = a . b, the matrices row-major in arrays of Floats.
+// MutablePrimitiveArray.Floats.matrixMultiply
+// (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md): c = a . b, the matrices row-major in arrays of Floats.
 //
 // By a BLAS library's cblas_dgemm when one is found: Accelerate on macOS,
 // OpenBLAS, MKL or BLIS elsewhere. Nothing is linked: the library is

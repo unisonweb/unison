@@ -5,7 +5,7 @@
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | The vector kernels of the numeric array operations (cbits/numeric),
--- called on a packed array's bytes (docs/design/numerics/plan.md).
+-- called on a packed array's bytes.
 --
 -- The calls are @unsafe@: no GC can run during one, so an unpinned array
 -- stays where it is. They are unchecked; the caller has checked the slices.
@@ -56,13 +56,13 @@ foreign import ccall unsafe "unison_numeric_scan_add_f64"
     MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> Double -> IO ()
 
 -- | @reduce z Float.+@ over @src[sOff] .. src[sOff + len - 1]@, in the
--- tree order of numeric.md.
+-- tree order of the Loop README.
 reduceAddF64 :: MPrimArr -> Int -> Int -> Double -> IO Double
 reduceAddF64 (MPrimArr (MutableByteArray a)) off n z =
   c_reduce_add_f64 a (fromIntegral off) (fromIntegral n) z
 
 -- | @scan z Float.+ dst dOff src sOff len@, in the block order of
--- numeric.md.
+-- the Loop README.
 scanAddF64 :: MPrimArr -> Int -> MPrimArr -> Int -> Int -> Double -> IO ()
 scanAddF64 (MPrimArr (MutableByteArray d)) doff (MPrimArr (MutableByteArray s)) soff n z =
   c_scan_add_f64 d (fromIntegral doff) s (fromIntegral soff) (fromIntegral n) z

@@ -27,7 +27,7 @@ VATTR static inline void VS(st)(double *p, v8 v) { memcpy(p, &v, 64); }
 VATTR static inline v8 VS(bc)(double c) { return (v8){c, c, c, c, c, c, c, c}; }
 
 // ---------------------------------------------------------------------------
-// reduce z Float.+: numeric.md, "The order of reduce"
+// reduce z Float.+: the Loop README
 
 // Trees over 1, 2, 4, ... consecutive vectors, added lane by lane: tree(2k,
 // i) = tree(k, i) + tree(k, i + 8k). Each is the sum of its two halves, so
@@ -64,7 +64,7 @@ VFN(double, unison_numeric_reduce_add_f64, (const uint8_t *arr, int64_t off, int
 }
 
 // ---------------------------------------------------------------------------
-// scan z Float.+: numeric.md, "The order of scan"
+// scan z Float.+: the Loop README
 //
 // The kernel adds -0.0 in the lanes a step leaves unchanged, which is
 // exact, and adds c on the right, which gives the same bits since addition
@@ -172,7 +172,7 @@ MAP1_VEC_OPS(MAP1_KERNEL)
 #undef MAP1_KERNEL
 
 // ---------------------------------------------------------------------------
-// reduce z f for any recognized f, in the tree order of numeric.md exactly
+// reduce z f for any recognized f, in the tree order of the Loop README exactly
 // (so also for an f that is not associative, such as Float.min with NaN):
 // eight lanes, rounds of tree(16), a step-down, the lanes in a fixed tree,
 // then the last elements in order. tree(1, p) is the 8 elements at p;

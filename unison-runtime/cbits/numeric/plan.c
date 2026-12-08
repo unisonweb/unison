@@ -534,7 +534,7 @@ int64_t unison_numeric_scatter_plan(const int64_t *plan, void *sc, const uint64_
 
 // ---------------------------------------------------------------------------
 // What the interpreter of the loops' IR (below) uses that is not a plan
-// over a batch: reductions and scans in numeric.md's orders for any
+// over a batch: reductions and scans in the Loop README's orders for any
 // planned function, and the serial folds.
 
 // A lambda's plan, its scratch, and the values it captured: the plan's
@@ -587,7 +587,7 @@ static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
 #define TREE_WORDS 8192
 
 // Groups of g consecutive vectors of 8 (g a power of two) from src, each
-// combined by numeric.md's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
+// combined by the Loop README's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
 // out gets nvec / g vectors. Each level pairs neighbouring vectors, so the
 // even and odd vectors are copied apart and combined in one plan run.
 static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
@@ -843,7 +843,7 @@ static int64_t serial_core(int op, int op2, int64_t form, uint64_t cst, uint64_t
 }
 
 // ---------------------------------------------------------------------------
-// Nested spaces (L5): the child slots under a block of parents, segment
+// Nested spaces: the child slots under a block of parents, segment
 // after segment. lens holds each parent's segment size (0 for a parent
 // gap, which has no segment); the segments are consecutive in the child
 // slots, in parent order.
@@ -884,10 +884,10 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
                                  uint64_t z);
 
 // ---------------------------------------------------------------------------
-// Folds whose elements are tuples (L6): the element's fields come from up
+// Folds whose elements are tuples: the element's fields come from up
 // to two arrays, after the accumulator, after the captured values.
 
-// scan by a plan, in numeric.md's order: each block of 8 by a three-step
+// scan by a plan, in the Loop README's order: each block of 8 by a three-step
 // tree (the odd lanes with the ones before them; lanes 2, 3 with 1 and 6,
 // 7 with 5; lanes 4 to 7 with 3), then each lane with the running value;
 // the last elements serially. From *carry, which it leaves as the last
@@ -961,7 +961,7 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
 }
 
 // reduce over values that are tuples of k words (each word from its own
-// array, from its offset), from z (k words), in numeric.md's order: eight
+// array, from its offset), from z (k words), in the Loop README's order: eight
 // lanes, each sixteen vectors combined in a tree and then into the lanes,
 // the vectors left over in trees of eight, four, two and one, the lanes in
 // their fixed tree, and the last elements in order. The function is k
@@ -1034,12 +1034,12 @@ int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *cons
   return 1;
 }
 
-// scan over values that are tuples of k words, in numeric.md's order (as
+// scan over values that are tuples of k words, in the Loop README's order (as
 // unison_numeric_loop_scan_plan), from *carry (k words), which it leaves
 // as the last output: n elements of the sources into the destinations
 // (which may be the sources). 1, or 0 if a step refused.
 // n elements of x (k words each) scanned from carry into o, in
-// numeric.md's order; the carry left as the last output.
+// the Loop README's order; the carry left as the last output.
 static int scan_tuple_run(const tlam *T, uint64_t *carry, const uint64_t *const *x, uint64_t *const *o, int64_t n) {
   int k = T->k;
   uint64_t c[k], p[8][k];
@@ -1086,9 +1086,8 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 }
 
 // ---------------------------------------------------------------------------
-// The interpreter of the one IR of loops (docs/design/numerics/loop-ir.md,
-// section 7; Unison.Runtime.Loop.IR). A program comes from Haskell as words
-// (Unison.Runtime.Loop.IR.Encode has the layout). A block runs over a
+// The interpreter of the one IR of loops (Unison.Runtime.Loop.IR). A program comes from Haskell as words
+// (Unison.Runtime.Loop.IR.C has the layout). A block runs over a
 // batch: up to IRB consecutive slots, the segments of some of the enclosing
 // batch's slots (or pieces of them: a segment longer than a batch is split,
 // at a multiple of 128 slots, which reduce's and scan's orders can be
@@ -1270,7 +1269,7 @@ static tlam ir_fn(irrun *R, irblock *b, int64_t f, const int64_t *capAtoms, cons
   return (tlam){plans, scs, pass, k, caps, ncaps};
 }
 
-// reduce's order (numeric.md) over a piece of a segment, the accumulators
+// reduce's order (the Loop README) over a piece of a segment, the accumulators
 // (8 lanes of k words) kept between pieces: every piece but a segment's
 // last is a multiple of 128 slots, which leaves no tree unfinished.
 static int ir_red_run(const tlam *T, uint64_t *acc, const uint64_t *const *x, int64_t n) {

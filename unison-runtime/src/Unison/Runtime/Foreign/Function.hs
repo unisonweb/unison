@@ -1379,7 +1379,7 @@ foreignCallHelper = \case
     k <- P.kind a
     w <- P.width a
     P.newOf k w (fromIntegral n)
-  -- Loops (docs/design/numeric-loops.md): each operation allocates a node
+  -- Loops (unison-runtime/src/Unison/Runtime/Loop/README.md): each operation allocates a node
   Loop_scalar -> mkForeignVals \case
     [x] -> loopNode (G.Scalar x)
     vs -> loopArity "scalar" vs

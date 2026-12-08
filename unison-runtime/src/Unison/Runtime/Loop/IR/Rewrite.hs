@@ -1,4 +1,4 @@
--- | Rewrites of the one IR (docs/design/numerics/loop-ir.md, section 9):
+-- | Rewrites of the one IR ("Unison.Runtime.Loop.IR"):
 -- each a function from a program to a program with the same meaning,
 -- under a condition it checks itself. None is needed for a program to
 -- run; they are what makes it fast.

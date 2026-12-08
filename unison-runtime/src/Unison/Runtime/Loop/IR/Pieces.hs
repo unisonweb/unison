@@ -1,5 +1,4 @@
--- | The last rewrite of the one IR (docs/design/numerics/loop-ir.md,
--- section 9): which statements of a loop's block compiled code takes
+-- | The last rewrite of the one IR ("Unison.Runtime.Loop.IR"): which statements of a loop's block compiled code takes
 -- together. It reorders the statements of a block (keeping every
 -- statement after what it reads, and the stores in their order) and puts
 -- a 'Piece' before each group, so that a backend only has to follow them:

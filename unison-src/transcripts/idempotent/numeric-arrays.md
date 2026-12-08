@@ -1,10 +1,10 @@
 # Numeric arrays
 
-Packed numeric arrays (`docs/design/numeric.md`): their constructors, reads and writes,
+Packed numeric arrays (`unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md`): their constructors, reads and writes,
 copies, sorts, searches and gathers, which are builtins, and the higher-order operations
 (`map`, `zipWith`, `zipWith3`, `filter`, `filter.indices`, `foldLeft`, `reduce`, `scan`,
 `convolve` and `scatterWith`), which were builtins and are each defined here as the loop
-that replaced it (`L.map` and the rest, below; `docs/design/numeric-loops.md`). The answers
+that replaced it (`L.map` and the rest, below; `unison-runtime/src/Unison/Runtime/Loop/README.md`). The answers
 are the ones the builtins gave, except in "Checks before writing", where a loop's rules
 differ: a destination that partly overlaps an input is not an error (a run reads
 everything before it writes anything), and a failure names `Loop.read`, `Loop.Sink.into` or
@@ -68,7 +68,7 @@ scratch/main> update
 ```
 
 The higher-order builtins as loops (the derived operations are the reference's,
-`docs/design/numeric-loops.u`).
+`unison-runtime/src/Unison/Runtime/Loop/reference.u`).
 
 ``` unison :hide
 Loop.range : Nat -> Loop (Nest Scalar) Nat
@@ -855,7 +855,7 @@ raw = Bytes.fromList [0, 0, 0, 0, 0, 0, 1, 2, 255, 0, 0, 0, 0, 0, 0, 0]
 
 Each operation runs its generic loop, which calls the function once per element (no function
 is recognized yet). The loops are compared against models over lists, written from the
-definitions in `docs/design/numeric.md`, on pseudo-random inputs of many lengths and offsets.
+definitions in `unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md`, on pseudo-random inputs of many lengths and offsets.
 
 ``` unison :hide
 use Nat + - * == <
@@ -910,7 +910,7 @@ floatsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList x
 
 bitsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Bits.fromList xs)
 
--- reduce, as numeric.md defines it: eight lanes, rounds of tree(16), a step-down, the lanes
+-- reduce, as the Loop README defines it: eight lanes, rounds of tree(16), a step-down, the lanes
 -- combined in a fixed tree, then the last elements in order
 reduceModel : a -> (a -> a -> a) -> [a] -> a
 reduceModel z f xs =
@@ -930,7 +930,7 @@ reduceModel z f xs =
   rounds acc i = if n - i < 128 then down acc i 8 else rounds (lanes2 acc (tree 16 i)) (i + 128)
   rounds (lmap (_ -> z) (range 0 8)) 0
 
--- scan, as numeric.md defines it: each block of 8 by a three-step tree, joined to the running
+-- scan, as the Loop README defines it: each block of 8 by a three-step tree, joined to the running
 -- value; the last elements serially
 scanModel : a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f xs =
@@ -970,7 +970,7 @@ sortModel lt xs =
     go 0
   lfoldl [] insert xs
 
--- numeric.md's float order: -0.0 before +0.0, every NaN equal and after +inf
+-- the PrimitiveArray README's float order: -0.0 before +0.0, every NaN equal and after +inf
 isNaN : Float -> Boolean
 isNaN x = Boolean.not (Float.eq x x)
 
@@ -1155,7 +1155,7 @@ filtersAgree = do try do
 
 ## foldLeft and reduce
 
-`foldLeft` is left to right. `reduce` combines in the tree order numeric.md defines, for any
+`foldLeft` is left to right. `reduce` combines in the tree order the Loop README defines, for any
 function: with a function that is neither associative nor commutative, every grouping and every
 order gives a different answer, so agreeing with the model at every length shows the order is
 the defined one.
@@ -1220,7 +1220,7 @@ floatSums = do try do
 
 ## scan
 
-Inclusive, in the block order numeric.md defines.
+Inclusive, in the block order the Loop README defines.
 
 ``` unison
 use Nat + - * == <
@@ -1429,7 +1429,7 @@ indices = do try do
 
 ## Sorting
 
-Stable, ascending or descending, in numeric.md's float order: `-0.0` before `+0.0`, every
+Stable, ascending or descending, in the PrimitiveArray README's float order: `-0.0` before `+0.0`, every
 NaN equal to every other and after `+inf`.
 
 ``` unison
@@ -2533,7 +2533,7 @@ scratch/main> update
 
 A lambda whose body is a straight line of numeric builtins, over its arguments, literals and
 captured numbers, runs as passes over blocks of 1,024 elements, each pass a builtin's kernel
-(numeric.md, "Compiling lambdas"). Each is compared here with a loop written over `read` and
+(the PrimitiveArray README). Each is compared here with a loop written over `read` and
 `write`, which is never compiled, at lengths that cross the blocks. Lambdas outside the forms,
 such as one calling a user function, run the generic loop.
 

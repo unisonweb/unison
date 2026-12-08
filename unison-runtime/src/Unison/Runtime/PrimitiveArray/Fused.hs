@@ -15,7 +15,7 @@
 -- blocks give the same answers many times slower, so nothing but a
 -- timing would show it: the next use of any loop fails with LLVM's
 -- message instead ('refusal'). @UNISON_LOOP_REFUSED=ignore@ runs the
--- blocks for that shape, as before 2026-12-02.
+-- blocks for that shape.
 module Unison.Runtime.PrimitiveArray.Fused
   ( Outcome (..),
     Compile,

@@ -495,7 +495,7 @@ builtinsSrc =
     -- the Float nearest the argument that 32 or 16 bits hold
     B "Float.round32" $ float --> float,
     B "Float.round16" $ float --> float,
-    -- Arrays over borrowed bytes (docs/design/numerics/borrowed-arrays.md)
+    -- Arrays over borrowed bytes (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
     B "MutablePrimitiveArray.Nats.fromPinnedByteArray8" . forall1 "g" $ \g ->
       pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
     B "MutablePrimitiveArray.Nats.fromPinnedByteArray16" . forall1 "g" $ \g ->
@@ -777,7 +777,7 @@ builtinsSrc =
     B "ImmutableByteArray.fromBytes" $
       bytes --> ibytearrayt,
     B "PinnedByteArray.cast" $ forall1 "g" $ \g -> pinnedByteArrayt g --> mbytearrayt g,
-    -- Packed numeric arrays (docs/design/numeric.md)
+    -- Packed numeric arrays (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
     B "MutablePrimitiveArray.Floats.IO.new" $
       nat --> io (mprimarrayt iot float),
     B "MutablePrimitiveArray.Floats.Scope.new" . forall1 "s" $ \s ->
@@ -927,7 +927,7 @@ builtinsSrc =
     B "MutablePrimitiveArray.Bits.largest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
     B "MutablePrimitiveArray.Bits.count" . forall1 "g" $ \g ->
       mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
-    -- Loops over packed arrays (docs/design/numeric-loops.md)
+    -- Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md)
     B "Loop.scalar" . forall1 "a" $ \a -> a --> loopt scalart a,
     B "Loop.expand" . forall1 "d" $ \d -> loopt d nat --> loopt (nestt d) nat,
     B "Loop.nats" (loopt (nestt scalart) nat),

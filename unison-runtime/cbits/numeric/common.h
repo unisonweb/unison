@@ -53,7 +53,7 @@ static inline uint64_t *u64sw(uint8_t *arr, int64_t off) { return (uint64_t *)ar
 static inline double asd(uint64_t w) { double d; memcpy(&d, &w, 8); return d; }
 static inline uint64_t asw(double d) { uint64_t w; memcpy(&w, &d, 8); return w; }
 
-// Float to Int as the scalar builtins (numeric.md, "Recognized functions"):
+// Float to Int as the scalar builtins (the PrimitiveArray README):
 // truncate saturates, NaN gives 0, on every target (as LLVM's fptosi.sat in
 // the JIT); round is rint then that; ceiling and floor are the truncation,
 // then plus or minus one, wrapping, when the remainder x - n has that sign.

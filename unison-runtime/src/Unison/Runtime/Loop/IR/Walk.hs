@@ -1,4 +1,4 @@
--- | A run's results by the one IR (docs/design/numerics/loop-ir.md): the
+-- | A run's results by the one IR ("Unison.Runtime.Loop.IR"): the
 -- graph under them is surveyed (its shape and its values), the program
 -- for its shape is found, or lowered, rewritten and compiled, and kept,
 -- and the program is run on the values. What it gives is handed back as

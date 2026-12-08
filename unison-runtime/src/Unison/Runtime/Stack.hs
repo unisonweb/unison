@@ -2285,7 +2285,7 @@ data Foreign
   | WrapSignalSubscription !Signal.Subscription
   | WrapPrimArray !PrimArr
   | WrapMutablePrimArray !MPrimArr
-  | -- | a loop's graph (docs/design/numeric-loops.md)
+  | -- | a loop's graph (unison-runtime/src/Unison/Runtime/Loop/README.md)
     WrapLoop !(Loop.Node Val)
   | -- | a run of a loop on the generic path, in progress
     WrapLoopRun !(IORef (Loop.Phase Val))

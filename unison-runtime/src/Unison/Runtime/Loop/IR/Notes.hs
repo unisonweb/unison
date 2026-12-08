@@ -1,5 +1,5 @@
 -- | What a backend that runs a loop's block a batch at a time can skip
--- (docs/design/numerics/loop-ir.md, section 9), found here and written
+-- ("Unison.Runtime.Loop.IR"), found here and written
 -- into the program as 'Note's (of a block: at its start; of a variable:
 -- before each store of it), so that the backend decides nothing:
 --

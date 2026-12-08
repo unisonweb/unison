@@ -2,7 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -Wno-incomplete-uni-patterns -Wno-incomplete-patterns #-}
 
--- | @Loop.run@ (docs/design/numeric-loops.md) as intermediate code: it
+-- | @Loop.run@ (unison-runtime/src/Unison/Runtime/Loop/README.md) as intermediate code: it
 -- asks the runtime for the run's result, and applies the functions the
 -- generic path ("Unison.Runtime.Loop") stops for.
 --
