@@ -146,8 +146,8 @@ import Unison.Runtime.Machine.Primops
 import Unison.Runtime.Machine.Types hiding (baseCCache)
 import Unison.Runtime.Machine.Types qualified as Types
 import Unison.Runtime.Optimizations (Optimization (LoopFunctions), optimizationSetting)
-import Unison.Runtime.PrimArray qualified as NumArr
-import Unison.Runtime.PrimArray.Lambda qualified as Lambda
+import Unison.Runtime.PrimitiveArray qualified as NumArr
+import Unison.Runtime.PrimitiveArray.Lambda qualified as Lambda
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
 import Unison.Runtime.Stack
@@ -2459,7 +2459,7 @@ baseCCache jit sandboxed = do
   pure cc
 
 -- | A function given to a loop (@Loop.map@ and the rest), in the form the
--- loops' planner reads (Unison.Runtime.PrimArray.Lambda): a closure of the
+-- loops' planner reads (Unison.Runtime.PrimitiveArray.Lambda): a closure of the
 -- numbers the function captured, wherever they were (in a function it
 -- captured, in a tuple or a record: the leaves, 'Lambda.capLeaves'), over
 -- code the partial evaluator made for the rest, which is the function's

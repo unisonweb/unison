@@ -16,10 +16,10 @@ of this section.
   (`Unison.Test.Runtime.Numeric`) at every length to 3000 and each offset.
 - **M1 is done** (`33a5d3c99`, `6c9f47355`): the types, the basic operations, `Float.mulAdd`,
   values that compare, hash, print, decompile and serialize. Representation as below, in
-  `Unison.Runtime.PrimArray`.
+  `Unison.Runtime.PrimitiveArray`.
 - **M2 is done** (`f5fe6264e`): every operation in numeric.md, generic. The higher-order ones
   are ANF builtins (`Unison.Runtime.Builtin.Numeric`); the rest are foreign functions
-  (`Unison.Runtime.PrimArray.Ops`).
+  (`Unison.Runtime.PrimitiveArray.Ops`).
 - **M3 is done.** Kernels (`cbits/numeric/kernels.c`, `vector.inc`) for every numeric builtin
   that has a vector or C form: `Float` arithmetic, `min`, `max`, `abs`, `sqrt`, `pow`,
   `logBase` and the libm functions; `Nat` and `Int` arithmetic, division and `mod`, shifts,
@@ -52,7 +52,7 @@ of this section.
   which covers literal arguments too, so there is no call-site pass: a builtin alone or
   applied to one scalar. `UNISON_OPTIMIZATIONS=-kernels` turns all of it off. One foreign
   call per operation checks the arguments and runs the kernel (about 230 ns).
-- **M6 is done** (`aa41c23fb`, `334b8f25f`), in `Unison.Runtime.PrimArray.Lambda`: a lambda
+- **M6 is done** (`aa41c23fb`, `334b8f25f`), in `Unison.Runtime.PrimitiveArray.Lambda`: a lambda
   given to `map`, `zipWith`, `zipWith3`, `filter`, `convolve` or `scatterWith` whose body is
   a straight line of numeric builtins (and comparisons and `Boolean.not`, giving a Boolean)
   over its arguments, literals and captured numbers runs as passes over blocks of 1,024
@@ -60,7 +60,7 @@ of this section.
   its combinator's MCode, a straight line of `Prim1`, `Prim2` and `Lit` instructions ending
   in a `Yield`, so no runtime access to the code cache was needed. `scatterWith` takes plain
   scatter (`_ x -> x`) and `old x -> old op x`.
-- **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimArray.Fused`).
+- **Compiled lambdas run as fused loops under the JIT** (`Unison.Runtime.PrimitiveArray.Fused`).
   (`a7e94715f`, `68ce78749`; blocks in C `8a801049f`.) Without it, a plan runs in blocks of 1,024 in C (`cbits/numeric/plan.c`, one foreign call
   per operation). With it, the plan becomes one loop over the elements, generated as IR in
   `Lambda.hs` with explicit vectors of eight elements and a scalar tail, not left to LLVM's

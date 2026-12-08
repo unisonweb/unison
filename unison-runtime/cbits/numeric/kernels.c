@@ -14,7 +14,7 @@
 //   clang and for gcc, and fast math is refused.
 //
 // Arrays are passed as the address of their byte array (the header word,
-// then the data, Unison.Runtime.PrimArray) and an offset in elements.
+// then the data, Unison.Runtime.PrimitiveArray) and an offset in elements.
 //
 // The kernels that vectorize are in vector.inc, compiled here once per
 // instruction set and once more by the JIT for the host (see below).
@@ -446,7 +446,7 @@ void unison_numeric_fill_u64(uint8_t *d, int64_t doff, uint64_t w, int64_t n) {
 // Each kernel's operation, by the kernel's address: the name of its scalar
 // function in ops.c (unison_op_<name>), for the JIT's fused loops, which
 // get a compiled lambda's plan as kernel addresses
-// (Unison.Runtime.PrimArray.Lambda). Null for an address that is no
+// (Unison.Runtime.PrimitiveArray.Lambda). Null for an address that is no
 // elementwise kernel.
 
 typedef struct {

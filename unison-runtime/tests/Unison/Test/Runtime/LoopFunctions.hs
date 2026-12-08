@@ -14,7 +14,7 @@ import Data.Maybe (isJust)
 import EasyTest
 import Unison.Reference (Reference, Reference' (Builtin))
 import Unison.Runtime.Machine (defaultKnownLimits, runKnown)
-import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lambdaTypedR, normal)
+import Unison.Runtime.PrimitiveArray.Lambda (VShape (..), WTy (..), lambdaTypedR, normal)
 import Unison.Runtime.Stack (Val)
 import Unison.Test.Runtime.Specialize (fun, load)
 

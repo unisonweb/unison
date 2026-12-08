@@ -29,9 +29,9 @@ import Data.Word (Word64)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
 import Unison.Runtime.MCode (CombIx, pattern LamI)
-import Unison.Runtime.PrimArray (MPrimArr)
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Lambda (Cap (..), VShape (..), WTy (..), capOf, lamConst, lambda)
+import Unison.Runtime.PrimitiveArray (MPrimArr)
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Lambda (Cap (..), VShape (..), WTy (..), capOf, lamConst, lambda)
 import Unison.Runtime.Stack (Val (..), segToList, pattern PAp)
 import Unison.Runtime.TypeTags qualified as TT
 

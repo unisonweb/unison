@@ -30,9 +30,9 @@ import GHC.Exts (MutableArray#, MutableByteArray#, RealWorld)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Values (refuse)
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Lambda
+import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Lambda
   ( Arg (..),
     Encoded (..),
     Lam (..),
@@ -42,7 +42,7 @@ import Unison.Runtime.PrimArray.Lambda
     planBits,
     runEncoded,
   )
-import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 
 -- | What a run gives: the words of the program's 'Results', and each
 -- buffer.

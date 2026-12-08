@@ -22,7 +22,7 @@ where
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word64)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.PrimArray (MPrimArr)
+import Unison.Runtime.PrimitiveArray (MPrimArr)
 
 data Node v = Node
   { nodeId :: !Word64,

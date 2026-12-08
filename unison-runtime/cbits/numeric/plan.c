@@ -1,4 +1,4 @@
-// Runs the plan of a compiled lambda (Unison.Runtime.PrimArray.Lambda)
+// Runs the plan of a compiled lambda (Unison.Runtime.PrimitiveArray.Lambda)
 // over blocks of elements: each step is a kernel call over the block, its
 // result in a scratch block, and the last step writes the destination.
 // The plan comes from Haskell as words (the layout below), its kernels as
@@ -78,7 +78,7 @@ static uint8_t *one_arr(scratch *s, int i) { return s->mem + (size_t)s->nsteps *
 
 // The most steps a plan may have: what bounds a scratch's memory (a block
 // for each step) and the tables of a run. The planner stops before it
-// (Unison.Runtime.PrimArray.Lambda, maxSteps).
+// (Unison.Runtime.PrimitiveArray.Lambda, maxSteps).
 #define MAX_STEPS 1024
 
 // A scratch for plans of so many steps: its tables are that long.
@@ -239,7 +239,7 @@ static int scalar_step(scratch *s, const int64_t *st, val *ops, uint64_t *res) {
 }
 
 // Where an array's bytes start in its heap object (for code that is given
-// a list of arrays: Unison.Runtime.PrimArray.ArrList).
+// a list of arrays: Unison.Runtime.PrimitiveArray.ArrList).
 int64_t unison_numeric_arr_payload(void) { return (int64_t)offsetof(StgArrBytes, payload); }
 
 // How many arguments a plan reads: one more than the last it names.

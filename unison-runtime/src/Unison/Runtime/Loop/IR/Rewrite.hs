@@ -25,8 +25,8 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
+import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
+import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 

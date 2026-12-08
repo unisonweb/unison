@@ -386,7 +386,7 @@ words.
 
 A **`Shape`** records how to assemble words back into a Unison value. It is only needed in
 a `Result`, when `Loop.run` hands a value back. (This type exists today as `VShape` in
-`PrimArray/Lambda.hs`.)
+`PrimitiveArray/Lambda.hs`.)
 
 ### 4.7 Loops inside loops
 
@@ -454,7 +454,7 @@ IR-to-IR function.
 The Loop operations take Unison functions: `Loop.map (x -> x * 2)`. To lower a graph we
 must turn each such function into IR statements.
 
-The runtime already has a component that does most of this, in `PrimArray/Lambda.hs`.
+The runtime already has a component that does most of this, in `PrimitiveArray/Lambda.hs`.
 This document calls it the **planner**. Given a function and a description of its
 arguments, the planner reads the function's compiled code and produces a list of primitive
 operations on words (multiply these two, compare these two, select between these two).

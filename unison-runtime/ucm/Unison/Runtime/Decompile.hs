@@ -29,7 +29,7 @@ import Unison.Runtime.ANF (maskTags)
 import Unison.Runtime.Array (byteArrayToList)
 import Unison.Runtime.IOSource (iarrayFromListRef, ibarrayFromBytesRef)
 import Unison.Runtime.MCode (CombIx (..), shapeFields)
-import Unison.Runtime.PrimArray qualified as PA
+import Unison.Runtime.PrimitiveArray qualified as PA
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),

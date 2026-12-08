@@ -52,8 +52,8 @@ import Data.List (intercalate)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
-import Unison.Runtime.PrimArray (Kind (..), Width (..))
-import Unison.Runtime.PrimArray.Lambda (Lam (..), nativeHalf, planBits)
+import Unison.Runtime.PrimitiveArray (Kind (..), Width (..))
+import Unison.Runtime.PrimitiveArray.Lambda (Lam (..), nativeHalf, planBits)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 

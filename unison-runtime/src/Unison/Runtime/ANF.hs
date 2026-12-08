@@ -1060,7 +1060,7 @@ data BLit ref
   | Code (Code ref)
   | BArr PA.ByteArray
   | -- | a packed numeric array: its header word, then its data
-    -- (Unison.Runtime.PrimArray)
+    -- (Unison.Runtime.PrimitiveArray)
     PArr PA.ByteArray
   | Arr (PA.Array (Value ref))
   | -- Despite the following being in the Boxed Literal type, they all represent unboxed values

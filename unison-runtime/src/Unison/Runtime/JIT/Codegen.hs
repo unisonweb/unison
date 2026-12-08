@@ -6079,7 +6079,7 @@ byteArray fe slow ka kind = do
   size <- loadAt arr "bytes" "i64" (8 * rBytesCount rts)
   pure (Pair arr size)
 
--- | A packed numeric array (Unison.Runtime.PrimArray): the address of its
+-- | A packed numeric array (Unison.Runtime.PrimitiveArray): the address of its
 -- first element and its header word without the view bit (the kind in the
 -- low two bits, the width an element is stored in in the next two, the
 -- length above), or @slow@ if the value is not one: a mutable one, or an

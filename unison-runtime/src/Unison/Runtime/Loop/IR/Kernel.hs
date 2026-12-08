@@ -15,7 +15,7 @@
 -- of eight words (a Boolean: of eight bits) where eight slots go at once
 -- and a word (a bit) where one does; an expression is the instruction of
 -- the same meaning; a planned function is its plan's own functions
--- ('Unison.Runtime.PrimArray.Lambda.planIR').
+-- ('Unison.Runtime.PrimitiveArray.Lambda.planIR').
 module Unison.Runtime.Loop.IR.Kernel
   ( Kernel (..),
     kernelable,
@@ -37,7 +37,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import System.Info (arch)
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planGivesFloat, planIR)
+import Unison.Runtime.PrimitiveArray.Lambda (Lam (..), PlanInfo (..), lamPassthrough, planBits, planFails, planFit, planGivesFloat, planIR)
 
 -- | Some 'Let's as a function: the variables it reads (a column each, or
 -- one value for every slot) and the ones it gives (a column each), a key

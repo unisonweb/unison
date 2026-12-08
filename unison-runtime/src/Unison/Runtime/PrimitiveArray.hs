@@ -44,7 +44,7 @@
 -- Arrays are allocated pinned, so the address of any array's elements
 -- stays put: a view of an array, and 'dataPtr' of one, are good for as
 -- long as the array is alive.
-module Unison.Runtime.PrimArray
+module Unison.Runtime.PrimitiveArray
   ( Kind (..),
     Width (..),
     widthBits,

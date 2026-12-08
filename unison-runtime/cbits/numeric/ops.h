@@ -1,7 +1,7 @@
 // The elementwise operations of the numeric kernels, each as an expression,
 // listed once: kernels.c and vector.inc make the kernels from these lists,
 // and ops.c makes one scalar function of each, the operations the JIT's
-// fused loops for compiled lambdas call (Unison.Runtime.PrimArray.Fused).
+// fused loops for compiled lambdas call (Unison.Runtime.PrimitiveArray.Fused).
 // So every path computes an element with the same C expression.
 //
 // Binary operations take x and y (x the scalar of a kernel with the scalar

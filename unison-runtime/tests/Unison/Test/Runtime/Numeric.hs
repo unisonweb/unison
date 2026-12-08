@@ -12,9 +12,9 @@ import Data.Bits (shiftR, xor, (.&.))
 import Data.Word (Word64)
 import EasyTest
 import GHC.Float (castDoubleToWord64, castWord64ToDouble)
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Kernels qualified as K
-import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Kernels qualified as K
+import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 
 test :: Test ()
 test =

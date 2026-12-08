@@ -1,5 +1,5 @@
 -- | Fused loops for compiled lambdas: under the JIT, a compiled lambda's
--- plan (Unison.Runtime.PrimArray.Lambda) becomes one loop over the
+-- plan (Unison.Runtime.PrimitiveArray.Lambda) becomes one loop over the
 -- elements, each element through every step, which LLVM vectorizes for the
 -- host CPU; without it, the plan runs in blocks (cbits/numeric/plan.c).
 --
@@ -16,7 +16,7 @@
 -- timing would show it: the next use of any loop fails with LLVM's
 -- message instead ('refusal'). @UNISON_LOOP_REFUSED=ignore@ runs the
 -- blocks for that shape, as before 2026-12-02.
-module Unison.Runtime.PrimArray.Fused
+module Unison.Runtime.PrimitiveArray.Fused
   ( Outcome (..),
     Compile,
     setCompiler,

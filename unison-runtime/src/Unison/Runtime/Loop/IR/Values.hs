@@ -33,10 +33,10 @@ import GHC.Stack (HasCallStack, callStack, prettyCallStack)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
-import Unison.Runtime.PrimArray (MPrimArr (..))
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Kernels (map_copy)
-import Unison.Runtime.PrimArray.Lambda
+import Unison.Runtime.PrimitiveArray (MPrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Kernels (map_copy)
+import Unison.Runtime.PrimitiveArray.Lambda
   ( ArgShape (..),
     VShape (..),
     WTy (..),

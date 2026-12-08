@@ -9,13 +9,13 @@
 --
 -- The calls are @unsafe@: no GC can run during one, so an unpinned array
 -- stays where it is. They are unchecked; the caller has checked the slices.
-module Unison.Runtime.PrimArray.Kernels
+module Unison.Runtime.PrimitiveArray.Kernels
   ( reduceAddF64,
     scanAddF64,
     Fn (..),
     recognize,
     kernelScatterWith,
-    -- for the compiled lambdas (Unison.Runtime.PrimArray.Lambda)
+    -- for the compiled lambdas (Unison.Runtime.PrimitiveArray.Lambda)
     Binary (..),
     BinForm (..),
     binary,
@@ -44,8 +44,8 @@ import GHC.Float (castWord64ToDouble)
 import Unison.Reference (pattern Builtin)
 import Unison.Runtime.MCode (CombIx (..))
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
-import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.Stack (Closure, Val (..), pattern PAp)
 
 foreign import ccall unsafe "unison_numeric_reduce_add_f64"
@@ -739,7 +739,7 @@ data Binary = Binary
     binDst :: Kind,
     binZip :: MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool,
     binKMap :: MutableByteArray# RealWorld -> Int64 -> Word64 -> MutableByteArray# RealWorld -> Int64 -> Int64 -> IO Bool,
-    -- | the C kernels, for plans run in C (Unison.Runtime.PrimArray.Lambda):
+    -- | the C kernels, for plans run in C (Unison.Runtime.PrimitiveArray.Lambda):
     -- the form of the scalar-first kernel's scalar and result, and the two
     binForm :: BinForm,
     binZipP :: FunPtr (),

@@ -201,8 +201,8 @@ import Unison.Runtime.Loop qualified as Loop
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR.Walk qualified as LoopIR
 import Unison.Runtime.MCode
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.Stack hiding (Failure)

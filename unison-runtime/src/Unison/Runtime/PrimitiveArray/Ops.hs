@@ -12,7 +12,7 @@
 -- * each slice lies inside its array;
 -- * a destination is exactly one of the input ranges or disjoint from all
 --   of them, except where an operation says otherwise.
-module Unison.Runtime.PrimArray.Ops
+module Unison.Runtime.PrimitiveArray.Ops
   ( sortKey,
     Failure,
     Check,
@@ -46,8 +46,8 @@ import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Word (Word64)
 import GHC.Exts (MutableByteArray#, RealWorld)
 import Unison.Runtime.Builtin.Decls qualified as Ty
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
-import Unison.Runtime.PrimArray qualified as P
+import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
+import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.Stack (Val, pattern NatVal)
 import Unison.Runtime.Stack qualified as F
 import Unison.Util.Text (Text)
@@ -354,7 +354,7 @@ sortOpWith fast name op args = case (op, args) of
                 out = take (fromIntegral kk) (map fst (sortBy order (zip [0 ..] xs)))
             lift $ forM_ (zip [0 ..] out) \(i, w) -> putElem dst (fromIntegral (d + i)) w
         pure 0
-  _ -> error ("Unison.Runtime.PrimArray.Ops.sortOp: bad arguments for " <> show op)
+  _ -> error ("Unison.Runtime.PrimitiveArray.Ops.sortOp: bad arguments for " <> show op)
   where
     -- stable either way: equal keys keep their index order
     ascending k = comparing (sortKey k . snd)

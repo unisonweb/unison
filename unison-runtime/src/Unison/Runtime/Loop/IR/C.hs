@@ -48,10 +48,10 @@ import Unison.Runtime.Loop.IR.Kernel (Item (..), Kernel (..), TotalKind (..), ke
 import Unison.Runtime.Loop.IR.Notes (notes)
 import Unison.Runtime.Loop.IR.Survey (Words (..))
 import Unison.Runtime.Loop.IR.Values (refuse)
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr (..))
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Fused (fusedLoop, fusedPending)
-import Unison.Runtime.PrimArray.Lambda
+import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Fused (fusedLoop, fusedPending)
+import Unison.Runtime.PrimitiveArray.Lambda
   ( Encoded (..),
     Lam (..),
     encodeLam,

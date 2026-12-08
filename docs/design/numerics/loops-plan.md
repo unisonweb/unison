@@ -532,7 +532,7 @@ are superseded.
 - **A loop that doesn't compile fails the run** (2026-12-02). A loop LLVM refused was
   never ready and its walk stayed in passes, with the right answers: the tests passed
   and only the timings showed it. Now the refusal is kept
-  (`PrimArray.Fused.refusal`) and the next use of any loop fails with LLVM's message:
+  (`PrimitiveArray.Fused.refusal`) and the next use of any loop fails with LLVM's message:
   at once under `eager`, as soon as the compile thread has got to it under `on` (so a
   short run under `on` can end first; the transcripts' `eager` runs are the check).
   `UNISON_LOOP_REFUSED=ignore` runs the passes for that shape, as before. Checked by
@@ -1163,7 +1163,7 @@ reference a sink is two nested thunks, one per phase.
   scatter reading its destination, a gather written over the array it reads, and the
   nested strips written into the array they read, all through views.
   - *Arrays whose elements are stored in fewer than 64 bits* (2026-12-04;
-    `unison-runtime/src/Unison/Runtime/PrimArray/storage-design.md`, tests in
+    `unison-runtime/src/Unison/Runtime/PrimitiveArray/storage-design.md`, tests in
     `numeric-array-storage.md`). A `PrimitiveArray` of Nat or Int stores each element in
     64, 32, 16 or 8 bits, one of Float in 64, 32 or 16 (IEEE binary32 and binary16). The
     width is in the array's header beside its kind (the header is now the kind in two
@@ -1560,7 +1560,7 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   one small length. No benchmark row moved by more than 8%.
 - **Functions in the planner's form** (2026-12-05). A function given to `map`, `filter`
   and the rest runs in a loop's program only if the planner (`bodyD` in
-  `PrimArray/Lambda.hs`) can turn its code into steps; when it can't, the whole result
+  `PrimitiveArray/Lambda.hs`) can turn its code into steps; when it can't, the whole result
   runs on the generic path. The planner no longer reads the function's own code. It reads
   code that the partial evaluator behind `specialize`
   (`ANF/Specialize.hs`, [its design](../../../unison-runtime/src/Unison/Runtime/ANF/Specialize/design.md))
@@ -1637,7 +1637,7 @@ where the JIT is on; `check`, that and the reference evaluator, failing if they 
   step of a plan, so that a function that rounds after each operation computes in
   elements of 32 (or 16) bits; and arrays of 16-bit Floats are loaded and stored by
   compiled code on arm64. See
-  [storage-design.md](../../../unison-runtime/src/Unison/Runtime/PrimArray/storage-design.md),
+  [storage-design.md](../../../unison-runtime/src/Unison/Runtime/PrimitiveArray/storage-design.md),
   "As built". Tested in `numeric-array-storage.md`, "Arithmetic of 32-bit and 16-bit
   floats".
 - **Arrays over borrowed bytes** (2026-12-05; [borrowed-arrays.md](borrowed-arrays.md),

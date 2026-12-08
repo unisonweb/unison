@@ -1,5 +1,5 @@
 // The elementwise operations of ops.h as scalar functions on words, for
-// the JIT's fused loops (Unison.Runtime.PrimArray.Fused): cbits/gen-helpers.sh
+// the JIT's fused loops (Unison.Runtime.PrimitiveArray.Fused): cbits/gen-helpers.sh
 // compiles this file to LLVM IR (ops.ll), and each fused loop's module
 // carries that IR, its definitions made internal, so that LLVM inlines the
 // operations into the loop and vectorizes it. Not compiled into the runtime.

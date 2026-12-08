@@ -34,9 +34,9 @@ import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
 import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
-import Unison.Runtime.PrimArray (Kind (..))
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Lambda
+import Unison.Runtime.PrimitiveArray (Kind (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Lambda
   ( Lam (..),
     VShape (..),
     WTy (..),

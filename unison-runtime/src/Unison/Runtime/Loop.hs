@@ -45,9 +45,9 @@ import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR.Values qualified as Values
 import Unison.Runtime.Loop.IR.Walk qualified as IR
-import Unison.Runtime.PrimArray (MPrimArr)
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimitiveArray (MPrimArr)
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 import Unison.Runtime.Stack
   ( BuiltinForeign (..),
     Val (..),

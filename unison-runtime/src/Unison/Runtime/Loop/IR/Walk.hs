@@ -38,12 +38,12 @@ import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
 import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
-import Unison.Runtime.PrimArray (Kind (..), MPrimArr)
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimArray.Kernels (kernelScatterWith)
-import Unison.Runtime.PrimArray.Lambda (VShape (..), WTy (..), lambdaScatterWith, planScatterWith)
-import Unison.Runtime.PrimArray.Ops qualified as Ops
+import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
+import Unison.Runtime.PrimitiveArray.Kernels (kernelScatterWith)
+import Unison.Runtime.PrimitiveArray.Lambda (VShape (..), WTy (..), lambdaScatterWith, planScatterWith)
+import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 import Unison.Runtime.Stack (Val)
 
 -- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;

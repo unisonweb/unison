@@ -61,7 +61,7 @@ import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEn
 import Unison.Runtime.JIT.Native (configureNative, ctxLayout, helperAddresses, murmurCAddress, rtsFacts, tableAddresses, ucmpCAddress)
 import Unison.Runtime.JIT.Pool (Pool)
 import Unison.Runtime.MCode (CombIx (..), GComb (..), GCombInfo (..), NativeCell, bumpNativeCount, claimNativeCell, combDeps, nativeCellRequested, noNativeCell, prettyIns, prettySection, readNativeCode, readNativeCount, releaseNativeCell, takeNativeCell, writeNativeCount)
-import Unison.Runtime.PrimArray.Fused qualified as Fused
+import Unison.Runtime.PrimitiveArray.Fused qualified as Fused
 import Unison.Runtime.Stack (MCombs, defaultStackSlots)
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Util.EnumContainers qualified as EC
@@ -355,7 +355,7 @@ installNumericKernels config
   where
     stripSuffix suf s = reverse <$> stripPrefix (reverse suf) (reverse s)
 
--- | Lets compiled lambdas get fused loops (Unison.Runtime.PrimArray.Fused):
+-- | Lets compiled lambdas get fused loops (Unison.Runtime.PrimitiveArray.Fused):
 -- under @on@ a loop is compiled on the compile thread, under @eager@ at
 -- once, under the eager lock. @UNISON_JIT_DISABLE=fused@ (under
 -- @UNISON_JIT_DEBUG@) keeps the blocks.
@@ -456,7 +456,7 @@ data Request
   | -- | generate a re-entry function that was left for later
     ReqUnit Unit
   | -- | compile a fused loop for compiled lambdas: its IR, its symbol, and
-    -- what to do with the outcome (Unison.Runtime.PrimArray.Fused)
+    -- what to do with the outcome (Unison.Runtime.PrimitiveArray.Fused)
     ReqFused T.Text String (Fused.Outcome -> IO ())
 
 -- | Queues a request if there is room; says whether there was.

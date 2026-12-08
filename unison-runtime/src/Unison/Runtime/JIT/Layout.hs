@@ -50,7 +50,7 @@ import Unison.Runtime.Builtin.Decls qualified as Ty (failureRef, optionalRef, pa
 import Unison.Runtime.JIT.Native.Probes (arrayInit, bytesCheck, bytesInit, bytesTest, closureInit, cmpInit, cmpTest, envInit, listCheck, listInit, listTest, murmurInit, murmurTest, nameTest, probeClosure, recordInit, textCheck, textInit, textTest)
 import Unison.Runtime.JIT.Strict (Pair (..))
 import Unison.Runtime.MCode (CombIx (..), FieldRef (..), GCombInfo (..), GSection (..), RecordShape (..), mkRecordShape, noNativeCell)
-import Unison.Runtime.PrimArray (MPrimArr (..), PrimArr (..))
+import Unison.Runtime.PrimitiveArray (MPrimArr (..), PrimArr (..))
 import Unison.Runtime.Referenced (Referenced (Plain))
 import Unison.Runtime.Stack
 import Unison.Runtime.TypeTags qualified as TT

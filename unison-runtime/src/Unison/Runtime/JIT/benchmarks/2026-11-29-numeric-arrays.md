@@ -119,7 +119,7 @@ size hardly matters between 256 and 4,096 elements in that model; 1,024 stays.
 ## Fused loops
 
 Under the JIT a compiled lambda's plan becomes one loop over the elements, vectorized by LLVM
-(`Unison.Runtime.PrimArray.Fused`). Nanoseconds per element at 100,000 elements (1,000 in
+(`Unison.Runtime.PrimitiveArray.Fused`). Nanoseconds per element at 100,000 elements (1,000 in
 brackets), blocks in C against the fused loop, both `jit=on`:
 
 | Operation | blocks | fused |

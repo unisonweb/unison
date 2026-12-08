@@ -212,11 +212,11 @@ library core
       Unison.Runtime.MCode.Serialize
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
-      Unison.Runtime.PrimArray
-      Unison.Runtime.PrimArray.Fused
-      Unison.Runtime.PrimArray.Kernels
-      Unison.Runtime.PrimArray.Lambda
-      Unison.Runtime.PrimArray.Ops
+      Unison.Runtime.PrimitiveArray
+      Unison.Runtime.PrimitiveArray.Fused
+      Unison.Runtime.PrimitiveArray.Kernels
+      Unison.Runtime.PrimitiveArray.Lambda
+      Unison.Runtime.PrimitiveArray.Ops
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced
       Unison.Runtime.Render

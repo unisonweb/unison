@@ -1,5 +1,5 @@
 // A packed array's header and its elements, whatever width they are stored
-// in (Unison.Runtime.PrimArray, which this follows; storage-design.md
+// in (Unison.Runtime.PrimitiveArray, which this follows; storage-design.md
 // beside it). An array is its header word, then its elements:
 //
 //   header = length << 4 | width << 2 | kind

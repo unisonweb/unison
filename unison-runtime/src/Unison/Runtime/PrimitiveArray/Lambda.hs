@@ -9,7 +9,7 @@
 -- a numeric array operation whose body is a straight line of numeric
 -- builtins runs as passes over blocks, each pass a builtin's kernel (in C,
 -- cbits/numeric/plan.c), or under the JIT as one fused loop over the
--- elements (Unison.Runtime.PrimArray.Fused, "Fused loops" below).
+-- elements (Unison.Runtime.PrimitiveArray.Fused, "Fused loops" below).
 --
 -- The plan comes from the closure itself: a partial application carries
 -- its combinator's code (MCode), and a lambda whose body uses only numeric
@@ -24,7 +24,7 @@
 -- that would fail (a division by zero) refuses its block before writing
 -- anything; the operation then reports how many elements it finished, and
 -- the generic loop does the rest, raising where it would have.
-module Unison.Runtime.PrimArray.Lambda
+module Unison.Runtime.PrimitiveArray.Lambda
   ( Plan,
     plan,
     lambdaScatterWith,
@@ -116,9 +116,9 @@ import Unison.Runtime.MCode
     RCombInfo,
   )
 import Unison.Runtime.Optimizations (Optimization (Kernels), optimizationSetting)
-import Unison.Runtime.PrimArray (MPrimArr (..))
-import Unison.Runtime.PrimArray qualified as P
-import Unison.Runtime.PrimArray.Kernels
+import Unison.Runtime.PrimitiveArray (MPrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Kernels
   ( BinForm (..),
     Binary (..),
     binary,
@@ -1530,7 +1530,7 @@ i64 = fromIntegral
 
 --
 -- Under the JIT, a plan becomes one loop over the elements, each element
--- through every step (Unison.Runtime.PrimArray.Fused): IR generated here,
+-- through every step (Unison.Runtime.PrimitiveArray.Fused): IR generated here,
 -- each step a call of its operation's scalar function (cbits/numeric/ops.c,
 -- the same C expression as the kernel's), which LLVM inlines and
 -- vectorizes. A loop returns how many elements it wrote, as 'runPlan'

@@ -31,7 +31,7 @@ import Unison.Runtime.Array (byteArrayToList)
 import Unison.Runtime.Builtin.Decls (builtinConstructorNames, pairRef, unitRef)
 import Unison.Runtime.MCode (CombIx (..), shapeFields)
 import Unison.Runtime.Machine (Tracer (..))
-import Unison.Runtime.PrimArray qualified as PA
+import Unison.Runtime.PrimitiveArray qualified as PA
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),

@@ -24,7 +24,7 @@ import Data.List (nub)
 import Data.Set qualified as Set
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.PrimArray.Lambda (Lam (..), planBits)
+import Unison.Runtime.PrimitiveArray.Lambda (Lam (..), planBits)
 
 type S = (Stmt V Block, [V])
 
