@@ -1,17 +1,25 @@
-# Loops
-
 `Loop` is a small set of combinators that describe a whole computation over
-[packed arrays](../PrimitiveArray/README.md): maps, filters, zips, gathers, nested
-segments, reductions and several outputs. The combinators only build a description. Running
+[primitive arrays](../PrimitiveArray/README.md): maps, filters, zips, gathers, nested
+loops, reductions and more.
+
+The combinators only build a description. Running
 it is where the runtime sees the whole pipeline, and it compiles the pipeline to one loop
 (nested loops where the data is nested) with no intermediate arrays. Every result is the
 same bits on every machine, whether the loop was interpreted or compiled.
 
-This file is a tutorial and a test. It is a Unison transcript: every example below is run
-by `transcripts`, and its output is checked in.
+This file acts as a tutorial, design overview, and test. It is a Unison transcript. It can be run with:
 
-  - [The model](#the-model) defines what a loop is, with a reference implementation.
-  - [Making loops](#making-loops) to [Results and sinks](#results-and-sinks) introduce the
+``` 
+ucm transcript unison-runtime/src/Unison/Runtime/Loop/README/prelude.md unison-runtime/src/Unison/Runtime/Loop/README.md
+```
+
+That runs [`README/prelude.md`](README/prelude.md) first, which loads the reference
+implementation, then this file in the same codebase, and writes what this file should be to
+`README.output.md` beside it. `stack exec transcripts README` does the same and rewrites this
+file in place; the transcripts proof runs that.
+
+  - [The model](#the-model) defines what a loop is and gives a simple, precise reference implementation.
+  - [Making loops](#making-loops) through [Results and sinks](#results-and-sinks) introduces the
     operations one at a time, each with its reference definition and examples.
   - [Rules](#rules) collects what holds for every loop: orders, failures, sharing.
   - [Implementation](#implementation) is a tour of the code.
@@ -24,99 +32,50 @@ and the runs are in [benchmarks](benchmarks/README.md).
 
 ## Setup
 
-The runtime's `Loop` is a builtin type, and its operations are builtins. The
-[reference implementation](reference.u) defines the same names in plain Unison. Here the
-builtins are at the top of the namespace and the reference is under `reference.`, so
-`Loop.map` is the builtin and `reference.Loop.map` is its definition.
-
-``` ucm :hide
-scratch/reference> builtins.mergeio lib.builtins
-
-scratch/reference> alias.type lib.builtins.MutableArray mutable.Array
-
-scratch/reference> alias.type lib.builtins.ImmutableArray data.Array
-
-scratch/reference> alias.term lib.builtins.MutableArray.read mutable.Array.read
-
-scratch/reference> alias.term lib.builtins.MutableArray.write mutable.Array.write
-
-scratch/reference> alias.term lib.builtins.MutableArray.size mutable.Array.size
-
-scratch/reference> alias.term lib.builtins.ImmutableArray.read data.Array.read
-
-scratch/reference> alias.term lib.builtins.ImmutableArray.size data.Array.size
-
-scratch/reference> alias.term lib.builtins.ImmutableArray.fromList data.Array.fromList
-
-scratch/reference> load unison-runtime/src/Unison/Runtime/Loop/reference-base.u
-
-scratch/reference> update
-
-scratch/reference> load unison-runtime/src/Unison/Runtime/Loop/reference.u
-
-scratch/reference> update
-
-scratch/main> builtins.mergeio lib.builtins
-
-scratch/main> move lib.builtins.Loop Loop
-
-scratch/main> alias.type Loop.Nest Nest
-
-scratch/main> alias.type Loop.Scalar Scalar
-
-scratch/main> fork /reference: reference
-```
+`Loop` is a builtin type, and its operations are builtins. The
+[reference implementation](reference.u) defines each of them in plain Unison, over a type
+`Loopd` (for "loop denotation"): `Loop.map` is the builtin, and `reference.Loopd.map` is its
+definition. [`README/prelude.md`](README/prelude.md) loads the reference under `reference.`.
 
 ## The model
 
-A loop's values sit in *slots*. One level of slots is a *segment*: some number of slots,
-each holding a value or a *gap*. The reference represents a segment as its length (`None`
-if it has no last slot), a function that says whether it has ended by a slot, and a
-function from a slot's index to its value or `None` for a gap.
+A `Loop d a` denotes a multidimensional array whose values are of type `Optional a`. We call each value a "slot"; a `None` slot is called a "gap".
 
-Segments nest. At the top is the *scalar* space, which has exactly one slot. Below any
-space is a space with one segment under each slot of the space above. A loop's type carries
-its depth: `Loop Scalar a` is one value, `Loop (Nest Scalar) a` is one segment (a *root*),
-and `Loop (Nest (Nest Scalar)) a` is a segment under each slot of a root.
+The type `d` indicates the dimensionality (or "depth") of the array:
+
+  - A `Loop Scalar a` is a single `Optional a`.
+  - A `Loop (Nest Scalar) a` is a `Nat -> Optional a`.
+  - A `Loop (Nest (Nest Scalar)) a` is a `(Nat, Nat) -> Optional a`.
+  - etc
+
+Operations in the API use the dimensionality parameter to prevent combinations that don't make sense. `Nest` and `Scalar` are builtin types that have no constructors.
+
+The reference implementation, `Loopd` (for "loop denotation") is very simple. It is a tree of depth matching the dimensionality of the array. Each level of the tree is called a "segment":
 
 ``` ucm
-scratch/main> view reference.Seg reference.Loop reference.Scalar reference.Nest
+scratch/main> view reference.Seg reference.Loopd
 
-  type reference.Loop d a where
-    Loop.Nest :
-      reference.Loop d (Seg a)
-      -> reference.Loop (reference.Nest d) a
-    Loop.Scalar :
-      Optional a -> reference.Loop reference.Scalar a
-
-  type reference.Nest d
-    = 
-
-  type reference.Scalar
-    = 
+  type reference.Loopd d a where
+    Loopd.Nest : Loopd d (Seg a) -> Loopd (Nestd d) a
+    Loopd.Scalar : Optional a -> Loopd Scalard a
 
   type reference.Seg a
-    = Seg (Optional Nat) (Nat -> Boolean) (Nat -> Optional a)
+    = { sizeIfBounded : Optional Nat,
+        endedBy : Nat -> Boolean,
+        at : Nat -> Optional a }
 ```
 
-  - **A path** names a slot: its index in each segment from the top. The scalar's one path is
-    `[]`. A root has paths `[0]`, `[1]`, and so on. Slots are ordered by path.
-  - **A gap** is a slot with no value. A filter makes gaps. It does not renumber the slots
-    after them, so two loops stay lined up across a filter.
-  - **A parent gap** is a gap above the deepest level. It has no segment under it. That is
-    different from an empty segment, and operations treat the two differently.
-  - **A space** is a loop's shape: the length of each segment, level by level, and where the
-    parent gaps are.
+A `Seg` has three fields:
 
-A root of three slots holding segments of 1, 4 and 2 slots has depth 2 and these paths:
+  - `sizeIfBounded` is the number of slots, or `None` for a segment with no last slot. Only `Loop.nats` makes one of those.
+  - `at i` is the value at slot `i`, or `None` for a gap.
+  - `endedBy i` is `true` when the segment has no value at slot `i` or at any slot after it. For a segment of `n` slots that is `i >= n`. It matters for a segment with no size: `takeThrough` ends such a segment by making `endedBy` true for every slot after the one that matched, and that is how whatever reads the segment knows where to stop.
 
-``` 
-[0, 0] | [1, 0] [1, 1] [1, 2] [1, 3] | [2, 0] [2, 1]
-```
+`Nestd` and `Scalard` are the reference's `Nest` and `Scalar`.
 
-A loop is a pure value. Building one runs nothing. A loop of depth 0 is run with
-`Loop.runOptional`, and writes into arrays are described separately, as
-[sinks](#results-and-sinks).
+The `Loopd` type is a tree with `Loopd.Scalar` leaves. A gap can exist at the leaves, or at any parent node. We'll see later that operations like `filter` create gaps, without renumbering slots after the gap, so loops created from the same source will stay lined up after a filter.
+
+Three terms are used below. A gap at a parent node is a *parent gap*: it has no segment under it, which is different from an empty segment. A loop of depth 1 is a *root*. A loop's *space* is its shape: the size of each segment, and where the parent gaps are.
 
 ### Helpers for the examples
 
@@ -201,16 +160,14 @@ down: under each slot holding a length `n` it puts a segment of `n` slots, holdi
 `n - 1`. A gap gets no segment (a parent gap). `Loop.range` above is `expand` of a scalar.
 
 ``` ucm
-scratch/main> view reference.Loop.scalar reference.Loop.expand
+scratch/main> view reference.Loopd.scalar reference.Loopd.expand
 
-  reference.Loop.expand :
-    reference.Loop d Nat
-    -> reference.Loop (reference.Nest d) Nat
-  reference.Loop.expand l =
+  reference.Loopd.expand : Loopd d Nat -> Loopd (Nestd d) Nat
+  reference.Loopd.expand l =
     Nest (mapSlots (Optional.map rangeSeg) l)
 
-  reference.Loop.scalar : a -> reference.Loop reference.Scalar a
-  reference.Loop.scalar x = Scalar (Some x)
+  reference.Loopd.scalar : a -> Loopd Scalard a
+  reference.Loopd.scalar x = Scalar (Some x)
 ```
 
 ``` unison
@@ -238,11 +195,11 @@ plus an offset are checked once, before the loop runs, and the read is a plain s
 load.
 
 ``` ucm
-scratch/main> view reference.Loop.read
+scratch/main> view reference.Loopd.read
 
-  reference.Loop.read :
-    data.Array a -> reference.Loop d Nat -> reference.Loop d a
-  reference.Loop.read xs =
+  reference.Loopd.read :
+    data.Array a -> Loopd d Nat -> Loopd d a
+  reference.Loopd.read xs =
     mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 ```
 
@@ -283,14 +240,14 @@ is the one the array's sort uses: for floats, `-0.0` is before `+0.0` and every 
 equal and last. The reference's version takes the order as an argument.
 
 ``` ucm
-scratch/main> view reference.Loop.searchSortedBy
+scratch/main> view reference.Loopd.searchSortedBy
 
-  reference.Loop.searchSortedBy :
+  reference.Loopd.searchSortedBy :
     (a -> a -> Boolean)
     -> data.Array a
-    -> reference.Loop d a
-    -> reference.Loop d Nat
-  reference.Loop.searchSortedBy before sorted =
+    -> Loopd d a
+    -> Loopd d Nat
+  reference.Loopd.searchSortedBy before sorted =
     place q =
       use Nat + /
       go lo m =
@@ -330,11 +287,10 @@ bounds = PrimitiveArray.Nats.fromList [10, 20, 30]
 every segment, gaps included, so it is also how a gap is given a value.
 
 ``` ucm
-scratch/main> view reference.Loop.index
+scratch/main> view reference.Loopd.index
 
-  reference.Loop.index :
-    reference.Loop d a -> reference.Loop d Nat
-  reference.Loop.index = mapSegments cases
+  reference.Loopd.index : Loopd d a -> Loopd d Nat
+  reference.Loopd.index = mapSegments cases
     Seg (Some n) _ _ -> sized n (i -> Some i)
     Seg None _ _     -> Seg None (_ -> false) (i -> Some i)
 ```
@@ -367,11 +323,10 @@ length, it numbers that loop's slots. On its own it has to be cut by `takeThroug
 anything reads it whole; reading an endless loop whole raises.
 
 ``` ucm
-scratch/main> view reference.Loop.nats
+scratch/main> view reference.Loopd.nats
 
-  reference.Loop.nats :
-    reference.Loop (reference.Nest reference.Scalar) Nat
-  reference.Loop.nats =
+  reference.Loopd.nats : Loopd (Nestd Scalard) Nat
+  reference.Loopd.nats =
     Nest (Scalar (Some (Seg None (_ -> false) (i -> Some i))))
 ```
 
@@ -404,11 +359,10 @@ for slot.
 ### `map`
 
 ``` ucm
-scratch/main> view reference.Loop.map
+scratch/main> view reference.Loopd.map
 
-  reference.Loop.map :
-    (a -> b) -> reference.Loop d a -> reference.Loop d b
-  reference.Loop.map f = mapSlots (Optional.map f)
+  reference.Loopd.map : (a -> b) -> Loopd d a -> Loopd d b
+  reference.Loopd.map f = mapSlots (Optional.map f)
 ```
 
 ``` unison
@@ -436,11 +390,11 @@ the loop it came from. Gaps are dropped only where results are produced: a `redu
 them, and `collect` packs the values that remain.
 
 ``` ucm
-scratch/main> view reference.Loop.filter
+scratch/main> view reference.Loopd.filter
 
-  reference.Loop.filter :
-    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
-  reference.Loop.filter keep = mapSlots (Optional.filter keep)
+  reference.Loopd.filter :
+    (a -> Boolean) -> Loopd d a -> Loopd d a
+  reference.Loopd.filter keep = mapSlots (Optional.filter keep)
 ```
 
 ``` unison
@@ -482,11 +436,10 @@ holding `None` becomes a gap. A `map` to an `Optional` followed by `somes` is a 
 filter in one function.
 
 ``` ucm
-scratch/main> view reference.Loop.somes
+scratch/main> view reference.Loopd.somes
 
-  reference.Loop.somes :
-    reference.Loop d (Optional a) -> reference.Loop d a
-  reference.Loop.somes = mapSlots Optional.flatten
+  reference.Loopd.somes : Loopd d (Optional a) -> Loopd d a
+  reference.Loopd.somes = mapSlots Optional.flatten
 ```
 
 ``` unison
@@ -518,11 +471,11 @@ This pipeline, summed, runs at 760 million elements per second.
 `Loop.nats`.
 
 ``` ucm
-scratch/main> view reference.Loop.takeThrough
+scratch/main> view reference.Loopd.takeThrough
 
-  reference.Loop.takeThrough :
-    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
-  reference.Loop.takeThrough p =
+  reference.Loopd.takeThrough :
+    (a -> Boolean) -> Loopd d a -> Loopd d a
+  reference.Loopd.takeThrough p =
     cutSeg : Seg a -> Seg a
     cutSeg = cases
       Seg None ended f ->
@@ -583,14 +536,11 @@ its identity, because the order in which elements are combined is a fixed tree, 
 right ([Orders](#orders)). Each segment is scanned on its own.
 
 ``` ucm
-scratch/main> view reference.Loop.scan
+scratch/main> view reference.Loopd.scan
 
-  reference.Loop.scan :
-    a
-    -> (a -> a -> a)
-    -> reference.Loop d a
-    -> reference.Loop d a
-  reference.Loop.scan z f =
+  reference.Loopd.scan :
+    a -> (a -> a -> a) -> Loopd d a -> Loopd d a
+  reference.Loopd.scan z f =
     use reference List.map
     scanSeg : Seg a -> Seg a
     scanSeg = cases
@@ -650,14 +600,11 @@ accumulator type. A gap stays a gap and passes the accumulator on. It runs one s
 another within a segment, so it is slower than `scan`.
 
 ``` ucm
-scratch/main> view reference.Loop.scanLeft
+scratch/main> view reference.Loopd.scanLeft
 
-  reference.Loop.scanLeft :
-    b
-    -> (b -> a -> b)
-    -> reference.Loop d a
-    -> reference.Loop d b
-  reference.Loop.scanLeft z f =
+  reference.Loopd.scanLeft :
+    b -> (b -> a -> b) -> Loopd d a -> Loopd d b
+  reference.Loopd.scanLeft z f =
     scanSeg : Seg a -> Seg b
     scanSeg = cases
       Seg None ended h ->
@@ -723,27 +670,24 @@ The intersection. A slot has a value where both sides do, so a filter on either 
 filters the result.
 
 ``` ucm
-scratch/main> view reference.Loop.zipWith reference.Loop.zipSlots reference.Seg.zipWith
+scratch/main> view reference.Loopd.zipWith reference.Loopd.zipSlots reference.Seg.zipWith
 
-  reference.Loop.zipSlots :
+  reference.Loopd.zipSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.zipSlots f m n =
+    -> Loopd d a
+    -> Loopd d b
+    -> Loopd d c
+  reference.Loopd.zipSlots f m n =
     match m with
       Scalar o -> Scalar (f o (scalarSlot n))
       Nest p ->
         Nest
-          (reference.Loop.zipSlots
+          (reference.Loopd.zipSlots
             (Optional.map2 (Seg.zipWith f)) p (parent n))
 
-  reference.Loop.zipWith :
-    (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.zipWith f = zipSlots (Optional.map2 f)
+  reference.Loopd.zipWith :
+    (a -> b -> c) -> Loopd d a -> Loopd d b -> Loopd d c
+  reference.Loopd.zipWith f = zipSlots (Optional.map2 f)
 
   reference.Seg.zipWith :
     (Optional a -> Optional b -> Optional c)
@@ -817,14 +761,14 @@ on both. A slot is a gap only where both sides are. Past the end of the shorter 
 that side counts as a gap.
 
 ``` ucm
-scratch/main> view reference.Loop.alignWith reference.Loop.alignSlots reference.Seg.alignWith
+scratch/main> view reference.Loopd.alignWith reference.Loopd.alignSlots reference.Seg.alignWith
 
-  reference.Loop.alignSlots :
+  reference.Loopd.alignSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.alignSlots f m n = match m with
+    -> Loopd d a
+    -> Loopd d b
+    -> Loopd d c
+  reference.Loopd.alignSlots f m n = match m with
     Scalar o -> Scalar (f o (scalarSlot n))
     Nest p   ->
       use Seg map
@@ -833,16 +777,16 @@ scratch/main> view reference.Loop.alignWith reference.Loop.alignSlots reference.
         Some s, None   -> Some (map (x -> f x None) s)
         None, Some t   -> Some (map (y -> f None y) t)
         None, None     -> None
-      Nest (reference.Loop.alignSlots segs p (parent n))
+      Nest (reference.Loopd.alignSlots segs p (parent n))
 
-  reference.Loop.alignWith :
+  reference.Loopd.alignWith :
     (a -> c)
     -> (b -> c)
     -> (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.alignWith left right both = alignSlots cases
+    -> Loopd d a
+    -> Loopd d b
+    -> Loopd d c
+  reference.Loopd.alignWith left right both = alignSlots cases
     Some x, Some y -> Some (both x y)
     Some x, None   -> Some (left x)
     None, Some y   -> Some (right y)
@@ -946,14 +890,14 @@ the parent slot becomes a gap and there is no segment. It is how a program says 
 shapes must match, and it finds out where they don't from the gaps. Nothing raises.
 
 ``` ucm
-scratch/main> view reference.Loop.zipExactWith reference.Loop.exactSlots
+scratch/main> view reference.Loopd.zipExactWith reference.Loopd.exactSlots
 
-  reference.Loop.exactSlots :
+  reference.Loopd.exactSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.exactSlots f m n =
+    -> Loopd d a
+    -> Loopd d b
+    -> Loopd d c
+  reference.Loopd.exactSlots f m n =
     match m with
       Scalar o -> Scalar (f o (scalarSlot n))
       Nest p ->
@@ -962,14 +906,11 @@ scratch/main> view reference.Loop.zipExactWith reference.Loop.exactSlots
             (Some s, Some t)| sameLength s t  ->
               Some (Seg.zipWith f s t)
             _ -> None
-        Nest (reference.Loop.exactSlots segs p (parent n))
+        Nest (reference.Loopd.exactSlots segs p (parent n))
 
-  reference.Loop.zipExactWith :
-    (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
-  reference.Loop.zipExactWith f = exactSlots (Optional.map2 f)
+  reference.Loopd.zipExactWith :
+    (a -> b -> c) -> Loopd d a -> Loopd d b -> Loopd d c
+  reference.Loopd.zipExactWith f = exactSlots (Optional.map2 f)
 ```
 
 In a nested space only the rows that differ are dropped. A `reduce` gives a gap for each
@@ -1040,14 +981,11 @@ fixed tree ([Orders](#orders)), which is what lets a reduction run eight element
 give the same bits everywhere.
 
 ``` ucm
-scratch/main> view reference.Loop.reduce
+scratch/main> view reference.Loopd.reduce
 
-  reference.Loop.reduce :
-    a
-    -> (a -> a -> a)
-    -> reference.Loop (reference.Nest d) a
-    -> reference.Loop d a
-  reference.Loop.reduce z f l =
+  reference.Loopd.reduce :
+    a -> (a -> a -> a) -> Loopd (Nestd d) a -> Loopd d a
+  reference.Loopd.reduce z f l =
     group seg =
       reduceList
         z f (reference.List.map (getOrElse z) (Seg.toList seg))
@@ -1094,14 +1032,11 @@ function and any accumulator type. It needs no law of `f`. It runs one slot afte
 so where `f` is associative and commutative `reduce` is faster.
 
 ``` ucm
-scratch/main> view reference.Loop.fold
+scratch/main> view reference.Loopd.fold
 
-  reference.Loop.fold :
-    b
-    -> (b -> a -> b)
-    -> reference.Loop (reference.Nest d) a
-    -> reference.Loop d b
-  reference.Loop.fold z f l =
+  reference.Loopd.fold :
+    b -> (b -> a -> b) -> Loopd (Nestd d) a -> Loopd d b
+  reference.Loopd.fold z f l =
     step acc = cases
       Some x -> f acc x
       None   -> acc
@@ -1143,22 +1078,18 @@ second argument only supplies the space. `Loop.spread` does the same from the sc
 down to a loop of any depth.
 
 ``` ucm
-scratch/main> view reference.Loop.broadcast reference.Loop.spread
+scratch/main> view reference.Loopd.broadcast reference.Loopd.spread
 
-  reference.Loop.broadcast :
-    reference.Loop d a
-    -> reference.Loop (reference.Nest d) b
-    -> reference.Loop (reference.Nest d) a
-  reference.Loop.broadcast a c =
+  reference.Loopd.broadcast :
+    Loopd d a -> Loopd (Nestd d) b -> Loopd (Nestd d) a
+  reference.Loopd.broadcast a c =
     spread x =
       Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
     Nest (zipSlots spread a (parent c))
 
-  reference.Loop.spread :
-    reference.Loop reference.Scalar a
-    -> reference.Loop d b
-    -> reference.Loop d a
-  reference.Loop.spread v t =
+  reference.Loopd.spread :
+    Loopd Scalard a -> Loopd d b -> Loopd d a
+  reference.Loopd.spread v t =
     x = scalarSlot v
     mapSlots (y -> Optional.map2 (a _ -> a) x y) t
 ```
@@ -1267,17 +1198,15 @@ a bug in the program: an index out of bounds, a builtin failing inside a functio
 division by zero), or an endless loop read whole.
 
 ``` ucm
-scratch/main> view reference.Loop.runOptional reference.Loop.collectBoxed
+scratch/main> view reference.Loopd.runOptional reference.Loopd.collectBoxed
 
-  reference.Loop.collectBoxed :
-    reference.Loop d a
-    -> reference.Loop reference.Scalar (data.Array a)
-  reference.Loop.collectBoxed l =
+  reference.Loopd.collectBoxed :
+    Loopd d a -> Loopd Scalard (data.Array a)
+  reference.Loopd.collectBoxed l =
     Scalar (Some (Array.fromList (List.somes (slots l))))
 
-  reference.Loop.runOptional :
-    reference.Loop reference.Scalar r -> Optional r
-  reference.Loop.runOptional l = scalarSlot l
+  reference.Loopd.runOptional : Loopd Scalard r -> Optional r
+  reference.Loopd.runOptional l = scalarSlot l
 ```
 
 `Loop.collectBoxed` gives a new boxed array of a loop's values, for elements of any type.
@@ -1311,13 +1240,13 @@ the combination as one pass over the data, however many outputs it has.
 | `Loop.Sink.pure r` | writes nothing | `r` |
 
 ``` ucm
-scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect reference.Loop.Sink.scatterWith
+scratch/main> view reference.Loopd.Sink.into reference.Loopd.Sink.collect reference.Loopd.Sink.scatterWith
 
-  reference.Loop.Sink.collect :
+  reference.Loopd.Sink.collect :
     (Nat ->{g} mutable.Array g a)
-    -> reference.Loop d a
-    -> reference.Loop.Sink g (mutable.Array g a)
-  reference.Loop.Sink.collect new l = Sink do
+    -> Loopd d a
+    -> Loopd.Sink g (mutable.Array g a)
+  reference.Loopd.Sink.collect new l = Sink do
     xs = List.somes (slots l)
     arr = new (List.size xs)
     go i = cases
@@ -1328,15 +1257,12 @@ scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect referenc
     go 0 xs
     arr
 
-  reference.Loop.Sink.into :
-    mutable.Array g a
-    -> Nat
-    -> reference.Loop d a
-    -> reference.Loop.Sink g Nat
-  reference.Loop.Sink.into dst off l = Sink do
+  reference.Loopd.Sink.into :
+    mutable.Array g a -> Nat -> Loopd d a -> Loopd.Sink g Nat
+  reference.Loopd.Sink.into dst off l = Sink do
     use Nat +
     _ = shape l
-    slots = Loop.slots l
+    slots = Loopd.slots l
     go i = cases
       []        -> ()
       o +: rest ->
@@ -1347,17 +1273,15 @@ scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect referenc
     go 0 slots
     List.size slots
 
-  reference.Loop.Sink.scatterWith :
+  reference.Loopd.Sink.scatterWith :
     (a -> b -> a)
     -> mutable.Array g a
-    -> reference.Loop d Nat
-    -> reference.Loop d b
-    -> reference.Loop.Sink g ()
-  reference.Loop.Sink.scatterWith f dst idx vals = 
+    -> Loopd d Nat
+    -> Loopd d b
+    -> Loopd.Sink g ()
+  reference.Loopd.Sink.scatterWith f dst idx vals = 
     Sink do
-      pairs =
-        List.somes
-          (slots (reference.Loop.zipWith pair idx vals))
+      pairs = List.somes (slots (Loopd.zipWith pair idx vals))
       go = cases
         [] -> ()
         (i, v) +: rest ->

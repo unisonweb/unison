@@ -18,7 +18,6 @@ import System.FilePath
     splitFileName,
     takeDirectory,
     takeExtensions,
-    takeFileName,
     (</>),
   )
 import System.IO.CodePage (withCP65001)
@@ -164,22 +163,23 @@ buildTests TestConfig {..} testBuilder inputDir outputDir = do
     -- prefix matches.
     _ -> tests (testBuilder inputDir (fromMaybe inputDir outputDir) prelude <$> transcripts)
 
--- | Documentation that is a transcript: each is run in place, as the idempotent transcripts are, so its examples'
--- output stays what the document shows. The prefix given on the command line is matched against the file's name.
-documentationTranscripts :: [FilePath]
+-- | Documentation that is a transcript: its directory, the transcripts run before it in the same codebase, and the
+-- document. Each is run in place, as the idempotent transcripts are, so its examples' output stays what the document
+-- shows. The prefix given on the command line is matched against the document's file name.
+documentationTranscripts :: [(FilePath, [FilePath], FilePath)]
 documentationTranscripts =
-  [ "unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop" </> "README.md"
+  [ ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "README.md")
   ]
 
-buildDocumentationTests :: TestConfig -> TestBuilder -> [FilePath] -> Test ()
-buildDocumentationTests TestConfig {..} testBuilder files = do
+buildDocumentationTests :: TestConfig -> TestBuilder -> [(FilePath, [FilePath], FilePath)] -> Test ()
+buildDocumentationTests TestConfig {..} testBuilder documents = do
   io . putStrLn . unlines $
     [ "",
       "Running the documentation that is a transcript"
     ]
-  case filter (\f -> maybe True (`isPrefixOf` takeFileName f) matchPrefix) files of
+  case filter (\(_, _, f) -> maybe True (`isPrefixOf` f) matchPrefix) documents of
     [] -> pure ()
-    transcripts -> tests [testBuilder (takeDirectory f) (takeDirectory f) [] (takeFileName f) | f <- transcripts]
+    transcripts -> tests [testBuilder dir dir prelude f | (dir, prelude, f) <- transcripts]
 
 -- Transcripts that exit successfully get cleaned-up by the transcript parser.
 -- Any remaining folders matching "transcript-.*" are output directories

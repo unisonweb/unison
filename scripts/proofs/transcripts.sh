@@ -52,6 +52,7 @@ PATTERNS=(
     # README, which is a transcript
     'unison-runtime/src/Unison/Runtime/Loop/*.u'
     'unison-runtime/src/Unison/Runtime/Loop/README.md'
+    'unison-runtime/src/Unison/Runtime/Loop/README/prelude.md'
     # This script (for hash integrity)
     '**/transcripts.sh'
 )
