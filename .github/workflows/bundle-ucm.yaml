@@ -205,7 +205,13 @@ jobs:
         run: |
           curl -L -o /tmp/unisonLocal.zip \
             https://github.com/unisonweb/unison-local-ui/releases/download/latest/unisonLocal.zip
-          unzip -d ${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          # the Windows images have no unzip since 2026-12-07; 7z, which the
+          # packaging step below uses there, extracts it
+          if [[ ${{runner.os}} = 'Windows' ]]; then
+            7z x -o${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          else
+            unzip -d ${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          fi
       - name: create startup script (non-Windows)
         if: runner.os != 'Windows'
         uses: 1arp/create-a-file-action@29bab1af4675373aad48a2157c09f1917f85f008 # 0.4.4

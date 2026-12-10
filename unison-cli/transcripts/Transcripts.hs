@@ -12,7 +12,7 @@ import Data.Text qualified as Text
 import Data.Text.IO qualified as Text
 import EasyTest
 import System.Directory
-import System.Environment (getArgs)
+import System.Environment (getArgs, setEnv)
 import System.FilePath
   ( replaceExtension,
     splitFileName,
@@ -209,4 +209,9 @@ defaultConfig :: TestConfig
 defaultConfig = TestConfig Nothing
 
 main :: IO ()
-main = withCP65001 $ run . test =<< handleArgs defaultConfig <$> getArgs
+main = withCP65001 $ do
+  -- a deoptimization table the optimizer cannot build fails the transcript
+  -- instead of loading the code unoptimized with a warning
+  -- (Unison.Runtime.Machine.strictDeopt)
+  setEnv "UNISON_STRICT_DEOPT" "1"
+  run . test =<< handleArgs defaultConfig <$> getArgs

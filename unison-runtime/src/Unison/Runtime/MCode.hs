@@ -81,6 +81,8 @@ module Unison.Runtime.MCode
     emptyRecordFieldMappings,
     convertFieldNamesToRefs,
     emitCombs,
+    Emitted (..),
+    DeoptGap,
     preparedGroup,
     rewrittenLambdas,
     emitComb,
@@ -104,6 +106,7 @@ module Unison.Runtime.MCode
 where
 
 import Control.Monad (forM_, when)
+import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.RWS
 import Control.Monad.Reader
 import Control.Monad.State.Strict
@@ -933,11 +936,16 @@ data RefNums = RN
     -- (Unison.Runtime.MCode.Explode): it has a product-return worker
     retOf :: Reference -> Maybe Shape,
     -- Map record schemas into their runtime reference
-    recNum :: ANF.RecordSchema -> ANF.RecordRef
+    recNum :: ANF.RecordSchema -> ANF.RecordRef,
+    -- | whether the emitter's rewrites (Unison.Runtime.MCode.Explode) may
+    -- run on this batch, as far as the process's settings let them
+    -- ('rewritesOn'): off to load a batch unoptimized when a table of the
+    -- rewritten code could not be built ('emitCombs')
+    rewrites :: Bool
   }
 
 emptyRNs :: RefNums
-emptyRNs = RN mt mt (const Nothing) (const Nothing) (const Nothing) mt
+emptyRNs = RN mt mt (const Nothing) (const Nothing) (const Nothing) mt True
   where
     mt _ = internalBug [] "RefNums: empty"
 
@@ -1554,6 +1562,10 @@ data Slot
   = Copy !Int !Int
   | PackSlot !PackedTag [Slot]
   | RecSlot !RecordShape [Slot]
+  | -- | the record the first slot gives with the field set to what the
+    -- second gives, as the record update the optimized code left out
+    -- would have made it
+    SetSlot !FieldRef Slot Slot
   | Dead
   deriving (Show, Eq, Ord)
 
@@ -1581,7 +1593,10 @@ type RNormal = ANormal Reference
 -- unoptimized code has it, under the second number: what a continuation
 -- written out by this process resumes in another, and what one from
 -- another process resumes here (design.md, "Continuations across
--- processes").
+-- processes"). Or, when a section the rewrites changed has a table that
+-- cannot be built, why ('DeoptGap'): the caller then loads the code with
+-- the rewrites off ('rewrites'), since code whose continuations cannot be
+-- written out is not code to run.
 emitCombs ::
   (Var v) =>
   RefNums ->
@@ -1589,7 +1604,7 @@ emitCombs ::
   Word64 ->
   Word64 ->
   SuperGroup Reference v ->
-  State RecordFieldMappings (EnumMap Word64 Comb, Maybe (EnumMap Word64 Comb))
+  State RecordFieldMappings (Either [DeoptGap] (EnumMap Word64 Comb, Maybe (EnumMap Word64 Comb)))
 emitCombs rns grpr grpn grpnBase (Rec grp ent) = do
   -- the unoptimized form of every lambda first, with its binders named as
   -- the rewrite names them ('uniqueBody'), for the frames of each of its
@@ -1597,7 +1612,7 @@ emitCombs rns grpr grpn grpnBase (Rec grp ent) = do
   bases <- traverse (\(ix, lam) -> (ix,) <$> emitComb rns grpr grpnBase rec (ix, uniqueLambda lam)) lams
   let baseInfo ix lam p =
         let Lambda _ (TAbss _ bd) = uniqueLambda lam
-            chains = fromMaybe mempty (Prelude.lookup ix [(i, cs) | (i, (_, cs)) <- bases])
+            chains = fromMaybe mempty (Prelude.lookup ix [(i, emittedChains e) | (i, e) <- bases])
          in BaseInfo
               { baseLets = M.fromList [(us, letIndex w ix) | TLets (Indirect w) us _ _ _ <- universe bd],
                 baseChains = chains,
@@ -1624,13 +1639,14 @@ emitCombs rns grpr grpn grpnBase (Rec grp ent) = do
       -- (its own, or a worker's), and its join points at theirs
       emitPrepared bix ix lam p =
         foldMapM
-          (\(i, l, mjn) -> fst <$> emitComb rns grpr grpn (maybe (recFor bix lam p) (recJoin bix lam p) mjn) (i, l))
+          (\(i, l, mjn) -> emitComb rns grpr grpn (maybe (recFor bix lam p) (recJoin bix lam p) mjn) (i, l))
           (preparedLambdas ix p)
   -- every lambda is rewritten for the batch's workers first
   -- (Unison.Runtime.MCode.Explode, 'preparedGroup'): the emitter sees calls
   -- of workers and yields of several values as forms of their own
   emitted <- traverse (\(bix, ix, lam, p) -> (bix == ix,) <$> emitPrepared bix ix lam p) (preparedGroup b grpr (Rec grp ent))
-  let own = foldMap snd (filter fst emitted)
+  let own = foldMap (emittedCombs . snd) (filter fst emitted)
+      gaps = foldMap (emittedGaps . snd) emitted
   -- the group needs its unoptimized form beside it when a frame or a
   -- section number of its own lambdas (not of the workers, which are
   -- extra) differs from the unoptimized code's: then a continuation from
@@ -1640,13 +1656,18 @@ emitCombs rns grpr grpn grpnBase (Rec grp ent) = do
   -- which is what a process with every rewrite off emits for the group
   -- ('prepareBody'), so the two agree on every section's number.
   let rewritten = or [isJust (baseFrames lay) | (_, Comb _ lay) <- EC.mapToList own]
-      base = if rewritten then Just (foldMap (fst . snd) bases) else Nothing
+      base = if rewritten then Just (foldMap (emittedCombs . snd) bases) else Nothing
+      rewriting = rewritesOn && rewrites rns
   -- with every rewrite off the group is its own unoptimized form, so a
-  -- table means the emitter sees a difference the rewrites did not make
-  when (rewritten && not rewritesOn) $
+  -- table, or a table that cannot be built, means the emitter sees a
+  -- difference the rewrites did not make
+  when ((rewritten || not (null gaps)) && not rewriting) $
     internalBug [] $
-      "emitCombs: a deoptimization table with every rewrite off, in group " ++ show grpr
-  pure (foldMap snd emitted, base)
+      "emitCombs: a deoptimization table with every rewrite off, in group " ++ show grpr ++ concatMap ("\n" ++) gaps
+  pure $
+    if null gaps
+      then Right (foldMap (emittedCombs . snd) emitted, base)
+      else Left [show grpr ++ ": " ++ g | g <- gaps]
   where
     b = batchOf rns
     (rvs, cmbs) = unzip grp
@@ -1726,7 +1747,7 @@ combBody = wideBody
 -- (Unison.Runtime.MCode.Explode): the call patterns, the returned
 -- products and the arities the loader found.
 batchOf :: RefNums -> Batch
-batchOf rns = Batch (explode rns) (retOf rns) (anum rns)
+batchOf rns = Batch (explode rns) (retOf rns) (anum rns) (rewrites rns)
 
 -- | How many values a combinator of a function's group yields to a call:
 -- one, or the leaves of the product for the product-return worker
@@ -1817,18 +1838,42 @@ convertFieldNamesToRefs names = for names \name -> do
 -- reached, and the frames of each section ('Chain', read when the
 -- unoptimized form of a rewritten lambda is emitted, 'emitCombs').
 newtype Emit v a
-  = EM ((ReaderT Word64 (WriterT (EC.EnumMap Word64 Comb, Max Int, EC.EnumMap Word64 (Chain v)) (State RecordFieldMappings))) a)
-  deriving newtype (Functor, Applicative, Monad, MonadReader Word64, MonadWriter (EC.EnumMap Word64 Comb, Max Int, EC.EnumMap Word64 (Chain v)), MonadState RecordFieldMappings)
+  = EM ((ReaderT Word64 (WriterT (EmitOut v) (State RecordFieldMappings))) a)
+  deriving newtype (Functor, Applicative, Monad, MonadReader Word64, MonadWriter (EmitOut v), MonadState RecordFieldMappings)
 
-runEmit :: Word64 -> Emit v a -> State RecordFieldMappings (EC.EnumMap Word64 Comb, EC.EnumMap Word64 (Chain v))
+-- | What the emitter writes out as it goes: the sections, the frame size
+-- reached, the frames of each section, and the deoptimization tables it
+-- could not build ('DeoptGap').
+type EmitOut v = (EC.EnumMap Word64 Comb, Max Int, EC.EnumMap Word64 (Chain v), [DeoptGap])
+
+-- | Why a section's deoptimization table could not be built ('deoptOf'):
+-- the rewrites changed something the table cannot describe. Always a bug
+-- in the rewrites (Unison.Runtime.MCode.Explode), which 'emitCombs'
+-- reports so that its caller can load the code unoptimized instead.
+type DeoptGap = String
+
+-- | What emitting a combinator wrote out ('EmitOut'), but the frame size.
+data Emitted v = Emitted
+  { emittedCombs :: EC.EnumMap Word64 Comb,
+    emittedChains :: EC.EnumMap Word64 (Chain v),
+    emittedGaps :: [DeoptGap]
+  }
+
+instance Semigroup (Emitted v) where
+  Emitted c h g <> Emitted c' h' g' = Emitted (c <> c') (h <> h') (g <> g')
+
+instance Monoid (Emitted v) where
+  mempty = Emitted mempty mempty mempty
+
+runEmit :: Word64 -> Emit v a -> State RecordFieldMappings (Emitted v)
 runEmit w (EM e) =
   e
     & flip runReaderT w
     & runWriterT
-    <&> \(_a, (ec, _, chains)) -> (ec, chains)
+    <&> \(_a, (ec, _, chains, gaps)) -> Emitted ec chains gaps
 
 counted :: Counted a -> Emit v a
-counted (C n a) = tell (mempty, Max n, mempty) *> pure a
+counted (C n a) = tell (mempty, Max n, mempty, mempty) *> pure a
 
 letIndex :: Word16 -> Word64 -> Word64
 letIndex l c = c .|. fromIntegral l
@@ -1839,25 +1884,28 @@ letIndex l c = c .|. fromIntegral l
 record :: (Var v) => RefNums -> RCtx v -> Ctx v -> [(v, Mem)] -> Word16 -> Emit v Section -> Emit v (Word64, Comb)
 record rns rec ctx vcs l es = do
   c <- ask
-  (s, (_m, Max sz, _)) <- listen es
+  (s, (_m, Max sz, _, _)) <- listen es
   let na = countCtx0 0 (pushCtx vcs ctx)
       n = letIndex l c
       chain = chainOf ctx
   base <- case rctxBase rec of
-    Just bi -> deoptOf rns bi n (map fst vcs) chain
+    Just bi ->
+      deoptOf rns bi n (map fst vcs) chain >>= \case
+        Right d -> pure d
+        Left gap -> Nothing <$ tell (mempty, 0, mempty, [gap])
     Nothing -> pure Nothing
   let comb = Comb (LamI na sz s noNativeCell) (FrameLayout (wideSlots ctx) base (countCtx0 0 ctx) (length (chainOf ctx) - 1))
-  tell (EC.mapSingleton n comb, 0, EC.mapSingleton n chain)
+  tell (EC.mapSingleton n comb, 0, EC.mapSingleton n chain, mempty)
   pure $ (n, comb)
 
 recordTop :: [v] -> Word16 -> Emit v Section -> Emit v ()
 recordTop vs l (EM e) = EM do
   c <- ask
-  (s, (_m, Max sz, _)) <- listen e
+  (s, (_m, Max sz, _, _)) <- listen e
   let na = length vs
       n = letIndex l c
       lam = Lam na sz s
-  tell (EC.mapSingleton n lam, 0, mempty)
+  tell (EC.mapSingleton n lam, 0, mempty, mempty)
   pure ()
 
 -- | The frames the unoptimized code has where a rewritten section has
@@ -1875,66 +1923,72 @@ recordTop vs l (EM e) = EM do
 -- point a variable that is none of these is dead where the unoptimized
 -- code resumes, since a join point's parameters cover every variable the
 -- unoptimized arm reads (Explode's 'caseSites'), and is written as unit.
-deoptOf :: (Var v) => RefNums -> BaseInfo v -> Word64 -> [v] -> Chain v -> Emit v (Maybe Deopt)
-deoptOf rns bi n us chain
-  | identity = pure Nothing
-  | otherwise = Just . Deopt <$> traverse frame labelled
+-- A table that cannot be built is a gap ('DeoptGap'), which 'emitCombs'
+-- reports, rather than a crash.
+deoptOf :: (Var v) => RefNums -> BaseInfo v -> Word64 -> [v] -> Chain v -> Emit v (Either DeoptGap (Maybe Deopt))
+deoptOf rns bi n us chain = runExceptT $ do
+  bidx <- baseOf us
+  bchain <- found ("no frames for unoptimized section " ++ show bidx) (EC.lookup bidx (baseChains bi))
+  enclosing <- case chain of
+    (_ : (Just w1, _) : _) -> case EC.lookup w1 (optLets bi) of
+      Just us1 -> Just <$> baseOf us1
+      Nothing -> gap $ "no let has section " ++ show w1
+    _ -> traverse baseOf (baseCut bi)
+  produced <- case enclosing of
+    Nothing -> pure bchain
+    Just b1
+      | any ((== Just b1) . fst) bchain -> pure (takeWhile ((/= Just b1) . fst) bchain)
+      | otherwise -> gap $ "the enclosing let's unoptimized section " ++ show b1 ++ " is not among the frames of " ++ show bidx
+  outer <- traverse (found "an outer frame without a let" . fst) (drop 1 produced)
+  let labelled = zip (bidx : outer) (map snd produced)
+      -- the section is its own unoptimized form: its own frames (those
+      -- above the enclosing let, which stands for the rest) are the
+      -- base's, under the same numbers, and the enclosing let's section
+      -- is the same section in both
+      identity =
+        bidx == n
+          && length (bsOf us) == length us
+          && produced == take (length produced) chain
+          && enclosing == case drop (length produced) chain of
+            [] -> Nothing
+            (lbl, _) : _ -> lbl
+      frame (ix, entries) = BaseFrame ix <$> traverse (slot bidx produced) entries
+  if identity then pure Nothing else Just . Deopt <$> traverse frame labelled
   where
-    bs = M.findWithDefault us us (baseLetOf bi)
-    bidx = fromMaybe (internalBug [] $ "deoptOf: no unoptimized let binds " ++ show bs) (M.lookup bs (baseLets bi))
-    bchain = fromMaybe (internalBug [] $ "deoptOf: no frames for unoptimized section " ++ show bidx) (EC.lookup bidx (baseChains bi))
-    baseOf us1 =
-      let bs1 = M.findWithDefault us1 us1 (baseLetOf bi)
-       in fromMaybe (internalBug [] $ "deoptOf: no unoptimized let binds " ++ show bs1) (M.lookup bs1 (baseLets bi))
-    enclosing = case chain of
-      (_ : (Just w1, _) : _) -> case EC.lookup w1 (optLets bi) of
-        Just us1 -> Just (baseOf us1)
-        Nothing -> internalBug [] $ "deoptOf: no let has section " ++ show w1
-      _ -> baseOf <$> baseCut bi
-    produced = case enclosing of
-      Nothing -> bchain
-      Just b1
-        | any ((== Just b1) . fst) bchain -> takeWhile ((/= Just b1) . fst) bchain
-        | otherwise -> internalBug [] $ "deoptOf: the enclosing let's unoptimized section " ++ show b1 ++ " is not among the frames of " ++ show bidx
-    labelled = zip (bidx : [fromMaybe (internalBug [] "deoptOf: an outer frame without a let") lbl | (lbl, _) <- drop 1 produced]) (map snd produced)
-    -- the section is its own unoptimized form: its own frames (those
-    -- above the enclosing let, which stands for the rest) are the base's,
-    -- under the same numbers, and the enclosing let's section is the
-    -- same section in both
-    identity =
-      bidx == n
-        && length bs == length us
-        && produced == take (length produced) chain
-        && enclosing == case drop (length produced) chain of
-          [] -> Nothing
-          (lbl, _) : _ -> lbl
-    frame (ix, entries) = BaseFrame ix <$> traverse slot entries
-    slot ETag = internalBug [] "deoptOf: a tag slot in a frame the explosion rewrote"
-    slot (EVar w)
+    gap :: String -> ExceptT DeoptGap (Emit v) a
+    gap msg = throwError ("deoptOf: " ++ msg)
+    found msg = maybe (gap msg) pure
+    bsOf us1 = M.findWithDefault us1 us1 (baseLetOf bi)
+    baseOf us1 = found ("no unoptimized let binds " ++ show (bsOf us1)) (M.lookup (bsOf us1) (baseLets bi))
+    slot _ _ ETag = gap "a tag slot in a frame the explosion rewrote"
+    slot bidx produced (EVar w)
       | Set.member w (baseDead bi) = pure Dead
       | baseJoin bi, not (known (0 :: Int) w) = pure Dead
-      | otherwise = var (0 :: Int) w
+      | otherwise = var bidx produced (0 :: Int) w
     known depth w
       | depth > 64 = False
       | Just _ <- optSlot w = True
-      | Just (Left u) <- M.lookup w (baseSources bi) = known (depth + 1) u
-      | Just (Right b) <- M.lookup w (baseSources bi) = all (known (depth + 1)) (builtFields b)
+      | Just src <- M.lookup w (baseSources bi) = all (known (depth + 1)) (sourceVars src)
       | Just b <- M.lookup w (baseCons bi) = all (known (depth + 1)) (builtFields b)
       | otherwise = False
-    var depth w
-      | depth > 64 = internalBug [] $ "deoptOf: the source of " ++ show w ++ " refers back to itself"
+    var bidx produced depth w
+      | depth > 64 = gap $ "the source of " ++ show w ++ " refers back to itself"
       | Just (d, i) <- optSlot w = pure (Copy d i)
-      | Just (Left u) <- M.lookup w (baseSources bi) = var (depth + 1) u
-      | Just (Right b) <- M.lookup w (baseSources bi) = pack depth b
-      | Just b <- M.lookup w (baseCons bi) = pack depth b
+      | Just src <- M.lookup w (baseSources bi) = case src of
+          SourceVar u -> var' u
+          SourceBuilt b -> pack b
+          SourceSet base f x -> do
+            fr <- V.head <$> convertFieldNamesToRefs (V.singleton f)
+            SetSlot fr <$> var' base <*> var' x
+      | Just b <- M.lookup w (baseCons bi) = pack b
       | otherwise =
-          internalBug [] $
-            "deoptOf: no source for "
+          gap $
+            "no source for "
               ++ show w
               ++ " in the frames of "
               ++ show n
               ++ "; unoptimized let "
-              ++ show bs
+              ++ show (bsOf us)
               ++ " (section "
               ++ show bidx
               ++ ") with frames "
@@ -1943,8 +1997,10 @@ deoptOf rns bi n us chain
               ++ show us
               ++ " with frames "
               ++ show chain
-    pack depth (BuiltCon r t fs) = PackSlot (packTags (toEnum . fromIntegral $ dnum rns r) t) <$> traverse (var (depth + 1)) fs
-    pack depth (BuiltRec rs fs) = RecSlot <$> recordShape (recNum rns rs) rs <*> traverse (var (depth + 1)) fs
+      where
+        var' = var bidx produced (depth + 1)
+        pack (BuiltCon r t fs) = PackSlot (packTags (toEnum . fromIntegral $ dnum rns r) t) <$> traverse var' fs
+        pack (BuiltRec rs fs) = RecSlot <$> recordShape (recNum rns rs) rs <*> traverse var' fs
     optSlot w = listToMaybe [(d, i) | (d, (_, es)) <- zip [0 ..] chain, (i, EVar x) <- zip [0 ..] es, x == w]
 
 -- Counts the stack space used by a context and annotates a value
@@ -1968,7 +2024,7 @@ emitComb ::
   Word64 ->
   RCtx v ->
   (Word64, SuperNormal Reference v) ->
-  State RecordFieldMappings (EC.EnumMap Word64 Comb, EC.EnumMap Word64 (Chain v))
+  State RecordFieldMappings (Emitted v)
 emitComb rns grpr grpn rec0 (n, Lambda ccs (TAbss vs bd0))
   -- a body yields one value, or the leaves of its product for a
   -- product-return worker (Unison.Runtime.MCode.Explode)
@@ -2068,8 +2124,8 @@ recordArity shape n a
 
 addCount :: Int -> Emit v a -> Emit v a
 addCount i (EM m) = EM $ do
-  (a, (_m, Max n, _)) <- listen m
-  tell (mempty, Max $ n + i, mempty)
+  (a, (_m, Max n, _, _)) <- listen m
+  tell (mempty, Max $ n + i, mempty, mempty)
   pure a
 
 -- Emit a machine code section from an ANF term
@@ -2976,6 +3032,7 @@ prettyBase lay = case baseFrames lay of
       Copy d i -> shows d . showString "." . shows i
       PackSlot t ss -> showString "pack " . shows t . showString " " . showList' ss
       RecSlot sh ss -> showString "record " . shows (shapeRef sh) . showString " " . showList' ss
+      SetSlot f b x -> showString "set " . shows f . showString " " . showList' [b, x]
       Dead -> showString "dead"
 
 prettyCombs ::

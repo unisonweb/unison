@@ -42,6 +42,7 @@ import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.MCode
   ( Args (..),
     CombIx (..),
+    Emitted (..),
     FieldRef (..),
     GCombs,
     GInstr (..),
@@ -335,7 +336,7 @@ restoreCache debugText jit sandboxed (SCache cs crs bns cacheableCombs opt _ ftm
         ( numberedTermLookup
             & traverseWithKey
               ( \k v -> do
-                  fst <$> emitComb @Symbol rns (rf k) k emptyRCtx (0, v)
+                  emittedCombs <$> emitComb @Symbol rns (rf k) k emptyRCtx (0, v)
               )
         )
     srcCombs :: EnumMap Word64 Combs

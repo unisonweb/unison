@@ -106,6 +106,7 @@ import Unison.Runtime.ANF.Specialize qualified as SP
 import Unison.Runtime.Builtin.Decls (exceptionRef)
 import Unison.Runtime.Builtin.Decls qualified as Rf
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc, foreignFuncBuiltinName)
+import Unison.Runtime.InternalError (internalBug)
 import Unison.Runtime.JIT (describeExit, initialNativeCount, jitCompileGroup, jitConfig, jitExits, jitFrames, jitPool, jitRequestCell, jitRequestGroup, jitStats, jitTracing, noteAdHocExit, noteOutput, printJITStats, stackSlots)
 import Unison.Runtime.JIT.Config qualified as JIT
 import Unison.Runtime.JIT.Exits
@@ -2147,7 +2148,14 @@ cacheAdd0 ntys0 (normalizeCodes -> termSuperGroups) sands cc = go
           pool' <- growNativeCellPool (initialNativeCount (jit cc)) needed pool
           atomically $ writeTVar (nativeCells cc) pool'
           go
-        Right (unresolvedCacheableCombs, unresolvedNonCacheableCombs, newCombs, newCombRefs) -> do
+        Right (gaps, (unresolvedCacheableCombs, unresolvedNonCacheableCombs, newCombs, newCombRefs)) -> do
+          unless (null gaps) $
+            hPutStrLn stderr . unlines $
+              "Warning: the runtime loaded some code unoptimized, because its optimizer"
+                : "made a change it could not undo (a bug; please report it at"
+                : "https://github.com/unisonweb/unison/issues). The code runs correctly,"
+                : "only more slowly. What it could not undo:"
+                : map ("  " ++) gaps
           when (JIT.dumpMCode (jitConfig (jit cc))) $
             for_ (EC.mapToList (unresolvedCacheableCombs <> unresolvedNonCacheableCombs)) \(w, cmbs) ->
               for_ (EC.mapToList cmbs) \(i, c) -> JIT.jitDump (prettyComb w i c "")
@@ -2179,9 +2187,20 @@ cacheAdd0 ntys0 (normalizeCodes -> termSuperGroups) sands cc = go
       -- shape during emit interns any name it hasn't seen.
       oldRfms <- readTVar (recordFieldMappings cc)
       -- check for missing references
-      let rns = RN (refLookup "ty" rty) (refLookup "tm" rtm) (batchArity batch) (batchSpecs batch) (batchRets batch) (recordRefLookup rrLookup)
-          combinate :: Word64 -> Word64 -> (Reference, SuperGroup Reference Symbol) -> State RecordFieldMappings ((Word64, EnumMap Word64 Comb), Maybe (Word64, EnumMap Word64 Comb))
-          combinate n nb (r, g) = (\(o, mb) -> ((n, o), (nb,) <$> mb)) <$> emitCombs rns r n nb g
+      -- the batch with the emitter's rewrites, or, to load it unoptimized,
+      -- without
+      let rnsFor rw =
+            RN
+              (refLookup "ty" rty)
+              (refLookup "tm" rtm)
+              (batchArity batch)
+              (if rw then batchSpecs batch else const Nothing)
+              (if rw then batchRets batch else const Nothing)
+              (recordRefLookup rrLookup)
+              rw
+          combinate :: RefNums -> Word64 -> Word64 -> (Reference, SuperGroup Reference Symbol) -> State RecordFieldMappings (Either [DeoptGap] ((Word64, EnumMap Word64 Comb), Maybe (Word64, EnumMap Word64 Comb)))
+          combinate rns n nb (r, g) = fmap (\(o, mb) -> ((n, o), (nb,) <$> mb)) <$> emitCombs rns r n nb g
+          emitBatch rw = traverse (\(n, nb, rg) -> combinate (rnsFor rw) n nb rg) (zip3 [ntm ..] [ntm + sz ..] (M.toList opt))
       let combRefUpdates = (mapFromList $ zip [ntm ..] rs)
       let combIdFromRefMap = (M.fromList $ zip rs [ntm ..])
       let newCacheableCombs =
@@ -2193,10 +2212,21 @@ cacheAdd0 ntys0 (normalizeCodes -> termSuperGroups) sands cc = go
                     _ -> Nothing
                 )
               & EC.setFromList
-      let (emittedCombs, newRFMs) =
-            zipWith3 combinate [ntm ..] [ntm + sz ..] (M.toList opt)
-              & sequenceA
-              & flip runState oldRfms
+      -- A deoptimization table of the rewritten code that cannot be built
+      -- (MCode.emitCombs) is a bug in the rewrites; the batch is then
+      -- loaded with them off, which needs no tables, and the caller
+      -- warns. The whole batch, since a group calls the workers the
+      -- rewrites made for another of the batch's groups. Under
+      -- UNISON_STRICT_DEOPT, as in the tests, the bug stops the load.
+      let (optimized, rfms1) = runState (emitBatch True) oldRfms
+          (emittedCombs, newRFMs, gaps) = case partitionEithers optimized of
+            ([], ok) -> (ok, rfms1, [])
+            (gss, _)
+              | strictDeopt -> internalBug [] $ "cacheAdd: a deoptimization table that cannot be built:\n" ++ unlines (concat gss)
+              | otherwise ->
+                  let (plain, rfms2) = runState (emitBatch False) rfms1
+                      noGap = either (\gs -> internalBug [] $ "cacheAdd: a deoptimization table with the rewrites off:\n" ++ unlines gs) id
+                   in (map noGap plain, rfms2, concat gss)
           -- the unoptimized copies, loaded like any group but under no
           -- reference (not in combRefs), so nothing calls or compiles them:
           -- a continuation from another process resumes in them
@@ -2236,7 +2266,7 @@ cacheAdd0 ntys0 (normalizeCodes -> termSuperGroups) sands cc = go
           writeTVar (recordFieldMappings cc) newRFMs
           -- Now that the code cache is primed with everything we need,
           -- we can pre-evaluate the top-level constants.
-          pure $ int' `seq` rtm' `seq` rrs `seq` newCombRefs `seq` nbn `seq` updatedCombs `seq` nsn `seq` ncc `seq` nsc `seq` Right (unresolvedCacheableCombs, unresolvedNonCacheableCombs, newCombs, newCombRefs)
+          pure $ int' `seq` rtm' `seq` rrs `seq` newCombRefs `seq` nbn `seq` updatedCombs `seq` nsn `seq` ncc `seq` nsc `seq` Right (gaps, (unresolvedCacheableCombs, unresolvedNonCacheableCombs, newCombs, newCombRefs))
 
 -- | A batch of code as loading makes it, before it is emitted ('loadBatch').
 data LoadedBatch = LoadedBatch
@@ -2263,7 +2293,7 @@ loadBatch ::
   LoadedBatch
 loadBatch opts0 have new =
   LoadedBatch opt opts $
-    Batch (flip M.lookup exploded) (flip M.lookup rets) (flip M.lookup arities)
+    Batch (flip M.lookup exploded) (flip M.lookup rets) (flip M.lookup arities) True
   where
     (opt, opts) = haff $ ANF.optimize (fmap replace new) opts0
     replace =
@@ -2906,6 +2936,14 @@ valueCodeRefs = \case
       BlackHole -> mempty
       UnboxedTypeTag _ -> mempty
       Affine {} -> mempty
+
+-- | Whether a deoptimization table of rewritten code that cannot be built
+-- stops the load ('cacheAdd0') instead of loading the batch unoptimized
+-- with a warning: set @UNISON_STRICT_DEOPT@ (to anything), as the test
+-- runners do, so that such a bug fails a test instead of passing slowly.
+strictDeopt :: Bool
+strictDeopt = unsafePerformIO (maybe False (not . null) <$> lookupEnv "UNISON_STRICT_DEOPT")
+{-# NOINLINE strictDeopt #-}
 
 -- | @UNISON_SPECIALIZE_DEBUG@: say on stderr what each specialization
 -- made, or why it gave up.
@@ -3744,6 +3782,9 @@ deoptCont layout k a0 vs0 = (top ++ concatMap fst out, concatMap snd out)
         | otherwise -> error $ "deoptCont: no slot " ++ show i ++ " in frame " ++ show (j + d)
       PackSlot t sl -> BoxedVal (packData t (map (resolve j) sl))
       RecSlot shape sl -> BoxedVal (RecordG shape (recordVals (segFromList (map (resolve j) sl))))
+      SetSlot field b x -> case resolve j b of
+        BoxedVal (RecordG shape vals) -> BoxedVal (RecordG shape (vals V.// [(shapeSlot shape field, resolve j x)]))
+        _ -> error "deoptCont: a field set on a slot that holds no record"
       Dead -> unitValue
     index xs i = listToMaybe (drop i xs)
     packData t = \case

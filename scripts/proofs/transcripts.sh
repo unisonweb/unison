@@ -107,6 +107,11 @@ set +e
     UCM=$(stack exec -- which unison)
     TRANSCRIPTS=$(stack exec -- which transcripts)
 
+    # a deoptimization table the optimizer cannot build fails the run
+    # instead of loading the code unoptimized with a warning (the transcripts
+    # runner sets this itself; this covers the ucm runs below)
+    export UNISON_STRICT_DEOPT=1
+
     run_round_trip() {
         echo ""
         echo "Running round-trip tests..."

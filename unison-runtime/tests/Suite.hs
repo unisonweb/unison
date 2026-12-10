@@ -4,7 +4,7 @@
 module Main where
 
 import EasyTest
-import System.Environment (getArgs)
+import System.Environment (getArgs, setEnv)
 import System.IO
 import System.IO.CodePage (withCP65001)
 import Unison.Test.Runtime.ANF qualified as ANF
@@ -49,6 +49,8 @@ test =
 
 main :: IO ()
 main = withCP65001 do
+  -- see Unison.Runtime.Machine.strictDeopt
+  setEnv "UNISON_STRICT_DEOPT" "1"
   args <- getArgs
   mapM_ (`hSetEncoding` utf8) [stdout, stdin, stderr]
   case args of
