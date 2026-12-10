@@ -126,6 +126,8 @@ module Unison.Runtime.MCode.Explode
     Join (..),
     JoinSetting (..),
     Sources,
+    Source (..),
+    sourceVars,
     Built (..),
     builtFields,
     conLets,
@@ -273,11 +275,16 @@ meetShape a b
 -- reference and Nothing for a function outside the batch or without one:
 -- the call patterns it has a specialisation for, in worker order
 -- ('explosions'), the product it returns on every path ('returns'), and
--- its arity. The analyses run with the parts not yet known empty.
+-- its arity; and whether the rewrites run on the batch at all, as far as
+-- the process's settings let them ('rewritesOn'), which they do not when
+-- the batch is loaded again unoptimized because a deoptimization table of
+-- its rewritten code could not be built (Unison.Runtime.MCode.emitCombs).
+-- The analyses run with the parts not yet known empty.
 data Batch = Batch
   { batchSpecs :: Reference -> Maybe [Pattern],
     batchRets :: Reference -> Maybe Shape,
-    batchArity :: Reference -> Maybe Int
+    batchArity :: Reference -> Maybe Int,
+    batchRewrites :: Bool
   }
 
 -- | The specialisations of each function of a batch, by its reference:
@@ -298,8 +305,29 @@ data Built v = BuiltCon Reference CTag [v] | BuiltRec RecordSchema [v]
 -- the optimized body no longer names, given as the product with the
 -- names of its fields in the optimized body (an exploded parameter, a
 -- result the leaves replace, a product of either that a match took
--- apart in turn). A variable with no entry has the same name in both.
-type Sources v = M.Map v (Either v (Built v))
+-- apart in turn, a product let nothing uses any more), or replaced by a
+-- record update the optimized body no longer runs ('dropDead'). A
+-- variable with no entry has the same name in both.
+type Sources v = M.Map v (Source v)
+
+-- | Where one variable of the unoptimized body went ('Sources').
+data Source v
+  = -- | renamed to this variable
+    SourceVar v
+  | -- | this product, over the names of its fields in the optimized body
+    SourceBuilt (Built v)
+  | -- | this record with this field set to this value, an update the
+    -- optimized body left out as unused; the record need not be one the
+    -- body built (a parameter, say), so its fields need not be known
+    SourceSet v FieldName v
+  deriving (Show)
+
+-- | The variables a source is made from.
+sourceVars :: Source v -> [v]
+sourceVars = \case
+  SourceVar u -> [u]
+  SourceBuilt b -> builtFields b
+  SourceSet base _ x -> [base, x]
 
 -- | A lambda as the emitter sees it, with what its rewrite changed: the
 -- sources of the unoptimized body's variables, the binders of each let
@@ -377,15 +405,18 @@ conLets = go M.empty
             go (M.insert u (BuiltRec rs (take j fs ++ x : drop (j + 1) fs)) acc) bo
       _ -> foldl' go acc (children tm)
 
--- | Whether a let binds a product ('conLets' records it): a binding with
--- no effect, so that its let can be left out when nothing uses it
--- ('dropDead').
-isBuiltLet :: (Var v) => ANormal Reference v -> Bool
-isBuiltLet = \case
-  TApp (FCon _ _) _ -> True
-  TApp (FRec _) _ -> True
-  TApp (FRecSet _) _ -> True
-  _ -> False
+-- | The source of a let's variable if the let is left out ('dropDead'),
+-- for a binding with no effect, which is what may be left out: a
+-- constructor application, a record literal, or a record update, any
+-- record's, whether or not the body built it. Nothing for any other
+-- binding, which stays. Which lets may go and what each becomes are one
+-- decision, so a let cannot be left out without its source.
+droppedSource :: (Var v) => ANormal Reference v -> Maybe (Source v)
+droppedSource = \case
+  TApp (FCon r t) args -> Just (SourceBuilt (BuiltCon r t args))
+  TApp (FRec rs) args -> Just (SourceBuilt (BuiltRec rs args))
+  TApp (FRecSet f) [base, x] -> Just (SourceSet base f x)
+  _ -> Nothing
 
 schemaFields :: RecordSchema -> [FieldName]
 schemaFields (RecordSchema fields) = Set.toAscList fields
@@ -424,7 +455,7 @@ explosions rets groups
   | not explodeArgsOn = M.empty
   | otherwise = close M.empty initial
   where
-    b = Batch (const Nothing) (`M.lookup` rets) (groupArity groups)
+    b = Batch (const Nothing) (`M.lookup` rets) (groupArity groups) True
     prep bd = let (bd', _, _, _, _) = prepareBody b Nothing Nothing bd in bd'
     initial = concat [sites b (prep (lambdaBody lam)) | g <- M.elems groups, lam <- lambdas g]
     close specs [] = specs
@@ -463,7 +494,7 @@ returns groups
   | not explodeReturnsOn = M.empty
   | otherwise = M.map fst (settle (M.mapMaybeWithKey candidate groups))
   where
-    b = Batch (const Nothing) (const Nothing) (groupArity groups)
+    b = Batch (const Nothing) (const Nothing) (groupArity groups) True
     candidate r (Rec _ (Lambda _ (TAbss vs bd0)))
       | null vs = Nothing
       | Just n <- batchArity b r, n /= length vs = Nothing
@@ -646,16 +677,20 @@ useSpecs b bd = go bd
 -- one with no use is left out whatever it was built for. The body is
 -- walked from the inside out, so that a let is judged once the lets in
 -- its body are settled; binders are unique ('prepare'), so a use is a
--- use by name.
-dropDead :: (Var v) => ANormal Reference v -> ANormal Reference v
-dropDead tm = case tm of
-  TLets d us ms bn bo
-    | [u] <- us, isBuiltLet bn, not (mentions u bo') -> bo'
-    | otherwise -> TLets d us ms (dropDead bn) bo'
-    where
-      bo' = dropDead bo
-  ABTN.Term _ (ABTN.Abs u e) -> ABTN.TAbs u (dropDead e)
-  ABTN.Term _ (ABTN.Tm f) -> ABTN.TTm (fmap dropDead f)
+-- use by name. With the body come the sources of the variables of the
+-- lets left out ('droppedSource'): the unoptimized code still binds
+-- them, and its frames may hold them.
+dropDead :: (Var v) => ANormal Reference v -> (ANormal Reference v, Sources v)
+dropDead tm0 = runState (go tm0) M.empty
+  where
+    go tm = case tm of
+      TLets d us ms bn bo -> do
+        bo' <- go bo
+        case (us, droppedSource bn) of
+          ([u], Just src) | not (mentions u bo') -> bo' <$ modify (M.insert u src)
+          _ -> (\bn' -> TLets d us ms bn' bo') <$> go bn
+      ABTN.Term _ (ABTN.Abs u e) -> ABTN.TAbs u <$> go e
+      ABTN.Term _ (ABTN.Tm f) -> ABTN.TTm <$> traverse go f
 
 -- | The part of a shape the body consumes: a product node stays when every
 -- occurrence of the variable is a data match with an arm for the
@@ -763,7 +798,7 @@ leafNames = map fst . leaves
 treeSources :: (Ord v) => v -> Tree v -> Sources v
 treeSources _ (Leaf _) = M.empty
 treeSources v (Node _ sh ts) =
-  M.insert v (Right (packOf sh (map treeName ts))) (M.unions [treeSources (treeName t) t | t <- ts])
+  M.insert v (SourceBuilt (packOf sh (map treeName ts))) (M.unions [treeSources (treeName t) t | t <- ts])
   where
     packOf (Con r t _) fs = BuiltCon r t fs
     packOf (Fields rs _) fs = BuiltRec rs fs
@@ -808,7 +843,7 @@ rewrite v (Node _ s ts) e = go e
       TLets d [x] ms bn bo ->
         go bn >>= \case
           TVar u -> do
-            modify (M.insert x (Left u))
+            modify (M.insert x (SourceVar u))
             go (ABTN.renames (M.singleton x u) bo)
           bn' -> TLets d [x] ms bn' <$> go bo
       ABTN.TAbs u b -> ABTN.TAbs u <$> go b
@@ -819,7 +854,7 @@ rewrite v (Node _ s ts) e = go e
     -- name
     arm pairs bo = do
       let renaming = M.fromList [(f, treeName tr) | (f, tr) <- pairs]
-      modify (M.union (M.map Left renaming))
+      modify (M.union (M.map SourceVar renaming))
       bo' <- foldM (\acc (_, tr) -> rewrite (treeName tr) tr acc) (ABTN.renames renaming bo) pairs
       go bo'
     leafName (Leaf l) = Just l
@@ -868,7 +903,7 @@ joiningOf js bd srcs = (\setting -> Joining setting (caseSites cons (jsLocals se
 -- and the join points.
 prepareBody :: (Var v) => Batch -> Maybe Shape -> Maybe (Joining v) -> ANormal Reference v -> (ANormal Reference v, Sources v, M.Map [v] [v], Set.Set v, [Join v])
 prepareBody b ms mj bd
-  | not rewritesOn = (uniqueBody bd, M.empty, M.empty, Set.empty, [])
+  | not (rewritesOn && batchRewrites b) = (uniqueBody bd, M.empty, M.empty, Set.empty, [])
   | not (null loose) =
       internalBug [] $
         "prepareBody: the rewrites left "
@@ -895,13 +930,7 @@ prepareBody b ms mj bd
       | otherwise = (uniqueBody bd, M.empty)
     (rets, srcs, lets) = useReturns b (sinkCalls known)
     used = useSpecs b (maybe id (yieldLeaves b) ms rets)
-    body = dropDead used
-    -- the product lets 'dropDead' left out, as the products they built:
-    -- one the unoptimized body binds to something else (a match the
-    -- argument side's 'rewrite' resolved to the arm, which builds a
-    -- constructor) has no other source, and the unoptimized frames may
-    -- hold it
-    srcsD = M.map Right (conLets used `M.difference` conLets body)
+    (body, srcsD) = dropDead used
     (main, joins, srcsJ, dead) = case mj of
       Just j | knownConstructorOn, Nothing <- ms -> splitJoins j (M.unions [srcsK, srcs, srcsD]) body
       _ -> (body, [], M.empty, Set.empty)
@@ -1145,7 +1174,7 @@ splitJoins (Joining (JoinSetting owner grpr locals) sites bcons srcs0) srcs1 bd 
       | otherwise = do
           ab' <- go cut ab
           let psrcs = case k of
-                Just t -> M.singleton p (Right (BuiltCon r (EC.intToKey t) fs))
+                Just t -> M.singleton p (SourceBuilt (BuiltCon r (EC.intToKey t) fs))
                 Nothing -> M.empty
           j <- newJoin cut psrcs fs (M.findWithDefault Set.empty k arms) ab'
           pure (M.insert k j acc)
@@ -1170,8 +1199,7 @@ splitJoins (Joining (JoinSetting owner grpr locals) sites bcons srcs0) srcs1 bd 
     ex ss depth w
       | depth > 64 = internalBug [] $ "splitJoins: the source of " ++ show w ++ " refers back to itself"
       | Set.member w dead0 = []
-      | Just (Left u) <- M.lookup w ss = ex ss (depth + 1) u
-      | Just (Right b) <- M.lookup w ss = concatMap (ex ss (depth + 1)) (builtFields b)
+      | Just src <- M.lookup w ss = concatMap (ex ss (depth + 1)) (sourceVars src)
       | Just b <- M.lookup w bcons = [w | Set.member w inScope] ++ concatMap (ex ss (depth + 1)) (builtFields b)
       | Set.member w inScope = [w]
       | otherwise = internalBug [] $ "splitJoins: nothing stands for " ++ show w ++ " of the unoptimized code"

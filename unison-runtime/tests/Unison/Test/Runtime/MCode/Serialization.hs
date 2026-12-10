@@ -208,7 +208,8 @@ genFrameLayout =
         Gen.choice
         [Copy <$> Gen.int (Range.linear 0 3) <*> Gen.int (Range.linear 0 10), pure Dead]
         [ PackSlot <$> genPackedTag <*> Gen.list (Range.linear 0 3) genSlot,
-          RecSlot <$> genRecordShape <*> Gen.list (Range.linear 0 3) genSlot
+          RecSlot <$> genRecordShape <*> Gen.list (Range.linear 0 3) genSlot,
+          SetSlot <$> genFieldRef <*> genSlot <*> genSlot
         ]
 
 genFieldRef :: Gen FieldRef
