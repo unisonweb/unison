@@ -1,6 +1,6 @@
 This document describes the `Loop` type, for writing high performance code
 that operates over [primitive arrays](../PrimitiveArray/README.md). This file acts as
-a tutorial for the API and design and implementation overview. It is a Unison transcript,
+a tutorial for the API and design and implementation overview. It is also a Unison transcript,
 runnable with:
 
 ``` 
@@ -25,11 +25,11 @@ A `Loop d a` denotes a multidimensional array whose values are of type `Optional
 The type `d` indicates the dimensionality (or "depth") of the array:
 
   - A `Loop Scalar a` represents a single `Optional a`.
-  - A `Loop (Nest Scalar) a` represents an `Nat -> Optional a`.
+  - A `Loop (Nest Scalar) a` represents a `Nat -> Optional a`.
   - A `Loop (Nest (Nest Scalar)) a` represents a `(Nat, Nat) -> Optional a`.
   - etc
 
-`Nest` and `Scalar` are just marker types with no constructors. Operations in the API use the dimensionality parameter to prevent combinations that don't make sense, like zipping two `Loop` values with different shapes.
+`Nest` and `Scalar` are just marker types with no constructors. Operations in the API use the dimensionality parameter to prevent combinations that don't make sense, like zipping two `Loop` values with different dimensionality.
 
 Here's the very simple reference implementation, a tree whose depth matches the dimensionality of the array. Each level of the tree is called a "segment":
 
@@ -54,9 +54,9 @@ Notice that with this representation, a gap can exist at the leaves, or at any p
 
 ### A simple example
 
-This takes the numbers from 0 up to, but not including, ten million as floats, multiplies each by 5, keeps the ones under ten million, and sums them:
+This takes the numbers up to ten million, multiplies each by 5, keeps the ones under ten million, and sums them:
 
-``` unison
+``` unison:hide
 example : '{Exception} Optional Float
 example = do
   Loop.range 0 10000000
@@ -67,25 +67,13 @@ example = do
     |> Loop.runOptional
 ```
 
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + example : '{Exception} Optional Float
-
-  Run `update` to apply these changes to your codebase.
-```
-
-``` ucm :hide
-scratch/main> update
-```
-
 ``` ucm
 scratch/main> run example
 
   Some 9.999995e12
 ```
 
-Every step but the last only describes the computation. `Loop.runOptional` runs it, as one loop with no intermediate arrays. It runs at 3.6 billion elements per second with the JIT on, and at 290 million without it.
+Every step but the `Loop.runOptional` only describes the computation. `Loop.runOptional` runs it, as one loop with no intermediate arrays. It runs at TODO: XYZ billion elements per second with the JIT on, and PQR elements per second with it off (measured on a todo: machine description).
 
 ### The full API
 

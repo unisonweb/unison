@@ -24,12 +24,13 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
-import Control.Monad (forM, when)
+import Control.Monad (forM, forM_, when)
 import Data.Bits ((.|.))
 import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -65,11 +66,6 @@ import Unison.Runtime.PrimitiveArray.Lambda
 data Compiled = Compiled
   { cProgram :: Program,
     cBufs :: [(V, Int)],
-    -- | arrays of words that a run's buffers were and that have been read
-    -- for the last time ('release'): the next run's buffers, if they are
-    -- long enough. (A run that collects a million words would else leave
-    -- an array of them to the collector each time.)
-    cSpare :: IORef [MPrimArr],
     cIdle :: IORef [Instance]
   }
 
@@ -91,7 +87,7 @@ traceKernels = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_L
 {-# NOINLINE traceKernels #-}
 
 compile :: Program -> IO Compiled
-compile prog = Compiled prog [(v, k) | (v, InBuffer k) <- inputs' prog] <$> newIORef [] <*> newIORef []
+compile prog = Compiled prog [(v, k) | (v, InBuffer k) <- inputs' prog] <$> newIORef []
 
 -- | An instance to run: one not in use, or a new one.
 take' :: Compiled -> IO Instance
@@ -172,7 +168,7 @@ begin c arrays (Words (ByteArray words) at np) = do
                 then (Nothing :) <$> place at rest
                 else do
                   let n = fromIntegral bound
-                  cols <- forM [1 .. k] \_ -> borrow c n
+                  cols <- forM [1 .. k] \_ -> borrow n
                   -- (only a store says which slots are present: a buffer
                   -- that is appended to has no use for the array)
                   fl <- P.newUninit Nats (if Set.member v stored then max 1 n else 1)
@@ -191,14 +187,14 @@ begin c arrays (Words (ByteArray words) at np) = do
               count <- fromIntegral <$> c_buf_count h j
               gaps <- c_buf_gaps h j
               case mine of
-                Just (cols, fl) -> BufOut cols fl count (gaps == 0) <$> lend c cols <&> (v,)
+                Just (cols, fl) -> BufOut cols fl count (gaps == 0) <$> lend cols <&> (v,)
                 Nothing -> do
                   cols <- forM [0 .. k - 1] \col -> do
-                    arr <- borrow c count
+                    arr <- borrow count
                     arr <$ c_buf_copy h j (fromIntegral col) (arrOf arr)
                   fl <- P.newUninit Nats (if Set.member v stored then max 1 count else 1)
                   when (Set.member v stored) (c_buf_copy h j (-1) (arrOf fl))
-                  BufOut cols fl count (gaps == 0) <$> lend c cols <&> (v,)
+                  BufOut cols fl count (gaps == 0) <$> lend cols <&> (v,)
             give c i
             pure (Output rs (Map.fromList bufs))
 
@@ -211,27 +207,47 @@ begin c arrays (Words (ByteArray words) at np) = do
 spareMin :: Int
 spareMin = 131072
 
--- | An array of at least so many words for a buffer's column: one that
--- an earlier run's buffer was, if one is long enough.
-borrow :: Compiled -> Int -> IO MPrimArr
-borrow _ n | n < spareMin = P.newUninit Nats (max 1 n)
-borrow c n = do
-  spare <- atomicModifyIORef' (cSpare c) ([],)
-  sized <- forM spare \a -> (,a) <$> P.size a
-  case [a | (size, a) <- sized, size >= n] of
-    a : _ -> a <$ atomicModifyIORef' (cSpare c) \as -> ([b | (_, b) <- sized, not (P.sameMPrimArr a b)] ++ as, ())
-    [] -> do
-      atomicModifyIORef' (cSpare c) \as -> (spare ++ as, ())
-      P.newUninit Nats (max 1 n)
+-- | The most words of one: 32 megabytes, which is all the memory that is
+-- ever kept this way. (Of four million words, a kept array was 370 ps a
+-- word against 679: less of a difference than at a million.)
+spareMax :: Int
+spareMax = 4194304
+
+-- | The one array of words, for every program, that a run's buffer was
+-- and that has been read for the last time ('reading'): the next run's
+-- buffer, if it is long enough. One at a time: of runs at once on several
+-- threads, or a buffer of several columns, one array is kept and the
+-- others are new each time. It is never given up: a weak reference to it
+-- was tried, and the collector then took it between most runs.
+spare :: IORef (Maybe MPrimArr)
+spare = unsafePerformIO (newIORef Nothing)
+{-# NOINLINE spare #-}
+
+-- | An array of at least so many words for a buffer's column: the spare
+-- one, if it is long enough.
+borrow :: Int -> IO MPrimArr
+borrow n
+  | n < spareMin || n > spareMax = P.newUninit Nats (max 1 n)
+  | otherwise =
+      atomicModifyIORef' spare (Nothing,) >>= \case
+        Nothing -> P.newUninit Nats n
+        Just a -> do
+          size <- P.size a
+          if size >= n
+            then pure a
+            else do
+              -- (too short: it stays, unless a longer one has come back)
+              atomicModifyIORef' spare \now -> (Just (fromMaybe a now), ())
+              P.newUninit Nats n
 
 -- | What a buffer's columns are read in for the last time ('reading'):
--- it runs the read, and then the columns are a later run's to borrow (a
--- few are kept, the latest first). Only the first read runs: one asked
+-- it runs the read, and then a column is a later run's to borrow (the
+-- longest of it and the spare one). Only the first read runs: one asked
 -- for after it, when the columns may hold another run's words, is not
 -- run, and False says so. (A run's steps are taken one at a time, so
 -- there is no second read unless two threads step one run at once.)
-lend :: Compiled -> [MPrimArr] -> IO (IO () -> IO Bool)
-lend c cols = do
+lend :: [MPrimArr] -> IO (IO () -> IO Bool)
+lend cols = do
   given <- newIORef False
   pure \act -> do
     already <- atomicModifyIORef' given (True,)
@@ -239,10 +255,16 @@ lend c cols = do
       then pure False
       else do
         act
-        -- (not the longest: a run of a hundred million slots keeps its
-        -- memory no longer than its result is read)
-        short <- all (\z -> z <= 16777216 && z >= spareMin) <$> mapM P.size cols
-        when short (atomicModifyIORef' (cSpare c) \as -> (take 4 (cols ++ as), ()))
+        forM_ cols \col -> do
+          size <- P.size col
+          when (size >= spareMin && size <= spareMax) do
+            -- (the one already there, if it is as long: its length is
+            -- read outside, so it is taken out and one of the two put back)
+            atomicModifyIORef' spare (Nothing,) >>= \case
+              Nothing -> atomicModifyIORef' spare \now -> (Just (fromMaybe col now), ())
+              Just old -> do
+                oldSize <- P.size old
+                atomicModifyIORef' spare \now -> (Just (fromMaybe (if oldSize >= size then old else col) now), ())
         pure True
 
 -- | What encoding gathers.
