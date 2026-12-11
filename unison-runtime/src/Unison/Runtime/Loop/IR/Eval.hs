@@ -216,9 +216,17 @@ stmt ev env n = \case
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
     when (n > 0) $ foldTuple env t zs xs mask n (Just dsts) >> pure ()
     pure (map CW dsts)
+  Until a -> do
+    seen <- newIORef False
+    c <- bools n \i -> do
+      before <- readIORef seen
+      hit <- boolAt (at a) i
+      when hit (writeIORef seen True)
+      pure (not before)
+    pure [c]
   -- (a hint for a loop: nothing to work out)
-  Cut _ _ -> pure []
-  Leave _ -> pure []
+  Cut {} -> pure []
+  Leave {} -> pure []
   Piece _ _ -> pure []
   Note _ -> pure []
   Emit sink ws p -> do

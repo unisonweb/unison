@@ -1105,7 +1105,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL
 };
 
 typedef struct irblock {
@@ -1617,6 +1617,32 @@ static int ir_fold_plans(const tlam *L, int nx, fastplan *fs) {
   return 1;
 }
 
+// The first of n bits from a place that is set: how far it is from the
+// place, or n if none is.
+static int64_t ir_first_bit(const uint64_t *p, int64_t from, int64_t n) {
+  int64_t i = from, end = from + n;
+  while (i < end) {
+    uint64_t w = p[i >> 6] >> (i & 63);
+    if (w) {
+      int64_t at = i + __builtin_ctzll(w);
+      return at < end ? at - from : n;
+    }
+    i = (i | 63) + 1;
+  }
+  return n;
+}
+
+// Sets n bits from a place, all to v.
+static void ir_fill_bits(uint64_t *d, int64_t from, int64_t n, int v) {
+  int64_t i = from, end = from + n;
+  while (i < end) {
+    int64_t w = i >> 6, lo = i & 63, hi = end - (i - lo) < 64 ? end - (i - lo) : 64;
+    uint64_t m = (hi == 64 ? ~(uint64_t)0 : (((uint64_t)1 << hi) - 1)) & ~(((uint64_t)1 << lo) - 1);
+    d[w] = v ? (d[w] | m) : (d[w] & ~m);
+    i = i - lo + 64;
+  }
+}
+
 // A statement over the block's batch. 1, or -1 if the run is abandoned.
 static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   int64_t T = b->T;
@@ -1968,15 +1994,49 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
                ? -1
                : 1;
   }
+  case IR_UNTIL: {
+    // [op, len, dst, state, a Boolean]: true at the slots of a segment up
+    // to and including the first where the Boolean is true. The state:
+    // whether a slot of the segment before this batch had it true
+    int dst = (int)st[2];
+    irw h = ir_atom(b, st + 4);
+    uint64_t *passed = ir_state(b, (int)st[3], 1);
+    uint64_t *d = ir_data(b, dst);
+    int64_t t = 0;
+    for (int s = 0; s < b->nseg; s++) {
+      int64_t n = b->segcount[s], live = 0;
+      if (b->segstart[s] == 0) *passed = 0;
+      if (!*passed) {
+        int64_t at = h.k ? ((h.w & 1) ? 0 : n) : ir_first_bit(h.p, t, n);
+        if (at < n) { live = at + 1; *passed = 1; }
+        else live = n;
+      }
+      ir_fill_bits(d, t, live, 1);
+      ir_fill_bits(d, t + live, n - live, 0);
+      t += n;
+    }
+    b->isk[dst] = 0;
+    return 1;
+  }
   case IR_CUT: {
-    // [op, len, the count, whether the rest of a segment can be left]: a
-    // count that isn't 0 at the batch's last slot says that nothing after
-    // it in the segment is stored or totalled
-    if (!st[4] || b->nseg != 1 || T == 0) return 1;
-    irw c = ir_atom(b, st + 2);
-    if (WAT(c, T - 1)) {
-      // (for what follows in the block, the segment ends with this piece:
-      // its totals give their values now)
+    // [op, len, an Until's value, its Boolean, whether the rest of a
+    // segment can be left]: nothing after the first slot where the
+    // Boolean is true is stored or totalled. The batch that has that slot
+    // ends with it, and so does the segment: for what follows in the
+    // block, its totals give their values now, and a reduce, whose order
+    // is by the segment's length, is of the segment's slots and no others
+    if (!st[6] || b->nseg != 1 || T == 0) return 1;
+    irw u = ir_atom(b, st + 2), h = ir_atom(b, st + 4);
+    if (!BAT(u, T - 1) || BAT(h, T - 1)) {
+      // (the value is true at the slots before the end, and false after)
+      int64_t lo = 0, hi = T;
+      while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        if (BAT(u, mid)) lo = mid + 1;
+        else hi = mid;
+      }
+      b->T = lo;
+      b->segcount[0] = lo;
       b->stop = 1;
       b->seglen[0] = b->segstart[0] + b->segcount[0];
     }

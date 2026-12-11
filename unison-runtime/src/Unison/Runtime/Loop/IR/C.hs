@@ -297,6 +297,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
     inputs = Set.fromList (Map.keys (eArrays enc) ++ Map.keys (eBufs enc))
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
+      (Until _, [v]) -> Map.insert v TBool tys
       _ -> foldr (\v -> Map.insert v TWord) tys vs
     tyIn tys v = Map.findWithDefault TWord v tys
     outer tys = \case
@@ -311,6 +312,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
       (Let t e, [v]) -> ILet t e v
       (Check p ok, _) -> ICheck p ok
       (Emit sink ws p, _) -> IEmit sink ws p
+      (Until a, [v]) -> IUntil a v
       _ -> error "Loop.IR.C: not a statement of a piece"
     closesOf = \case
       Then' _ _ rest -> closesOf rest
@@ -330,6 +332,12 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                 -- (with the piece's own Lets)
                 tys' = foldl (\m (s, vs) -> typed m s vs) tys ss
             code <- case kind of
+              -- (with the slot's number among them: a stage of Lets, which
+              -- gives the variables that are read after it)
+              OfLets
+                | or [True | (Let _ Index, _) <- ss] ->
+                    let used = ABTN.freeVars rest
+                     in staged "lets" tys' (map item ss) (KLets [v | (Let _ _, [v]) <- ss, Set.member v used]) []
               OfLets -> do
                 -- (a kernel gives the variables that are read after it)
                 let lets = [(t, e, v) | (Let t e, [v]) <- ss]
@@ -455,11 +463,21 @@ block enc num outer outerTys blk = do
           pure (sized 14 ([st] ++ lo ++ [fromIntegral child, fromIntegral (length vs)] ++ outs))
         Scan t -> running 15 t vs
         ScanLeft t -> running 16 t vs
+        -- [op, len, the Boolean it defines, state, the Boolean]
+        Until a -> do
+          v <- case vs of
+            [v] -> pure v
+            _ -> error "Loop.IR.C: an Until defines one variable"
+          st <- state
+          ws <- atom a
+          define TBool v
+          d <- slot v
+          pure (sized 29 ([d, st] ++ ws))
         -- (a hint to the rewrites: "IR.Rewrite"'s leaves)
-        Cut _ _ -> pure []
-        -- [op, len, the count, 1]: the loop leaves the rest of a segment
-        -- where the count isn't 0
-        Leave c -> (\ws -> sized 27 (ws ++ [1])) <$> atom c
+        Cut {} -> pure []
+        -- [op, len, the Until's value, its Boolean, 1]: the segment ends
+        -- with the first slot where the Boolean is true
+        Leave u h -> (\ws -> sized 27 (ws ++ [1])) <$> atoms [u, h]
         Piece {} -> error "Loop.IR.C: a piece inside a piece"
         Note NoColumns -> [] <$ modifyIORef' flags (.|. 1)
         Note AnyOrder -> [] <$ modifyIORef' flags (.|. 2)
@@ -521,6 +539,9 @@ block enc num outer outerTys blk = do
       go = \case
         Then' (Piece kind n) _ more -> do
           let (ss, rest) = split n more
+              -- (each Until of a stage: a word of its state, after the
+              -- total's own)
+              untils = fromIntegral (length [() | (Until _, _) <- ss])
           ws <-
             code >>= \c -> case (kind, c, reverse ss) of
               (OfLets, CKernel kn g1 g0, _) -> do
@@ -530,11 +551,15 @@ block enc num outer outerTys blk = do
                   define t v
                   (\sl -> [sl, if t == TBool then 1 else 0]) <$> slot v
                 pure (sized 23 ([g1, g0, consts, fromIntegral (length insW)] ++ concat insW ++ [fromIntegral (length outsW)] ++ concat outsW))
+              (OfLets, CStage kk f, _) -> do
+                st <- state
+                outs <- forM (kOuts kk) \(v, t) -> define t v >> slot v
+                native kk f st 1 0 0 (fromIntegral (length outs) : outs)
               (OfRunning, CStage kk f, (_, vs) : _) -> do
                 st <- state
                 mapM_ (define TWord) vs
                 outs <- mapM slot vs
-                native kk f st (fromIntegral (length vs)) 0 0 (fromIntegral (length outs) : outs)
+                native kk f st (fromIntegral (length vs) + untils) 0 0 (fromIntegral (length outs) : outs)
               (OfCloses is@(first : _), CStage kk f, _) -> do
                 let cs = closesOf rest
                     sizes = [length (initial (case c' of Reduce t -> t; Fold t -> t)) | c' <- cs]
@@ -545,11 +570,11 @@ block enc num outer outerTys blk = do
                 st <- state
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
-                native kk f st (if reduces then 8 * words' else words') 1 (fromIntegral (sum (take first sizes))) [words']
+                native kk f st ((if reduces then 8 * words' else words') + untils) 1 (fromIntegral (sum (take first sizes))) [words']
               -- (it gives nothing: its store is its own)
               (OfStore, CStage kk f, _) -> do
                 st <- state
-                native kk f st 1 0 0 [0]
+                native kk f st (1 + untils) 0 0 [0]
               _ -> error "Loop.IR.C: a piece and its code don't match"
           (ws ++) <$> go rest
         Then' s vs rest -> (++) <$> stmt s vs <*> go rest

@@ -561,38 +561,77 @@ dce = \case
 
 -- | A 'Cut' of a loop whose every store, inner loop and total is only of
 -- slots the cut keeps becomes a 'Leave': the loop may leave the rest of a
--- segment once the cut's count isn't 0. Any other 'Cut' is removed. A
+-- segment after the cut's slot. Any other 'Cut' is removed. A
 -- slot is kept where the cut's second atom, or something that is true
 -- only where it is (an 'And' with it), is true. A fold passes over the
--- slots that aren't kept; a reduce has its starting value there, which
--- isn't nothing, so a loop that ends in one doesn't leave.
+-- slots that aren't kept. A reduce has its starting value there (a
+-- 'Select' by what is kept), and its order is by the segment's length:
+-- the loop leaves only where the segment has no last slot, whose length
+-- is then the slots up to the cut (a backend ends the segment at that
+-- slot exactly). A segment with a length keeps it, and its reduce runs
+-- over every slot.
+--
+-- A loop of the program's own block has one segment, and a backend ends
+-- its batch at the slot where it leaves: every slot that the statements
+-- after the 'Leave' see is one the cut keeps. There the cut's value is
+-- true, and they are written so (a total is then of every slot it sees,
+-- with nothing to select by).
 leaves :: Block -> Block
-leaves blk = go blk
+leaves = leavesIn (0 :: Int) False
+
+leavesIn :: Int -> Bool -> Block -> Block
+leavesIn depth open blk = go blk
   where
     go = \case
-      Then' (Nested l o body) vs rest -> Then' (Nested l o (leaves body)) vs (go rest)
-      Then' (Cut c k) vs rest
-        | only k -> Then' (Leave c) vs (go rest)
+      Then' (Nested l o body) vs rest -> Then' (Nested l o (leavesIn (depth + 1) (l == Lit endless) body)) vs (go rest)
+      Then' (Cut u h k) vs rest
+        | only k -> Then' (Leave u h) vs (go (case u of Var uv | depth == 1 -> kept (Map.singleton uv (LitB True)) rest; _ -> rest))
         | otherwise -> go rest
       Then' s vs rest -> Then' s vs (go rest)
       End' e -> End' e
+    -- the statements with some variables as what they are known to be
+    kept known = \case
+      Then' s vs rest ->
+        let s' = mapAtoms (\case Var v | Just a <- Map.lookup v known -> a; a -> a) s
+            -- (a variable that a loop inside reads keeps its statement)
+            free v = Set.notMember v (inside rest)
+         in case (s', vs) of
+              (Let _ (Select (LitB True) a _), [v]) | free v -> kept (Map.insert v a known) rest
+              (Let _ (And (LitB True) a), [v]) | free v -> kept (Map.insert v a known) rest
+              (Let _ (And a (LitB True)), [v]) | free v -> kept (Map.insert v a known) rest
+              _ -> Then' s' vs (kept known rest)
+      End' e -> End' (mapEndingAtoms (\case Var v | Just a <- Map.lookup v known -> a; a -> a) e)
+    inside = \case
+      Then' (Nested _ _ body) _ rest -> Set.union (ABTN.freeVars body) (inside rest)
+      Then' _ _ rest -> inside rest
+      End' _ -> Set.empty
     within t = \case
       Var v -> Set.member v t
       _ -> False
-    walk t = \case
+    -- t: true only where a slot is kept; z: a value only where one is
+    walk t z = \case
       Then' s vs rest ->
         let t' = case (s, vs) of
               (Let _ (And a b), [v]) | within t a || within t b -> Set.insert v t
               _ -> t
+            z' = case (s, vs) of
+              (Let _ (Select c _ _), [v]) | within t c -> Set.insert v z
+              _ -> z
             fine = case s of
               Emit _ _ p -> within t p
               Nested _ o _ -> within t o
               _ -> True
-         in fine && walk t' rest
-      End' (Finish cs) -> all (\case Fold tt -> within t (present tt); Reduce _ -> False) cs
+         in fine && walk t' z' rest
+      End' (Finish cs) ->
+        all
+          ( \case
+              Fold tt -> within t (present tt)
+              Reduce tt -> open && (within t (present tt) || all (within z) (inputs tt))
+          )
+          cs
       End' (Results _) -> False
     only = \case
-      Var kv -> walk (Set.singleton kv) blk
+      Var kv -> walk (Set.singleton kv) Set.empty blk
       _ -> False
 
 -- | Whether a run of the program's block can be abandoned once it has
@@ -619,6 +658,7 @@ abandons = go False
       Scan t -> checked t
       ScanLeft t -> checked t
       Emit {} -> False
+      Until {} -> False
       Cut {} -> False
       Leave {} -> False
       Piece {} -> False

@@ -58,11 +58,13 @@ sink : a -> ()
 sink _ = ()
 
 -- the README's derived operations
-Loop.range : Nat -> Loop (Nest Scalar) Nat
-Loop.range n = Loop.expand (Loop.scalar n)
+Loop.range : Nat -> Nat -> Loop (Nest Scalar) Nat
+Loop.range start stop =
+  fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
+  if start == 0 then fromZero else Loop.map (i -> i + start) fromZero
 
 Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
-Loop.fromArray a = Loop.read a (Loop.range (PrimitiveArray.size a))
+Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
 
 Loop.run : Loop Scalar r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
@@ -89,13 +91,13 @@ mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0
 
 slidingMean : Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
 slidingMean w x =
-  i = Loop.range (Nat.drop (PrimitiveArray.size x + 1) w)
+  i = Loop.range 0 (Nat.drop (PrimitiveArray.size x + 1) w)
   j = Loop.expand (Loop.map (_ -> w) i)
   mean (Loop.read x (Loop.zipWith (+) (Loop.broadcast i j) j))
 
 csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
 csrTimes rowPtr vals cols x =
-  r = Loop.range (Nat.drop (PrimitiveArray.size rowPtr) 1)
+  r = Loop.range 0 (Nat.drop (PrimitiveArray.size rowPtr) 1)
   starts = Loop.read rowPtr r
   lengths = Loop.zipWith Nat.drop (Loop.read rowPtr (Loop.map Nat.increment r)) starts
   js = Loop.expand lengths
@@ -137,6 +139,19 @@ floatsOf n f =
   go 0
   MutablePrimitiveArray.freeze a
 
+(|>) : a -> (a ->{g} b) ->{g} b
+a |> f = f a
+
+-- the README's first example, at its own size of ten million elements
+simpleExample : '{Exception} Optional Float
+simpleExample = do
+  Loop.range 0 10000000
+    |> Loop.map Nat.toFloat
+    |> Loop.map (x -> x Float.* 5.0)
+    |> Loop.filter (x -> x < 10000000.0)
+    |> Loop.reduce 0.0 (Float.+)
+    |> Loop.runOptional
+
 rows : '{IO, Exception} [(Text, Nat)]
 rows = do
   n = 100000
@@ -157,7 +172,7 @@ rows = do
   counts = MutablePrimitiveArray.Nats.IO.new 1024
   sumNat l = sink (Loop.run (Loop.reduce 0 (+) l))
   sumFloat l = sink (Loop.run (Loop.reduce -0.0 (Float.+) l))
-  [ bench "range" n do sumNat (Loop.range n),
+  [ bench "range" n do sumNat (Loop.range 0 n),
     bench "expand" n do sumNat (Loop.reduce 0 (+) (Loop.expand (Loop.fromArray len16))),
     bench "read" n do sumNat (Loop.fromArray ns),
     bench "gather" n do sumNat (Loop.read ns (Loop.fromArray idx)),
@@ -175,7 +190,7 @@ rows = do
     bench "scan" n do
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (Loop.scan -0.0 (Float.+) (Loop.fromArray fs)))),
     bench "scanLeft" n do
-      sumNat (Loop.map (cases (a, _) -> a) (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a + b)) (Loop.range n))),
+      sumNat (Loop.map (cases (a, _) -> a) (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a + b)) (Loop.range 0 n))),
     bench "dot" n do sumFloat (Loop.zipWith (Float.*) (Loop.fromArray fs) (Loop.fromArray gs)),
     bench "dotShorter" n do sumFloat (Loop.zipWith (Float.*) (Loop.fromArray fs) (Loop.fromArray gs1)),
     bench "zipRows" n do
@@ -192,7 +207,7 @@ rows = do
     bench "exact" n do sumFloat (Loop.zipExactWith (Float.*) (Loop.fromArray fs) (Loop.fromArray gs)),
     bench "reduce" n do sumFloat (Loop.fromArray fs),
     bench "reduceRows" n do
-      i = Loop.range parents
+      i = Loop.range 0 parents
       j = Loop.expand (Loop.map (_ -> 16) i)
       vals = Loop.read fs (Loop.zipWith (+) (Loop.broadcast (Loop.map (r -> r * 16) i) j) j)
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (Loop.reduce -0.0 (Float.+) vals))),
@@ -208,7 +223,7 @@ rows = do
       l = Loop.fromArray fs
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (Loop.zipWith (Float.-) l (Loop.spread (mean l) l)))),
     bench "expandWith" (n / 3 * 3) do
-      sumNat (Loop.reduce 0 (+) (Loop.expandWith (_ -> 3) (x j -> x * 10 + j) (Loop.read ns (Loop.range (n / 3))))),
+      sumNat (Loop.reduce 0 (+) (Loop.expandWith (_ -> 3) (x j -> x * 10 + j) (Loop.read ns (Loop.range 0 (n / 3))))),
     bench "filterCollect" n do
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.IO.new (Loop.filter (x -> Nat.mod x 2 == 0) (Loop.fromArray ns)))),
     bench "into" n do
@@ -221,6 +236,7 @@ rows = do
       above = Loop.Sink.collect MutablePrimitiveArray.Nats.IO.new (Loop.filter (x -> x > 1500) xs)
       total = Loop.Sink.value (Loop.reduce 0 (+) xs)
       sink (Loop.Sink.run (Loop.Sink.map2 (arr s -> (arr, s)) above total)),
+    bench "simpleExample" 10000000 do sink (simpleExample()),
     bench "mean" n do sink (Loop.run (mean (Loop.fromArray fs))),
     bench "slidingMean" (Nat.drop n 7 * 8) do
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (slidingMean 8 fs))),

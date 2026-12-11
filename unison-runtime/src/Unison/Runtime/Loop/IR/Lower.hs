@@ -89,7 +89,6 @@ import Unison.Runtime.PrimitiveArray.Lambda
     eraseV,
     joinV,
     lamConstPart,
-    lamNatAdd,
     lamPassthrough,
     lambdaTypedR,
     normal,
@@ -193,6 +192,9 @@ data Env = Env
     eMemo :: IORef (Map.Map (Int, Int) L),
     -- | the nodes being lowered, each with its block
     eLowering :: IORef (Set.Set (Int, Int)),
+    -- | for a @takeThrough@ lowered in a block: whether a slot is before
+    -- its loop's end ('aliveIn')
+    eAlive :: IORef (Map.Map (Int, Int) (Atom V)),
     eInputs :: IORef [(V, InputTy)],
     eTop :: BlockB
   }
@@ -630,6 +632,40 @@ maskOf env b s0 = do
 
 -- * Nodes
 
+-- | Whether a slot is before a loop's end, in a block of the loop's
+-- space, for a statement of round r: true at every slot but for what a
+-- @takeThrough@ ends, and the loops made from it slot by slot. It matters
+-- for a segment with no last slot, which is as long as the slots before
+-- its end.
+aliveIn :: Env -> Node Val -> BlockB -> Int -> IO (Atom V)
+aliveIn env nd b r = case nodeOp nd of
+  TakeThrough _ _ -> do
+    _ <- lowerIn env nd b
+    fromMaybe (LitB True) . Map.lookup (key nd, bId b) <$> readIORef (eAlive env)
+  Map _ x -> aliveIn env x b r
+  Filter _ x -> aliveIn env x b r
+  Somes x -> aliveIn env x b r
+  G.Scan _ _ x -> aliveIn env x b r
+  G.ScanLeft _ _ x -> aliveIn env x b r
+  Read _ x -> aliveIn env x b r
+  G.Search _ x -> aliveIn env x b r
+  G.Index x -> aliveIn env x b r
+  ZipWith _ x y -> both x y
+  ZipExact _ x y -> both x y
+  AlignWith _ _ _ x y -> do
+    ax <- aliveIn env x b r
+    ay <- aliveIn env y b r
+    case (ax, ay) of
+      (LitB True, _) -> pure (LitB True)
+      (_, LitB True) -> pure (LitB True)
+      _ -> letIn env b r TBool (Or ax ay)
+  _ -> pure (LitB True)
+  where
+    both x y = do
+      ax <- aliveIn env x b r
+      ay <- aliveIn env y b r
+      andIn env b r ax ay
+
 -- | A node's value in a block of its space.
 lowerIn :: Env -> Node Val -> BlockB -> IO L
 lowerIn env nd b =
@@ -670,12 +706,18 @@ lowerNode env nd b = case nodeOp nd of
     i <- letIn env b 0 TWord Index
     p <- maskOf env b =<< spaceOf env nd
     pure (L [i] p nat 0)
-  -- (a number at every slot of its loop's space)
+  -- (a number at every slot of its loop's space. A segment with no last
+  -- slot is its loop's slots before the loop's end, so it ends where the
+  -- loop does; one with a length has every slot)
   G.Index x -> do
     l <- here x
     i <- letIn env b (lRound l) TWord Index
     p <- maskOf env b =<< spaceOf env x
-    pure (L [i] p nat (lRound l))
+    p' <-
+      if bLen b == Lit endless
+        then andIn env b (lRound l) p =<< aliveIn env x b (lRound l)
+        else pure p
+    pure (L [i] p' nat (lRound l))
   Read arr x -> do
     l <- here x
     i <- one l
@@ -716,13 +758,16 @@ lowerNode env nd b = case nodeOp nd of
     let r = lRound l
     hit <- test f l r
     passed <- andIn env b r (lPresent l) hit
-    hw <- letIn env b r TWord (ToWord passed)
-    add <- maybe refuse pure =<< lamNatAdd
     c <- fresh env
-    emit b r (Scan (Total [add] [Lit 0] [hw] (LitB True) [])) [c]
-    first <- letIn env b r TBool (Eq (Var c) hw)
-    kept <- andIn env b r (lPresent l) first
-    emit b r (Cut (Var c) kept) []
+    emit b r (Until passed) [c]
+    let first = Var c
+    -- before the loop's end: before its loop's, and no slot before this
+    -- one has passed. (A slot that holds a value is before its loop's
+    -- end, so the values kept are the ones at such slots.)
+    alive <- andIn env b r first =<< aliveIn env x b r
+    modifyIORef' (eAlive env) (Map.insert (key nd, bId b) alive)
+    kept <- andIn env b r (lPresent l) alive
+    emit b r (Cut (Var c) passed alive) []
     pure l {lPresent = kept}
   -- in one space (the space's 'Check' has said so): each of the three
   -- functions on every slot, and the one for what is present selected.
@@ -939,6 +984,7 @@ lower aligned sv scalarOf sinks = do
       <*> newIORef 1
       <*> newIORef Map.empty
       <*> newIORef Set.empty
+      <*> newIORef Map.empty
       <*> newIORef []
       <*> pure topB
   spaces env sinks

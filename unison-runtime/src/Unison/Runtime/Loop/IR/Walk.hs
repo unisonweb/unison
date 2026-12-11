@@ -30,7 +30,7 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Sink (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Lower
@@ -256,7 +256,9 @@ walkWith whole scalarOf sinks =
               (Just (blk1, []))
               (zip [0 ..] sts)
       direct <-
-        if rewriting && allWrites && words1 && not (abandons blk1)
+        -- (a loop with no last slot has no length to check the array's
+        -- against before it starts: its store is into a buffer)
+        if rewriting && allWrites && words1 && not (abandons blk1) && not (hasEndless blk1)
           then
             storeAll >>= \case
               Just (blk, lens)
@@ -293,17 +295,17 @@ walkWith whole scalarOf sinks =
       compiled <- fusedAvailable
       let left = prog {top = leaves (top prog)}
           prog' = if compiled then pieces left else left
-      -- (a loop with no last slot that nothing lets end, or that stores by
-      -- slot number or has a loop in it: the generic path's)
+      -- (a loop with no last slot that nothing lets end: the generic
+      -- path's, which says so)
       unless (bounded (top left)) refuse
       when (trace && compiled) (hPutStrLn stderr (what ++ ", in pieces:\n" ++ pretty prog'))
       pure prog'
-    -- whether every loop of no last slot can leave, and only appends
+    -- whether every loop of no last slot can leave
     bounded = \case
       Then' (Nested len _ body) _ rest -> (len /= Lit endless || ends body) && bounded body && bounded rest
       Then' _ _ rest -> bounded rest
       End' _ -> True
-    ends body = or [True | Leave _ <- stmts body] && null [() | Emit (Store _) _ _ <- stmts body] && null [() | Nested {} <- stmts body]
+    ends body = or [True | Leave {} <- stmts body]
     stmts = \case
       Then' s _ rest -> s : stmts rest
       End' _ -> []

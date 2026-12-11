@@ -215,18 +215,23 @@ data Stmt v e
     ScanLeft (Total v)
   | -- | Defines nothing. A slot's words to a buffer, where present.
     Emit (Sink v) [Atom v] (Atom v)
-  | -- | Defines nothing, and means nothing: it says that where the first
-    -- atom (a count along the segment) isn't 0, the second (a Boolean) is
-    -- false at every slot after. A loop whose every store and total is
-    -- only of slots where the second is true can leave the rest of the
+  | -- | Defines one Boolean: true at the slots of a segment up to and
+    -- including the first where the atom (a Boolean) is true, false at
+    -- the slots after it (@takeThrough@'s cut).
+    Until (Atom v)
+  | -- | Defines nothing, and means nothing: it says that the third atom
+    -- (a Boolean) is false at every slot where the first (an 'Until''s
+    -- value, of the second) is. A loop whose every store and total is
+    -- only of slots where the third is true can leave the rest of the
     -- segment.
-    Cut (Atom v) (Atom v)
-  | -- | Defines nothing. Where the atom (a count along the segment) isn't
-    -- 0 at a slot, nothing the block does is of a slot after it: the loop
-    -- may leave the rest of the segment (a rewrite of 'Cut', where every
-    -- store, inner loop and total of the block is only of kept slots:
+    Cut (Atom v) (Atom v) (Atom v)
+  | -- | Defines nothing. Nothing the block does is of a slot where the
+    -- first atom (an 'Until''s value, of the second) is false: the
+    -- segment ends with the first slot where the second is true, and the
+    -- loop leaves the rest of it (a rewrite of 'Cut', where every store,
+    -- inner loop and total of the block is only of kept slots:
     -- "IR.Rewrite")
-    Leave (Atom v)
+    Leave (Atom v) (Atom v)
   | -- | Defines nothing, and means nothing: it says that the next so many
     -- statements of the block are one piece for compiled code, where
     -- there is some (the last rewrite: "IR.Pieces"). Without the code
@@ -262,7 +267,9 @@ data Note v
 
 -- | What the statements after a 'Piece' are.
 data Piece
-  = -- | 'Let's: one function over a batch (a kernel)
+  = -- | 'Let's: one function over a batch (a kernel), or, with the
+    -- slot's number among them, one loop over a segment that works the
+    -- number out itself (a stage of Lets)
     OfLets
   | -- | statements that only a running total reads, then the total (a
     -- 'Scan' or a 'ScanLeft'): one loop over a segment (a stage)
@@ -323,8 +330,9 @@ instance Bifunctor Stmt where
     Scan t -> Scan (fmap f t)
     ScanLeft t -> ScanLeft (fmap f t)
     Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
-    Cut c k -> Cut (fmap f c) (fmap f k)
-    Leave c -> Leave (fmap f c)
+    Until a -> Until (fmap f a)
+    Cut u h k -> Cut (fmap f u) (fmap f h) (fmap f k)
+    Leave u h -> Leave (fmap f u) (fmap f h)
     Piece k n -> Piece k n
     Note n -> Note (fmap f n)
 
@@ -336,8 +344,9 @@ instance Bifoldable Stmt where
     Scan t -> foldMap f t
     ScanLeft t -> foldMap f t
     Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
-    Cut c k -> foldMap f c <> foldMap f k
-    Leave c -> foldMap f c
+    Until a -> foldMap f a
+    Cut u h k -> foldMap f u <> foldMap f h <> foldMap f k
+    Leave u h -> foldMap f u <> foldMap f h
     Piece _ _ -> mempty
     Note n -> foldMap f n
 
@@ -360,6 +369,7 @@ defines = \case
   Scan t -> length (initial t)
   ScanLeft t -> length (initial t)
   Emit {} -> 0
+  Until {} -> 1
   Cut {} -> 0
   Leave {} -> 0
   Piece {} -> 0
@@ -382,8 +392,9 @@ stmtAtoms = \case
   Scan t -> totalAtoms t
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
-  Cut c k -> [c, k]
-  Leave c -> [c]
+  Until a -> [a]
+  Cut u h k -> [u, h, k]
+  Leave u h -> [u, h]
   Piece _ _ -> []
   Note _ -> []
   where
@@ -420,8 +431,9 @@ mapAtoms f = \case
       (case sink of StoreAt a o -> StoreAt a (f o); other -> other)
       (map f ws)
       (f p)
-  Cut c k -> Cut (f c) (f k)
-  Leave c -> Leave (f c)
+  Until a -> Until (f a)
+  Cut u h k -> Cut (f u) (f h) (f k)
+  Leave u h -> Leave (f u) (f h)
   Piece k n -> Piece k n
   Note n -> Note n
   where
@@ -529,8 +541,9 @@ pretty (Program ins blk) =
       Emit (Store b) ws p -> [ind d ("store " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
-      Cut c k -> [ind d ("cut after " ++ atom c ++ " keeps " ++ atom k)]
-      Leave c -> [ind d ("leave after " ++ atom c)]
+      Until a -> [ind d (defs vs ++ "until " ++ atom a ++ "  : Bool")]
+      Cut u h k -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
+      Leave u h -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")")]
       Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
       Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is); OfStore -> "a store's"))]
     close = \case

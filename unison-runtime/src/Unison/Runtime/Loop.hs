@@ -265,8 +265,6 @@ endlessly run nd = case nodeOp nd of
   -- (of one with no last slot and one with a length: 'evalOp' gives its
   -- parent gap)
   ZipExact {} -> pure False
-  Expand _ -> failWith "Loop.expand: a space under the slots of Loop.nats"
-  Write {} -> failWith "Loop.Sink.into: a loop with no last slot has no number of slots"
   op | not (result op) -> failWith (Util.Text.pack (opName op) <> ": of a loop with no last slot")
   _ -> do
     done <- io (readIORef (memo run))
@@ -339,6 +337,10 @@ endlessly run nd = case nodeOp nd of
       Collect {} -> True
       CollectBoxed _ -> True
       Scatter {} -> True
+      -- (the slots before its loop's end are a segment of that length:
+      -- what an expand puts a space under, and what a write numbers)
+      Expand _ -> True
+      Write {} -> True
       _ -> False
     -- whether a takeThrough could end the loop a result reads
     cut c = case nodeOp c of
@@ -349,7 +351,7 @@ endlessly run nd = case nodeOp nd of
       _ | not (over n) -> True
       TakeThrough {} -> True
       Naturals -> False
-      Index _ -> False
+      Index x -> ends x
       ZipWith _ a b -> ends a || ends b
       ZipExact _ a b -> ends a || ends b
       AlignWith _ _ _ a b -> ends a && ends b
@@ -411,8 +413,10 @@ slot over bounded given j seen carrying nd =
     work :: IM.IntMap Carried -> M (Maybe Val, Bool, Maybe Carried)
     work carried = case nodeOp nd of
       Naturals -> pure (number, False, Nothing)
-      -- (every slot holds its number: it never ends)
-      Index _ -> pure (number, False, Nothing)
+      -- (every slot before its loop's end holds its number)
+      Index x -> do
+        (_, e) <- at "Loop.index" x
+        pure (if e then Nothing else number, e, Nothing)
       Read arr x -> do
         (v, e) <- at "Loop.read" x
         size <- io (P.size arr)

@@ -1,9 +1,9 @@
 # Prelude of the Loop README
 
 This transcript is run before [`../README.md`](../README.md), in the same codebase. It
-puts the builtins in `scratch/main`, and beside them, under `reference.`, the
-[reference implementation](../reference.u) of loops: `Loopd` (for "loop denotation"), with
-an operation `reference.Loopd.x` for each builtin `Loop.x`.
+puts the builtin `Loop`, `Nest` and `Scalar` at the top of `scratch/main`, and the
+[reference implementation](../reference.u) of loops under `reference.`. So `Loop.map` is
+the builtin, and `reference.Loop.map` is its definition.
 
 The reference is written against the base library. It is loaded in a branch of its own,
 after the few names of base that it uses ([`reference-base.u`](../reference-base.u)), with
@@ -38,5 +38,30 @@ scratch/reference> update
 
 scratch/main> builtins.mergeio lib.builtins
 
+scratch/main> move lib.builtins.Loop Loop
+
+scratch/main> alias.type Loop.Nest Nest
+
+scratch/main> alias.type Loop.Scalar Scalar
+
 scratch/main> fork /reference: reference
+```
+
+The examples use base's pipe operator, `|>`, which is not a builtin, and `Loop.range`,
+which the README defines again among its helpers:
+
+``` unison :hide
+(|>) : a -> (a ->{g} b) ->{g} b
+a |> f = f a
+
+use Nat +
+
+Loop.range : Nat -> Nat -> Loop (Nest Scalar) Nat
+Loop.range start stop =
+  fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
+  if start Nat.== 0 then fromZero else Loop.map (i -> i + start) fromZero
+```
+
+``` ucm :hide
+scratch/main> update
 ```

@@ -364,7 +364,13 @@ storeV vec ty v p h
 -- lanes as wide as the elements where the operations give the same low
 -- bits in fewer: the sums, differences, products and bitwise operations
 -- of Ints and Nats, and the arithmetic of Floats stored in 32 bits.)
-data TotalKind = KReduce | KFold | KScan | KScanLeft | KStore
+--
+-- 'KLets' is no total either: the stage is some 'Let's, and it gives the
+-- given variables of them, a column each. It is what a 'kernel' is, for
+-- statements that a kernel can't take: the slot's number and the reads of
+-- an array, which are by the segment. Nothing of them is a column: only
+-- what is read after the stage is written.
+data TotalKind = KReduce | KFold | KScan | KScanLeft | KStore | KLets [V]
   deriving (Eq, Show)
 
 -- | What a stage works out at each slot, before its total: a variable,
@@ -376,6 +382,9 @@ data Item
   | -- | a store (never a stage's: it waits with the others so that what
     -- it stores can be worked out with what comes after it)
     IEmit (Sink V) [Atom V] (Atom V)
+  | -- | an 'Until': the variable is true at the slots of a segment up to
+    -- and including the first where the atom is
+    IUntil (Atom V) V
 
 -- | How an input reaches a stage's function.
 data Mode
@@ -423,9 +432,13 @@ type G = State (Int, [String], [String])
 -- function, in one loop.
 stage :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
 stage tyOf imports loadTagOf items kind totals
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] [] key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays)
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] letOuts key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays)
   | otherwise = Nothing
   where
+    -- (a stage of Lets: the variables it gives, each with its type)
+    letOuts = case kind of
+      KLets os -> [(v, t) | v <- os, (t, _, v') <- lets, v' == v]
+      _ -> []
     lams = concatMap combine totals
     zs = concatMap initial totals
     xs = concatMap inputs totals
@@ -466,6 +479,7 @@ stage tyOf imports loadTagOf items kind totals
       ILet _ (LoadStep a b st) _ -> loads a && ofSegment b && ofSegment st
       ILet _ e _ -> kernelable e
       ICheck _ _ -> True
+      IUntil _ _ -> True
       -- (a store stage's store: of every slot, from a place that is the
       -- segment's)
       IEmit (StoreAt a off) [_] (LitB True) -> kind == KStore && loads a && ofSegment off
@@ -482,6 +496,15 @@ stage tyOf imports loadTagOf items kind totals
       ILet _ e _ -> expAtoms e
       ICheck p ok -> [p, ok]
       IEmit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
+      IUntil a _ -> [a]
+    -- the stage's Untils (by their places among its statements), each
+    -- with the place of its word of the state: after the total's own
+    untils = zip [j | (j, IUntil _ _) <- zip [0 :: Int ..] items] [untilBase ..]
+    untilBase = case kind of
+      KReduce -> 8 * k
+      KStore -> 0
+      KLets _ -> 0
+      _ -> k :: Int
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
@@ -493,11 +516,21 @@ stage tyOf imports loadTagOf items kind totals
     -- an array at places it works out (which are often next to each other
     -- across segments, as the columns of a matrix are)
     across =
+      -- (an Until is of a segment's slots in order: one segment at a time)
+      null untils
+        && acrossKind
+    acrossKind =
       (kind == KFold && (pres == LitB True || not canFail))
         || (kind == KReduce && not (null ([() | ILet _ (Load _ _) _ <- items] ++ [() | ILet _ (LoadStep {}) _ <- items])))
     canFail = any (\l -> lamPassthrough l == Nothing && planFails (lamPlan l)) lams
     supported
       | kind == KStore = all okItem items && storing && null totals
+      | KLets os <- kind =
+          all okItem items
+            && all (\case ILet {} -> True; _ -> False) items
+            && not (null os)
+            && length letOuts == length os
+            && null totals
       | otherwise = supportedTotals
     supportedTotals =
       all okItem items
@@ -509,7 +542,7 @@ stage tyOf imports loadTagOf items kind totals
         && (serial || (pres == LitB True && all (\(_, _, kp, _, nxp) -> kp == nxp) parts))
         && all (\case LitB _ -> False; _ -> True) (zs ++ caps ++ xs)
         && all (\v -> tyOf v == TWord) runVars
-    defined = [v | (_, _, v) <- lets]
+    defined = concatMap (\case ILet _ _ v -> [v]; IUntil _ v -> [v]; _ -> []) items
     runVars = nub [v | Var v <- zs ++ caps]
     ins =
       [(v, TWord, MRun) | v <- runVars]
@@ -526,10 +559,11 @@ stage tyOf imports loadTagOf items kind totals
     consts = concat [piNums i | (_, i) <- allInfos]
     tyCode t = if t == TBool then 1 else 0 :: Int64
     key =
-      [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft) + 5 * fromEnum (kind == KStore)), fromIntegral (length ins)]
+      [0x53544147, fromIntegral (fromEnum (kind == KReduce) + 2 * fromEnum (kind == KFold) + 3 * fromEnum (kind == KScan) + 4 * fromEnum (kind == KScanLeft) + 5 * fromEnum (kind == KStore) + 6 * fromEnum (not (null letOuts))), fromIntegral (length ins)]
         ++ concat [[tyCode t, case m of MSlot -> 0; MSeg -> 1; MRun -> 2] | (_, t, m) <- ins]
         ++ [fromIntegral (length items)]
-        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit (StoreAt a off) ws p -> 3 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey off ++ concatMap atomKey ws ++ atomKey p; IEmit {} -> [3] | it <- items]
+        ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit (StoreAt a off) ws p -> 3 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey off ++ concatMap atomKey ws ++ atomKey p; IEmit {} -> [3]; IUntil a _ -> 4 : atomKey a | it <- items]
+        ++ (fromIntegral (length letOuts) : [maybe 0 fromIntegral (elemIndex v defined) | (v, _) <- letOuts])
         ++ [fromIntegral k]
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
@@ -576,7 +610,7 @@ stage tyOf imports loadTagOf items kind totals
     v8 = "<8 x i64>"
     text sym =
       T.pack . unlines $
-        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"]]))
+        foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)", "declare i8 @llvm.cttz.i8(i8, i1)", "declare i1 @llvm.vector.reduce.or.v8i1(<8 x i1>)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
           -- (a store stage's numbers are in its code: see 'baked')
           ++ ["@" ++ sym ++ "_k = private unnamed_addr constant [" ++ show (length consts) ++ " x i64] [" ++ intercalate ", " ["i64 " ++ lit w | w <- consts] ++ "]" | baked]
@@ -767,6 +801,10 @@ stage tyOf imports loadTagOf items kind totals
         let sg = show g
         ln ("  %outp" ++ sg ++ " = getelementptr ptr, ptr %outs, i64 " ++ sg)
         ln ("  %out" ++ sg ++ " = load ptr, ptr %outp" ++ sg)
+      forM_ (zip [0 :: Int ..] letOuts) \(o, _) -> do
+        let so = show o
+        ln ("  %loutp" ++ so ++ " = getelementptr ptr, ptr %outs, i64 " ++ so)
+        ln ("  %lout" ++ so ++ " = load ptr, ptr %loutp" ++ so)
       forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr " ++ (if baked then "@" ++ sym ++ "_k" else "%k") ++ ", i64 " ++ show at)
       forM_ (zip [0 :: Int ..] arrays) \(i, _) -> do
         let si = show i
@@ -855,6 +893,14 @@ stage tyOf imports loadTagOf items kind totals
           w <- loadIn False i ty off
           wv <- splat (if ty == TBool then "i1" else "i64") w
           pure (v, (w, wv))
+        -- whether each Until's segment has had its slot: no at the
+        -- segment's start, and else what the piece before this one kept
+        passedAt <- fmap Map.fromList . forM untils $ \(j, w) -> do
+          place <- alloca "i64"
+          kept <- wordAt "%st" (show w) >>= load "i64"
+          v <- def ("select i1 " ++ firstP ++ ", i64 0, i64 " ++ kept)
+          store "i64" v place
+          pure (j, place)
         let segS = Map.fromList [(v, w) | (v, (w, _)) <- segc]
             segV = Map.fromList [(v, w) | (v, (_, w)) <- segc]
         -- where each run starts for this piece (the enclosing block has
@@ -963,6 +1009,33 @@ stage tyOf imports loadTagOf items kind totals
                     else one (atomN vec env ix)
                 pure (Map.insert v r env)
               IEmit {} -> pure env
+              IUntil a v -> do
+                let place = Map.findWithDefault "poison" j passedAt
+                    h = atomN vec env a
+                was <- load "i64" place
+                before <- def ("icmp eq i64 " ++ was ++ ", 0")
+                r <-
+                  if not vec
+                    then do
+                      def ("zext i1 " ++ h ++ " to i64") >>= \hw -> def ("or i64 " ++ was ++ ", " ++ hw) >>= \now -> store "i64" now place
+                      pure before
+                    else do
+                      -- (the lanes up to the first that has it, by their
+                      -- numbers: a comparison of words, which a select of
+                      -- words takes as it is; no lane if the segment has
+                      -- had its slot)
+                      limitP <- alloca "i64"
+                      def ("select i1 " ++ before ++ ", i64 8, i64 -1") >>= \l -> store "i64" l limitP
+                      some <- def ("call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> " ++ h ++ ")")
+                      whenG some do
+                        bits <- def ("bitcast <8 x i1> " ++ h ++ " to i8")
+                        first <- def ("call i8 @llvm.cttz.i8(i8 " ++ bits ++ ", i1 true)") >>= \f -> def ("zext i8 " ++ f ++ " to i64")
+                        def ("select i1 " ++ before ++ ", i64 " ++ first ++ ", i64 -1") >>= \l -> store "i64" l limitP
+                        store "i64" "1" place
+                      limit <- load "i64" limitP
+                      lim <- splat "i64" limit
+                      def ("icmp sle " ++ v8 ++ " " ++ iota ++ ", " ++ lim)
+                pure (Map.insert v r env)
               ILet ty e v -> (\r -> Map.insert v r env) <$> expG sym vec env j ty e
             elems vec pos = (\env -> (map (atomN vec env) xs, atomN vec env pres)) <$> element vec pos
             at i = def ("add i64 " ++ t ++ ", " ++ i)
@@ -1332,6 +1405,73 @@ stage tyOf imports loadTagOf items kind totals
                 p <- elemAt a d0 i
                 ln ("  store " ++ elemTy a ++ " " ++ nw ++ ", ptr " ++ p ++ ", align " ++ elemAlign a)
             _ -> pure ()
+          KLets _ -> do
+            -- The piece's slots, eight at a time from the first whose
+            -- place in the batch is a multiple of eight (a column of
+            -- Booleans is a bit a slot: eight are a byte of it), one at a
+            -- time before that and after the last whole eight.
+            let give vec env pos = forM_ (zip [0 :: Int ..] letOuts) \(o, (v, ty)) -> do
+                  let x = atomN vec env (Var v)
+                      out = "%lout" ++ show o
+                  case (ty == TBool, vec) of
+                    (False, _) -> wordAt out pos >>= store (if vec then v8 else "i64") x
+                    (True, True) -> do
+                      b <- def ("bitcast <8 x i1> " ++ x ++ " to i8")
+                      q' <- def ("lshr i64 " ++ pos ++ ", 3")
+                      p <- def ("getelementptr i8, ptr " ++ out ++ ", i64 " ++ q')
+                      ln ("  store i8 " ++ b ++ ", ptr " ++ p ++ ", align 1")
+                    (True, False) -> do
+                      q' <- def ("lshr i64 " ++ pos ++ ", 3")
+                      p <- def ("getelementptr i8, ptr " ++ out ++ ", i64 " ++ q')
+                      r <- def ("and i64 " ++ pos ++ ", 7") >>= \r64 -> def ("trunc i64 " ++ r64 ++ " to i8")
+                      w <- def ("load i8, ptr " ++ p ++ ", align 1")
+                      m <- def ("shl i8 1, " ++ r)
+                      nm <- def ("xor i8 " ++ m ++ ", -1")
+                      cleared <- def ("and i8 " ++ w ++ ", " ++ nm)
+                      bit <- def ("zext i1 " ++ x ++ " to i8") >>= \z -> def ("shl i8 " ++ z ++ ", " ++ r)
+                      w' <- def ("or i8 " ++ cleared ++ ", " ++ bit)
+                      ln ("  store i8 " ++ w' ++ ", ptr " ++ p ++ ", align 1")
+                while cond act = do
+                  h <- label
+                  b <- label
+                  e <- label
+                  br h
+                  start h
+                  c <- cond
+                  cbr c b e
+                  start b
+                  () <- act
+                  br h
+                  start e
+            endP <- def ("add i64 " ++ t ++ ", " ++ n)
+            posv <- alloca "i64"
+            store "i64" t posv
+            let single = do
+                  pos <- load "i64" posv
+                  env <- element False pos
+                  give False env pos
+                  def ("add i64 " ++ pos ++ ", 1") >>= \p1 -> store "i64" p1 posv
+            while
+              ( do
+                  pos <- load "i64" posv
+                  inside <- def ("icmp ult i64 " ++ pos ++ ", " ++ endP)
+                  odd' <- def ("and i64 " ++ pos ++ ", 7") >>= \r -> def ("icmp ne i64 " ++ r ++ ", 0")
+                  def ("and i1 " ++ inside ++ ", " ++ odd')
+              )
+              single
+            while
+              ( do
+                  pos <- load "i64" posv
+                  p8 <- def ("add i64 " ++ pos ++ ", 8")
+                  def ("icmp ule i64 " ++ p8 ++ ", " ++ endP)
+              )
+              ( do
+                  pos <- load "i64" posv
+                  env <- element True pos
+                  give True env pos
+                  def ("add i64 " ++ pos ++ ", 8") >>= \p8 -> store "i64" p8 posv
+              )
+            while (load "i64" posv >>= \pos -> def ("icmp ult i64 " ++ pos ++ ", " ++ endP)) single
           _ | serial -> do
             -- (an accumulator's word that a Float operation gives is kept
             -- as a Float: as a word, a select between the old and the new
@@ -1504,6 +1644,9 @@ stage tyOf imports loadTagOf items kind totals
             give res
             br lNext
             start lNext
+        forM_ untils \(j, w) -> do
+          v <- load "i64" (Map.findWithDefault "poison" j passedAt)
+          wordAt "%st" (show w) >>= store "i64" v
         t1 <- def ("add i64 " ++ t ++ ", " ++ n)
         store "i64" t1 tv
         br lAfter

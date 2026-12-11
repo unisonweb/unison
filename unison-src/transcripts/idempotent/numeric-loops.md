@@ -4068,10 +4068,10 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
 
 A loop that never ends is not stopped: its test may pass at a slot no one can know of.
 Where nothing could end the loop a result reads, the run fails instead of going on for ever:
-`Loop.nats` with no cut, the slots' numbers (`Loop.index` holds one at every slot), an
-`orElse` with a loop that isn't cut. So do a space expanded from its slots, and a write by
-slot number, which gives the number of slots. A loop of `Loop.nats` zipped with a loop of a
-length is as long as the shorter.
+`Loop.nats` with no cut, an `orElse` with a loop that isn't cut. A loop that is cut is a
+segment of the slots before its end: its slots' numbers (`Loop.index`) end where it does, a
+space can be expanded from its slots, and a write by slot number gives the number of slots.
+A loop of `Loop.nats` zipped with a loop of a length is as long as the shorter.
 
 ``` unison
 > try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
@@ -4099,8 +4099,7 @@ length is as long as the shorter.
 
     3 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
           ⧩
-          Left
-            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
+          Right 10
 
     4 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
           ⧩
@@ -4108,13 +4107,11 @@ length is as long as the shorter.
 
     5 | > try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
           ⧩
-          Left
-            "Loop.expand: a space under the slots of Loop.nats"
+          Right 10
 
     6 | > try do Scope.run do Loop.Sink.run (Loop.Sink.into (nats [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) 0 (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))
           ⧩
-          Left
-            "Loop.Sink.into: a loop with no last slot has no number of slots"
+          Right 5
 ```
 
 ## Several results in one run
@@ -4206,32 +4203,32 @@ broadcasts combine any two nodes of a depth, so their spaces often differ, and e
 ``` unison :hide
 -- a node, both ways
 -- (the reference's loops are pure, and have depth types of their own)
-type Both d e = Both (builtin.Loop d Nat) (ref.Loopd e Nat)
+type Both d e = Both (builtin.Loop d Nat) (ref.Loop e Nat)
 
 bMap : (Nat -> Nat) -> Both d e -> Both d e
-bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loopd.map f r)
+bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
 
 bFilter : (Nat -> Boolean) -> Both d e -> Both d e
-bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loopd.filter p r)
+bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
 
 bThrough : (Nat -> Boolean) -> Both d e -> Both d e
-bThrough p = cases Both l r -> Both (builtin.Loop.takeThrough p l) (ref.Loopd.takeThrough p r)
+bThrough p = cases Both l r -> Both (builtin.Loop.takeThrough p l) (ref.Loop.takeThrough p r)
 
 bZip : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bZip f a b = match (a, b) with
-  (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loopd.zipWith f r s)
+  (Both l r, Both m s) -> Both (builtin.Loop.zipWith f l m) (ref.Loop.zipWith f r s)
 
 bOrElse : Both d e -> Both d e -> Both d e
 bOrElse a b = match (a, b) with
-  (Both l r, Both m s) -> Both (Loop.orElse l m) (ref.Loopd.orElse r s)
+  (Both l r, Both m s) -> Both (Loop.orElse l m) (ref.Loop.orElse r s)
 
 bAlign : (Nat -> Nat) -> (Nat -> Nat) -> (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bAlign f g h a b = match (a, b) with
-  (Both l r, Both m s) -> Both (builtin.Loop.alignWith f g h l m) (ref.Loopd.alignWith f g h r s)
+  (Both l r, Both m s) -> Both (builtin.Loop.alignWith f g h l m) (ref.Loop.alignWith f g h r s)
 
 bExact : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bExact f a b = match (a, b) with
-  (Both l r, Both m s) -> Both (builtin.Loop.zipExactWith f l m) (ref.Loopd.zipExactWith f r s)
+  (Both l r, Both m s) -> Both (builtin.Loop.zipExactWith f l m) (ref.Loop.zipExactWith f r s)
 
 -- the branches of a filter, each mapped on its own, merged back
 bBranches : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
@@ -4241,44 +4238,44 @@ bBranches p f x = bOrElse (bFilter p x) (bMap f (bFilter (y -> Boolean.not (p y)
 bSomes : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
 bSomes p f =
   opt y = if p y then Some (f y) else None
-  cases Both l r -> Both (builtin.Loop.somes (builtin.Loop.map opt l)) (ref.Loopd.somes (ref.Loopd.map opt r))
+  cases Both l r -> Both (builtin.Loop.somes (builtin.Loop.map opt l)) (ref.Loop.somes (ref.Loop.map opt r))
 
 bIndex : Both d e -> Both d e
-bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loopd.index r)
+bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
 
 bScan : Both d e -> Both d e
-bScan = cases Both l r -> Both (builtin.Loop.scan 0 (Nat.+) l) (ref.Loopd.scan 0 (Nat.+) r)
+bScan = cases Both l r -> Both (builtin.Loop.scan 0 (Nat.+) l) (ref.Loop.scan 0 (Nat.+) r)
 
 bScanMix : Both d e -> Both d e
-bScanMix = cases Both l r -> Both (builtin.Loop.scan 7 mix l) (ref.Loopd.scan 7 mix r)
+bScanMix = cases Both l r -> Both (builtin.Loop.scan 7 mix l) (ref.Loop.scan 7 mix r)
 
 bScanLeft : (Nat -> Nat -> Nat) -> Both d e -> Both d e
-bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loopd.scanLeft 1 f r)
+bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
 
 bGather : Nat -> PrimitiveArray Nat -> ImmutableArray Nat -> Both d e -> Both d e
 bGather k arr rarr b = match bMap (i -> Nat.mod i k) b with
-  Both l r -> Both (builtin.Loop.read arr l) (ref.Loopd.read rarr r)
+  Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read rarr r)
 
-bSpread : Both builtin.Loop.Scalar ref.Scalard -> Both d e -> Both d e
+bSpread : Both builtin.Loop.Scalar ref.Scalar -> Both d e -> Both d e
 bSpread v t = match (v, t) with
-  (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loopd.spread r s)
+  (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loop.spread r s)
 
-bExpand : Both d e -> Both (builtin.Loop.Nest d) (ref.Nestd e)
+bExpand : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bExpand b = match bMap (x -> Nat.mod x 9) b with
-  Both l r -> Both (builtin.Loop.expand l) (ref.Loopd.expand r)
+  Both l r -> Both (builtin.Loop.expand l) (ref.Loop.expand r)
 
-bBroadcast : Both d e -> Both (builtin.Loop.Nest d) (ref.Nestd e) -> Both (builtin.Loop.Nest d) (ref.Nestd e)
+bBroadcast : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bBroadcast p c = match (p, c) with
-  (Both l r, Both m s) -> Both (builtin.Loop.broadcast l m) (ref.Loopd.broadcast r s)
+  (Both l r, Both m s) -> Both (builtin.Loop.broadcast l m) (ref.Loop.broadcast r s)
 
-bReduce : Both (builtin.Loop.Nest d) (ref.Nestd e) -> Both d e
-bReduce = cases Both l r -> Both (builtin.Loop.reduce 7 mix l) (ref.Loopd.reduce 7 mix r)
+bReduce : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
+bReduce = cases Both l r -> Both (builtin.Loop.reduce 7 mix l) (ref.Loop.reduce 7 mix r)
 
-bSum : Both (builtin.Loop.Nest d) (ref.Nestd e) -> Both d e
-bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loopd.reduce 0 (Nat.+) r)
+bSum : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
+bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce 0 (Nat.+) r)
 
-bFold : (Nat -> Nat -> Nat) -> Both (builtin.Loop.Nest d) (ref.Nestd e) -> Both d e
-bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loopd.fold 1 f r)
+bFold : (Nat -> Nat -> Nat) -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
+bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
 
 -- whether the runtime gives the reference's value
 agree : Either Text a -> a -> Boolean
@@ -4290,11 +4287,11 @@ sameSlots = cases Both l r -> agree (try do toSlots l) (ref.toSlots r)
 
 -- the shape of a node's space, from the reference
 shape : Both d e -> [[Optional Nat]]
-shape = cases Both _ r -> ref.Loopd.shape r
+shape = cases Both _ r -> ref.Loop.shape r
 
 
 -- the last root node's and child node's results both ways, each into arrays of its own
-sameResults : Nat -> Both (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nestd ref.Scalard) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nestd (ref.Nestd ref.Scalard)) ->{Scope s, Exception} Boolean
+sameResults : Nat -> Both (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
 sameResults k root child = match (root, child) with
   (Both l r, Both m s) ->
     size x = List.size (ref.toSlots x)
@@ -4314,18 +4311,18 @@ sameResults k root child = match (root, child) with
     e2 = ref.arrayOf 5 (fives (size s))
     h2 = ref.arrayOf 0 zeros
     refTogether =
-      use ref.Loopd.Sink map2 value
-      ref.Loopd.Sink.run (map2 Tuple.pair
-        (map2 Tuple.pair (ref.Loopd.Sink.into d2 0 r) (ref.Loopd.Sink.into e2 0 s))
+      use ref.Loop.Sink map2 value
+      ref.Loop.Sink.run (map2 Tuple.pair
+        (map2 Tuple.pair (ref.Loop.Sink.into d2 0 r) (ref.Loop.Sink.into e2 0 s))
         (map2 Tuple.pair
-          (map2 Tuple.pair (value (ref.Loopd.reduce 7 mix r)) (value (ref.Loopd.reduce 0 (Nat.+) (ref.Loopd.fold 1 mix s))))
-          (ref.Loopd.Sink.scatterWith (Nat.+) h2 (ref.Loopd.map (i -> Nat.mod i k) s) s)))
+          (map2 Tuple.pair (value (ref.Loop.reduce 7 mix r)) (value (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s))))
+          (ref.Loop.Sink.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
     lists d e h = (MutablePrimitiveArray.toList d, MutablePrimitiveArray.toList e, MutablePrimitiveArray.toList h)
     boxed a = ImmutableArray.toList (MutableArray.freeze a 0 (MutableArray.size a))
     agree together refTogether
       && (lists d1 e1 h1 Universal.== (boxed d2, boxed e2, boxed h2))
-      && agree (try do ImmutableArray.toList (Loop.run (builtin.Loop.collectBoxed m))) (ref.data.Array.toList (ref.Loopd.run (ref.Loopd.collectBoxed s)))
-      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.Scope.new l))) (ref.data.Array.toList (ref.Loopd.run (ref.Loopd.collectBoxed r)))
+      && agree (try do ImmutableArray.toList (Loop.run (builtin.Loop.collectBoxed m))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed s)))
+      && agree (try do MutablePrimitiveArray.toList (builtin.Loop.Sink.run (builtin.Loop.Sink.collect Nats.Scope.new l))) (ref.data.Array.toList (ref.Loop.run (ref.Loop.collectBoxed r)))
 
 -- filters that leave gaps at any length (and those of the pipelines above, which call a
 -- function or keep everything below a bound)
@@ -4399,7 +4396,7 @@ againstRef seed = (try do Scope.run do
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'
-  start = Both (builtin.Loop.expand (builtin.Loop.scalar n)) (ref.Loopd.range n)
+  start = Both (builtin.Loop.expand (builtin.Loop.scalar n)) (ref.Loop.range n)
   roots = [start, bFilter (List.at! (below (rnd (rnd s0)) (List.size refFilters)) refFilters) start]
   (ss, rs, cs) = grow (rnd (rnd (rnd s0))) (Nat.increment (below (rnd seed) 14)) [] roots []
   child = match List.at (List.size cs Nat.- 1) cs with
@@ -4455,28 +4452,28 @@ endlessAgree k = (try do
   squares s = if Nat.eq s k then None else Some (s * s, s + 1)
   after c i = Nat.gteq i c
   mine l = ImmutableArray.toList (Loop.run (builtin.Loop.collectBoxed l))
-  refs l = ImmutableArray.toList (ref.Loopd.run (ref.Loopd.collectBoxed l))
-  unfolded = Universal.eq (mine (unfoldOf 0 squares)) (refs (ref.Loopd.unfold 0 squares))
+  refs l = ImmutableArray.toList (ref.Loop.run (ref.Loop.collectBoxed l))
+  unfolded = Universal.eq (mine (unfoldOf 0 squares)) (refs (ref.Loop.unfold 0 squares))
   sums =
     Universal.eq
       (mine (builtin.Loop.takeThrough (after (k * 3)) (builtin.Loop.scanLeft 0 (Nat.+) builtin.Loop.nats)))
-      (refs (ref.Loopd.takeThrough (after (k * 3)) (ref.Loopd.scanLeft 0 (Nat.+) ref.Loopd.nats)))
+      (refs (ref.Loop.takeThrough (after (k * 3)) (ref.Loop.scanLeft 0 (Nat.+) ref.Loop.nats)))
   scanned =
     Universal.eq
       (mine (builtin.Loop.scan 0 (Nat.+) (builtin.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (builtin.Loop.takeThrough (after k) builtin.Loop.nats))))
-      (refs (ref.Loopd.scan 0 (Nat.+) (ref.Loopd.filter (i -> Nat.neq (Nat.mod i 3) 1) (ref.Loopd.takeThrough (after k) ref.Loopd.nats))))
+      (refs (ref.Loop.scan 0 (Nat.+) (ref.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (ref.Loop.takeThrough (after k) ref.Loop.nats))))
   zipped =
     Universal.eq
       (mine (builtin.Loop.zipWith (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats) (builtin.Loop.takeThrough (after 9) (builtin.Loop.map (i -> i * 2) builtin.Loop.nats))))
-      (refs (ref.Loopd.zipWith (Nat.+) (ref.Loopd.takeThrough (after k) ref.Loopd.nats) (ref.Loopd.takeThrough (after 9) (ref.Loopd.map (i -> i * 2) ref.Loopd.nats))))
+      (refs (ref.Loop.zipWith (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats) (ref.Loop.takeThrough (after 9) (ref.Loop.map (i -> i * 2) ref.Loop.nats))))
   merged =
     Universal.eq
       (mine (Loop.orElse (builtin.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)) (builtin.Loop.takeThrough (after 5) (builtin.Loop.map (i -> i + 100) builtin.Loop.nats))))
-      (refs (ref.Loopd.orElse (ref.Loopd.filter (i -> Nat.eq (Nat.mod i 2) 0) (ref.Loopd.takeThrough (after k) ref.Loopd.nats)) (ref.Loopd.takeThrough (after 5) (ref.Loopd.map (i -> i + 100) ref.Loopd.nats))))
+      (refs (ref.Loop.orElse (ref.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (ref.Loop.takeThrough (after k) ref.Loop.nats)) (ref.Loop.takeThrough (after 5) (ref.Loop.map (i -> i + 100) ref.Loop.nats))))
   reduced =
     Universal.eq
       (Loop.run (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)))
-      (ref.Loopd.run (ref.Loopd.reduce 0 (Nat.+) (ref.Loopd.takeThrough (after k) ref.Loopd.nats)))
+      (ref.Loop.run (ref.Loop.reduce 0 (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats)))
   unfolded && sums && scanned && zipped && merged && reduced) Universal.== Right true
 
 > List.foldLeft (bad k -> if endlessAgree k then bad else bad :+ k) [] [0, 1, 2, 7, 8, 9, 15, 16, 17, 33]
@@ -4488,7 +4485,7 @@ endlessAgree k = (try do
   + endlessAgree : Nat -> Boolean
   + unfoldOf     : s0
                    -> (s0 ->{g} Optional (a, s0))
-                   -> Loop (Nest Scalar) a
+                   -> builtin.Loop (Loop.Nest Loop.Scalar) a
 
   Run `update` to apply these changes to your codebase.
 
