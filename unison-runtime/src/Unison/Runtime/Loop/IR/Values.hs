@@ -85,10 +85,12 @@ data Result
   | -- | a write: the number of slots, and the write itself, to do after
     -- every node
     RWrite Word64 (IO ())
-  | -- | a collect: the values, in the first so many words of an array
-    RCollect MPrimArr Int
+  | -- | a collect: the values, in the first so many words of an array,
+    -- and what to run once they have been read (the array can then be
+    -- another run's)
+    RCollect MPrimArr Int (IO ())
   | -- | a collect of Booleans: each a word, 0 or 1 ('packBits')
-    RCollectBits MPrimArr Int
+    RCollectBits MPrimArr Int (IO ())
   | -- | a collectBoxed: the values
     RBoxed [Val]
 

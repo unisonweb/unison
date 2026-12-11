@@ -166,8 +166,8 @@ whole root =
       (_, Values.RScalar (Just v)) -> pure (Just (Done v))
       (Write {}, Values.RWrite count w) -> Just (Done (NatVal count)) <$ w
       (Scatter {}, Values.RWrite _ w) -> Just (Done unitVal) <$ w
-      (Collect new _, Values.RCollect buf count) -> pure (Just (collected new count (\arr -> Values.copyInto arr buf count)))
-      (Collect new _, Values.RCollectBits buf count) -> pure (Just (collected new count (\arr -> Values.packBits arr buf count)))
+      (Collect new _, Values.RCollect buf count done) -> pure (Just (collected new count (\arr -> Values.copyInto arr buf count >> done)))
+      (Collect new _, Values.RCollectBits buf count done) -> pure (Just (collected new count (\arr -> Values.packBits arr buf count >> done)))
       (_, Values.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
       _ -> pure Nothing
   where
@@ -672,23 +672,23 @@ record run nd r = do
     (Scatter _ dst _ _, Values.RWrite _ w) -> do
       addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just unitVal))
-    (Collect new _, Values.RCollect buf count) -> do
+    (Collect new _, Values.RCollect buf count done) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Values.copyInto arr buf count)
+      io (Values.copyInto arr buf count >> done)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
-    (Collect new _, Values.RCollectBits buf count) -> do
+    (Collect new _, Values.RCollectBits buf count done) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
         BoxedVal c | Just a <- maybeUnwrapBuiltin c -> pure a
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Values.packBits arr buf count)
+      io (Values.packBits arr buf count >> done)
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (_, Values.RBoxed xs) -> do
       let arr :: PA.Array Val = PA.arrayFromList xs

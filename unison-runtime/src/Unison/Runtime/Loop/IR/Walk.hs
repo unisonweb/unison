@@ -420,7 +420,7 @@ fromSlices out sk so b (cols, n) = case (nodeOp sk, cols) of
         c <- P.newUninit Nats (max 1 n)
         c <$ copyWords c 0 a at n
       fl <- P.newUninit Nats 1
-      result out {Eval.buffers = Map.insert b (Eval.BufOut cs fl n True) (Eval.buffers out)} sk so
+      result out {Eval.buffers = Map.insert b (Eval.BufOut cs fl n True (pure ())) (Eval.buffers out)} sk so
 
 -- | A sink's result from what the program gave.
 result :: Eval.Output -> Node Val -> SinkOut -> IO Result
@@ -435,7 +435,7 @@ result out sk = \case
         Nothing -> refuse
   OutStore b _ -> case nodeOp sk of
     Write dst off _ -> do
-      let Eval.BufOut cols fl n whole = buffer b
+      let Eval.BufOut cols fl n whole _ = buffer b
       col <- one cols
       size <- P.size dst
       -- (out of bounds: the slow path's, which raises as it should)
@@ -450,13 +450,13 @@ result out sk = \case
     _ -> refuse
   OutAppend b sh -> case nodeOp sk of
     Collect _ _ -> do
-      let Eval.BufOut cols _ n _ = buffer b
+      let Eval.BufOut cols _ n _ done = buffer b
       col <- one cols
       pure case sh of
-        VWord (Just WBool) -> RCollectBits col n
-        _ -> RCollect col n
+        VWord (Just WBool) -> RCollectBits col n done
+        _ -> RCollect col n done
     CollectBoxed _ -> do
-      let Eval.BufOut cols _ n _ = buffer b
+      let Eval.BufOut cols _ n _ _ = buffer b
       unless (boxable sh) refuse
       vals <- forM [0 .. n - 1] \j -> do
         ws <- mapM (\c -> P.readWord c j) cols
@@ -465,7 +465,7 @@ result out sk = \case
     -- the pairs of index and value, applied in order when the run's
     -- writes are
     Scatter f dst _ _ -> do
-      let Eval.BufOut cols _ n _ = buffer b
+      let Eval.BufOut cols _ n _ _ = buffer b
       case cols of
         is : xs@(_ : _) -> do
           -- (a value that is one word of the destination's kind: the
