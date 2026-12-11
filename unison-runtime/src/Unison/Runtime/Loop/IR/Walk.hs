@@ -420,7 +420,7 @@ fromSlices out sk so b (cols, n) = case (nodeOp sk, cols) of
         c <- P.newUninit Nats (max 1 n)
         c <$ copyWords c 0 a at n
       fl <- P.newUninit Nats 1
-      result out {Eval.buffers = Map.insert b (Eval.BufOut cs fl n True (pure ())) (Eval.buffers out)} sk so
+      result out {Eval.buffers = Map.insert b (Eval.BufOut cs fl n True (True <$)) (Eval.buffers out)} sk so
 
 -- | A sink's result from what the program gave.
 result :: Eval.Output -> Node Val -> SinkOut -> IO Result

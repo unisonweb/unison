@@ -126,6 +126,11 @@ type M = ContT (Step Val) IO
 io :: IO a -> M a
 io = lift
 
+-- | A read of a buffer that can be read once ('Eval.reading'): a second
+-- read is of a run that has ended.
+once :: IO Bool -> IO ()
+once act = act >>= \ok -> unless ok (throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.run: the run has ended" unitVal)))
+
 -- | The result of applying a function.
 apply :: Val -> [Val] -> M Val
 apply f args = ContT \k -> pure (Call f args k)
@@ -166,8 +171,8 @@ whole root =
       (_, Values.RScalar (Just v)) -> pure (Just (Done v))
       (Write {}, Values.RWrite count w) -> Just (Done (NatVal count)) <$ w
       (Scatter {}, Values.RWrite _ w) -> Just (Done unitVal) <$ w
-      (Collect new _, Values.RCollect buf count done) -> pure (Just (collected new count (\arr -> Values.copyInto arr buf count >> done)))
-      (Collect new _, Values.RCollectBits buf count done) -> pure (Just (collected new count (\arr -> Values.packBits arr buf count >> done)))
+      (Collect new _, Values.RCollect buf count done) -> pure (Just (collected new count (\arr -> once (done (Values.copyInto arr buf count)))))
+      (Collect new _, Values.RCollectBits buf count done) -> pure (Just (collected new count (\arr -> once (done (Values.packBits arr buf count)))))
       (_, Values.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
       _ -> pure Nothing
   where
@@ -679,7 +684,7 @@ record run nd r = do
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Values.copyInto arr buf count >> done)
+      io (once (done (Values.copyInto arr buf count)))
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (Collect new _, Values.RCollectBits buf count done) -> do
       res <- apply new [NatVal (fromIntegral count)]
@@ -688,7 +693,7 @@ record run nd r = do
         _ -> failWith "Loop.Sink.collect: the constructor did not give an array"
       size <- io (P.size arr)
       when (size < count) . io $ outOfBounds "Loop.Sink.collect" size
-      io (Values.packBits arr buf count >> done)
+      io (once (done (Values.packBits arr buf count)))
       pure (scalarSlots (Just (BoxedVal (wrapBuiltin arr))))
     (_, Values.RBoxed xs) -> do
       let arr :: PA.Array Val = PA.arrayFromList xs

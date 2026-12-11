@@ -86,11 +86,11 @@ data Result
     -- every node
     RWrite Word64 (IO ())
   | -- | a collect: the values, in the first so many words of an array,
-    -- and what to run once they have been read (the array can then be
-    -- another run's)
-    RCollect MPrimArr Int (IO ())
+    -- and what to read them in ('Unison.Runtime.Loop.IR.Eval.reading':
+    -- the array can be another run's afterwards)
+    RCollect MPrimArr Int (IO () -> IO Bool)
   | -- | a collect of Booleans: each a word, 0 or 1 ('packBits')
-    RCollectBits MPrimArr Int (IO ())
+    RCollectBits MPrimArr Int (IO () -> IO Bool)
   | -- | a collectBoxed: the values
     RBoxed [Val]
 

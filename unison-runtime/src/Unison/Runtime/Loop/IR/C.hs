@@ -24,7 +24,7 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, when)
 import Data.Bits ((.|.))
 import Data.Functor ((<&>))
 import Data.IORef
@@ -224,18 +224,26 @@ borrow c n = do
       atomicModifyIORef' (cSpare c) \as -> (spare ++ as, ())
       P.newUninit Nats (max 1 n)
 
--- | What gives a buffer's columns back, to be run (once counts) by
--- whoever has read them for the last time. A few are kept, the latest
--- first.
-lend :: Compiled -> [MPrimArr] -> IO (IO ())
+-- | What a buffer's columns are read in for the last time ('reading'):
+-- it runs the read, and then the columns are a later run's to borrow (a
+-- few are kept, the latest first). Only the first read runs: one asked
+-- for after it, when the columns may hold another run's words, is not
+-- run, and False says so. (A run's steps are taken one at a time, so
+-- there is no second read unless two threads step one run at once.)
+lend :: Compiled -> [MPrimArr] -> IO (IO () -> IO Bool)
 lend c cols = do
   given <- newIORef False
-  pure do
+  pure \act -> do
     already <- atomicModifyIORef' given (True,)
-    -- (not the longest: a run of a hundred million slots keeps its memory
-    -- no longer than its result is read)
-    short <- all (\z -> z <= 16777216 && z >= spareMin) <$> mapM P.size cols
-    unless (already || not short) (atomicModifyIORef' (cSpare c) \as -> (take 4 (cols ++ as), ()))
+    if already
+      then pure False
+      else do
+        act
+        -- (not the longest: a run of a hundred million slots keeps its
+        -- memory no longer than its result is read)
+        short <- all (\z -> z <= 16777216 && z >= spareMin) <$> mapM P.size cols
+        when short (atomicModifyIORef' (cSpare c) \as -> (take 4 (cols ++ as), ()))
+        pure True
 
 -- | What encoding gathers.
 data Enc = Enc

@@ -60,9 +60,10 @@ data BufOut = BufOut
     count :: Int,
     -- | whether every slot is present
     full :: Bool,
-    -- | what whoever reads the columns runs once it has read them for
-    -- the last time: their memory can then be another run's
-    release :: IO ()
+    -- | what whoever reads the columns for the last time reads them in:
+    -- their memory can be another run's afterwards, so it runs what it is
+    -- given once, and gives False, having run nothing, if asked again
+    reading :: IO () -> IO Bool
   }
 
 -- | A variable's values over a segment: an array of words, a Bits array,
@@ -98,7 +99,7 @@ run (Program ins blk) arrays params = do
     fl <- readIORef (bFlags b)
     n <- readIORef (bCount b)
     fs <- forM [0 .. n - 1] (P.readWord fl)
-    pure (v, BufOut cols fl n (all (/= 0) fs) (pure ()))
+    pure (v, BufOut cols fl n (all (/= 0) fs) (True <$))
   pure (Output rs (Map.fromList outs))
 
 -- | Runs a block over a segment of n slots: what its ending gives (a
