@@ -205,6 +205,8 @@ accOf f same xv z = do
 valueV :: Val -> Maybe VShape
 valueV v = case v of
   _ | Just (_, c) <- unboxed v -> VWord . Just <$> closureTy c
+  -- (a Boolean: a word, 0 or 1, as a function's Boolean result is)
+  BoolVal _ -> Just (VWord (Just WBool))
   BoxedVal (Enum t) | t == TT.unitTag -> Just (VTuple [])
   BoxedVal (Data2 t a rest) | t == TT.pairTag -> do
     av <- valueV a
@@ -244,6 +246,7 @@ dataOf = \case
 -- its constructor's field there or zeros.
 wordsIn :: VShape -> Val -> Maybe [Word64]
 wordsIn sh v = case sh of
+  VWord (Just WBool) | BoolVal b <- v -> Just [if b then 1 else 0]
   VWord _ -> (\(w, _) -> [w]) <$> unboxed v
   VTuple [] -> Just []
   VTuple (c : cs) -> case v of

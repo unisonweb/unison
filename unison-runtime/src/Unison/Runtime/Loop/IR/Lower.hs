@@ -88,6 +88,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
   ( Lam (..),
     VShape (..),
     WTy (..),
+    capturedCount,
     eraseV,
     joinV,
     lamArgument,
@@ -96,6 +97,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     lamNatDrop,
     lamOrderless,
     lamPassthrough,
+    lamWord,
     lambdaTypedR,
     normal,
     planBits,
@@ -1200,8 +1202,6 @@ lowerNode env nd b = case nodeOp nd of
     (shL, wl, nl) <- plannedAt 0 fl [lx] r
     (shR, wr, nr) <- plannedAt nl fr [ly] r
     (shB, wb, _) <- plannedAt (nl + nr) fb [lx, ly] r
-    -- (an empty result says nothing of how many numbers it captured)
-    when (null wl || null wr) refuse
     unless (eraseV shL == eraseV shR && eraseV shL == eraseV shB) refuse
     sh <- maybe refuse pure (joinV shL shR >>= joinV shB)
     -- (a select of one atom either way is that atom: orElse, whose both
@@ -1406,7 +1406,9 @@ lowerNode env nd b = case nodeOp nd of
                 bit <- letIn env b r TBool (Apply lam (caps ++ args))
                 letIn env b r TWord (ToWord bit)
             | otherwise -> letIn env b r TWord (Apply lam (caps ++ args))
-      pure (sh, ws, case lams of lam : _ -> length (lamCaps lam); [] -> 0)
+      -- (a function that gives no word, the unit's, has no plan to say
+      -- how many numbers it captured)
+      pure (sh, ws, capturedCount f)
     -- the numbers a function captured: parameters, after so many others
     -- of the node
     capsOf skip lam = do
@@ -1418,8 +1420,10 @@ lowerNode env nd b = case nodeOp nd of
       f <- normal f0
       Acc zsh zs zv <- maybe refuse pure (accOf f same (lShape l) z)
       when (same && eraseV (lShape l) /= zsh) refuse
-      (rv, lams) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else lShape l] f
-      unless (eraseV rv == zsh && length lams == length zs && not (any (planBits . lamPlan) lams)) refuse
+      (rv, lams0) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else lShape l] f
+      -- (a Boolean of the accumulator is kept as a word)
+      lams <- mapM lamWord lams0
+      unless (eraseV rv == zsh && length lams == length zs) refuse
       -- the starting value's words are parameters (as the value itself
       -- has them: laid out here as the accumulator has them), then the
       -- function's captured numbers

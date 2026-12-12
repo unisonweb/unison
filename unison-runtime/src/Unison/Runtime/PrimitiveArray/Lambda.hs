@@ -55,6 +55,8 @@ module Unison.Runtime.PrimitiveArray.Lambda
     resultShape,
     shapeWidth,
     lamPassthrough,
+    lamWord,
+    capturedCount,
     lamConst,
     lamConstPart,
     planFit,
@@ -1311,6 +1313,23 @@ lamArgument j = do
   let p = Plan [] (OArg j) TWord
   prog <- encodeProg p
   pure (Lam p prog [] (planInfo p))
+
+-- | How many numbers a lambda in the planner's form ('normal') captured:
+-- the arguments its plans take first.
+capturedCount :: Val -> Int
+capturedCount = \case
+  Val _ (PAp _ (LamI {}) seg) -> length (segToList seg)
+  _ -> 0
+
+-- | A lambda that gives a Boolean, giving it as a word, 0 or 1: for an
+-- accumulator, whose words a total keeps. Any other lambda as it is.
+lamWord :: Lam -> IO Lam
+lamWord lam@(Lam (Plan steps out t) _ caps _)
+  | t == TBits = do
+      let p = Plan (steps ++ [Step OpSelect [out, OConst 1, OConst 0]]) (OStep (length steps)) TWord
+      prog <- encodeProg p
+      pure (Lam p prog caps (planInfo p))
+  | otherwise = pure lam
 
 lamBinary :: Text -> IO (Maybe Lam)
 lamBinary name = case binary name of
