@@ -275,6 +275,7 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       -- (a level under each slot, as an expand's)
       FlatMap {} -> False
       Under {} -> False
+      Sizes _ -> False
       Flatten _ -> False
       Parents _ -> False
       Broadcast _ c -> has m c
@@ -901,6 +902,7 @@ evalOp run = \case
   -- (in the memo while its flatMap computes the function's loop for a
   -- slot's value, and not otherwise)
   Under {} -> failWith "Loop.flatMap: a loop of the compiled path, on the generic path"
+  Sizes _ -> failWith "Loop: a node of the compiled path, on the generic path"
   Placeholder -> failWith "Loop.flatMap: the loop given to the function was run outside its flatMap"
   FlatMap p b l -> do
     s <- eval run l

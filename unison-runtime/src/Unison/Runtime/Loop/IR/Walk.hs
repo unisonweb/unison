@@ -188,7 +188,7 @@ walkInlined whole scalarOf sinks =
     refused = do
       when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks)))
       pure Nothing
-    aligns = any (\nd -> case nodeOp nd of AlignWith {} -> True; _ -> False) (reach IM.empty sinks)
+    aligns = any (\nd -> case nodeOp nd of AlignWith {} -> True; Broadcast {} -> True; _ -> False) (reach IM.empty sinks)
     reach seen = \case
       [] -> IM.elems seen
       nd : rest

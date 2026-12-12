@@ -258,6 +258,7 @@ surveyIn pcap kcap scalarOf sinks = do
                       (Parents _, d : _) -> d - 1
                       (FlatMap {}, d : _) -> d + 1
                       (Under {}, [dc, dl]) -> dc + dl
+                      (Sizes _, d : _) -> d - 1
                       (_, d : _) -> d
                       (_, []) -> 0
                 when (depth == 0 && not result) (setReg 3 0)
@@ -316,6 +317,7 @@ surveyIn pcap kcap scalarOf sinks = do
         Placeholder -> plain 27
         FlatMap {} -> plain 28
         Under {} -> plain 29
+        Sizes _ -> plain 30
   is <- mapM (visit False) sinks
   mapM_ (ki . fst) is
   nk <- readByteArray sc 0

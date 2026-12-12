@@ -73,12 +73,12 @@ notes (Program ins blk0) = Program ins (outer blk0)
           isRun run = \case
             Var v -> Set.member v run
             _ -> False
-          whole run t = reach t == 0 && present t == LitB True && all (isRun run) (inputs t)
+          wholeRun run t = reach t == 0 && whole t == Nothing && present t == LitB True && all (isRun run) (inputs t)
           -- whether no variable needs a column
           streams run = \case
             [] -> case ending of
               -- (a close a stage doesn't work out reads every slot of runs)
-              Finish cs -> and [whole run (totalOf c) | (i, c) <- zip [0 :: Int ..] cs, i `notElem` done]
+              Finish cs -> and [wholeRun run (totalOf c) | (i, c) <- zip [0 :: Int ..] cs, i `notElem` done]
               Results _ -> False
             u : more ->
               let next = streams run more
@@ -91,8 +91,8 @@ notes (Program ins blk0) = Program ins (outer blk0)
                     UStage ss vs ts -> all (from run) (outside ss ts) && all direct vs && next
                     UOne (Emit (StoreAt _ _) [Var w] _, _) -> w `elem` straight && next
                     UOne (Let _ (Apply _ as), [v]) -> all (from run) [x | Var x <- as] && direct v && next
-                    UOne (Scan t, [v]) -> whole run t && direct v && next
-                    UOne (ScanLeft t, [v]) -> whole run t && direct v && next
+                    UOne (Scan t, [v]) -> wholeRun run t && direct v && next
+                    UOne (ScanLeft t, [v]) -> wholeRun run t && direct v && next
                     -- (these are nothing to a backend)
                     UOne (Cut {}, _) -> next
                     UOne (Note {}, _) -> next
@@ -102,7 +102,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           -- (a total that carries on from a segment to the next: the
           -- segments in order, a batch a segment's)
           carried =
-            or [reach t /= 0 | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
+            or [reach t /= 0 || whole t /= Nothing | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
               || (case ending of Finish cs -> any ((/= 0) . reach . totalOf) cs; Results _ -> False)
           found = if carried then [] else [NoColumns | streams Set.empty us] ++ [AnyOrder | anyOrder]
           -- (a variable's note is where the variable is defined: before

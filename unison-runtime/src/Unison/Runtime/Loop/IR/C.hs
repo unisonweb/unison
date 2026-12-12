@@ -498,7 +498,10 @@ block enc num outer outerTys blk = do
                 : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
       -- [fn, k, zs, nx, xs, present, ncaps, caps]
-      total (Total ls zs xs p cs r) = do
+      total (Total ls zs xs p cs r w) = do
+        w' <- case w of
+          Just a -> (1 :) <$> atom a
+          Nothing -> pure [0, 0, 0]
         f <- fn ls
         zs' <- atoms zs
         xs' <- atoms xs
@@ -506,7 +509,7 @@ block enc num outer outerTys blk = do
         cs' <- atoms cs
         -- (the last word: how many loops out it starts again)
         when (r > 0) (modifyIORef' flags (.|. 4))
-        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r])
+        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r] ++ w')
       stmt s vs = case s of
         Let t e -> do
           v <- case vs of
@@ -695,11 +698,11 @@ block enc num outer outerTys blk = do
               -- reads, that close's block and state
               Nothing | reach t < 0 -> do
                 st <- state
-                let Total fs zs xs0 p0 cs0 r0 = t
+                let Total fs zs xs0 p0 cs0 r0 w0 = t
                 (inner, ist) <- case xs0 of
                   [Var v] -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
                   _ -> error "Loop.IR.C: the end of a carried reduction reads its one variable"
-                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0) >>= \case
+                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0) >>= \case
                   f : k' : rest -> pure (st, [3, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
               Nothing -> do

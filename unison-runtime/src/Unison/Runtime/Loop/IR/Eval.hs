@@ -249,6 +249,62 @@ stmt ev env n defined = \case
         rs <- block ev env' l body
         forM_ (zip outs rs) \(arr, w) -> P.writeWord arr j w
     pure (map CW outs)
+  -- a scan told its segment's length: each slot's value by its place in
+  -- the segment. What is kept from one of the segment's loops to the next:
+  -- the place of the block of 8 being filled, the running value before
+  -- it, and the block's elements so far.
+  Scan t | Just wa <- whole t -> do
+    let k = length (initial t)
+        name = carriedStmt defined
+    zs <- mapM (\a -> wordAt (at a) 0) (initial t)
+    total <- if n > 0 then fromIntegral <$> wordAt (at wa) 0 else pure (0 :: Int)
+    srcs <- inputsWithZ zs t
+    new <- forM [0 .. n - 1] \i -> mapM (\src -> P.readWord src i) srcs
+    st0 <- if reach t > 0 then Map.lookup name <$> readIORef (evCarried ev) else pure Nothing
+    let chunks = \case
+          [] -> []
+          ws -> take k ws : chunks (drop k ws)
+        (pos0, c0, pending) = case st0 of
+          Just (p : rest) -> (fromIntegral p :: Int, take k rest, chunks (drop k rest))
+          _ -> (0, zs, [])
+        blocks = total - total `mod` 8
+        allE = pending ++ new
+        inBlocks = take (max 0 (blocks - pos0)) allE
+        serial = drop (length inBlocks) allE
+        full = (length inBlocks `div` 8) * 8
+        rest = drop full inBlocks
+        -- some elements scanned from a running value: each one's output,
+        -- and the last (the scan's own order: blocks of 8, then one at a
+        -- time)
+        scanRun c es
+          | null es = pure ([], c)
+          | otherwise = do
+              let m = length es
+              ss' <- forM [0 .. k - 1] \g -> do
+                arr <- P.newUninit Nats m
+                arr <$ forM_ (zip [0 ..] es) \(i, e) -> P.writeWord arr i (e !! g)
+              ds' <- mapM (const (P.newUninit Nats m)) [1 .. k]
+              withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
+                withArray c \carry ->
+                  withArray (replicate k 0) \soffs ->
+                    withArray (replicate k 0) \doffs -> do
+                      P.ArrList ss <- P.arrList (head' ss') ss'
+                      P.ArrList ds <- P.arrList (head' ds') ds'
+                      ok <- c_scan_tuple plans scs pass kk caps ncaps carry ss soffs ds doffs (fromIntegral m)
+                      when (ok == 0) refuse
+              os <- forM [0 .. m - 1] \i -> mapM (\d -> P.readWord d i) ds'
+              pure (os, last os)
+    (o1, c1) <- scanRun c0 (take full inBlocks)
+    (o2, _) <- scanRun c1 (if null rest then [] else rest ++ replicate (8 - length rest) zs)
+    (o3, c3) <- scanRun c1 serial
+    let outs = drop (length pending) (o1 ++ take (length rest) o2 ++ o3)
+        (pos', c', pending')
+          | null serial = (pos0 + full, c1, rest)
+          | otherwise = (blocks, c3, [])
+    dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
+    forM_ (zip [0 ..] outs) \(i, o) -> forM_ (zip dsts o) \(d, w) -> P.writeWord d i w
+    when (n > 0) (keep ev name t (fromIntegral pos' : c' ++ concat pending'))
+    pure (map CW dsts)
   Scan t -> do
     let k = length (initial t)
         name = carriedStmt defined

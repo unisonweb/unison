@@ -183,7 +183,16 @@ data Total v = Total
     -- block's loop; 1, with each segment of the loop that loop is in, so
     -- that it carries on from one segment to the next (a running total
     -- or a fold along a flattened loop). Not of a 'Reduce'.
-    reach :: Int
+    reach :: Int,
+    -- | of a 'Scan' whose segment isn't its block's loop's: how many
+    -- slots the segment has (a value of the block, the same at every
+    -- slot of the segment). Scan's order is by a slot's place in its
+    -- segment and by the segment's length (its last 0 to 7 slots are
+    -- combined one at a time), so a scan lowered in a loop that is
+    -- shorter than its segment (two loops combined), or that is one of
+    -- the loops its segment is made of (a flattened loop: a 'reach' of 1
+    -- or more), is told the length. Nothing: the loop's own length.
+    whole :: Maybe (Atom v)
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -403,7 +412,7 @@ stmtAtoms = \case
   Piece _ _ -> []
   Note _ -> []
   where
-    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] pure (whole t)
     expAtoms = \case
       Apply _ as -> as
       And a b -> [a, b]
@@ -462,7 +471,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs r) = Total fs (map f zs) (map f xs) (f p) (map f cs) r
+total f (Total fs zs xs p cs r w) = Total fs (map f zs) (map f xs) (f p) (map f cs) r (fmap f w)
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -554,8 +563,8 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p _ r) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "")
+    total (Total fs zs xs p _ r w) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\a -> " of " ++ atom a ++ " slots") w
     atom = \case
       Var v -> name v
       Lit w -> show w

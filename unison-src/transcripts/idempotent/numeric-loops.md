@@ -5008,3 +5008,75 @@ reducedFlat n step m =
            , "0"
            ]
 ```
+
+## Found by random pipelines
+
+Each of these gave a wrong answer on the compiled path once, and was found by comparing
+random pipelines with the generic path: a `reduce` of a flattened loop that is itself under
+a loop; a `fold` of an `alignWith` where one side has no segment; a `scan`, by a function
+whose order can be seen, in a loop shorter than its own segment; and the same along a
+flattened loop. With them, a `broadcast` from a loop that is longer or shorter than the
+second loop's parent space.
+
+``` unison
+use Nat + *
+
+foundByRandom : Nat -> [Text]
+foundByRandom n =
+  m x = Nat.mod (x * 5 + 2) 4
+  lens k = builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.scalar k))
+  deep = builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (lens n)))
+  floats l = builtin.Loop.map (x -> Nat.toFloat x Float./ 3.0) l
+  texts shown l = match try do toSlots l with
+    Right xs -> List.map (cases
+      Some x -> shown x
+      None -> "_") xs
+    _ -> ["raised"]
+  joined ts = List.foldLeft (a t -> a Text.++ " " Text.++ t) "" ts
+  [ joined (texts Float.toText (builtin.Loop.reduce -0.0 (a b -> a Float.* 0.999 Float.+ b) (builtin.Loop.flatten (floats deep)))),
+    joined (texts Nat.toText (builtin.Loop.reduce 7 (a b -> Nat.mod (a + b * 3) 1000) (builtin.Loop.flatten deep))),
+    joined (texts Nat.toText (builtin.Loop.fold 1 (+) (builtin.Loop.alignWith (x -> x) (x -> x + 100) (+) (builtin.Loop.expand (lens n)) (builtin.Loop.expand (lens (n + 2)))))),
+    joined (texts Nat.toText (builtin.Loop.zipWith (+) (builtin.Loop.scan 0 mix (builtin.Loop.expand (builtin.Loop.scalar (n * 2)))) (builtin.Loop.expand (builtin.Loop.scalar n)))),
+    joined (texts Float.toText (builtin.Loop.scan 0.5 (a b -> a Float.* 0.999 Float.+ b) (builtin.Loop.flatten (floats (builtin.Loop.expand (lens n)))))),
+    joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar (n + 3))) (builtin.Loop.expand (lens n)))),
+    joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar 2)) (builtin.Loop.expand (lens n))))
+  ]
+
+> foundByRandom 7
+> foundByRandom 0
+> foundByRandom 23
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + foundByRandom : Nat -> [Text]
+
+  Run `update` to apply these changes to your codebase.
+
+    24 | > foundByRandom 7
+           ⧩
+           [ " 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0"
+           , " 460 460 448 451 460 460 448"
+           , " 3 7 1 1 3 7 1 101 202"
+           , " 0 2 1000007 3000015 3000021000044 3000025000058 7000050000099"
+           , " 0.4995 0.8328333333333333 0.8325 1.1658333333333333 1.8318336666666666 1.831167 1.8305009999999997 2.163834333333333 2.1616704989999995 2.492842161834333 3.1570159863391654"
+           , " 0 0 1 1 1 3 4 4 5 5 5"
+           , " 0 0 1 1 1"
+           ]
+
+    25 | > foundByRandom 0
+           ⧩
+           ["", "", " 202 304", "", "", "", ""]
+
+    26 | > foundByRandom 23
+           ⧩
+           [ " 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0"
+           , " 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448"
+           , " 3 7 1 1 3 7 1 1 3 7 1 1 3 7 1 1 3 7 1 1 3 7 1 101 202"
+           , " 0 2 1000007 3000015 3000021000044 3000025000058 7000050000099 7000056000119 7000077000280000352 7000077000288000378 7000085000337000455 7000085000347000487 15000168000621000780 15000168000633000818 15000180000706000931 15000180000720000975 15250050122999281504 15250050123015281554 15250066123112281703 15250066123130281759 12803485049950730700 12803485049970730762 12803505050091730947"
+           , " 0.4995 0.8328333333333333 0.8325 1.1658333333333333 1.8318336666666666 1.831167 1.8305009999999997 2.163834333333333 2.1616704989999995 2.495003832333333 3.1613371656666662 3.160670498999999 3.1596714989999994 3.493004832333333 3.492671498999999 3.8260048323333327 4.488845494167666 4.488178827500999 4.487512827500999 4.820846160834332 4.819847493500999 5.153180826834332 5.819514160167666 5.818847493500999 5.813028646007498 6.146361979340831 6.146028646007498 6.4793619793408315 7.145362312674164 7.144695646007499 7.144029646007498 7.477362979340832 7.469885616361491 7.795749064078463 8.454619981681052"
+           , " 0 0 1 1 1 3 4 4 5 5 5 7 8 8 9 9 9 11 12 12 13 13 13 15 16 16 17 17 17 19 20 20 21 21 21"
+           , " 0 0 1 1 1"
+           ]
+```

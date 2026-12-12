@@ -88,7 +88,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 running = case s of
                   -- (one that carries on from a segment to the next is
                   -- the interpreter's)
-                  Scan t | reach t == 0 -> Just (KScan, t)
+                  Scan t | reach t == 0, Nothing <- whole t -> Just (KScan, t)
                   ScanLeft t | reach t == 0 -> Just (KScanLeft, t)
                   _ -> Nothing
                 delays = \case
@@ -152,7 +152,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 Just ((Piece OfStore (length pend), []) : map plain pend)
           _ -> Nothing
         narrow a = maybe False (>= 4) (Map.lookup a loadable)
-    readsOf (Total _ zs xs p cs _) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
+    readsOf (Total _ zs xs p cs _ w) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w]
     expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
     itemReads = \case
       ILet _ e _ -> [u | Var u <- expAtoms e]
@@ -251,7 +251,7 @@ recomputed blk = do
     ungroup = \case
       (Just kind, ss) -> (Piece kind (length ss), []) : ss
       (Nothing, ss) -> ss
-    readsOf (Total _ zs xs p cs _) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
+    readsOf (Total _ zs xs p cs _ w) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w]
     totalOf = \case
       Reduce t -> t
       Fold t -> t
