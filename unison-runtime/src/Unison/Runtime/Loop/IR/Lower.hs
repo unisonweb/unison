@@ -218,6 +218,9 @@ data Env = Env
     -- loops flattened from one loop's rows), so what is lowered there is
     -- lowered for a side: the one being lowered for ('lowerIn'), and, for
     -- a loop in that block (a row's reduction), the side it was made for.
+    -- | the copy there is of a space under a loop's space ('copyUnder'),
+    -- by the space, the loop's space and the loop
+    eCopies :: IORef (Map.Map (Int, Int, Int) Int),
     eSide :: IORef (Maybe Int),
     eKidSide :: IORef (IM.IntMap Int),
     eFresh :: IORef Word64,
@@ -261,9 +264,9 @@ data Shape
     -- flattened, its nodes are in the loop 'spPhys' says: a 'Clamp', or a
     -- 'PieceSlots'
     Zip How Int Int
-  | -- | the levels of a space joined ('Flatten'): its nodes are in the
-    -- deepest level's loop ('spPhys')
-    Flat
+  | -- | the two deepest levels of a space joined ('Flatten'): the space,
+    -- whose nodes' loop its own nodes are in ('spPhys')
+    Flat Int
   | -- | a flattened loop's deepest level, cut short by a loop it is
     -- combined with: the level, and the other loop's space. Its loop has,
     -- of each segment, the slots whose numbers in the flattened segment
@@ -338,6 +341,11 @@ key = fromIntegral . nodeId
 pvar, avar :: Int -> V
 pvar j = Symbol (fromIntegral j) (Var.User (T.pack "p"))
 avar i = Symbol (fromIntegral i) (Var.User (T.pack "a"))
+
+-- | Something the lowering's own invariants rule out: not a refusal (a
+-- graph the compiled path doesn't take), a fault.
+bug :: String -> IO a
+bug what = error ("Loop.IR.Lower: " ++ what)
 
 -- | Where a node's parameters start, and its array.
 info :: Env -> Node Val -> IO NodeInfo
@@ -571,7 +579,9 @@ derive env how a b = do
       levels <- levelsOf env f
       same <- (==) <$> find env qf <*> find env qo
       plain <- (&&) <$> (isNothing <$> zipOf env f) <*> (not <$> pieceSlots env o)
-      if not (how == Shorter && same && length levels == 2 && plain && not piecesOnly)
+      -- (rows with no last slot have no place to start the next from)
+      endlessRows <- any (\e -> case nodeOp e of Naturals -> True; _ -> False) <$> expandsOf env x
+      if not (how == Shorter && same && length levels == 2 && plain && not endlessRows && not piecesOnly)
         then pure Nothing
         else do
           inner <- find env x
@@ -634,7 +644,7 @@ covers env c0 s0 = do
           shapeOf env c >>= \case
             Own _ -> pure False
             Wide -> pure False
-            Flat -> pure False
+            Flat _ -> pure False
             Zip _ x y -> covers env x s >>= \inX -> if inX then pure True else covers env y s
             -- (a copy of a space: as that space)
             Copy x _ -> covers env x s
@@ -659,7 +669,7 @@ expandsOf env c0 = do
         Own es -> pure es
         Wide -> pure []
         -- (its loops' lengths are other spaces')
-        Flat -> pure []
+        Flat _ -> pure []
         Zip _ x y -> (++) <$> expandsOf env x <*> expandsOf env y
         Copy x _ -> expandsOf env x
         Clamp x _ -> expandsOf env x
@@ -766,7 +776,7 @@ spaces env sinks = mapM_ visit sinks
         Map.lookup (inner, outer) <$> readIORef (eFlatOf env) >>= \case
           Just s -> set nd s
           Nothing -> do
-            s <- newSpace env (Space outer Flat (Just inner))
+            s <- newSpace env (Space outer (Flat c) (Just inner))
             modifyIORef' (eFlatOf env) (Map.insert (inner, outer) s)
             set nd s
       Parents x -> do
@@ -774,10 +784,10 @@ spaces env sinks = mapM_ visit sinks
         when (c == 0) refuse
         set nd =<< parentOf env c
       -- (made here, with its space)
-      Sizes _ -> refuse
+      Sizes _ -> bug "a segment's length, met before it was made"
       -- (inlined before lowering: "IR.Inline")
-      Placeholder -> refuse
-      FlatMap {} -> refuse
+      Placeholder -> bug "a flatMap's placeholder after inlining"
+      FlatMap {} -> bug "a flatMap after inlining"
       -- a space of its own under the loop's, which is the root's: as long
       -- as the root, with a segment wherever the loop has a slot
       Under c l -> do
@@ -795,24 +805,39 @@ spaces env sinks = mapM_ visit sinks
     -- slot. A flattened space's copy is its loops' copies, flattened.
     copyUnder s0 tp l = do
       s <- find env s0
-      sp' <- spaceAt env s
-      p <- parentOf env s
-      up <- if p == 0 then pure tp else copyUnder p tp l
-      case (spShape sp', spPhys sp') of
-        (_, Nothing) -> copyOne s up (if p == 0 then Just l else Nothing)
-        -- (a flattened loop combined with another: its loops aren't its
-        -- own)
-        (Zip {}, Just _) -> refuse
-        (_, Just _) -> do
-          levels <- levelsOf env s
-          (u, _) <- foldM (\(parent, first) lv -> (,False) <$> copyOne lv parent (if first && p == 0 then Just l else Nothing)) (up, True) levels
-          newSpace env (Space up Flat (Just u))
-    copyOne s parent ml =
-      shapeOf env s >>= \case
-        Clamp {} -> refuse
-        Pieces {} -> refuse
-        PieceSlots _ -> refuse
-        _ -> newSpace env (Space parent (Copy s ml) Nothing)
+      let k = (s, tp, key l)
+      Map.lookup k <$> readIORef (eCopies env) >>= \case
+        Just u -> pure u
+        Nothing -> do
+          u <-
+            shapeOf env s >>= \case
+              -- two spaces combined: their copies, combined the same way
+              Zip how x y -> do
+                cx <- copyUnder x tp l
+                cy <- copyUnder y tp l
+                derive env how cx cy
+              -- levels joined: the copy's levels, joined
+              Flat x -> do
+                cx <- copyUnder x tp l
+                inner <- phys env cx
+                rows <- parentOf env cx
+                outer <- parentOf env rows
+                newSpace env (Space outer (Flat cx) (Just inner))
+              -- (a space's nodes are never of these: they are where other
+              -- spaces' nodes are lowered)
+              Clamp {} -> bug "a cut level, copied"
+              Pieces {} -> bug "a loop over pieces, copied"
+              PieceSlots _ -> bug "a piece's slots, copied"
+              Own _ -> own s
+              Wide -> own s
+              Copy _ _ -> own s
+          u <$ modifyIORef' (eCopies env) (Map.insert k u)
+      where
+        -- a loop of its own: the same loop, under its parent's copy
+        own s = do
+          p <- parentOf env s
+          up <- if p == 0 then pure tp else copyUnder p tp l
+          newSpace env (Space up (Copy s (if p == 0 then Just l else Nothing)) Nothing)
 
 -- | Whether a space is the other, one it is combined from, or below one.
 inside :: Env -> Int -> Int -> IO Bool
@@ -945,7 +970,7 @@ fullLength env b s0 = do
         if n == Lit endless
           then pure (L [Lit endless] (LitB True) nat 0)
           else do
-            add <- maybe refuse pure =<< lamNatAdd
+            add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
             v <- fresh env
             modifyIORef' (bCloses kid) ((Fold (Total [add] [Lit 0] [n] (LitB True) [] 0 Nothing Nothing), [v]) :)
             pure (L [Var v] (LitB True) nat (bRound kid + 1))
@@ -996,7 +1021,7 @@ childOf env pb c0 deps = do
       -- a loop over pieces: its cursors, carried from slot to slot
       shapeOf env c >>= \case
         Pieces tree sides -> do
-          outer <- maybe refuse pure . Map.lookup (bId pb, c) =<< readIORef (eOuter env)
+          outer <- maybe (bug "a loop over pieces made before it was sized") pure . Map.lookup (bId pb, c) =<< readIORef (eOuter env)
           vars <- forM sides \sd -> do
             let m = max 1 (length (sdRows sd))
             (,,) <$> mapM (const (fresh env)) [1 .. m] <*> mapM (const (fresh env)) [1 .. m] <*> fresh env
@@ -1022,7 +1047,7 @@ childOf env pb c0 deps = do
               (q', measure) <- sized env k lv []
               (len', open', _) <- measure
               pure (q', len', open')
-            cur <- maybe refuse pure . IM.lookup (bId k) =<< readIORef (eCursors env)
+            cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId k) =<< readIORef (eCursors env)
             lt <- letIn env k q TBool (Lt (cRow cur !! i !! l) len)
             own <- andIn env k q lt open
             cum <- andIn env k q (last (cWithin cur !! i)) own
@@ -1032,7 +1057,7 @@ childOf env pb c0 deps = do
       -- a piece's slots: each one's place in the whole segment
       isPiece <- pieceSlots env c
       when isPiece do
-        cur <- maybe refuse pure . IM.lookup (bId pb) =<< readIORef (eCursors env)
+        cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pb) =<< readIORef (eCursors env)
         i0 <- letIn env k 0 TWord Index
         i <- letIn env k 0 TWord (Add (cPos cur) i0)
         modifyIORef' (bPosition k) (IM.insert 0 i)
@@ -1107,11 +1132,11 @@ sized env pb c0 ls = do
 -- sides), or when none has (the longer).
 pieceOf :: Env -> BlockB -> IO (Atom V, Int)
 pieceOf env pl = do
-  cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+  cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
   case cTail cur of
     Just (_, _, _, piece, r) -> pure (piece, r)
     Nothing -> do
-      dropL <- maybe refuse pure =<< lamNatDrop
+      dropL <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
       rows <- forM (zip3 [0 ..] (cSides cur) (cOuter cur)) \(i, sd, (n, _)) ->
         if null (sdRows sd)
           then pure (n, LitB True, 0)
@@ -1237,7 +1262,7 @@ sizedOwn env pb c ls = do
         Clamp x o -> do
           -- (the other loop's lengths: values of the block this one's
           -- loop is in the loop of)
-          outer <- maybe refuse pure (bParent pb)
+          outer <- maybe (bug "a cut level in the program's block") pure (bParent pb)
           os <- expandsOf env o
           when (null os) refuse
           ls' <- forM os \e -> case nodeOp e of
@@ -1255,7 +1280,7 @@ sizedOwn env pb c ls = do
             Naturals -> pure (L [Lit endless] (LitB True) (VWord (Just WNat)) 0)
             _ -> error "Loop.IR.Lower: a space's loop is not an expand's"
         -- (its nodes are in other spaces' loops: it has no loop to size)
-        Flat -> error "Loop.IR.Lower: the length of a flattened space's loop"
+        Flat _ -> error "Loop.IR.Lower: the length of a flattened space's loop"
         Pieces {} -> error "Loop.IR.Lower: a loop over pieces, sized as a loop of its own"
         PieceSlots _ -> error "Loop.IR.Lower: a piece's slots, sized as a loop of its own"
     leaves = \case
@@ -1312,9 +1337,9 @@ sizedOwn env pb c ls = do
         (full, open, sides0) <- build q x
         -- (the other loop's own length, where it has one loop)
         let sides = sides0 ++ [(o, (n, lPresent l)) | [l] <- [others], [n] <- [lWords l]]
-        when (full == Lit endless) refuse
-        add <- maybe refuse pure =<< lamNatAdd
-        dropL <- maybe refuse pure =<< lamNatDrop
+        when (full == Lit endless) (bug "a cut level of rows with no last slot")
+        add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+        dropL <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
         size <- case open of
           LitB True -> pure full
           _ -> letIn env pb q TWord (Select open full (Lit 0))
@@ -1413,8 +1438,8 @@ maskOf env b s0 = do
           then pure Nothing
           else do
             _ <- pieceOf env pl
-            cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
-            (_, masks, _, _, _) <- maybe refuse pure (cTail cur)
+            cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+            (_, masks, _, _, _) <- maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
             hits <- forM (zip (cSides cur) masks) \(sd, m) -> (\ok -> [m | ok]) <$> covers env (sdInner sd) s
             pure (case concat hits of m : _ -> Just m; [] -> Nothing)
       _ -> pure Nothing
@@ -1428,7 +1453,7 @@ maskOf env b s0 = do
             Clamp x _ -> go s =<< find env x
             Own _ -> pure (LitB True)
             Wide -> pure (LitB True)
-            Flat -> pure (LitB True)
+            Flat _ -> pure (LitB True)
             -- (the sides' masks are 'pieceMask''s)
             Pieces {} -> pure (LitB True)
             PieceSlots _ -> pure (LitB True)
@@ -1585,10 +1610,10 @@ positionIn env b over =
   IM.lookup over <$> readIORef (bPosition b) >>= \case
     Just i -> pure i
     Nothing -> do
-      pb <- maybe refuse pure (bParent b)
+      pb <- maybe (bug "the program's block as a loop's") pure (bParent b)
       when (bLen b == Lit endless) refuse
-      add <- maybe refuse pure =<< lamNatAdd
-      dropL <- maybe refuse pure =<< lamNatDrop
+      add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+      dropL <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
       let q = bRound b
       size <- case bOpen b of
         LitB True -> pure (bLen b)
@@ -1604,7 +1629,7 @@ positionIn env b over =
 
 lowerNode :: Env -> Node Val -> BlockB -> IO L
 lowerNode env nd b = case nodeOp nd of
-  Scalar _ -> refuse
+  Scalar _ -> bug "a scalar the run wasn't given"
   Naturals ->
     numbers $
       besideOf nd >>= \case
@@ -1622,7 +1647,7 @@ lowerNode env nd b = case nodeOp nd of
         -- far as this one's length, which is a value two blocks out)
         True -> do
           i <- positionIn env b 0
-          outer <- maybe refuse pure (bParent b >>= bParent)
+          outer <- maybe (bug "a loop beside a flattened one, not two loops in") pure (bParent b >>= bParent)
           len <- lowerIn env x outer
           unless (readyFor b outer len) refuse
           -- (the block's loop stops at this loop's length)
@@ -1733,12 +1758,12 @@ lowerNode env nd b = case nodeOp nd of
             -- along a flattened loop: the passes so far, counted from one
             -- segment into the next, are the slot's own pass only up to
             -- the first
-            add <- maybe refuse pure =<< lamNatAdd
+            add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
             w <- letIn env b r TWord (ToWord passed)
             -- (along a side's row, in a piece's slots: it starts again
             -- with the row)
             again <- case side of
-              Just (cur, i, Nothing) -> (\(_, _, firsts, _, _) -> Just (firsts !! i)) <$> maybe refuse pure (cTail cur)
+              Just (cur, i, Nothing) -> (\(_, _, firsts, _, _) -> Just (firsts !! i)) <$> maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
               _ -> pure Nothing
             emit b r (ScanLeft (Total [add] [Lit 0] [w] (LitB True) [] carried Nothing again)) [c]
             letIn env b r TBool (Eq (Var c) w)
@@ -1817,7 +1842,7 @@ lowerNode env nd b = case nodeOp nd of
   -- block's variables, used here
   Broadcast p c -> do
     lc <- here c
-    (pb, _) <- outTo 1 (spaceOf env p) =<< maybe refuse pure (bParent b)
+    (pb, _) <- outTo 1 (spaceOf env p) =<< maybe (bug "a broadcast in the program's block") pure (bParent b)
     -- (in a loop over pieces: the row of the side the second loop is of)
     whose <- fmap (\(_, i, _) -> i) <$> sideOf c
     lp <- maybe id (forSide env . Just) whose (lowerIn env p pb)
@@ -1860,15 +1885,17 @@ lowerNode env nd b = case nodeOp nd of
     sx <- find env =<< spaceOf env x
     pieced <- pieceSlots env =<< phys env sx
     combined <- (&&) <$> isJoined env sx <*> (isJust <$> zipOf env sx)
-    -- (a loop over pieces has a segment where its sides have)
-    when (combined && not pieced) refuse
+    -- (a loop over pieces has a segment where its sides have; a
+    -- flattened loop cut by a loop beside it, where that loop has too)
+    beside <- if combined && not pieced then sidesOpen sx else pure (LitB True)
     -- (of a flattened loop: the outermost of the loops it is in)
     c <-
       (levelsOf env =<< spaceOf env x) >>= \case
         s : _ -> pure s
         [] -> refuse
     (q, measure) <- sized env b c []
-    (_, open, _) <- measure
+    (_, open0, _) <- measure
+    open <- andIn env b q open0 beside
     pure (L [] open (VTuple []) q)
   G.Scan z f x -> total True (\t -> Scan t) z f x
   G.ScanLeft z f x -> total False (\t -> ScanLeft t) z f x
@@ -1890,8 +1917,8 @@ lowerNode env nd b = case nodeOp nd of
             IM.lookup (bId pl) <$> readIORef (eCursors env) >>= \case
               Just _ | isPiece -> do
                 _ <- pieceOf env pl
-                cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
-                (lens, _, _, _, _) <- maybe refuse pure (cTail cur)
+                cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+                (lens, _, _, _, _) <- maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
                 let none = [len == Lit endless || (not (null (sdRows sd)) && n == Lit endless) | (sd, len, (n, _)) <- zip3 (cSides cur) lens (cOuter cur)]
                     endlessIn = \case
                       TLeaf i -> none !! i
@@ -1928,7 +1955,7 @@ lowerNode env nd b = case nodeOp nd of
                 then pure Nothing
                 else do
                   _ <- pieceOf env pl
-                  cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+                  cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
                   fmap (\(i, _) -> (cur, i, Nothing)) <$> firstM [((i, 0), sdInner sd) | (i, sd) <- zip [0 :: Int ..] (cSides cur)]
             _ -> pure Nothing
     -- a slot's number in a side's segment, and whether the slot is one
@@ -1937,7 +1964,7 @@ lowerNode env nd b = case nodeOp nd of
     placeOf (cur, i, level) r
       | Just lv <- level = pure (cRow cur !! i !! lv, cWithin cur !! i !! lv)
       | otherwise = do
-          (_, masks, _, _, _) <- maybe refuse pure (cTail cur)
+          (_, masks, _, _, _) <- maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
           i0 <- letIn env b r TWord Index
           p <- letIn env b r TWord (Add (cPlace cur !! i) i0)
           pure (p, masks !! i)
@@ -2149,7 +2176,7 @@ lowerNode env nd b = case nodeOp nd of
         -- along a side's row, in a piece's slots: carried from piece to
         -- piece, starting again with the row
         Just (cur, i, Nothing) -> do
-          (lens, _, firsts, _, _) <- maybe refuse pure (cTail cur)
+          (lens, _, firsts, _, _) <- maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
           sx <- find env =<< spaceOf env x
           -- (the row's length is the side's own loop's)
           when (ordered && sx /= sdSpace (cSides cur !! i)) refuse
@@ -2337,6 +2364,7 @@ lower aligned sv scalarOf sinks = do
       <*> newIORef Map.empty
       <*> newIORef IM.empty
       <*> newIORef IM.empty
+      <*> newIORef Map.empty
       <*> newIORef Map.empty
       <*> newIORef Nothing
       <*> newIORef IM.empty
