@@ -97,6 +97,14 @@ Loop.toSlots l = Loop.toList (Loop.optionals l)
 Loop.rows : Loop () (Nest (Nest One)) a -> [[a]]
 Loop.rows l = Loop.toList (Loop.fold [] (acc x -> acc :+ x) l)
 
+-- A copy of a root loop under every slot, as a new level.
+Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a
+Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+
+-- A root loop along every segment there is, as far as the shorter of the two.
+Loop.across : Loop q (Nest One) a -> Loop p (Nest d) b -> Loop p (Nest d) a
+Loop.across v c = Loop.zipWith (x _ -> x) (Loop.under v (Loop.parents c)) c
+
 -- The elements of a list, in a root.
 Floats.vector : [Float] -> Loop p (Nest One) Float
 Floats.vector xs = Loop.fromArray (PrimitiveArray.Floats.fromList xs)

@@ -191,6 +191,10 @@ runs supply = \case
     baseOf defs local = \case
       ix | isIndex defs ix -> pure (Just ([Lit 0], [], Lit 1, []))
       Var iv -> case Map.lookup iv defs of
+        -- (the slot's number from where its segment starts: a slot of a
+        -- flattened loop, for a loop beside it)
+        Just (Add x j) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
+        Just (Add j x) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
         Just (Apply lam as) ->
           let (caps, args) = splitAt (length (lamCaps lam)) as
               cap js = map (caps !!) js

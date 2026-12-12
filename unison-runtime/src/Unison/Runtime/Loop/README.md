@@ -114,27 +114,27 @@ scratch/main> update
 
 Over two arrays of ten million elements this `dot` definition runs at 7.7 billion elements per second with the JIT on, and 4.4 billion with it off.
 
-A loop can have more than one level. This multiplies a matrix by a vector. The matrix is a loop of two levels, with a segment for each row. It is a dot product per row:
+A loop can have more than one level. This multiplies a matrix by a vector. The matrix is a loop of two levels, with a segment for each row, and the vector is a loop of one. It is a dot product per row:
 
 ``` unison
-matrixTimes : Loop p (Nest (Nest One)) Float -> PrimitiveArray Float -> Loop p (Nest One) Float
+matrixTimes : Loop p (Nest (Nest One)) Float -> Loop q (Nest One) Float -> Loop p (Nest One) Float
 matrixTimes m v =
-  Loop.zipWith (Float.*) m (Loop.read v (Loop.index m))
+  Loop.zipWith (Float.*) m (Loop.across v m)
     |> Loop.reduce 0.0 (Float.+)
 
-> Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (PrimitiveArray.Floats.fromList [1.0, 0.0, 2.0]))
+> Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (Floats.vector [1.0, 0.0, 2.0]))
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
   + matrixTimes : Loop p (Nest (Nest One)) Float
-                  -> PrimitiveArray Float
+                  -> Loop q (Nest One) Float
                   -> Loop p (Nest One) Float
 
   Run `update` to apply these changes to your codebase.
 
-    6 | > Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (PrimitiveArray.Floats.fromList [1.0, 0.0, 2.0]))
+    6 | > Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (Floats.vector [1.0, 0.0, 2.0]))
           ⧩
           [7.0, 16.0]
 ```
@@ -143,12 +143,11 @@ matrixTimes m v =
 scratch/main> update
 ```
 
-  - `Floats.matrix` is a helper that gives a loop of two levels from a list of rows.
-  - `Loop.index m` holds each slot's index in its segment, which is its column number.
-  - `Loop.read v` of those is the vector's element for each slot's column, under every row.
+  - `Floats.matrix` is a helper that gives a loop of two levels from a list of rows, and `Floats.vector` a loop of one level from a list.
+  - `Loop.across v m` is a helper that puts the vector along every row of the matrix: a loop in the matrix's space, whose slots hold the vector's elements. It is two lines over [`flatMap`](#flatmap).
   - `Loop.reduce` sums each segment and removes the level, so the result has a slot for each row.
 
-For a matrix of 1,000 rows and 1,000 columns it runs at 11 billion matrix elements per second with the JIT on, and 2.0 billion with it off.
+For a matrix of 1,000 rows and 1,000 columns it runs at 10 billion matrix elements per second with the JIT on, and 1.9 billion with it off. Nothing is copied: the vector's elements are read where they are, once for each row.
 
 Note: there is a more specialized `Floats.matrixMultiply` function which uses BLAS where available, and is 2-5x faster for multiplying a matrix by a vector, and about 20x faster for multiplying a matrix by a matrix. It doesn't support fusion like the `Loop` API does, though.
 
@@ -189,6 +188,15 @@ Here's the full set of builtins for constructing and transforming `Loop` values.
 | [`Loop.reduce`](#reduce) | `a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a` | Combines each segment into its parent's slot. The function must be associative and commutative, with the first argument its identity. |
 | [`Loop.fold`](#fold) | `b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b` | Folds each segment from the left into its parent's slot, with any function. Slower than `reduce`. |
 
+**Making and joining levels**
+
+| Function | Type | Description |
+| --- | --- | --- |
+| [`Loop.flatMap`](#flatmap) | `(Loop Var One a -> Loop Var (Nest One) b) -> Loop p d a -> Loop p (Nest d) b` | A new level: under each slot, the loop the function gives for the slot's value. |
+| [`Loop.var`](#flatmap) | `Loop p d a -> Loop Var d a` | A loop from outside a function given to `flatMap`, for use inside it. |
+| [`Loop.flatten`](#flatten) | `Loop p (Nest (Nest d)) a -> Loop p (Nest d) a` | The two deepest levels as one: under each slot, its segments end to end. |
+| [`Loop.parents`](#parents) | `Loop p (Nest d) a -> Loop p d ()` | A slot for each segment of the deepest level. |
+
 **Everything else**
 
 | Function | Type | Description |
@@ -210,7 +218,7 @@ You can consume a `Loop` using a `Sink`. Here are the functions:
 | [`Loop.Sink.map2`](#sinks) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](#sinks) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
 
-The types are `Loop p d a`, the markers `Loop.Nest` and `Loop.One`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
+The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `Loop.Var`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 
 ### Helpers for the examples
 
@@ -228,6 +236,8 @@ are defined in [`README/prelude.md`](README/prelude.md):
 | `Loop.optionals` | Every slot as `Some` of its value, or `None` for a gap. (How this works is under [`alignWith`](#alignwith).) |
 | `Loop.toSlots` | The slots of a root, gaps included. |
 | `Loop.rows` | The segments of a loop of depth 2, each as a list of its values. |
+| `Loop.under v l` | A copy of the root loop `v` under every slot of `l`, as a new level. |
+| `Loop.across v c` | The root loop `v` along every segment of `c`, as far as the shorter of the two. |
 | `Floats.vector` | The elements of a list of floats, in a root. |
 | `Floats.matrix` | A loop of depth 2 from a list of rows of floats: a segment for each row. |
 
@@ -1323,6 +1333,343 @@ scratch/main> update
 ```
 
 An `expandWith` of three slots under each element, summed, runs at 21 billion elements per second.
+
+### `flatMap`
+
+`Loop.flatMap f l` makes a new level: under each slot of `l`, the root loop that `f` gives
+for the slot's value. A gap gets no segment.
+
+``` ucm
+scratch/main> view reference.Loop.flatMap reference.Loop.var
+
+  reference.Loop.flatMap :
+    (reference.Loop reference.Var reference.One a
+     -> reference.Loop
+       reference.Var (reference.Nest reference.One) b)
+    -> reference.Loop p d a
+    -> reference.Loop p (reference.Nest d) b
+  reference.Loop.flatMap f l =
+    body = cases
+      None   -> None
+      Some x -> scalarSlot (parent (f (One (Some x))))
+    Nest (mapSlots body l)
+
+  reference.Loop.var :
+    reference.Loop p d a -> reference.Loop reference.Var d a
+  reference.Loop.var = cases
+    One o  -> One o
+    Nest n -> Nest (reference.Loop.var n)
+```
+
+`f` takes the slot's value as a scalar loop and gives a loop of one level, so it is written
+with the same operations as everything else:
+
+``` unison
+use Universal < > <= >= ==
+use Nat + *
+
+-- under each number, the numbers below it
+> Loop.rows (Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4))
+
+-- under each number, the same three numbers, each with the number added
+> Loop.rows (Loop.flatMap (x -> Loop.zipWith (+) (Loop.spread x (Loop.range 0 3)) (Loop.range 10 13)) (Loop.range 0 3))
+
+-- under each number, the naturals up to and including it, all added up: 0, 0 + 1, 0 + 1 + 2, 0 + 1 + 2 + 3
+upTo x = Loop.map (cases (n, _) -> n) (Loop.takeThrough (cases (n, v) -> n == v) (Loop.zipWith (n v -> (n, v)) Loop.nats (Loop.spread x Loop.nats)))
+> noFail do Loop.run (Loop.reduce 0 (+) (Loop.reduce 0 (+) (Loop.flatMap upTo (Loop.range 0 4))))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + upTo : Loop p One Nat -> Loop p (Nest One) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    5 | > Loop.rows (Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4))
+          ⧩
+          [[], [0], [0, 1], [0, 1, 2]]
+
+    8 | > Loop.rows (Loop.flatMap (x -> Loop.zipWith (+) (Loop.spread x (Loop.range 0 3)) (Loop.range 10 13)) (Loop.range 0 3))
+          ⧩
+          [[10, 11, 12], [11, 12, 13], [12, 13, 14]]
+
+    12 | > noFail do Loop.run (Loop.reduce 0 (+) (Loop.reduce 0 (+) (Loop.flatMap upTo (Loop.range 0 4))))
+           ⧩
+           10
+```
+
+**The function is applied once.** The runtime applies `f` to a loop that stands for every
+slot's value, and compiles the loop it gives under the outer loop: `flatMap (x -> Loop.expand x) l` is the same nested loop as `Loop.expand l`. That is only right if `f`
+gives the same pipeline whatever the value, which it must, since it cannot find the value
+out: its argument has the marker `Var`, so does everything made from it, and what runs a
+loop wants the marker `()`.
+
+``` unison :error
+use Universal < > <= >= ==
+
+peeks : Loop () (Nest One) Nat ->{Exception} Loop () (Nest (Nest One)) Nat
+peeks l = Loop.flatMap (x -> match Loop.runOptional x with
+  Some 0 -> Loop.range 0 1
+  _ -> Loop.expand x) l
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  The 1st argument to `Loop.runOptional`
+
+            has type:  Loop Var One a
+      but I expected:  Loop Unit One r
+
+      4 | peeks l = Loop.flatMap (x -> match Loop.runOptional x with
+
+  The mismatch is because these types differ:
+
+    Var
+    Unit
+```
+
+**A loop from outside goes in through `Loop.var`.** A definition such as `Loop.range 0 3`
+has any marker, so it can be used inside a function as it is. A loop that is a parameter
+has the one marker its caller gave it, and `Loop.var` gives the same loop with the marker
+`Var`. Two helpers do this for the commonest cases:
+
+``` ucm
+scratch/main> view Loop.under Loop.across
+
+  Loop.across :
+    Loop q (Loop.Nest Loop.One) a
+    -> Loop p (Loop.Nest d) b
+    -> Loop p (Loop.Nest d) a
+  Loop.across v c =
+    Loop.zipWith (x _ -> x) (Loop.under v (Loop.parents c)) c
+
+  Loop.under :
+    Loop q (Loop.Nest Loop.One) a
+    -> Loop p d b
+    -> Loop p (Loop.Nest d) a
+  Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+```
+
+``` unison
+use Universal < > <= >= ==
+use Nat + *
+
+> Loop.rows (Loop.under (Loop.range 10 13) (Loop.range 0 2))
+> Loop.rows (Loop.across (Loop.range 10 13) (Loop.expand (Loop.range 0 5)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    4 | > Loop.rows (Loop.under (Loop.range 10 13) (Loop.range 0 2))
+          ⧩
+          [[10, 11, 12], [10, 11, 12]]
+
+    5 | > Loop.rows (Loop.across (Loop.range 10 13) (Loop.expand (Loop.range 0 5)))
+          ⧩
+          [[], [10], [10, 11], [10, 11, 12], [10, 11, 12]]
+```
+
+(A row with no last slot, as in the third example above, runs only where the loop
+compiles: the generic path raises for one.)
+
+A loop from outside is worked out again for each slot it is under. That costs nothing for
+a range or an array's elements, and for a loop that takes work (a `scan`, a reduction of
+another loop) it is the work once for each slot: collect it into an array first, and give
+`Loop.fromArray` of that.
+
+A matrix times a vector, with the matrix's rows made by a `flatMap` of their numbers, runs
+at 11 billion elements per second with the JIT on and 2.0 billion with it off, as the
+same loops written with `expand` and `broadcast` do.
+
+### `flatten`
+
+`Loop.flatten l` joins the two deepest levels: under each slot, its segments end to end. A
+parent gap and an empty segment add nothing, and a gap inside a segment stays a gap.
+
+``` ucm
+scratch/main> view reference.Loop.flatten reference.Seg.join reference.Seg.locate
+
+  reference.Loop.flatten :
+    reference.Loop p (reference.Nest (reference.Nest d)) a
+    -> reference.Loop p (reference.Nest d) a
+  reference.Loop.flatten l =
+    Nest (mapSlots (Optional.map Seg.join) (parent (parent l)))
+
+  reference.Seg.join : Seg (Seg a) -> Seg a
+  reference.Seg.join rows =
+    use Nat +
+    size =
+      match sizeIfBounded rows with
+        None -> None
+        Some _ ->
+          Some
+            (foldLeft
+              (n row ->
+                n + getOrElse 0 (Optional.map Seg.size row))
+              0
+              (Seg.toList rows))
+    at k = match locate rows k with
+      Some (row, j) -> Seg.at row j
+      None          -> None
+    ended k = match locate rows k with
+      None   -> true
+      Some _ -> false
+    Seg size ended at
+
+  reference.Seg.locate :
+    Seg (Seg a) -> Nat -> Optional (Seg a, Nat)
+  reference.Seg.locate rows k =
+    use Nat increment
+    go r k =
+      if endedBy rows r then None
+      else
+        match Seg.at rows r with
+          None -> go (increment r) k
+          Some row ->
+            if endedBy row k then
+              go (increment r) (Nat.drop k (Seg.size row))
+            else Some (row, k)
+    go 0 k
+```
+
+``` unison
+use Universal < > <= >= ==
+use Nat + *
+
+rowsOfThree = Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4)
+
+> Loop.rows rowsOfThree
+> Loop.toList (Loop.flatten rowsOfThree)
+> Loop.toSlots (Loop.flatten (Loop.filter (x -> x > 0) rowsOfThree))
+
+-- a slot's number is counted across the segments
+> Loop.toList (Loop.index (Loop.flatten rowsOfThree))
+
+-- and so is what runs along a segment
+> Loop.toList (Loop.scan 0 (+) (Loop.flatten rowsOfThree))
+> Loop.toList (Loop.takeThrough (x -> x == 2) (Loop.flatten rowsOfThree))
+
+-- a loop of three levels: one flatten for each level joined
+> Loop.toList (Loop.flatten (Loop.flatten (Loop.flatMap (x -> Loop.expand x) rowsOfThree)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + rowsOfThree : Loop p (Nest (Nest One)) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    6 | > Loop.rows rowsOfThree
+          ⧩
+          [[], [0], [0, 1], [0, 1, 2]]
+
+    7 | > Loop.toList (Loop.flatten rowsOfThree)
+          ⧩
+          [0, 0, 1, 0, 1, 2]
+
+    8 | > Loop.toSlots (Loop.flatten (Loop.filter (x -> x > 0) rowsOfThree))
+          ⧩
+          [None, None, Some 1, None, Some 1, Some 2]
+
+    11 | > Loop.toList (Loop.index (Loop.flatten rowsOfThree))
+           ⧩
+           [0, 1, 2, 3, 4, 5]
+
+    14 | > Loop.toList (Loop.scan 0 (+) (Loop.flatten rowsOfThree))
+           ⧩
+           [0, 0, 1, 1, 2, 4]
+
+    15 | > Loop.toList (Loop.takeThrough (x -> x == 2) (Loop.flatten rowsOfThree))
+           ⧩
+           [0, 0, 1, 0, 1, 2]
+
+    18 | > Loop.toList (Loop.flatten (Loop.flatten (Loop.flatMap (x -> Loop.expand x) rowsOfThree)))
+           ⧩
+           [0, 0, 0, 1]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+`flatten` is the one operation that renumbers slots: a value at slot `j` of segment `i` is
+at the sizes of the segments before it, plus `j`. Two loops that lined up before a
+`flatten` line up afterwards only if both are flattened the same way. A `zipWith` of a
+flattened loop and any other loop pairs them by those numbers:
+
+``` unison
+use Universal < > <= >= ==
+use Nat + *
+
+> Loop.toList (Loop.zipWith (x i -> x * 100 + i) (Loop.flatten rowsOfThree) (Loop.range 0 4))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    4 | > Loop.toList (Loop.zipWith (x i -> x * 100 + i) (Loop.flatten rowsOfThree) (Loop.range 0 4))
+          ⧩
+          [0, 1, 102, 3]
+```
+
+Nothing is copied: a flattened loop runs as the two loops it was, and what reads it knows
+its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT on:
+
+| Pipeline | Elements per second |
+| --- | --- |
+| a sum of the flattened loop | 13 billion, as the sum of each segment's sums is |
+| a new array of its values (`Sink.collect`) | 2.1 billion, as a collect of the unflattened loop is |
+| a `zipWith` with an array's elements, summed | 7.2 billion |
+| a `scan` of it, summed | 2.3 billion (4.6 billion for a `scan` of each segment) |
+| a `fold` of it | 740 million |
+
+The last two are slower than they will be: what carries a value from one segment to the
+next (a `fold`, a `scan`, a `takeThrough`) is not compiled by the JIT yet.
+
+These take the generic path for now, and are a thousand times slower there: a
+`zipExactWith` or an `alignWith` of a flattened loop with another loop, any combination
+of two flattened loops whose segments differ, and a `fold`, `scan` or `takeThrough` over
+a loop flattened twice.
+
+### `parents`
+
+`Loop.parents l` has a slot for each segment of `l`'s deepest level, holding `()`: the space
+one level up. A parent gap is a gap.
+
+``` ucm
+scratch/main> view reference.Loop.parents
+
+  reference.Loop.parents :
+    reference.Loop p (reference.Nest d) a
+    -> reference.Loop p d ()
+  reference.Loop.parents l =
+    mapSlots (Optional.map (_ -> ())) (parent l)
+```
+
+``` unison
+use Universal < > <= >= ==
+use Nat + *
+
+> Loop.toSlots (Loop.map (_ -> 1) (Loop.parents (Loop.expand (Loop.filter (x -> x > 1) (Loop.range 0 4)))))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    4 | > Loop.toSlots (Loop.map (_ -> 1) (Loop.parents (Loop.expand (Loop.filter (x -> x > 1) (Loop.range 0 4)))))
+          ⧩
+          [None, None, Some 1, Some 1]
+```
 
 ## Results and sinks
 
