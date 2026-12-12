@@ -4766,3 +4766,186 @@ carried n step m =
            , Some 999994
            ]
 ```
+
+``` ucm :hide
+scratch/main> update
+```
+
+## A flattened loop beside another
+
+`Loop.zipWith` of a flattened loop and a loop that isn't one: the other's nodes are worked
+out in the flattened loop's own loops, at each slot's number in the flattened segment, as
+far as the shorter of the two. The other loop is shorter than the flattened one, longer,
+and empty; the numbers below are what the generic path gives.
+
+``` unison
+use Nat + *
+
+besideGappy : Nat -> builtin.Loop p (Loop.Nest Loop.One) Nat
+besideGappy n =
+  builtin.Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 5) 2))
+    (builtin.Loop.map (v -> v * 7 + 1) (builtin.Loop.expand (builtin.Loop.scalar n)))
+
+beside : Nat -> Nat -> Nat -> Nat -> [Optional Nat]
+beside n step m k =
+  f = builtin.Loop.flatten (carryRows n step m)
+  t = besideGappy k
+  upTo j = builtin.Loop.expand (builtin.Loop.scalar j)
+  z = builtin.Loop.zipWith (a b -> a * 1000 + b) f t
+  sumOf l = match try do builtin.Loop.runOptional (builtin.Loop.reduce 0 (+) l) with
+    Right r -> r
+    Left _ -> None
+  valueOf l = match try do builtin.Loop.runOptional l with
+    Right r -> r
+    Left _ -> None
+  [ sumOf z,
+    sumOf (builtin.Loop.zipWith (+) t f),
+    sumOf (builtin.Loop.index z),
+    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.scan 0 (+) t)),
+    sumOf (builtin.Loop.zipWith (+) (builtin.Loop.scanLeft 1 carryMix f) (builtin.Loop.scanLeft 2 carryMix t)),
+    valueOf (builtin.Loop.fold 1 carryMix z),
+    sumOf (builtin.Loop.scan 0 (+) z),
+    sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) z),
+    sumOf (builtin.Loop.zipWith (+) z (builtin.Loop.map (v -> v * 3) (upTo (k + 5)))),
+    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.index t)),
+    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.read (PrimitiveArray.Nats.fromList [3, 1, 4, 1, 5, 9, 2, 6]) (builtin.Loop.map (i -> Nat.mod i 8) (upTo k)))),
+    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.zipWith (+) t (upTo (k + 3)))),
+    sumOf (builtin.Loop.reduce 0 (+) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 3) z)))
+  ]
+
+> beside 30 5 13 20
+> beside 30 5 13 2000
+> beside 12000 5 13 40000
+> beside 40 977 9001 100000
+> beside 5000 3 2 3
+> beside 700 211 300 0
+> beside 0 5 13 10
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + beside      : Nat -> Nat -> Nat -> Nat -> [Optional Nat]
+  + besideGappy : Nat -> builtin.Loop p (Loop.Nest Loop.One) Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    35 | > beside 30 5 13 20
+           ⧩
+           [ Some 135903
+           , Some 1038
+           , Some 190
+           , Some 5019
+           , Some 12312289
+           , Some 653695
+           , Some 820704
+           , Some 135903
+           , Some 136284
+           , Some 348
+           , Some 245
+           , Some 1165
+           , Some 4
+           ]
+
+    36 | > beside 30 5 13 2000
+           ⧩
+           [ Some 5164144
+           , Some 61252
+           , Some 11175
+           , Some 2248174
+           , Some 115699998
+           , Some 307209
+           , Some 195140086
+           , Some 5164144
+           , Some 5188159
+           , Some 16224
+           , Some 6858
+           , Some 69257
+           , Some 36
+           ]
+
+    37 | > beside 12000 5 13 40000
+           ⧩
+           [ Some 343630281297
+           , Some 4412599536
+           , Some 799980000
+           , Some 43452886121790
+           , Some 29051450235
+           , Some 643392
+           , Some 3332906714794127
+           , Some 2780008973
+           , Some 345375858381
+           , Some 1151660610
+           , Some 424547024
+           , Some 4994458564
+           , Some 9825
+           ]
+
+    38 | > beside 40 977 9001 100000
+           ⧩
+           [ Some 239560217628
+           , Some 25669483467
+           , Some 4999950000
+           , Some 678828165185623
+           , Some 72755578673
+           , Some 865266
+           , Some 8142144486832663
+           , Some 18603429523
+           , Some 250469634441
+           , Some 4813061428
+           , Some 267987941
+           , Some 29305955738
+           , Some 24240
+           ]
+
+    39 | > beside 5000 3 2 3
+           ⧩
+           [ Some 39024
+           , Some 63
+           , Some 3
+           , Some 73
+           , Some 111457
+           , Some 406957
+           , Some 60034
+           , Some 39024
+           , Some 39033
+           , Some 42
+           , Some 47
+           , Some 66
+           , Some 1
+           ]
+
+    40 | > beside 700 211 300 0
+           ⧩
+           [ Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 1
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           ]
+
+    41 | > beside 0 5 13 10
+           ⧩
+           [ Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 1
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           , Some 0
+           ]
+```

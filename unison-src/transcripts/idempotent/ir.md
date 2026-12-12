@@ -51,12 +51,10 @@ scratch/main> ir.optimized fib
       false ->
         v3 = 1
         v4 = Nat.drop n v3
-        #v5 = fib v4
+        v5 = fib v4
         v6 = 2
         v7 = Nat.drop n v6
-        #v8 = fib v7
-        v5 = box #v5
-        v8 = box #v8
+        v8 = fib v7
         v5 Nat.+ v8
       _ -> n
 ```
