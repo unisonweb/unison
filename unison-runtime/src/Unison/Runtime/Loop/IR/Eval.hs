@@ -81,7 +81,11 @@ data Buf = Buf
 
 data Ev = Ev
   { evArrays :: Map.Map V MPrimArr,
-    evBufs :: Map.Map V Buf
+    evBufs :: Map.Map V Buf,
+    -- | where each total that carries on from a segment to the next (a
+    -- 'reach' of 1) has got to: by the first variable it defines, or, a
+    -- close, by its place in its 'Finish' and what it reads
+    evCarried :: IORef (Map.Map String [Word64])
   }
 
 -- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
@@ -92,7 +96,7 @@ run (Program ins blk) arrays params = do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
-  let ev = Ev (Map.fromList arrays) (Map.fromList bufs)
+  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty
   rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
@@ -107,9 +111,9 @@ run (Program ins blk) arrays params = do
 block :: Ev -> Map.Map V Col -> Int -> Block -> IO [Word64]
 block ev env n = \case
   Then' s vs rest -> do
-    cols <- stmt ev env n s
+    cols <- stmt ev env n vs s
     block ev (foldr (uncurry Map.insert) env (zip vs cols)) n rest
-  End' (Finish cs) -> concat <$> mapM (close env n) cs
+  End' (Finish cs) -> concat <$> mapM (\(i, c) -> close ev env n i c) (zip [0 :: Int ..] cs)
   End' (Results as) -> forM as \a -> case atom env a of
     CW arr -> P.readWord arr 0
     CB arr -> (\b -> if b then 1 else 0) <$> P.readBit arr 0
@@ -167,8 +171,36 @@ bools n f = do
   pure (CB arr)
 
 -- | Runs a statement over a segment: the columns of what it defines.
-stmt :: Ev -> Map.Map V Col -> Int -> Stmt V Block -> IO [Col]
-stmt ev env n = \case
+-- | A carried total's name ('evCarried').
+carriedStmt :: [V] -> String
+carriedStmt vs = "s" ++ concatMap show (take 1 vs)
+
+carriedClose :: Int -> Total V -> String
+carriedClose i t = "c" ++ show i ++ concat [case a of Var v -> show v; Lit w -> show w; LitB b -> show b | a <- inputs t ++ [present t]]
+
+-- | The carried totals of a loop's body: what starts again when the loop
+-- it is in starts a segment.
+carriedIn :: Block -> [String]
+carriedIn = \case
+  Then' (Scan t) vs rest | reach t > 0 -> carriedStmt vs : carriedIn rest
+  Then' (ScanLeft t) vs rest | reach t > 0 -> carriedStmt vs : carriedIn rest
+  Then' _ _ rest -> carriedIn rest
+  End' (Finish cs) -> [carriedClose i t | (i, Fold t) <- zip [0 ..] cs, reach t > 0]
+  End' (Results _) -> []
+
+-- | Where a total starts from: its starting value, or, carried, where it
+-- had got to.
+startOf :: Ev -> String -> Total V -> [Word64] -> IO [Word64]
+startOf ev name t zs
+  | reach t == 0 = pure zs
+  | reach t == 1 = fromMaybe zs . Map.lookup name <$> readIORef (evCarried ev)
+  | otherwise = refuse
+
+keep :: Ev -> String -> Total V -> [Word64] -> IO ()
+keep ev name t ws = when (reach t > 0) (modifyIORef' (evCarried ev) (Map.insert name ws))
+
+stmt :: Ev -> Map.Map V Col -> Int -> [V] -> Stmt V Block -> IO [Col]
+stmt ev env n defined = \case
   Let _ e -> (: []) <$> expr e
   Check p ok -> do
     forM_ [0 .. n - 1] \i -> do
@@ -180,6 +212,9 @@ stmt ev env n = \case
     let k = defines (Nested len open body)
         free = ABTN.freeVars body
     outs <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
+    -- (this block's segment starts: what its loop's body carries from a
+    -- segment to the next starts again)
+    modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (carriedIn body))
     forM_ [0 .. n - 1] \j -> do
       o <- boolAt (at open) j
       -- (no segment: what the loop defines is of no use there, and is 0)
@@ -199,26 +234,32 @@ stmt ev env n = \case
     pure (map CW outs)
   Scan t -> do
     let k = length (initial t)
+        name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
+    from <- startOf ev name t zs
     srcs <- inputsWithZ zs t
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
     when (n > 0) $
       withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
-        withArray zs \carry ->
+        withArray from \carry ->
           withArray (replicate k 0) \soffs ->
             withArray (replicate k 0) \doffs -> do
               P.ArrList ss <- P.arrList (head' srcs) srcs
               P.ArrList ds <- P.arrList (head' dsts) dsts
               ok <- c_scan_tuple plans scs pass kk caps ncaps carry ss soffs ds doffs (fromIntegral n)
               when (ok == 0) refuse
+              -- (the running value at the last slot)
+              keep ev name t =<< mapM (\d -> P.readWord d (n - 1)) dsts
     pure (map CW dsts)
   ScanLeft t -> do
     let k = length (initial t)
+        name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
+    from <- startOf ev name t zs
     xs <- mapM (wordsOf n . at) (inputs t)
     mask <- bitsOf n (at (present t))
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
-    when (n > 0) $ foldTuple env t zs xs mask n (Just dsts) >> pure ()
+    when (n > 0) $ foldTuple env t from xs mask n (Just dsts) >>= keep ev name t
     pure (map CW dsts)
   Until a -> do
     seen <- newIORef False
@@ -350,8 +391,8 @@ stmt ev env n = \case
             else P.getElem arr j
 
 -- | A segment's value.
-close :: Map.Map V Col -> Int -> Close V -> IO [Word64]
-close env n = \case
+close :: Ev -> Map.Map V Col -> Int -> Int -> Close V -> IO [Word64]
+close ev env n place = \case
   Reduce t -> do
     let k = length (initial t)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
@@ -370,10 +411,13 @@ close env n = \case
             when (ok == 0) refuse
             peekArray k res
   Fold t -> do
+    let name = carriedClose place t
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
+    from <- startOf ev name t zs
     xs <- mapM (wordsOf n . atom env) (inputs t)
     mask <- bitsOf n (atom env (present t))
-    foldTuple env t zs xs mask n Nothing
+    r <- foldTuple env t from xs mask n Nothing
+    r <$ keep ev name t r
 
 -- | A left fold over n slots from an accumulator, skipping slots not in
 -- the mask; with outs, each slot's accumulator. The last accumulator.

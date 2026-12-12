@@ -490,13 +490,15 @@ block enc num outer outerTys blk = do
                 : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
       -- [fn, k, zs, nx, xs, present, ncaps, caps]
-      total (Total ls zs xs p cs) = do
+      total (Total ls zs xs p cs r) = do
         f <- fn ls
         zs' <- atoms zs
         xs' <- atoms xs
         p' <- atom p
         cs' <- atoms cs
-        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs')
+        -- (the last word: how many loops out it starts again)
+        when (r > 0) (modifyIORef' flags (.|. 4))
+        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r])
       stmt s vs = case s of
         Let t e -> do
           v <- case vs of
@@ -671,7 +673,7 @@ block enc num outer outerTys blk = do
               -- its words, which say nothing but how many it gives)
               Just st' -> do
                 st <- maybe state pure st'
-                pure ([2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0])
+                pure ([2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0])
               Nothing -> do
                 st <- state
                 total t >>= \case

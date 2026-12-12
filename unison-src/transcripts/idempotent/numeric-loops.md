@@ -4637,3 +4637,132 @@ levelsAgree n k =
            , "reduce of a flatten"
            ]
 ```
+
+## Running values along a flattened loop
+
+A fold, a scan or a `takeThrough` along a flattened loop carries on from each of its
+segments to the next. These loops have rows shorter and longer than a batch of the runner,
+more rows than a batch holds, rows that are gaps, and gaps in the rows; the numbers below
+are what the generic path gives.
+
+``` unison
+use Nat + *
+
+carryMix : Nat -> Nat -> Nat
+carryMix a x = Nat.mod (a * 31 + x + 7) 1000003
+
+-- rows of lengths (i * step) mod m
+carryRows : Nat -> Nat -> Nat -> builtin.Loop p (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) Nat
+carryRows n step m =
+  outer = builtin.Loop.filter (i -> Boolean.not (Nat.eq (Nat.mod i 7) 3)) (builtin.Loop.expand (builtin.Loop.scalar n))
+  lengths i = builtin.Loop.expand (builtin.Loop.map (i -> Nat.mod (i * step) m) i)
+  builtin.Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 11) 5))
+    (builtin.Loop.flatMap (i -> builtin.Loop.zipWith (a j -> a * 3 + j) (builtin.Loop.spread i (lengths i)) (lengths i)) outer)
+
+carried : Nat -> Nat -> Nat -> [Optional Nat]
+carried n step m =
+  f = builtin.Loop.flatten (carryRows n step m)
+  sumOf l = match try do builtin.Loop.runOptional (builtin.Loop.reduce 0 (+) l) with
+    Right r -> r
+    Left _ -> None
+  valueOf l = match try do builtin.Loop.runOptional l with
+    Right r -> r
+    Left _ -> None
+  [ sumOf f,
+    sumOf (builtin.Loop.index f),
+    sumOf (builtin.Loop.scan 0 (+) f),
+    sumOf (builtin.Loop.scanLeft 1 carryMix f),
+    valueOf (builtin.Loop.fold 1 carryMix f),
+    sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) f),
+    sumOf (builtin.Loop.map (v -> Nat.mod v 5) (builtin.Loop.takeThrough (v -> Nat.gt v 100000000) (builtin.Loop.scan 0 (+) f))),
+    sumOf (builtin.Loop.scanLeft 0 carryMix (builtin.Loop.filter (v -> Nat.eq (Nat.mod v 2) 0) (builtin.Loop.scan 0 (+) f))),
+    valueOf (builtin.Loop.fold 0 (a v -> if Nat.gt v a then v else a) (builtin.Loop.scanLeft 1 carryMix f))
+  ]
+
+> carried 30 5 13
+> carried 12000 5 13
+> carried 40 977 9001
+> carried 5000 3 2
+> carried 700 211 300
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + carryMix  : Nat -> Nat -> Nat
+  + carryRows : Nat
+                -> Nat
+                -> Nat
+                -> builtin.Loop
+                  p (Loop.Nest (Loop.Nest Loop.One)) Nat
+  ~ carried : Nat -> Nat -> Nat -> [Optional Nat]
+
+  + (added), ~ (modified)
+
+  Run `update` to apply these changes to your codebase.
+
+    34 | > carried 30 5 13
+           ⧩
+           [ Some 6324
+           , Some 11175
+           , Some 293405
+           , Some 74568524
+           , Some 163107
+           , Some 6324
+           , Some 290
+           , Some 35620520
+           , Some 998749
+           ]
+
+    35 | > carried 12000 5 13
+           ⧩
+           [ Some 1010077291
+           , Some 1904278041
+           , Some 18892202341935
+           , Some 28046656359
+           , Some 375278
+           , Some 13094812
+           , Some 35063
+           , Some 13978979809
+           , Some 999984
+           ]
+
+    36 | > carried 40 977 9001
+           ⧩
+           [ Some 408223569
+           , Some 10780038361
+           , Some 26046162845875
+           , Some 66746366394
+           , Some 843275
+           , Some 16799860
+           , Some 62432
+           , Some 33255120707
+           , Some 999978
+           ]
+
+    37 | > carried 5000 3 2
+           ⧩
+           [ Some 14625765
+           , Some 2295153
+           , Some 9509571951
+           , Some 966652308
+           , Some 649087
+           , Some 14625765
+           , Some 4091
+           , Some 489736071
+           , Some 999202
+           ]
+
+    38 | > carried 700 211 300
+           ⧩
+           [ Some 92784888
+           , Some 3969360450
+           , Some 2613904540255
+           , Some 40520302360
+           , Some 347602
+           , Some 92784888
+           , Some 162180
+           , Some 20254454775
+           , Some 999994
+           ]
+```

@@ -73,7 +73,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           isRun run = \case
             Var v -> Set.member v run
             _ -> False
-          whole run t = present t == LitB True && all (isRun run) (inputs t)
+          whole run t = reach t == 0 && present t == LitB True && all (isRun run) (inputs t)
           -- whether no variable needs a column
           streams run = \case
             [] -> case ending of
@@ -99,7 +99,12 @@ notes (Program ins blk0) = Program ins (outer blk0)
                     _ -> False
           every = concat [case u of UKernel ss _ -> ss; UStage ss _ _ -> ss; UOne s -> [s] | u <- us]
           anyOrder = not (or [case s of Emit {} -> True; Nested {} -> True; _ -> False | (s, _) <- every])
-          found = [NoColumns | streams Set.empty us] ++ [AnyOrder | anyOrder]
+          -- (a total that carries on from a segment to the next: the
+          -- segments in order, a batch a segment's)
+          carried =
+            or [reach t > 0 | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
+              || (case ending of Finish cs -> any ((> 0) . reach . totalOf) cs; Results _ -> False)
+          found = if carried then [] else [NoColumns | streams Set.empty us] ++ [AnyOrder | anyOrder]
           -- (a variable's note is where the variable is defined: before
           -- each store of it)
           marked = \case

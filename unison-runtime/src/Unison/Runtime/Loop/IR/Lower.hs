@@ -88,6 +88,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     WTy (..),
     eraseV,
     joinV,
+    lamArgument,
     lamConstPart,
     lamNatAdd,
     lamNatDrop,
@@ -846,7 +847,7 @@ lowerNode env nd b = case nodeOp nd of
           LitB True -> pure (bLen b)
           open -> letIn env pb q TWord (Select open (bLen b) (Lit 0))
         through <- fresh env
-        emit pb q (Scan (Total [add] [Lit 0] [size] (LitB True) [])) [through]
+        emit pb q (Scan (Total [add] [Lit 0] [size] (LitB True) [] 0)) [through]
         start <- letIn env pb q TWord (Apply dropL [Var through, size])
         letIn env b (lRound l) TWord (Add start i0)
       -- (more levels as one: each segment's start is a sum over a loop)
@@ -893,21 +894,32 @@ lowerNode env nd b = case nodeOp nd of
   -- of the passes so far (at the slot, with it) is the pass itself only
   -- where none came before
   TakeThrough f x -> do
-    oneLevel x
+    carried <- carriedBy x
     l <- here x
     let r = lRound l
     hit <- test f l r
     passed <- andIn env b r (lPresent l) hit
     c <- fresh env
-    emit b r (Until passed) [c]
-    let first = Var c
+    first <-
+      if carried == 0
+        then Var c <$ emit b r (Until passed) [c]
+        else do
+          -- along a flattened loop: the passes so far, counted from one
+          -- segment into the next, are the slot's own pass only up to
+          -- the first
+          add <- maybe refuse pure =<< lamNatAdd
+          w <- letIn env b r TWord (ToWord passed)
+          emit b r (ScanLeft (Total [add] [Lit 0] [w] (LitB True) [] carried)) [c]
+          letIn env b r TBool (Eq (Var c) w)
     -- before the loop's end: before its loop's, and no slot before this
     -- one has passed. (A slot that holds a value is before its loop's
     -- end, so the values kept are the ones at such slots.)
     alive <- andIn env b r first =<< aliveIn env x b r
     modifyIORef' (eAlive env) (Map.insert (key nd, bId b) alive)
     kept <- andIn env b r (lPresent l) alive
-    emit b r (Cut (Var c) passed alive) []
+    -- (a loop can leave at its own cut: one carried from segment to
+    -- segment has every loop run on)
+    when (carried == 0) (emit b r (Cut (Var c) passed alive) [])
     pure l {lPresent = kept}
   -- in one space (the space's 'Check' has said so): each of the three
   -- functions on every slot, and the one for what is present selected.
@@ -1005,9 +1017,14 @@ lowerNode env nd b = case nodeOp nd of
     nat = VWord (Just WNat)
     someC = TT.maskTags TT.someTag
     here x = lowerIn env x b
-    -- (what runs along a segment starts again with each loop: along a
-    -- flattened loop's, it is to carry on from one loop to the next)
-    oneLevel x = (levelsOf env =<< spaceOf env x) >>= \ls -> unless (length ls == 1) refuse
+    -- how many loops out what runs along a node's segment starts again:
+    -- 0, but along a flattened loop's, where it carries on from one loop
+    -- to the next (one level of that: the backends' limit)
+    carriedBy x =
+      (levelsOf env =<< spaceOf env x) >>= \case
+        [_] -> pure (0 :: Int)
+        [_, _] -> pure 1
+        _ -> refuse
     -- the block, this one or one further out, whose loop is over a space,
     -- and how many blocks out it is
     outTo k0 getS blk0 = do
@@ -1089,12 +1106,13 @@ lowerNode env nd b = case nodeOp nd of
       caps <- case lams of
         lam : _ -> capsOf w0 lam
         [] -> pure []
-      pure (zv, Total lams start (lWords l) (lPresent l) caps)
+      pure (zv, Total lams start (lWords l) (lPresent l) caps 0)
     -- a running value along the segment
     total same mk z f x = do
-      oneLevel x
+      carried <- carriedBy x
       l <- here x
-      (zv, t) <- combining same z f l
+      (zv, t0) <- combining same z f l
+      let t = t0 {reach = carried}
       vs <- mapM (const (fresh env)) (initial t)
       emit b (lRound l) (mk t) vs
       pure (L (map Var vs) (lPresent l) zv (lRound l))
@@ -1119,18 +1137,26 @@ lowerNode env nd b = case nodeOp nd of
         k : ks -> pure (k, ks)
         [] -> refuse
       l <- lowerIn env x kid
-      (zv, t) <- combining same z f l
+      (zv, t0) <- combining same z f l
+      -- a flattened loop's total. A reduction: its segments' totals,
+      -- combined the same way. A fold: carried on from each segment to the
+      -- next (one level of that), so each segment's is the fold so far,
+      -- and the whole is the last segment's
+      unless (same || length outer <= 1) refuse
+      let t = if same then t0 else t0 {reach = length outer}
+          k0 = length (initial t)
       vs <- mapM (const (fresh env)) (initial t)
       modifyIORef' (bCloses kid) ((mk t, vs) :)
-      -- a flattened loop's total: its segments' totals, combined the same
-      -- way (a reduction: a fold wants its state carried from a segment
-      -- to the next)
-      unless (null outer || same) refuse
+      lastOf <- if same then pure [] else mapM (\i -> lamArgument (k0 + i)) [0 .. k0 - 1]
       (top, vsTop) <-
         foldM
           ( \(inner, vi) k -> do
               vo <- mapM (const (fresh env)) (initial t)
-              modifyIORef' (bCloses k) ((mk t {inputs = map Var vi, present = bOpen inner}, vo) :)
+              let over =
+                    if same
+                      then t {inputs = map Var vi, present = bOpen inner}
+                      else Total lastOf (initial t) (map Var vi) (bOpen inner) [] 0
+              modifyIORef' (bCloses k) ((mk over, vo) :)
               pure (k, vo)
           )
           (kid, vs)

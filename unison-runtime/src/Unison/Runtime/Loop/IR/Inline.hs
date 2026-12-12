@@ -27,30 +27,36 @@ import Unison.Runtime.Loop.IR.Values (refuse)
 key :: Node v -> Int
 key = fromIntegral . nodeId
 
--- | The same results, of graphs with no 'FlatMap'. Refuses
+-- | The same results, of graphs with no 'FlatMap'. A node the run has the
+-- value of already (the first argument says which) is left as it is: its
+-- value is found by the node. Refuses
 -- ('Unison.Runtime.Loop.IR.Values.Refused') a function's loop that holds a
 -- result (a write, a collect) of its argument.
-inline :: [Node v] -> IO [Node v]
-inline sinks = do
+inline :: (Node v -> Bool) -> [Node v] -> IO [Node v]
+inline given sinks = do
   done <- newIORef IM.empty
-  mapM (flat done) sinks
+  -- (the results themselves are what is being computed)
+  let known nd = given nd && all ((/= key nd) . key) sinks
+  mapM (flat known done) sinks
 
 -- | A node with every flatMap under it inlined: the node itself where there
 -- was none.
-flat :: IORef (IM.IntMap (Node v)) -> Node v -> IO (Node v)
-flat done nd =
-  IM.lookup (key nd) <$> readIORef done >>= \case
-    Just r -> pure r
-    Nothing -> do
-      r <- case nodeOp nd of
-        FlatMap p b l -> do
-          l' <- flat done l
-          b' <- flat done b
-          under p l' b'
-        op -> do
-          cs <- mapM (flat done) (children op)
-          if map key cs == map key (children op) then pure nd else node (withChildren op cs)
-      r <$ modifyIORef' done (IM.insert (key nd) r)
+flat :: (Node v -> Bool) -> IORef (IM.IntMap (Node v)) -> Node v -> IO (Node v)
+flat known done nd
+  | known nd = pure nd
+  | otherwise =
+      IM.lookup (key nd) <$> readIORef done >>= \case
+        Just r -> pure r
+        Nothing -> do
+          r <- case nodeOp nd of
+            FlatMap p b l -> do
+              l' <- flat known done l
+              b' <- flat known done b
+              under p l' b'
+            op -> do
+              cs <- mapM (flat known done) (children op)
+              if map key cs == map key (children op) then pure nd else node (withChildren op cs)
+          r <$ modifyIORef' done (IM.insert (key nd) r)
 
 -- | The loop a function gave for the placeholder @p@, under each slot of
 -- @l@.

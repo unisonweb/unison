@@ -178,7 +178,12 @@ data Total v = Total
     inputs :: [Atom v],
     present :: Atom v,
     -- | the numbers the function captured
-    captured :: [Atom v]
+    captured :: [Atom v],
+    -- | how many loops out it starts again: 0, with each segment of its
+    -- block's loop; 1, with each segment of the loop that loop is in, so
+    -- that it carries on from one segment to the next (a running total
+    -- or a fold along a flattened loop). Not of a 'Reduce'.
+    reach :: Int
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -457,7 +462,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs) = Total fs (map f zs) (map f xs) (f p) (map f cs)
+total f (Total fs zs xs p cs r) = Total fs (map f zs) (map f xs) (f p) (map f cs) r
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -549,8 +554,8 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p _) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p
+    total (Total fs zs xs p _ r) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "")
     atom = \case
       Var v -> name v
       Lit w -> show w

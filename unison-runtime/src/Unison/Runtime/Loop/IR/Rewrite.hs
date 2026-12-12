@@ -393,7 +393,7 @@ unroll compiled supply = go Map.empty Set.empty
       End' (Finish cs) -> Just ([], [], cs)
       _ -> Nothing
     ok k = \case
-      Fold _ -> True
+      Fold t -> reach t == 0
       Reduce _ -> k < 8
     -- the combining function on an accumulator and an element
     apply t acc xs = do

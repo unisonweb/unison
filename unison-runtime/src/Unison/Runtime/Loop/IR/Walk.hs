@@ -170,7 +170,7 @@ walkWhole root =
 walkWith :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
 walkWith whole scalarOf sinks0 =
   -- (each flatMap's function's loop, under its loop: "IR.Inline")
-  try (inline sinks0) >>= \case
+  try (inline (\nd -> case scalarOf nd of Just _ -> True; Nothing -> False) sinks0) >>= \case
     Left Refused -> do
       when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks0)))
       pure Nothing

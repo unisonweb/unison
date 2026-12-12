@@ -86,8 +86,10 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 tys' = typed tys s vs
                 here' = foldr Set.insert here vs
                 running = case s of
-                  Scan t -> Just (KScan, t)
-                  ScanLeft t -> Just (KScanLeft, t)
+                  -- (one that carries on from a segment to the next is
+                  -- the interpreter's)
+                  Scan t | reach t == 0 -> Just (KScan, t)
+                  ScanLeft t | reach t == 0 -> Just (KScanLeft, t)
                   _ -> Nothing
                 delays = \case
                   Index -> True
@@ -123,7 +125,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 -- (totals of one kind are one stage, if that compiles)
                 inlAll = inlined pend (concatMap readsOf ts1) Set.empty True
                 merged = case nub (map fst totals) of
-                  [kind] | length cs > 1, viable tys (map snd inlAll) kind ts1 -> Just inlAll
+                  [kind] | length cs > 1, all ((== 0) . reach) ts1, viable tys (map snd inlAll) kind ts1 -> Just inlAll
                   _ -> Nothing
                 singles = case merged of
                   Just _ -> []
@@ -131,6 +133,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                     [ (i, inl)
                     | (i, (kind, t)) <- zip [0 :: Int ..] totals,
                       let inl = inlined pend (readsOf t) (others i) (length cs == 1),
+                      reach t == 0,
                       viable tys (map snd inl) kind [t]
                     ]
                 inl = maybe (concatMap snd singles) id merged
@@ -149,7 +152,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 Just ((Piece OfStore (length pend), []) : map plain pend)
           _ -> Nothing
         narrow a = maybe False (>= 4) (Map.lookup a loadable)
-    readsOf (Total _ zs xs p cs) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
+    readsOf (Total _ zs xs p cs _) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
     expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
     itemReads = \case
       ILet _ e _ -> [u | Var u <- expAtoms e]
@@ -248,7 +251,7 @@ recomputed blk = do
     ungroup = \case
       (Just kind, ss) -> (Piece kind (length ss), []) : ss
       (Nothing, ss) -> ss
-    readsOf (Total _ zs xs p cs) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
+    readsOf (Total _ zs xs p cs _) = [v | Var v <- zs ++ xs ++ [p] ++ cs]
     totalOf = \case
       Reduce t -> t
       Fold t -> t

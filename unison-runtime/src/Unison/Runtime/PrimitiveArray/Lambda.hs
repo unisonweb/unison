@@ -62,6 +62,7 @@ module Unison.Runtime.PrimitiveArray.Lambda
     lamAffine,
     lamNatAdd,
     lamNatDrop,
+    lamArgument,
     planGivesFloat,
     Affine (..),
     lamAddConstParts,
@@ -1286,6 +1287,15 @@ planGivesFloat (Plan ss r _) = case r of
 lamNatAdd, lamNatDrop :: IO (Maybe Lam)
 lamNatAdd = lamBinary "Nat.+"
 lamNatDrop = lamBinary "Nat.drop"
+
+-- | The lambda that gives one of its arguments (a word): for a total the
+-- loops' IR makes of its own (the last of some values: a fold by the
+-- function that gives its second argument).
+lamArgument :: Int -> IO Lam
+lamArgument j = do
+  let p = Plan [] (OArg j) TWord
+  prog <- encodeProg p
+  pure (Lam p prog [] (planInfo p))
 
 lamBinary :: Text -> IO (Maybe Lam)
 lamBinary name = case binary name of
