@@ -4617,5 +4617,23 @@ levelsAgree n k =
 
     87 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
            ⧩
-           []
+           [ "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           , "reduce of a flatten"
+           ]
 ```

@@ -60,6 +60,8 @@ module Unison.Runtime.PrimitiveArray.Lambda
     planFit,
     lamSum2Parts,
     lamAffine,
+    lamNatAdd,
+    lamNatDrop,
     planGivesFloat,
     Affine (..),
     lamAddConstParts,
@@ -1277,6 +1279,21 @@ planGivesFloat :: Plan -> Bool
 planGivesFloat (Plan ss r _) = case r of
   OStep j | j < length ss, Step op _ <- ss !! j -> let name = fst (stepOp op) in name == "fma" || drop (length name - 4) name == "_f64"
   _ -> False
+
+-- | The sum of two words, and the first less the second (0 if the second
+-- is the greater), as lambdas: for a count the loops' IR keeps of its own
+-- (where each segment of a flattened loop starts).
+lamNatAdd, lamNatDrop :: IO (Maybe Lam)
+lamNatAdd = lamBinary "Nat.+"
+lamNatDrop = lamBinary "Nat.drop"
+
+lamBinary :: Text -> IO (Maybe Lam)
+lamBinary name = case binary name of
+  Nothing -> pure Nothing
+  Just b -> do
+    let p = Plan [Step (Op2 (binForm b) (binZipP b) (binKMapP b)) [OArg 0, OArg 1]] (OStep 0) TWord
+    prog <- encodeProg p
+    pure (Just (Lam p prog [] (planInfo p)))
 
 -- | A number, or a lambda that gives one.
 type Fixed = Either Word64 Lam
