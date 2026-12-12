@@ -15,12 +15,12 @@ scratch/main> builtins.mergeio
 
 ``` unison :hide
 -- derived, as base would define it: a run's value, raising where there is none
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
 
-Loop.Sink.value : Loop Loop.Scalar r -> Loop.Sink g r
+Loop.Sink.value : Loop () Loop.One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r
@@ -104,19 +104,19 @@ handScale d a n =
 opaque : Float -> Float
 opaque x = x
 
-range : Nat -> Loop (Nest Scalar) Nat
+range : Nat -> Loop p (Nest One) Nat
 range n = Loop.expand (Loop.scalar n)
 
-fromArray : PrimitiveArray a -> Nat -> Loop (Nest Scalar) a
+fromArray : PrimitiveArray a -> Nat -> Loop p (Nest One) a
 fromArray a n = Loop.read a (range n)
 
 -- the slots that aren't holes, each in a child space of one
-compact : Loop d a -> Loop (Nest d) a
+compact : Loop p d a -> Loop p (Nest d) a
 compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- the reference's convolve (unison-runtime/src/Unison/Runtime/Loop/reference.u): a fold over pairs of tap and
 -- input under each output, which the runtime recognizes
-convolve : (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
+convolve : (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) b
 convolve step z kernel kOff kLen x xOff len =
   i = range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
@@ -125,21 +125,21 @@ convolve step z kernel kOff kLen x xOff len =
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (k v -> (k, v)) ks xs)
 
 -- a fold over each window that isn't the reference's convolve: a child space of pairs
-dots : PrimitiveArray Float -> Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+dots : PrimitiveArray Float -> Nat -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 dots kernel kLen x len =
   i = range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
   xs = Loop.read x (Loop.zipWith (o t -> o + t) (Loop.broadcast i j) j)
   Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read kernel j) xs)
 
-slidingMean : Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+slidingMean : Nat -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 slidingMean w x n =
   i = range (n - w + 1)
   j = Loop.expand (Loop.map (_ -> w) i)
   vs = Loop.read x (Loop.zipWith (s t -> s + t) (Loop.broadcast i j) j)
   Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
 
-matProd : PrimitiveArray Float -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+matProd : PrimitiveArray Float -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 matProd a b m =
   p = range (m * m)
   k = Loop.expand (Loop.map (_ -> m) p)
@@ -147,13 +147,13 @@ matProd a b m =
   ib = Loop.zipWith (j t -> t * m + j) (Loop.broadcast (Loop.map (q -> Nat.mod q m) p) k) k
   Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read a ia) (Loop.read b ib))
 
-rowSums : PrimitiveArray Float -> Nat -> Nat -> Loop (Nest Scalar) Float
+rowSums : PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 rowSums a w n =
   i = range (n / w)
   j = Loop.expand (Loop.map (_ -> w) i)
   Loop.reduce -0.0 (Float.+) (Loop.read a (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j))
 
-rowFolds : PrimitiveArray Float -> Nat -> Nat -> Loop (Nest Scalar) Float
+rowFolds : PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 rowFolds a w n =
   i = range (n / w)
   j = Loop.expand (Loop.map (_ -> w) i)

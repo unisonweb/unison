@@ -21,7 +21,7 @@ Technically, the definitions all exist, but they have no names. `builtins.merge`
 
 > ls lib
 
-  1. builtins. (833 terms, 104 types)
+  1. builtins. (837 terms, 105 types)
 ```
 
 And for a limited time, you can get even more builtin goodies:
@@ -33,8 +33,8 @@ And for a limited time, you can get even more builtin goodies:
 
 > ls lib
 
-  1. builtins.   (833 terms, 104 types)
-  2. builtinsio. (1006 terms, 122 types)
+  1. builtins.   (837 terms, 105 types)
+  2. builtinsio. (1010 terms, 123 types)
 ```
 
 More typically, you'd start out by pulling `base`.

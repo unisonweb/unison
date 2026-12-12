@@ -1411,6 +1411,25 @@ foreignCallHelper = \case
   Loop_zipExactWith -> mkForeignVals \case
     [f, a, b] -> loopNode =<< (G.ZipExact f <$> dv a <*> dv b)
     vs -> loopArity "zipExactWith" vs
+  Loop_flatten -> mkForeignVals \case
+    [n] -> loopNode . G.Flatten =<< dv n
+    vs -> loopArity "flatten" vs
+  Loop_parents -> mkForeignVals \case
+    [n] -> loopNode . G.Parents =<< dv n
+    vs -> loopArity "parents" vs
+  -- (the marker is only in the type: the same node)
+  Loop_var -> mkForeignVals \case
+    [n] -> pure (Right n)
+    vs -> loopArity "var" vs
+  -- Loop.flatMap f l (its code is in Unison.Runtime.Builtin.Numeric): a
+  -- node that stands for a slot's value, which f is applied to once, and
+  -- then the node of the loop f gave under each slot of l
+  Loop_internal_placeholder -> mkForeignVals \case
+    [] -> loopNode G.Placeholder
+    vs -> loopArity "internal.placeholder" vs
+  Loop_internal_flatMap -> mkForeignVals \case
+    [p, b, l] -> loopNode =<< (G.FlatMap <$> dv p <*> dv b <*> dv l)
+    vs -> loopArity "internal.flatMap" vs
   Loop_somes -> mkForeignVals \case
     [a] -> loopNode =<< (G.Somes <$> dv a)
     vs -> loopArity "somes" vs

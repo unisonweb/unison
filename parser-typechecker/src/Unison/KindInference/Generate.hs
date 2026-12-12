@@ -408,7 +408,8 @@ builtinConstraintTree =
           flip Type.ref Type.float32Ref,
           flip Type.ref Type.signalRef,
           flip Type.ref Type.signalSubscriptionRef,
-          Type.loopScalarType
+          Type.loopOneType,
+          Type.loopVarType
         ],
       traverse
         (constrain (Type :-> Type))
@@ -442,7 +443,7 @@ builtinConstraintTree =
         (constrain (Ability :-> Type :-> Type))
         [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType, Type.loopSinkType],
       traverse
-        (constrain (Type :-> Type :-> Type))
+        (constrain (Type :-> Type :-> Type :-> Type))
         [Type.loopType]
     ]
   where

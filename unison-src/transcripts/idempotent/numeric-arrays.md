@@ -24,7 +24,7 @@ A few definitions the base library would normally provide, and a way to catch a 
 use Nat + - == <
 
 -- derived, as base would define it: a run's value, raising where there is none
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
@@ -71,20 +71,20 @@ The higher-order builtins as loops (the derived operations are the reference's,
 `unison-runtime/src/Unison/Runtime/Loop/reference.u`).
 
 ``` unison :hide
-Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Loop p (Nest One) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
-Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop p d a -> Loop p (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)

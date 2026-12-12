@@ -1,7 +1,7 @@
 # Prelude of the Loop README
 
 This transcript is run before [`../README.md`](../README.md), in the same codebase. It
-puts the builtin `Loop`, `Nest` and `Scalar` at the top of `scratch/main`, and the
+puts the builtin `Loop`, `Nest`, `One` and `Var` at the top of `scratch/main`, and the
 [reference implementation](../reference.u) of loops under `reference.`. So `Loop.map` is
 the builtin, and `reference.Loop.map` is its definition.
 
@@ -42,7 +42,9 @@ scratch/main> move lib.builtins.Loop Loop
 
 scratch/main> alias.type Loop.Nest Nest
 
-scratch/main> alias.type Loop.Scalar Scalar
+scratch/main> alias.type Loop.One One
+
+scratch/main> alias.type Loop.Var Var
 
 scratch/main> fork /reference: reference
 ```
@@ -64,44 +66,44 @@ noFail f = handle f() with cases
   { Exception.raise e -> _ } -> bug e
 
 -- The numbers from start up to, but not including, stop, in a root.
-Loop.range : Nat -> Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Nat -> Loop p (Nest One) Nat
 Loop.range start stop =
   fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
   if start Nat.== 0 then fromZero else Loop.map (i -> i + start) fromZero
 
 -- The elements of an array, in a root.
-Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
 Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
 
 -- A scalar loop's value, raising if its slot is a gap.
-Loop.run : Loop Scalar r ->{Exception} r
+Loop.run : Loop () One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
 
 -- The values of a root, in order, without its gaps.
-Loop.toList : Loop (Nest Scalar) a -> [a]
+Loop.toList : Loop () (Nest One) a -> [a]
 Loop.toList l = noFail do Loop.run (Loop.fold [] (acc x -> acc :+ x) l)
 
 -- Every slot as Some of its value, or None for a gap. (How this works is under alignWith.)
-Loop.optionals : Loop d a -> Loop d (Optional a)
+Loop.optionals : Loop p d a -> Loop p d (Optional a)
 Loop.optionals l = Loop.alignWith Some (_ -> None) (x _ -> Some x) l (Loop.index l)
 
 -- The slots of a root, gaps included.
-Loop.toSlots : Loop (Nest Scalar) a -> [Optional a]
+Loop.toSlots : Loop () (Nest One) a -> [Optional a]
 Loop.toSlots l = Loop.toList (Loop.optionals l)
 
 -- The segments of a loop of depth 2, each as a list of its values.
-Loop.rows : Loop (Nest (Nest Scalar)) a -> [[a]]
+Loop.rows : Loop () (Nest (Nest One)) a -> [[a]]
 Loop.rows l = Loop.toList (Loop.fold [] (acc x -> acc :+ x) l)
 
 -- The elements of a list, in a root.
-Floats.vector : [Float] -> Loop (Nest Scalar) Float
+Floats.vector : [Float] -> Loop p (Nest One) Float
 Floats.vector xs = Loop.fromArray (PrimitiveArray.Floats.fromList xs)
 
 -- A segment for each row, holding the row's elements. The elements are in one array, row
 -- after row, and each row reads its own part of it.
-Floats.matrix : [[Float]] -> Loop (Nest (Nest Scalar)) Float
+Floats.matrix : [[Float]] -> Loop p (Nest (Nest One)) Float
 Floats.matrix rows =
   startsFrom start = cases
     [] -> []

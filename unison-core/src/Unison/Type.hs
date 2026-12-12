@@ -351,12 +351,15 @@ iprimarrayRef, mprimarrayRef :: TypeReference
 iprimarrayRef = Reference.Builtin "PrimitiveArray"
 mprimarrayRef = Reference.Builtin "MutablePrimitiveArray"
 
--- | Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md): @Loop d a@,
--- the phantom depths @Loop.Scalar@ and @Loop.Nest d@, and @Loop.Sink g r@,
--- a loop's results written into arrays of @g@
-loopRef, loopScalarRef, loopNestRef, loopSinkRef :: TypeReference
+-- | Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md): @Loop p d a@,
+-- the phantom depths @Loop.One@ and @Loop.Nest d@, the marker @Loop.Var@ of
+-- a loop inside the function given to @Loop.flatMap@ (a loop that is run
+-- has the marker @()@), and @Loop.Sink g r@, a loop's results written into
+-- arrays of @g@
+loopRef, loopOneRef, loopVarRef, loopNestRef, loopSinkRef :: TypeReference
 loopRef = Reference.Builtin "Loop"
-loopScalarRef = Reference.Builtin "Loop.Scalar"
+loopOneRef = Reference.Builtin "Loop.One"
+loopVarRef = Reference.Builtin "Loop.Var"
 loopNestRef = Reference.Builtin "Loop.Nest"
 loopSinkRef = Reference.Builtin "Loop.Sink"
 
@@ -519,10 +522,11 @@ iprimarrayType, mprimarrayType :: (Ord v) => a -> Type v a
 iprimarrayType a = ref a iprimarrayRef
 mprimarrayType a = ref a mprimarrayRef
 
-loopType, loopScalarType, loopNestType, loopSinkType :: (Ord v) => a -> Type v a
+loopType, loopOneType, loopVarType, loopNestType, loopSinkType :: (Ord v) => a -> Type v a
 loopType a = ref a loopRef
 loopSinkType a = ref a loopSinkRef
-loopScalarType a = ref a loopScalarRef
+loopOneType a = ref a loopOneRef
+loopVarType a = ref a loopVarRef
 loopNestType a = ref a loopNestRef
 
 socket :: (Ord v) => a -> Type v a

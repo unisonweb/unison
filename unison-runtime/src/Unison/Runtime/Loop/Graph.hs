@@ -12,6 +12,9 @@ module Unison.Runtime.Loop.Graph
     Op (..),
     node,
     children,
+    withChildren,
+    graph,
+    depthIn,
     opName,
     Step (..),
     Phase (..),
@@ -19,6 +22,8 @@ module Unison.Runtime.Loop.Graph
 where
 
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IntMap.Strict qualified as IM
+import Data.IntSet qualified as IS
 import Data.Word (Word64)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimitiveArray (MPrimArr)
@@ -72,6 +77,23 @@ data Op v
   | -- | the constructor of the new array
     Collect v (Node v)
   | CollectBoxed (Node v)
+  | -- | the two deepest levels as one: the segments under each slot, end to
+    -- end
+    Flatten (Node v)
+  | -- | a slot for each segment of the deepest level, holding unit
+    Parents (Node v)
+  | -- | what the function given to @Loop.flatMap@ is applied to: a scalar
+    -- that stands for each slot's value of the loop of its 'FlatMap'
+    Placeholder
+  | -- | the placeholder, the loop the function gave for it (of depth 1),
+    -- then the loop: under each slot, the function's loop for that slot's
+    -- value
+    FlatMap (Node v) (Node v) (Node v)
+  | -- | a loop that is the same for every slot of the second: a copy of it
+    -- under each of the second's slots, as new levels. What a 'FlatMap' is
+    -- once its function's loop is put under its loop
+    -- ("Unison.Runtime.Loop.IR.Inline"): the generic path never sees one.
+    Under (Node v) (Node v)
 
 -- | The nodes an operation reads, in argument order.
 children :: Op v -> [Node v]
@@ -100,6 +122,81 @@ children = \case
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
   CollectBoxed n -> [n]
+  Flatten n -> [n]
+  Parents n -> [n]
+  Placeholder -> []
+  FlatMap _ b l -> [l, b]
+  Under c l -> [c, l]
+
+-- | The operation, of other nodes: as many as 'children' gives, in its
+-- order.
+withChildren :: Op v -> [Node v] -> Op v
+withChildren op cs = case (op, cs) of
+  (Scalar _, []) -> op
+  (Naturals, []) -> op
+  (Placeholder, []) -> op
+  (Expand _, [n]) -> Expand n
+  (Index _, [n]) -> Index n
+  (Read a _, [n]) -> Read a n
+  (Search a _, [n]) -> Search a n
+  (Map f _, [n]) -> Map f n
+  (ZipWith f _ _, [a, b]) -> ZipWith f a b
+  (AlignWith f g h _ _, [a, b]) -> AlignWith f g h a b
+  (ZipExact f _ _, [a, b]) -> ZipExact f a b
+  (Optionally _, [n]) -> Optionally n
+  (Somes _, [n]) -> Somes n
+  (Filter f _, [n]) -> Filter f n
+  (TakeThrough f _, [n]) -> TakeThrough f n
+  (Scan z f _, [n]) -> Scan z f n
+  (ScanLeft z f _, [n]) -> ScanLeft z f n
+  (Broadcast _ _, [p, c]) -> Broadcast p c
+  (Spread _ _, [s, t]) -> Spread s t
+  (Reduce z f _, [n]) -> Reduce z f n
+  (Fold z f _, [n]) -> Fold z f n
+  (Write a o _, [n]) -> Write a o n
+  (Scatter f a _ _, [i, v]) -> Scatter f a i v
+  (Collect new _, [n]) -> Collect new n
+  (CollectBoxed _, [n]) -> CollectBoxed n
+  (Flatten _, [n]) -> Flatten n
+  (Parents _, [n]) -> Parents n
+  (FlatMap p _ _, [l, b]) -> FlatMap p b l
+  (Under _ _, [c, l]) -> Under c l
+  _ -> error "Loop.Graph.withChildren: not the operation's number of nodes"
+
+-- | The nodes reachable from the root, each once, children first.
+graph :: Node v -> [Node v]
+graph root = reverse (snd (go (IS.empty, []) root))
+  where
+    k = fromIntegral . nodeId
+    go (seen, acc) nd
+      | IS.member (k nd) seen = (seen, acc)
+      | otherwise =
+          let (seen', acc') = foldl go (IS.insert (k nd) seen, acc) (children (nodeOp nd))
+           in (seen', nd : acc')
+
+-- | A node's depth, given its children's (by their ids).
+depthIn :: IM.IntMap Int -> Node v -> Int
+depthIn m (Node _ op) = case op of
+  Scalar _ -> 0
+  Naturals -> 1
+  Expand n -> d n + 1
+  Reduce _ _ n -> d n - 1
+  Fold _ _ n -> d n - 1
+  Write {} -> 0
+  Scatter {} -> 0
+  Collect {} -> 0
+  CollectBoxed _ -> 0
+  Broadcast _ c -> d c
+  Spread _ t -> d t
+  Flatten n -> d n - 1
+  Parents n -> d n - 1
+  FlatMap _ _ l -> d l + 1
+  Under c l -> d c + d l
+  _ -> case children op of
+    n : _ -> d n
+    [] -> 0
+  where
+    d n = m IM.! fromIntegral (nodeId n)
 
 opName :: Op v -> String
 opName = \case
@@ -127,6 +224,11 @@ opName = \case
   Scatter {} -> "Loop.Sink.scatterWith"
   Collect _ _ -> "Loop.Sink.collect"
   CollectBoxed _ -> "Loop.collectBoxed"
+  Flatten _ -> "Loop.flatten"
+  Parents _ -> "Loop.parents"
+  Placeholder -> "Loop.flatMap's argument"
+  FlatMap {} -> "Loop.flatMap"
+  Under {} -> "Loop.flatMap's loop"
 
 nextId :: IORef Word64
 nextId = unsafePerformIO (newIORef 0)

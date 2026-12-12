@@ -33,6 +33,7 @@ import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
+import Unison.Runtime.Loop.IR.Inline (inline)
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
@@ -167,7 +168,16 @@ walkWhole root =
       _ -> Nothing
 
 walkWith :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walkWith whole scalarOf sinks =
+walkWith whole scalarOf sinks0 =
+  -- (each flatMap's function's loop, under its loop: "IR.Inline")
+  try (inline sinks0) >>= \case
+    Left Refused -> do
+      when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks0)))
+      pure Nothing
+    Right sinks -> walkInlined whole scalarOf sinks
+
+walkInlined :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
+walkInlined whole scalarOf sinks =
   try (go False) >>= \case
     Right rs -> pure (Just rs)
     -- an alignWith of loops of different shapes: the program that takes

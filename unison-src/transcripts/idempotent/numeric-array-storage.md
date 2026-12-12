@@ -16,7 +16,7 @@ scratch/main> builtins.mergeio
 use Nat + - * == <
 
 -- derived, as base would define it: a run's value, raising where there is none
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
@@ -899,10 +899,10 @@ fewer bits.
 ``` unison
 use Nat + - * == <
 
-Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Loop p (Nest One) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
 Loop.fromArray a = Loop.read a (Loop.range (PrimitiveArray.size a))
 
 samples = lmap (i -> Nat.mod (i * 7919 + 13) 1000) (upTo 300)
@@ -957,8 +957,8 @@ loopsAgree = do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
-  + Loop.range     : Nat -> Loop (Nest Scalar) Nat
+  + Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
+  + Loop.range     : Nat -> Loop p (Nest One) Nat
   + loopsAgree     : '{Exception, Scope s} [Boolean]
   + sampleFloats   : [Float]
   + sampleInts     : [Int]

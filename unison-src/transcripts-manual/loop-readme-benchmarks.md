@@ -58,44 +58,44 @@ sink : a -> ()
 sink _ = ()
 
 -- the README's derived operations
-Loop.range : Nat -> Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Nat -> Loop p (Nest One) Nat
 Loop.range start stop =
   fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
   if start == 0 then fromZero else Loop.map (i -> i + start) fromZero
 
-Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
 Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
 
-Loop.run : Loop Scalar r ->{Exception} r
+Loop.run : Loop p One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
 
-Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value : Loop p One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r
     None -> Exception.raise (Failure (typeLink Loop) "Loop.Sink.value: the result is empty" (Any ()))
   Loop.Sink.map present (Loop.Sink.valueOptional l)
 
-Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
 Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
-mean : Loop (Nest d) Float -> Loop d Float
+mean : Loop p (Nest d) Float -> Loop p d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
-slidingMean : Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+slidingMean : Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 slidingMean w x =
   i = Loop.range 0 (Nat.drop (PrimitiveArray.size x + 1) w)
   j = Loop.expand (Loop.map (_ -> w) i)
   mean (Loop.read x (Loop.zipWith (+) (Loop.broadcast i j) j))
 
-csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 csrTimes rowPtr vals cols x =
   r = Loop.range 0 (Nat.drop (PrimitiveArray.size rowPtr) 1)
   starts = Loop.read rowPtr r
@@ -109,7 +109,7 @@ Optional.map f = cases
   Some a -> Some (f a)
   None -> None
 
-minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
 minIndex l =
   pick = cases
     None, b -> b

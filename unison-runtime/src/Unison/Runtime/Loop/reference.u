@@ -24,18 +24,22 @@
 -- before its end.
 type Seg a = { sizeIfBounded : Optional Nat, endedBy : Nat -> Boolean, at : Nat -> Optional a }
 
--- Depths, as phantom types: the scalar space at the top, with one path, [], and one level
--- below a space of depth d. A root space, such as a range, is Nest Scalar.
-type Scalar =
+-- Depths, as phantom types: the scalar space at the top (One), with one path, [], and one
+-- level below a space of depth d. A root space, such as a range, is Nest One.
+type One =
 type Nest d =
 
--- A loop: its slots, indexed by their depth. Scalar is the one slot of the scalar space;
+-- The marker of a loop inside the function given to Loop.flatMap. What runs a loop takes
+-- the marker (), so nothing made from that function's argument can be run.
+type Var =
+
+-- A loop: its slots, indexed by their depth. One is the one slot of the scalar space;
 -- Nest is the slots of a space one level shallower, each a segment of the deepest level. A
 -- gap there (None) is a parent gap, with no segment under it. A loop is pure: it reads
--- immutable arrays and gives its slots.
-type Loop d a where
-  Loop.Scalar : Optional a -> Loop Scalar a
-  Loop.Nest : Loop d (Seg a) -> Loop (Nest d) a
+-- immutable arrays and gives its slots. Its marker p says nothing of its slots.
+type Loop p d a where
+  Loop.One : Optional a -> Loop p One a
+  Loop.Nest : Loop p d (Seg a) -> Loop p (Nest d) a
 
 -- A segment of n slots: it has ended by slot n.
 Seg.sized : Nat -> (Nat -> Optional a) -> Seg a
@@ -92,26 +96,26 @@ Seg.size = cases
     go 0
 
 -- The slots, in path order.
-Loop.slots : Loop d a -> [Optional a]
+Loop.slots : Loop p d a -> [Optional a]
 Loop.slots = cases
-  Loop.Scalar o -> [o]
+  Loop.One o -> [o]
   Loop.Nest n ->
     List.flatMap (cases
       Some s -> Seg.toList s
       None   -> []) (Loop.slots n)
 
 -- f applied to every slot of the deepest level.
-Loop.mapSlots : (Optional a -> Optional b) -> Loop d a -> Loop d b
+Loop.mapSlots : (Optional a -> Optional b) -> Loop p d a -> Loop p d b
 Loop.mapSlots f = cases
-  Loop.Scalar o -> Loop.Scalar (f o)
+  Loop.One o -> Loop.One (f o)
   Loop.Nest n   -> Loop.Nest (Loop.mapSlots (Optional.map (Seg.map f)) n)
 
--- The scalar space's one slot. Only Scalar makes a Loop Scalar.
-Loop.scalarSlot : Loop Scalar a -> Optional a
-Loop.scalarSlot = cases Loop.Scalar o -> o
+-- The scalar space's one slot. Only One makes a Loop p One.
+Loop.scalarSlot : Loop p One a -> Optional a
+Loop.scalarSlot = cases Loop.One o -> o
 
--- A nested space's parent, whose slots are its segments. Only Nest makes a Loop (Nest d).
-Loop.parent : Loop (Nest d) a -> Loop d (Seg a)
+-- A nested space's parent, whose slots are its segments. Only Nest makes a Loop p (Nest d).
+Loop.parent : Loop p (Nest d) a -> Loop p d (Seg a)
 Loop.parent = cases Loop.Nest p -> p
 
 -- Two loops' slots, slot by slot, three ways. They differ only where two segments under
@@ -120,17 +124,17 @@ Loop.parent = cases Loop.Nest p -> p
 
 -- The intersection: at each level, a parent gap where either has one, and a segment the
 -- length of the shorter.
-Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipSlots : (Optional a -> Optional b -> Optional c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.zipSlots f m n = match m with
-  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.One o -> Loop.One (f o (Loop.scalarSlot n))
   Loop.Nest p   -> Loop.Nest (Loop.zipSlots (Optional.map2 (Seg.zipWith f)) p (Loop.parent n))
 
 -- The union: at each level, a parent gap only where both have one, and a segment the
 -- length of the longer; under one side's parent gap, the other side's segment, with gaps
 -- for the first. f gives a gap for two gaps.
-Loop.alignSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignSlots : (Optional a -> Optional b -> Optional c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.alignSlots f m n = match m with
-  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.One o -> Loop.One (f o (Loop.scalarSlot n))
   Loop.Nest p   ->
     segs s t = match (s, t) with
       (Some s, Some t) -> Some (Seg.alignWith f s t)
@@ -141,9 +145,9 @@ Loop.alignSlots f m n = match m with
 
 -- The exact intersection: at each level, a parent gap where either has one or where the
 -- two segments' lengths differ; elsewhere the segments line up exactly.
-Loop.exactSlots : (Optional a -> Optional b -> Optional c) -> Loop d a -> Loop d b -> Loop d c
+Loop.exactSlots : (Optional a -> Optional b -> Optional c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.exactSlots f m n = match m with
-  Loop.Scalar o -> Loop.Scalar (f o (Loop.scalarSlot n))
+  Loop.One o -> Loop.One (f o (Loop.scalarSlot n))
   Loop.Nest p   ->
     segs s t = match (s, t) with
       (Some s, Some t) | Seg.sameLength s t -> Some (Seg.zipWith f s t)
@@ -152,20 +156,20 @@ Loop.exactSlots f m n = match m with
 
 -- The shape, level by level below the scalar: the size of each segment, None for a parent
 -- gap. Gaps in the deepest level are slots, so they are not part of it.
-Loop.shape : Loop d a -> [[Optional Nat]]
+Loop.shape : Loop p d a -> [[Optional Nat]]
 Loop.shape = cases
-  Loop.Scalar _ -> []
+  Loop.One _ -> []
   Loop.Nest p   -> Loop.shape p :+ List.map (Optional.map Seg.size) (Loop.slots p)
 
-Loop.depth : Loop d a -> Nat
+Loop.depth : Loop p d a -> Nat
 Loop.depth = cases
-  Loop.Scalar _ -> 0
+  Loop.One _ -> 0
   Loop.Nest p   -> Nat.increment (Loop.depth p)
 
 -- f applied to each segment of the deepest level; the scalar's one slot is a segment of one.
-Loop.mapSegments : (Seg a -> Seg b) -> Loop d a -> Loop d b
+Loop.mapSegments : (Seg a -> Seg b) -> Loop p d a -> Loop p d b
 Loop.mapSegments f = cases
-  Loop.Scalar o -> Loop.Scalar (Optional.flatten (List.head (Seg.toList (f (Seg.sized 1 (_ -> o))))))
+  Loop.One o -> Loop.One (Optional.flatten (List.head (Seg.toList (f (Seg.sized 1 (_ -> o))))))
   Loop.Nest p   -> Loop.Nest (Loop.mapSlots (Optional.map f) p)
 
 -- A read or write of an array, whose failure (an index out of bounds) is a bug.
@@ -184,29 +188,29 @@ Seg.materialize s =
   match s with
     Seg len ended _ -> Seg len ended (i -> if Nat.lt i n then orBug do data.Array.read arr i else None)
 
-Loop.materialize : Loop d a -> Loop d a
+Loop.materialize : Loop p d a -> Loop p d a
 Loop.materialize = cases
-  Loop.Scalar o -> Loop.Scalar o
+  Loop.One o -> Loop.One o
   Loop.Nest p   -> Loop.Nest (Loop.materialize (Loop.mapSlots (Optional.map Seg.materialize) p))
 
 rangeSeg : Nat -> Seg Nat
 rangeSeg n = Seg.sized n (i -> if Nat.lt i n then Some i else None)
 
 -- A loop of one slot, in the scalar space.
-Loop.scalar : a -> Loop Scalar a
-Loop.scalar x = Loop.Scalar (Some x)
+Loop.scalar : a -> Loop p One a
+Loop.scalar x = Loop.One (Some x)
 
 -- A segment under each slot holding a length, none under a gap.
-Loop.expand : Loop d Nat -> Loop (Nest d) Nat
+Loop.expand : Loop p d Nat -> Loop p (Nest d) Nat
 Loop.expand l = Loop.Nest (Loop.mapSlots (Optional.map rangeSeg) l)
 
 -- 0, 1, 2 and on: one segment with no last slot, which hasn't ended by any slot.
-Loop.nats : Loop (Nest Scalar) Nat
-Loop.nats = Loop.Nest (Loop.Scalar (Some (Seg None (_ -> false) (i -> Some i))))
+Loop.nats : Loop p (Nest One) Nat
+Loop.nats = Loop.Nest (Loop.One (Some (Seg None (_ -> false) (i -> Some i))))
 
 -- To read a mutable array without copying it, unsafeFreeze it: the run reads it before any
 -- of its writes, so a loop may read the array a sink writes.
-Loop.read : data.Array a -> Loop d Nat -> Loop d a
+Loop.read : data.Array a -> Loop p d Nat -> Loop p d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 
 -- Each value's place in a sorted array: the binary search of
@@ -214,7 +218,7 @@ Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 -- the value. `before` is the array's order. (The runtime's Loop.searchSorted takes no
 -- order: it uses the sort's order of the array's elements, in which -0.0 is before +0.0
 -- and every NaN is equal and last.)
-Loop.searchSortedBy : (a -> a -> Boolean) -> data.Array a -> Loop d a -> Loop d Nat
+Loop.searchSortedBy : (a -> a -> Boolean) -> data.Array a -> Loop p d a -> Loop p d Nat
 Loop.searchSortedBy before sorted =
   place q =
     go lo m =
@@ -225,15 +229,15 @@ Loop.searchSortedBy before sorted =
     go 0 (data.Array.size sorted)
   Loop.mapSlots (Optional.map place)
 
-Loop.map : (a -> b) -> Loop d a -> Loop d b
+Loop.map : (a -> b) -> Loop p d a -> Loop p d b
 Loop.map f = Loop.mapSlots (Optional.map f)
 
-Loop.filter : (a -> Boolean) -> Loop d a -> Loop d a
+Loop.filter : (a -> Boolean) -> Loop p d a -> Loop p d a
 Loop.filter keep = Loop.mapSlots (Optional.filter keep)
 
 -- Each segment up to its first slot that passes p, and that slot; the slots after it are
 -- gaps. (The runtime may leave those slots out: nothing that reads them can tell.)
-Loop.takeThrough : (a -> Boolean) -> Loop d a -> Loop d a
+Loop.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
 Loop.takeThrough p =
   cutSeg : Seg a -> Seg a
   cutSeg = cases
@@ -260,13 +264,13 @@ Loop.takeThrough p =
 -- Two loops, slot by slot, where both have them: a gap where either has one, and at each
 -- level the shorter segment. Zipping with Loop.nats, which has no last slot, numbers the
 -- other's slots.
-Loop.zipWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipWith : (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.zipWith f = Loop.zipSlots (Optional.map2 f)
 
 -- Two loops, slot by slot, where either has them: at each level the longer segment, and a
 -- gap only where both have one. A slot with a value on one side only goes to left or
 -- right, and one with values on both to both: the three cases of These.
-Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.alignWith : (a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.alignWith left right both = Loop.alignSlots cases
   Some x, Some y -> Some (both x y)
   Some x, None   -> Some (left x)
@@ -277,43 +281,98 @@ Loop.alignWith left right both = Loop.alignSlots cases
 -- in that parent slot: no segment. At a root, whose one parent is the scalar slot, a
 -- difference leaves no slots at all; in a nested space it drops only the rows that differ.
 -- A reduce gives a gap for each dropped row, which alignWith can fill.
-Loop.zipExactWith : (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c
+Loop.zipExactWith : (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c
 Loop.zipExactWith f = Loop.exactSlots (Optional.map2 f)
 
 -- The first's slot where it holds a value, else the second's; a gap only where both have
 -- one. Two complementary filters of one loop merge back into it.
-Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
 Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 
 -- A slot holding Some x holds x; one holding None is a gap. The other way, map Some, turns
 -- gaps into Nones only where there are slots to hold them, so it is not derived: a gap needs
 -- no value of a.
-Loop.somes : Loop d (Optional a) -> Loop d a
+Loop.somes : Loop p d (Optional a) -> Loop p d a
 Loop.somes = Loop.mapSlots Optional.flatten
 
 -- Each child slot gets its parent's slot; a gap where either has one.
-Loop.broadcast : Loop d a -> Loop (Nest d) b -> Loop (Nest d) a
+Loop.broadcast : Loop p d a -> Loop p (Nest d) b -> Loop p (Nest d) a
 Loop.broadcast a c =
   spread x = Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
   Loop.Nest (Loop.zipSlots spread a (Loop.parent c))
 
 -- Every slot of a loop of any depth gets the scalar's slot; a gap where either has one.
 -- The scalar space is above every space, so there is nothing to check.
-Loop.spread : Loop Scalar a -> Loop d b -> Loop d a
+Loop.spread : Loop p One a -> Loop p d b -> Loop p d a
 Loop.spread v t =
   x = Loop.scalarSlot v
   Loop.mapSlots (y -> Optional.map2 (a _ -> a) x y) t
 
+-- A level under each slot: the root loop f gives for the slot's value. A gap gets no
+-- segment, and neither does a slot whose loop is itself a gap. f sees the value as a
+-- scalar loop with the marker Var, so nothing f makes from it can be run. (The runtime
+-- applies f once, to a loop that stands for every slot's value; that is the same as this
+-- as long as f doesn't run anything made from its argument, which the marker ensures.)
+Loop.flatMap : (Loop Var One a -> Loop Var (Nest One) b) -> Loop p d a -> Loop p (Nest d) b
+Loop.flatMap f l =
+  body = cases
+    None -> None
+    Some x -> Loop.scalarSlot (Loop.parent (f (Loop.One (Some x))))
+  Loop.Nest (Loop.mapSlots body l)
+
+-- A loop from outside a function given to flatMap, for use inside it: the same slots.
+Loop.var : Loop p d a -> Loop Var d a
+Loop.var = cases
+  Loop.One o -> Loop.One o
+  Loop.Nest n -> Loop.Nest (Loop.var n)
+
+-- A slot for each segment of the deepest level: the parent space. A parent gap is a gap.
+Loop.parents : Loop p (Nest d) a -> Loop p d ()
+Loop.parents l = Loop.mapSlots (Optional.map (_ -> ())) (Loop.parent l)
+
+-- The row and the slot in it that slot k of the joined segment is, or None if the joined
+-- segment has ended by k. A parent gap has no row, and is passed over.
+Seg.locate : Seg (Seg a) -> Nat -> Optional (Seg a, Nat)
+Seg.locate rows k =
+  go r k =
+    if Seg.endedBy rows r then None
+    else match Seg.at rows r with
+      None -> go (Nat.increment r) k
+      Some row ->
+        if Seg.endedBy row k then go (Nat.increment r) (Nat.drop k (Seg.size row)) else Some (row, k)
+  go 0 k
+
+-- A segment of segments, joined end to end: as long as its rows together, and with no
+-- last slot if it has endlessly many rows.
+Seg.join : Seg (Seg a) -> Seg a
+Seg.join rows =
+  size = match Seg.sizeIfBounded rows with
+    None -> None
+    Some _ -> Some (List.foldLeft (n row -> n Nat.+ Optional.getOrElse 0 (Optional.map Seg.size row)) 0 (Seg.toList rows))
+  at k = match Seg.locate rows k with
+    Some (row, j) -> Seg.at row j
+    None -> None
+  ended k = match Seg.locate rows k with
+    None -> true
+    Some _ -> false
+  Seg size ended at
+
+-- The two deepest levels as one: under each slot, its segments end to end. A parent gap
+-- and an empty segment add nothing; a gap inside a segment stays a gap. A slot's number
+-- is its segment's start (the sizes of the segments before it) and its number there.
+Loop.flatten : Loop p (Nest (Nest d)) a -> Loop p (Nest d) a
+Loop.flatten l = Loop.Nest (Loop.mapSlots (Optional.map Seg.join) (Loop.parent (Loop.parent l)))
+
 -- Each segment combined into the parent's slot: in reduce's order with z in the gaps,
 -- z for an empty segment, a gap for a parent gap.
-Loop.reduce : a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a
+Loop.reduce : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
 Loop.reduce z f l =
   group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 
 -- Each segment folded left, in path order, from z, skipping gaps; a parent gap gives a
 -- gap.
-Loop.fold : b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
+Loop.fold : b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
 Loop.fold z f l =
   step acc = cases
     Some x -> f acc x
@@ -322,14 +381,14 @@ Loop.fold z f l =
   Loop.mapSlots (Optional.map fold) (Loop.parent l)
 
 -- Each slot's index in its segment, gaps included.
-Loop.index : Loop d a -> Loop d Nat
+Loop.index : Loop p d a -> Loop p d Nat
 Loop.index = Loop.mapSegments (cases
   Seg (Some n) _ _ -> Seg.sized n (i -> Some i)
   -- (every slot before the end holds its number, so the segment ends where it did)
   Seg None ended _ -> Seg None ended (i -> if ended i then None else Some i))
 
 -- Within each segment, in scan's order.
-Loop.scan : a -> (a -> a -> a) -> Loop d a -> Loop d a
+Loop.scan : a -> (a -> a -> a) -> Loop p d a -> Loop p d a
 Loop.scan z f =
   scanSeg : Seg a -> Seg a
   scanSeg = cases
@@ -351,7 +410,7 @@ Loop.scan z f =
 
 -- Each segment's running fold, left to right from z, one result per slot; a gap gives a
 -- gap and passes the accumulator on. Serial within a segment, parallel across segments.
-Loop.scanLeft : b -> (b -> a -> b) -> Loop d a -> Loop d b
+Loop.scanLeft : b -> (b -> a -> b) -> Loop p d a -> Loop p d b
 Loop.scanLeft z f =
   scanSeg : Seg a -> Seg b
   scanSeg = cases
@@ -372,16 +431,16 @@ Loop.scanLeft z f =
       Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j outs))
   Loop.mapSegments scanSeg
 
-Loop.collectBoxed : Loop d a -> Loop Scalar (data.Array a)
-Loop.collectBoxed l = Loop.Scalar (Some (data.Array.fromList (List.somes (Loop.slots l))))
+Loop.collectBoxed : Loop p d a -> Loop p One (data.Array a)
+Loop.collectBoxed l = Loop.One (Some (data.Array.fromList (List.somes (Loop.slots l))))
 
 -- The scalar's value, or None if it is a gap: a reduce of a parent gap, such as a
 -- zipExactWith of two roots of different lengths gives.
-Loop.runOptional : Loop Scalar r -> Optional r
+Loop.runOptional : Loop () One r -> Optional r
 Loop.runOptional l = Loop.scalarSlot l
 
 -- Derived: the scalar's value, which must not be a gap (the runtime raises).
-Loop.run : Loop Scalar r -> r
+Loop.run : Loop () One r -> r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None   -> bug "run: the result is empty"
@@ -397,11 +456,11 @@ Loop.Sink.pure : r -> Loop.Sink g r
 Loop.Sink.pure r = Loop.Sink.Sink do r
 
 -- A loop's result, written nowhere: None if it is a gap.
-Loop.Sink.valueOptional : Loop Scalar r -> Loop.Sink g (Optional r)
+Loop.Sink.valueOptional : Loop () One r -> Loop.Sink g (Optional r)
 Loop.Sink.valueOptional l = Loop.Sink.Sink do Loop.runOptional l
 
 -- Derived: a loop's result, which must not be a gap (the runtime raises).
-Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value : Loop () One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r
@@ -421,7 +480,7 @@ Loop.Sink.map2 f s t =
 
 -- The slot at rank i goes to dst[off + i]; a gap leaves it alone. Gives the number of
 -- slots.
-Loop.Sink.into : mutable.Array g a -> Nat -> Loop d a -> Loop.Sink g Nat
+Loop.Sink.into : mutable.Array g a -> Nat -> Loop () d a -> Loop.Sink g Nat
 Loop.Sink.into dst off l =
   Loop.Sink.Sink do
     slots = Loop.slots l
@@ -437,7 +496,7 @@ Loop.Sink.into dst off l =
 
 -- dst[i] = f dst[i] v for each path where the indices hold i and the values hold v, in path
 -- order, so values that land on one index combine in that order.
-Loop.Sink.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop d Nat -> Loop d b -> Loop.Sink g ()
+Loop.Sink.scatterWith : (a ->{} b ->{} a) -> mutable.Array g a -> Loop () d Nat -> Loop () d b -> Loop.Sink g ()
 Loop.Sink.scatterWith f dst idx vals =
   Loop.Sink.Sink do
     pairs = List.somes (Loop.slots (Loop.zipWith Tuple.pair idx vals))
@@ -449,12 +508,12 @@ Loop.Sink.scatterWith f dst idx vals =
     go pairs
 
 -- dst[i] = v: a later duplicate wins.
-Loop.Sink.scatter : mutable.Array g a -> Loop d Nat -> Loop d a -> Loop.Sink g ()
+Loop.Sink.scatter : mutable.Array g a -> Loop () d Nat -> Loop () d a -> Loop.Sink g ()
 Loop.Sink.scatter dst idx vals = Loop.Sink.scatterWith (_ v -> v) dst idx vals
 
 -- A new array of the occupied slots, in order; new is one of the four constructors, which
 -- is also the evidence that a is primitive.
-Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop d a -> Loop.Sink g (mutable.Array g a)
+Loop.Sink.collect : (Nat ->{g} mutable.Array g a) -> Loop () d a -> Loop.Sink g (mutable.Array g a)
 Loop.Sink.collect new l =
   Loop.Sink.Sink do
     xs = List.somes (Loop.slots l)
@@ -473,15 +532,15 @@ Loop.Sink.run = cases Loop.Sink.Sink s -> s()
 -- Derived operations: a line or two over the basis each.
 
 -- A root space of n slots, slot [i] holding i: a segment of n under a scalar holding n.
-Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Loop p (Nest One) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : data.Array a -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.fromArray : data.Array a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
 -- The values step gives from s0 on, until it gives None: a running state over Loop.nats,
 -- cut at the first None.
-Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
+Loop.unfold : s -> (s -> Optional (a, s)) -> Loop p (Nest One) a
 Loop.unfold s0 step =
   next = cases
     (_, Some s), _ -> match step s with
@@ -496,43 +555,51 @@ Loop.unfold s0 step =
 -- The occupied slots, one level down: a segment of one under each, none under a gap. They
 -- are contiguous in path order, so written or collected they come out packed; each keeps
 -- its parent's path, with index 0 in its segment.
-Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap: index
 -- holds a value at every slot of every segment.
-Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill : a -> Loop p d a -> Loop p d a
 Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
+-- A copy of a root loop under every slot, as a new level.
+Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a
+Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+
+-- A root loop along every segment there is, as far as the shorter of the two.
+Loop.across : Loop q (Nest One) a -> Loop p (Nest d) b -> Loop p (Nest d) a
+Loop.across v c = Loop.zipWith (x _ -> x) (Loop.under v (Loop.parents c)) c
+
 -- Each slot k times.
-Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
+Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
 -- A segment of len x slots under each x, holding elem x j.
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
 -- The pair is taken apart by the next node, so a compiled loop never builds it.
-Loop.zipWith3 : (a -> b -> c -> e) -> Loop d a -> Loop d b -> Loop d c -> Loop d e
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop p d a -> Loop p d b -> Loop p d c -> Loop p d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
 -- A three-point stencil over a[0], ..., a[n + 1].
-Loop.stencil : data.Array Float -> Nat -> Loop (Nest Scalar) Float
+Loop.stencil : data.Array Float -> Nat -> Loop p (Nest One) Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
 -- a[idx[off]], ..., a[idx[off + n - 1]]
-Loop.gather : data.Array a -> data.Array Nat -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.gather : data.Array a -> data.Array Nat -> Nat -> Nat -> Loop p (Nest One) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 -- Sparse matrix times vector, the matrix in compressed sparse row form: row r's nonzeros
 -- are vals[rowPtr[r]], ..., vals[rowPtr[r + 1] - 1], in columns cols[...].
 Loop.csrTimes :
-  data.Array Nat -> data.Array Float -> data.Array Nat -> data.Array Float -> Nat -> Loop (Nest Scalar) Float
+  data.Array Nat -> data.Array Float -> data.Array Nat -> data.Array Float -> Nat -> Loop p (Nest One) Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -547,18 +614,18 @@ filterInto : (a -> Boolean) -> mutable.Array g a -> data.Array a -> Nat -> Loop.
 filterInto keep dst src n = Loop.Sink.into dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
 -- The mean of each segment, from two reductions of one pass.
-mean : Loop (Nest d) Float -> Loop d Float
+mean : Loop p (Nest d) Float -> Loop p d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- Each slot less the mean of the whole loop: the mean is a scalar, spread back over the
 -- loop. It needs the mean before the subtraction, so a run makes two passes.
-centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
+centered : Loop p (Nest One) Float -> Loop p (Nest One) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 
 -- A convolution: output i is step folded over the taps, in kernel order, from z:
 -- step (... (step z k[kOff] x[xOff + i]) ...) k[kOff + kLen - 1] x[xOff + i + kLen - 1].
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> data.Array k -> Nat -> Nat -> data.Array a -> Nat -> Nat -> Loop (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> data.Array k -> Nat -> Nat -> data.Array a -> Nat -> Nat -> Loop p (Nest One) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
@@ -568,7 +635,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
 
 -- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
 -- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
-Loop.slidingMean : Nat -> data.Array Float -> Nat -> Nat -> Loop (Nest Scalar) Float
+Loop.slidingMean : Nat -> data.Array Float -> Nat -> Nat -> Loop p (Nest One) Float
 Loop.slidingMean w x off n =
   i = Loop.range (n Nat.- w Nat.+ 1)                          -- the windows
   j = Loop.expand (Loop.map (_ -> w) i)                       -- the taps of each
@@ -578,7 +645,7 @@ Loop.slidingMean w x off n =
 -- The sum of the window of w ending at each element, in one pass of O(n) work: a running
 -- sum of x[k] - x[k - w], with a gap for the first w - 1. For integers it equals the direct
 -- sums; for floats it does not, since it adds in another order and cancels.
-Loop.slidingSum : Nat -> data.Array Int -> Nat -> Nat -> Loop (Nest Scalar) Int
+Loop.slidingSum : Nat -> data.Array Int -> Nat -> Nat -> Loop p (Nest One) Int
 Loop.slidingSum w x off n =
   k = Loop.range n
   enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
@@ -590,15 +657,15 @@ Loop.slidingSum w x off n =
 -- The slots before index k (take) or from k on (drop) of each segment; the others become
 -- gaps, so the loop stays in its space. A dropped loop is not shifted: its first value
 -- keeps its path.
-Loop.take : Nat -> Loop d a -> Loop d a
+Loop.take : Nat -> Loop p d a -> Loop p d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
 
-Loop.drop : Nat -> Loop d a -> Loop d a
+Loop.drop : Nat -> Loop p d a -> Loop p d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
 -- The first k occupied slots of each segment: a running count of the occupied slots (scan
 -- passes its accumulator over gaps), kept while it is at most k.
-Loop.takeOccupied : Nat -> Loop d a -> Loop d a
+Loop.takeOccupied : Nat -> Loop p d a -> Loop p d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
@@ -612,20 +679,20 @@ matMul = cases
     use Nat + *
     (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
 
-fibsByMatrix : Nat -> Loop (Nest Scalar) Nat
+fibsByMatrix : Nat -> Loop p (Nest One) Nat
 fibsByMatrix n =
   ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
   Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
 
-fibs : Nat -> Loop (Nest Scalar) Nat
+fibs : Nat -> Loop p (Nest One) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 
 -- The indices of the slots that pass, one child slot under each.
-Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop p d a -> Loop p (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
 -- The index of the first smallest slot of each segment, or None if every slot is a gap.
-Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+Loop.minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
 Loop.minIndex l =
   pick = cases
     None, b -> b
@@ -686,7 +753,7 @@ scanList z f xs =
 -- Examples
 
 -- the slots of a loop, in path order
-toSlots : Loop d a -> [Optional a]
+toSlots : Loop p d a -> [Optional a]
 toSlots l =
   Loop.slots l
 
@@ -701,7 +768,7 @@ arrayOf z xs =
   go 0 xs
   arr
 
-fromList : [a] -> Loop (Nest Scalar) a
+fromList : [a] -> Loop p (Nest One) a
 fromList xs = Loop.fromArray (data.Array.fromList xs) 0 (List.size xs)
 
 test.expand = toSlots (Loop.expand (fromList [1, 4, 2]))

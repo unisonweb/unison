@@ -20,19 +20,19 @@ use Nat + == <
 
 -- derived, as base would define them: a run's value or a sink's, raising where there
 -- is none (a gap), and the merge of two loops
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
 
-Loop.Sink.value : Loop Loop.Scalar r -> Loop.Sink g r
+Loop.Sink.value : Loop () Loop.One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r
     None -> Exception.raise (Failure (typeLink Loop) "Loop.Sink.value: the result is empty" (Any ()))
   Loop.Sink.map present (Loop.Sink.valueOptional l)
 
-Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
 Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 
 (Nat.-) : Nat -> Nat -> Nat
@@ -157,7 +157,7 @@ MutablePrimitiveArray.toList arr = PrimitiveArray.toList (MutablePrimitiveArray.
 -- The slots of a loop, in path order, a gap as None. A loop's gaps can't be seen from
 -- outside, so this asks the loop itself: a segment of one under every slot (index has no
 -- gaps), each holding the slot's value or a gap, reduced back up with None for the gap.
-toSlots : Loop d a ->{Exception} [Optional a]
+toSlots : Loop () d a ->{Exception} [Optional a]
 toSlots l =
   one = Loop.expand (Loop.map (_ -> 1) (Loop.index l))
   pick a b = match b with
@@ -188,40 +188,40 @@ The derived operations, as the reference defines them, with `PrimitiveArray` and
 `MutablePrimitiveArray` in place of the reference's boxed arrays.
 
 ``` unison :hide
-Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Loop p (Nest One) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
-Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
+Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
-Loop.zipWith3 : (a -> b -> c -> e) -> Loop d a -> Loop d b -> Loop d c -> Loop d e
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop p d a -> Loop p d b -> Loop p d c -> Loop p d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
-Loop.stencil : PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+Loop.stencil : PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
-Loop.gather : PrimitiveArray a -> PrimitiveArray Nat -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.gather : PrimitiveArray a -> PrimitiveArray Nat -> Nat -> Nat -> Loop p (Nest One) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
-Loop.Sink.scatter : MutablePrimitiveArray g a -> Loop d Nat -> Loop d a -> Loop.Sink g ()
+Loop.Sink.scatter : MutablePrimitiveArray g a -> Loop () d Nat -> Loop () d a -> Loop.Sink g ()
 Loop.Sink.scatter dst idx vals = Loop.Sink.scatterWith (_ v -> v) dst idx vals
 
 Loop.csrTimes :
-  PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+  PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -234,14 +234,14 @@ Loop.csrTimes rowPtr vals cols x nrows =
 filterInto : (a -> Boolean) -> MutablePrimitiveArray g a -> PrimitiveArray a -> Nat -> Loop.Sink g Nat
 filterInto keep dst src n = Loop.Sink.into dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
-mean : Loop (Nest d) Float -> Loop d Float
+mean : Loop p (Nest d) Float -> Loop p d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
-centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
+centered : Loop p (Nest One) Float -> Loop p (Nest One) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
@@ -249,14 +249,14 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
-Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop (Nest Scalar) Float
+Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 Loop.slidingMean w x off n =
   i = Loop.range (n Nat.- w Nat.+ 1)
   j = Loop.expand (Loop.map (_ -> w) i)
   vs = Loop.read x (Loop.zipWith (s t -> off Nat.+ s Nat.+ t) (Loop.broadcast i j) j)
   Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
 
-Loop.slidingSum : Nat -> PrimitiveArray Int -> Nat -> Nat -> Loop (Nest Scalar) Int
+Loop.slidingSum : Nat -> PrimitiveArray Int -> Nat -> Nat -> Loop p (Nest One) Int
 Loop.slidingSum w x off n =
   k = Loop.range n
   enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
@@ -264,18 +264,18 @@ Loop.slidingSum w x off n =
   sums = Loop.scan +0 (Int.+) (Loop.zipWith (Int.-) enter leave)
   Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
 
-Loop.take : Nat -> Loop d a -> Loop d a
+Loop.take : Nat -> Loop p d a -> Loop p d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
 
-Loop.drop : Nat -> Loop d a -> Loop d a
+Loop.drop : Nat -> Loop p d a -> Loop p d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
-Loop.takeOccupied : Nat -> Loop d a -> Loop d a
+Loop.takeOccupied : Nat -> Loop p d a -> Loop p d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
 
-Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill : a -> Loop p d a -> Loop p d a
 Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 matMul : (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat)
@@ -284,18 +284,18 @@ matMul = cases
     use Nat + *
     (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
 
-fibsByMatrix : Nat -> Loop (Nest Scalar) Nat
+fibsByMatrix : Nat -> Loop p (Nest One) Nat
 fibsByMatrix n =
   ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
   Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
 
-fibs : Nat -> Loop (Nest Scalar) Nat
+fibs : Nat -> Loop p (Nest One) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 
-Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop p d a -> Loop p (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
-Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+Loop.minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
 Loop.minIndex l =
   pick = cases
     None, b -> b
@@ -310,7 +310,7 @@ fromFloats xs = Loop.fromArray (floatsI xs) 0 (List.size xs)
 
 -- A root loop of any values: the elements of a list, by index. (An array holds only the
 -- four primitives.)
-fromValues : [a] -> Loop (Nest Scalar) a
+fromValues : [a] -> Loop p (Nest One) a
 fromValues xs =
   at i = match List.at i xs with
     Some x -> x
@@ -648,7 +648,7 @@ sumLayout es =
     Right f -> f
   (PrimitiveArray.Bits.fromList (List.map isLeft es), natsI (List.map nat es), floatsI (List.map float es))
 
-sumBranches : [Either Nat Float] -> Loop (Nest Scalar) Float
+sumBranches : [Either Nat Float] -> Loop p (Nest One) Float
 sumBranches es = match sumLayout es with
   (tags, ns, fs) ->
     i = Loop.range (List.size es)
@@ -1127,7 +1127,7 @@ capture values.
 
 ``` unison :hide
 -- a loop of a root space, and the model of its slots
-type P = P (Loop (Nest Scalar) Nat) [Optional Nat]
+type P = P (Loop () (Nest One) Nat) [Optional Nat]
 
 List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
 List.zipWith f xs ys =
@@ -2620,7 +2620,7 @@ each parent, its segment (a list of slots) or nothing for a parent gap.
 
 ``` unison :hide
 -- a loop of a child space, and the model of its slots: a segment per parent, or None
-type C = C (Loop (Nest (Nest Scalar)) Nat) [Optional [Optional Nat]]
+type C = C (Loop () (Nest (Nest One)) Nat) [Optional [Optional Nat]]
 
 segMap : ([Optional Nat] -> [Optional Nat]) -> [Optional [Optional Nat]] -> [Optional [Optional Nat]]
 segMap f = List.map (Optional.map f)
@@ -3550,7 +3550,7 @@ natMin : Nat -> Nat -> Nat
 natMin a b = if Nat.lt b a then b else a
 
 -- a scatter by f into a copy of the list, and the same by a fold over the pairs
-scatterAgree : (a -> b -> a) -> [a] -> MutablePrimitiveArray g a -> [Nat] -> Loop (Nest Scalar) b -> [b] ->{g, Exception} Boolean
+scatterAgree : (a -> b -> a) -> [a] -> MutablePrimitiveArray g a -> [Nat] -> Loop () (Nest One) b -> [b] ->{g, Exception} Boolean
 scatterAgree f init dst idx vals vs =
   Loop.Sink.run (Loop.Sink.scatterWith f dst (Loop.fromArray (natsI idx) 0 (List.size idx)) vals)
   model = List.foldLeft (acc p -> match p with (j, v) -> List.map (q -> match q with (k, old) -> if Nat.eq k j then (k, f old v) else (k, old)) acc) (List.map (k -> (k, List.at! k init)) (List.range 0 (List.size init))) (List.map (k -> (List.at! k idx, List.at! k vs)) (List.range 0 (List.size idx)))
@@ -3590,7 +3590,7 @@ scatterAgree f init dst idx vals vs =
                    -> [a]
                    -> MutablePrimitiveArray g a
                    -> [Nat]
-                   -> Loop (Nest Scalar) b
+                   -> Loop () (Nest One) b
                    -> [b]
                    ->{g, Exception} Boolean
 
@@ -3887,10 +3887,10 @@ models on lists, at lengths to 40, over a whole array and within rows of several
 with the end at the first slot, in the middle and never.
 
 ``` unison
-Loop.takeWhile : (a -> Boolean) -> Loop d a -> Loop d a
+Loop.takeWhile : (a -> Boolean) -> Loop p d a -> Loop p d a
 Loop.takeWhile p l = Loop.filter p (Loop.takeThrough (x -> Boolean.not (p x)) l)
 
-Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b
+Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
 Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
 
 throughModel : (a -> Boolean) -> [a] -> [a]
@@ -3943,9 +3943,11 @@ cutsAgree n =
   + Loop.foldUntil : b
                      -> (b ->{g2} Boolean)
                      -> (b ->{g1} a ->{g} b)
-                     -> Loop (Nest d) a
-                     -> Loop d b
-  + Loop.takeWhile : (a ->{g} Boolean) -> Loop d a -> Loop d a
+                     -> Loop p (Nest d) a
+                     -> Loop p d b
+  + Loop.takeWhile : (a ->{g} Boolean)
+                     -> Loop p d a
+                     -> Loop p d a
   + throughModel   : (a ->{g} Boolean) -> [a] ->{g} [a]
   + whileModel     : (a ->{g} Boolean) -> [a] ->{g} [a]
 
@@ -3975,7 +3977,7 @@ values that are numbers and text; then a search of an array from its start, whic
 nothing after what it finds; then two cuts in one loop.
 
 ``` unison
-Loop.unfold : s -> (s -> Optional (a, s)) -> Loop (Nest Scalar) a
+Loop.unfold : s -> (s -> Optional (a, s)) -> Loop p (Nest One) a
 Loop.unfold s0 step =
   next = cases
     (_, Some s), _ -> match step s with
@@ -4039,7 +4041,7 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
   + firstAt      : PrimitiveArray Nat -> Nat ->{Exception} Nat
   + Loop.unfold  : s
                    -> (s ->{g} Optional (a, s))
-                   -> Loop (Nest Scalar) a
+                   -> Loop p (Nest One) a
   + unfoldModel  : s -> (s ->{g} Optional (a, s)) ->{g} [a]
   + unfoldsAgree : Nat -> Boolean
 
@@ -4203,7 +4205,7 @@ broadcasts combine any two nodes of a depth, so their spaces often differ, and e
 ``` unison :hide
 -- a node, both ways
 -- (the reference's loops are pure, and have depth types of their own)
-type Both d e = Both (builtin.Loop d Nat) (ref.Loop e Nat)
+type Both d e = Both (builtin.Loop () d Nat) (ref.Loop () e Nat)
 
 bMap : (Nat -> Nat) -> Both d e -> Both d e
 bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
@@ -4256,7 +4258,7 @@ bGather : Nat -> PrimitiveArray Nat -> ImmutableArray Nat -> Both d e -> Both d 
 bGather k arr rarr b = match bMap (i -> Nat.mod i k) b with
   Both l r -> Both (builtin.Loop.read arr l) (ref.Loop.read rarr r)
 
-bSpread : Both builtin.Loop.Scalar ref.Scalar -> Both d e -> Both d e
+bSpread : Both builtin.Loop.One ref.One -> Both d e -> Both d e
 bSpread v t = match (v, t) with
   (Both a r, Both b s) -> Both (builtin.Loop.spread a b) (ref.Loop.spread r s)
 
@@ -4291,7 +4293,7 @@ shape = cases Both _ r -> ref.Loop.shape r
 
 
 -- the last root node's and child node's results both ways, each into arrays of its own
-sameResults : Nat -> Both (builtin.Loop.Nest builtin.Loop.Scalar) (ref.Nest ref.Scalar) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.Scalar)) (ref.Nest (ref.Nest ref.Scalar)) ->{Scope s, Exception} Boolean
+sameResults : Nat -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) (ref.Nest (ref.Nest ref.One)) ->{Scope s, Exception} Boolean
 sameResults k root child = match (root, child) with
   (Both l r, Both m s) ->
     size x = List.size (ref.toSlots x)
@@ -4485,11 +4487,135 @@ endlessAgree k = (try do
   + endlessAgree : Nat -> Boolean
   + unfoldOf     : s0
                    -> (s0 ->{g} Optional (a, s0))
-                   -> builtin.Loop (Loop.Nest Loop.Scalar) a
+                   -> builtin.Loop p (Loop.Nest Loop.One) a
 
   Run `update` to apply these changes to your codebase.
 
     43 | > List.foldLeft (bad k -> if endlessAgree k then bad else bad :+ k) [] [0, 1, 2, 7, 8, 9, 15, 16, 17, 33]
+           ⧩
+           []
+```
+
+## Levels made and joined
+
+`Loop.flatMap`, `Loop.flatten` and `Loop.parents`, each built by the runtime and by the
+reference, over roots of several lengths with gaps in different places. The function given
+to `flatMap` is written twice, once for each: the runtime applies it once, to a loop that
+stands for every slot's value, and the reference applies it to each slot's value.
+
+``` unison
+use Nat + *
+
+-- a root of n slots, with gaps where k says
+bGappy : Nat -> Nat -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
+bGappy n k =
+  bFilter (x -> Nat.neq (Nat.mod (x * 7 + k) 3) 0)
+    (Both (builtin.Loop.expand (builtin.Loop.scalar n)) (ref.Loop.expand (ref.Loop.scalar n)))
+
+-- under each slot, a range as long as its value (at most 4)
+bRanges : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bRanges = cases
+  Both l r ->
+    Both
+      (builtin.Loop.flatMap (x -> builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 5) x)) l)
+      (ref.Loop.flatMap (x -> ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 5) x)) r)
+
+-- under each slot, a root from outside (with a gap of its own)
+bUnder : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bUnder = cases
+  Both l r ->
+    v = builtin.Loop.filter (x -> Nat.neq x 10) (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.scalar 3)))
+    w = ref.Loop.filter (x -> Nat.neq x 10) (ref.Loop.map (x -> x * 10) (ref.Loop.expand (ref.Loop.scalar 3)))
+    Both (builtin.Loop.flatMap (_ -> builtin.Loop.var v) l) (ref.Loop.flatMap (_ -> ref.Loop.var w) r)
+
+-- that root along every segment there is
+bAcross : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bAcross c = match (bUnder (bParents c), c) with
+  (Both l r, Both m s) -> Both (builtin.Loop.zipWith (x _ -> x) l m) (ref.Loop.zipWith (x _ -> x) r s)
+
+-- two levels from one function, the inner one reading the outer slot's value
+bPairs : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bPairs = cases
+  Both l r ->
+    one = builtin.Loop.expand (builtin.Loop.scalar 1)
+    uno = ref.Loop.expand (ref.Loop.scalar 1)
+    Both
+      (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.spread (builtin.Loop.zipWith (a b -> a * 10 + b) x y) one) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 4) x)))) l)
+      (ref.Loop.flatMap (x -> ref.Loop.flatten (ref.Loop.flatMap (y -> ref.Loop.spread (ref.Loop.zipWith (a b -> a * 10 + b) x y) uno) (ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 4) x)))) r)
+
+-- a function whose loop reads a total of its own
+bTotals : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bTotals = cases
+  Both l r ->
+    Both
+      (builtin.Loop.flatMap (x -> builtin.Loop.spread (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 5) x))) (builtin.Loop.expand (builtin.Loop.scalar 2))) l)
+      (ref.Loop.flatMap (x -> ref.Loop.spread (ref.Loop.reduce 0 (Nat.+) (ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 5) x))) (ref.Loop.expand (ref.Loop.scalar 2))) r)
+
+bFlatten : Both (builtin.Loop.Nest (builtin.Loop.Nest d)) (ref.Nest (ref.Nest e)) -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bFlatten = cases Both l r -> Both (builtin.Loop.flatten l) (ref.Loop.flatten r)
+
+bParents : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
+bParents = cases Both l r -> Both (builtin.Loop.map (_ -> 1) (builtin.Loop.parents l)) (ref.Loop.map (_ -> 1) (ref.Loop.parents r))
+
+-- the names of what differs, for a root of n slots with gaps by k
+levelsAgree : Nat -> Nat -> [Text]
+levelsAgree n k =
+  root = bGappy n k
+  rows = bRanges root
+  deep = bRanges (bFilter (x -> Nat.neq x 2) rows)
+  cases' =
+    [ ("ranges", sameSlots rows),
+      ("under", sameSlots (bUnder root)),
+      ("across", sameSlots (bAcross rows)),
+      ("pairs", sameSlots (bPairs root)),
+      ("totals", sameSlots (bTotals root)),
+      ("three levels", sameSlots deep),
+      ("flatten", sameSlots (bFlatten rows)),
+      ("flatten, filtered", sameSlots (bFlatten (bFilter (x -> Nat.neq x 1) rows))),
+      ("flatten of three levels", sameSlots (bFlatten deep)),
+      ("flatten twice", sameSlots (bFlatten (bFlatten deep))),
+      ("index of a flatten", sameSlots (bIndex (bFlatten rows))),
+      ("scan of a flatten", sameSlots (bScan (bFlatten rows))),
+      ("scanLeft of a flatten", sameSlots (bScanLeft mix (bFlatten rows))),
+      ("takeThrough of a flatten", sameSlots (bThrough (x -> Nat.eq x 2) (bFlatten rows))),
+      ("reduce of a flatten", sameSlots (bReduce (bFlatten rows))),
+      ("fold of a flatten", sameSlots (bFold mix (bFlatten rows))),
+      ("zip of a flatten with a root", sameSlots (bZip (Nat.+) (bFlatten rows) (bGappy 6 1))),
+      ("zip of two flattens", sameSlots (bZip (Nat.+) (bFlatten rows) (bFlatten (bPairs root)))),
+      ("parents", sameSlots (bParents rows)),
+      ("parents of three levels", sameSlots (bParents deep)),
+      ("reduce of a flatMap", sameSlots (bReduce rows)),
+      ("fold of a flatMap", sameSlots (bFold mix (bPairs root))),
+      ("flatMap of a scalar", sameSlots (bRanges (bSum root)))
+    ]
+  List.foldLeft (bad c -> match c with (name, ok) -> if ok then bad else bad :+ name) [] cases'
+
+> List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + bAcross     : Both (Loop.Nest d) (ref.Nest e)
+                  -> Both (Loop.Nest d) (ref.Nest e)
+  + bFlatten    : Both
+                    (Loop.Nest (Loop.Nest d))
+                    (ref.Nest (ref.Nest e))
+                  -> Both (Loop.Nest d) (ref.Nest e)
+  + bGappy      : Nat
+                  -> Nat
+                  -> Both
+                    (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bPairs      : Both d e -> Both (Loop.Nest d) (ref.Nest e)
+  + bParents    : Both (Loop.Nest d) (ref.Nest e) -> Both d e
+  + bRanges     : Both d e -> Both (Loop.Nest d) (ref.Nest e)
+  + bTotals     : Both d e -> Both (Loop.Nest d) (ref.Nest e)
+  + bUnder      : Both d e -> Both (Loop.Nest d) (ref.Nest e)
+  + levelsAgree : Nat -> Nat -> [Text]
+
+  Run `update` to apply these changes to your codebase.
+
+    87 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
            ⧩
            []
 ```

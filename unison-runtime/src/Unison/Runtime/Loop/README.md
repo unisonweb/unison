@@ -20,23 +20,25 @@ In the rest of this document:
 
 ## The model
 
-A `Loop d a` denotes a multidimensional array whose values are of type `Optional a`. We call each value a "slot"; a `None` slot is called a "gap".
+A `Loop p d a` denotes a multidimensional array whose values are of type `Optional a`. We call each value a "slot"; a `None` slot is called a "gap".
 
 The type `d` indicates the dimensionality (or "depth") of the array:
 
-  - A `Loop Scalar a` represents a single `Optional a`.
-  - A `Loop (Nest Scalar) a` represents a `Nat -> Optional a`.
-  - A `Loop (Nest (Nest Scalar)) a` represents a `(Nat, Nat) -> Optional a`.
+  - A `Loop p One a` represents a single `Optional a`.
+  - A `Loop p (Nest One) a` represents a `Nat -> Optional a`.
+  - A `Loop p (Nest (Nest One)) a` represents a `(Nat, Nat) -> Optional a`.
   - etc
 
-`Nest` and `Scalar` are just marker types with no constructors. Operations in the API use the dimensionality parameter to prevent combinations that don't make sense, like zipping two `Loop` values with different dimensionality.
+`Nest` and `One` are just marker types with no constructors. Operations in the API use the dimensionality parameter to prevent combinations that don't make sense, like zipping two `Loop` values with different dimensionality.
+
+The type `p` is another marker, which says nothing about the array. The operations keep it, whatever it is, and the functions that run a loop want it to be `()`. Its one use is under [`flatMap`](#flatmap), whose function works on loops with the marker `Var`, which cannot be run. Until then, read `Loop p d a` as "a loop of depth `d`".
 
 Here's the very simple reference implementation, a tree whose depth matches the dimensionality of the array. Each level of the tree is called a "segment":
 
 ``` unison :hide
-type Loop d a where
-  Scalar : Optional a -> Loop d a
-  Nest   : Loop d (Seg a) -> Loop (Nest d) a
+type Loop p d a where
+  One  : Optional a -> Loop p d a
+  Nest : Loop p d (Seg a) -> Loop p (Nest d) a
 
 type Seg a = 
   Seg { sizeIfBounded : Optional Nat,
@@ -78,7 +80,7 @@ scratch/main> run example
 Here's another example, the dot product of two `Float` arrays:
 
 ``` unison
-dot : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float -> Loop Scalar Float
+dot : Loop p (Nest One) Float -> Loop p (Nest One) Float -> Loop p One Float
 dot x y =
   Loop.zipExactWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
 
@@ -89,9 +91,9 @@ dot x y =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + dot : Loop (Nest Scalar) Float
-          -> Loop (Nest Scalar) Float
-          -> Loop Scalar Float
+  + dot : Loop p (Nest One) Float
+          -> Loop p (Nest One) Float
+          -> Loop p One Float
 
   Run `update` to apply these changes to your codebase.
 
@@ -115,7 +117,7 @@ Over two arrays of ten million elements this `dot` definition runs at 7.7 billio
 A loop can have more than one level. This multiplies a matrix by a vector. The matrix is a loop of two levels, with a segment for each row. It is a dot product per row:
 
 ``` unison
-matrixTimes : Loop (Nest (Nest Scalar)) Float -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+matrixTimes : Loop p (Nest (Nest One)) Float -> PrimitiveArray Float -> Loop p (Nest One) Float
 matrixTimes m v =
   Loop.zipWith (Float.*) m (Loop.read v (Loop.index m))
     |> Loop.reduce 0.0 (Float.+)
@@ -126,9 +128,9 @@ matrixTimes m v =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + matrixTimes : Loop (Nest (Nest Scalar)) Float
+  + matrixTimes : Loop p (Nest (Nest One)) Float
                   -> PrimitiveArray Float
-                  -> Loop (Nest Scalar) Float
+                  -> Loop p (Nest One) Float
 
   Run `update` to apply these changes to your codebase.
 
@@ -158,57 +160,57 @@ Here's the full set of builtins for constructing and transforming `Loop` values.
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.scalar`](#scalar-and-expand) | `a -> Loop Scalar a` | A single scalar. |
-| [`Loop.expand`](#scalar-and-expand) | `Loop d Nat -> Loop (Nest d) Nat` | Increase dimensionality by 1. Each slot under `n` becomes a segment with the range `0` to `n - 1`. |
-| [`Loop.nats`](#nats) | `Loop (Nest Scalar) Nat` | `0, 1, 2, ...`: infinite loop of the natural numbers. |
-| [`Loop.read`](#read) | `PrimitiveArray a -> Loop d Nat -> Loop d a` | The array's element at each index. An index out of bounds raises. |
-| [`Loop.spread`](#broadcast-and-spread) | `Loop Scalar a -> Loop d b -> Loop d a` | Gives every slot of the second loop's space the scalar's value. |
+| [`Loop.scalar`](#scalar-and-expand) | `a -> Loop p One a` | A single scalar. |
+| [`Loop.expand`](#scalar-and-expand) | `Loop p d Nat -> Loop p (Nest d) Nat` | Increase dimensionality by 1. Each slot under `n` becomes a segment with the range `0` to `n - 1`. |
+| [`Loop.nats`](#nats) | `Loop p (Nest One) Nat` | `0, 1, 2, ...`: infinite loop of the natural numbers. |
+| [`Loop.read`](#read) | `PrimitiveArray a -> Loop p d Nat -> Loop p d a` | The array's element at each index. An index out of bounds raises. |
+| [`Loop.spread`](#broadcast-and-spread) | `Loop p One a -> Loop p d b -> Loop p d a` | Gives every slot of the second loop's space the scalar's value. |
 
 **Transforming a loop**
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.map`](#map) | `(a -> b) -> Loop d a -> Loop d b` | Applies the function to each value. Gaps stay gaps. |
-| [`Loop.filter`](#filter) | `(a -> Boolean) -> Loop d a -> Loop d a` | Turns each value that fails the test into a gap. Slots keep their indices. |
-| [`Loop.somes`](#somes) | `Loop d (Optional a) -> Loop d a` | `Some x` becomes `x`, and `None` becomes a gap. |
-| [`Loop.takeThrough`](#takethrough) | `(a -> Boolean) -> Loop d a -> Loop d a` | Keeps each segment up to and including its first value that passes the test. |
-| [`Loop.scan`](#scan) | `a -> (a -> a -> a) -> Loop d a -> Loop d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
-| [`Loop.scanLeft`](#scanleft) | `b -> (b -> a -> b) -> Loop d a -> Loop d b` | The running left fold of each segment, with any function. Slower than `scan`. |
-| [`Loop.zipWith`](#zipwith) | `(a -> b -> c) -> Loop d a -> Loop d b -> Loop d c` | Combines two loops slot by slot. Segments of different lengths give the shorter. |
-| [`Loop.alignWith`](#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop d a -> Loop d b -> Loop d c` | Combines two loops slot by slot, keeping slots that only one side has. Segments of different lengths give the longer. |
-| [`Loop.zipExactWith`](#zipexactwith) | `(a -> b -> c) -> Loop d a -> Loop d b -> Loop d c` | Like `zipWith`, but segments of different lengths give a gap in the parent slot. |
-| [`Loop.index`](#index) | `Loop d a -> Loop d Nat` | Each slot's index in its segment, at gaps too. |
-| [`Loop.searchSorted`](#searchsorted) | `PrimitiveArray a -> Loop d a -> Loop d Nat` | For each value, how many elements of the sorted array are less than it. |
+| [`Loop.map`](#map) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
+| [`Loop.filter`](#filter) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. Slots keep their indices. |
+| [`Loop.somes`](#somes) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
+| [`Loop.takeThrough`](#takethrough) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each segment up to and including its first value that passes the test. |
+| [`Loop.scan`](#scan) | `a -> (a -> a -> a) -> Loop p d a -> Loop p d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
+| [`Loop.scanLeft`](#scanleft) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
+| [`Loop.zipWith`](#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. Segments of different lengths give the shorter. |
+| [`Loop.alignWith`](#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that only one side has. Segments of different lengths give the longer. |
+| [`Loop.zipExactWith`](#zipexactwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Like `zipWith`, but segments of different lengths give a gap in the parent slot. |
+| [`Loop.index`](#index) | `Loop p d a -> Loop p d Nat` | Each slot's index in its segment, at gaps too. |
+| [`Loop.searchSorted`](#searchsorted) | `PrimitiveArray a -> Loop p d a -> Loop p d Nat` | For each value, how many elements of the sorted array are less than it. |
 
 **Reducing a level**
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.reduce`](#reduce) | `a -> (a -> a -> a) -> Loop (Nest d) a -> Loop d a` | Combines each segment into its parent's slot. The function must be associative and commutative, with the first argument its identity. |
-| [`Loop.fold`](#fold) | `b -> (b -> a -> b) -> Loop (Nest d) a -> Loop d b` | Folds each segment from the left into its parent's slot, with any function. Slower than `reduce`. |
+| [`Loop.reduce`](#reduce) | `a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a` | Combines each segment into its parent's slot. The function must be associative and commutative, with the first argument its identity. |
+| [`Loop.fold`](#fold) | `b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b` | Folds each segment from the left into its parent's slot, with any function. Slower than `reduce`. |
 
 **Everything else**
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.broadcast`](#broadcast-and-spread) | `Loop d a -> Loop (Nest d) b -> Loop (Nest d) a` | Gives each slot of the second loop's space its parent's value from the first. |
-| [`Loop.collectBoxed`](#results-and-sinks) | `Loop d a -> Loop Scalar (ImmutableArray a)` | A new boxed array of the loop's values, for elements of any type. |
-| [`Loop.runOptional`](#results-and-sinks) | `Loop Scalar r ->{Exception} Optional r` | Runs the loop. Gives the scalar's value, or `None` if its slot is a gap. |
+| [`Loop.broadcast`](#broadcast-and-spread) | `Loop p d a -> Loop p (Nest d) b -> Loop p (Nest d) a` | Gives each slot of the second loop's space its parent's value from the first. |
+| [`Loop.collectBoxed`](#results-and-sinks) | `Loop p d a -> Loop p One (ImmutableArray a)` | A new boxed array of the loop's values, for elements of any type. |
+| [`Loop.runOptional`](#results-and-sinks) | `Loop () One r ->{Exception} Optional r` | Runs the loop. Gives the scalar's value, or `None` if its slot is a gap. |
 
 You can consume a `Loop` using a `Sink`. Here are the functions:
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.Sink.into`](#sinks) | `MutablePrimitiveArray g a -> Nat -> Loop d a -> Sink g Nat` | Writes slot `i` to the array at the offset plus `i`, leaving the element alone at a gap. Its result is the number of slots. |
-| [`Loop.Sink.collect`](#sinks) | `(Nat ->{g} MutablePrimitiveArray g a) -> Loop d a -> Sink g (MutablePrimitiveArray g a)` | Makes a new array, with the given function, of the loop's values in order. |
-| [`Loop.Sink.scatterWith`](#sinks) | `(a -> b -> a) -> MutablePrimitiveArray g a -> Loop d Nat -> Loop d b -> Sink g ()` | For each index `i` and value `v`, sets `dst[i]` to `f dst[i] v`. |
-| [`Loop.Sink.valueOptional`](#sinks) | `Loop Scalar r -> Sink g (Optional r)` | Writes nothing. Its result is the scalar's value, or `None`. |
+| [`Loop.Sink.into`](#sinks) | `MutablePrimitiveArray g a -> Nat -> Loop () d a -> Sink g Nat` | Writes slot `i` to the array at the offset plus `i`, leaving the element alone at a gap. Its result is the number of slots. |
+| [`Loop.Sink.collect`](#sinks) | `(Nat ->{g} MutablePrimitiveArray g a) -> Loop () d a -> Sink g (MutablePrimitiveArray g a)` | Makes a new array, with the given function, of the loop's values in order. |
+| [`Loop.Sink.scatterWith`](#sinks) | `(a -> b -> a) -> MutablePrimitiveArray g a -> Loop () d Nat -> Loop () d b -> Sink g ()` | For each index `i` and value `v`, sets `dst[i]` to `f dst[i] v`. |
+| [`Loop.Sink.valueOptional`](#sinks) | `Loop () One r -> Sink g (Optional r)` | Writes nothing. Its result is the scalar's value, or `None`. |
 | [`Loop.Sink.pure`](#sinks) | `r -> Sink g r` | Writes nothing. Its result is the given value. |
 | [`Loop.Sink.map`](#sinks) | `(a ->{Exception} b) -> Sink g a -> Sink g b` | Applies a function to a sink's result. |
 | [`Loop.Sink.map2`](#sinks) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](#sinks) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
 
-The types are `Loop d a`, the markers `Loop.Nest` and `Loop.Scalar`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
+The types are `Loop p d a`, the markers `Loop.Nest` and `Loop.One`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 
 ### Helpers for the examples
 
@@ -258,13 +260,13 @@ down: under each slot holding a length `n` it puts a segment of `n` slots, holdi
 scratch/main> view reference.Loop.scalar reference.Loop.expand
 
   reference.Loop.expand :
-    reference.Loop d Nat
-    -> reference.Loop (reference.Nest d) Nat
+    reference.Loop p d Nat
+    -> reference.Loop p (reference.Nest d) Nat
   reference.Loop.expand l =
     Nest (mapSlots (Optional.map rangeSeg) l)
 
-  reference.Loop.scalar : a -> reference.Loop reference.Scalar a
-  reference.Loop.scalar x = Scalar (Some x)
+  reference.Loop.scalar : a -> reference.Loop p reference.One a
+  reference.Loop.scalar x = One (Some x)
 ```
 
 ``` unison
@@ -295,7 +297,9 @@ load.
 scratch/main> view reference.Loop.read
 
   reference.Loop.read :
-    data.Array a -> reference.Loop d Nat -> reference.Loop d a
+    data.Array a
+    -> reference.Loop p d Nat
+    -> reference.Loop p d a
   reference.Loop.read xs =
     mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 ```
@@ -342,8 +346,8 @@ scratch/main> view reference.Loop.searchSortedBy
   reference.Loop.searchSortedBy :
     (a -> a -> Boolean)
     -> data.Array a
-    -> reference.Loop d a
-    -> reference.Loop d Nat
+    -> reference.Loop p d a
+    -> reference.Loop p d Nat
   reference.Loop.searchSortedBy before sorted =
     place q =
       use Nat + /
@@ -387,7 +391,7 @@ every segment, gaps included, so it is also how a gap is given a value.
 scratch/main> view reference.Loop.index
 
   reference.Loop.index :
-    reference.Loop d a -> reference.Loop d Nat
+    reference.Loop p d a -> reference.Loop p d Nat
   reference.Loop.index = 
     mapSegments cases
       Seg (Some n) _ _ -> sized n (i -> Some i)
@@ -428,9 +432,9 @@ reduced, expanded, numbered with `Loop.index` and written with `Loop.Sink.into`.
 scratch/main> view reference.Loop.nats
 
   reference.Loop.nats :
-    reference.Loop (reference.Nest reference.Scalar) Nat
+    reference.Loop p (reference.Nest reference.One) Nat
   reference.Loop.nats =
-    Nest (Scalar (Some (Seg None (_ -> false) (i -> Some i))))
+    Nest (One (Some (Seg None (_ -> false) (i -> Some i))))
 ```
 
 ``` unison
@@ -465,7 +469,7 @@ for slot.
 scratch/main> view reference.Loop.map
 
   reference.Loop.map :
-    (a -> b) -> reference.Loop d a -> reference.Loop d b
+    (a -> b) -> reference.Loop p d a -> reference.Loop p d b
   reference.Loop.map f = mapSlots (Optional.map f)
 ```
 
@@ -497,7 +501,9 @@ them, and `collect` packs the values that remain.
 scratch/main> view reference.Loop.filter
 
   reference.Loop.filter :
-    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
+    (a -> Boolean)
+    -> reference.Loop p d a
+    -> reference.Loop p d a
   reference.Loop.filter keep = mapSlots (Optional.filter keep)
 ```
 
@@ -514,7 +520,7 @@ evens = Loop.filter (x -> Nat.mod x 2 == 0) (Loop.range 0 6)
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + evens : Loop (Nest Scalar) Nat
+  + evens : Loop p (Nest One) Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -543,7 +549,7 @@ filter in one function.
 scratch/main> view reference.Loop.somes
 
   reference.Loop.somes :
-    reference.Loop d (Optional a) -> reference.Loop d a
+    reference.Loop p d (Optional a) -> reference.Loop p d a
   reference.Loop.somes = mapSlots Optional.flatten
 ```
 
@@ -579,7 +585,9 @@ This pipeline, summed, runs at 760 million elements per second.
 scratch/main> view reference.Loop.takeThrough
 
   reference.Loop.takeThrough :
-    (a -> Boolean) -> reference.Loop d a -> reference.Loop d a
+    (a -> Boolean)
+    -> reference.Loop p d a
+    -> reference.Loop p d a
   reference.Loop.takeThrough p =
     cutSeg : Seg a -> Seg a
     cutSeg = cases
@@ -646,8 +654,8 @@ scratch/main> view reference.Loop.scan
   reference.Loop.scan :
     a
     -> (a -> a -> a)
-    -> reference.Loop d a
-    -> reference.Loop d a
+    -> reference.Loop p d a
+    -> reference.Loop p d a
   reference.Loop.scan z f =
     use reference List.map
     scanSeg : Seg a -> Seg a
@@ -713,8 +721,8 @@ scratch/main> view reference.Loop.scanLeft
   reference.Loop.scanLeft :
     b
     -> (b -> a -> b)
-    -> reference.Loop d a
-    -> reference.Loop d b
+    -> reference.Loop p d a
+    -> reference.Loop p d b
   reference.Loop.scanLeft z f =
     scanSeg : Seg a -> Seg b
     scanSeg = cases
@@ -751,7 +759,7 @@ fibs n = Loop.map (cases (a, _) -> a) (Loop.scanLeft (0, 1) (cases (a, b), _ -> 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + fibs : Nat -> Loop (Nest Scalar) Nat
+  + fibs : Nat -> Loop p (Nest One) Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -785,12 +793,12 @@ scratch/main> view reference.Loop.zipWith reference.Loop.zipSlots reference.Seg.
 
   reference.Loop.zipSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.zipSlots f m n =
     match m with
-      Scalar o -> Scalar (f o (scalarSlot n))
+      One o -> One (f o (scalarSlot n))
       Nest p ->
         Nest
           (reference.Loop.zipSlots
@@ -798,9 +806,9 @@ scratch/main> view reference.Loop.zipWith reference.Loop.zipSlots reference.Seg.
 
   reference.Loop.zipWith :
     (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.zipWith f = zipSlots (Optional.map2 f)
 
   reference.Seg.zipWith :
@@ -833,8 +841,8 @@ right = Loop.expand (Loop.fromArray (PrimitiveArray.Nats.fromList [2, 2, 3]))
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + left  : Loop (Nest (Nest Scalar)) Nat
-  + right : Loop (Nest (Nest Scalar)) Nat
+  + left  : Loop p (Nest (Nest One)) Nat
+  + right : Loop p (Nest (Nest One)) Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -879,12 +887,12 @@ scratch/main> view reference.Loop.alignWith reference.Loop.alignSlots reference.
 
   reference.Loop.alignSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.alignSlots f m n = match m with
-    Scalar o -> Scalar (f o (scalarSlot n))
-    Nest p   ->
+    One o  -> One (f o (scalarSlot n))
+    Nest p ->
       use Seg map
       segs = cases
         Some s, Some t -> Some (Seg.alignWith f s t)
@@ -897,9 +905,9 @@ scratch/main> view reference.Loop.alignWith reference.Loop.alignSlots reference.
     (a -> c)
     -> (b -> c)
     -> (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.alignWith left right both = alignSlots cases
     Some x, Some y -> Some (both x y)
     Some x, None   -> Some (left x)
@@ -954,11 +962,11 @@ operations are `alignWith`s:
 use Universal < > <= >= ==
 
 -- The first loop's value where it has one, else the second's.
-Loop.orElse : Loop d a -> Loop d a -> Loop d a
+Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
 Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
 
 -- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap.
-Loop.fill : a -> Loop d a -> Loop d a
+Loop.fill : a -> Loop p d a -> Loop p d a
 Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 xs = Loop.range 0 6
@@ -972,11 +980,11 @@ big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> x > 3) xs)
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + big         : Loop (Nest Scalar) Nat
-  + Loop.fill   : a -> Loop d a -> Loop d a
-  + Loop.orElse : Loop d a -> Loop d a -> Loop d a
-  + small       : Loop (Nest Scalar) Nat
-  + xs          : Loop (Nest Scalar) Nat
+  + big         : Loop p (Nest One) Nat
+  + Loop.fill   : a -> Loop p d a -> Loop p d a
+  + Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
+  + small       : Loop p (Nest One) Nat
+  + xs          : Loop p (Nest One) Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -1008,12 +1016,12 @@ scratch/main> view reference.Loop.zipExactWith reference.Loop.exactSlots
 
   reference.Loop.exactSlots :
     (Optional a -> Optional b -> Optional c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.exactSlots f m n =
     match m with
-      Scalar o -> Scalar (f o (scalarSlot n))
+      One o -> One (f o (scalarSlot n))
       Nest p ->
         segs s t =
           match (s, t) with
@@ -1024,9 +1032,9 @@ scratch/main> view reference.Loop.zipExactWith reference.Loop.exactSlots
 
   reference.Loop.zipExactWith :
     (a -> b -> c)
-    -> reference.Loop d a
-    -> reference.Loop d b
-    -> reference.Loop d c
+    -> reference.Loop p d a
+    -> reference.Loop p d b
+    -> reference.Loop p d c
   reference.Loop.zipExactWith f = exactSlots (Optional.map2 f)
 ```
 
@@ -1045,8 +1053,8 @@ sums = Loop.reduce 0 (+) exact
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + exact : Loop (Nest (Nest Scalar)) Nat
-  + sums  : Loop (Nest Scalar) Nat
+  + exact : Loop p (Nest (Nest One)) Nat
+  + sums  : Loop p (Nest One) Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -1103,8 +1111,8 @@ scratch/main> view reference.Loop.reduce
   reference.Loop.reduce :
     a
     -> (a -> a -> a)
-    -> reference.Loop (reference.Nest d) a
-    -> reference.Loop d a
+    -> reference.Loop p (reference.Nest d) a
+    -> reference.Loop p d a
   reference.Loop.reduce z f l =
     group seg =
       reduceList
@@ -1157,8 +1165,8 @@ scratch/main> view reference.Loop.fold
   reference.Loop.fold :
     b
     -> (b -> a -> b)
-    -> reference.Loop (reference.Nest d) a
-    -> reference.Loop d b
+    -> reference.Loop p (reference.Nest d) a
+    -> reference.Loop p d b
   reference.Loop.fold z f l =
     step acc = cases
       Some x -> f acc x
@@ -1204,18 +1212,18 @@ down to a loop of any depth.
 scratch/main> view reference.Loop.broadcast reference.Loop.spread
 
   reference.Loop.broadcast :
-    reference.Loop d a
-    -> reference.Loop (reference.Nest d) b
-    -> reference.Loop (reference.Nest d) a
+    reference.Loop p d a
+    -> reference.Loop p (reference.Nest d) b
+    -> reference.Loop p (reference.Nest d) a
   reference.Loop.broadcast a c =
     spread x =
       Optional.map (Seg.map (y -> Optional.map2 (v _ -> v) x y))
     Nest (zipSlots spread a (parent c))
 
   reference.Loop.spread :
-    reference.Loop reference.Scalar a
-    -> reference.Loop d b
-    -> reference.Loop d a
+    reference.Loop p reference.One a
+    -> reference.Loop p d b
+    -> reference.Loop p d a
   reference.Loop.spread v t =
     x = scalarSlot v
     mapSlots (y -> Optional.map2 (a _ -> a) x y) t
@@ -1238,9 +1246,9 @@ smallest = Loop.reduce 1000 (x y -> if x < y then x else y) (Loop.fromArray (Pri
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + js       : Loop (Nest (Nest Scalar)) Nat
-  + lens     : Loop (Nest Scalar) Nat
-  + smallest : Loop Scalar Nat
+  + js       : Loop p (Nest (Nest One)) Nat
+  + lens     : Loop p (Nest One) Nat
+  + smallest : Loop p One Nat
 
   Run `update` to apply these changes to your codebase.
 
@@ -1267,15 +1275,15 @@ slot each: there is no "filtered length" to know in advance.
 use Universal < > <= >= ==
 
 -- The values that pass, one level down: a segment of one under each, none under a gap.
-Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
 -- Each slot k times.
-Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
+Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
 -- A segment of len x slots under each x, holding elem x j.
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
@@ -1288,12 +1296,12 @@ Loop.expandWith len elem l =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + Loop.compact    : Loop d a -> Loop (Nest d) a
+  + Loop.compact    : Loop p d a -> Loop p (Nest d) a
   + Loop.expandWith : (a ->{g2} Nat)
                       -> (a ->{g1} Nat ->{g} b)
-                      -> Loop d a
-                      -> Loop (Nest d) b
-  + Loop.replicate  : Nat -> Loop d a -> Loop (Nest d) a
+                      -> Loop p d a
+                      -> Loop p (Nest d) b
+  + Loop.replicate  : Nat -> Loop p d a -> Loop p (Nest d) a
 
   Run `update` to apply these changes to your codebase.
 
@@ -1328,13 +1336,13 @@ division by zero), or an endless loop read whole.
 scratch/main> view reference.Loop.runOptional reference.Loop.collectBoxed
 
   reference.Loop.collectBoxed :
-    reference.Loop d a
-    -> reference.Loop reference.Scalar (data.Array a)
+    reference.Loop p d a
+    -> reference.Loop p reference.One (data.Array a)
   reference.Loop.collectBoxed l =
-    Scalar (Some (Array.fromList (List.somes (slots l))))
+    One (Some (Array.fromList (List.somes (slots l))))
 
   reference.Loop.runOptional :
-    reference.Loop reference.Scalar r -> Optional r
+    reference.Loop () reference.One r -> Optional r
   reference.Loop.runOptional l = scalarSlot l
 ```
 
@@ -1373,7 +1381,7 @@ scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect referenc
 
   reference.Loop.Sink.collect :
     (Nat ->{g} mutable.Array g a)
-    -> reference.Loop d a
+    -> reference.Loop () d a
     -> reference.Loop.Sink g (mutable.Array g a)
   reference.Loop.Sink.collect new l = Sink do
     xs = List.somes (slots l)
@@ -1389,7 +1397,7 @@ scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect referenc
   reference.Loop.Sink.into :
     mutable.Array g a
     -> Nat
-    -> reference.Loop d a
+    -> reference.Loop () d a
     -> reference.Loop.Sink g Nat
   reference.Loop.Sink.into dst off l = Sink do
     use Nat +
@@ -1407,8 +1415,8 @@ scratch/main> view reference.Loop.Sink.into reference.Loop.Sink.collect referenc
   reference.Loop.Sink.scatterWith :
     (a -> b -> a)
     -> mutable.Array g a
-    -> reference.Loop d Nat
-    -> reference.Loop d b
+    -> reference.Loop () d Nat
+    -> reference.Loop () d b
     -> reference.Loop.Sink g ()
   reference.Loop.Sink.scatterWith f dst idx vals = 
     Sink do
@@ -1432,7 +1440,7 @@ pack the values that pass a filter into an existing array, write a `compact` of 
 use Universal < > <= >= ==
 
 -- A sink's value, raising if it is a gap.
-Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+Loop.Sink.value : Loop () One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r
@@ -1440,7 +1448,7 @@ Loop.Sink.value l =
   Loop.Sink.map present (Loop.Sink.valueOptional l)
 
 -- A new immutable array of a loop's values.
-collectNats : Loop d Nat -> PrimitiveArray Nat
+collectNats : Loop () d Nat -> PrimitiveArray Nat
 collectNats l = Scope.run do
   noFail do MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new l))
 
@@ -1471,8 +1479,8 @@ collectNats l = Scope.run do
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + collectNats     : Loop d Nat -> PrimitiveArray Nat
-  + Loop.Sink.value : Loop Scalar r -> Loop.Sink g r
+  + collectNats     : Loop () d Nat -> PrimitiveArray Nat
+  + Loop.Sink.value : Loop () One r -> Loop.Sink g r
 
   Run `update` to apply these changes to your codebase.
 
@@ -1543,11 +1551,11 @@ nest.
 use Universal < > <= >= ==
 
 -- The mean of each segment: two reductions of one pass.
-mean : Loop (Nest d) Float -> Loop d Float
+mean : Loop p (Nest d) Float -> Loop p d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
 -- The mean of each window of w consecutive elements: a segment of w taps under each start.
-slidingMean : Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+slidingMean : Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 slidingMean w x =
   i = Loop.range 0 (Nat.drop (PrimitiveArray.size x + 1) w)
   j = Loop.expand (Loop.map (_ -> w) i)
@@ -1555,7 +1563,7 @@ slidingMean w x =
 
 -- A sparse matrix times a vector, the matrix in compressed sparse row form: row r's
 -- nonzeros are vals[rowPtr[r]] to vals[rowPtr[r + 1] - 1], in columns cols[...].
-csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 csrTimes rowPtr vals cols x =
   r = Loop.range 0 (Nat.drop (PrimitiveArray.size rowPtr) 1)
   starts = Loop.read rowPtr r
@@ -1565,7 +1573,7 @@ csrTimes rowPtr vals cols x =
   Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k)))
 
 -- The index of the first smallest value of each segment, or None if it has none.
-minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
 minIndex l =
   pick = cases
     None, b -> b
@@ -1593,14 +1601,15 @@ Optional.map f = cases
                    -> PrimitiveArray Float
                    -> PrimitiveArray Nat
                    -> PrimitiveArray Float
-                   -> Loop (Nest Scalar) Float
-  + mean         : Loop (Nest d) Float -> Loop d Float
-  + minIndex     : Loop (Nest d) Nat -> Loop d (Optional Nat)
+                   -> Loop p (Nest One) Float
+  + mean         : Loop p (Nest d) Float -> Loop p d Float
+  + minIndex     : Loop p (Nest d) Nat
+                   -> Loop p d (Optional Nat)
   + Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
       (also named reference.Optional.map)
   + slidingMean  : Nat
                    -> PrimitiveArray Float
-                   -> Loop (Nest Scalar) Float
+                   -> Loop p (Nest One) Float
 
   Run `update` to apply these changes to your codebase.
 

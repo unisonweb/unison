@@ -381,11 +381,13 @@ scratch/main> add
           """
           -- specialize sumPowersKept 2
           sumPowersKept.specialized#01sm17mhpm n x =
-            v1 = power n x
+            #v1 = power n x
             lit = 1
-            v2 = power lit x
+            #v2 = power lit x
             lit1 = 0
+            v2 = box #v2
             v3 = v2 Nat.+ lit1
+            v1 = box #v1
             v1 Nat.+ v3
           """
 ```
@@ -494,7 +496,8 @@ A recursive program becomes a recursive function, with no trace of the interpret
                 false ->
                   lit1 = 1
                   v2 = x1 Nat.- lit1
-                  v3 = eval' v2
+                  #v3 = eval' v2
+                  v3 = box #v3
                   x1 Nat.* v3
                 _ -> 1
             eval' x
@@ -871,13 +874,16 @@ scratch/main> add
                 false ->
                   lit1 = 1
                   v2 = Nat.lt x1 lit1
-                  v3 =
+                  #v3 =
                     match v2 with
                       false ->
                         lit2 = 1
                         x1 Nat.- lit2
                       _ -> abort x1
-                  v4 = evalA' v3
+                  #v4 =
+                    v3 = box #v3
+                    evalA' v3
+                  v4 = box #v4
                   x1 Nat.* v4
                 _ -> 1
             fn v5 =
@@ -1317,8 +1323,8 @@ scratch/main> add
                   lit7 = 1
                   v6 = n3 Nat.- lit7
                   k2 = partialApply resume1 n3 k1
-                  p4 = ticks' v6 k2
-                  match p4 with
+                  #p4 = ticks' v6 k2
+                  match #p4 with
                     Cons n4 p5 ->
                       match p5 with
                         Cons a1 p6 ->
@@ -1341,8 +1347,8 @@ scratch/main> add
                 lit1 = 1
                 v3 = v1 Nat.- lit1
                 k = partialApply resume v1
-                p1 = ticks' v3 k
-                match p1 with
+                #p1 = ticks' v3 k
+                match #p1 with
                   Cons n1 p2 ->
                     match p2 with
                       Cons a p3 ->
@@ -1365,8 +1371,8 @@ scratch/main> add
                 lit1 = 1
                 v3 = v1 Nat.- lit1
                 k = partialApply resume v1
-                p1 = ticks' v3 k
-                match p1 with
+                #p1 = ticks' v3 k
+                match #p1 with
                   Cons n1 p2 ->
                     match p2 with
                       Cons a p3 ->
@@ -1396,9 +1402,11 @@ scratch/main> add
                   match v5 with
                     false ->
                       con2 = true
-                      v6 = resume1 z v4 con2
+                      #v6 = resume1 z v4 con2
                       con3 = false
-                      v7 = resume1 z v4 con3
+                      #v7 = resume1 z v4 con3
+                      v6 = box #v6
+                      v7 = box #v7
                       v6 List.++ v7
                     _ -> List.empty z
                 _ ->
@@ -1410,9 +1418,11 @@ scratch/main> add
                   match v9 with
                     false ->
                       con4 = true
-                      v10 = resume1 r1 v8 con4
+                      #v10 = resume1 r1 v8 con4
                       con5 = false
-                      v11 = resume1 r1 v8 con5
+                      #v11 = resume1 r1 v8 con5
+                      v10 = box #v10
+                      v11 = box #v11
                       v10 List.++ v11
                     _ -> List.empty r1
             -- calling convention: acc:UN n1:BX r2:BX
@@ -1426,9 +1436,11 @@ scratch/main> add
                   match v5 with
                     false ->
                       con2 = true
-                      v6 = resume1 acc v12 con2
+                      #v6 = resume1 acc v12 con2
                       con3 = false
-                      v7 = resume1 acc v12 con3
+                      #v7 = resume1 acc v12 con3
+                      v6 = box #v6
+                      v7 = box #v7
                       v6 List.++ v7
                     _ -> List.empty acc
                 _ ->
@@ -1440,9 +1452,11 @@ scratch/main> add
                   match v9 with
                     false ->
                       con4 = true
-                      v10 = resume1 r3 v8 con4
+                      #v10 = resume1 r3 v8 con4
                       con5 = false
-                      v11 = resume1 r3 v8 con5
+                      #v11 = resume1 r3 v8 con5
+                      v10 = box #v10
+                      v11 = box #v11
                       v10 List.++ v11
                     _ -> List.empty r3
             lit = 0
@@ -1450,9 +1464,11 @@ scratch/main> add
             match v1 with
               false ->
                 con = true
-                v2 = resume z n con
+                #v2 = resume z n con
                 con1 = false
-                v3 = resume z n con1
+                #v3 = resume z n con1
+                v2 = box #v2
+                v3 = box #v3
                 v2 List.++ v3
               _ -> c
           """
@@ -1522,15 +1538,19 @@ scratch/main> add
                 false ->
                   lit = 0
                   con2 = true
-                  v4 = resume1 lit con2
+                  #v4 = resume1 lit con2
                   con3 = false
-                  v5 = resume1 lit con3
+                  #v5 = resume1 lit con3
+                  v4 = box #v4
+                  v5 = box #v5
                   v4 List.++ v5
                 _ ->
                   con = true
-                  v2 = resume1 v1 con
+                  #v2 = resume1 v1 con
                   con1 = false
-                  v3 = resume1 v1 con1
+                  #v3 = resume1 v1 con1
+                  v2 = box #v2
+                  v3 = box #v3
                   v2 List.++ v3
             -- calling convention: n1:UN r1:BX
             resume1 n1 r1 =
@@ -1545,9 +1565,11 @@ scratch/main> add
                   List.empty r3
             v1 = z Nat.+ n
             con = true
-            v2 = resume v1 con
+            #v2 = resume v1 con
             con1 = false
-            v3 = resume v1 con1
+            #v3 = resume v1 con1
+            v2 = box #v2
+            v3 = box #v3
             v2 List.++ v3
           """
 ```

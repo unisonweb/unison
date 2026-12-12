@@ -43,8 +43,8 @@ defaultVariances =
   Map.fromList
     [ (listRef, [Pos]),
       (iarrayRef, [Pos]),
-      -- Loop d a: covariant in its values, invariant in its depth
-      (loopRef, [Inv, Pos]),
+      -- Loop p d a: covariant in its values, invariant in its marker and its depth
+      (loopRef, [Inv, Inv, Pos]),
       -- Loop.Sink g r: covariant in its result, invariant in its abilities
       (loopSinkRef, [Inv, Pos]),
       (loopNestRef, [Inv])

@@ -632,6 +632,11 @@ data ForeignFunc
   | MutablePrimitiveArray_IO_thaw
   | MutablePrimitiveArray_IO_unsafeThaw
   | Loop_zipExactWith
+  | Loop_flatten
+  | Loop_parents
+  | Loop_var
+  | Loop_internal_placeholder
+  | Loop_internal_flatMap
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1259,3 +1264,8 @@ foreignFuncBuiltinName = \case
   MutablePrimitiveArray_IO_thaw -> "MutablePrimitiveArray.IO.thaw"
   MutablePrimitiveArray_IO_unsafeThaw -> "MutablePrimitiveArray.IO.unsafeThaw"
   Loop_zipExactWith -> "Loop.zipExactWith"
+  Loop_flatten -> "Loop.flatten"
+  Loop_parents -> "Loop.parents"
+  Loop_var -> "Loop.var"
+  Loop_internal_placeholder -> "Loop.internal.placeholder"
+  Loop_internal_flatMap -> "Loop.internal.flatMap"

@@ -235,6 +235,9 @@ surveyIn pcap kcap scalarOf sinks = do
               Nothing -> do
                 cs <- case nodeOp nd of
                   Expand x -> (: []) <$> visit True x
+                  -- (the loop, the function's loop, and which node its
+                  -- argument is)
+                  FlatMap p b l -> mapM (visit False) [l, b, p]
                   o -> mapM (visit False) (children o)
                 at <- nparams
                 (arr, baked) <- op isLength nd
@@ -251,6 +254,10 @@ surveyIn pcap kcap scalarOf sinks = do
                       (Scatter {}, _) -> 0
                       (Collect {}, _) -> 0
                       (CollectBoxed _, _) -> 0
+                      (Flatten _, d : _) -> d - 1
+                      (Parents _, d : _) -> d - 1
+                      (FlatMap {}, d : _) -> d + 1
+                      (Under {}, [dc, dl]) -> dc + dl
                       (_, d : _) -> d
                       (_, []) -> 0
                 when (depth == 0 && not result) (setReg 3 0)
@@ -304,6 +311,11 @@ surveyIn pcap kcap scalarOf sinks = do
         Scatter _ _ _ _ -> plain 17
         Collect _ _ -> plain 18
         CollectBoxed _ -> plain 19
+        Flatten _ -> plain 25
+        Parents _ -> plain 26
+        Placeholder -> plain 27
+        FlatMap {} -> plain 28
+        Under {} -> plain 29
   is <- mapM (visit False) sinks
   mapM_ (ki . fst) is
   nk <- readByteArray sc 0

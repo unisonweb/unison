@@ -118,7 +118,10 @@ data Run = Run
     -- | the graph's nodes, children first
     nodes :: [Node Val],
     -- | the nodes over the space of @Loop.nats@ ('endlessOf')
-    endless :: IS.IntSet
+    endless :: IS.IntSet,
+    -- | the nodes of a flatMap's function that read its argument
+    -- ('boundOf')
+    bounds :: IS.IntSet
   }
 
 type M = ContT (Step Val) IO
@@ -213,8 +216,11 @@ startGeneral root = do
   -- writes, so walks are off when an array is written twice
   dsts <- concat <$> mapM written nodes
   twice <- or <$> sequence [(P.sameMPrimArr a b &&) <$> pure True | (i, a) <- zip [0 :: Int ..] dsts, (j, b) <- zip [0 ..] dsts, i < j]
-  let ss = if IR.mode /= IR.Off && not twice then filter sinkOf nodes else []
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef [] <*> pure nodes <*> pure (endlessOf nodes)
+  -- (what a function given to a flatMap made from its argument is not a
+  -- result of the run: its flatMap computes it for each slot's value)
+  let bound = boundOf nodes
+      ss = if IR.mode /= IR.Off && not twice then filter (\nd -> sinkOf nd && IS.notMember (key nd) bound) nodes else []
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef [] <*> pure nodes <*> pure (endlessOf nodes) <*> pure bound
   runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
@@ -224,6 +230,29 @@ startGeneral root = do
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
+
+-- | The nodes that read the argument of a function given to @Loop.flatMap@
+-- (a 'Placeholder') that no flatMap of their own graphs is of: those of a
+-- function's loop that read its argument. Given the graph's nodes, children
+-- first.
+boundOf :: [Node Val] -> IS.IntSet
+boundOf nodes = IM.keysSet (IM.filter (not . IS.null) free)
+  where
+    -- each node's placeholders that no flatMap below it is of
+    free = foldl (\m nd -> IM.insert (key nd) (freeIn m nd) m) IM.empty nodes
+    freeIn m nd = case nodeOp nd of
+      Placeholder -> IS.singleton (key nd)
+      FlatMap p b l -> IS.union (of' m l) (IS.delete (key p) (of' m b))
+      op -> IS.unions (map (of' m) (children op))
+    of' m n = fromMaybe IS.empty (IM.lookup (key n) m)
+
+-- | The nodes of a function's loop that read its argument, directly or
+-- through other nodes: what is computed again for each slot's value.
+readers :: Node Val -> Node Val -> [Node Val]
+readers p b = [nd | nd <- nodes, key nd /= key p, IS.member (key nd) reads]
+  where
+    nodes = graph b
+    reads = foldl (\m nd -> if key nd == key p || any (\c -> IS.member (key c) m) (children (nodeOp nd)) then IS.insert (key nd) m else m) IS.empty nodes
 
 -- * Segments with no last slot
 
@@ -243,6 +272,11 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       Scatter {} -> False
       Collect {} -> False
       CollectBoxed _ -> False
+      -- (a level under each slot, as an expand's)
+      FlatMap {} -> False
+      Under {} -> False
+      Flatten _ -> False
+      Parents _ -> False
       Broadcast _ c -> has m c
       Spread _ t -> has m t
       -- (of one with no last slot and one with a length: a parent gap,
@@ -512,36 +546,6 @@ slot over bounded given j seen carrying nd =
             _ -> pure Nothing
           pure (r, eb, Nothing)
 
--- | The nodes reachable from the root, each once, children first.
-graph :: Node Val -> [Node Val]
-graph root = reverse (snd (go (IS.empty, []) root))
-  where
-    go (seen, acc) nd
-      | IS.member (key nd) seen = (seen, acc)
-      | otherwise =
-          let (seen', acc') = foldl go (IS.insert (key nd) seen, acc) (children (nodeOp nd))
-           in (seen', nd : acc')
-
--- | A node's depth, given its children's.
-depthIn :: IM.IntMap Int -> Node Val -> Int
-depthIn m (Node _ op) = case op of
-  Scalar _ -> 0
-  Naturals -> 1
-  Expand n -> d n + 1
-  Reduce _ _ n -> d n - 1
-  Fold _ _ n -> d n - 1
-  Write {} -> 0
-  Scatter {} -> 0
-  Collect {} -> 0
-  CollectBoxed _ -> 0
-  Broadcast _ c -> d c
-  Spread _ t -> d t
-  _ -> case children op of
-    n : _ -> d n
-    [] -> 0
-  where
-    d n = m IM.! key n
-
 -- | Continues a run: from the start, or with the result of the function
 -- it was waiting for. Gives the next phase, or the failure it raised.
 resume :: Phase Val -> Val -> IO (Either (F.Failure Val) (Phase Val))
@@ -614,7 +618,9 @@ scalarInputs run sink = go IS.empty (children (nodeOp sink))
     go _ [] = []
     go seen (nd : rest)
       | IS.member (key nd) seen = go seen rest
-      | depthOf nd == 0 = nd : go (IS.insert (key nd) seen) rest
+      -- (a scalar of a function's argument is one for each slot of its
+      -- flatMap's loop: the walk works it out, with the function's loop)
+      | depthOf nd == 0 && IS.notMember (key nd) (bounds run) = nd : go (IS.insert (key nd) seen) rest
       | otherwise = go (IS.insert (key nd) seen) (children (nodeOp nd) ++ rest)
 
 -- | Computes the result by a walk, with the others over the same space
@@ -877,6 +883,41 @@ evalOp run = \case
     when (size < length xs) . io $ outOfBounds "Loop.Sink.collect" size
     io (forM_ (zip [0 ..] xs) \(j, x) -> primWrite arr j x)
     pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
+  Flatten n -> do
+    s <- eval run n
+    case reverse (shape s) of
+      rows : outer : above ->
+        -- each slot of the level above: the sizes of its rows, added up
+        let go _ [] = []
+            go rs (Nothing : rest) = Nothing : go rs rest
+            go rs (Just k : rest) = let (mine, others) = splitAt k rs in Just (sum (catMaybes mine)) : go others rest
+         in pure s {shape = reverse (V.fromList (go (V.toList rows) (V.toList outer)) : above)}
+      _ -> failWith "Loop.flatten: of a loop with fewer than two levels"
+  Parents n -> do
+    s <- eval run n
+    case reverse (shape s) of
+      rows : above -> pure (Slots (reverse above) (V.map (unitVal <$) rows))
+      [] -> failWith "Loop.parents: of a scalar"
+  -- (in the memo while its flatMap computes the function's loop for a
+  -- slot's value, and not otherwise)
+  Under {} -> failWith "Loop.flatMap: a loop of the compiled path, on the generic path"
+  Placeholder -> failWith "Loop.flatMap: the loop given to the function was run outside its flatMap"
+  FlatMap p b l -> do
+    s <- eval run l
+    let again = IS.fromList (key p : map key (readers p b))
+        forget = io (modifyIORef' (memo run) (\m -> IM.withoutKeys m again))
+    rows <- forM (V.toList (vals s)) \case
+      Nothing -> pure Nothing
+      Just x -> do
+        forget
+        io (modifyIORef' (memo run) (IM.insert (key p) (scalarSlots (Just x))))
+        t <- eval run b
+        pure case shape t of
+          [lvl] | Just (Just _) <- lvl V.!? 0 -> Just (vals t)
+          -- (the function's loop is a gap: no segment)
+          _ -> Nothing
+    forget
+    pure (Slots (shape s ++ [V.fromList (map (fmap V.length) rows)]) (V.concat (catMaybes rows)))
   CollectBoxed n -> do
     s <- eval run n
     let arr :: PA.Array Val = PA.arrayFromList (catMaybes (V.toList (vals s)))

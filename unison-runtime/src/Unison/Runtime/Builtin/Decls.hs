@@ -261,6 +261,7 @@ builtinTypeRefs =
     R.Builtin "Nat8",
     R.Builtin "Natural",
     R.Builtin "Loop.Nest",
+    R.Builtin "Loop.One",
     R.Builtin "Pattern",
     R.Builtin "PinnedByteArray",
     R.Builtin "PrimitiveArray",
@@ -271,7 +272,6 @@ builtinTypeRefs =
     R.Builtin "Ref",
     R.Builtin "Effect",
     R.Builtin "STM",
-    R.Builtin "Loop.Scalar",
     R.Builtin "Scope",
     R.Builtin "Tls.ServerConfig",
     R.Builtin "IO.signal.Signal",
@@ -291,6 +291,7 @@ builtinTypeRefs =
     R.Builtin "Link.Type",
     R.Builtin "UDPSocket",
     R.Builtin "Value",
+    R.Builtin "Loop.Var",
     R.Builtin "Tls.Version"
   ]
 

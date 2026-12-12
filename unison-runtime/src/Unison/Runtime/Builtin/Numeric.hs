@@ -118,8 +118,17 @@ numericBuiltins :: [(Text, SuperNormal Reference Symbol)]
 numericBuiltins =
   [ ("Loop.runOptional", loopRunOptionalE),
     ("Loop.Sink.run", loopRunE),
-    ("Loop.internal.drive", loopDrive)
+    ("Loop.internal.drive", loopDrive),
+    ("Loop.flatMap", loopFlatMapE)
   ]
+
+-- Loop.flatMap f l: f is applied here, once, to a node that stands for each
+-- slot's value, and the loop it gives is what is under every slot of l
+loopFlatMapE :: SuperNormal Reference Symbol
+loopFlatMapE = lam 2 \[f, l] -> do
+  p <- fop Loop_internal_placeholder []
+  b <- call f [p]
+  fop Loop_internal_flatMap [p, b, l] >>= ret
 
 -- Loop.Sink.run l: the generic path (Unison.Runtime.Loop) runs the graph in
 -- Haskell, and stops each time it needs a function applied; this code

@@ -20,7 +20,7 @@ scratch/main> builtins.mergeio
 use Nat + - * == <
 
 -- derived, as base would define it: a run's value, raising where there is none
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
@@ -65,10 +65,10 @@ bufferOf n f =
 elems : MutablePrimitiveArray g a ->{g} [a]
 elems a = PrimitiveArray.toList (MutablePrimitiveArray.freeze a)
 
-range : Nat -> Loop (Nest Scalar) Nat
+range : Nat -> Loop p (Nest One) Nat
 range n = Loop.expand (Loop.scalar n)
 
-fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
+fromArray : PrimitiveArray a -> Loop p (Nest One) a
 fromArray a = Loop.read a (range (PrimitiveArray.size a))
 ```
 

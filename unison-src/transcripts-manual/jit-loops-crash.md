@@ -45,7 +45,7 @@ uses, and a way to catch a failure.
 use Nat + == <
 
 -- derived, as base would define it: a run's value, raising where there is none
-Loop.run : Loop Loop.Scalar r ->{Exception} r
+Loop.run : Loop () Loop.One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
@@ -172,7 +172,7 @@ MutablePrimitiveArray.toList arr = PrimitiveArray.toList (MutablePrimitiveArray.
 -- The slots of a loop, in path order, a hole as None. A loop's holes can't be seen from
 -- outside, so this asks the loop itself: a segment of one under every slot (index has no
 -- holes), each holding the slot's value or a hole, reduced back up with None for the hole.
-toSlots : Loop d a ->{Exception} [Optional a]
+toSlots : Loop p d a ->{Exception} [Optional a]
 toSlots l =
   one = Loop.expand (Loop.map (_ -> 1) (Loop.index l))
   pick a b = match b with
@@ -196,37 +196,37 @@ The derived operations, as the reference defines them, with `MutablePrimitiveArr
 of the reference's boxed arrays.
 
 ``` unison :hide
-Loop.range : Nat -> Loop (Nest Scalar) Nat
+Loop.range : Nat -> Loop p (Nest One) Nat
 Loop.range n = Loop.expand (Loop.scalar n)
 
-Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop d a -> Loop (Nest d) a
+Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
 
-Loop.replicate : Nat -> Loop d a -> Loop (Nest d) a
+Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
 Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
 
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop d a -> Loop (Nest d) b
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
 Loop.expandWith len elem l =
   js = Loop.expand (Loop.map len l)
   Loop.zipWith elem (Loop.broadcast l js) js
 
-Loop.zipWith3 : (a -> b -> c -> e) -> Loop d a -> Loop d b -> Loop d c -> Loop d e
+Loop.zipWith3 : (a -> b -> c -> e) -> Loop p d a -> Loop p d b -> Loop p d c -> Loop p d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
-Loop.stencil : PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+Loop.stencil : PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 Loop.stencil a n =
   i = Loop.range n
   at d = Loop.read a (Loop.map (j -> j Nat.+ d) i)
   Loop.zipWith3 (l c r -> l Float.+ 2.0 Float.* c Float.+ r) (at 0) (at 1) (at 2)
 
-Loop.gather : PrimitiveArray a -> PrimitiveArray Nat -> Nat -> Nat -> Loop (Nest Scalar) a
+Loop.gather : PrimitiveArray a -> PrimitiveArray Nat -> Nat -> Nat -> Loop p (Nest One) a
 Loop.gather a idx off n = Loop.read a (Loop.fromArray idx off n)
 
 Loop.csrTimes :
-  PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Nat -> Loop (Nest Scalar) Float
+  PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
 Loop.csrTimes rowPtr vals cols x nrows =
   r = Loop.range nrows
   starts = Loop.read rowPtr r
@@ -239,14 +239,14 @@ Loop.csrTimes rowPtr vals cols x nrows =
 filterInto : (a -> Boolean) -> MutablePrimitiveArray g a -> PrimitiveArray a -> Nat -> Loop.Sink g Nat
 filterInto keep dst src n = Loop.Sink.into dst 0 (Loop.compact (Loop.filter keep (Loop.fromArray src 0 n)))
 
-mean : Loop (Nest d) Float -> Loop d Float
+mean : Loop p (Nest d) Float -> Loop p d Float
 mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
 
-centered : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float
+centered : Loop p (Nest One) Float -> Loop p (Nest One) Float
 centered l = Loop.zipWith (Float.-) l (Loop.spread (mean l) l)
 
 Loop.convolve :
-  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) b
+  (b -> k -> a -> b) -> b -> PrimitiveArray k -> Nat -> Nat -> PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) b
 Loop.convolve step z kernel kOff kLen x xOff len =
   i = Loop.range len
   j = Loop.expand (Loop.map (_ -> kLen) i)
@@ -254,14 +254,14 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
   Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
-Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop (Nest Scalar) Float
+Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 Loop.slidingMean w x off n =
   i = Loop.range (n Nat.- w Nat.+ 1)
   j = Loop.expand (Loop.map (_ -> w) i)
   vs = Loop.read x (Loop.zipWith (s t -> off Nat.+ s Nat.+ t) (Loop.broadcast i j) j)
   Loop.map (sum -> sum Float./ Nat.toFloat w) (Loop.reduce -0.0 (Float.+) vs)
 
-Loop.slidingSum : Nat -> PrimitiveArray Int -> Nat -> Nat -> Loop (Nest Scalar) Int
+Loop.slidingSum : Nat -> PrimitiveArray Int -> Nat -> Nat -> Loop p (Nest One) Int
 Loop.slidingSum w x off n =
   k = Loop.range n
   enter = Loop.read x (Loop.map (t -> off Nat.+ t) k)
@@ -269,13 +269,13 @@ Loop.slidingSum w x off n =
   sums = Loop.scan +0 (Int.+) (Loop.zipWith (Int.-) enter leave)
   Loop.zipWith (sum _ -> sum) sums (Loop.filter (t -> Nat.gteq t (w Nat.- 1)) k)
 
-Loop.take : Nat -> Loop d a -> Loop d a
+Loop.take : Nat -> Loop p d a -> Loop p d a
 Loop.take k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.lt i k) (Loop.index l))
 
-Loop.drop : Nat -> Loop d a -> Loop d a
+Loop.drop : Nat -> Loop p d a -> Loop p d a
 Loop.drop k l = Loop.zipWith (x _ -> x) l (Loop.filter (i -> Nat.gteq i k) (Loop.index l))
 
-Loop.takeOccupied : Nat -> Loop d a -> Loop d a
+Loop.takeOccupied : Nat -> Loop p d a -> Loop p d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
@@ -286,18 +286,18 @@ matMul = cases
     use Nat + *
     (a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
 
-fibsByMatrix : Nat -> Loop (Nest Scalar) Nat
+fibsByMatrix : Nat -> Loop p (Nest One) Nat
 fibsByMatrix n =
   ms = Loop.map (_ -> (1, 1, 1, 0)) (Loop.range n)
   Loop.map (cases (_, f, _, _) -> f) (Loop.scan (1, 0, 0, 1) matMul ms)
 
-fibs : Nat -> Loop (Nest Scalar) Nat
+fibs : Nat -> Loop p (Nest One) Nat
 fibs n = Loop.map at1 (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a Nat.+ b)) (Loop.range n))
 
-Loop.positions : (a -> Boolean) -> Loop d a -> Loop (Nest d) Nat
+Loop.positions : (a -> Boolean) -> Loop p d a -> Loop p (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
-Loop.minIndex : Loop (Nest d) Nat -> Loop d (Optional Nat)
+Loop.minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
 Loop.minIndex l =
   pick = cases
     None, b -> b
@@ -312,7 +312,7 @@ fromFloats xs = Loop.fromArray (PrimitiveArray.Floats.fromList xs) 0 (List.size 
 
 -- A root loop of any values: the elements of a list, by index. (An array holds only the
 -- four primitives.)
-fromValues : [a] -> Loop (Nest Scalar) a
+fromValues : [a] -> Loop p (Nest One) a
 fromValues xs =
   at i = match List.at i xs with
     Some x -> x
@@ -335,7 +335,7 @@ capture values.
 
 ``` unison :hide
 -- a loop of a root space, and the model of its slots
-type P = P (Loop (Nest Scalar) Nat) [Optional Nat]
+type P = P (Loop () (Nest One) Nat) [Optional Nat]
 
 List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
 List.zipWith f xs ys =
