@@ -1180,6 +1180,9 @@ typedef struct {
   int nresults, capresults;
   const int64_t *pc;
   int started, inloop;
+  // whether some block carries a total from a segment to the next: only
+  // then are the segments numbered
+  int carries;
 } irrun;
 
 // A word operand: one value, or a column.
@@ -2540,7 +2543,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
             b->segstart[b->nseg] = 0;
             b->segcount[b->nseg] = L;
             b->seglen[b->nseg] = L;
-            b->segser[b->nseg] = (int64_t)++it[8];
+            if (R->carries) b->segser[b->nseg] = (int64_t)++it[8];
             b->nseg++;
             b->T += L;
           }
@@ -2557,7 +2560,12 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       if (m > IRSEG) m = IRSEG;
       if (m > 8) m &= ~(int64_t)7;
       int64_t *restrict sq = b->segq, *restrict ss = b->segstart, *restrict sc = b->segcount, *restrict sl = b->seglen;
-      for (int64_t i = 0; i < m; i++) { sq[i] = q + i; ss[i] = 0; sc[i] = L; sl[i] = L; b->segser[i] = (int64_t)++it[8]; }
+      for (int64_t i = 0; i < m; i++) { sq[i] = q + i; ss[i] = 0; sc[i] = L; sl[i] = L; }
+      if (R->carries) {
+        int64_t base = (int64_t)it[8];
+        for (int64_t i = 0; i < m; i++) b->segser[i] = base + 1 + i;
+        it[8] = (uint64_t)(base + m);
+      }
       b->nseg = (int)m;
       b->T = m * L;
       q += m;
@@ -2593,8 +2601,10 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
       b->seglen[b->nseg] = L;
       // (a segment's first piece: a new number. A later piece: the last
       // one's, which was this segment's)
-      if (start == 0) it[8]++;
-      b->segser[b->nseg] = (int64_t)it[8];
+      if (R->carries) {
+        if (start == 0) it[8]++;
+        b->segser[b->nseg] = (int64_t)it[8];
+      }
       if (b->carries) {
         // the piece of the enclosing batch that slot q is in, whose
         // segment's number is this piece's
@@ -2692,6 +2702,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     // (the program's notes of the block)
     b->stream = i > 0 && (d[3] & 1);
     b->carries = (d[3] & 4) != 0;
+    if (b->carries) R->carries = 1;
     b->pure = (d[3] & 2) != 0 && !b->carries;
     b->isk = calloc((size_t)b->nslots + 1, 1);
     b->lazy = calloc((size_t)b->nslots + 1, sizeof(int));

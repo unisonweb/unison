@@ -66,12 +66,12 @@ Loop.range start stop =
 Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
 Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
 
-Loop.run : Loop p One r ->{Exception} r
+Loop.run : Loop () One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with
   Some r -> r
   None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
 
-Loop.Sink.value : Loop p One r -> Loop.Sink g r
+Loop.Sink.value : Loop () One r -> Loop.Sink g r
 Loop.Sink.value l =
   present = cases
     Some r -> r

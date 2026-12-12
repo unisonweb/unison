@@ -172,7 +172,7 @@ MutablePrimitiveArray.toList arr = PrimitiveArray.toList (MutablePrimitiveArray.
 -- The slots of a loop, in path order, a hole as None. A loop's holes can't be seen from
 -- outside, so this asks the loop itself: a segment of one under every slot (index has no
 -- holes), each holding the slot's value or a hole, reduced back up with None for the hole.
-toSlots : Loop p d a ->{Exception} [Optional a]
+toSlots : Loop () d a ->{Exception} [Optional a]
 toSlots l =
   one = Loop.expand (Loop.map (_ -> 1) (Loop.index l))
   pick a b = match b with
