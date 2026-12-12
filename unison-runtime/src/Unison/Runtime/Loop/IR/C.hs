@@ -289,7 +289,13 @@ data Enc = Enc
     -- | the arrays a stage can load from itself, with what their elements
     -- are ('loadTag')
     eLoadable :: Map.Map V Int,
-    eBufs :: Map.Map V Int
+    eBufs :: Map.Map V Int,
+    -- | each block's closes' states, in order
+    eCloseStates :: IORef (Map.Map Int [Int64]),
+    -- | for the first variable a close defines in the enclosing block:
+    -- the close's block and its state (what the end of a reduction
+    -- carried from segment to segment is told: 'reach')
+    eCloseOf :: IORef (Map.Map V (Int, Int64))
   }
 
 -- | A piece's compiled code (each function as a word).
@@ -318,6 +324,8 @@ instantiate (Program ins blk0) = do
       <*> pure (Set.fromList [v | (v, t) <- ins, wordsInput t])
       <*> pure (Map.fromList [(v, t) | (v, it) <- ins, Just t <- [loadTag it]])
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
+      <*> newIORef Map.empty
+      <*> newIORef Map.empty
   ready <- resolve enc (Program ins blk0)
   let Program _ blk = notes ready
   block enc 0 Map.empty Map.empty blk
@@ -540,6 +548,14 @@ block enc num outer outerTys blk = do
           block enc child m ts body
           mapM_ (define TWord) vs
           outs <- mapM slot vs
+          -- (which close each variable is of)
+          states <- Map.findWithDefault [] child <$> readIORef (eCloseStates enc)
+          let sizes = [length (initial (case c of Reduce t -> t; Fold t -> t)) | c <- closesOf body]
+              heads ns ws = case ns of
+                n : more -> take 1 ws ++ heads more (drop n ws)
+                [] -> []
+              firsts = heads sizes vs
+          modifyIORef' (eCloseOf enc) (\mm -> foldr (\(v, st') -> Map.insert v (child, st')) mm (zip firsts states))
           pure (sized 14 ([st] ++ lo ++ [fromIntegral child, fromIntegral (length vs)] ++ outs))
         Scan t -> running 15 t vs
         ScanLeft t -> running 16 t vs
@@ -673,13 +689,26 @@ block enc num outer outerTys blk = do
               -- its words, which say nothing but how many it gives)
               Just st' -> do
                 st <- maybe state pure st'
-                pure ([2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0])
+                pure (st, [2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0])
+              -- the end of a reduction a loop of this block carried from
+              -- segment to segment (a reach of -1): in place of what it
+              -- reads, that close's block and state
+              Nothing | reach t < 0 -> do
+                st <- state
+                let Total fs zs xs0 p0 cs0 r0 = t
+                (inner, ist) <- case xs0 of
+                  [Var v] -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
+                  _ -> error "Loop.IR.C: the end of a carried reduction reads its one variable"
+                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0) >>= \case
+                  f : k' : rest -> pure (st, [3, st, f, k'] ++ rest)
+                  _ -> error "Loop.IR.C: a total"
               Nothing -> do
                 st <- state
                 total t >>= \case
-                  f : k' : rest -> pure ([kind, st, f, k'] ++ rest)
+                  f : k' : rest -> pure (st, [kind, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
-          pure (sized 18 (fromIntegral (length cs) : concat closes))
+          modifyIORef' (eCloseStates enc) (Map.insert num (map fst closes))
+          pure (sized 18 (fromIntegral (length cs) : concat (map snd closes)))
         End' (Results as) -> sized 19 . (fromIntegral (length as) :) <$> atoms as
   body <- go blk
   m <- readIORef slots

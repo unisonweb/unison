@@ -1656,6 +1656,14 @@ static void ir_fill_bits(uint64_t *d, int64_t from, int64_t n, int v) {
 }
 
 // A statement over the block's batch. 1, or -1 if the run is abandoned.
+// The state of a reduction carried from segment to segment: after the
+// header and the 8 accumulators, the elements not yet in them (fewer than
+// 128), how many, and the number of the enclosing segment it is of.
+#define IR_JOIN_BUF 9
+#define IR_JOIN_COUNT (IR_JOIN_BUF + 128)
+#define IR_JOIN_SEEN (IR_JOIN_COUNT + 1)
+#define IR_JOIN_WORDS (IR_JOIN_SEEN + 1)
+
 // Whether a total starts again with a piece of the batch: at the start of
 // a segment, and, for one that carries on from a segment to the next
 // (reach 1), only if the segment is the first under its segment of the
@@ -2307,7 +2315,78 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
       uint64_t *o[k];
       for (int g = 0; g < k; g++) { o[g] = ir_data(pb, (int)outs[g]); pb->isk[outs[g]] = 0; }
-      if (!fold && k == 1 && pass[0] < 0) {
+      if (fold == 3) {
+        // The end of a reduction that a loop of this block carried from
+        // segment to segment (a reduce of a flattened loop: below): the
+        // accumulators and the elements not yet in them are that close's
+        // state (xs: its block and its state, as numbers); what is left is
+        // done as at the end of one segment. A segment under which that
+        // close ran nothing is a reduction of no elements.
+        const irblock *inner = &R->blocks[xs[1]];
+        const uint64_t *in = inner->state ? inner->state[xs[3]] : NULL;
+        uint64_t *a = ir_state(b, sidx, 11), *zt = a + 9;
+        if (!a[10]) {
+          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
+          a[10] = 1;
+        }
+        for (int s = 0; s < b->nseg; s++) {
+          if (b->segstart[s] + b->segcount[s] != b->seglen[s]) continue;
+          uint64_t res = *zt;
+          if (in && in[IR_JOIN_SEEN] == (uint64_t)b->segser[s]) {
+            uint64_t acc[9], bfake[2];
+            memcpy(acc, in, sizeof acc);
+            if (!unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)acc,
+                                                   as_arr(bfake, in + IR_JOIN_BUF), 0, (int64_t)in[IR_JOIN_COUNT], &res))
+              return -1;
+          }
+          o[0][b->segq[s]] = res;
+        }
+      } else if (!fold && reach > 0) {
+        // A reduction carried from segment to segment (a reduce of a
+        // flattened loop), one word: reduce's order is by an element's
+        // place in the whole, so the accumulators go on from a segment to
+        // the next, with the elements that don't yet make a round of 128
+        // kept until the next segment's make one. The state: a word of
+        // header and the 8 accumulators; those elements and how many; the
+        // number of the enclosing segment it is of. This block's slot gets
+        // nothing of use: the enclosing block's close above finishes it.
+        if (k != 1 || pass[0] >= 0) return -1;
+        uint64_t *a = ir_state(b, sidx, IR_JOIN_WORDS), *buf = a + IR_JOIN_BUF;
+        const uint64_t *x[1];
+        ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);
+        uint64_t xfake[2], bfake[2];
+        uint8_t *xa = as_arr(xfake, x[0]), *ba = as_arr(bfake, buf);
+        int64_t t = 0;
+        for (int s = 0; s < b->nseg; s++) {
+          int64_t n = b->segcount[s], at = t;
+          if (ir_begins(b, s, reach, &a[IR_JOIN_SEEN])) {
+            for (int l = 0; l < 8; l++) a[1 + l] = z[0];
+            a[IR_JOIN_COUNT] = 0;
+          }
+          int64_t have = (int64_t)a[IR_JOIN_COUNT];
+          if (have > 0) {
+            int64_t m = 128 - have < n ? 128 - have : n;
+            memcpy(buf + have, x[0] + at, (size_t)m * 8);
+            have += m;
+            at += m;
+            n -= m;
+            if (have == 128) {
+              if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, ba, 0, 128)) return -1;
+              have = 0;
+            }
+          }
+          int64_t full = (n / 128) * 128;
+          if (full && !unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, at, full))
+            return -1;
+          if (n > full) {
+            memcpy(buf + have, x[0] + at + full, (size_t)(n - full) * 8);
+            have += n - full;
+          }
+          a[IR_JOIN_COUNT] = (uint64_t)have;
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s]) o[0][b->segq[s]] = 0;
+          t += b->segcount[s];
+        }
+      } else if (!fold && k == 1 && pass[0] < 0) {
         // one word: the rounds by the plan on whole arrays (a sum's by its
         // own loop). The state: a word of header and the 8 accumulators (an
         // array, as the rounds take it), the lanes' tree of the starting

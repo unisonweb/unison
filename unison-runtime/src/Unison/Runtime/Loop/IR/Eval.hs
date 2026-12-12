@@ -85,7 +85,12 @@ data Ev = Ev
     -- | where each total that carries on from a segment to the next (a
     -- 'reach' of 1) has got to: by the first variable it defines, or, a
     -- close, by its place in its 'Finish' and what it reads
-    evCarried :: IORef (Map.Map String [Word64])
+    evCarried :: IORef (Map.Map String [Word64]),
+    -- | for the first variable a carried reduction defines in the
+    -- enclosing block: its name there. (A reduction carried from segment
+    -- to segment keeps its elements so far, and the close that ends it
+    -- reduces them: reduce's order is by an element's place in the whole.)
+    evCloseOf :: IORef (Map.Map V String)
   }
 
 -- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
@@ -96,7 +101,7 @@ run (Program ins blk) arrays params = do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
-  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty
+  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty
   rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
@@ -185,7 +190,13 @@ carriedIn = \case
   Then' (Scan t) vs rest | reach t > 0 -> carriedStmt vs : carriedIn rest
   Then' (ScanLeft t) vs rest | reach t > 0 -> carriedStmt vs : carriedIn rest
   Then' _ _ rest -> carriedIn rest
-  End' (Finish cs) -> [carriedClose i t | (i, Fold t) <- zip [0 ..] cs, reach t > 0]
+  End' (Finish cs) -> [carriedClose i t | (i, c) <- zip [0 ..] cs, let t = case c of Fold t' -> t'; Reduce t' -> t', reach t > 0]
+  End' (Results _) -> []
+
+closesIn :: Block -> [(Int, Total V)]
+closesIn = \case
+  Then' _ _ rest -> closesIn rest
+  End' (Finish cs) -> [(i, case c of Fold t -> t; Reduce t -> t) | (i, c) <- zip [0 ..] cs]
   End' (Results _) -> []
 
 -- | Where a total starts from: its starting value, or, carried, where it
@@ -215,6 +226,12 @@ stmt ev env n defined = \case
     -- (this block's segment starts: what its loop's body carries from a
     -- segment to the next starts again)
     modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (carriedIn body))
+    -- (which close each variable is of)
+    let closes = closesIn body
+        heads cs ws = case cs of
+          (i, t) : more -> (take 1 ws, carriedClose i t) : heads more (drop (length (initial t)) ws)
+          [] -> []
+    modifyIORef' (evCloseOf ev) (\m -> foldr (\(ws, name) mm -> foldr (\w -> Map.insert w name) mm ws) m (heads closes defined))
     forM_ [0 .. n - 1] \j -> do
       o <- boolAt (at open) j
       -- (no segment: what the loop defines is of no use there, and is 0)
@@ -393,6 +410,41 @@ stmt ev env n defined = \case
 -- | A segment's value.
 close :: Ev -> Map.Map V Col -> Int -> Int -> Close V -> IO [Word64]
 close ev env n place = \case
+  -- the end of a reduction a loop of this block carried from segment to
+  -- segment: every element it has kept, reduced
+  Reduce t | reach t < 0 -> do
+    name <- case inputs t of
+      [Var v] -> maybe refuse pure . Map.lookup v =<< readIORef (evCloseOf ev)
+      _ -> refuse
+    xs <- fromMaybe [] . Map.lookup name <$> readIORef (evCarried ev)
+    zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
+    let m = length xs
+    src <- P.newUninit Nats (max 1 m)
+    forM_ (zip [0 ..] xs) \(i, w) -> P.writeWord src i w
+    withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
+      withArray zs \zp ->
+        withArray [0] \offs ->
+          allocaArray 1 \res -> do
+            P.ArrList ss <- P.arrList src [src]
+            ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral m) res
+            when (ok == 0) refuse
+            peekArray 1 res
+  -- a reduction carried from segment to segment (one word): its elements,
+  -- kept for the close that ends it
+  Reduce t | reach t > 0 -> do
+    unless (reach t == 1 && length (initial t) == 1) refuse
+    let name = carriedClose place t
+    z <- case initial t of
+      [a] -> wordAt (atom env a) 0
+      _ -> refuse
+    x <- case inputs t of
+      [a] -> pure (atom env a)
+      _ -> refuse
+    ws <- forM [0 .. n - 1] \i -> do
+      here <- boolAt (atom env (present t)) i
+      if here then wordAt x i else pure z
+    modifyIORef' (evCarried ev) (Map.insertWith (flip (++)) name ws)
+    pure [0]
   Reduce t -> do
     let k = length (initial t)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)

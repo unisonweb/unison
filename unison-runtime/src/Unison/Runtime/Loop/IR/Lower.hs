@@ -71,7 +71,7 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -92,6 +92,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     lamConstPart,
     lamNatAdd,
     lamNatDrop,
+    lamOrderless,
     lamPassthrough,
     lambdaTypedR,
     normal,
@@ -1299,6 +1300,10 @@ lowerNode env nd b = case nodeOp nd of
       carried <- carriedBy x
       l <- here x
       (zv, t0) <- combining same z f l
+      -- (a scan combines in an order of its own, by a slot's number in
+      -- its segment: carried from one loop to the next, it is the same
+      -- bits only for a function whose order can't be seen)
+      when (carried > 0 && same) (unless (all (isJust . lamOrderless) (combine t0)) refuse)
       let t = t0 {reach = carried}
       vs <- mapM (const (fresh env)) (initial t)
       emit b (lRound l) (mk t) vs
@@ -1330,23 +1335,68 @@ lowerNode env nd b = case nodeOp nd of
       -- next (one level of that), so each segment's is the fold so far,
       -- and the whole is the last segment's
       unless (same || length outer <= 1) refuse
-      let t = if same then t0 else t0 {reach = length outer}
-          k0 = length (initial t)
+      -- (a reduction combines in an order of its own, by a slot's number
+      -- in its segment. Its segments' totals combined are the same bits
+      -- only for one word and a function whose order can't be seen; then
+      -- the starting value is to enter as often as it does along one
+      -- segment: once a lane and once a gap, so the segments' own totals
+      -- start from the function's identity, with the starting value at
+      -- their gaps, and a slot with no segment adds the identity.)
+      -- how a reduction along a flattened loop is done: by the segments'
+      -- own totals where the function's order can't be seen (below), else
+      -- carried from segment to segment and ended by a close of the
+      -- enclosing block (one word, two levels)
+      let joined = same && not (null outer)
+      identity <- pure case (joined, map lamOrderless (combine t0), initial t0) of
+        (True, [Just e], [_]) -> Just (Lit e)
+        _ -> Nothing
+      let streamed = joined && identity == Nothing
+      when streamed case (combine t0, initial t0, outer) of
+        ([lam], [_], [_]) | lamPassthrough lam == Nothing -> pure ()
+        _ -> refuse
+      let k0 = length (initial t0)
+          r = lRound l
+      t <- case identity of
+        -- (the starting value is to enter as often as it does along one
+        -- segment: once a lane and once a gap. So the segments' own
+        -- totals start from the function's identity, with the starting
+        -- value at their gaps, and a slot with no segment adds the
+        -- identity.)
+        Just e -> do
+          filled <- case (present t0, inputs t0, initial t0) of
+            (LitB True, xs, _) -> pure xs
+            (p, [x], [z0]) -> (: []) <$> letIn env kid r TWord (Select p x z0)
+            _ -> refuse
+          pure t0 {initial = [e], inputs = filled, present = LitB True}
+        Nothing
+          | streamed -> pure t0 {reach = 1}
+          | same -> pure t0
+          | otherwise -> pure t0 {reach = length outer}
       vs <- mapM (const (fresh env)) (initial t)
       modifyIORef' (bCloses kid) ((mk t, vs) :)
       lastOf <- if same then pure [] else mapM (\i -> lamArgument (k0 + i)) [0 .. k0 - 1]
-      (top, vsTop) <-
+      let levelsOut = length outer
+      (top, vsTop, _) <-
         foldM
-          ( \(inner, vi) k -> do
+          ( \(inner, vi, n) k -> do
               vo <- mapM (const (fresh env)) (initial t)
-              let over =
-                    if same
-                      then t {inputs = map Var vi, present = bOpen inner}
-                      else Total lastOf (initial t) (map Var vi) (bOpen inner) [] 0
+              over <- case identity of
+                Just e -> do
+                  -- (the outermost starts from the starting value)
+                  let q = bRound inner + 1
+                  filled <- case (bOpen inner, vi) of
+                    (LitB True, _) -> pure (map Var vi)
+                    (o, [v]) -> (: []) <$> letIn env k q TWord (Select o (Var v) e)
+                    _ -> refuse
+                  pure t0 {initial = if n == levelsOut then initial t0 else [e], inputs = filled, present = LitB True}
+                Nothing
+                  -- (the end of the carried reduction)
+                  | streamed -> pure t0 {inputs = map Var vi, present = LitB True, reach = -1}
+                  | otherwise -> pure (Total lastOf (initial t) (map Var vi) (bOpen inner) [] 0)
               modifyIORef' (bCloses k) ((mk over, vo) :)
-              pure (k, vo)
+              pure (k, vo, n + 1)
           )
-          (kid, vs)
+          (kid, vs, 1 :: Int)
           outer
       -- (a flattened loop combined with another: a segment only where
       -- the other has one)

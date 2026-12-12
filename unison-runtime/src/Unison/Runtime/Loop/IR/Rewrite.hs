@@ -398,7 +398,7 @@ unroll compiled supply = go Map.empty Set.empty
       _ -> Nothing
     ok k = \case
       Fold t -> reach t == 0
-      Reduce _ -> k < 8
+      Reduce t -> reach t == 0 && k < 8
     -- the combining function on an accumulator and an element
     apply t acc xs = do
       rs <- mapM one (combine t)

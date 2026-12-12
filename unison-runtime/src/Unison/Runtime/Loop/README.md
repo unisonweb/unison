@@ -1625,19 +1625,33 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 
 | Pipeline | Elements per second |
 | --- | --- |
-| a sum of the flattened loop | 13 billion, as the sum of each segment's sums is |
-| a new array of its values (`Sink.collect`) | 2.1 billion, as a collect of the unflattened loop is |
-| a `zipWith` with an array's elements, summed | 7.2 billion |
-| a `scan` of it, summed | 2.3 billion (4.6 billion for a `scan` of each segment) |
-| a `fold` of it | 740 million |
+| a new array of its values (`Sink.collect`) | 2.0 billion, as a collect of the unflattened loop is |
+| a sum of it, of Nats | 11 billion, as the sum of each segment's sums is |
+| a sum of it, of Floats | 3.8 billion (14 billion for the sum of each segment's sums) |
+| a `zipWith` with an array's elements, summed: Nats | 4.1 billion |
+| the same of Floats | 1.5 billion |
+| a `scan` of it by `Nat.+`, summed | 2.1 billion (4.2 billion for a `scan` of each segment) |
+| a `scanLeft` of it by `Float.+`, folded | 800 million |
+| a `fold` of it | 730 million |
 
-The last two are slower than they will be: what carries a value from one segment to the
-next (a `fold`, a `scan`, a `takeThrough`) is not compiled by the JIT yet.
+**Orders.** `reduce` and `scan` combine in [an order of their own](#orders), which is by
+an element's place in its segment, and a flattened loop's segment is all of its rows. So
+`Loop.reduce z f (Loop.flatten l)` is not the same bits as `Loop.reduce z f (Loop.reduce z f l)`
+for a sum of floats, and it is the slower of the two: its eight running sums and the
+elements not yet in them go from each row to the next, which the JIT doesn't compile yet.
+(A wrapping sum or product of Nats or Ints is the same either way, and runs as the
+second.) A sum of floats that needn't be in `reduce`'s order over the whole is faster
+written the second way.
 
-These take the generic path for now, and are a thousand times slower there: a
-`zipExactWith` or an `alignWith` of a flattened loop with another loop, any combination
-of two flattened loops whose segments differ, and a `fold`, `scan` or `takeThrough` over
-a loop flattened twice.
+These take the generic path for now, and are a thousand times slower there:
+
+  - a `scan` of a flattened loop by anything but a wrapping sum or product, or a bitwise
+    and, or, xor, of Nats or Ints: so a `scan` by `Float.+` (`scanLeft` is compiled, and is
+    the same but for the order of a sum of floats);
+  - a `reduce` of a flattened loop of tuples;
+  - a `zipExactWith` or an `alignWith` of a flattened loop with another loop;
+  - any combination of two flattened loops whose segments differ;
+  - a `fold`, `scan` or `takeThrough` over a loop flattened twice.
 
 ### `parents`
 

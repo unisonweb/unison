@@ -63,6 +63,7 @@ module Unison.Runtime.PrimitiveArray.Lambda
     lamNatAdd,
     lamNatDrop,
     lamArgument,
+    lamOrderless,
     planGivesFloat,
     Affine (..),
     lamAddConstParts,
@@ -1287,6 +1288,20 @@ planGivesFloat (Plan ss r _) = case r of
 lamNatAdd, lamNatDrop :: IO (Maybe Lam)
 lamNatAdd = lamBinary "Nat.+"
 lamNatDrop = lamBinary "Nat.drop"
+
+-- | For a lambda of two words that is one operation whose result is the
+-- same bits however its arguments are ordered and grouped (a wrapping sum
+-- or product, a bitwise and, or, xor): the operation's identity. The order
+-- a @reduce@ or a @scan@ combines in can't be seen with one.
+lamOrderless :: Lam -> Maybe Word64
+lamOrderless (Lam p _ caps _) = case p of
+  Plan [Step (Op2 _ z _) [OArg i, OArg j]] (OStep 0) TWord
+    | null caps,
+      (i, j) == (0, 1) || (i, j) == (1, 0) ->
+        case [e | (name, e) <- [("Nat.+", 0), ("Nat.*", 1), ("Nat.and", maxBound), ("Nat.or", 0), ("Nat.xor", 0)], Just b <- [binary name], z == binZipP b] of
+          e : _ -> Just e
+          [] -> Nothing
+  _ -> Nothing
 
 -- | The lambda that gives one of its arguments (a word): for a total the
 -- loops' IR makes of its own (the last of some values: a fold by the

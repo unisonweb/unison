@@ -4617,25 +4617,7 @@ levelsAgree n k =
 
     87 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
            ⧩
-           [ "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           , "reduce of a flatten"
-           ]
+           []
 ```
 
 ## Running values along a flattened loop
@@ -4680,10 +4662,8 @@ carried n step m =
   ]
 
 > carried 30 5 13
-> carried 12000 5 13
-> carried 40 977 9001
-> carried 5000 3 2
-> carried 700 211 300
+> carried 4500 5 13
+> carried 12 977 5001
 ```
 
 ``` ucm :added-by-ucm
@@ -4714,56 +4694,30 @@ carried n step m =
            , Some 998749
            ]
 
-    35 | > carried 12000 5 13
+    35 | > carried 4500 5 13
            ⧩
-           [ Some 1010077291
-           , Some 1904278041
-           , Some 18892202341935
-           , Some 28046656359
-           , Some 375278
+           [ Some 141914477
+           , Some 267440628
+           , Some 994969595600
+           , Some 10506608525
+           , Some 624886
            , Some 13094812
            , Some 35063
-           , Some 13978979809
-           , Some 999984
+           , Some 5231816540
+           , Some 999972
            ]
 
-    36 | > carried 40 977 9001
+    36 | > carried 12 977 5001
            ⧩
-           [ Some 408223569
-           , Some 10780038361
-           , Some 26046162845875
-           , Some 66746366394
-           , Some 843275
+           [ Some 32564538
+           , Some 237064425
+           , Some 303255945080
+           , Some 9915818410
+           , Some 172998
            , Some 16799860
-           , Some 62432
-           , Some 33255120707
-           , Some 999978
-           ]
-
-    37 | > carried 5000 3 2
-           ⧩
-           [ Some 14625765
-           , Some 2295153
-           , Some 9509571951
-           , Some 966652308
-           , Some 649087
-           , Some 14625765
-           , Some 4091
-           , Some 489736071
-           , Some 999202
-           ]
-
-    38 | > carried 700 211 300
-           ⧩
-           [ Some 92784888
-           , Some 3969360450
-           , Some 2613904540255
-           , Some 40520302360
-           , Some 347602
-           , Some 92784888
-           , Some 162180
-           , Some 20254454775
-           , Some 999994
+           , Some 37280
+           , Some 5218091131
+           , Some 999883
            ]
 ```
 
@@ -4815,9 +4769,8 @@ beside n step m k =
 
 > beside 30 5 13 20
 > beside 30 5 13 2000
-> beside 12000 5 13 40000
-> beside 40 977 9001 100000
-> beside 5000 3 2 3
+> beside 4500 5 13 20000
+> beside 12 977 5001 40000
 > beside 700 211 300 0
 > beside 0 5 13 10
 ```
@@ -4864,58 +4817,41 @@ beside n step m k =
            , Some 36
            ]
 
-    37 | > beside 12000 5 13 40000
+    37 | > beside 4500 5 13 20000
            ⧩
-           [ Some 343630281297
-           , Some 4412599536
-           , Some 799980000
-           , Some 43452886121790
-           , Some 29051450235
-           , Some 643392
-           , Some 3332906714794127
+           [ Some 85879262877
+           , Some 1102378623
+           , Some 199990000
+           , Some 5423807857774
+           , Some 14579668466
+           , Some 560336
+           , Some 416593625515166
            , Some 2780008973
-           , Some 345375858381
-           , Some 1151660610
-           , Some 424547024
-           , Some 4994458564
-           , Some 9825
+           , Some 86315335302
+           , Some 287945502
+           , Some 106210767
+           , Some 1247736098
+           , Some 4910
            ]
 
-    38 | > beside 40 977 9001 100000
+    38 | > beside 12 977 5001 40000
            ⧩
-           [ Some 239560217628
-           , Some 25669483467
-           , Some 4999950000
-           , Some 678828165185623
-           , Some 72755578673
-           , Some 865266
-           , Some 8142144486832663
-           , Some 18603429523
-           , Some 250469634441
-           , Some 4813061428
-           , Some 267987941
-           , Some 29305955738
-           , Some 24240
+           [ Some 27256238985
+           , Some 1232810463
+           , Some 237064425
+           , Some 7007044300810
+           , Some 15846252680
+           , Some 63943
+           , Some 200441128312220
+           , Some 16929124414
+           , Some 27773415477
+           , Some 248077039
+           , Some 32641261
+           , Some 1405202627
+           , Some 5276
            ]
 
-    39 | > beside 5000 3 2 3
-           ⧩
-           [ Some 39024
-           , Some 63
-           , Some 3
-           , Some 73
-           , Some 111457
-           , Some 406957
-           , Some 60034
-           , Some 39024
-           , Some 39033
-           , Some 42
-           , Some 47
-           , Some 66
-           , Some 1
-           ]
-
-    40 | > beside 700 211 300 0
+    39 | > beside 700 211 300 0
            ⧩
            [ Some 0
            , Some 0
@@ -4932,7 +4868,7 @@ beside n step m k =
            , Some 0
            ]
 
-    41 | > beside 0 5 13 10
+    40 | > beside 0 5 13 10
            ⧩
            [ Some 0
            , Some 0
@@ -4947,5 +4883,128 @@ beside n step m k =
            , Some 0
            , Some 0
            , Some 0
+           ]
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+## Reductions of a flattened loop
+
+`reduce` combines in an order that is by an element's place in its segment, and a flattened
+loop's segment is its rows end to end. These are sums of floats, a reduction by a function
+that is not associative, of floats and of numbers, and a reduction of a flattened loop
+beside another; the texts below are what the generic path gives, to the last bit.
+
+``` unison
+use Nat + *
+
+reducedFlat : Nat -> Nat -> Nat -> [Text]
+reducedFlat n step m =
+  f = builtin.Loop.flatten (carryRows n step m)
+  g = builtin.Loop.map (v -> Nat.toFloat v Float./ 7.0) f
+  t = builtin.Loop.map (v -> Nat.toFloat v Float./ 3.0) (builtin.Loop.expand (builtin.Loop.scalar (n * 3)))
+  fl l = match try do builtin.Loop.runOptional l with
+    Right (Some x) -> Float.toText x
+    _ -> "none"
+  nt l = match try do builtin.Loop.runOptional l with
+    Right (Some x) -> Nat.toText x
+    _ -> "none"
+  [ fl (builtin.Loop.reduce 0.5 (Float.+) g),
+    fl (builtin.Loop.reduce 1.25 (a b -> a Float.* 0.999 Float.+ b) g),
+    nt (builtin.Loop.reduce 7 mix f),
+    fl (builtin.Loop.reduce 0.0 (Float.+) (builtin.Loop.zipWith (Float.*) g t)),
+    fl (builtin.Loop.reduce 0.0 (Float.+) (builtin.Loop.filter (x -> Float.gt x 5.0) g)),
+    fl (builtin.Loop.reduce -0.0 (Float.+) (builtin.Loop.map (x -> x Float.* x) g)),
+    nt (builtin.Loop.reduce 0 (+) f),
+    nt (builtin.Loop.reduce 3 (*) (builtin.Loop.map (v -> v + 1) f))
+  ]
+
+> reducedFlat 30 5 13
+> reducedFlat 4500 5 13
+> reducedFlat 12 977 5001
+> reducedFlat 0 5 13
+> reducedFlat 9 1 300
+> reducedFlat 300 127 129
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + reducedFlat : Nat -> Nat -> Nat -> [Text]
+
+  Run `update` to apply these changes to your codebase.
+
+    24 | > reducedFlat 30 5 13
+           ⧩
+           [ "915.4285714285716"
+           , "924.9798943029557"
+           , "13584858618379152846"
+           , "6557.809523809523"
+           , "761.1428571428571"
+           , "7921.061224489795"
+           , "6324"
+           , "0"
+           ]
+
+    25 | > reducedFlat 4500 5 13
+           ⧩
+           [ "2.0274552714285716e7"
+           , "1.9006066806081176e7"
+           , "5829515007416641247"
+           , "2.072653767761905e10"
+           , "2.027335442857143e7"
+           , "2.6056898878346943e10"
+           , "141914477"
+           , "0"
+           ]
+
+    26 | > reducedFlat 12 977 5001
+           ⧩
+           [ "4653070.357142856"
+           , "4254161.946210064"
+           , "10130384095415791699"
+           , "695.4285714285714"
+           , "4651551.428571428"
+           , "1.68504479367347e9"
+           , "32564538"
+           , "0"
+           ]
+
+    27 | > reducedFlat 0 5 13
+           ⧩
+           [ "4.0"
+           , "9.98500749875"
+           , "7000084000336000448"
+           , "0.0"
+           , "0.0"
+           , "-0.0"
+           , "0"
+           , "6561"
+           ]
+
+    28 | > reducedFlat 9 1 300
+           ⧩
+           [ "90.64285714285715"
+           , "98.59024243193834"
+           , "15010976323052807307"
+           , "327.3333333333333"
+           , "0.0"
+           , "270.61224489795916"
+           , "596"
+           , "8798734908131377152"
+           ]
+
+    29 | > reducedFlat 300 127 129
+           ⧩
+           [ "1083947.7857142857"
+           , "1030428.4291067078"
+           , "16227882430969683015"
+           , "1337839.0476190476"
+           , "1082634.857142857"
+           , "9.805734706122449e7"
+           , "7582122"
+           , "0"
            ]
 ```
