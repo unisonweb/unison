@@ -669,37 +669,34 @@ close ev env n place = \case
     let source v = maybe v source (Map.lookup v passed)
     -- (no loop between ran: a reduction of no elements)
     name <- case inputs t of
-      [Var v] -> Map.lookup (source v) <$> readIORef (evCloseOf ev)
+      Var v : _ -> Map.lookup (source v) <$> readIORef (evCloseOf ev)
       _ -> refuse
     xs <- maybe [] (fromMaybe []) . (\m -> (`Map.lookup` m) <$> name) <$> readIORef (evCarried ev)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
-    let m = length xs
-    src <- P.newUninit Nats (max 1 m)
-    forM_ (zip [0 ..] xs) \(i, w) -> P.writeWord src i w
+    -- (the elements kept, each of as many words as the value)
+    let k = length zs
+        m = length xs `div` max 1 k
+    srcs <- forM [0 .. k - 1] \g -> do
+      src <- P.newUninit Nats (max 1 m)
+      src <$ forM_ [0 .. m - 1] \i -> P.writeWord src i (xs !! (i * k + g))
     withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
       withArray zs \zp ->
-        withArray [0] \offs ->
-          allocaArray 1 \res -> do
-            P.ArrList ss <- P.arrList src [src]
+        withArray (replicate k 0) \offs ->
+          allocaArray k \res -> do
+            P.ArrList ss <- P.arrList (head' srcs) srcs
             ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral m) res
             when (ok == 0) refuse
-            peekArray 1 res
+            peekArray k res
   -- a reduction carried from segment to segment (one word): its elements,
   -- kept for the close that ends it
   Reduce t | reach t > 0 -> do
-    unless (length (initial t) == 1) refuse
     let name = carriedClose place t
-    z <- case initial t of
-      [a] -> wordAt (atom env a) 0
-      _ -> refuse
-    x <- case inputs t of
-      [a] -> pure (atom env a)
-      _ -> refuse
+    zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
     ws <- forM [0 .. n - 1] \i -> do
       here <- boolAt (atom env (present t)) i
-      if here then wordAt x i else pure z
-    modifyIORef' (evCarried ev) (Map.insertWith (flip (++)) name ws)
-    pure [0]
+      if here then mapM (\a -> wordAt (atom env a) i) (inputs t) else pure zs
+    modifyIORef' (evCarried ev) (Map.insertWith (flip (++)) name (concat ws))
+    pure (map (const 0) zs)
   Reduce t -> do
     let k = length (initial t)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)

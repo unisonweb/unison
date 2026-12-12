@@ -75,6 +75,9 @@ under p l b
     depth nd = depths IM.! key nd
     go done nd
       | key nd == key p = pure l
+      -- (what doesn't read the placeholder is the same node: a loop put
+      -- under an enclosing function's loop already, whose own loop does)
+      | not (reads nd) = pure nd
       | otherwise =
           IM.lookup (key nd) <$> readIORef done >>= \case
             Just r -> pure r

@@ -748,8 +748,9 @@ block enc num outer outerTys blk = do
                 let passes = reach t < -1
                 let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
                 (inner, ist) <- case xs0 of
-                  [Var v] -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
-                  _ -> error "Loop.IR.C: the end of a carried reduction reads its one variable"
+                  -- (the close's variables: the first names it)
+                  Var v : _ -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
+                  _ -> error "Loop.IR.C: the end of a carried reduction reads its close's variables"
                 total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
                   f : k' : rest -> do
                     when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))

@@ -1732,6 +1732,50 @@ static inline int ir_begins(irblock *b, int s, int64_t reach, const int64_t *an,
   return 1;
 }
 
+// The state of a reduction of values of k words (or by a function that
+// passes a word through) carried from segment to segment: the 8
+// accumulators; the elements not yet in them (fewer than 128), a column
+// for each word; how many; the enclosing segment it is of; whether it is
+// still to be ended; how many are ended here (below); whether a round of
+// 128 has been done; the lanes' tree of the starting value, and whether
+// that is worked out; then the reductions ended here, each the enclosing
+// segment's number and the k words.
+#define IRJ_BUF(k) (8 * (int64_t)(k))
+#define IRJ_COUNT(k) (IRJ_BUF(k) + 128 * (int64_t)(k))
+#define IRJ_SEEN(k) (IRJ_COUNT(k) + 1)
+#define IRJ_LIVE(k) (IRJ_COUNT(k) + 2)
+#define IRJ_DONE(k) (IRJ_COUNT(k) + 3)
+#define IRJ_ROUNDS(k) (IRJ_COUNT(k) + 4)
+#define IRJ_Z(k) (IRJ_COUNT(k) + 5)
+#define IRJ_ZSET(k) (IRJ_Z(k) + (int64_t)(k))
+#define IRJ_ENDED(k) (IRJ_ZSET(k) + 1)
+#define IRJ_WORDS(k) (IRJ_ENDED(k) + IRSEG * (1 + (int64_t)(k)))
+
+// The end of such a reduction, from its state: as the end of a segment's
+// reduce is (a segment shorter than a vector starts from the lanes' tree
+// of the starting value).
+static int ir_join_end(const tlam *T, const uint64_t *a, uint64_t *res) {
+  int k = T->k;
+  int64_t have = (int64_t)a[IRJ_COUNT(k)];
+  const uint64_t *bp[k];
+  for (int g = 0; g < k; g++) bp[g] = a + IRJ_BUF(k) + (int64_t)g * 128;
+  int64_t from = 0;
+  if (!a[IRJ_ROUNDS(k)] && have < 8) {
+    memcpy(res, a + IRJ_Z(k), (size_t)k * 8);
+  } else {
+    uint64_t acc[8 * k];
+    memcpy(acc, a, sizeof acc);
+    if (!ir_red_run(T, acc, bp, have) || !ir_red_lanes(T, acc, res)) return 0;
+    from = (have / 8) * 8;
+  }
+  for (int64_t i = from; i < have; i++) {
+    uint64_t e[k];
+    for (int g = 0; g < k; g++) e[g] = bp[g][i];
+    if (!tcombine(T, res, e, res)) return 0;
+  }
+  return 1;
+}
+
 static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   int64_t T = b->T;
   switch (st[0]) {
@@ -2465,7 +2509,33 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         c = present + 10 + 2 * present[2];
         continue;
       }
-      if (fold == 3) {
+      if (fold == 3 && !(k == 1 && pass[0] < 0)) {
+        // (of values of k words: the state is laid out as 'IRJ_BUF' and
+        // the rest say)
+        const irblock *inner = &R->blocks[xs[1]];
+        uint64_t *in = inner->state ? inner->state[xs[3]] : NULL;
+        int64_t ended = 0;
+        uint64_t *zt = ir_state(b, sidx, k + 1);
+        if (!zt[k]) {
+          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
+          zt[k] = 1;
+        }
+        for (int s = 0; s < b->nseg; s++) {
+          if (b->segstart[s] + b->segcount[s] != b->seglen[s]) continue;
+          uint64_t res[k], ser = (uint64_t)b->segser[s];
+          memcpy(res, zt, sizeof res);
+          const uint64_t *e = in ? in + IRJ_ENDED(k) + ended * (1 + (int64_t)k) : NULL;
+          if (in && ended < (int64_t)in[IRJ_DONE(k)] && e[0] == ser) {
+            memcpy(res, e + 1, sizeof res);
+            ended++;
+          } else if (in && in[IRJ_LIVE(k)] && in[IRJ_SEEN(k)] == ser) {
+            if (!ir_join_end(&L, in, res)) return -1;
+            in[IRJ_LIVE(k)] = 0;
+          }
+          for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
+        }
+        if (in) in[IRJ_DONE(k)] = 0;
+      } else if (fold == 3) {
         // The end of a reduction that a loop of this block carried from
         // segment to segment (a reduce of a flattened loop: below): the
         // accumulators and the elements not yet in them are that close's
@@ -2507,7 +2577,55 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         // header and the 8 accumulators; those elements and how many; the
         // number of the enclosing segment it is of. This block's slot gets
         // nothing of use: the enclosing block's close above finishes it.
-        if (k != 1 || pass[0] >= 0) return -1;
+        if (k != 1 || pass[0] >= 0) {
+          // values of k words: the same, a round of 128 at a time from
+          // the kept elements ('IRJ_BUF' and the rest lay the state out)
+          uint64_t *a = ir_state(b, sidx, (int)IRJ_WORDS(k));
+          if (!a[IRJ_ZSET(k)]) {
+            if (!ir_ztree(b, sidx, &L, z, a + IRJ_Z(k))) return -1;
+            a[IRJ_ZSET(k)] = 1;
+          }
+          const uint64_t *x[k], *bp[k];
+          ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, sidx, k), x);
+          for (int g = 0; g < k; g++) bp[g] = a + IRJ_BUF(k) + (int64_t)g * 128;
+          int64_t t = 0;
+          for (int s = 0; s < b->nseg; s++) {
+            int64_t n = b->segcount[s], at = t;
+            uint64_t was = a[IRJ_SEEN(k)];
+            if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &a[IRJ_SEEN(k)])) {
+              if (a[IRJ_LIVE(k)] && a[IRJ_DONE(k)] < IRSEG) {
+                uint64_t *e = a + IRJ_ENDED(k) + (int64_t)a[IRJ_DONE(k)] * (1 + (int64_t)k);
+                if (!ir_join_end(&L, a, e + 1)) return -1;
+                e[0] = was;
+                a[IRJ_DONE(k)]++;
+              }
+              for (int l = 0; l < 8; l++) memcpy(a + l * k, z, sizeof z);
+              a[IRJ_COUNT(k)] = 0;
+              a[IRJ_ROUNDS(k)] = 0;
+              a[IRJ_LIVE(k)] = 1;
+            }
+            int64_t have = (int64_t)a[IRJ_COUNT(k)];
+            while (n > 0) {
+              int64_t m = 128 - have < n ? 128 - have : n;
+              for (int g = 0; g < k; g++) memcpy(a + IRJ_BUF(k) + (int64_t)g * 128 + have, x[g] + at, (size_t)m * 8);
+              have += m;
+              at += m;
+              n -= m;
+              if (have == 128) {
+                if (!ir_red_run(&L, a, bp, 128)) return -1;
+                have = 0;
+                a[IRJ_ROUNDS(k)] = 1;
+              }
+            }
+            a[IRJ_COUNT(k)] = (uint64_t)have;
+            if (b->segstart[s] + b->segcount[s] == b->seglen[s])
+              for (int g = 0; g < k; g++) o[g][b->segq[s]] = 0;
+            t += b->segcount[s];
+          }
+          outs += k;
+          c = present + 10 + 2 * present[2];
+          continue;
+        }
         uint64_t *a = ir_state(b, sidx, IR_JOIN_WORDS), *buf = a + IR_JOIN_BUF;
         const uint64_t *x[1];
         ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);

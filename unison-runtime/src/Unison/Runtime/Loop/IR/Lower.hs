@@ -202,7 +202,7 @@ data Env = Env
     eDerivedOf :: IORef (Map.Map (How, Int, Int) Int),
     -- | the spaces that are another's, under a loop's slots ('Under'): the
     -- space it is a copy of, and the loop
-    eUnder :: IORef (IM.IntMap (Int, Node Val)),
+    eUnder :: IORef (IM.IntMap (Int, Maybe (Node Val))),
     -- | the spaces that are another's two deepest levels as one
     -- ('Flatten'): the space whose loops its nodes are in ('phys'), and
     -- the one there is for each
@@ -699,18 +699,43 @@ spaces env sinks = mapM_ visit sinks
       Under c l -> do
         sc <- sp c
         sl <- sp l
-        dc <- niDepth <$> info env c
-        -- (a root: a deeper loop's levels would each want a copy)
-        unless (dc == 1 && sc /= 0) refuse
-        let s = key nd + 1
-        modifyIORef' (eParent env) (IM.insert s sl)
-        modifyIORef' (eUnder env) (IM.insert s (sc, l))
-        set nd s
+        when (sc == 0) refuse
+        set nd =<< copyUnder sc sl l
       Scatter _ _ i x -> both Shorter i x >> set nd 0
     both how a b = do
       sa <- sp a
       sb <- sp b
       derive env how sa sb
+    -- A copy of a space under a loop's space: of each of its levels, from
+    -- its root down, the first with a segment wherever the loop has a
+    -- slot. A flattened space's copy is its loops' copies, flattened.
+    copyUnder s0 tp l = do
+      s <- find env s0
+      flat <- IM.member s <$> readIORef (eFlat env)
+      derived <- IM.member s <$> readIORef (eDerived env)
+      p <- parentOf env s
+      up <- if p == 0 then pure tp else copyUnder p tp l
+      if flat
+        then do
+          -- (a flattened loop combined with another: its loops aren't
+          -- its own)
+          when derived refuse
+          levels <- levelsOf env s
+          (u, _) <- foldM (\(parent, first) lv -> (,False) <$> copyOne lv parent (if first && p == 0 then Just l else Nothing)) (up, True) levels
+          n <- IM.size <$> readIORef (eUnder env)
+          let f = negate (5000000 + n)
+          modifyIORef' (eParent env) (IM.insert f up)
+          modifyIORef' (eFlat env) (IM.insert f u)
+          pure f
+        else copyOne s up (if p == 0 then Just l else Nothing)
+    copyOne s parent ml = do
+      special <- or <$> sequence [IM.member s <$> readIORef (eClamp env), IM.member s <$> readIORef (ePieces env), IM.member s <$> readIORef (ePieceOf env)]
+      when special refuse
+      n <- IM.size <$> readIORef (eUnder env)
+      let u = negate (4000000 + n)
+      modifyIORef' (eParent env) (IM.insert u parent)
+      modifyIORef' (eUnder env) (IM.insert u (s, ml))
+      pure u
 
 -- | Whether a space is the other, one it is combined from, or below one.
 inside :: Env -> Int -> Int -> IO Bool
@@ -1035,7 +1060,7 @@ sizedOwn env pb c ls = do
       clamp <- IM.lookup s <$> readIORef (eClamp env)
       IM.lookup s <$> readIORef (eDerived env) >>= \case
         Just (how, x, y) -> Both how s <$> lengths x <*> lengths y
-        Nothing | Just (x, l) <- under -> Beneath s <$> lengths x <*> lowerIn env l pb
+        Nothing | Just (x, l) <- under -> Beneath s <$> lengths x <*> traverse (\n -> lowerIn env n pb) l
         Nothing | Just (x, o) <- clamp -> do
           -- (the other loop's lengths: values of the block this one's
           -- loop is in the loop of)
@@ -1063,7 +1088,7 @@ sizedOwn env pb c ls = do
     leaves = \case
       Own _ ls -> ls
       Both _ _ x y -> leaves x ++ leaves y
-      Beneath _ x l -> l : leaves x
+      Beneath _ x l -> maybe [] pure l ++ leaves x
       Short _ _ x _ -> leaves x
     -- a loop's length and whether a slot has a segment, in round q of the
     -- parent, and those of each space it is made from
@@ -1143,7 +1168,7 @@ sizedOwn env pb c ls = do
       -- the root's length, and a segment where the loop has a slot
       Beneath s x l -> do
         (len, open0, sides) <- build q x
-        open <- andIn env pb q open0 (lPresent l)
+        open <- maybe (pure open0) (andIn env pb q open0 . lPresent) l
         pure (len, open, (s, (len, open)) : sides)
       where
         least a b
@@ -1184,7 +1209,7 @@ data Lengths
   = Own Int [L]
   | Both How Int Lengths Lengths
   | -- | a space's, under a loop's slots: the loop's value in the parent
-    Beneath Int Lengths L
+    Beneath Int Lengths (Maybe L)
   | -- | a flattened loop's deepest level's, cut short by other loops: their
     -- lengths, values of the block two out
     Short Int Int Lengths [L]
@@ -1274,6 +1299,11 @@ aliveIn env nd b r = case nodeOp nd of
   Read _ x -> aliveIn env x b r
   G.Search _ x -> aliveIn env x b r
   G.Index x -> aliveIn env x b r
+  -- (the same slots, by another name)
+  Under c _ -> aliveIn env c b r
+  Flatten x -> aliveIn env x b r
+  Spread _ t -> aliveIn env t b r
+  Broadcast _ c -> aliveIn env c b r
   ZipWith _ x y -> both x y
   ZipExact _ x y -> both x y
   -- (worked out once for a block: what is kept is told by the one
@@ -1924,9 +1954,6 @@ lowerNode env nd b = case nodeOp nd of
         (True, [Just e], [_]) -> Just (Lit e)
         _ -> Nothing
       let streamed = joined && identity == Nothing
-      when streamed case (combine t0, initial t0, outer) of
-        ([lam], [_], _ : _) | lamPassthrough lam == Nothing -> pure ()
-        _ -> refuse
       let k0 = length (initial t0)
           r = lRound l
       t <- case identity of
