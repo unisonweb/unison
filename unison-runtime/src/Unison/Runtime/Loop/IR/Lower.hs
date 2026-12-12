@@ -1592,7 +1592,13 @@ lowerNode env nd b = case nodeOp nd of
     -- (a value of a block further out than the enclosing one is taken to
     -- be ready when this loop starts: one of the first round is)
     unless (readyFor b pb lp) refuse
-    pr <- andIn env b (lRound lc) (lPresent lp) (lPresent lc)
+    -- (in a piece's slots, of the shorter of the sides: every side is at
+    -- a row of its own there, so "the row is one of the side's" is true)
+    rows <- IM.lookup (bId pb) <$> readIORef (eCursors env)
+    let parent = case rows of
+          Just cur | cHow cur /= Longer, lPresent lp `elem` cInRows cur -> LitB True
+          _ -> lPresent lp
+    pr <- andIn env b (lRound lc) parent (lPresent lc)
     pure (L (lWords lp) pr (lShape lp) (lRound lc))
   -- a slot's value in every slot below it: the variables of the block
   -- that many levels out, used here. A scalar's: the program's block's.

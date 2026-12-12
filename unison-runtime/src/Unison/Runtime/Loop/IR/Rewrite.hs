@@ -190,42 +190,53 @@ runs supply = \case
     -- (with statements for the enclosing block that the base needs)
     baseOf defs local = \case
       ix | isIndex defs ix -> pure (Just ([Lit 0], [], Lit 1, []))
-      Var iv -> case Map.lookup iv defs of
-        -- (the slot's number from where its segment starts: a slot of a
-        -- flattened loop, for a loop beside it)
-        Just (Add x j) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
-        Just (Add j x) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
-        Just (Apply lam as) ->
-          let (caps, args) = splitAt (length (lamCaps lam)) as
-              cap js = map (caps !!) js
-           in if not (all (outer local) caps)
-                then pure Nothing
-                else case args of
-                  [j] | isIndex defs j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js, [], Lit 1, []))
-                  [x, j] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1, []))
-                  [j, x] | isIndex defs j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js, [], Lit 1, []))
-                  -- affine in the slot's number, the rest of the
-                  -- enclosing block: a run by steps, from a base, each
-                  -- worked out there
-                  _
-                    | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
-                      all (outer local) [a | (i, a) <- zip [0 :: Int ..] args, i /= at] ->
-                        lamAffine at lam >>= \case
-                          Just (Affine k r guards) -> do
-                            let others = caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]
-                                fixed = \case
-                                  Left c -> pure ([], Lit c)
-                                  Right lam' -> (\(st, v) -> ([st], v)) <$> letS supply TWord (Apply lam' others)
-                            (s1, step) <- fixed k
-                            (s2, b) <- fixed r
-                            gs <- forM guards \(gk, gr) -> do
-                              (g1, ka) <- fixed gk
-                              (g2, ra) <- fixed gr
-                              pure (g1 ++ g2, (ka, ra))
-                            pure (Just ([b], s1 ++ s2 ++ concatMap fst gs, step, map snd gs))
-                          Nothing -> pure Nothing
-                  _ -> pure Nothing
-        _ -> pure Nothing
+      Var iv ->
+        -- the slot's number, or the slot's number from somewhere that
+        -- doesn't vary in the loop (a slot of a flattened loop, or of a
+        -- piece of one): what it is from
+        let shifted j
+              | isIndex defs j = Just []
+              | Var jv <- j = case Map.lookup jv defs of
+                  Just (Add x i) | isIndex defs i, outer local x -> Just [x]
+                  Just (Add i x) | isIndex defs i, outer local x -> Just [x]
+                  _ -> Nothing
+              | otherwise = Nothing
+         in case Map.lookup iv defs of
+              -- (the slot's number from where its segment starts: a slot of a
+              -- flattened loop, for a loop beside it)
+              Just (Add x j) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
+              Just (Add j x) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
+              Just (Apply lam as) ->
+                let (caps, args) = splitAt (length (lamCaps lam)) as
+                    cap js = map (caps !!) js
+                 in if not (all (outer local) caps)
+                      then pure Nothing
+                      else case args of
+                        [j] | Just from <- shifted j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js ++ from, [], Lit 1, []))
+                        [x, j] | Just from <- shifted j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js ++ from, [], Lit 1, []))
+                        [j, x] | Just from <- shifted j, outer local x, Just (c, js) <- lamSum2Parts lam -> pure (Just (x : Lit c : cap js ++ from, [], Lit 1, []))
+                        -- affine in the slot's number, the rest of the
+                        -- enclosing block: a run by steps, from a base, each
+                        -- worked out there
+                        _
+                          | [at] <- [i | (i, a) <- zip [0 ..] args, isIndex defs a],
+                            all (outer local) [a | (i, a) <- zip [0 :: Int ..] args, i /= at] ->
+                              lamAffine at lam >>= \case
+                                Just (Affine k r guards) -> do
+                                  let others = caps ++ [a | (i, a) <- zip [0 ..] args, i /= at]
+                                      fixed = \case
+                                        Left c -> pure ([], Lit c)
+                                        Right lam' -> (\(st, v) -> ([st], v)) <$> letS supply TWord (Apply lam' others)
+                                  (s1, step) <- fixed k
+                                  (s2, b) <- fixed r
+                                  gs <- forM guards \(gk, gr) -> do
+                                    (g1, ka) <- fixed gk
+                                    (g2, ra) <- fixed gr
+                                    pure (g1 ++ g2, (ka, ra))
+                                  pure (Just ([b], s1 ++ s2 ++ concatMap fst gs, step, map snd gs))
+                                Nothing -> pure Nothing
+                        _ -> pure Nothing
+              _ -> pure Nothing
       _ -> pure Nothing
 
 -- * What doesn't vary in a loop
