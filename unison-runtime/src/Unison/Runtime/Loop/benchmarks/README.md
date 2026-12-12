@@ -20,5 +20,6 @@ says at its top how to run it. Use an optimized build
 | [2026-12-07 different shapes](2026-12-07-different-shapes.md) | loops of different shapes lowered to the IR: a mismatched `zipWith` from 710,000 ps an element to 124 |
 | [2026-12-08 the README's examples](2026-12-08-readme-examples.md) | every example of the README, JIT on and off: 8 to 16 billion elements a second for sequential work, 2 to 3 million on the generic path |
 | [2026-12-12 levels made and joined](2026-12-12-levels.md) | `flatMap` and `flatten` beside the same loops without them: a matrix times a vector as two loops at 96 ps an element (93 as an array read), a flattened loop summed or collected as its two loops are, a flattened loop beside an array at 137 |
+| [2026-12-12 loops combined across levels](2026-12-12-combined.md) | two flattened loops of different rows at about 750 ps an element (a loop over pieces), a `scan` by `Float.+` of a flattened loop at 458 (1.3 million on the generic path before), loops flattened twice; what is still slow |
 
 The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).

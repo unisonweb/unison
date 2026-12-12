@@ -1,0 +1,15 @@
+#!/bin/zsh
+# The verification round: random pipelines (JIT off, on, forced piece loops) and the numeric
+# transcripts in every mode, each under the watchdog. Writes .loop-fuzz/round.log, ending ROUND-DONE.
+cd ${0:a:h}/../../..
+U=$(ls $PWD/.stack-work/install/*/*/*/bin/unison); D=$PWD/.loop-fuzz; F=unison-runtime/scripts/loop-fuzz; L=$F/limit.pl
+(for s in 2 3 4 5; do LOOP_FUZZ_SECONDS=200 $F/fuzz.sh $U $D $s 400 > $D/sum$s.txt 2>&1; head -1 $D/sum$s.txt; done
+for s in 6 8; do LOOP_FUZZ_SECONDS=300 $F/fuzz.sh $U $D $s 400 UNISON_JIT=on > $D/sumj$s.txt 2>&1; head -1 $D/sumj$s.txt; done
+for s in 9 11; do LOOP_FUZZ_SECONDS=300 $F/fuzz.sh $U $D $s 400 UNISON_LOOP_PIECES=only > $D/sump$s.txt 2>&1; head -1 $D/sump$s.txt; done
+grep -h "^DIFF\|^KILLED" -A 3 $D/sum[2-5].txt $D/sumj[68].txt $D/sump*.txt | cut -c1-300 | head -12
+grep -h "^--- " -A 4 $D/sum[2-5].txt $D/sumj[68].txt $D/sump*.txt | cut -c1-300 | head -20
+cp unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md
+for e in X=1 UNISON_LOOP_IR=check UNISON_JIT=on UNISON_LOOP_PIECES=only UNISON_OPTIMIZATIONS=-kernels; do $L 1500 8000 env $e stack exec transcripts -- numeric-loops 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200; cmp unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md && echo "SAME $e"; done
+$L 1500 8000 stack exec transcripts -- numeric 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200
+$L 1500 8000 stack exec transcripts -- README 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200
+git status --short | grep -v "^??"; echo ROUND-DONE) > $D/round.log 2>&1
