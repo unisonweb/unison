@@ -20,7 +20,7 @@ import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -97,7 +97,14 @@ data Ev = Ev
     evBase :: IORef Int,
     -- | set for a statement of such a block: a loop that is one, run
     -- again for each slot, doesn't start its body's carried totals again
-    evNoReset :: IORef Bool
+    evNoReset :: IORef Bool,
+    -- | set for a statement of a block that is run a slot at a time
+    -- though it has no carried variable (a loop with no last slot): its
+    -- running totals go on from slot to slot
+    evBySlot :: IORef Bool,
+    -- | set when a loop run a slot at a time has left at a 'Leave' that
+    -- ends enclosing loops' segments too: how many of them
+    evOut :: IORef Int
   }
 
 -- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
@@ -108,7 +115,7 @@ run (Program ins blk) arrays params = do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
-  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False
+  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef 0
   rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
@@ -140,53 +147,85 @@ block ev env n = \case
 slots :: Ev -> Map.Map V Col -> Int -> Block -> IO [Word64]
 slots ev env0 n blk = do
   -- (the segment starts: what the loops in it carry from a segment to the
-  -- next starts again)
+  -- next starts again, and so do its own running totals)
   let inner = \case
         Then' (Nested _ _ body) _ rest -> carriedIn body ++ inner rest
+        Then' (Scan t) vs rest | reach t == 0 -> carriedStmt vs : inner rest
+        Then' (ScanLeft t) vs rest | reach t == 0 -> carriedStmt vs : inner rest
         Then' _ _ rest -> inner rest
         End' _ -> []
+      bySlot = not (sequential blk)
   modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (inner blk))
   columns <- newIORef (Map.empty :: Map.Map V [Either Word64 Bool])
+  outward <- newIORef (0 :: Int)
+  -- (each Until's: whether a slot before had its Boolean true)
+  passed <- newIORef (Map.empty :: Map.Map V Bool)
   let one c = case c of
         CB _ -> Right <$> boolAt c 0
         KB b -> pure (Right b)
         _ -> Left <$> wordAt c 0
       colOf = either KW KB
+      -- a slot: what the carried variables are at the next, whether the
+      -- segment ends with it, and whether it ended before it
       slot i carried = do
         writeIORef (evBase ev) i
         nexts <- newIORef Map.empty
         left <- newIORef False
-        let go env = \case
+        gone <- newIORef False
+        mine <- newIORef []
+        let record vs vals = modifyIORef' mine (zip vs vals ++)
+            go env = \case
               Then' (Carried as) vs rest -> do
                 vals <- forM (zip vs as) \(v, (_, a)) -> case Map.lookup v carried of
                   Just x | i > 0 -> pure x
                   _ -> one (atom env a)
-                go (foldr (\(v, x) -> Map.insert v (colOf x)) env (zip vs vals)) rest >>= \r -> r <$ record vs vals
+                record vs vals
+                go (foldr (\(v, x) -> Map.insert v (colOf x)) env (zip vs vals)) rest
               Then' (Next ps) _ rest -> do
                 forM_ ps \(v, a) -> case v of
                   Var u -> one (atom env a) >>= \x -> modifyIORef' nexts (Map.insert u x)
                   _ -> error "Loop.IR.Eval: a Next of no variable"
                 go env rest
-              Then' (Leave _ h) _ rest -> do
+              Then' (Until a) [v] rest -> do
+                before <- Map.findWithDefault False v <$> readIORef passed
+                hit <- boolAt (atom env a) 0
+                when hit (modifyIORef' passed (Map.insert v True))
+                record [v] [Right (not before)]
+                go (Map.insert v (KB (not before)) env) rest
+              Then' (Leave u h o) _ rest -> do
+                live <- boolAt (atom env u) 0
                 done <- boolAt (atom env h) 0
-                when done (writeIORef left True)
-                go env rest
+                when (not live || done) (modifyIORef' outward (max o))
+                if not live
+                  then writeIORef gone True
+                  else when done (writeIORef left True) >> go env rest
               Then' s vs rest -> do
                 writeIORef (evNoReset ev) True
+                writeIORef (evBySlot ev) bySlot
                 cols <- stmt ev env 1 vs s
                 writeIORef (evNoReset ev) False
+                writeIORef (evBySlot ev) False
                 writeIORef (evBase ev) i
                 vals <- mapM one cols
-                go (foldr (uncurry Map.insert) env (zip vs cols)) rest >>= \r -> r <$ record vs vals
+                record vs vals
+                go (foldr (uncurry Map.insert) env (zip vs cols)) rest
               End' _ -> pure ()
-            record vs vals = modifyIORef' columns (\m -> foldr (\(v, x) -> Map.insertWith (++) v [x]) m (zip vs vals))
         go env0 blk
-        (,) <$> readIORef nexts <*> readIORef left
+        wasGone <- readIORef gone
+        unless wasGone do
+          rs <- readIORef mine
+          modifyIORef' columns (\m -> foldr (\(v, x) -> Map.insertWith (++) v [x]) m rs)
+        -- (a loop in the slot left for good, and this loop's segment ends
+        -- with the slot)
+        fromInside <- readIORef (evOut ev)
+        writeIORef (evOut ev) 0
+        when (fromInside > 0) (modifyIORef' outward (max (fromInside - 1)) >> writeIORef left True)
+        (,,) <$> readIORef nexts <*> readIORef left <*> pure wasGone
       loop i carried
         | i >= n = pure i
         | otherwise = do
-            (next, left) <- slot i carried
-            if left then pure (i + 1) else loop (i + 1) (Map.union next carried)
+            (next, left, gone) <- slot i carried
+            if gone then pure i else if left then pure (i + 1) else loop (i + 1) (Map.union next carried)
   ran <- loop 0 Map.empty
   writeIORef (evBase ev) 0
   cols <- readIORef columns
@@ -194,16 +233,28 @@ slots ev env0 n blk = do
   full <- forM (Map.toList cols) \(v, xs) -> do
     let ys = reverse xs
     c <- case ys of
-      Right _ : _ -> bools ran \i -> pure (either (/= 0) id (ys !! i))
-      _ -> words' ran \i -> pure (either id (\b -> if b then 1 else 0) (ys !! i))
+      Right _ : _ -> do
+        arr <- P.new Bits (max 1 ran)
+        forM_ (zip [0 ..] ys) \(i, y) -> P.writeBit arr i (either (/= 0) id y)
+        pure (CB arr)
+      _ -> do
+        arr <- P.newUninit Nats (max 1 ran)
+        forM_ (zip [0 ..] ys) \(i, y) -> P.writeWord arr i (either id (\b -> if b then 1 else 0) y)
+        pure (CW arr)
     pure (v, c)
-  let env = foldr (uncurry Map.insert) env0 full
+  -- (no slot ran: every variable of the block is of no slots)
+  none <- P.newUninit Nats 1
+  let defined = \case
+        Then' _ vs rest -> vs ++ defined rest
+        End' _ -> []
+      env = foldr (uncurry Map.insert) (foldr (\v -> Map.insert v (CW none)) env0 (if ran == 0 then defined blk else [])) full
       ending = \case
         Then' _ _ rest -> ending rest
         End' e -> e
-  case ending blk of
+  rs <- case ending blk of
     Finish cs -> concat <$> mapM (\(i, c) -> close ev env ran i c) (zip [0 :: Int ..] cs)
     Results _ -> error "Loop.IR.Eval: the program's block, run a slot at a time"
+  rs <$ (readIORef outward >>= writeIORef (evOut ev))
 
 atom :: Map.Map V Col -> Atom V -> Col
 atom env = \case
@@ -287,23 +338,35 @@ closesIn = \case
 -- | Where a total starts from: its starting value, or, carried, where it
 -- had got to.
 startOf :: Ev -> String -> Total V -> [Word64] -> IO [Word64]
-startOf ev name t zs
-  | reach t == 0 = pure zs
-  | otherwise = fromMaybe zs . Map.lookup name <$> readIORef (evCarried ev)
+startOf ev name t zs = do
+  bySlot <- readIORef (evBySlot ev)
+  if reach t == 0 && not bySlot
+    then pure zs
+    else fromMaybe zs . Map.lookup name <$> readIORef (evCarried ev)
 
 -- | A carried total that is told to start again at this segment does.
 renew :: Ev -> Map.Map V Col -> String -> Total V -> IO ()
 renew ev env name t = case anew t of
   Just a | reach t > 0 -> do
     again <- boolAt (atom env a) 0
-    when again (modifyIORef' (evCarried ev) (Map.delete name))
+    -- (at the segment's start: a loop run a slot at a time is at its
+    -- first slot)
+    first <- (== 0) <$> readIORef (evBase ev)
+    when (again && first) (modifyIORef' (evCarried ev) (Map.delete name))
   _ -> pure ()
 
 keep :: Ev -> String -> Total V -> [Word64] -> IO ()
-keep ev name t ws = when (reach t > 0) (modifyIORef' (evCarried ev) (Map.insert name ws))
+keep ev name t ws = do
+  bySlot <- readIORef (evBySlot ev)
+  when (reach t > 0 || bySlot) (modifyIORef' (evCarried ev) (Map.insert name ws))
 
 stmt :: Ev -> Map.Map V Col -> Int -> [V] -> Stmt V Block -> IO [Col]
-stmt ev env n defined = \case
+stmt ev env n defined s0 = do
+  bySlotNow <- readIORef (evBySlot ev)
+  stmtIn bySlotNow ev env n defined s0
+
+stmtIn :: Bool -> Ev -> Map.Map V Col -> Int -> [V] -> Stmt V Block -> IO [Col]
+stmtIn bySlotNow ev env n defined = \case
   Let _ e -> (: []) <$> expr e
   Check p ok -> do
     forM_ [0 .. n - 1] \i -> do
@@ -323,6 +386,7 @@ stmt ev env n defined = \case
     unless skip (modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (carriedIn body)))
     base <- readIORef (evBase ev)
     writeIORef (evBase ev) 0
+    writeIORef (evBySlot ev) False
     -- (which close each variable is of)
     let closes = closesIn body
         heads cs ws = case cs of
@@ -343,23 +407,39 @@ stmt ev env n defined = \case
             Just c -> pure (v, c)
             -- (an array or a buffer: an input, not a column)
             Nothing -> pure (v, KW 0)
-        rs <- if sequential body then slots ev env' l body else block ev env' l body
+        -- (a slot at a time: a block with carried variables, and a loop
+        -- with no last slot, which a Leave ends)
+        -- (and a loop that leaves: what follows its Leave is written
+        -- for the slots before it leaves)
+        let leaving = \case
+              Then' (Leave {}) _ _ -> True
+              Then' _ _ rest -> leaving rest
+              End' _ -> False
+        rs <- if sequential body || l >= 2 ^ (62 :: Int) || leaving body then slots ev env' l body else block ev env' l body
         forM_ (zip outs rs) \(arr, w) -> P.writeWord arr j w
     writeIORef (evBase ev) base
+    writeIORef (evBySlot ev) bySlotNow
+    -- (a loop with a length runs on: its other segments leave as they
+    -- start)
+    unless skip (writeIORef (evOut ev) 0)
     pure (map CW outs)
   -- a scan told its segment's length: each slot's value by its place in
   -- the segment. What is kept from one of the segment's loops to the next:
   -- the place of the block of 8 being filled, the running value before
   -- it, and the block's elements so far.
-  Scan t | Just wa <- whole t -> do
+  Scan t | isJust (whole t) || bySlotNow -> do
     let k = length (initial t)
         name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
-    total <- if n > 0 then fromIntegral <$> wordAt (at wa) 0 else pure (0 :: Int)
+    -- (a loop with no last slot, run a slot at a time: of no length)
+    total <- case whole t of
+      Just wa | n > 0 -> fromIntegral <$> wordAt (at wa) 0
+      Just _ -> pure (0 :: Int)
+      Nothing -> pure (2 ^ (62 :: Int))
     srcs <- inputsWithZ zs t
     new <- forM [0 .. n - 1] \i -> mapM (\src -> P.readWord src i) srcs
     renew ev env name t
-    st0 <- if reach t > 0 then Map.lookup name <$> readIORef (evCarried ev) else pure Nothing
+    st0 <- if reach t > 0 || bySlotNow then Map.lookup name <$> readIORef (evCarried ev) else pure Nothing
     let chunks = \case
           [] -> []
           ws -> take k ws : chunks (drop k ws)

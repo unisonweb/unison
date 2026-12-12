@@ -2144,7 +2144,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       }
       b->T = lo;
       b->segcount[0] = lo;
-      b->stop = 1;
+      // (and as many enclosing loops' segments as the number, less 1)
+      b->stop = (int)st[6];
       b->seglen[0] = b->segstart[0] + b->segcount[0];
     }
     return 1;
@@ -2890,8 +2891,19 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     if (ir_block(R, b) < 0) return -1;
     if (b->stop) {
       // (a cut: the segment has nothing more to do)
+      int out = b->stop - 1;
       b->stop = 0;
       if (start != 0) { q++; start = 0; }
+      // A cut carried from segment to segment: the enclosing segment ends
+      // with the slot whose segment was cut (where the enclosing batch is
+      // one piece of a segment: else its slots after it each leave at
+      // their first slot, until a batch is).
+      if (out > 0 && pb->nseg == 1 && pb->parent) {
+        pb->T = q;
+        pb->segcount[0] = q;
+        pb->seglen[0] = pb->segstart[0] + q;
+        pb->stop = out;
+      }
     }
     it[0] = (uint64_t)q;
     it[1] = (uint64_t)start;

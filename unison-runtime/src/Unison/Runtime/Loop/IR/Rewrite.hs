@@ -581,15 +581,21 @@ dce = \case
 -- true, and they are written so (a total is then of every slot it sees,
 -- with nothing to select by).
 leaves :: Block -> Block
-leaves = leavesIn (0 :: Int) False
+leaves = leavesIn (0 :: Int) False 0
 
-leavesIn :: Int -> Bool -> Block -> Block
-leavesIn depth open blk = go blk
+-- | (The depth of the block; whether its loop's segments have no last
+-- slot; and how many loops, from its own outwards, can end a segment
+-- where a loop inside them leaves: 'passesOn'.)
+leavesIn :: Int -> Bool -> Int -> Block -> Block
+leavesIn depth open out blk = go blk
   where
+    here = if passesOn blk then out + 1 else 0
     go = \case
-      Then' (Nested l o body) vs rest -> Then' (Nested l o (leavesIn (depth + 1) (l == Lit endless) body)) vs (go rest)
-      Then' (Cut u h k) vs rest
-        | only k -> Then' (Leave u h) vs (go (case u of Var uv | depth == 1 -> kept (Map.singleton uv (LitB True)) rest; _ -> rest))
+      Then' (Nested l o body) vs rest -> Then' (Nested l o (leavesIn (depth + 1) (l == Lit endless) here body)) vs (go rest)
+      Then' (Cut u h k r) vs rest
+        -- (a cut carried from segment to segment: the enclosing loops
+        -- that can end with it, as far as it is carried)
+        | only k -> Then' (Leave u h (min r out)) vs (go (case u of Var uv | depth == 1, r == 0 -> kept (Map.singleton uv (LitB True)) rest; _ -> rest))
         | otherwise -> go rest
       Then' s vs rest -> Then' s vs (go rest)
       End' e -> End' e
@@ -637,6 +643,32 @@ leavesIn depth open blk = go blk
     only = \case
       Var kv -> walk (Set.singleton kv) Set.empty blk
       _ -> False
+
+-- | Whether a block's segment can end at the slot where its one loop
+-- leaves for good (a cut carried from segment to segment): the slots after
+-- it are then of no use to anything. So it is for a block that stores
+-- nothing, has one loop, and whose closes only pass that loop's totals on
+-- (a fold of them, or the end of a reduction the loop carried).
+passesOn :: Block -> Bool
+passesOn blk = case [(body, vs) | (Nested _ _ body, vs) <- stmtsOf blk] of
+  [(_, outs)] -> not (any stores (stmtsOf blk)) && closes (Set.fromList outs)
+  _ -> False
+  where
+    stores = \case
+      (Emit {}, _) -> True
+      _ -> False
+    ending = \case
+      Then' _ _ rest -> ending rest
+      End' e -> e
+    closes outs = case ending blk of
+      Finish cs ->
+        all
+          ( \case
+              Fold t -> all (\a -> case a of Var v -> Set.member v outs; _ -> False) (inputs t)
+              Reduce t -> reach t < 0
+          )
+          cs
+      Results _ -> False
 
 -- | Whether a run of the program's block can be abandoned once it has
 -- started a loop: there is a check, or a plan with a step that can fail,

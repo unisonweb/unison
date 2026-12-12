@@ -970,9 +970,6 @@ pieceOf env pl = do
           (q, measure) <- sized env pl (sdInner sd) []
           (len, open, _) <- measure
           pure (len, open, q)
-      -- (a row with no last slot ends where a takeThrough cuts it, which
-      -- the cursors aren't told yet)
-      when (any (\(len, _, _) -> len == Lit endless) rows) refuse
       let r = maximum (0 : [q | (_, _, q) <- rows])
           longer = cHow cur == Longer
           new t e = letIn env pl r t e
@@ -983,7 +980,8 @@ pieceOf env pl = do
             | otherwise = new TBool (Lt a b) >>= \lt -> new TWord (Select lt a b)
       per <- forM (zip3 rows (cInRows cur) (cPlace cur)) \((len, open, _), inRows, j) -> do
         valid <- andIn env pl r inRows open
-        left <- new TWord (Apply dropL [len, j])
+        -- (a row with no last slot has as many left wherever it is at)
+        left <- if len == Lit endless then pure len else new TWord (Apply dropL [len, j])
         rest <- case valid of
           LitB True -> pure left
           LitB False -> pure (Lit 0)
@@ -1000,6 +998,11 @@ pieceOf env pl = do
         [] -> refuse
         d : ds -> foldM (\a x -> new TBool (if longer then And a x else Or a x)) d ds
       piece <- if longer then new TWord (Select finished (Lit 0) piece0) else pure piece0
+      -- (every side at a row with no last slot: the piece has none, and
+      -- the loop over its slots leaves where a takeThrough cuts it. There
+      -- is nothing after it.)
+      unbounded <- new TBool (Lt (Lit (endless - 1)) piece)
+      ending <- new TBool (Or finished unbounded)
       stuck <- new TBool (Eq piece (Lit 0))
       nexts <- forM (zip3 (zip3 (cRow cur) (cPlace cur) (cFresh cur)) per (cInRows cur)) \((row, j, fr), (_, rest, _), inRows) -> do
         atEnd <- new TBool (Eq rest (Lit 0))
@@ -1012,8 +1015,8 @@ pieceOf env pl = do
       pos' <- new TWord (Add (cPos cur) piece)
       emit pl r (Next (concat nexts ++ [(cPos cur, pos')])) []
       u <- fresh env
-      emit pl r (Until finished) [u]
-      emit pl r (Leave (Var u) finished) []
+      emit pl r (Until ending) [u]
+      emit pl r (Leave (Var u) ending 0) []
       let masks = [if longer then v else LitB True | (v, _, _) <- per]
       modifyIORef' (eCursors env) (IM.insert (bId pl) cur {cTail = Just ([len | (len, _, _) <- rows], masks, [f | (_, _, f) <- per], piece, r)})
       pure (piece, r)
@@ -1199,9 +1202,24 @@ maskOf env b s0 = do
   IM.lookup s <$> readIORef (bMasks b) >>= \case
     Just m -> pure m
     Nothing -> do
-      m <- go s =<< find env (bSpace b)
+      m <- pieceMask s >>= maybe (go s =<< find env (bSpace b)) pure
       m <$ modifyIORef' (bMasks b) (IM.insert s m)
   where
+    -- in a piece's slots: whether the side a space is of has slots in the
+    -- piece (the longer of the sides: a side that is done has none)
+    pieceMask s = case bParent b of
+      Just pl | s /= bSpace b -> do
+        isPiece <- IM.member (bSpace b) <$> readIORef (ePieceOf env)
+        hasCursors <- IM.member (bId pl) <$> readIORef (eCursors env)
+        if not (isPiece && hasCursors)
+          then pure Nothing
+          else do
+            _ <- pieceOf env pl
+            cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+            (_, masks, _, _, _) <- maybe refuse pure (cTail cur)
+            hits <- forM (zip (cSides cur) masks) \(sd, m) -> (\ok -> [m | ok]) <$> covers env (sdInner sd) s
+            pure (case concat hits of m : _ -> Just m; [] -> Nothing)
+      _ -> pure Nothing
     go s c
       | c == s = pure (LitB True)
       | otherwise =
@@ -1258,14 +1276,21 @@ aliveIn env nd b r = case nodeOp nd of
   G.Index x -> aliveIn env x b r
   ZipWith _ x y -> both x y
   ZipExact _ x y -> both x y
-  AlignWith _ _ _ x y -> do
-    ax <- aliveIn env x b r
-    ay <- aliveIn env y b r
-    case (ax, ay) of
-      (LitB True, _) -> pure (LitB True)
-      (_, LitB True) -> pure (LitB True)
-      _ -> letIn env b r TBool (Or ax ay)
-  _ -> pure (LitB True)
+  -- (worked out once for a block: what is kept is told by the one
+  -- variable)
+  AlignWith _ _ _ x y ->
+    Map.lookup (key nd, bId b) <$> readIORef (eAlive env) >>= \case
+      Just a -> pure a
+      Nothing -> do
+        ax <- aliveIn env x b r
+        ay <- aliveIn env y b r
+        a <- case (ax, ay) of
+          (LitB True, _) -> pure (LitB True)
+          (_, LitB True) -> pure (LitB True)
+          _ -> letIn env b r TBool (Or ax ay)
+        a <$ modifyIORef' (eAlive env) (Map.insert (key nd, bId b) a)
+  -- (a loop combined into a longer one: before its own end)
+  _ -> maskOf env b =<< spaceOf env nd
   where
     both x y = do
       ax <- aliveIn env x b r
@@ -1373,8 +1398,9 @@ lowerNode env nd b = case nodeOp nd of
     -- (a flattened loop combined with another: a slot is the node's as
     -- far as the other's length, which the other's own numbers say)
     p <- andIn env b (lRound l) p0 =<< besideMask =<< spaceOf env x
+    open <- openEnded
     p' <-
-      if bLen b == Lit endless
+      if open
         then andIn env b (lRound l) p =<< aliveIn env x b (lRound l)
         else pure p
     pure (L [i] p' nat (lRound l))
@@ -1463,7 +1489,12 @@ lowerNode env nd b = case nodeOp nd of
     kept <- andIn env b r (lPresent l) alive
     -- (a loop can leave at its own cut: one carried from segment to
     -- segment has every loop run on)
-    when (carried == 0) (emit b r (Cut (Var c) passed alive) [])
+    -- (a loop can leave at its cut. A count carried from segment to
+    -- segment says so in the segments after the cut's too. Not along a
+    -- side's rows, in a loop over pieces.)
+    case side of
+      Just (_, _, True) -> pure ()
+      _ -> emit b r (Cut (if carried == 0 then Var c else first) passed alive carried) []
     pure l {lPresent = kept}
   -- in one space (the space's 'Check' has said so): each of the three
   -- functions on every slot, and the one for what is present selected.
@@ -1491,10 +1522,19 @@ lowerNode env nd b = case nodeOp nd of
       -- left is present, else the right
       inner <- select (lPresent ly) w u
       select (lPresent lx) inner v
-    p <- case (lPresent lx, lPresent ly) of
+    p0 <- case (lPresent lx, lPresent ly) of
       (LitB True, _) -> pure (LitB True)
       (_, LitB True) -> pure (LitB True)
       (px, py) -> letIn env b r TBool (Or px py)
+    -- (where both loops have ended, so has this one: a loop with no last
+    -- slot can leave there)
+    alive <- aliveIn env nd b r
+    p <- case alive of
+      LitB _ -> pure p0
+      _ -> do
+        ended <- letIn env b r TBool (Not alive)
+        emit b r (Cut alive ended alive 0) []
+        andIn env b r alive p0
     pure (L ws p sh r)
   -- an Optional's Some field, present where the tag is Some's
   Somes x -> do
@@ -1568,6 +1608,23 @@ lowerNode env nd b = case nodeOp nd of
     nat = VWord (Just WNat)
     someC = TT.maskTags TT.someTag
     here x = lowerIn env x b
+    -- whether the block's loop is over segments with no last slot: by its
+    -- length, or, for a piece's slots, by its sides' rows (the shorter of
+    -- the sides has none if no side has; the longer, if some side has)
+    openEnded
+      | bLen b == Lit endless = pure True
+      | otherwise = case bParent b of
+          Just pl -> do
+            isPiece <- IM.member (bSpace b) <$> readIORef (ePieceOf env)
+            IM.lookup (bId pl) <$> readIORef (eCursors env) >>= \case
+              Just _ | isPiece -> do
+                _ <- pieceOf env pl
+                cur <- maybe refuse pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
+                (lens, _, _, _, _) <- maybe refuse pure (cTail cur)
+                let none = [len == Lit endless || (isJust (sdRows sd) && n == Lit endless) | (sd, len, (n, _)) <- zip3 (cSides cur) lens (cOuter cur)]
+                pure (if cHow cur == Longer then or none else and none)
+              _ -> pure False
+          Nothing -> pure False
     -- For a node of a side of a loop over pieces, lowered in that loop's
     -- block (the side's rows: True) or in its inner loop (the side's
     -- slots: False): the cursors and which side.

@@ -30,7 +30,7 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, sequential, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
@@ -297,7 +297,9 @@ walkInlined whole scalarOf sinks =
               pure (prog', ps)
         _ -> pure (prog1, [])
       staged <- C.compile =<< final "staged" prog2
-      pure (Entry staged prog2 direct outs' sliced)
+      -- (the evaluator's program: with the loops that leave, which is how
+      -- a loop with no last slot ends)
+      pure (Entry staged prog2 {top = leaves (top prog2)} direct outs' sliced)
     -- the last rewrites, of the program a backend is given: the loops
     -- that can leave a segment early, and (where there is compiled code)
     -- which statements it takes together
@@ -312,16 +314,17 @@ walkInlined whole scalarOf sinks =
       pure prog'
     -- whether every loop of no last slot can leave
     bounded = \case
-      Then' (Nested len _ body) _ rest -> (len /= Lit endless || ends body) && bounded body && bounded rest
+      Then' (Nested len _ body) _ rest -> (len /= Lit endless || ends 0 body) && bounded body && bounded rest
       Then' _ _ rest -> bounded rest
       End' _ -> True
-    ends body = or [True | Leave {} <- stmts body]
+    -- (it leaves, or a loop in it leaves and ends its segment too)
+    ends :: Int -> Block -> Bool
+    ends d body = or ([o >= d | Leave _ _ o <- stmts body] ++ [ends (d + 1) inner | Nested _ _ inner <- stmts body])
     stmts = \case
       Then' s _ rest -> s : stmts rest
       End' _ -> []
     hasEndless = \case
-      -- (a block run a slot at a time is one the evaluator can leave)
-      Then' (Nested len _ body) _ rest -> (len == Lit endless && not (sequential body)) || hasEndless body || hasEndless rest
+      Then' (Nested len _ body) _ rest -> len == Lit endless || hasEndless body || hasEndless rest
       Then' _ _ rest -> hasEndless rest
       End' _ -> False
     wordVars prog = [v | (v, InWord) <- inputs' prog]
@@ -331,9 +334,6 @@ walkInlined whole scalarOf sinks =
       let byEval = Eval.run prog (zip (arrayVars prog) arrays) (zip (wordVars prog) [indexByteArray pa (at + i) | i <- [0 .. n - 1]])
        in case mode of
             ByC -> C.exec c arrays params
-            -- (the evaluator works a whole segment out: not one with no
-            -- last slot)
-            Checked | hasEndless (top prog) -> C.exec c arrays params
             Checked -> do
               a <- try byEval
               b <- try (C.exec c arrays params)
@@ -345,8 +345,6 @@ walkInlined whole scalarOf sinks =
                 (Left Refused, Left Refused) -> refuse
                 (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
                 (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
-            -- (the generic path's)
-            _ | hasEndless (top prog) -> refuse
             _ -> byEval
 
 -- | Whether two runs gave the same words.

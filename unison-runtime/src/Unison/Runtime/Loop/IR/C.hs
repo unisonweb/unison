@@ -605,7 +605,9 @@ block enc num outer outerTys blk = do
         Cut {} -> pure []
         -- [op, len, the Until's value, its Boolean, 1]: the segment ends
         -- with the first slot where the Boolean is true
-        Leave u h -> (\ws -> sized 27 (ws ++ [1])) <$> atoms [u, h]
+        -- (and so do as many enclosing loops' segments as the number,
+        -- less 1, says)
+        Leave u h o -> (\ws -> sized 27 (ws ++ [1 + fromIntegral o])) <$> atoms [u, h]
         Piece {} -> error "Loop.IR.C: a piece inside a piece"
         Note NoColumns -> [] <$ modifyIORef' flags (.|. 1)
         Note AnyOrder -> [] <$ modifyIORef' flags (.|. 2)

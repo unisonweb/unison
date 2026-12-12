@@ -245,14 +245,20 @@ data Stmt v e
     -- value, of the second) is. A loop whose every store and total is
     -- only of slots where the third is true can leave the rest of the
     -- segment.
-    Cut (Atom v) (Atom v) (Atom v)
+    -- The number: how many loops out the first atom is carried from (a
+    -- cut along a flattened loop: false at every slot after the cut's,
+    -- in the segments after it too), 0 for an 'Until''s.
+    Cut (Atom v) (Atom v) (Atom v) Int
   | -- | Defines nothing. Nothing the block does is of a slot where the
     -- first atom (an 'Until''s value, of the second) is false: the
     -- segment ends with the first slot where the second is true, and the
     -- loop leaves the rest of it (a rewrite of 'Cut', where every store,
     -- inner loop and total of the block is only of kept slots:
     -- "IR.Rewrite")
-    Leave (Atom v) (Atom v)
+    -- The number: how many enclosing loops' segments end with that slot
+    -- too (a cut along a flattened loop: the rows after it are of no
+    -- use).
+    Leave (Atom v) (Atom v) Int
   | -- | Defines a variable for each atom: at a segment's first slot the
     -- atom's value (a value of the enclosing block, or a constant), at
     -- every other slot what the block's 'Next' gave for it at the slot
@@ -365,8 +371,8 @@ instance Bifunctor Stmt where
     Until a -> Until (fmap f a)
     Carried as -> Carried [(t, fmap f a) | (t, a) <- as]
     Next ps -> Next [(fmap f v, fmap f a) | (v, a) <- ps]
-    Cut u h k -> Cut (fmap f u) (fmap f h) (fmap f k)
-    Leave u h -> Leave (fmap f u) (fmap f h)
+    Cut u h k r -> Cut (fmap f u) (fmap f h) (fmap f k) r
+    Leave u h o -> Leave (fmap f u) (fmap f h) o
     Piece k n -> Piece k n
     Note n -> Note (fmap f n)
 
@@ -381,8 +387,8 @@ instance Bifoldable Stmt where
     Until a -> foldMap f a
     Carried as -> foldMap (foldMap f . snd) as
     Next ps -> foldMap (\(v, a) -> foldMap f v <> foldMap f a) ps
-    Cut u h k -> foldMap f u <> foldMap f h <> foldMap f k
-    Leave u h -> foldMap f u <> foldMap f h
+    Cut u h k _ -> foldMap f u <> foldMap f h <> foldMap f k
+    Leave u h _ -> foldMap f u <> foldMap f h
     Piece _ _ -> mempty
     Note n -> foldMap f n
 
@@ -440,8 +446,8 @@ stmtAtoms = \case
   Until a -> [a]
   Carried as -> map snd as
   Next ps -> concat [[v, a] | (v, a) <- ps]
-  Cut u h k -> [u, h, k]
-  Leave u h -> [u, h]
+  Cut u h k _ -> [u, h, k]
+  Leave u h _ -> [u, h]
   Piece _ _ -> []
   Note _ -> []
   where
@@ -482,8 +488,8 @@ mapAtoms f = \case
   Carried as -> Carried [(t, f a) | (t, a) <- as]
   -- (the variable is the Carried's: only the value is read)
   Next ps -> Next [(v, f a) | (v, a) <- ps]
-  Cut u h k -> Cut (f u) (f h) (f k)
-  Leave u h -> Leave (f u) (f h)
+  Cut u h k r -> Cut (f u) (f h) (f k) r
+  Leave u h o -> Leave (f u) (f h) o
   Piece k n -> Piece k n
   Note n -> Note n
   where
@@ -594,8 +600,8 @@ pretty (Program ins blk) =
       Until a -> [ind d (defs vs ++ "until " ++ atom a ++ "  : Bool")]
       Carried as -> [ind d (defs vs ++ "carried from " ++ unwords (map (atom . snd) as))]
       Next ps -> [ind d ("next " ++ intercalate ", " [atom v ++ " := " ++ atom a | (v, a) <- ps])]
-      Cut u h k -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
-      Leave u h -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")")]
+      Cut u h k _ -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
+      Leave u h o -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")" ++ (if o > 0 then ", and " ++ show o ++ " out" else ""))]
       Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
       Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is); OfStore -> "a store's"))]
     close = \case
