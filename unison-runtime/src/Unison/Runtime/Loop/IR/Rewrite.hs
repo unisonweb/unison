@@ -663,6 +663,8 @@ abandons = go False
       ScanLeft t -> checked t
       Emit {} -> False
       Until {} -> False
+      Carried {} -> False
+      Next {} -> False
       Cut {} -> False
       Leave {} -> False
       Piece {} -> False

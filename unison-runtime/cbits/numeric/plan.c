@@ -1137,7 +1137,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT
 };
 
 typedef struct irblock {
@@ -1165,6 +1165,9 @@ typedef struct irblock {
   // (segser): one for each segment, the same for its pieces in later
   // batches
   int carries;
+  // whether it is run a slot at a time: it has variables carried from a
+  // slot to the next (the program says so)
+  int seq;
   int64_t *segera, *segser;
   // set by a cut whose count isn't 0 at the end of a batch that is one
   // piece of a segment: the loop goes on from the next segment
@@ -1708,9 +1711,16 @@ static void ir_fill_bits(uint64_t *d, int64_t from, int64_t n, int v) {
 // a segment, and, for one that carries on from a segment to the next
 // (reach 1), only if the segment is the first under its segment of the
 // enclosing block that the total has seen (seen: a word of its state).
-static inline int ir_begins(const irblock *b, int s, int64_t reach, uint64_t *seen) {
+static inline int ir_begins(irblock *b, int s, int64_t reach, const int64_t *an, uint64_t *seen) {
   if (b->segstart[s] != 0) return 0;
   if (!reach) return 1;
+  // (told to start again where a Boolean of the enclosing slot is true:
+  // [whether, the atom]. The enclosing block is run a slot at a time, so
+  // the batch is of one enclosing slot)
+  if (an[0]) {
+    irw a = ir_atom(b, an + 1);
+    if (BAT(a, 0)) { *seen = (uint64_t)b->segera[s]; return 1; }
+  }
   uint64_t era = (uint64_t)b->segera[s];
   if (era == *seen) return 0;
   *seen = era;
@@ -2091,6 +2101,30 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     b->isk[dst] = 0;
     return 1;
   }
+  case IR_CARRIED: {
+    // [op, len, state, k, then for each: slot, whether a Boolean, its
+    // starting value]: the batch is one slot
+    uint64_t *S = ir_state(b, (int)st[2], (int)st[3] > 0 ? (int)st[3] : 1);
+    for (int g = 0; g < (int)st[3]; g++) {
+      const int64_t *e = st + 4 + 4 * g;
+      if (b->segstart[0] == 0) {
+        irw a = ir_atom(b, e + 2);
+        S[g] = e[1] ? (uint64_t)BAT(a, 0) : WAT(a, 0);
+      }
+      ir_const(b, (int)e[0], S[g]);
+    }
+    return 1;
+  }
+  case IR_NEXT: {
+    // [op, len, n, then for each: the Carried's state, the place there,
+    // whether a Boolean, the value]
+    for (int g = 0; g < (int)st[2]; g++) {
+      const int64_t *e = st + 3 + 5 * g;
+      irw a = ir_atom(b, e + 3);
+      b->state[e[0]][e[1]] = e[2] ? (uint64_t)BAT(a, 0) : WAT(a, 0);
+    }
+    return 1;
+  }
   case IR_CUT: {
     // [op, len, an Until's value, its Boolean, whether the rest of a
     // segment can be left]: nothing after the first slot where the
@@ -2203,7 +2237,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
         int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, &S[k])) { memcpy(S, z, sizeof z); S[k + 1] = 0; }
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &S[k])) { memcpy(S, z, sizeof z); S[k + 1] = 0; }
         if (n > 0) {
           uint64_t N = WAT(whole, t);
           int64_t blocks = (int64_t)(N - (N & 7)), pos = (int64_t)S[k + 1], i = 0;
@@ -2255,7 +2289,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
         int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, &carry[k])) carry[0] = z[0];
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) carry[0] = z[0];
         if (n > 0) {
           if (sp == 1) {
             double zc;
@@ -2276,7 +2310,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
         int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, &carry[k])) memcpy(carry, z, sizeof z);
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) memcpy(carry, z, sizeof z);
         const uint64_t *xp[k];
         uint64_t *op[k];
         for (int g = 0; g < k; g++) { xp[g] = x[g] + t; op[g] = o[g] + t; }
@@ -2288,7 +2322,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       irw p = ir_atom(b, present), x = ir_atom(b, xs);
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
-        if (ir_begins(b, s, reach, &carry[k])) carry[0] = z[0];
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) carry[0] = z[0];
         ir_fold_sum(sp, carry, x, p, t, b->segcount[s], o[0]);
         t += b->segcount[s];
       }
@@ -2301,14 +2335,14 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       fastplan fs[FP_WORDS];
       if (ir_fold_plans(&L, nx, fs)) {
         for (int s = 0; s < b->nseg; s++) {
-          if (ir_begins(b, s, reach, &carry[k])) memcpy(carry, z, sizeof z);
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) memcpy(carry, z, sizeof z);
           if (!ir_fold_piece(fs, pass, k, nx, carry, x, p, t, b->segcount[s], o)) return -1;
           t += b->segcount[s];
         }
         return 1;
       }
       for (int s = 0; s < b->nseg; s++) {
-        if (ir_begins(b, s, reach, &carry[k])) memcpy(carry, z, sizeof z);
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) memcpy(carry, z, sizeof z);
         for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
           if (!BAT(p, t)) continue;
           for (int g = 0; g < k; g++) args[g] = carry[g];
@@ -2402,7 +2436,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       if (fold == 2) {
         // (done by compiled code: 'IR_NATIVE')
         outs += k;
-        c = present + 7 + 2 * present[2];
+        c = present + 10 + 2 * present[2];
         continue;
       }
       const int64_t *plans[k];
@@ -2466,7 +2500,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         for (int s = 0; s < b->nseg; s++) {
           int64_t n = b->segcount[s], at = t;
           uint64_t was = a[IR_JOIN_SEEN];
-          if (ir_begins(b, s, reach, &a[IR_JOIN_SEEN])) {
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &a[IR_JOIN_SEEN])) {
             // (the reduction of the enclosing segment before this one,
             // which the enclosing block's close hasn't ended: ended here)
             if (a[IR_JOIN_LIVE] && a[IR_JOIN_DONE] < IRSEG) {
@@ -2591,7 +2625,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         irw p = ir_atom(b, present), x = ir_atom(b, xs);
         int64_t t = 0;
         for (int s = 0; s < b->nseg; s++) {
-          if (ir_begins(b, s, reach, &acc[1])) acc[0] = z[0];
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &acc[1])) acc[0] = z[0];
           ir_fold_sum(sp, acc, x, p, t, b->segcount[s], NULL);
           t += b->segcount[s];
           if (b->segstart[s] + b->segcount[s] == b->seglen[s]) o[0][b->segq[s]] = acc[0];
@@ -2606,14 +2640,14 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         fastplan fs[FP_WORDS];
         int fast = ir_fold_plans(&L, nx, fs);
         for (int s = 0; fast && s < b->nseg; s++) {
-          if (ir_begins(b, s, reach, &acc[k])) memcpy(acc, z, sizeof z);
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &acc[k])) memcpy(acc, z, sizeof z);
           if (!ir_fold_piece(fs, pass, k, nx, acc, x, p, t, b->segcount[s], NULL)) return -1;
           t += b->segcount[s];
           if (b->segstart[s] + b->segcount[s] == b->seglen[s])
             for (int g = 0; g < k; g++) o[g][b->segq[s]] = acc[g];
         }
         for (int s = 0; !fast && s < b->nseg; s++) {
-          if (ir_begins(b, s, reach, &acc[k])) memcpy(acc, z, sizeof z);
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &acc[k])) memcpy(acc, z, sizeof z);
           for (int64_t i = 0; i < b->segcount[s]; i++, t++) {
             if (!BAT(p, t)) continue;
             for (int g = 0; g < k; g++) args[g] = acc[g];
@@ -2629,7 +2663,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         }
       }
       outs += k;
-      c = present + 7 + 2 * present[2];
+      c = present + 10 + 2 * present[2];
     }
     return 1;
   }
@@ -2753,7 +2787,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
     }
     // (every slot's segment of one length that a batch holds several of:
     // as many whole ones as fit, at once)
-    if (b->nseg == 0 && start == 0 && !b->carries && open.k && (open.w & 1) && len.k && len.w > 0 && len.w <= IRB / 2) {
+    if (b->nseg == 0 && start == 0 && !b->carries && !b->seq && open.k && (open.w & 1) && len.k && len.w > 0 && len.w <= IRB / 2) {
       int64_t L = (int64_t)len.w, m = IRB / L;
       if (m > pb->T - q) m = pb->T - q;
       if (m > IRSEG) m = IRSEG;
@@ -2778,7 +2812,11 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
         q++; start = 0; continue;
       }
       int64_t L = (int64_t)WAT(len, q), rem = L - start, cap = IRB - b->T, take;
-      if (rem <= cap) take = rem;
+      if (b->seq) {
+        // (a slot at a time)
+        if (b->nseg > 0) break;
+        take = rem < 1 ? rem : 1;
+      } else if (rem <= cap) take = rem;
       else if (b->stream && b->T == 0 && ir_stream_ok(R, pb, b, q, start, rem < IRSTREAM ? rem : IRSTREAM))
         take = rem < IRSTREAM ? rem : IRSTREAM;
       else {
@@ -2900,6 +2938,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
       if (st[0] == IR_STOREAT && st[st[1] - 1]) b->direct[b->ndirect++] = st;
     // (the program's notes of the block)
     b->stream = i > 0 && (d[3] & 1);
+    b->seq = (d[3] & 8) != 0;
     b->carries = (d[3] & 4) != 0;
     if (b->carries) R->carries = 1;
     b->pure = (d[3] & 2) != 0 && !b->carries;

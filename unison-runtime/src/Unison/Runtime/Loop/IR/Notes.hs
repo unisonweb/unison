@@ -51,6 +51,8 @@ notes (Program ins blk0) = Program ins (outer blk0)
     within = \case
       Nested l o body -> Nested l o (inner body)
       s -> s
+    inner blk0'
+      | sequential blk0' = outer blk0'
     inner blk0' =
       let blk = outer blk0'
           imported = Set.fromList [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v given]

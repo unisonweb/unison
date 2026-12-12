@@ -30,7 +30,7 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, sequential, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
@@ -320,7 +320,8 @@ walkInlined whole scalarOf sinks =
       Then' s _ rest -> s : stmts rest
       End' _ -> []
     hasEndless = \case
-      Then' (Nested len _ body) _ rest -> len == Lit endless || hasEndless body || hasEndless rest
+      -- (a block run a slot at a time is one the evaluator can leave)
+      Then' (Nested len _ body) _ rest -> (len == Lit endless && not (sequential body)) || hasEndless body || hasEndless rest
       Then' _ _ rest -> hasEndless rest
       End' _ -> False
     wordVars prog = [v | (v, InWord) <- inputs' prog]

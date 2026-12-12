@@ -56,6 +56,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       (Until _, [v]) -> Map.insert v TBool tys
+      (Carried as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
       _ -> foldr (\v -> Map.insert v TWord) tys vs
     build (ss, e) = foldr (\(s, vs) r -> Then' s vs r) (End' e) ss
     outer tys = \case
@@ -64,7 +65,10 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
     within tys = \case
       Nested l o body -> Nested l o (inner tys body)
       s -> s
-    inner outerTys blk = build (go tys0 Set.empty [] blk)
+    inner outerTys blk
+      -- (a block run a slot at a time has no batch for a piece to be of)
+      | sequential blk = outer tys0 blk
+      | otherwise = build (go tys0 Set.empty [] blk)
       where
         -- (the enclosing block's variables that the block reads)
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
@@ -152,7 +156,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 Just ((Piece OfStore (length pend), []) : map plain pend)
           _ -> Nothing
         narrow a = maybe False (>= 4) (Map.lookup a loadable)
-    readsOf (Total _ zs xs p cs _ w) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w]
+    readsOf (Total _ zs xs p cs _ w a) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
     expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
     itemReads = \case
       ILet _ e _ -> [u | Var u <- expAtoms e]
@@ -251,7 +255,7 @@ recomputed blk = do
     ungroup = \case
       (Just kind, ss) -> (Piece kind (length ss), []) : ss
       (Nothing, ss) -> ss
-    readsOf (Total _ zs xs p cs _ w) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w]
+    readsOf (Total _ zs xs p cs _ w a) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
     totalOf = \case
       Reduce t -> t
       Fold t -> t

@@ -81,6 +81,7 @@ module Unison.Runtime.Loop.IR
     storesInto,
     Program (..),
     defines,
+    sequential,
     pattern Then',
     pattern End',
     stmtAtoms,
@@ -192,7 +193,13 @@ data Total v = Total
     -- shorter than its segment (two loops combined), or that is one of
     -- the loops its segment is made of (a flattened loop: a 'reach' of 1
     -- or more), is told the length. Nothing: the loop's own length.
-    whole :: Maybe (Atom v)
+    whole :: Maybe (Atom v),
+    -- | of a total that carries on from one segment to the next (a
+    -- 'reach' of 1 or more): a Boolean of the enclosing block's slot, true
+    -- where it starts again all the same. (A loop over the pieces of
+    -- segments: a total along one of those segments carries on from a
+    -- piece to the next, and starts again with the segment.)
+    anew :: Maybe (Atom v)
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -246,6 +253,17 @@ data Stmt v e
     -- inner loop and total of the block is only of kept slots:
     -- "IR.Rewrite")
     Leave (Atom v) (Atom v)
+  | -- | Defines a variable for each atom: at a segment's first slot the
+    -- atom's value (a value of the enclosing block, or a constant), at
+    -- every other slot what the block's 'Next' gave for it at the slot
+    -- before. A block with one is run a slot at a time, in order, and no
+    -- statement of it is a 'Scan' or a 'ScanLeft'. (A loop whose state is
+    -- some words: a cursor over a flattened loop's rows.)
+    Carried [(Ty, Atom v)]
+  | -- | Defines nothing. Each first atom is a variable that a 'Carried' of
+    -- the block defines; at the next slot it is the second atom's value
+    -- at this one.
+    Next [(Atom v, Atom v)]
   | -- | Defines nothing, and means nothing: it says that the next so many
     -- statements of the block are one piece for compiled code, where
     -- there is some (the last rewrite: "IR.Pieces"). Without the code
@@ -345,6 +363,8 @@ instance Bifunctor Stmt where
     ScanLeft t -> ScanLeft (fmap f t)
     Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
     Until a -> Until (fmap f a)
+    Carried as -> Carried [(t, fmap f a) | (t, a) <- as]
+    Next ps -> Next [(fmap f v, fmap f a) | (v, a) <- ps]
     Cut u h k -> Cut (fmap f u) (fmap f h) (fmap f k)
     Leave u h -> Leave (fmap f u) (fmap f h)
     Piece k n -> Piece k n
@@ -359,6 +379,8 @@ instance Bifoldable Stmt where
     ScanLeft t -> foldMap f t
     Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
     Until a -> foldMap f a
+    Carried as -> foldMap (foldMap f . snd) as
+    Next ps -> foldMap (\(v, a) -> foldMap f v <> foldMap f a) ps
     Cut u h k -> foldMap f u <> foldMap f h <> foldMap f k
     Leave u h -> foldMap f u <> foldMap f h
     Piece _ _ -> mempty
@@ -384,6 +406,8 @@ defines = \case
   ScanLeft t -> length (initial t)
   Emit {} -> 0
   Until {} -> 1
+  Carried as -> length as
+  Next {} -> 0
   Cut {} -> 0
   Leave {} -> 0
   Piece {} -> 0
@@ -397,6 +421,13 @@ defines = \case
       Reduce t -> t
       Fold t -> t
 
+-- | Whether a block is run a slot at a time: it has a 'Carried'.
+sequential :: Block -> Bool
+sequential = \case
+  Then' (Carried _) _ _ -> True
+  Then' _ _ rest -> sequential rest
+  End' _ -> False
+
 -- | The atoms a statement reads (not its body's).
 stmtAtoms :: Stmt v e -> [Atom v]
 stmtAtoms = \case
@@ -407,12 +438,14 @@ stmtAtoms = \case
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   Until a -> [a]
+  Carried as -> map snd as
+  Next ps -> concat [[v, a] | (v, a) <- ps]
   Cut u h k -> [u, h, k]
   Leave u h -> [u, h]
   Piece _ _ -> []
   Note _ -> []
   where
-    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] pure (whole t)
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] pure (whole t) ++ maybe [] pure (anew t)
     expAtoms = \case
       Apply _ as -> as
       And a b -> [a, b]
@@ -446,6 +479,9 @@ mapAtoms f = \case
       (map f ws)
       (f p)
   Until a -> Until (f a)
+  Carried as -> Carried [(t, f a) | (t, a) <- as]
+  -- (the variable is the Carried's: only the value is read)
+  Next ps -> Next [(v, f a) | (v, a) <- ps]
   Cut u h k -> Cut (f u) (f h) (f k)
   Leave u h -> Leave (f u) (f h)
   Piece k n -> Piece k n
@@ -471,7 +507,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs r w) = Total fs (map f zs) (map f xs) (f p) (map f cs) r (fmap f w)
+total f (Total fs zs xs p cs r w a) = Total fs (map f zs) (map f xs) (f p) (map f cs) r (fmap f w) (fmap f a)
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -556,6 +592,8 @@ pretty (Program ins blk) =
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Until a -> [ind d (defs vs ++ "until " ++ atom a ++ "  : Bool")]
+      Carried as -> [ind d (defs vs ++ "carried from " ++ unwords (map (atom . snd) as))]
+      Next ps -> [ind d ("next " ++ intercalate ", " [atom v ++ " := " ++ atom a | (v, a) <- ps])]
       Cut u h k -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
       Leave u h -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")")]
       Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
@@ -563,8 +601,8 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
-    total (Total fs zs xs p _ r w) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\a -> " of " ++ atom a ++ " slots") w
+    total (Total fs zs xs p _ r w a) =
+      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\x -> " of " ++ atom x ++ " slots") w ++ maybe "" (\x -> " anew where " ++ atom x) a
     atom = \case
       Var v -> name v
       Lit w -> show w

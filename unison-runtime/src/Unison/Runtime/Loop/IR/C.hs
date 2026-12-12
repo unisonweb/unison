@@ -384,6 +384,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       (Until _, [v]) -> Map.insert v TBool tys
+      (Carried as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
       _ -> foldr (\v -> Map.insert v TWord) tys vs
     tyIn tys v = Map.findWithDefault TWord v tys
     outer tys = \case
@@ -474,6 +475,8 @@ block enc num outer outerTys blk = do
   -- written straight to their arrays
   flags <- newIORef (0 :: Int64)
   straight <- newIORef Set.empty
+  -- each carried variable: its statement's state, and its place there
+  carriedAt <- newIORef (Map.empty :: Map.Map V (Int64, Int64))
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -498,8 +501,11 @@ block enc num outer outerTys blk = do
                 : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
       -- [fn, k, zs, nx, xs, present, ncaps, caps]
-      total (Total ls zs xs p cs r w) = do
+      total (Total ls zs xs p cs r w an) = do
         w' <- case w of
+          Just a -> (1 :) <$> atom a
+          Nothing -> pure [0, 0, 0]
+        an' <- case an of
           Just a -> (1 :) <$> atom a
           Nothing -> pure [0, 0, 0]
         f <- fn ls
@@ -509,7 +515,7 @@ block enc num outer outerTys blk = do
         cs' <- atoms cs
         -- (the last word: how many loops out it starts again)
         when (r > 0) (modifyIORef' flags (.|. 4))
-        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r] ++ w')
+        pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r] ++ w' ++ an')
       stmt s vs = case s of
         Let t e -> do
           v <- case vs of
@@ -572,6 +578,29 @@ block enc num outer outerTys blk = do
           define TBool v
           d <- slot v
           pure (sized 29 ([d, st] ++ ws))
+        -- [op, len, state, k, then for each: its slot, whether it is a
+        -- Boolean, its starting value]: the block is run a slot at a time
+        Carried as -> do
+          st <- state
+          modifyIORef' flags (.|. 8)
+          parts <- forM (zip3 [0 ..] vs as) \(i, v, (t, a)) -> do
+            define t v
+            modifyIORef' carriedAt (Map.insert v (st, i))
+            d <- slot v
+            a' <- atom a
+            pure ([d, if t == TBool then 1 else 0] ++ a')
+          pure (sized 30 ([st, fromIntegral (length as)] ++ concat parts))
+        -- [op, len, n, then for each: the Carried's state, the variable's
+        -- place there, whether it is a Boolean, its next value]
+        Next ps -> do
+          m <- readIORef carriedAt
+          ts <- readIORef tys
+          parts <- forM ps \(v, a) -> case v of
+            Var u | Just (st, i) <- Map.lookup u m -> do
+              a' <- atom a
+              pure ([st, i, if Map.lookup u ts == Just TBool then 1 else 0] ++ a')
+            _ -> error "Loop.IR.C: a Next of no Carried of its block"
+          pure (sized 31 (fromIntegral (length ps) : concat parts))
         -- (a hint to the rewrites: "IR.Rewrite"'s leaves)
         Cut {} -> pure []
         -- [op, len, the Until's value, its Boolean, 1]: the segment ends
@@ -698,11 +727,11 @@ block enc num outer outerTys blk = do
               -- reads, that close's block and state
               Nothing | reach t < 0 -> do
                 st <- state
-                let Total fs zs xs0 p0 cs0 r0 w0 = t
+                let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
                 (inner, ist) <- case xs0 of
                   [Var v] -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
                   _ -> error "Loop.IR.C: the end of a carried reduction reads its one variable"
-                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0) >>= \case
+                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
                   f : k' : rest -> pure (st, [3, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
               Nothing -> do
