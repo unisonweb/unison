@@ -52,9 +52,9 @@ A `Seg` has three fields:
 
 Notice that with this representation, a gap can exist at the leaves, or at any parent node. We'll see later that operations like `filter` create gaps, without renumbering slots after the gap, so loops created from the same source will stay lined up after a filter.
 
-### A simple example
+### A few simple examples
 
-This takes the numbers up to ten million, multiplies each by 5, keeps the ones under ten million, and sums them:
+This program takes the numbers up to ten million, multiplies each by 5, keeps the ones under ten million, and sums them:
 
 ``` unison :hide
 example : '{Exception} Optional Float
@@ -73,35 +73,86 @@ scratch/main> run example
   Some 9.999995e12
 ```
 
-`Loop.runOptional` runs it, as one loop with no intermediate arrays. It runs at 3.6 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip).
+`Loop.runOptional` runs it as one loop with no intermediate arrays. It runs at 3.6 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip).
 
-A loop can read arrays. This is the dot product of two arrays: it reads both at the same indices, multiplies the pairs, and sums the products:
+Here's another example, the dot product of two `Float` arrays:
 
-``` unison :hide
-dot : PrimitiveArray Float -> PrimitiveArray Float -> Loop Scalar Float
+``` unison
+dot : Loop (Nest Scalar) Float -> Loop (Nest Scalar) Float -> Loop Scalar Float
 dot x y =
-  i = Loop.range 0 (PrimitiveArray.size x)
-  Loop.zipWith (Float.*) (Loop.read x i) (Loop.read y i)
+  Loop.zipExactWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
+
+> noFail do Loop.runOptional (dot (Floats.vector [1.0, 2.0, 3.0]) (Floats.vector [4.0, 5.0, 6.0]))
+> noFail do Loop.runOptional (dot (Floats.vector [1.0, 2.0, 3.0]) (Floats.vector [4.0, 5.0]))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + dot : Loop (Nest Scalar) Float
+          -> Loop (Nest Scalar) Float
+          -> Loop Scalar Float
+
+  Run `update` to apply these changes to your codebase.
+
+    5 | > noFail do Loop.runOptional (dot (Floats.vector [1.0, 2.0, 3.0]) (Floats.vector [4.0, 5.0, 6.0]))
+          ⧩
+          Some 32.0
+
+    6 | > noFail do Loop.runOptional (dot (Floats.vector [1.0, 2.0, 3.0]) (Floats.vector [4.0, 5.0]))
+          ⧩
+          None
+```
+
+``` ucm :hide
+scratch/main> update
+```
+
+`Floats.vector` is a helper that gives a loop of a list's elements. `Loop.zipExactWith` pairs two loops of one length, and for two of different lengths its result is a gap, so `dot` of vectors of different lengths is `None`. ([`zipWith`](#zipwith) ends at the shorter side instead, and [`alignWith`](#alignwith) ends at the longer side.)
+
+Over two arrays of ten million elements this `dot` definition runs at 7.7 billion elements per second with the JIT on, and 4.4 billion with it off.
+
+A loop can have more than one level. This multiplies a matrix by a vector. The matrix is a loop of two levels, with a segment for each row. It is a dot product per row:
+
+``` unison
+matrixTimes : Loop (Nest (Nest Scalar)) Float -> PrimitiveArray Float -> Loop (Nest Scalar) Float
+matrixTimes m v =
+  Loop.zipWith (Float.*) m (Loop.read v (Loop.index m))
     |> Loop.reduce 0.0 (Float.+)
 
-dotExample : '{Exception} Optional Float
-dotExample = do
-  x = PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0]
-  y = PrimitiveArray.Floats.fromList [4.0, 5.0, 6.0]
-  Loop.runOptional (dot x y)
+> Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (PrimitiveArray.Floats.fromList [1.0, 0.0, 2.0]))
 ```
 
-``` ucm
-scratch/main> run dotExample
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
 
-  Some 32.0
+  + matrixTimes : Loop (Nest (Nest Scalar)) Float
+                  -> PrimitiveArray Float
+                  -> Loop (Nest Scalar) Float
+
+  Run `update` to apply these changes to your codebase.
+
+    6 | > Loop.toList (matrixTimes (Floats.matrix [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) (PrimitiveArray.Floats.fromList [1.0, 0.0, 2.0]))
+          ⧩
+          [7.0, 16.0]
 ```
 
-`Loop.read` raises an exception for an index outside its array, so `dot` raises if `y` is shorter than `x`. Over two arrays of ten million elements it runs at 7.7 billion elements per second with the JIT on, and 4.4 billion with it off.
+``` ucm :hide
+scratch/main> update
+```
+
+  - `Floats.matrix` is a helper that gives a loop of two levels from a list of rows.
+  - `Loop.index m` holds each slot's index in its segment, which is its column number.
+  - `Loop.read v` of those is the vector's element for each slot's column, under every row.
+  - `Loop.reduce` sums each segment and removes the level, so the result has a slot for each row.
+
+For a matrix of 1,000 rows and 1,000 columns it runs at 11 billion matrix elements per second with the JIT on, and 2.0 billion with it off.
+
+Note: there is a more specialized `Floats.matrixMultiply` function which uses BLAS where available, and is 2-5x faster for multiplying a matrix by a vector, and about 20x faster for multiplying a matrix by a matrix. It doesn't support fusion like the `Loop` API does, though.
 
 ### The full API
 
-Here's the full set of builtins for constructing and transforming `Loop` values. We'll cover these in detail.
+Here's the full set of builtins for constructing and transforming `Loop` values. We'll cover each of these in detail.
 
 **Constructing a loop**
 
@@ -162,75 +213,34 @@ The types are `Loop d a`, the markers `Loop.Nest` and `Loop.Scalar`, and `Loop.S
 ### Helpers for the examples
 
 `Loop.runOptional` gives a scalar loop's value, or `None` if its slot is a gap. A few
-operations are not builtins but a line or two over them. These are used throughout:
+operations are not builtins but a line or two over them. These are used throughout, and
+are defined in [`README/prelude.md`](README/prelude.md):
+
+| Helper | What it gives |
+| --- | --- |
+| `noFail` | Runs a computation, treating a failure (an index out of bounds) as a bug. |
+| `Loop.range start stop` | The numbers from `start` up to, but not including, `stop`, in a root. |
+| `Loop.fromArray a` | The elements of an array, in a root. |
+| `Loop.run` | A scalar loop's value, raising if its slot is a gap. |
+| `Loop.toList` | The values of a root, in order, without its gaps. |
+| `Loop.optionals` | Every slot as `Some` of its value, or `None` for a gap. (How this works is under [`alignWith`](#alignwith).) |
+| `Loop.toSlots` | The slots of a root, gaps included. |
+| `Loop.rows` | The segments of a loop of depth 2, each as a list of its values. |
+| `Floats.vector` | The elements of a list of floats, in a root. |
+| `Floats.matrix` | A loop of depth 2 from a list of rows of floats: a segment for each row. |
 
 ``` unison
-use Nat +
-
--- In these examples a failure (an index out of bounds) is a bug.
-noFail : '{g, Exception} a ->{g} a
-noFail f = handle f() with cases
-  { a } -> a
-  { Exception.raise e -> _ } -> bug e
-
--- The numbers from start up to, but not including, stop, in a root.
-Loop.range : Nat -> Nat -> Loop (Nest Scalar) Nat
-Loop.range start stop =
-  fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
-  if start Nat.== 0 then fromZero else Loop.map (i -> i + start) fromZero
-
--- The elements of an array, in a root.
-Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
-Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
-
--- A scalar loop's value, raising if its slot is a gap.
-Loop.run : Loop Scalar r ->{Exception} r
-Loop.run l = match Loop.runOptional l with
-  Some r -> r
-  None -> Exception.raise (Failure (typeLink Loop) "Loop.run: the result is empty" (Any ()))
-
--- The values of a root, in order, without its gaps.
-Loop.toList : Loop (Nest Scalar) a -> [a]
-Loop.toList l = noFail do Loop.run (Loop.fold [] (acc x -> acc :+ x) l)
-
--- Every slot as Some of its value, or None for a gap. (How this works is under alignWith.)
-Loop.optionals : Loop d a -> Loop d (Optional a)
-Loop.optionals l = Loop.alignWith Some (_ -> None) (x _ -> Some x) l (Loop.index l)
-
--- The slots of a root, gaps included.
-Loop.toSlots : Loop (Nest Scalar) a -> [Optional a]
-Loop.toSlots l = Loop.toList (Loop.optionals l)
-
--- The segments of a loop of depth 2, each as a list of its values.
-Loop.rows : Loop (Nest (Nest Scalar)) a -> [[a]]
-Loop.rows l = Loop.toList (Loop.fold [] (acc x -> acc :+ x) l)
-
 > Loop.toList (Loop.range 0 5)
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + Loop.fromArray : PrimitiveArray a -> Loop (Nest Scalar) a
-  + Loop.optionals : Loop d a -> Loop d (Optional a)
-  + Loop.rows      : Loop (Nest (Nest Scalar)) a -> [[a]]
-  + Loop.run       : Loop Scalar r ->{Exception} r
-  + Loop.toList    : Loop (Nest Scalar) a -> [a]
-  + Loop.toSlots   : Loop (Nest Scalar) a -> [Optional a]
-  + noFail         : '{g, Exception} a ->{g} a
-      (also named reference.orBug)
+  No changes found.
 
-  (and 1 unchanged term)
-
-  Run `update` to apply these changes to your codebase.
-
-    41 | > Loop.toList (Loop.range 0 5)
-           ⧩
-           [0, 1, 2, 3, 4]
-```
-
-``` ucm :hide
-scratch/main> update
+    1 | > Loop.toList (Loop.range 0 5)
+          ⧩
+          [0, 1, 2, 3, 4]
 ```
 
 `Loop.toList` builds a list one element at a time, so it is for looking at small loops.
