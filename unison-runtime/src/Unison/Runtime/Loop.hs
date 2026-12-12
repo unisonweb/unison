@@ -121,8 +121,69 @@ data Run = Run
     endless :: IS.IntSet,
     -- | the nodes of a flatMap's function that read its argument
     -- ('boundOf')
-    bounds :: IS.IntSet
+    bounds :: IS.IntSet,
+    -- | Rows with no last slot (@Loop.nats@ in a function given to
+    -- @Loop.flatMap@) are worked out as far as so many slots ('cap'), and
+    -- a segment that goes on past them is /open/: for a node, at each
+    -- level, the segments that are ('opens'). An open segment's slots are
+    -- right as far as they go: a @takeThrough@ that passes inside one
+    -- closes it, and a result that needs a whole open segment starts the
+    -- run again with twice the slots ('retry').
+    cap :: Int,
+    opens :: IORef (IM.IntMap [IS.IntSet]),
+    -- | the segments that a @takeThrough@ closed, or that are made from
+    -- such: they have no length of their own, only an end, so a later
+    -- @takeThrough@ that passes inside one ends it there
+    ends :: IORef (IM.IntMap [IS.IntSet]),
+    -- | how many functions' loops are being worked out
+    inBody :: IORef Int,
+    retry :: IO (Step Val)
   }
+
+-- | A result needs more slots of an open segment: the run again, with more.
+newtype NeedMore = NeedMore (IO (Step Val))
+
+instance Show NeedMore where
+  show _ = "NeedMore"
+
+instance Exception NeedMore
+
+needMore :: Run -> M a
+needMore run = io (throwIO (NeedMore (retry run)))
+
+-- | A node's open segments, level by level; none: the empty list.
+openOf :: Run -> Node Val -> M [IS.IntSet]
+openOf run n = io (fromMaybe [] . IM.lookup (key n) <$> readIORef (opens run))
+
+setOpen :: Run -> Node Val -> [IS.IntSet] -> M ()
+setOpen run nd o =
+  io . modifyIORef' (opens run) $
+    if all IS.null o then IM.delete (key nd) else IM.insert (key nd) o
+
+endOf :: Run -> Node Val -> M [IS.IntSet]
+endOf run n = io (fromMaybe [] . IM.lookup (key n) <$> readIORef (ends run))
+
+setEnd :: Run -> Node Val -> [IS.IntSet] -> M ()
+setEnd run nd o =
+  io . modifyIORef' (ends run) $
+    if all IS.null o then IM.delete (key nd) else IM.insert (key nd) o
+
+-- | The open segments of the deepest level, and of the levels above it.
+deepestOpen :: [IS.IntSet] -> IS.IntSet
+deepestOpen = \case
+  [] -> IS.empty
+  o -> last o
+
+aboveOpen :: [IS.IntSet] -> [IS.IntSet]
+aboveOpen = \case
+  [] -> []
+  o -> init o
+
+-- | As many levels as a depth.
+levelsOpen :: Int -> [IS.IntSet] -> [IS.IntSet]
+levelsOpen d = \case
+  [] -> replicate d IS.empty
+  o -> o
 
 type M = ContT (Step Val) IO
 
@@ -199,7 +260,12 @@ wholeDone root = case nodeOp root of
 
 -- | The general path: every node, by walks where they apply.
 startGeneral :: Node Val -> IO (Step Val)
-startGeneral root = do
+startGeneral = startGeneralAt 8
+
+-- | (With how many slots a row with no last slot is worked out as far
+-- as: a multiple of 8, which scan's order is by.)
+startGeneralAt :: Int -> Node Val -> IO (Step Val)
+startGeneralAt slotsCap root = do
   let nodes = graph root
       ds = foldl (\m nd -> IM.insert (key nd) (depthIn m nd) m) IM.empty nodes
       depthOf' nd = ds IM.! key nd
@@ -220,7 +286,10 @@ startGeneral root = do
   -- result of the run: its flatMap computes it for each slot's value)
   let bound = boundOf nodes
       ss = if IR.mode /= IR.Off && not twice then filter (\nd -> sinkOf nd && IS.notMember (key nd) bound) nodes else []
-  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef [] <*> pure nodes <*> pure (endlessOf nodes) <*> pure bound
+  let again
+        | slotsCap >= 2 ^ (22 :: Int) = throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.flatMap: of a loop with no last slot that no Loop.takeThrough ends" unitVal))
+        | otherwise = startGeneralAt (slotsCap * 2) root
+  run <- Run <$> newIORef IM.empty <*> newIORef [] <*> pure ds <*> pure ss <*> newIORef [] <*> pure nodes <*> pure (endlessOf nodes) <*> pure bound <*> pure slotsCap <*> newIORef IM.empty <*> newIORef IM.empty <*> newIORef 0 <*> pure again
   runContT (runLoop run root) (pure . Done)
   where
     written nd = pure case nodeOp nd of
@@ -299,13 +368,24 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
 -- never ends is not stopped.
 endlessly :: Run -> Node Val -> M Bool
 endlessly run nd = case nodeOp nd of
+  -- (it works its function's loop out itself, as far as the cap)
+  FlatMap {} -> pure False
   op
     | not (any over (children op)) -> pure False
     | over nd -> pure False
   -- (of one with no last slot and one with a length: 'evalOp' gives its
   -- parent gap)
   ZipExact {} -> pure False
-  op | not (result op) -> failWith (Util.Text.pack (opName op) <> ": of a loop with no last slot")
+  -- (what isn't a result of the loop's slots before its end reads the
+  -- loop as a whole: worked out as far as the cap, as a function's loop
+  -- is, and a result that needs more than that starts again with more)
+  op | not (result op) -> do
+    io (modifyIORef' (inBody run) (+ 1))
+    s <- evalOp run nd
+    inheritOpen run nd
+    io (modifyIORef' (inBody run) (subtract 1))
+    io (modifyIORef' (memo run) (IM.insert (key nd) s))
+    pure True
   _ -> do
     done <- io (readIORef (memo run))
     -- (where nothing cuts the loop a result reads, it could only run for
@@ -366,7 +446,7 @@ endlessly run nd = case nodeOp nd of
           if rootGap x
             then Slots [V.singleton Nothing] V.empty
             else Slots [V.singleton (Just n)] (V.fromList (take n (reverse (IM.findWithDefault [] (key x) kept))))
-      s <- evalOp run (nodeOp c)
+      s <- evalOp run c
       io (modifyIORef' (memo run) (\m -> IM.insert (key c) s (foldr (IM.delete . key) m mine)))
     pure True
   where
@@ -536,22 +616,36 @@ slot over bounded given j seen carrying nd =
         (v, e) <- at "Loop.spread" t
         pure (join (IM.lookup (key s) given) <* v, e, Nothing)
       op -> failWith (Util.Text.pack (opName op) <> ": not of the slots of a loop with no last slot")
-    zipSlot name f a b =
-      at name a >>= \case
-        -- (the other isn't read again)
-        (_, True) -> pure (Nothing, True, Nothing)
-        (va, False) -> do
+    -- (a loop with a length and one with none: the result has the length,
+    -- so it ends where the one with a length does, and holds gaps past
+    -- the other's end. Two with none: it ends where either does.)
+    zipSlot name f a b = do
+      let sized x = IS.notMember (key x) over
+      (va, ea) <- at name a
+      if ea && (sized a || not (sized b))
+        then pure (Nothing, True, Nothing)
+        else do
           (vb, eb) <- at name b
+          let ended = case (sized a, sized b) of
+                (True, False) -> ea
+                (False, True) -> eb
+                _ -> ea || eb
           r <- case (va, vb) of
-            (Just x, Just y) | not eb -> Just <$> apply f [x, y]
+            (Just x, Just y) | not (ea || eb) -> Just <$> apply f [x, y]
             _ -> pure Nothing
-          pure (r, eb, Nothing)
+          pure (r, ended, Nothing)
 
 -- | Continues a run: from the start, or with the result of the function
 -- it was waiting for. Gives the next phase, or the failure it raised.
 resume :: Phase Val -> Val -> IO (Either (F.Failure Val) (Phase Val))
 resume ph v = do
-  r <- try case ph of
+  -- (a result that needed more slots of a row with no last slot: the run
+  -- again, as often as it does)
+  let more act =
+        try act >>= \case
+          Left (NeedMore again) -> more again
+          Right x -> pure x
+  r <- try . more $ case ph of
     Start m -> m
     Waiting _ _ k -> k v
     Finished _ -> throwIO (LoopFailure (F.Failure Ty.miscFailureRef "Loop.run: the run has ended" unitVal))
@@ -589,7 +683,7 @@ checkOverlaps ws =
     [] -> pure ()
 
 eval :: Run -> Node Val -> M Slots
-eval run nd@(Node _ op) =
+eval run nd =
   io (IM.lookup k <$> readIORef (memo run)) >>= \case
     Just s -> pure s
     Nothing -> do
@@ -600,15 +694,45 @@ eval run nd@(Node _ op) =
       if walked
         then io ((IM.! k) <$> readIORef (memo run))
         else do
-          done <- if IS.null (endless run) then pure False else endlessly run nd
+          -- (a function's loop is worked out whole, as far as the cap)
+          body <- io (readIORef (inBody run))
+          done <- if IS.null (endless run) || body > 0 then pure False else endlessly run nd
           if done
             then io ((IM.! k) <$> readIORef (memo run))
             else do
-              s <- evalOp run op
+              s <- evalOp run nd
+              inheritOpen run nd
               io (modifyIORef' (memo run) (IM.insert k s))
               pure s
   where
     k = key nd
+
+-- | A node over its loop's own slots has that loop's open segments, and
+-- the ones a cut ended.
+inheritOpen :: Run -> Node Val -> M ()
+inheritOpen run nd = do
+  mine <- io (IM.member (key nd) <$> readIORef (opens run))
+  unless mine case nodeOp nd of
+    Index n -> same n
+    Read _ n -> same n
+    Search _ n -> same n
+    Map _ n -> same n
+    Somes n -> same n
+    Filter _ n -> same n
+    Scan _ _ n -> same n
+    ScanLeft _ _ n -> same n
+    Spread _ t -> same t
+    Expand n -> do
+      openOf run n >>= \o -> unless (null o) (setOpen run nd (o ++ [IS.empty]))
+      endOf run n >>= \o -> unless (null o) (setEnd run nd (o ++ [IS.empty]))
+    Parents n -> do
+      openOf run n >>= setOpen run nd . aboveOpen
+      endOf run n >>= setEnd run nd . aboveOpen
+    _ -> pure ()
+  where
+    same n = do
+      openOf run n >>= setOpen run nd
+      endOf run n >>= setEnd run nd
 
 -- | The scalars a result's root space reads: its expands' lengths and the
 -- values spread over it.
@@ -711,11 +835,18 @@ record run nd r = do
 scalarSlots :: Maybe Val -> Slots
 scalarSlots v = Slots [] (V.singleton v)
 
-evalOp :: Run -> Op Val -> M Slots
-evalOp run = \case
+evalOp :: Run -> Node Val -> M Slots
+evalOp run nd = case nodeOp nd of
   Scalar x -> pure (Slots [] (V.singleton (Just x)))
   -- (its slots are worked out one at a time: 'endlessly')
-  Naturals -> failWith "Loop.nats: a loop with no last slot, read as a whole"
+  Naturals -> do
+    body <- io (readIORef (inBody run))
+    if body == 0
+      then failWith "Loop.nats: a loop with no last slot, read as a whole"
+      else do
+        -- (in a function given to flatMap: as far as the cap, and open)
+        setOpen run nd [IS.singleton 0]
+        pure (Slots [V.singleton (Just (cap run))] (V.generate (cap run) (Just . NatVal . fromIntegral)))
   Expand n -> do
     s <- eval run n
     lens <- forM (V.toList (vals s)) \case
@@ -747,17 +878,18 @@ evalOp run = \case
     s <- eval run n
     vs <- forM (vals s) (traverse \x -> apply f [x])
     pure s {vals = vs}
-  ZipWith f a b -> zippedWith run Shorter f a b
+  ZipWith f a b -> zippedWith run nd Shorter f a b
   ZipExact f a b
     | IS.member (key a) (endless run) /= IS.member (key b) (endless run) ->
         -- (a root whose one parent slot is a gap: one side has a length,
         -- the other none)
         pure (Slots [V.singleton Nothing] V.empty)
-    | otherwise -> zippedWith run Exact f a b
+    | otherwise -> zippedWith run nd Exact f a b
   AlignWith l r f a b -> do
     s <- eval run a
     t <- eval run b
-    let (sh, ps) = pairsOf Longer s t
+    (sh, ps, o) <- linedUp run nd Longer a b s t
+    setOpen run nd o
     vs <- forM ps \case
       (Just x, Just y) -> Just <$> apply f [x, y]
       (Just x, Nothing) -> Just <$> apply l [x]
@@ -781,14 +913,35 @@ evalOp run = \case
     pure s {vals = vs}
   TakeThrough p n -> do
     s <- eval run n
+    o <- openOf run n
+    e <- endOf run n
     let go _ [] = pure []
         go True (_ : rest) = (Nothing :) <$> go True rest
         go False (Nothing : rest) = (Nothing :) <$> go False rest
         go False (Just x : rest) = do
           hit <- apply p [x] >>= boolOf
           (Just x :) <$> go hit rest
-    segs <- forM (segments s) $ traverse \seg -> V.fromList <$> go False (V.toList seg)
-    pure (withSegments s segs)
+        -- an open segment: up to the slot that passes, and closed by it
+        cut acc [] = pure (reverse acc, False)
+        cut acc (Nothing : rest) = cut (Nothing : acc) rest
+        cut acc (Just x : rest) = do
+          hit <- apply p [x] >>= boolOf
+          if hit then pure (reverse (Just x : acc), True) else cut (Just x : acc) rest
+    if IS.null (deepestOpen o) && IS.null (deepestOpen e)
+      then do
+        segs <- forM (segments s) $ traverse \seg -> V.fromList <$> go False (V.toList seg)
+        pure (withSegments s segs)
+      else do
+        -- (a segment with no length of its own, open or ended by a cut:
+        -- it ends with the slot that passes)
+        segs <- forM (zip [0 ..] (segments s)) \(i, mseg) -> forM mseg \seg ->
+          if IS.member i (deepestOpen o) || IS.member i (deepestOpen e)
+            then (\(xs, closed) -> (V.fromList xs, IS.member i (deepestOpen o) && not closed)) <$> cut [] (V.toList seg)
+            else (,False) . V.fromList <$> go False (V.toList seg)
+        let stillOpen = IS.fromList [i | (i, Just (_, True)) <- zip [0 ..] segs]
+        setOpen run nd (aboveOpen (levelsOpen (depth s) o) ++ [stillOpen])
+        setEnd run nd (aboveOpen (levelsOpen (depth s) e) ++ [IS.difference (IS.union (deepestOpen o) (deepestOpen e)) stillOpen])
+        pure (Slots (init (shape s) ++ [V.fromList (map (fmap (V.length . fst)) segs)]) (V.concat [v | Just (v, _) <- segs]))
   Scan z f n -> do
     s <- eval run n
     segs <- forM (segments s) $ traverse \seg -> do
@@ -813,11 +966,20 @@ evalOp run = \case
     a <- eval run p
     s <- eval run c
     when (depth s /= depth a + 1) $ failWith "Loop.broadcast: not a child of the first loop's space"
+    oa <- openOf run p
+    oc <- openOf run c
+    ea <- endOf run p
+    ec <- endOf run c
+    let (sh, ps, _) = lineUpOpen Shorter (deepestOpen oa, deepestOpen ea) (deepestOpen (aboveOpen oc), deepestOpen (aboveOpen ec)) (shape a) (init (shape s))
     let lastLevel = last (shape s)
         starts = V.prescanl' (+) 0 (V.map (fromMaybe 0) lastLevel)
-        (sh, ps) = lineUp Shorter (shape a) (init (shape s))
         segOf i = (\n -> V.slice (starts V.! i) n (vals s)) <$> (lastLevel V.! i)
         rows = [(ia >>= (vals a V.!), ic >>= segOf) | (ia, ic) <- ps]
+    -- (the first loop's rows as far as they are worked out: the second's
+    -- space under them is as open as they are)
+    let merge x y = zipWith IS.union (levelsOpen (depth a) x ++ [IS.empty]) (levelsOpen (depth s) y)
+    setOpen run nd (merge oa oc)
+    setEnd run nd (merge ea ec)
     pure $
       Slots
         (sh ++ [V.fromList [V.length <$> seg | (_, seg) <- rows]])
@@ -828,16 +990,19 @@ evalOp run = \case
     pure s {vals = fmap (\y -> x <* y) (vals s)}
   Reduce z f n -> do
     s <- eval run n
+    closed n
     rs <- forM (segments s) $ traverse \seg ->
       reduceOrder z f (map (fromMaybe z) (V.toList seg))
     pure (up s rs)
   Fold z f n -> do
     s <- eval run n
+    closed n
     rs <- forM (segments s) $ traverse \seg ->
       foldM (\acc -> maybe (pure acc) \x -> apply f [acc, x]) z (V.toList seg)
     pure (up s rs)
   Write dst off n -> do
     s <- eval run n
+    whole n
     size <- io (P.size dst)
     let count = V.length (vals s)
         o = fromIntegral off :: Int
@@ -875,6 +1040,7 @@ evalOp run = \case
     pure (Slots [] (V.singleton (Just unitVal)))
   Collect new n -> do
     s <- eval run n
+    whole n
     let xs = catMaybes (V.toList (vals s))
     r <- apply new [NatVal (fromIntegral (length xs))]
     arr <- case r of
@@ -887,12 +1053,43 @@ evalOp run = \case
   Flatten n -> do
     s <- eval run n
     case reverse (shape s) of
-      rows : outer : above ->
-        -- each slot of the level above: the sizes of its rows, added up
-        let go _ [] = []
+      rows : outer : above -> do
+        o <- openOf run n
+        e <- endOf run n
+        let (oRows, oOuter) = case reverse o of
+              r : u : _ -> (r, u)
+              _ -> (IS.empty, IS.empty)
+            (eRows, eOuter) = case reverse e of
+              r : u : _ -> (r, u)
+              _ -> (IS.empty, IS.empty)
+            -- (rows that end at a cut, joined: a segment with no length)
+            endedOuter =
+              let walk _ [] = []
+                  walk ri ((_, Nothing) : rest) = walk ri rest
+                  walk ri ((j, Just k) : rest) = [j | any (`IS.member` eRows) [ri .. ri + k - 1] || IS.member j eOuter] ++ walk (ri + k) rest
+               in IS.fromList (walk 0 (zip [0 ..] (V.toList outer)))
+            -- each slot of the level above: the sizes of its rows, added up
+            go _ [] = []
             go rs (Nothing : rest) = Nothing : go rs rest
             go rs (Just k : rest) = let (mine, others) = splitAt k rs in Just (sum (catMaybes mine)) : go others rest
-         in pure s {shape = reverse (V.fromList (go (V.toList rows) (V.toList outer)) : above)}
+            -- with open rows: a slot's rows as far as the first open one
+            -- (what is after it is never reached), and open with it
+            starts = scanl (+) 0 (map (fromMaybe 0) (V.toList rows))
+            cut _ [] = []
+            cut ri ((_, Nothing) : rest) = Nothing : cut ri rest
+            cut ri ((j, Just k) : rest) =
+              let mine = [ri .. ri + k - 1]
+                  (before, from) = break (`IS.member` oRows) mine
+                  kept = before ++ take 1 from
+                  slice r = maybe V.empty (\sz -> V.slice (starts !! r) sz (vals s)) (rows V.! r)
+               in Just (V.concat (map slice kept), not (null from) || IS.member j oOuter) : cut (ri + k) rest
+        setEnd run nd (reverse (drop 2 (reverse (levelsOpen (depth s) e))) ++ [endedOuter])
+        if IS.null oRows && IS.null oOuter
+          then pure s {shape = reverse (V.fromList (go (V.toList rows) (V.toList outer)) : above)}
+          else do
+            let segs = cut 0 (zip [0 ..] (V.toList outer))
+            setOpen run nd (reverse (drop 2 (reverse o)) ++ [IS.fromList [j | (j, Just (_, True)) <- zip [0 ..] segs]])
+            pure (Slots (reverse (V.fromList (map (fmap (V.length . fst)) segs) : above)) (V.concat [v | Just (v, _) <- segs]))
       _ -> failWith "Loop.flatten: of a loop with fewer than two levels"
   Parents n -> do
     s <- eval run n
@@ -905,32 +1102,57 @@ evalOp run = \case
   Sizes _ -> failWith "Loop: a node of the compiled path, on the generic path"
   Placeholder -> failWith "Loop.flatMap: the loop given to the function was run outside its flatMap"
   FlatMap p b l -> do
+    -- (the loop too as far as the cap, if it has no last slot: rows
+    -- without end)
+    io (modifyIORef' (inBody run) (+ 1))
     s <- eval run l
+    io (modifyIORef' (inBody run) (subtract 1))
+    oL <- openOf run l
     let again = IS.fromList (key p : map key (readers p b))
-        forget = io (modifyIORef' (memo run) (\m -> IM.withoutKeys m again))
+        forget = io (modifyIORef' (memo run) (\m -> IM.withoutKeys m again) >> modifyIORef' (opens run) (\m -> IM.withoutKeys m again) >> modifyIORef' (ends run) (\m -> IM.withoutKeys m again))
     rows <- forM (V.toList (vals s)) \case
       Nothing -> pure Nothing
       Just x -> do
         forget
         io (modifyIORef' (memo run) (IM.insert (key p) (scalarSlots (Just x))))
+        io (modifyIORef' (inBody run) (+ 1))
         t <- eval run b
+        io (modifyIORef' (inBody run) (subtract 1))
+        open <- IS.member 0 . deepestOpen <$> openOf run b
+        ended <- IS.member 0 . deepestOpen <$> endOf run b
         pure case shape t of
-          [lvl] | Just (Just _) <- lvl V.!? 0 -> Just (vals t)
+          [lvl] | Just (Just _) <- lvl V.!? 0 -> Just (vals t, (open, ended))
           -- (the function's loop is a gap: no segment)
           _ -> Nothing
     forget
-    pure (Slots (shape s ++ [V.fromList (map (fmap V.length) rows)]) (V.concat (catMaybes rows)))
+    eL <- endOf run l
+    setEnd run nd (levelsOpen (depth s) eL ++ [IS.fromList [i | (i, Just (_, (_, True))) <- zip [0 ..] rows]])
+    setOpen run nd (levelsOpen (depth s) oL ++ [IS.fromList [i | (i, Just (_, (True, _))) <- zip [0 ..] rows]])
+    pure (Slots (shape s ++ [V.fromList (map (fmap (V.length . fst)) rows)]) (V.concat (map fst (catMaybes rows))))
   CollectBoxed n -> do
     s <- eval run n
+    whole n
     let arr :: PA.Array Val = PA.arrayFromList (catMaybes (V.toList (vals s)))
     pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin arr)))))
+  where
+    -- a total of each segment needs each segment whole
+    closed n = do
+      o <- openOf run n
+      unless (IS.null (deepestOpen o)) (needMore run)
+      setOpen run nd (aboveOpen o)
+      endOf run n >>= setEnd run nd . aboveOpen
+    -- a result of every slot needs every segment whole
+    whole n = do
+      o <- openOf run n
+      unless (all IS.null o) (needMore run)
 
 -- | Two loops, where both have values.
-zippedWith :: Run -> LineUp -> Val -> Node Val -> Node Val -> M Slots
-zippedWith run how f a b = do
+zippedWith :: Run -> Node Val -> LineUp -> Val -> Node Val -> Node Val -> M Slots
+zippedWith run nd how f a b = do
   s <- eval run a
   t <- eval run b
-  let (sh, ps) = pairsOf how s t
+  (sh, ps, o) <- linedUp run nd how a b s t
+  setOpen run nd o
   vs <- forM ps \case
     (Just x, Just y) -> Just <$> apply f [x, y]
     _ -> pure Nothing
@@ -955,11 +1177,77 @@ data LineUp = Shorter | Longer | Exact
 -- one slot: the result's shape, and for each slot of its deepest level
 -- the slot of each side there (Nothing past that side's end, or under its
 -- parent gap).
-lineUp :: LineUp -> [V.Vector (Maybe Int)] -> [V.Vector (Maybe Int)] -> ([V.Vector (Maybe Int)], [(Maybe Int, Maybe Int)])
-lineUp how ss0 ts0
-  | ss0 == ts0 = (ss0, [(Just i, Just i) | i <- [0 .. width ss0 - 1]])
-  | otherwise = go [(Just 0, Just 0)] ss0 ts0
+--
+-- The deepest levels can have open segments (worked out as far as some
+-- slots, with more after them: "Run"'s 'opens'): with the result's open
+-- segments. Two open segments line up as far as the
+-- shorter, and the result is open. An open one and one with a length: as
+-- far as the one with a length if it is no longer (the shorter of them
+-- has that length; the longer is open); else as far as the open one, and
+-- open. Of two of the same length, an open one has no length to be the
+-- same: a parent gap.
+--
+-- A segment that a cut ended (the second pair of sets) has no length
+-- either, only an end. The shorter of one and a segment with a length has
+-- that length (past the end, that side is a gap); of two, it ends where
+-- either does. One and a segment with a length are not of the same
+-- length.
+lineUpOpen :: LineUp -> (IS.IntSet, IS.IntSet) -> (IS.IntSet, IS.IntSet) -> [V.Vector (Maybe Int)] -> [V.Vector (Maybe Int)] -> ([V.Vector (Maybe Int)], [(Maybe Int, Maybe Int)], IS.IntSet)
+lineUpOpen how (oa, ea) (ob, eb) ss0 ts0
+  | ss0 == ts0 && plain = (ss0, [(Just i, Just i) | i <- [0 .. width ss0 - 1]], IS.empty)
+  | plain = let (sh, ps) = go [(Just 0, Just 0)] ss0 ts0 in (sh, ps, IS.empty)
+  | otherwise = deepest [(Just 0, Just 0)] ss0 ts0
   where
+    plain = IS.null oa && IS.null ob && IS.null ea && IS.null eb
+    -- the levels above the deepest as they are; the deepest by the rule
+    -- for open segments
+    deepest ps [s] [t] =
+      let starts v = V.prescanl' (+) 0 (V.map (fromMaybe 0) v)
+          (os, ot) = (starts s, starts t)
+          seg v o mi = mi >>= \i -> (o V.! i,) <$> (v V.! i)
+          from a n = [Just (a + i) | i <- [0 .. n - 1]]
+          isOpen o = maybe False (`IS.member` o)
+          one (ms, mt) = case (seg s os ms, seg t ot mt, isOpen oa ms, isOpen ob mt) of
+            (Just (a, n), Just (b, m), False, False) -> case how of
+              Shorter -> case (isOpen ea ms, isOpen eb mt) of
+                -- (the one with a length's length)
+                (True, False) -> (Just m, [(if i < n then Just (a + i) else Nothing, Just (b + i)) | i <- [0 .. m - 1]], False)
+                (False, True) -> (Just n, [(Just (a + i), if i < m then Just (b + i) else Nothing) | i <- [0 .. n - 1]], False)
+                _ -> let k = min n m in (Just k, zip (from a k) (from b k), False)
+              Exact
+                | isOpen ea ms /= isOpen eb mt -> (Nothing, [], False)
+                | isOpen ea ms -> let k = min n m in (Just k, zip (from a k) (from b k), False)
+                | n == m -> (Just n, zip (from a n) (from b n), False)
+                | otherwise -> (Nothing, [], False)
+              Longer ->
+                let k = max n m
+                    side c l i = if i < l then Just (c + i) else Nothing
+                 in (Just k, [(side a n i, side b m i) | i <- [0 .. k - 1]], False)
+            (Just (a, n), Just (b, m), True, True) -> let k = min n m in (Just k, zip (from a k) (from b k), True)
+            (Just (a, n), Just (b, m), pa, _) ->
+              -- (one open, one with a length: l the open one's slots, c the other's)
+              let (l, c) = if pa then (n, m) else (m, n)
+                  both k = zip (from a k) (from b k)
+               in case how of
+                    Shorter
+                      | c <= l -> (Just c, both c, False)
+                      | otherwise -> (Just l, both l, True)
+                    Exact -> (Nothing, [], False)
+                    Longer
+                      | c <= l ->
+                          let side x len i = if i < len then Just (x + i) else Nothing
+                           in (Just l, [(side a n i, side b m i) | i <- [0 .. l - 1]], True)
+                      | otherwise -> (Just l, both l, True)
+            (Just (a, n), Nothing, pa, _) | Longer <- how -> (Just n, [(x, Nothing) | x <- from a n], pa)
+            (Nothing, Just (b, m), _, pb) | Longer <- how -> (Just m, [(Nothing, y) | y <- from b m], pb)
+            _ -> (Nothing, [], False)
+          rs = map one ps
+       in ([V.fromList [k | (k, _, _) <- rs]], concat [p | (_, p, _) <- rs], IS.fromList [i | (i, (_, _, True)) <- zip [0 ..] rs])
+    deepest ps (s : ss) (t : ts) =
+      let (sh1, ps1) = go ps [s] [t]
+          (sh, pairs, o) = deepest ps1 ss ts
+       in (sh1 ++ sh, pairs, o)
+    deepest ps _ _ = ([], ps, IS.empty)
     -- (the slots of the deepest level)
     width = \case
       [] -> 1
@@ -991,10 +1279,39 @@ lineUp how ss0 ts0
 -- | Two loops' slots lined up: the result's shape, and each slot's pair of
 -- values.
 pairsOf :: LineUp -> Slots -> Slots -> ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)])
-pairsOf how s t = (sh, [(at s a, at t b) | (a, b) <- ps])
+pairsOf how s t = (\(sh, ps, _) -> (sh, ps)) (pairsOpen how (IS.empty, IS.empty) (IS.empty, IS.empty) s t)
+
+pairsOpen :: LineUp -> (IS.IntSet, IS.IntSet) -> (IS.IntSet, IS.IntSet) -> Slots -> Slots -> ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)], IS.IntSet)
+pairsOpen how oa ob s t = (sh, [(at s a, at t b) | (a, b) <- ps], o)
   where
-    (sh, ps) = lineUp how (shape s) (shape t)
+    (sh, ps, o) = lineUpOpen how oa ob (shape s) (shape t)
     at x = (>>= (vals x V.!))
+
+-- | Two loops lined up, with their open segments: the pairs, and the
+-- result's open segments, level by level.
+linedUp :: Run -> Node Val -> LineUp -> Node Val -> Node Val -> Slots -> Slots -> M ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)], [IS.IntSet])
+linedUp run nd' how a b s t = do
+  oa <- openOf run a
+  ob <- openOf run b
+  -- (open rows of rows: the two loops' rows are taken to line up)
+  when (any (not . IS.null) (aboveOpen oa ++ aboveOpen ob) && init (shape s) /= init (shape t)) $
+    failWith "Loop: two loops of rows with no last slot, of different shapes, combined: not on the generic path"
+  ea <- endOf run a
+  eb <- endOf run b
+  let (sh, ps, o) = pairsOpen how (deepestOpen oa, deepestOpen ea) (deepestOpen ob, deepestOpen eb) s t
+      above = zipWith IS.union (levelsOpen (depth s) oa) (levelsOpen (depth t) ob)
+      -- A result's segment has no length of its own if both segments it
+      -- is of have none (the shorter of them), or either (the longer).
+      -- The loops line up by their parents' slots where the shapes above
+      -- are the same, which is where this is asked.
+      none x os es = IS.member x (deepestOpen os) || IS.member x (deepestOpen es)
+      parents = case sh of
+        [] -> 0
+        _ -> V.length (last sh)
+      ended = IS.fromList [i | i <- [0 .. parents - 1], let na = none i oa ea, let nb = none i ob eb, case how of Longer -> na || nb; _ -> na && nb, not (IS.member i o)]
+      aboveE = zipWith IS.union (levelsOpen (depth s) ea) (levelsOpen (depth t) eb)
+  unless (IS.null ended && all IS.null aboveE) (setEnd run nd' (if null aboveE then [] else init aboveE ++ [ended]))
+  pure (sh, ps, if null above then [] else init above ++ [o])
 
 -- | An Optional, as a value.
 optionalVal :: Maybe Val -> Val
