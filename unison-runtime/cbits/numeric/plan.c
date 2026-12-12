@@ -1165,10 +1165,15 @@ typedef struct irblock {
   // (segser): one for each segment, the same for its pieces in later
   // batches
   int carries;
+  // how many enclosing loops' segments each piece is told the number of
+  // (segeras): as many as the most that a total of the block, or of a
+  // block in it, is carried over
+  int eras;
+  int64_t *segeras[4];
   // whether it is run a slot at a time: it has variables carried from a
   // slot to the next (the program says so)
   int seq;
-  int64_t *segera, *segser;
+  int64_t *segser;
   // set by a cut whose count isn't 0 at the end of a batch that is one
   // piece of a segment: the loop goes on from the next segment
   int stop;
@@ -1719,9 +1724,9 @@ static inline int ir_begins(irblock *b, int s, int64_t reach, const int64_t *an,
   // the batch is of one enclosing slot)
   if (an[0]) {
     irw a = ir_atom(b, an + 1);
-    if (BAT(a, 0)) { *seen = (uint64_t)b->segera[s]; return 1; }
+    if (BAT(a, 0)) { *seen = (uint64_t)b->segeras[reach - 1][s]; return 1; }
   }
-  uint64_t era = (uint64_t)b->segera[s];
+  uint64_t era = (uint64_t)b->segeras[reach - 1][s];
   if (era == *seen) return 0;
   *seen = era;
   return 1;
@@ -2449,6 +2454,17 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
       uint64_t *o[k];
       for (int g = 0; g < k; g++) { o[g] = ir_data(pb, (int)outs[g]); pb->isk[outs[g]] = 0; }
+      if (fold == 4) {
+        // (it passes a carried reduction on to an enclosing block's
+        // close: nothing of its own)
+        for (int s = 0; s < b->nseg; s++)
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s])
+            for (int g = 0; g < k; g++) ir_data(pb, (int)outs[g])[b->segq[s]] = 0;
+        for (int g = 0; g < k; g++) pb->isk[outs[g]] = 0;
+        outs += k;
+        c = present + 10 + 2 * present[2];
+        continue;
+      }
       if (fold == 3) {
         // The end of a reduction that a loop of this block carried from
         // segment to segment (a reduce of a flattened loop: below): the
@@ -2843,7 +2859,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
         if (start == 0) it[8]++;
         b->segser[b->nseg] = (int64_t)it[8];
       }
-      if (b->carries) {
+      if (b->eras) {
         // the piece of the enclosing batch that slot q is in, whose
         // segment's number is this piece's
         int64_t p = (int64_t)it[9], off = (int64_t)it[10];
@@ -2851,7 +2867,9 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
         while (p + 1 < pb->nseg && q >= off + pb->segcount[p]) { off += pb->segcount[p]; p++; }
         it[9] = (uint64_t)p;
         it[10] = (uint64_t)off;
-        b->segera[b->nseg] = pb->segser[p];
+        b->segeras[0][b->nseg] = pb->segser[p];
+        // (and the segments that one is in, as far out as is asked)
+        for (int e = 1; e < b->eras; e++) b->segeras[e][b->nseg] = pb->segeras[e - 1][p];
       }
       b->nseg++;
       b->T += take;
@@ -2951,7 +2969,9 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     // (the program's notes of the block)
     b->stream = i > 0 && (d[3] & 1);
     b->seq = (d[3] & 8) != 0;
-    b->carries = (d[3] & 4) != 0;
+    b->eras = (int)((d[3] >> 8) & 255);
+    if (b->eras > 4) b->eras = 4;
+    b->carries = (d[3] & 4) != 0 || b->eras > 0;
     if (b->carries) R->carries = 1;
     b->pure = (d[3] & 2) != 0 && !b->carries;
     b->isk = calloc((size_t)b->nslots + 1, 1);
@@ -2961,11 +2981,11 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->statelen = calloc((size_t)b->nstates + 1, sizeof(int));
     b->tmp = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
     b->kept = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
-    b->segq = malloc(6 * IRSEG * 8);
+    b->segq = calloc(10 * IRSEG, 8);
+    for (int e = 0; e < 4; e++) b->segeras[e] = b->segq + (6 + e) * IRSEG;
     b->segstart = b->segq + IRSEG;
     b->segcount = b->segq + 2 * IRSEG;
     b->seglen = b->segq + 3 * IRSEG;
-    b->segera = b->segq + 4 * IRSEG;
     b->segser = b->segq + 5 * IRSEG;
   }
   R->bufs = calloc((size_t)R->nbufs + 1, sizeof(irbuf));

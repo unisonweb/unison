@@ -91,6 +91,9 @@ data Ev = Ev
     -- to segment keeps its elements so far, and the close that ends it
     -- reduces them: reduce's order is by an element's place in the whole.)
     evCloseOf :: IORef (Map.Map V String),
+    -- | for the variable of a close that passes a carried reduction on
+    -- (a reach of -2): the variable it reads
+    evPassed :: IORef (Map.Map V V),
     -- | in a block that is run a slot at a time ('sequential'): the
     -- slot's number, which the statements are run for as a segment of one
     -- slot
@@ -115,7 +118,7 @@ run (Program ins blk) arrays params = do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
-  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef 0
+  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef 0
   rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
@@ -393,6 +396,11 @@ stmtIn bySlotNow ev env n defined = \case
           (i, t) : more -> (take 1 ws, carriedClose i t) : heads more (drop (length (initial t)) ws)
           [] -> []
     modifyIORef' (evCloseOf ev) (\m -> foldr (\(ws, name) mm -> foldr (\w -> Map.insert w name) mm ws) m (heads closes defined))
+    -- (a close that passes a carried reduction on: what it reads)
+    let passes cs ws = case cs of
+          (_, t) : more -> [(w, v) | reach t == -2, w <- take 1 ws, Var v <- take 1 (inputs t)] ++ passes more (drop (length (initial t)) ws)
+          [] -> []
+    modifyIORef' (evPassed ev) (\m -> foldr (uncurry Map.insert) m (passes closes defined))
     forM_ [0 .. n - 1] \j -> do
       o <- boolAt (at open) j
       -- (no segment: what the loop defines is of no use there, and is 0)
@@ -654,11 +662,16 @@ close :: Ev -> Map.Map V Col -> Int -> Int -> Close V -> IO [Word64]
 close ev env n place = \case
   -- the end of a reduction a loop of this block carried from segment to
   -- segment: every element it has kept, reduced
+  -- (it passes a carried reduction on: nothing of its own)
+  Reduce t | reach t == -2 -> pure (map (const 0) (initial t))
   Reduce t | reach t < 0 -> do
+    passed <- readIORef (evPassed ev)
+    let source v = maybe v source (Map.lookup v passed)
+    -- (no loop between ran: a reduction of no elements)
     name <- case inputs t of
-      [Var v] -> maybe refuse pure . Map.lookup v =<< readIORef (evCloseOf ev)
+      [Var v] -> Map.lookup (source v) <$> readIORef (evCloseOf ev)
       _ -> refuse
-    xs <- fromMaybe [] . Map.lookup name <$> readIORef (evCarried ev)
+    xs <- maybe [] (fromMaybe []) . (\m -> (`Map.lookup` m) <$> name) <$> readIORef (evCarried ev)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
     let m = length xs
     src <- P.newUninit Nats (max 1 m)
@@ -674,7 +687,7 @@ close ev env n place = \case
   -- a reduction carried from segment to segment (one word): its elements,
   -- kept for the close that ends it
   Reduce t | reach t > 0 -> do
-    unless (reach t == 1 && length (initial t) == 1) refuse
+    unless (length (initial t) == 1) refuse
     let name = carriedClose place t
     z <- case initial t of
       [a] -> wordAt (atom env a) 0

@@ -25,7 +25,7 @@ module Unison.Runtime.Loop.IR.C
 where
 
 import Control.Monad (forM, forM_, when)
-import Data.Bits ((.|.))
+import Data.Bits (shiftL, (.|.))
 import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
@@ -295,7 +295,14 @@ data Enc = Enc
     -- | for the first variable a close defines in the enclosing block:
     -- the close's block and its state (what the end of a reduction
     -- carried from segment to segment is told: 'reach')
-    eCloseOf :: IORef (Map.Map V (Int, Int64))
+    eCloseOf :: IORef (Map.Map V (Int, Int64)),
+    -- | for a close that passes a carried reduction on to the block that
+    -- ends it (a reach of -2), by its block and its place in the Finish:
+    -- the reduction's close's block and state
+    ePassed :: IORef (Map.Map (Int, Int) (Int, Int64)),
+    -- | how many enclosing loops each block is told the segments of: the
+    -- most that a total of it, or of a block in it, is carried over
+    eEras :: IORef (Map.Map Int Int)
   }
 
 -- | A piece's compiled code (each function as a word).
@@ -324,6 +331,8 @@ instantiate (Program ins blk0) = do
       <*> pure (Set.fromList [v | (v, t) <- ins, wordsInput t])
       <*> pure (Map.fromList [(v, t) | (v, it) <- ins, Just t <- [loadTag it]])
       <*> pure (Map.fromList (zip (map fst bufVars) [0 ..]))
+      <*> newIORef Map.empty
+      <*> newIORef Map.empty
       <*> newIORef Map.empty
       <*> newIORef Map.empty
   ready <- resolve enc (Program ins blk0)
@@ -514,7 +523,7 @@ block enc num outer outerTys blk = do
         p' <- atom p
         cs' <- atoms cs
         -- (the last word: how many loops out it starts again)
-        when (r > 0) (modifyIORef' flags (.|. 4))
+        when (r > 0) (modifyIORef' flags (.|. 4) >> modifyIORef' (eEras enc) (Map.insertWith max num r))
         pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r] ++ w' ++ an')
       stmt s vs = case s of
         Let t e -> do
@@ -555,6 +564,10 @@ block enc num outer outerTys blk = do
           m <- readIORef slots
           ts <- readIORef tys
           block enc child m ts body
+          -- (a total in it carried over this block's loop too: this block
+          -- is told its enclosing segments, one fewer)
+          inner <- Map.findWithDefault 0 child <$> readIORef (eEras enc)
+          when (inner > 1) (modifyIORef' (eEras enc) (Map.insertWith max num (inner - 1)))
           mapM_ (define TWord) vs
           outs <- mapM slot vs
           -- (which close each variable is of)
@@ -564,7 +577,8 @@ block enc num outer outerTys blk = do
                 n : more -> take 1 ws ++ heads more (drop n ws)
                 [] -> []
               firsts = heads sizes vs
-          modifyIORef' (eCloseOf enc) (\mm -> foldr (\(v, st') -> Map.insert v (child, st')) mm (zip firsts states))
+          passed <- readIORef (ePassed enc)
+          modifyIORef' (eCloseOf enc) (\mm -> foldr (\(i, v, st') -> Map.insert v (Map.findWithDefault (child, st') (child, i) passed)) mm (zip3 [0 ..] firsts states))
           pure (sized 14 ([st] ++ lo ++ [fromIntegral child, fromIntegral (length vs)] ++ outs))
         Scan t -> running 15 t vs
         ScanLeft t -> running 16 t vs
@@ -723,18 +737,23 @@ block enc num outer outerTys blk = do
               -- its words, which say nothing but how many it gives)
               Just st' -> do
                 st <- maybe state pure st'
-                pure (st, [2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0])
+                pure (st, [2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
               -- the end of a reduction a loop of this block carried from
               -- segment to segment (a reach of -1): in place of what it
               -- reads, that close's block and state
               Nothing | reach t < 0 -> do
                 st <- state
+                -- (a reach of -2: it only passes the reduction on, to the
+                -- close of an enclosing block that ends it)
+                let passes = reach t < -1
                 let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
                 (inner, ist) <- case xs0 of
                   [Var v] -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
                   _ -> error "Loop.IR.C: the end of a carried reduction reads its one variable"
                 total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
-                  f : k' : rest -> pure (st, [3, st, f, k'] ++ rest)
+                  f : k' : rest -> do
+                    when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
+                    pure (st, [if passes then 4 else 3, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
               Nothing -> do
                 st <- state
@@ -753,7 +772,11 @@ block enc num outer outerTys blk = do
         | num == 0 = []
         | otherwise = concat [[fromIntegral (Map.findWithDefault 0 v outer), fromIntegral s] | (v, s) <- zip imported [0 :: Int ..]]
   when (num /= 0 && any (\v -> Map.notMember v outer) imported) (error "Loop.IR.C: a variable of no enclosing block")
-  fl <- readIORef flags
+  fl0 <- readIORef flags
+  eras <- Map.findWithDefault 0 num <$> readIORef (eEras enc)
+  -- (the flags' second byte: how many enclosing loops' segments the block
+  -- is told)
+  let fl = fl0 .|. (fromIntegral eras `shiftL` 8)
   modifyIORef' (eBlocks enc) (Map.insert num ([fromIntegral (Map.size m), fromIntegral (length imports `div` 2), fromIntegral n, fl] ++ types ++ imports ++ body))
   where
     ptr :: Ptr a -> Int64

@@ -173,7 +173,7 @@ data BlockB = BlockB
     bMasks :: IORef (IM.IntMap (Atom V)),
     -- | for the block of a flattened loop's deepest level: each slot's
     -- number in the flattened segment, once worked out ('positionIn')
-    bPosition :: IORef (Maybe (Atom V))
+    bPosition :: IORef (IM.IntMap (Atom V))
   }
 
 -- | How two spaces of one depth are combined where two segments under
@@ -869,7 +869,7 @@ childOf env pb c0 deps = do
     [] -> do
       (len, open, sides) <- measure
       i <- atomicModifyIORef' (eBlockIds env) \n -> (n + 1, n)
-      k <- BlockB i (Just pb) c q len open <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure (IM.fromList sides) <*> newIORef IM.empty <*> newIORef Nothing
+      k <- BlockB i (Just pb) c q len open <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure (IM.fromList sides) <*> newIORef IM.empty <*> newIORef IM.empty
       modifyIORef' (bKids pb) (++ [k])
       -- (a flattened loop's level cut short: each slot's number in the
       -- flattened segment is from where its segment starts)
@@ -877,7 +877,7 @@ childOf env pb c0 deps = do
         Just start -> do
           i0 <- letIn env k 0 TWord Index
           i <- letIn env k 0 TWord (Add start i0)
-          writeIORef (bPosition k) (Just i)
+          modifyIORef' (bPosition k) (IM.insert 0 i)
         Nothing -> pure ()
       -- a loop over pieces: its cursors, carried from slot to slot
       IM.lookup c <$> readIORef (ePieces env) >>= \case
@@ -898,7 +898,7 @@ childOf env pb c0 deps = do
         cur <- maybe refuse pure . IM.lookup (bId pb) =<< readIORef (eCursors env)
         i0 <- letIn env k 0 TWord Index
         i <- letIn env k 0 TWord (Add (cPos cur) i0)
-        writeIORef (bPosition k) (Just i)
+        modifyIORef' (bPosition k) (IM.insert 0 i)
       pure k
   where
     filterM' f = foldM (\acc x -> f x >>= \ok -> pure (if ok then acc ++ [x] else acc)) []
@@ -1329,9 +1329,9 @@ lowerIn env nd b =
 -- flattened loop's deepest level: its segment's start, which is the sizes
 -- of the segments before it (a running sum in the enclosing block), and
 -- its number there.
-positionIn :: Env -> BlockB -> IO (Atom V)
-positionIn env b =
-  readIORef (bPosition b) >>= \case
+positionIn :: Env -> BlockB -> Int -> IO (Atom V)
+positionIn env b over =
+  IM.lookup over <$> readIORef (bPosition b) >>= \case
     Just i -> pure i
     Nothing -> do
       pb <- maybe refuse pure (bParent b)
@@ -1343,11 +1343,13 @@ positionIn env b =
         LitB True -> pure (bLen b)
         open -> letIn env pb q TWord (Select open (bLen b) (Lit 0))
       through <- fresh env
-      emit pb q (Scan (Total [add] [Lit 0] [size] (LitB True) [] 0 Nothing Nothing)) [through]
+      -- (a loop flattened more than once: the sum is carried over as many
+      -- of the enclosing block's loops as the levels joined, less two)
+      emit pb q (Scan (Total [add] [Lit 0] [size] (LitB True) [] over Nothing Nothing)) [through]
       start <- letIn env pb q TWord (Apply dropL [Var through, size])
       i0 <- letIn env b 0 TWord Index
       i <- letIn env b 0 TWord (Add start i0)
-      i <$ writeIORef (bPosition b) (Just i)
+      i <$ modifyIORef' (bPosition b) (IM.insert over i)
 
 lowerNode :: Env -> Node Val -> BlockB -> IO L
 lowerNode env nd b = case nodeOp nd of
@@ -1356,7 +1358,7 @@ lowerNode env nd b = case nodeOp nd of
     numbers $
       besideOf nd >>= \case
         -- (beside a flattened loop: the numbers of its slots)
-        True -> (\i -> L [i] (LitB True) nat 0) <$> positionIn env b
+        True -> (\i -> L [i] (LitB True) nat 0) <$> positionIn env b 0
         False -> do
           i <- letIn env b 0 TWord Index
           p <- maskOf env b =<< spaceOf env nd
@@ -1368,7 +1370,7 @@ lowerNode env nd b = case nodeOp nd of
         -- (beside a flattened loop: the numbers of that loop's slots, as
         -- far as this one's length, which is a value two blocks out)
         True -> do
-          i <- positionIn env b
+          i <- positionIn env b 0
           outer <- maybe refuse pure (bParent b >>= bParent)
           len <- lowerIn env x outer
           unless (readyFor b outer len) refuse
@@ -1391,9 +1393,9 @@ lowerNode env nd b = case nodeOp nd of
       [_] | not beside -> letIn env b (lRound l) TWord Index
       -- a slot of a flattened loop, or of a loop beside one: its number
       -- in the flattened segment
-      _ | beside || length levels == 2 -> positionIn env b
-      -- (more levels as one: each segment's start is a sum over a loop)
-      _ -> refuse
+      _ | beside -> positionIn env b 0
+      -- (more levels as one: the sum is carried over the loops between)
+      _ -> positionIn env b (length levels - 2)
     p0 <- maskOf env b =<< spaceOf env x
     -- (a flattened loop combined with another: a slot is the node's as
     -- far as the other's length, which the other's own numbers say)
@@ -1681,7 +1683,9 @@ lowerNode env nd b = case nodeOp nd of
       (levelsOf env =<< spaceOf env x) >>= \case
         -- (a loop beside a flattened one runs along that one's loops)
         [_] -> pure (if beside then 1 else 0 :: Int)
-        [_, _] -> pure 1
+        -- (as many loops out as the levels joined, less one: what the
+        -- backends are told the segments of)
+        ls | length ls <= 5 -> pure (length ls - 1)
         _ -> refuse
     -- whether each loop that a flattened one is combined with, into a
     -- space, has a segment: a value of this block
@@ -1904,7 +1908,6 @@ lowerNode env nd b = case nodeOp nd of
       -- combined the same way. A fold: carried on from each segment to the
       -- next (one level of that), so each segment's is the fold so far,
       -- and the whole is the last segment's
-      unless (same || length outer <= 1) refuse
       -- (a reduction combines in an order of its own, by a slot's number
       -- in its segment. Its segments' totals combined are the same bits
       -- only for one word and a function whose order can't be seen; then
@@ -1922,7 +1925,7 @@ lowerNode env nd b = case nodeOp nd of
         _ -> Nothing
       let streamed = joined && identity == Nothing
       when streamed case (combine t0, initial t0, outer) of
-        ([lam], [_], [_]) | lamPassthrough lam == Nothing -> pure ()
+        ([lam], [_], _ : _) | lamPassthrough lam == Nothing -> pure ()
         _ -> refuse
       let k0 = length (initial t0)
           r = lRound l
@@ -1939,7 +1942,7 @@ lowerNode env nd b = case nodeOp nd of
             _ -> refuse
           pure t0 {initial = [e], inputs = filled, present = LitB True}
         Nothing
-          | streamed -> pure t0 {reach = 1}
+          | streamed -> pure t0 {reach = length outer}
           | same -> pure t0
           | otherwise -> pure t0 {reach = length outer}
       vs <- mapM (const (fresh env)) (initial t)
@@ -1972,8 +1975,13 @@ lowerNode env nd b = case nodeOp nd of
                   pure t0 {initial = if n == levelsOut then initial t0 else [e], inputs = filled, present = LitB True}
                 Nothing
                   -- (the end of the carried reduction)
-                  | streamed -> pure t0 {inputs = map Var vi, present = LitB True, reach = -1}
-                  | otherwise -> pure (Total lastOf (initial t) (map Var vi) (bOpen inner) [] 0 Nothing Nothing)
+                  -- (in the outermost of the loops; the ones between
+                  -- pass it on)
+                  | streamed -> pure t0 {inputs = map Var vi, present = LitB True, reach = if n == levelsOut then -1 else -2}
+                  -- (the last of the loop's values so far: carried over
+                  -- the loops still to go, so that a segment with no
+                  -- loop in it has the value before it)
+                  | otherwise -> pure (Total lastOf (initial t) (map Var vi) (bOpen inner) [] (levelsOut - n) Nothing Nothing)
               modifyIORef' (bCloses k) (((if seqK && isJust identity then Fold else mk) over, vo) :)
               pure (k, vo, n + 1)
           )
@@ -2041,7 +2049,7 @@ assemble b ending = do
 -- is for the runs where the first program's check fails.
 lower :: Bool -> Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
 lower aligned sv scalarOf sinks = do
-  topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure IM.empty <*> newIORef IM.empty <*> newIORef Nothing
+  topB <- BlockB 0 Nothing 0 0 (Lit 1) (LitB True) <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> pure IM.empty <*> newIORef IM.empty <*> newIORef IM.empty
   env <-
     Env known aligned sv
       <$> newIORef IM.empty

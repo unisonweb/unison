@@ -580,8 +580,10 @@ dce = \case
 -- after the 'Leave' see is one the cut keeps. There the cut's value is
 -- true, and they are written so (a total is then of every slot it sees,
 -- with nothing to select by).
+--
+-- What only a removed cut read is removed with it.
 leaves :: Block -> Block
-leaves = leavesIn (0 :: Int) False 0
+leaves = dce . leavesIn (0 :: Int) False 0
 
 -- | (The depth of the block; whether its loop's segments have no last
 -- slot; and how many loops, from its own outwards, can end a segment

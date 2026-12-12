@@ -183,7 +183,12 @@ data Total v = Total
     -- | how many loops out it starts again: 0, with each segment of its
     -- block's loop; 1, with each segment of the loop that loop is in, so
     -- that it carries on from one segment to the next (a running total
-    -- or a fold along a flattened loop). Not of a 'Reduce'.
+    -- or a fold along a flattened loop); 2 or more, that many loops out (a
+    -- loop flattened more than once). Of a 'Reduce' in a 'Finish': the
+    -- reduction is carried too, its elements kept in reduce's order; -1 is
+    -- the close of the enclosing block that ends it, and -2 one of a
+    -- block between that passes it on (its one input is the variable of
+    -- the close it passes on or ends).
     reach :: Int,
     -- | of a 'Scan' whose segment isn't its block's loop's: how many
     -- slots the segment has (a value of the block, the same at every
