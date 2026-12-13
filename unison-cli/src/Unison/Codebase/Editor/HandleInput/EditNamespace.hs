@@ -40,6 +40,7 @@ import Unison.Symbol (Symbol)
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
+import Unison.TypeAlias (TypeAlias)
 import Unison.Util.Monoid (foldMapM)
 import Unison.Util.Set qualified as Set
 
@@ -67,9 +68,9 @@ handleEditNamespace outputLoc paths0 = do
                 Nothing -> names
                 Just pathPrefix -> Names.prefix0 pathPrefix names
 
-  (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe allNamesToEdit)
+  (types, terms, aliases) <- Cli.runTransaction (getNamesForEdit codebase ppe allNamesToEdit)
   let misses = []
-  showDefinitions outputLoc (const True) ppe terms types mempty misses
+  showDefinitions outputLoc (const True) ppe terms types aliases misses
 
 -- | Get names "for edit": gets types and terms out the codebase as display objects, but is careful not to get an
 -- auto-generated record accessor term like `Foo.bar.set` if it's also getting the corresponding type `Foo`. This is
@@ -81,7 +82,8 @@ getNamesForEdit ::
   Names ->
   Sqlite.Transaction
     ( Map TypeReference (DisplayObject () (Decl Symbol Ann)),
-      Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann))
+      Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)),
+      Map TypeReference (DisplayObject () (TypeAlias Symbol Ann))
     )
 getNamesForEdit codebase ppe allNamesToEdit = do
   let termRefs = Names.termReferences allNamesToEdit
@@ -95,10 +97,8 @@ getNamesForEdit codebase ppe allNamesToEdit = do
               let !types1 = Map.insert ref (DisplayObject.BuiltinObject ()) types
               pure (types1, accessorNames)
             ReferenceDerived refId ->
-              -- Skip alias refs — `edit` is decl-oriented; aliases land in
-              -- the scratch file via a separate path (or not at all for
-              -- now). Without this guard, unsafeGetTypeDeclaration crashes
-              -- on an alias ref.
+              -- Aliases are loaded separately below; only data declarations
+              -- contribute generated record accessor names.
               Codebase.getTypeDeclaration codebase refId >>= \case
                 Nothing -> pure (types, accessorNames)
                 Just decl -> do
@@ -132,4 +132,10 @@ getNamesForEdit codebase ppe allNamesToEdit = do
             then pure Map.empty
             else Map.singleton ref <$> Backend.displayTerm codebase ref
 
-  pure (types, terms)
+  aliases <-
+    typeRefs & foldMapM \ref ->
+      case ref of
+        ReferenceBuiltin _ -> pure Map.empty
+        ReferenceDerived refId ->
+          Codebase.getTypeAlias codebase refId <&> foldMap (Map.singleton ref . DisplayObject.UserObject)
+  pure (types, terms, aliases)

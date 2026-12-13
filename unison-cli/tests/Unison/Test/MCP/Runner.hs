@@ -139,6 +139,26 @@ test =
         expect (Text.length (fst (Text.breakOn "Shape.check" contents)) < Text.length (fst (Text.breakOn "Shape.twice : " contents)))
         expect (Text.length (fst (Text.breakOn "Shape.twice : " contents)) < Text.length (fst (Text.breakOn "---- below" contents)))
         io (removeDirectoryRecursive dir),
+      scope "namespace and dependent edits retain type aliases" do
+        traverse_
+          ( \command -> do
+              (dir, file) <- workFile
+              let target = if command == "edit.namespace.to" then " ." else " Count"
+              result <- runTranscriptWith mcp (aliasSetup <> ucm ["scratch/main> " <> command <> " " <> Text.pack file <> target, "scratch/main> load " <> Text.pack file])
+              expect (not (failed result))
+              contents <- io (Text.readFile file)
+              expectTextContaining ["type alias Count", "type alias Outer", "identity : Outer -> Outer"] contents
+              io (removeDirectoryRecursive dir)
+          )
+          ["edit.namespace.to", "edit.dependents.to"],
+      scope "load follows and renders dependent type aliases" do
+        (dir, file) <- workFile
+        io (Text.writeFile file "type alias Count = Int\n\nresult : Outer -> Outer\nresult = identity\n")
+        result <- runTranscriptWith mcp (aliasSetup <> ucm ["scratch/main> load " <> Text.pack file])
+        expect (not (failed result))
+        contents <- io (Text.readFile file)
+        expectTextContaining ["type alias Outer", "identity : Outer -> Outer", "-- Added these definitions from the branch"] contents
+        io (removeDirectoryRecursive dir),
       scope "a unique type defined after a codebase change doesn't get the GUID of one defined before it" do
         results <-
           runTranscriptsWith
@@ -188,6 +208,21 @@ test =
   where
     mcp = const Transcript.mcpConfig
     testConfig = Transcript.testConfig
+    aliasSetup =
+      Text.unlines
+        [ "``` ucm",
+          "scratch/main> builtins.merge lib.builtins",
+          "```",
+          "``` unison",
+          "type alias Count = Nat",
+          "type alias Outer = Count",
+          "identity : Outer -> Outer",
+          "identity x = x",
+          "```",
+          "``` ucm",
+          "scratch/main> add",
+          "```"
+        ]
     failed = isLeft
     -- A fresh temporary directory and a `.u` file in it, for the files UCM writes.
     workFile = io do

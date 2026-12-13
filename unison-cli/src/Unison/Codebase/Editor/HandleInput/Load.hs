@@ -79,6 +79,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.TypeError qualified as TypeError
 import Unison.Typed (Typed (..))
@@ -533,7 +534,7 @@ typeErrorLine note =
 pulledInDefinitions :: Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
 pulledInDefinitions codebase names uf = do
   let fileTermNames = Set.map Name.unsafeParseVar (UFN.toTermAndWatchNames uf)
-      fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf))
+      fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf) <> Map.keysSet (UF.typeAliasesId uf))
       redefined =
         Defns
           { terms = foldMap (Names.refTermsNamed names) fileTermNames,
@@ -546,7 +547,7 @@ pulledInDefinitions codebase names uf = do
             Defns
               (Set.fromList [id | Referent.Ref ref <- Set.toList (Relation.ran names.terms), Just id <- [Reference.toId ref]])
               (Set.fromList (mapMaybe Reference.toId (Set.toList (Relation.ran names.types))))
-      (pulledNames, types, terms) <-
+      (pulledNames, types, terms, aliases) <-
         Codebase.runTransaction codebase do
           dependents <- Operations.transitiveDependentsWithinScope scope redefined
           let -- The dependents that the file doesn't define itself (its own version of a dependent is the one to use).
@@ -562,8 +563,12 @@ pulledInDefinitions codebase names uf = do
                 termDeps <- for (Set.toList acc.terms) \ref ->
                   maybe mempty Term.dependencies <$> maybe (pure Nothing) (Codebase.getTerm codebase) (Reference.toId ref)
                 typeDeps <- for (Set.toList acc.types) \ref ->
-                  maybe mempty (Defns Set.empty . DataDeclaration.typeDependencies . DataDeclaration.asDataDecl)
-                    <$> maybe (pure Nothing) (Codebase.getTypeDeclaration codebase) (Reference.toId ref)
+                  case Reference.toId ref of
+                    Nothing -> pure mempty
+                    Just refId ->
+                      Codebase.getTypeDeclaration codebase refId >>= \case
+                        Just decl -> pure (Defns Set.empty (DataDeclaration.typeDependencies (DataDeclaration.asDataDecl decl)))
+                        Nothing -> maybe mempty (Defns Set.empty . TypeAlias.dependencies) <$> Codebase.getTypeAlias codebase refId
                 let more = fold termDeps <> fold typeDeps
                     acc' =
                       Defns
@@ -576,13 +581,13 @@ pulledInDefinitions codebase names uf = do
                   { terms = Relation.restrictDom (Set.map Referent.Ref pulled.terms) (Relation.swap names.terms) & Relation.swap,
                     types = Relation.restrictDom pulled.types (Relation.swap names.types) & Relation.swap
                   }
-          (types, terms) <- getNamesForEdit codebase ppe pulledNames
-          pure (Set.toList (Relation.dom pulledNames.terms <> Relation.dom pulledNames.types), types, terms)
+          (types, terms, aliases) <- getNamesForEdit codebase ppe pulledNames
+          pure (Set.toList (Relation.dom pulledNames.terms <> Relation.dom pulledNames.types), types, terms, aliases)
       if null pulledNames
         then pure Nothing
         else do
           rendered <- newIORef Nothing
-          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types mempty
+          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types aliases
           let redefinedNames =
                 Set.toList (Set.filter (not . Set.null . Names.refTermsNamed names) fileTermNames)
                   <> Set.toList (Set.filter (not . Set.null . Names.typesNamed names) fileTypeNames)
