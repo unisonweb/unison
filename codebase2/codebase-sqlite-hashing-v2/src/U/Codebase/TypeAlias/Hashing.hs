@@ -3,14 +3,18 @@ module U.Codebase.TypeAlias.Hashing
   )
 where
 
+import Data.Bitraversable (bitraverse)
+import Data.Set qualified as Set
+import Data.Vector qualified as Vector
 import U.Codebase.HashTags
 import U.Codebase.Sqlite.HashHandle (HashMismatch (..))
 import U.Codebase.Sqlite.HashHandle qualified as HH
-import U.Codebase.Sqlite.Queries qualified as Q
+import U.Codebase.Sqlite.LocalIds qualified as LocalIds
 import U.Codebase.Sqlite.Symbol qualified as S
 import U.Codebase.Sqlite.TypeAlias.Format qualified as TypeAliasFormat
 import U.Codebase.Type qualified as C.Type
 import U.Codebase.TypeAlias qualified as C.TypeAlias
+import U.Core.ABT qualified as ABT
 import Unison.Hash32 qualified as Hash32
 import Unison.Hashing.V2 qualified as H2
 import Unison.Hashing.V2.Convert2 qualified as H2
@@ -28,20 +32,30 @@ verifyTypeAliasFormatHash ::
   TypeAliasFormat.HashTypeAliasFormat ->
   Maybe HH.TypeAliasHashingError
 verifyTypeAliasFormatHash (ComponentHash expected) hashFmt =
-  let resolved = resolveRefs hashFmt
-      h2alias = H2.v2ToH2TypeAlias (C.TypeAlias.vmap symbol2to1 resolved)
-      H2.ReferenceId actual _ = H2.hashTypeAlias h2alias
-   in if expected == actual
-        then Nothing
-        else Just (HH.TypeAliasHashMismatch (HashMismatch expected actual))
+  case resolveRefs hashFmt of
+    Nothing -> Just HH.TypeAliasHashResolutionFailure
+    Just resolved ->
+      let h2alias = H2.v2ToH2TypeAlias (C.TypeAlias.vmap symbol2to1 resolved)
+          H2.ReferenceId actual _ = H2.hashTypeAlias h2alias
+       in if expected == actual
+            then Nothing
+            else Just (HH.TypeAliasHashMismatch (HashMismatch expected actual))
   where
     symbol2to1 :: S.Symbol -> Unison.Symbol
     symbol2to1 (S.Symbol i t) = Unison.Symbol i (Var.User t)
 
 -- | Resolve the local-id references in the body against the alias's lookup
 -- vectors, producing a body with fully-qualified ('Reference') refs.
-resolveRefs :: TypeAliasFormat.HashTypeAliasFormat -> C.TypeAlias.TypeAlias S.Symbol
-resolveRefs (TypeAliasFormat.TypeAlias ids (C.TypeAlias.TypeAliasR params body)) =
-  let Identity (substText, substHash) =
-        Q.localIdsToLookups Identity pure (bimap id Hash32.toHash ids)
-   in C.TypeAlias.TypeAliasR params (C.Type.rmap (bimap substText substHash) body)
+resolveRefs :: TypeAliasFormat.HashTypeAliasFormat -> Maybe (C.TypeAlias.TypeAlias S.Symbol)
+resolveRefs (TypeAliasFormat.TypeAlias ids (C.TypeAlias.TypeAliasR params body)) = do
+  let bound = Set.fromList params
+  guard (ABT.freeVars body `Set.isSubsetOf` bound)
+  resolved <- C.Type.rmapM (bitraverse substText substHash) body
+  pure (C.TypeAlias.TypeAliasR params resolved)
+  where
+    substText (LocalIds.LocalTextId index) = lookupLocal index (LocalIds.textLookup ids)
+    substHash (LocalIds.LocalDefnId index) = Hash32.toHash <$> lookupLocal index (LocalIds.defnLookup ids)
+    lookupLocal index vector = do
+      -- Check before converting Word64 to Int, including on 32-bit readers.
+      guard (toInteger index < toInteger (Vector.length vector))
+      vector Vector.!? fromIntegral index
