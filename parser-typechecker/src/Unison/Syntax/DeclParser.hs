@@ -230,7 +230,7 @@ synTypeAliasDeclP modifier0 = do
   -- Try ability-row body (e.g. `{IO, Exception}`) first; fall back to a
   -- regular type expression. Whether the alias is a type alias or an
   -- ability-row alias is determined by the body's shape.
-  body <- TypeParser.effectList <|> TypeParser.valueType
+  body <- P.try TypeParser.effectList <|> TypeParser.valueType
   _ <- closeBlock
   pure
     SynTypeAliasDecl

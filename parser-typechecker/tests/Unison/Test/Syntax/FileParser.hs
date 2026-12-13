@@ -2,6 +2,7 @@ module Unison.Test.Syntax.FileParser where
 
 import Data.Functor.Identity (Identity (..))
 import Data.List (uncons)
+import Data.Map qualified as Map
 import Data.Set (elems)
 import Data.Text qualified as Text
 import EasyTest
@@ -14,7 +15,9 @@ import Unison.Syntax.FileParser (file)
 import Unison.Syntax.Parser qualified as P
 import Unison.Test.Common qualified as Common
 import Unison.UnisonFile (UnisonFile)
+import Unison.UnisonFile qualified as UF
 import Unison.Var (Var)
+import Unison.Var qualified as Var
 
 test1 :: Test ()
 test1 =
@@ -65,6 +68,7 @@ test =
       typeAliasExpandsInDataDeclTest,
       typeAliasExpandsInTermSignatureTest,
       abilityRowAliasTest,
+      recordAliasDeclarationTest,
       typeAliasCycleTest,
       patternInFunctionDeclarationTest,
       patternInFunctionDeclarationWithTypeSigTest
@@ -194,3 +198,21 @@ parses s = scope s $ do
         unsafeGetRightFrom s . runIdentity $
           P.run (P.rootFile file) s Common.parsingEnv
   pure p >> ok
+
+-- A successful parse alone is insufficient: before backtracking the effect
+-- list alternative, this silently became a data declaration named "alias".
+recordAliasDeclarationTest :: Test ()
+recordAliasDeclarationTest =
+  scope "recordAliasDeclaration" . tests $
+    [ scope label $ do
+        case runIdentity (P.run (P.rootFile file) source Common.parsingEnv) of
+          Left err -> crash (show err)
+          Right parsed -> do
+            expect (Map.member (Var.named "Point" :: Symbol) (UF.typeAliasesId parsed))
+            expect (Map.null (UF.dataDeclarationsId parsed))
+    | (label, source) <-
+        [ ("record", "type alias Point = {x: Nat, y: Nat}"),
+          ("parenthesized-record", "type alias Point = ({x: Nat, y: Nat})"),
+          ("ability-row", "type alias Point = {IO}")
+        ]
+    ]
