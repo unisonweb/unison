@@ -10,6 +10,7 @@ says at its top how to run it. Use an optimized build
 | Program | What it times |
 | --- | --- |
 | `loop-readme-benchmarks.md` | each example of the [Loop README](../README.md), at 100,000 elements |
+| `loop-levels-benchmarks.md` | `flatMap`, `flatten` and loops combined across them, over a matrix of a million elements |
 | `numeric-benchmarks.md` | the array operations as loops, beside loops written by hand over `read` and `write` |
 | `numeric-benchmarks-totals.md` | folds, reductions and scans, flat and within segments |
 
@@ -21,5 +22,6 @@ says at its top how to run it. Use an optimized build
 | [2026-12-08 the README's examples](2026-12-08-readme-examples.md) | every example of the README, JIT on and off: 8 to 16 billion elements a second for sequential work, 2 to 3 million on the generic path |
 | [2026-12-12 levels made and joined](2026-12-12-levels.md) | `flatMap` and `flatten` beside the same loops without them: a matrix times a vector as two loops at 96 ps an element (93 as an array read), a flattened loop summed or collected as its two loops are, a flattened loop beside an array at 137 |
 | [2026-12-12 loops combined across levels](2026-12-12-combined.md) | two flattened loops of different rows at about 750 ps an element (a loop over pieces), a `scan` by `Float.+` of a flattened loop at 458 (1.3 million on the generic path before), loops flattened twice; what is still slow |
+| [2026-12-12 after the lowering was restructured](2026-12-12-remeasured.md) | both transcripts again: no row slower from the restructuring; `takeThrough` at 217 ps (498 in the record of December 8) |
 
 The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).
