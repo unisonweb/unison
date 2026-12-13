@@ -58,3 +58,26 @@ A missing field must still be rejected.
 missing : Point -> Nat
 missing p = p@z
 ```
+
+Stored function signatures retain their aliases and accept the same extra fields
+as their expanded record types.
+
+```unison
+> getX {x: 1, y: 2, extra: 3}
+> sumPoint {x: 1, y: 2, extra: 3}
+```
+
+An input record that also appears as the result remains exact.
+
+```unison:error
+identityPoint : Point -> Point
+identityPoint p = p
+> identityPoint {x: 1, y: 2, extra: 3}
+```
+
+Higher-order parameters keep their enclosing polarity.
+
+```unison:error
+useGetter : (Point -> Nat) -> Nat
+useGetter get = get {x: 1, y: 2, extra: 3}
+```

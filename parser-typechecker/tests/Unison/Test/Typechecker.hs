@@ -2,13 +2,17 @@
 
 module Unison.Test.Typechecker where
 
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import EasyTest
+import Unison.Reference qualified as Reference
 import Unison.Result qualified as Result
 import Unison.Symbol (Symbol (..))
 import Unison.Test.Common qualified as Common
 import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.Typechecker.Context qualified as Context
+import Unison.UnisonFile qualified as UF
 import Unison.Var qualified as Var
 
 test :: Test ()
@@ -18,7 +22,9 @@ test =
       [ scope "isSubtype" isSubtypeTest,
         aliasCoverageTest,
         aliasCoverageRejectsTest,
-        aliasCoverageLazyTest
+        aliasCoverageLazyTest,
+        aliasRowTransparencyTest,
+        aliasRowExpansionLimitTest
       ]
 
 isSubtypeTest :: Test ()
@@ -198,4 +204,52 @@ aliasCoverageLazyTest = scope "aliasCoverageLazy" $
         <> [ "type alias Level" <> show i <> " = ({left: Level" <> show (i - 1) <> ", right: Level" <> show (i - 1) <> "})"
            | i <- [1 .. 24 :: Int]
            ]
+        <> ["structural type Box = Box Level24", "f : Box -> Nat", "f = cases Box.Box _ -> 1"]
+
+-- Aliases retain their source identity while record width follows the expanded
+-- signature. Opposite polarities must still agree about exact record shapes.
+aliasRowTransparencyTest :: Test ()
+aliasRowTransparencyTest =
+  scope "aliasRowTransparency" . tests $
+    [ scope label $ case Common.parseAndSynthesizeAsFile [] "alias-rows.u" source of
+        Result.Result _ (Just (Right file)) | succeeds -> do
+          let aliases = Set.fromList [Reference.fromId ref | (ref, _) <- Map.elems (UF.typeAliasesId' file)]
+              signatures = [typ | group <- UF.topLevelComponents' file, (v, _, _, typ) <- group, v == Var.named "f"]
+          expect (not (null signatures))
+          expect (all (not . Set.null . Set.intersection aliases . Type.dependencies) signatures)
+        Result.Result notes (Just (Left _)) | not succeeds -> expect (any recordError notes)
+        Result.Result notes _ -> crash (show notes)
+    | (label, succeeds, source) <-
+        [ ("wide-argument", True, "type alias Point = {x: Nat}\nf : Point -> Nat\nf p = p@x\nresult = f {x: 1, y: 2}"),
+          ("same-shape-input-output", False, "type alias Point = {x: Nat}\nf : Point -> Point\nf p = p\nresult = f {x: 1, y: 2}"),
+          ("positive-result", False, "type alias Point = {x: Nat}\nf : Nat -> Point\nf n = {x: n, y: 2}"),
+          ("missing-field", False, "type alias Point = {x: Nat}\nf : Point -> Nat\nf p = p@y"),
+          ("higher-order-polarity", False, "type alias Point = {x: Nat}\nf : (Point -> Nat) -> Nat\nf k = k {x: 1, y: 2}"),
+          ("local-reuse", True, "type alias Point = {x: Nat}\nf : Point -> Nat\nf p = p@x\ng = f\nresult = g {x: 1, y: 2}"),
+          ("recursive-signature", True, "type alias Point = {x: Nat}\nf : Point -> Nat\nf p = if true then p@x else f p\nresult = f {x: 1, y: 2}"),
+          ("parameterized-alias", True, "type alias Field a = {value: a}\nf : Field Nat -> Nat\nf p = p@value\nresult = f {value: 1, extra: 2}"),
+          ("nested-negative-record", True, "type alias Inner = {x: Nat}\ntype alias Outer = {inner: Inner}\nf : Outer -> Nat\nf p = p@inner@x\nresult = f {inner: {x: 1, y: 2}, extra: 3}"),
+          ("alias-and-literal-same-positive-shape", False, "type alias Point = {x: Nat}\nf : Point -> {x: Nat}\nf p = p\nresult = f {x: 1, y: 2}"),
+          ("effectful-signature", True, "structural ability Read where read : Nat\ntype alias Point = {x: Nat}\nf : Point -> {Read} Nat\nf p = Read.read")
+        ]
+    ]
+  where
+    recordError = \case
+      Result.TypeError (Context.ErrorNote Context.UnexpectedRecordField {} _) -> True
+      Result.TypeError (Context.ErrorNote Context.MissingRecordField {} _) -> True
+      Result.TypeError (Context.ErrorNote Context.PatternMatchedMissingField {} _) -> True
+      _ -> False
+
+aliasRowExpansionLimitTest :: Test ()
+aliasRowExpansionLimitTest = scope "aliasRowExpansionLimit" $
+  case Common.parseAndSynthesizeAsFile [] "alias-expansion-limit.u" (unlines source) of
+    Result.Result notes (Just (Left _)) -> expect (any expansionLimit notes)
+    Result.Result notes _ -> crash (show notes)
+  where
+    source =
+      ["type alias Level0 = Boolean"]
+        <> ["type alias Level" <> show i <> " = {left: Level" <> show (i - 1) <> ", right: Level" <> show (i - 1) <> "}" | i <- [1 .. 24 :: Int]]
         <> ["f : Level24 -> Nat", "f = cases _ -> 1"]
+    expansionLimit = \case
+      Result.TypeError (Context.ErrorNote (Context.AliasRowExpansionLimit _ 4096) _) -> True
+      _ -> False

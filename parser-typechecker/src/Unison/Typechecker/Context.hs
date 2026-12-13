@@ -491,6 +491,7 @@ data Cause v loc
   = TypeMismatch (Context v loc)
   | IllFormedType (Context v loc)
   | UnknownSymbol loc v
+  | AliasRowExpansionLimit loc Int
   | UnknownTerm loc v [Suggestion v loc] (Type v loc)
   | AbilityCheckFailure [Type v loc] [Type v loc] (Context v loc) -- ambient, requested
   | AbilityEqFailure [Type v loc] [Type v loc] (Context v loc)
@@ -807,7 +808,34 @@ openNegativeRows ::
   Map Reference [Variance] ->
   Type v loc ->
   M v loc (Type v loc)
-openNegativeRows vars t =
+openNegativeRows vars t = do
+  aliases <- getTypeAliases
+  if Set.null (Type.dependencies t `Set.intersection` Map.keysSet aliases)
+    then openNegativeRowsExpanded vars t
+    else expandRowAliases t >>= openNegativeRowsExpanded vars
+
+-- Keep row analysis bounded even when a compact alias graph represents an
+-- exponentially large record tree. The source signature remains available for
+-- reporting, so this error does not need to render the expanded type.
+expandRowAliases :: forall v loc. (Var v) => Type v loc -> M v loc (Type v loc)
+expandRowAliases original = evalStateT (go original) limit
+  where
+    limit = 4096
+    go :: Type v loc -> StateT Int (M v loc) (Type v loc)
+    go typ = do
+      remaining <- get
+      when (remaining <= 0) (lift (failWith (AliasRowExpansionLimit (loc original) limit)))
+      put (remaining - 1)
+      t <- lift (whnfAlias typ)
+      let a = loc t
+      case ABT.out t of
+        ABT.Var _ -> pure t
+        ABT.Abs v body -> ABT.abs' a v <$> go body
+        ABT.Cycle body -> ABT.cycle' a <$> go body
+        ABT.Tm children -> ABT.tm' a <$> traverse go children
+
+openNegativeRowsExpanded :: forall v loc. (Var v, Ord loc) => Map Reference [Variance] -> Type v loc -> M v loc (Type v loc)
+openNegativeRowsExpanded vars t =
   fst <$> runStateT (go True t) Map.empty
   where
     positiveShapes = collectPositive True t
@@ -1463,7 +1491,7 @@ synthesizeWanted tm@(Term.Request' r) =
   fmap (wantRequest tm) . ungeneralize . Type.purifyArrows
     =<< getEffectConstructorType r
 synthesizeWanted (Term.Let1Top' top binding boundVarAnn e) = do
-  (tbinding, wb) <- synthesizeBinding top binding
+  (tbinding, wb, reported) <- synthesizeBinding top binding
   v' <- ABT.freshen e freshenVar
   when (Var.isAction (ABT.variable e)) . scope InActionRestriction $
     -- enforce that actions in a block have type ()
@@ -1471,7 +1499,7 @@ synthesizeWanted (Term.Let1Top' top binding boundVarAnn e) = do
   appendContext [Ann v' boundVarAnn tbinding]
   (t, w) <- synthesize (ABT.bindInheritAnnotation e (Term.var () v'))
   t <- applyM t
-  when top $ noteTopLevelType e binding tbinding
+  when top $ noteTopLevelType e binding (fromMaybe tbinding reported)
   want <- coalesceWanted w wb
   -- doRetract $ Ann v' tbinding
   pure (t, want)
@@ -1724,23 +1752,41 @@ synthesizeWanted _e = compilerCrash PatternMatchFailure
 -- involved in TDNR, and re-push the variables that are, so that they
 -- can be refined later. This is a bit unusual for the algorithm we
 -- use, but it seems like it should be safe.
+-- Complete the source signature before opening inferred rows, so reporting
+-- can retain its alias references while checking uses the expanded row type.
+prepareAliasSignature :: (Var v, Ord loc) => Term v loc -> M v loc (Term v loc, Maybe (Type v loc))
+prepareAliasSignature binding = case binding of
+  Term.Ann' body typ -> do
+    aliases <- getTypeAliases
+    if Set.disjoint (Type.dependencies typ) (Map.keysSet aliases)
+      then pure (binding, Nothing)
+      else do
+        typ <- addAbilities (countLambdas body) =<< applyM typ
+        pure (Term.ann (loc binding) body typ, Just typ)
+  _ -> pure (binding, Nothing)
+
 synthesizeBinding ::
   (Var v, Semigroup loc) =>
   (Ord loc) =>
   Bool ->
   Term v loc ->
-  M v loc (Type v loc, Wanted v loc)
+  M v loc (Type v loc, Wanted v loc, Maybe (Type v loc))
 synthesizeBinding top binding = do
   markThenCallWithRetract Var.inferOther \retract -> adjustNotes do
+    (binding, original) <-
+      if top then prepareAliasSignature binding else pure (binding, Nothing)
     (tb, wb) <- synthesize binding
     if not (null wb)
-      then fmap (\t -> ((t, wb), id)) (applyM tb)
+      then do
+        t <- applyM tb
+        reported <- traverse applyM original
+        pure ((t, wb, reported), id)
       else
         if top
           then do
             ctx <- retract
             vars <- getVariances
-            pure ((generalizeExistentials ctx vars tb, []), substituteSolved ctx)
+            pure ((generalizeExistentials ctx vars tb, [], generalizeExistentials ctx vars <$> original), substituteSolved ctx)
           else do
             ctx <- retract
             -- Note: this is conservative about what we avoid
@@ -1777,7 +1823,7 @@ synthesizeBinding top binding = do
             markRetained keep
             vars <- getVariances
             let tf = generalizeExistentials discard vars (Ctx.applySegment ctx tb)
-            pure ((tf, []), substituteSolved ctx)
+            pure ((tf, [], Nothing), substituteSolved ctx)
 
 getDataConstructorsAtType :: forall v loc. (Ord loc, Var v) => Type v loc -> M v loc (EnumeratedConstructors (TypeVar v loc) v loc)
 getDataConstructorsAtType t0 = do
@@ -2682,10 +2728,12 @@ annotateLetRecBindings' ::
 annotateLetRecBindings' letrec useAnn = do
   (binds, body) <- letrec freshenVar
 
-  ((allbnds, abnds, ubnds), ctx) <-
+  ((allbnds, abnds, ubnds, sourceTypes), ctx) <-
     markThenRetract Var.inferOther $ do
-      binds <- traverse prepare binds
-      let (unanns, anns) = partitionEithers binds
+      prepared <- traverse prepare binds
+      let binds = fst <$> prepared
+          sourceTypes = Map.fromList (catMaybes (snd <$> prepared))
+          (unanns, anns) = partitionEithers binds
           ubnds = demuxBindings unanns
           abnds = demuxBindings anns
           allbnds = demuxBindings $ map (either id id) binds
@@ -2702,7 +2750,7 @@ annotateLetRecBindings' letrec useAnn = do
           subtype t (DDB.unitType (ABT.annotation b))
         insideDef v $ checkScopedWith b t []
 
-      pure (allbnds, abnds, ubnds)
+      pure (allbnds, abnds, ubnds, sourceTypes)
 
   -- compute generalized types for bindings that needed inference
   vars <- getVariances
@@ -2730,7 +2778,8 @@ annotateLetRecBindings' letrec useAnn = do
         zip (bndVars ubnds) gbndTyps
           ++ zip (bndVars abnds) (bndTyps abnds)
 
-  pure (body, vTypes)
+  let reportedTypes = generalizeExistentials ctx vars <$> sourceTypes
+  pure (body, [(v, Map.findWithDefault typ v reportedTypes) | (v, typ) <- vTypes])
   where
     closed = Set.null . ABT.freeVars
     indicate t = if closed t then Right else Left
@@ -2750,19 +2799,21 @@ annotateLetRecBindings' letrec useAnn = do
       -- `generalizeExistentials` below.
       | useAnn,
         Term.Ann' e t <- binding = do
-          t <- addAbilities (countLambdas e) =<< applyM t
+          original <- addAbilities (countLambdas e) =<< applyM t
+          aliases <- getTypeAliases
+          let reported = if Set.disjoint (Type.dependencies original) (Map.keysSet aliases) then Nothing else Just (v, original)
           vars <- getVariances
-          t <- openNegativeRows vars t
-          pure $ indicate t (Term.ann (loc binding) e t, t, v, vloc)
+          t <- openNegativeRows vars original
+          pure (indicate t (Term.ann (loc binding) e t, t, v, vloc), reported)
       -- If the term is a lambda, we immediately make a refined type
       -- for better inference.
       | Term.Lam' {} <- binding =
-          Left . (binding,,v,vloc)
+          (\typ -> (Left (binding, typ, v, vloc), Nothing))
             <$> existentialFunctionTypeFor binding
       -- otherwise just make up a fresh existential and proceed
       | otherwise = do
           vt <- extendExistential v
-          pure $ Left (binding, existential' (loc binding) B.Blank vt, v, vloc)
+          pure (Left (binding, existential' (loc binding) B.Blank vt, v, vloc), Nothing)
 
 ensureGuardedCycle :: (Var v) => [(v, Term v loc)] -> M v loc ()
 ensureGuardedCycle bindings =
@@ -3458,7 +3509,7 @@ checkWanted exact want tm@(Term.Var' _) ty@(Type.Arrow'' i es o) =
       subtype (apply ctx u) (apply ctx ty)
       coalesceWanted wnew want
 checkWanted exact want (Term.Let1Top' top binding boundVarAnn m) t = do
-  (tbinding, wbinding) <- synthesizeBinding top binding
+  (tbinding, wbinding, _) <- synthesizeBinding top binding
   want <- coalesceWanted wbinding want
   v <- ABT.freshen m freshenVar
   markThenRetractWanted v $ do

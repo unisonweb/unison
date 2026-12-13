@@ -1110,6 +1110,14 @@ renderTypeError e env src = case e of
         Pr.indentN 2 (style Type1 (renderType' env scrutineeNonRecordType)),
         ""
       ]
+  Other (C.cause -> C.AliasRowExpansionLimit loc limit) ->
+    Pr.lines
+      [ Pr.wrap ("Expanding aliases to check record fields exceeds the limit of " <> Pr.shown limit <> " type nodes."),
+        "",
+        annotatedAsErrorSite src loc,
+        "",
+        Pr.wrap "Simplify this signature or use a declared data type to keep its record structure smaller."
+      ]
   Other (C.cause -> C.HandlerOfUnexpectedType loc typ) ->
     Pr.lines
       [ Pr.wrap "The handler used here",
@@ -1454,6 +1462,7 @@ renderTypeError e env src = case e of
             "  typ=",
             renderType' env missingFieldTyp
           ]
+      C.AliasRowExpansionLimit at limit -> "AliasRowExpansionLimit at " <> annotatedToEnglish at <> ": " <> Pr.shown limit
       C.RecordPatternMatchOnNonRecordType recordPat nonRecordTyp ->
         mconcat
           [ "RecordPatternMatchOnNonRecordType:\n",
@@ -1790,6 +1799,7 @@ rangeForErrorNote note =
       C.TypeMismatch _ -> Nothing
       C.IllFormedType _ -> Nothing
       C.UnknownSymbol loc _ -> rangeForAnnotated loc
+      C.AliasRowExpansionLimit loc _ -> rangeForAnnotated loc
       C.UnknownTerm loc _ _ _ -> rangeForAnnotated loc
       C.AbilityCheckFailure _ _ _ -> Nothing
       C.AbilityEqFailure _ _ _ -> Nothing
