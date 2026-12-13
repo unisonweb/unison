@@ -11,6 +11,7 @@ module Unison.Runtime.Builtin
   ( builtinTermNumbering,
     builtinTypeNumbering,
     builtinTermBackref,
+    builtinLookup,
     builtinTypeBackref,
     builtinArities,
     builtinOptInfo,
@@ -20,6 +21,7 @@ module Unison.Runtime.Builtin
     unitValue,
     natValue,
     builtinForeignNames,
+    builtinPrimNames,
     sandboxedForeignFuncs,
   )
 where
@@ -30,11 +32,11 @@ import Data.Set (insert)
 import Data.Set qualified as Set
 import Data.Text qualified
 import Unison.ABT.Normalized hiding (TTm)
-import Unison.Builtin.Decls qualified as Ty
 import Unison.Prelude hiding (Text, some)
 import Unison.Reference
 import Unison.Runtime.ANF as ANF
 import Unison.Runtime.ANF.Optimize as ANF
+import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Builtin.Types
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (..), foreignFuncBuiltinName)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), unboxedTypeTagToInt)
@@ -60,7 +62,7 @@ freshes' avoid0 = go avoid0 []
 class Fresh t where fresh :: t
 
 fresh1 :: (Var v) => v
-fresh1 = head $ freshes 1
+fresh1 = freshIn mempty $ typed ANFBlank
 
 instance (Var v) => Fresh (v, v) where
   fresh = (v1, v2)
@@ -481,6 +483,17 @@ add'final =
   where
     (fp, fin, unit, lz) = fresh
 
+-- FFI.newCallback : FFI.Spec a -> a ->{IO} FFI.Func a
+-- The Unison function is passed straight through to the primitive, which
+-- builds a C-callable closure that applies it to the C-provided arguments.
+mk'callback :: SuperNormal Reference Symbol
+mk'callback =
+  Lambda [BX, BX]
+    . TAbss [spec, fn]
+    $ TPrm MKCB [spec, fn]
+  where
+    (spec, fn) = fresh
+
 keep'alive :: SuperNormal Reference Symbol
 keep'alive =
   Lambda [BX, BX]
@@ -543,6 +556,30 @@ gen'trace =
 
 debug'text :: SuperNormal ref Symbol
 debug'text = unop DBTX
+
+-- specialize f x: f x, evaluated as usual (a partial application when f
+-- takes more arguments), then specialized on everything the resulting
+-- closure has captured (Machine.specializeClosure)
+specialize :: SuperNormal ref Symbol
+specialize =
+  binop0 2 $ \[f, x, r, s] ->
+    -- an indirect let, since the binding is a call: its number names the
+    -- section after it, the only one in this lambda
+    TLet (Indirect 1) r BX (TApp (FVar f) [x])
+      -- the result is bound and yielded as a variable, since a primitive
+      -- in tail position yields its slots (VArgV), which the machine never
+      -- applies to the arguments of an over-applied call:
+      -- (specialize f x) y
+      . TLetD s BX (TPrm SPEC [r])
+      $ TVar s
+
+-- specialize.boundary f x: f x, a call the specializer keeps as a call;
+-- the optimizer inlines it away everywhere else
+specialize'boundary :: SuperNormal ref Symbol
+specialize'boundary = binop0 0 $ \[f, x] -> TApp (FVar f) [x]
+
+runtime'ir :: SuperNormal ref Symbol
+runtime'ir = unop RTIR
 
 code'missing :: SuperNormal ref Symbol
 code'missing = unop MISS
@@ -635,8 +672,8 @@ ref'write =
 -- IORef, which can be used to retry a failed CAS.
 -- This strategy is more efficient than returning a Boolean only
 -- because it uses a single call to cmpxchg in assembly (see [1]) to
--- avoid an extra read per CAS iteration, however it's not supported
--- in Scheme.
+-- avoid an extra read per CAS iteration, however it is not what most
+-- platforms offer.
 -- Therefore, we adopt the more common signature that only returns a
 -- Boolean, which doesn't even suffer from spurious failures because
 -- GHC issues loads of mutable variables with memory_order_acquire
@@ -853,6 +890,9 @@ builtinLookup =
         ("Debug.watch", (Tracked, watch)),
         ("Debug.trace", (Tracked, gen'trace)),
         ("Debug.toText", (Tracked, debug'text)),
+        ("specialize", (Untracked, specialize)),
+        ("specialize.boundary", (Untracked, specialize'boundary)),
+        ("runtime.ir", (Tracked, runtime'ir)),
         ("unsafe.coerceAbilities", (Untracked, poly'coerce)),
         ("Char.toNat", (Untracked, coerceType NatTag)),
         ("Char.fromNat", (Untracked, coerceType CharTag)),
@@ -915,7 +955,8 @@ builtinLookup =
         ("FFI.Ptr.cast", (Tracked, cast'ptr)),
         ("IO.keepAlive", (Tracked, keep'alive)),
         ("FFI.ForeignPtr.new", (Tracked, new'fptr)),
-        ("FFI.ForeignPtr.addFinalizer", (Tracked, add'final))
+        ("FFI.ForeignPtr.addFinalizer", (Tracked, add'final)),
+        ("FFI.newCallback", (Tracked, mk'callback))
       ]
       ++ foreignWrappers
 
@@ -951,7 +992,7 @@ declareForeign sand arity func = declareForeignWrap sand wrap func
       | otherwise = argNDirect arity
 
 unitValue :: Val
-unitValue = BoxedVal $ Closure.Enum Ty.unitRef TT.unitTag
+unitValue = BoxedVal $ Closure.Enum TT.unitTag
 
 natValue :: Word64 -> Val
 natValue w = NatVal w
@@ -1125,6 +1166,10 @@ declareForeigns = do
   declareForeign Tracked 1 IO_getFileTimestamp_impl_v3
 
   declareForeign Tracked 1 IO_getFileSize_impl_v3
+
+  declareForeign Tracked 1 IO_getFilePermissions_impl_v1
+
+  declareForeign Tracked 2 IO_setFilePermissions_impl_v1
 
   declareForeign Tracked 2 IO_serverSocket_impl_v3
 
@@ -1456,7 +1501,6 @@ declareForeigns = do
   declareForeign Untracked 1 Json_toText
   declareForeign Untracked 1 Json_unconsText
   declareForeign Untracked 1 Json_tryUnconsText
-  declareForeign Untracked 3 Avro_decodeBinary
   declareForeign Tracked 1 FFI_openDLL
   declareForeignWrap Untracked direct FFI_int64
   declareForeignWrap Untracked direct FFI_int32
@@ -1475,6 +1519,8 @@ declareForeigns = do
   declareForeign Untracked 2 FFI_baseIO
   declareForeign Untracked 2 FFI_arr
   declareForeign Untracked 2 FFI_Spec_variadic
+  declareForeign Untracked 1 FFI_funcType
+  declareForeign Tracked 1 FFI_freeCallback
   declareForeign Tracked 3 FFI_getDLLSym
   declareForeign Tracked 3 FFI_getDLLSymPtr
   declareForeign Untracked 2 Bytes_read
@@ -1594,6 +1640,19 @@ builtinForeignNames =
     & Map.keys
     & map (\f -> (f, foreignFuncBuiltinName f))
     & Map.fromList
+
+-- | The builtin each primitive operation is, for showing intermediate code
+-- (`ir` in ucm): one whose body is the operation applied to its arguments
+-- in order. A builtin that swaps them (`Nat.>`, `binopSwap LESN`) or does
+-- more is not the operation, so it names none. When several builtins are
+-- the same operation, the first by name.
+builtinPrimNames :: Map POp Data.Text.Text
+builtinPrimNames =
+  Map.fromListWith (\_ old -> old) $
+    [ (op, name)
+    | (Builtin name, (_, Lambda _ (TAbss vs (TPrm op as)))) <- Map.toList builtinLookup,
+      vs == as
+    ]
 
 -- Bootstrapping for sandbox check. The eventual map will be one with
 -- associations `r -> s` where `s` is all the 'sensitive' base
