@@ -595,9 +595,14 @@ derive env how a b = do
       endlessRows <- any (\e -> case nodeOp e of Naturals -> True; _ -> False) <$> expandsOf env x
       -- (beside a loop of its own, of one length: its length is a value of
       -- the block the rows are in the loop of)
+      -- (an expand's, or the numbers from 0 on: any other loop is a side
+      -- of a loop over pieces)
       single <-
         shapeOf env o <&> \case
-          Own [_] -> True
+          Own [e] -> case nodeOp e of
+            Expand _ -> True
+            Naturals -> True
+            _ -> False
           _ -> False
       if not (how == Shorter && same && length levels == 2 && plain && single && not endlessRows && not piecesOnly)
         then pure Nothing
@@ -1459,11 +1464,12 @@ sizedOwn env pb c ls = do
           -- loop is in the loop of)
           outer <- maybe (bug "a cut level in the program's block") pure (bParent pb)
           os <- expandsOf env o
-          when (null os) refuse
+          -- ('derive' makes a cut level only beside such a loop)
+          when (null os) (bug "a cut level beside a loop with no length of its own")
           ls' <- forM os \e -> case nodeOp e of
             Expand y -> lowerIn env y outer
             Naturals -> pure (L [Lit endless] (LitB True) (VWord (Just WNat)) 0)
-            _ -> refuse
+            _ -> bug "a cut level beside a loop that is neither an expand's nor the numbers'"
           -- (taken to be ready when this block's loop starts)
           when (any ((> bRound pb) . lRound) ls') refuse
           Short s o <$> lengths x <*> pure ls'
