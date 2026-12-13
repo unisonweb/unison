@@ -74,6 +74,8 @@ module Unison.Server.Backend
     typeToSyntax,
     typesToSyntax,
     typesToSyntaxOf,
+    typeAliasToSyntax,
+    displayTypeAlias,
     definitionResultsDependencies,
     evalDocRef,
     mkTermDefinition,
@@ -182,6 +184,7 @@ import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.TypeAlias (TypeAlias)
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker qualified as Typechecker
 import Unison.Util.AnnotatedText (AnnotatedText)
 import Unison.Util.List (uniqueBy)
@@ -520,13 +523,19 @@ typeDeclHeader ::
   Reference ->
   Sqlite.Transaction (DisplayObject Syntax.SyntaxText Syntax.SyntaxText)
 typeDeclHeader code ppe r = case Reference.toId r of
-  Just rid ->
-    Codebase.getTypeDeclaration code rid <&> \case
-      Nothing -> DisplayObject.MissingObject (Reference.toShortHash r)
-      Just decl ->
-        DisplayObject.UserObject $
-          Syntax.convertElement
-            <$> Pretty.render defaultWidth (DeclPrinter.prettyDeclHeader DeclPrinter.RenderUniqueTypeGuids'No name decl)
+  Just rid -> do
+    Codebase.getTypeAlias code rid >>= \case
+      Just alias ->
+        pure $
+          DisplayObject.UserObject $
+            Syntax.convertElement <$> Pretty.render defaultWidth (DeclPrinter.prettyTypeAliasHeader name alias)
+      Nothing ->
+        Codebase.getTypeDeclaration code rid <&> \case
+          Nothing -> DisplayObject.MissingObject (Reference.toShortHash r)
+          Just decl ->
+            DisplayObject.UserObject $
+              Syntax.convertElement
+                <$> Pretty.render defaultWidth (DeclPrinter.prettyDeclHeader DeclPrinter.RenderUniqueTypeGuids'No name decl)
   Nothing ->
     pure (DisplayObject.BuiltinObject (formatTypeName ppe r))
   where
@@ -676,7 +685,7 @@ data DefinitionResults = DefinitionResults
 -- | Finds ALL direct references contained within a 'DefinitionResults' so we can
 -- build a pretty printer for them.
 definitionResultsDependencies :: DefinitionResults -> Set LD.LabeledDependency
-definitionResultsDependencies (DefinitionResults {termResults, typeResults}) =
+definitionResultsDependencies (DefinitionResults {termResults, typeResults, typeAliasResults}) =
   let topLevelTerms = Set.fromList . fmap LD.TermReference $ Map.keys termResults
       topLevelTypes = Set.fromList . fmap LD.TypeReference $ Map.keys typeResults
       termDeps =
@@ -691,7 +700,10 @@ definitionResultsDependencies (DefinitionResults {termResults, typeResults}) =
         typeResults
           & ifoldMap \typeRef ddObj ->
             foldMap (DD.labeledDeclDependenciesIncludingSelfAndFieldAccessors typeRef) ddObj
-   in termDeps <> typeDeps <> topLevelTerms <> topLevelTypes
+      aliasDeps =
+        typeAliasResults & ifoldMap \ref alias ->
+          Set.insert (LD.TypeReference ref) (foldMap (Set.map LD.TypeReference . TypeAlias.dependencies) alias)
+   in termDeps <> typeDeps <> aliasDeps <> topLevelTerms <> topLevelTypes
 
 expandShortCausalHash :: ShortCausalHash -> Backend Sqlite.Transaction CausalHash
 expandShortCausalHash hash = do
@@ -1218,6 +1230,22 @@ typeToSyntax suff width ppe0 r =
       if suffixified suff
         then PPED.suffixifiedPPE ppe0
         else PPED.unsuffixifiedPPE ppe0
+
+-- | Render a persistent alias using the same binding-name policy as declarations.
+typeAliasToSyntax ::
+  (Var v) =>
+  Suffixify ->
+  Width ->
+  PPED.PrettyPrintEnvDecl ->
+  TypeReference ->
+  DisplayObject () (TypeAlias v a) ->
+  DisplayObject SyntaxText SyntaxText
+typeAliasToSyntax suff width pped ref =
+  let ppe = if suffixified suff then PPED.suffixifiedPPE pped else PPED.unsuffixifiedPPE pped
+      name = PPE.typeName ppe ref
+   in bimap
+        (\() -> formatTypeName' ppe ref)
+        (Pretty.render width . DeclPrinter.prettyTypeAlias pped name)
 
 -- | Renders a type to its decl header, e.g.
 --

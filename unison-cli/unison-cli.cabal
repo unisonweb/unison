@@ -391,6 +391,7 @@ test-suite cli-tests
   main-is: Main.hs
   other-modules:
       Unison.Test.AliasMerge
+      Unison.Test.AliasRendering
       Unison.Test.ClearCache
       Unison.Test.Cli.Monad
       Unison.Test.LSP
@@ -465,6 +466,7 @@ test-suite cli-tests
     , unison-prelude
     , unison-pretty-printer
     , unison-runtime
+    , unison-share-api
     , unison-syntax
     , unison-util-recursion
     , unliftio

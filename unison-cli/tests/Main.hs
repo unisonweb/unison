@@ -5,6 +5,7 @@ import System.Environment (getArgs)
 import System.IO
 import System.IO.CodePage (withCP65001)
 import Unison.Test.AliasMerge qualified as AliasMerge
+import Unison.Test.AliasRendering qualified as AliasRendering
 import Unison.Test.ClearCache qualified as ClearCache
 import Unison.Test.Cli.Monad qualified as Cli.Monad
 import Unison.Test.LSP qualified as LSP
@@ -18,6 +19,7 @@ test :: Test ()
 test =
   tests
     [ AliasMerge.test,
+      AliasRendering.test,
       LSP.test,
       ClearCache.test,
       Cli.Monad.test,
