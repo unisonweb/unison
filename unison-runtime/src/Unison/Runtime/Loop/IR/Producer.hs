@@ -212,6 +212,10 @@ data Run = Run
 -- given the block it is stepped in and the variables' values there.
 data Producer = Producer
   { pSized :: Bool,
+    -- | whether something can end it: a last slot, or a cut. What reads
+    -- every slot of one that nothing can end doesn't end (and the generic
+    -- path raises for it)
+    pEnds :: Bool,
     pInit :: [(Ty, Atom V)],
     pNext :: B -> [Atom V] -> IO Run,
     pWhole :: Maybe Whole
@@ -225,7 +229,7 @@ natOpt gate i = Opt gate (EVal (Val' [i] nat))
 
 -- | The numbers below a length.
 rangeP :: Env -> Atom V -> Producer
-rangeP env n = Producer True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i))))
+rangeP env n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i))))
   where
     next b st = case st of
       [pos] -> do
@@ -244,7 +248,7 @@ rangeP env n = Producer True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> 
 
 -- | The numbers from 0 on: no last slot.
 natsP :: Env -> Producer
-natsP env = (rangeP env (Lit endless)) {pSized = False}
+natsP env = (rangeP env (Lit endless)) {pSized = False, pEnds = False}
 
 pmap :: (B -> Opt -> IO Opt) -> Producer -> Producer
 pmap f p =
@@ -335,6 +339,7 @@ zipP env b how f pa pb = do
   pure
     Producer
       { pSized = if how == Longer then pSized pa && pSized pb else pSized pa || pSized pb,
+        pEnds = if how == Longer then pEnds pa && pEnds pb else pEnds pa || pEnds pb,
         pInit = pInit pa ++ pInit pb,
         pNext = next,
         pWhole = whole
@@ -396,6 +401,8 @@ joinP env p = do
       { -- (what a takeThrough of it does: of rows with no last slot, it
         -- ends them)
         pSized = pSized p && pSized q0,
+        -- (rows that nothing ends: the first never does)
+        pEnds = pEnds p && pEnds q0,
         pInit = pInit p ++ [(t, zero t) | t <- itys] ++ [(TBool, LitB False), (TBool, LitB False)],
         pNext = next,
         pWhole = Nothing
@@ -409,6 +416,7 @@ cutP env passes p
   | pSized p =
       Producer
         { pSized = True,
+          pEnds = True,
           pInit = pInit p ++ [(TBool, LitB False)],
           pWhole =
             pWhole p <&&> \w ->
@@ -445,6 +453,7 @@ cutP env passes p
   | otherwise =
       Producer
         { pSized = False,
+          pEnds = True,
           pInit = pInit p ++ [(TBool, LitB False)],
           pWhole = Nothing,
           pNext = \sb st -> do
@@ -498,6 +507,7 @@ indexP :: Env -> Producer -> Producer
 indexP env p =
   Producer
     { pSized = pSized p,
+      pEnds = pEnds p,
       pInit = pInit p ++ [(TWord, Lit 0)],
       pWhole = (\w -> w {wBody = \gate rb i -> (\_ -> natOpt gate i) <$> wBody w gate rb i}) <$> pWhole p,
       pNext = \sb st -> do
@@ -522,9 +532,10 @@ scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Producer -> P
 scanLeftP env (lams, zs, caps, zv) gaps p =
   Producer
     { pSized = pSized p,
+      pEnds = pEnds p,
       pInit = pInit p ++ [(TWord, z) | z <- zs],
       pWhole =
-        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch rb zs o}) <$> pWhole p,
+        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch False rb zs o}) <$> pWhole p,
       pNext = \sb st -> do
         let (st0, acc) = splitAt (length (pInit p)) st
         s <- pNext p sb st0
@@ -535,7 +546,7 @@ scanLeftP env (lams, zs, caps, zv) gaps p =
                 o <- sBody s m gate rb i
                 case m of
                   Batch -> do
-                    (o', final) <- batch rb acc o
+                    (o', final) <- batch True rb acc o
                     o' <$ writeIORef after final
                   Single -> do
                     (xs, there) <- filled rb o
@@ -561,14 +572,21 @@ scanLeftP env (lams, zs, caps, zv) gaps p =
       if gaps
         then (,LitB True) <$> forM (zip xs zs) (\(x, z) -> sel env rb TWord (oPresent o) x z)
         else pure (xs, oPresent o)
-    -- the run's slots, from a starting value: each slot's, and the last
-    batch rb from o = do
+    -- the run's slots, from a starting value: each slot's, and (where
+    -- something comes after the run) the last. A scan is one by a function
+    -- whose order can't be seen, so its own order (which the backends do
+    -- eight lanes at a time) is the same.
+    batch carried rb from o = do
       (xs, there) <- filled rb o
       let t = Total lams from xs there caps 0 Nothing Nothing
       vs <- mapM (const (fresh env)) lams
-      emit rb (ScanLeft t) vs
-      fs <- mapM (const (fresh env)) lams
-      closeB rb (Fold t) fs
+      emit rb ((if gaps then Scan else ScanLeft) t) vs
+      fs <-
+        if carried
+          then do
+            fs <- mapM (const (fresh env)) lams
+            fs <$ closeB rb (Fold t) fs
+          else pure []
       pure (shown o (map Var vs), map Var fs)
 
 -- * Running a producer
@@ -585,7 +603,7 @@ data Consumer = Consumer {cInit :: [Atom V], cBody :: B -> [Atom V] -> Opt -> IO
 -- is one loop; any other is a loop of its runs, a run to a slot, with the
 -- run's loop in it.
 runP :: Env -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
-runP env b open p c = case pWhole p of
+runP env b open p c = (unless (pEnds p) refuse >>) $ case pWhole p of
   Just w -> do
     rb <- newB
     i <- letB env rb TWord Index
