@@ -23,5 +23,6 @@ says at its top how to run it. Use an optimized build
 | [2026-12-12 levels made and joined](2026-12-12-levels.md) | `flatMap` and `flatten` beside the same loops without them: a matrix times a vector as two loops at 96 ps an element (93 as an array read), a flattened loop summed or collected as its two loops are, a flattened loop beside an array at 137 |
 | [2026-12-12 loops combined across levels](2026-12-12-combined.md) | two flattened loops of different rows at about 750 ps an element (a loop over pieces), a `scan` by `Float.+` of a flattened loop at 458 (1.3 million on the generic path before), loops flattened twice; what is still slow |
 | [2026-12-12 after the lowering was restructured](2026-12-12-remeasured.md) | both transcripts again: no row slower from the restructuring; `takeThrough` at 217 ps (498 in the record of December 8) |
+| [2026-12-13 carried totals compiled](2026-12-13-carried-totals.md) | a `scanLeft` along a flattened loop from 2,470 ps an element to 457, a `fold` from 1,038 to 846 (one chain of steps: what is left) |
 
 The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).

@@ -1638,7 +1638,8 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 an element's place in its segment, and a flattened loop's segment is all of its rows. So
 `Loop.reduce z f (Loop.flatten l)` is not the same bits as `Loop.reduce z f (Loop.reduce z f l)`
 for a sum of floats, and it is the slower of the two: its eight running sums and the
-elements not yet in them go from each row to the next, which the JIT doesn't compile yet.
+elements not yet in them go from each row to the next, which the JIT doesn't compile yet
+(a `fold` and a `scanLeft` along a flattened loop it does).
 (A wrapping sum or product of Nats or Ints is the same either way, and runs as the
 second.) A sum of floats that needn't be in `reduce`'s order over the whole is faster
 written the second way.

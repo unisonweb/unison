@@ -689,6 +689,13 @@ block enc num outer outerTys blk = do
               -- (each Until of a stage: a word of its state, after the
               -- total's own)
               untils = fromIntegral (length [() | (Until _, _) <- ss])
+              -- (a stage's total carried from segment to segment: the
+              -- block's segments are numbered as for the interpreter's,
+              -- and the state has a word for the number it last saw)
+              carriedBy r = do
+                when (r > 16) refuse
+                when (r > 0) (modifyIORef' flags (.|. 4) >> modifyIORef' (eEras enc) (Map.insertWith max num r))
+                pure (if r > 0 then 1 else 0 :: Int64)
           ws <-
             code >>= \c -> case (kind, c, reverse ss) of
               (OfLets, CKernel kn g1 g0, _) -> do
@@ -702,11 +709,12 @@ block enc num outer outerTys blk = do
                 st <- state
                 outs <- forM (kOuts kk) \(v, t) -> define t v >> slot v
                 native kk f st 1 0 0 (fromIntegral (length outs) : outs)
-              (OfRunning, CStage kk f, (_, vs) : _) -> do
+              (OfRunning, CStage kk f, (s0, vs) : _) -> do
                 st <- state
                 mapM_ (define TWord) vs
                 outs <- mapM slot vs
-                native kk f st (fromIntegral (length vs) + untils) 0 0 (fromIntegral (length outs) : outs)
+                seen <- carriedBy (case s0 of ScanLeft t -> reach t; Scan t -> reach t; _ -> 0)
+                native kk f st (fromIntegral (length vs) + untils + seen) 0 0 (fromIntegral (length outs) : outs)
               (OfCloses is@(first : _), CStage kk f, _) -> do
                 let cs = closesOf rest
                     sizes = [length (initial (case c' of Reduce t -> t; Fold t -> t)) | c' <- cs]
@@ -717,7 +725,8 @@ block enc num outer outerTys blk = do
                 st <- state
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
-                native kk f st ((if reduces then 8 * words' else words') + untils) 1 (fromIntegral (sum (take first sizes))) [words']
+                seen <- carriedBy (maximum (0 : [reach (case cs !! i of Reduce t -> t; Fold t -> t) | i <- is]))
+                native kk f st ((if reduces then 8 * words' else words') + untils + seen) 1 (fromIntegral (sum (take first sizes))) [words']
               -- (it gives nothing: its store is its own)
               (OfStore, CStage kk f, _) -> do
                 st <- state

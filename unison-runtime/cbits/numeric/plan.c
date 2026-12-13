@@ -2137,8 +2137,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     int narr = (int)ar[0];
     const uint64_t *arrs[narr > 0 ? narr : 1];
     for (int i = 0; i < narr; i++) arrs[i] = (const uint64_t *)R->arrs[ar[1 + i]]->payload;
-    int64_t seg[5] = {b->nseg, (int64_t)(intptr_t)b->segq, (int64_t)(intptr_t)b->segstart,
-                      (int64_t)(intptr_t)b->segcount, (int64_t)(intptr_t)b->seglen};
+    // (and the numbers of the enclosing loops' segments, for a total
+    // carried over them)
+    int64_t seg[6] = {b->nseg, (int64_t)(intptr_t)b->segq, (int64_t)(intptr_t)b->segstart,
+                      (int64_t)(intptr_t)b->segcount, (int64_t)(intptr_t)b->seglen, (int64_t)(intptr_t)b->segeras};
     int64_t (*f)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *,
                  const uint64_t **) =
         (int64_t (*)(int64_t, const void **, const int64_t *, void **, const uint64_t *, uint64_t *, const int64_t *,

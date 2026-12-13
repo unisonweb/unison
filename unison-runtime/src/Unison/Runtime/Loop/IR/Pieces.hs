@@ -93,7 +93,9 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                   -- (one that carries on from a segment to the next is
                   -- the interpreter's)
                   Scan t | reach t == 0, Nothing <- whole t -> Just (KScan, t)
-                  ScanLeft t | reach t == 0 -> Just (KScanLeft, t)
+                  -- (a scanLeft carried along a flattened loop is a
+                  -- stage's too: it goes on from the segment before)
+                  ScanLeft t | reach t >= 0, anew t == Nothing -> Just (KScanLeft, t)
                   _ -> Nothing
                 delays = \case
                   Index -> True
@@ -137,7 +139,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                     [ (i, inl)
                     | (i, (kind, t)) <- zip [0 :: Int ..] totals,
                       let inl = inlined pend (readsOf t) (others i) (length cs == 1),
-                      reach t == 0,
+                      reach t == 0 || (kind == KFold && reach t > 0 && anew t == Nothing),
                       viable tys (map snd inl) kind [t]
                     ]
                 inl = maybe (concatMap snd singles) id merged

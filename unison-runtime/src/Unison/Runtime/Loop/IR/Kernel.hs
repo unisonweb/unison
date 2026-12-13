@@ -508,6 +508,13 @@ stage tyOf imports loadTagOf items kind totals
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
+    -- How many enclosing loops the total is carried over (a fold or a
+    -- scanLeft along a flattened loop): it starts again only where the
+    -- segment of the loop that many out is a new one, and else goes on
+    -- from what the segment before kept. The state has a word more for
+    -- that segment's number, after the Untils'.
+    carriedOver = maximum (0 : map reach totals)
+    seenWord = untilBase + length untils
     -- (the accumulator's words that are Floats' as far as the code says)
     floats = [null (lamPassthrough lam) && planGivesFloat (lamPlan lam) | lam <- lams]
     -- whether eight whole segments of one length are done together, a
@@ -518,6 +525,7 @@ stage tyOf imports loadTagOf items kind totals
     across =
       -- (an Until is of a segment's slots in order: one segment at a time)
       null untils
+        && carriedOver == 0
         && acrossKind
     acrossKind =
       (kind == KFold && (pres == LitB True || not canFail))
@@ -539,6 +547,10 @@ stage tyOf imports loadTagOf items kind totals
         && k >= 1
         && not (null totals)
         && all (\t -> present t == pres) totals
+        -- (carried from segment to segment: one total, whose steps are in
+        -- order, with no slot of its own to start again at)
+        && all (\t -> reach t >= 0 && anew t == Nothing) totals
+        && (carriedOver == 0 || (serial && length totals == 1))
         && (serial || (pres == LitB True && all (\(_, _, kp, _, nxp) -> kp == nxp) parts))
         && all (\case LitB _ -> False; _ -> True) (zs ++ caps ++ xs)
         && all (\v -> tyOf v == TWord) runVars
@@ -565,6 +577,8 @@ stage tyOf imports loadTagOf items kind totals
         ++ concat [case it of ILet t e _ -> tyCode t : expKey e; ICheck a b -> 2 : atomKey a ++ atomKey b; IEmit (StoreAt a off) ws p -> 3 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey off ++ concatMap atomKey ws ++ atomKey p; IEmit {} -> [3]; IUntil a _ -> 4 : atomKey a | it <- items]
         ++ (fromIntegral (length letOuts) : [maybe 0 fromIntegral (elemIndex v defined) | (v, _) <- letOuts])
         ++ [fromIntegral k]
+        -- (how many loops the total is carried over: other code)
+        ++ [fromIntegral carriedOver]
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
         ++ [fromIntegral nx]
@@ -828,6 +842,12 @@ stage tyOf imports loadTagOf items kind totals
       forM_ (zip [1 :: Int ..] ["segq", "segstart", "segcount", "seglen"]) \(i, n) -> do
         ln ("  %" ++ n ++ "p = getelementptr ptr, ptr %seg, i64 " ++ show i)
         ln ("  %" ++ n ++ " = load ptr, ptr %" ++ n ++ "p")
+      -- (the numbers of the segments of the loop the total is carried over)
+      when (carriedOver > 0) do
+        ln "  %erasp = getelementptr ptr, ptr %seg, i64 5"
+        ln "  %eras = load ptr, ptr %erasp"
+        ln ("  %erap = getelementptr ptr, ptr %eras, i64 " ++ show (carriedOver - 1))
+        ln "  %era = load ptr, ptr %erap"
       -- the values that are one for the batch: (as a word, as eight)
       runc <- forM [(i, v) | (i, (v, _, MRun)) <- zip [0 :: Int ..] ins] \(i, v) -> do
         w <- load "i64" ("%in" ++ show i)
@@ -887,6 +907,18 @@ stage tyOf imports loadTagOf items kind totals
         end <- def ("add i64 " ++ from ++ ", " ++ n)
         lastP <- def ("icmp eq i64 " ++ end ++ ", " ++ len)
         firstP <- def ("icmp eq i64 " ++ from ++ ", 0")
+        -- (where the running value starts again: at a segment's start,
+        -- or, carried, at the first under a new segment out there)
+        startP <-
+          if carriedOver == 0
+            then pure firstP
+            else do
+              era <- wordAt "%era" s >>= load "i64"
+              seenP <- wordAt "%st" (show seenWord)
+              seen <- load "i64" seenP
+              new <- def ("icmp ne i64 " ++ era ++ ", " ++ seen)
+              whenG firstP (store "i64" era seenP)
+              def ("and i1 " ++ firstP ++ ", " ++ new)
         -- the enclosing block's values for this segment
         segc <- forM [(i, v, ty) | (i, (v, ty, MSeg)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
           off <- def ("mul i64 " ++ q ++ ", %st" ++ show i)
@@ -1058,7 +1090,7 @@ stage tyOf imports loadTagOf items kind totals
               lFirst <- label
               lKept <- label
               lSet <- label
-              cbr firstP lFirst lKept
+              cbr startP lFirst lKept
               start lFirst
               forM_ (zip ps zvals) \(p, z) -> store ty z p
               br lSet
@@ -1496,7 +1528,8 @@ stage tyOf imports loadTagOf items kind totals
                 when (kind == KScanLeft) do
                   d <- wordAt ("%out" ++ show g) pos
                   store (tyAt g) v d
-            notLast <- def ("xor i1 " ++ lastP ++ ", true")
+            -- (kept for the segment's next piece; carried, for the next segment)
+            notLast <- if carriedOver > 0 then pure "true" else def ("xor i1 " ++ lastP ++ ", true")
             whenG notLast (forM_ (each acc) \(g, a) -> load (tyAt g) a >>= \v -> stWord g >>= store (tyAt g) v)
             when (kind == KFold) . whenG lastP $ forM_ (each acc) \(g, a) -> do
               v <- load (tyAt g) a
