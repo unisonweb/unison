@@ -20,7 +20,7 @@ import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -434,11 +434,11 @@ stmtIn bySlotNow ev env n defined = \case
     -- start)
     unless skip (writeIORef (evOut ev) 0)
     pure (map CW outs)
-  -- a scan told its segment's length: each slot's value by its place in
-  -- the segment. What is kept from one of the segment's loops to the next:
+  -- a scan carried from one of its segment's loops to the next: each
+  -- slot's value by its place in the segment. What is kept from one of the segment's loops to the next:
   -- the place of the block of 8 being filled, the running value before
   -- it, and the block's elements so far.
-  Scan t | isJust (whole t) || bySlotNow -> do
+  Scan t | reach t > 0 || bySlotNow -> do
     let k = length (initial t)
         name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)

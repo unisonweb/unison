@@ -94,11 +94,6 @@ data Op v
     -- once its function's loop is put under its loop
     -- ("Unison.Runtime.Loop.IR.Inline"): the generic path never sees one.
     Under (Node v) (Node v)
-  | -- | how many slots each segment of the deepest level has, one level
-    -- up. Made by lowering ("Unison.Runtime.Loop.IR.Lower") for what has
-    -- to know a segment's length before its loop runs: no other path
-    -- sees one.
-    Sizes (Node v)
 
 -- | The nodes an operation reads, in argument order.
 children :: Op v -> [Node v]
@@ -132,7 +127,6 @@ children = \case
   Placeholder -> []
   FlatMap _ b l -> [l, b]
   Under c l -> [c, l]
-  Sizes n -> [n]
 
 -- | The operation, of other nodes: as many as 'children' gives, in its
 -- order.
@@ -167,7 +161,6 @@ withChildren op cs = case (op, cs) of
   (Parents _, [n]) -> Parents n
   (FlatMap p _ _, [l, b]) -> FlatMap p b l
   (Under _ _, [c, l]) -> Under c l
-  (Sizes _, [n]) -> Sizes n
   _ -> error "Loop.Graph.withChildren: not the operation's number of nodes"
 
 -- | The nodes reachable from the root, each once, children first.
@@ -199,7 +192,6 @@ depthIn m (Node _ op) = case op of
   Parents n -> d n - 1
   FlatMap _ _ l -> d l + 1
   Under c l -> d c + d l
-  Sizes n -> d n - 1
   _ -> case children op of
     n : _ -> d n
     [] -> 0
@@ -237,7 +229,6 @@ opName = \case
   Placeholder -> "Loop.flatMap's argument"
   FlatMap {} -> "Loop.flatMap"
   Under {} -> "Loop.flatMap's loop"
-  Sizes _ -> "a segment's length"
 
 nextId :: IORef Word64
 nextId = unsafePerformIO (newIORef 0)
