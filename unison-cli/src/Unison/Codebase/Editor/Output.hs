@@ -59,7 +59,6 @@ import Unison.Codebase.Runtime qualified as Runtime
 import Unison.Codebase.ShortCausalHash (ShortCausalHash)
 import Unison.Codebase.ShortCausalHash qualified as SCH
 import Unison.CommandLine.InputPattern qualified as Input
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DD
 import Unison.DataDeclaration.ConstructorId (ConstructorId)
 import Unison.DeclCoherencyCheck (IncoherentDeclReason, IncoherentDeclReasons (..))
@@ -69,6 +68,7 @@ import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.HistoryComment (LatestHistoryComment)
 import Unison.LabeledDependency (LabeledDependency)
 import Unison.Merge qualified as Merge
+import Unison.Merge.TypeDefinition (TypeDefinitionOrBuiltin)
 import Unison.Name (Name)
 import Unison.NameSegment (NameSegment)
 import Unison.Names (Names)
@@ -552,9 +552,9 @@ data Output
                  Map Name (Type Symbol Ann),
                  Map Name (Type Symbol Ann)
                )
-               ( Map Name (DeclOrBuiltin Symbol Ann),
-                 Map Name (DeclOrBuiltin Symbol Ann),
-                 Map Name (DeclOrBuiltin Symbol Ann)
+               ( Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                 Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                 Map Name (TypeDefinitionOrBuiltin Symbol Ann)
                )
            )
        )

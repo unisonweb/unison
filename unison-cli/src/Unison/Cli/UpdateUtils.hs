@@ -10,6 +10,7 @@ module Unison.Cli.UpdateUtils
     -- * Hydrating definitions
     hydrateRefs,
     hydrateAliases,
+    hydrateMergeRefs,
     nameHydratedRefIds,
     nameHydratedRefIds2,
 
@@ -41,6 +42,7 @@ import Unison.DataDeclaration (Decl)
 import Unison.Debug qualified as Debug
 import Unison.FileParsers qualified as FileParsers
 import Unison.Hash (Hash)
+import Unison.Merge.TypeDefinition (TypeDefinition (..))
 import Unison.Name (Name)
 import Unison.Names qualified as Names
 import Unison.Parser.Ann (Ann)
@@ -142,6 +144,17 @@ hydrateAliases codebase = Set.foldCommutativeM step Map.empty
       Codebase.getTypeAlias codebase ref <&> \case
         Just ta -> Map.insert ref ta acc
         Nothing -> acc
+
+-- | Hydrate every type-position definition for merge and diff. Keeping aliases
+-- in this map is essential: every requested type reference is later synhashed.
+hydrateMergeRefs ::
+  Codebase m Symbol Ann ->
+  DefnsF Set TermReferenceId TypeReferenceId ->
+  Transaction (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (TypeDefinition Symbol Ann)))
+hydrateMergeRefs codebase refs = do
+  definitions <- hydrateRefs codebase refs
+  aliases <- hydrateAliases codebase refs.types
+  pure definitions {types = Map.map Declaration definitions.types <> Map.map Alias aliases}
 
 hydrateRefs1 ::
   forall defn m.

@@ -173,6 +173,49 @@ test =
         let setup = Text.unlines ["``` ucm", "scratch/main> builtins.merge lib.builtins", "```", "``` unison", "type alias Count = Nat", "```", "``` ucm", "scratch/main> add", "scratch/main> delete Count", "```"]
         result <- runTranscriptWith mcp setup
         expect (not (failed result)),
+      scope "merge preserves alias dependencies and installs aliases" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ aliasSetup <> ucm ["scratch/main> branch alice"] <> source "type alias Count = Int" <> ucm ["scratch/alice> update", "scratch/main> branch bob"] <> source "other = 99" <> ucm ["scratch/bob> add", "scratch/alice> merge /bob"],
+              ucm ["scratch/alice> view Count Outer identity other"]
+            ]
+        traverse_ (either (crash . show) (const (pure ()))) results
+        either (crash . show) (expectTextContaining ["type alias Count = Int", "type alias Outer = Count", "identity : Outer -> Outer", "other = 99"] . Text.pack . renderOutput) (last results),
+      scope "conflicting alias bodies can be resolved and saved" do
+        before <- io (listDirectory ".")
+        results <-
+          runTranscriptsWith
+            mcp
+            [ aliasSetup <> ucm ["scratch/main> branch alice"] <> source "type alias Count = Int" <> ucm ["scratch/alice> update", "scratch/main> branch bob"] <> source "type alias Count = Text" <> ucm ["scratch/bob> update", "scratch/alice> merge /bob"],
+              source "type alias Count = Int\ntype alias Outer = Count\nidentity : Outer -> Outer\nidentity x = x" <> ucm ["scratch/merge-bob-into-alice> update"],
+              ucm ["scratch/alice> view Count Outer identity"]
+            ]
+        case results of
+          [conflict, saved, resolved] -> do
+            either (crash . show) (const (pure ())) saved
+            expectFailureMentioning ["conflict", "merge-bob-into-alice"] conflict
+            either (crash . show) (expectTextContaining ["type alias Count = Int", "type alias Outer = Count", "identity : Outer -> Outer"] . Text.pack . renderOutput) resolved
+          _ -> crash "expected three transcript results"
+        after <- io (listDirectory ".")
+        let files = filter (\file -> file `notElem` before && "merge-" `isPrefixOf` file && ".u" `isSuffixOf` file) after
+        contents <- io (Text.concat <$> traverse Text.readFile files)
+        expectTextContaining ["type alias Count", "type alias Outer", "identity : Outer -> Outer"] contents
+        io (traverse_ removeFile files),
+      scope "branch diff renders added changed and deleted aliases" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ aliasSetup <> ucm ["scratch/main> branch changed"] <> source "type alias Count = Int\ntype alias Added = Text" <> ucm ["scratch/changed> update"],
+              ucm ["scratch/changed> diff.branch /main /changed"],
+              ucm ["scratch/changed> diff.branch /changed /main"]
+            ]
+        either (crash . show) (const (pure ())) (head results)
+        traverse_ (either (crash . show) (expectTextContaining ["type alias Count", "type alias Added"] . Text.pack . renderOutput)) (tail results),
+      scope "upgrade propagates through alias dependencies" do
+        let setup = source "type alias old.Count = Nat\ntype alias new.Count = Int\ntype alias Outer = old.Count\nidentity : Outer -> Outer\nidentity x = x"
+        result <- runTranscriptWith mcp (ucm ["scratch/main> builtins.merge lib.builtins"] <> setup <> ucm ["scratch/main> add", "scratch/main> move.type old.Count lib.old.Count", "scratch/main> move.type new.Count lib.new.Count", "scratch/main> upgrade old new", "scratch/main> view Outer identity"] <> source "result : Int\nresult = identity +42")
+        either (crash . show) (expectTextContaining ["I upgraded old to new", "type alias Outer", "identity : Outer -> Outer", "result : Int"] . Text.pack . renderOutput) result,
       scope "a unique type defined after a codebase change doesn't get the GUID of one defined before it" do
         results <-
           runTranscriptsWith
@@ -222,6 +265,7 @@ test =
   where
     mcp = const Transcript.mcpConfig
     testConfig = Transcript.testConfig
+    source text = Text.unlines ["``` unison", text, "```"]
     aliasSetup =
       Text.unlines
         [ "``` ucm",

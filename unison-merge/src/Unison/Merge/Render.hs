@@ -11,13 +11,13 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.These (These (..))
 import Data.Zip (unzip)
-import Unison.DataDeclaration (Decl)
-import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.DeclNameLookup (DeclNameLookup (..))
 import Unison.Merge.ThreeWay (GThreeWay, ThreeWay (..))
 import Unison.Merge.ThreeWay qualified as ThreeWay
 import Unison.Merge.TwoWay (TwoWay (..))
 import Unison.Merge.TwoWay qualified as TwoWay
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Updated (GUpdated (..), Updated)
 import Unison.Name (Name)
 import Unison.Names (Names (..))
@@ -32,7 +32,6 @@ import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference (TermReferenceId, TypeReference, TypeReferenceId)
 import Unison.Referent (Referent)
 import Unison.Symbol (Symbol)
-import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
 import Unison.Syntax.Name qualified as Name
 import Unison.Term (Term)
 import Unison.Type (Type)
@@ -46,7 +45,7 @@ renderUnisonFiles ::
   TwoWay Text ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
   ThreeWay (DefnsF (Map Name) Referent TypeReference) ->
-  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   Updated Names ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
@@ -129,7 +128,7 @@ makePrettyPrintEnv defns libdeps =
 
 renderConflictsAndDependents ::
   TwoWay DeclNameLookup ->
-  TwoWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  TwoWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
@@ -139,7 +138,7 @@ renderConflictsAndDependents ::
 renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents ppe =
   unzip $
     ( \declNameLookup (conflicts, dependents) ->
-        let render needsGuid = renderDefnsForUnisonFile declNameLookup ppe needsGuid . over (#terms . mapped) snd
+        let render needsGuid = TypeDefinition.renderDefns declNameLookup ppe needsGuid . over (#terms . mapped) snd
          in (render uniqueTypeConflictsWithDifferentGuids conflicts, render Set.empty dependents)
     )
       <$> declNameLookups
@@ -147,8 +146,8 @@ renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents 
   where
     hydratedConflictsAndDependents ::
       TwoWay
-        ( DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann),
-          DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)
+        ( DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann),
+          DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)
         )
     hydratedConflictsAndDependents =
       ( \as bs cs ->
@@ -171,10 +170,8 @@ renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents 
                   ( Map.zipWithAMatched
                       \name (_, decl1) (_, decl2) ->
                         Const
-                          case ( DataDeclaration.modifier (DataDeclaration.asDataDecl decl1),
-                                 DataDeclaration.modifier (DataDeclaration.asDataDecl decl2)
-                               ) of
-                            (DataDeclaration.Unique guid1, DataDeclaration.Unique guid2) | guid1 /= guid2 -> Set.singleton name
+                          case (TypeDefinition.uniqueTypeGuid decl1, TypeDefinition.uniqueTypeGuid decl2) of
+                            (Just guid1, Just guid2) | guid1 /= guid2 -> Set.singleton name
                             _ -> Set.empty
                   )
                   aliceConflicts.types
@@ -185,13 +182,13 @@ renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents 
 
 renderLcaConflicts ::
   PartialDeclNameLookup ->
-  DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
+  DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
   DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
 renderLcaConflicts partialDeclNameLookup hydratedDefns conflicts ppe =
   let hydratedConflicts = zipDefnsWith Map.restrictKeys Map.restrictKeys hydratedDefns (fold conflicts)
-   in renderDefnsForUnisonFile
+   in TypeDefinition.renderDefns
         (PartialDeclNameLookup.toDeclNameLookup Name.unsafeParseText partialDeclNameLookup)
         ppe
         Set.empty

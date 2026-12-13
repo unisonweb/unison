@@ -103,6 +103,8 @@ import Unison.Lexer.Pos (Pos (..))
 import Unison.Merge (GUpdated (..), TwoWay (..))
 import Unison.Merge qualified as Merge
 import Unison.Merge.DiffOp qualified as Merge.DiffOp
+import Unison.Merge.TypeDefinition (TypeDefinitionOrBuiltin)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.NameSegment (NameSegment)
@@ -2713,9 +2715,9 @@ notifyUser dir issueFn = \case
                 Map Name (Type Symbol Ann),
                 Map Name (Type Symbol Ann)
               )
-              ( Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann)
+              ( Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann)
               )
           ) ->
           Pretty
@@ -2769,7 +2771,7 @@ notifyUser dir issueFn = \case
                     )
                   & renderLibdeps colorDelete
 
-          let renderTypes :: (Pretty -> Pretty) -> Map Name (DeclOrBuiltin Symbol Ann) -> Pretty
+          let renderTypes :: (Pretty -> Pretty) -> Map Name (TypeDefinitionOrBuiltin Symbol Ann) -> Pretty
               renderTypes colored types =
                 types
                   & Map.toList
@@ -2778,7 +2780,7 @@ notifyUser dir issueFn = \case
                     ( \(name, decl) ->
                         colored $
                           P.syntaxToColor $
-                            DeclPrinter.prettyDeclOrBuiltinHeader
+                            TypeDefinition.prettyHeader
                               DeclPrinter.RenderUniqueTypeGuids'No
                               (HQ.fromName name)
                               decl
