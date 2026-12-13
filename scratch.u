@@ -22,12 +22,15 @@ type Html.AttributePart
   = AttributeText Text
   | AttributeEmbed Doc.Term
 
+Html.embeddedText : Doc.Term -> Text
+Html.embeddedText t = unsafeExtract (Any t)
+
 Html.Attribute.render : Html.Attribute -> Text
 Html.Attribute.render = cases
   Attribute name parts -> 
     unison_base_7_8_3.data.List.map cases
         AttributeText t -> name ++ "=" ++ "\"" ++ t ++ "\""
-        AttributeEmbed _ -> todo "render inlined unison in HTML attributes"
+        AttributeEmbed a -> Html.embeddedText a
       >> unison_base_7_8_3.Text.join " "
       <| parts
 
@@ -40,7 +43,7 @@ Html.Node.render =
   cases
     Html.Node.Text t -> t
     Html.Node.Comment t -> t
-    Embed _ -> todo "render inlined unison in HTML nodes"
+    Embed a -> Html.embeddedText a
     Element name attrs children -> 
      open =
        "<" 
@@ -66,8 +69,8 @@ syntax.htmlText = Text
 syntax.htmlComment : Text -> Html.Node
 syntax.htmlComment = Comment
 
-syntax.htmlEmbed : Doc.Term -> Html.Node
-syntax.htmlEmbed = Embed
+syntax.htmlEmbed : (Unit ->{e} t) -> Html.Node
+syntax.htmlEmbed f = Embed (unison_base_7_8_3.Doc.term f)
 
 syntax.htmlAttribute : Text -> [Html.AttributePart] -> Html.Attribute
 syntax.htmlAttribute = Attribute
@@ -75,8 +78,8 @@ syntax.htmlAttribute = Attribute
 syntax.htmlAttributeText : Text -> Html.AttributePart
 syntax.htmlAttributeText = AttributeText
 
-syntax.htmlAttributeEmbed : Doc.Term -> Html.AttributePart
-syntax.htmlAttributeEmbed = AttributeEmbed
+syntax.htmlAttributeEmbed : (Unit ->{e} t) -> Html.AttributePart
+syntax.htmlAttributeEmbed f = AttributeEmbed (unison_base_7_8_3.Doc.term f)
 
 logic : '{Route} ()
 logic =
@@ -87,7 +90,7 @@ logic =
     ok.html <| Fragment.render @html
       <html>
         <body>
-          an html fragment
+          hello {{ name }}
         </body>
       </html>
   bye = do

@@ -868,6 +868,13 @@ htmlBlock = do
     addDelay :: Term v Ann -> Term v Ann
     addDelay tm = Term.delay (ann tm) tm
 
+    parseEmbed :: String -> [L.Token L.Lexeme] -> TermP v m
+    parseEmbed name code = do
+      let inner = do
+            (_openAnn, ann, tm) <- block' False False name (pure $ pure ()) (Ann.External <$ P.eof)
+            pure (ann, tm)
+      addDelay . snd <$> subParse inner code
+
     f :: (Annotated a) => a -> String -> Term v Ann
     f a = Term.var (gann a) . Var.nameds . ("syntax.html" <>)
 
@@ -884,8 +891,8 @@ htmlBlock = do
       Html.Text txt -> pure $ Term.app (gann d) (f d "Text") . Term.text d $ Text.pack txt
       Html.Comment txt -> pure $ Term.app (gann d) (f d "Comment") . Term.text d $ Text.pack txt
       Html.Embed code -> do
-        trm <- subParse term code
-        pure $ Term.app (gann d) (f d "Embed") (addDelay trm)
+        trm <- parseEmbed "syntax.htmlEmbed" code
+        pure $ Term.app (gann d) (f d "Embed") trm
 
     htmlAttribute :: Ann -> Html.Attribute [L.Token L.Lexeme] -> TermP v m
     htmlAttribute d (Html.Attribute name values) = do
@@ -899,8 +906,8 @@ htmlBlock = do
     htmlAttributePart d = \case
       Html.AttributeText txt -> pure $ Term.app (gann d) (f d "AttributeText") . Term.text d $ Text.pack txt
       Html.AttributeEmbed code -> do
-        trm <- subParse term code
-        pure $ Term.app (gann d) (f d "AttributeEmbed") (addDelay trm)
+        trm <- parseEmbed "syntax.htmlAttributeEmbed" code
+        pure $ Term.app (gann d) (f d "AttributeEmbed") trm
 
 -- | Gives a parser an explicit stream to parse, so that it consumes nothing from the original stream when it runs.
 --
