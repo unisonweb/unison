@@ -90,9 +90,20 @@ VFNV(unison_numeric_scan_add_f64, (uint8_t *darr, int64_t doff, const uint8_t *s
     VS(st)(o + i, out);
     c = out[7];
   }
-  for (; i < n; i++) {
-    c += x[i];
-    o[i] = c;
+  // the last elements, fewer than 8: the same tree as far as it goes
+  double prev = 0, p1 = 0, p3 = 0, p5 = 0, v = 0;
+  for (int64_t j = 0; i + j < n; j++) {
+    double e = x[i + j];
+    switch (j) {
+    case 0: v = e; prev = e; break;
+    case 1: v = prev + e; p1 = v; break;
+    case 2: v = p1 + e; prev = e; break;
+    case 3: v = p1 + (prev + e); p3 = v; break;
+    case 4: v = p3 + e; prev = e; break;
+    case 5: p5 = prev + e; v = p3 + p5; break;
+    default: v = p3 + (p5 + e); break;
+    }
+    o[i + j] = v + c;
   }
 }
 

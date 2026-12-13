@@ -2032,7 +2032,10 @@ an associative `f` it equals the left scan.
     lanes 6, 7 become `f(p[5], p[j])`; lanes 4 to 7 become `f(p[3], p[j])`.
 2.  A running value `c` starts at `z`. The block's output lane `j` is `f(c, p[j])`; then `c`
     becomes output lane 7.
-3.  The remaining 0 to 7 elements continue serially: `c = f(c, x[i])`, and the output is `c`.
+3.  A last block of fewer than 8 elements is the same tree as far as it goes: each lane is
+    made of the lanes up to it only. So an element's output doesn't depend on how many
+    elements follow it, and a `scan` of a loop that ends at a `takeThrough` is the scan of the
+    slots it ran.
 
 The reference implementation has both orders as functions over lists, `reduceList` and
 `scanList`:

@@ -442,11 +442,6 @@ stmtIn bySlotNow ev env n defined = \case
     let k = length (initial t)
         name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
-    -- (run a slot at a time: of the loop's length)
-    total <- case whole t of
-      Just wa | n > 0 -> fromIntegral <$> wordAt (at wa) 0
-      Just _ -> pure (0 :: Int)
-      Nothing -> readIORef (evSlots ev)
     srcs <- inputsWithZ zs t
     new <- forM [0 .. n - 1] \i -> mapM (\src -> P.readWord src i) srcs
     renew ev env name t
@@ -457,15 +452,12 @@ stmtIn bySlotNow ev env n defined = \case
         (pos0, c0, pending) = case st0 of
           Just (p : rest) -> (fromIntegral p :: Int, take k rest, chunks (drop k rest))
           _ -> (0, zs, [])
-        blocks = total - total `mod` 8
         allE = pending ++ new
-        inBlocks = take (max 0 (blocks - pos0)) allE
-        serial = drop (length inBlocks) allE
-        full = (length inBlocks `div` 8) * 8
-        rest = drop full inBlocks
+        full = (length allE `div` 8) * 8
+        rest = drop full allE
         -- some elements scanned from a running value: each one's output,
-        -- and the last (the scan's own order: blocks of 8, then one at a
-        -- time)
+        -- and the last (the scan's own order: blocks of 8, and a last
+        -- block of fewer the tree as far as it goes)
         scanRun c es
           | null es = pure ([], c)
           | otherwise = do
@@ -484,13 +476,10 @@ stmtIn bySlotNow ev env n defined = \case
                       when (ok == 0) refuse
               os <- forM [0 .. m - 1] \i -> mapM (\d -> P.readWord d i) ds'
               pure (os, last os)
-    (o1, c1) <- scanRun c0 (take full inBlocks)
-    (o2, _) <- scanRun c1 (if null rest then [] else rest ++ replicate (8 - length rest) zs)
-    (o3, c3) <- scanRun c1 serial
-    let outs = drop (length pending) (o1 ++ take (length rest) o2 ++ o3)
-        (pos', c', pending')
-          | null serial = (pos0 + full, c1, rest)
-          | otherwise = (blocks, c3, [])
+    (o1, c1) <- scanRun c0 (take full allE)
+    (o2, _) <- scanRun c1 rest
+    let outs = drop (length pending) (o1 ++ o2)
+        (pos', c', pending') = (pos0 + full, c1, rest)
     dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
     forM_ (zip [0 ..] outs) \(i, o) -> forM_ (zip dsts o) \(d, w) -> P.writeWord d i w
     when (n > 0) (keep ev name t (fromIntegral pos' : c' ++ concat pending'))

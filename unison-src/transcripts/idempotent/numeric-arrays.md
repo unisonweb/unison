@@ -931,25 +931,24 @@ reduceModel z f xs =
   rounds (lmap (_ -> z) (range 0 8)) 0
 
 -- scan, as the Loop README defines it: each block of 8 by a three-step tree, joined to the running
--- value; the last elements serially
+-- value; a last block of fewer than 8 the same tree as far as it goes
 scanModel : a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f xs =
   n = List.size xs
-  serial c i out = if i == n then out else
-    c' = f c (at i xs)
-    serial c' (i + 1) (List.snoc out c')
   blocks c i out =
-    if n - i < 8 then serial c i out
+    if i == n then out
     else
-      p0 = lmap (j -> at (i + j) xs) (range 0 8)
-      p1 = lmap (j -> if Nat.mod j 2 == 1 then f (at (j - 1) p0) (at j p0) else at j p0) (range 0 8)
+      m = if n - i < 8 then n - i else 8
+      lanes = range 0 m
+      p0 = lmap (j -> at (i + j) xs) lanes
+      p1 = lmap (j -> if Nat.mod j 2 == 1 then f (at (j - 1) p0) (at j p0) else at j p0) lanes
       p2 = lmap (j ->
              if (j == 2) || (j == 3) then f (at 1 p1) (at j p1)
              else if (j == 6) || (j == 7) then f (at 5 p1) (at j p1)
-             else at j p1) (range 0 8)
-      p3 = lmap (j -> if 3 < j then f (at 3 p2) (at j p2) else at j p2) (range 0 8)
+             else at j p1) lanes
+      p3 = lmap (j -> if 3 < j then f (at 3 p2) (at j p2) else at j p2) lanes
       outs = lmap (x -> f c x) p3
-      blocks (at 7 outs) (i + 8) (out ++ outs)
+      blocks (at (m - 1) outs) (i + m) (out ++ outs)
   blocks z 0 []
 
 convolveModel : (b -> k -> a -> b) -> b -> [k] -> [a] -> Nat -> [b]

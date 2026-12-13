@@ -2257,13 +2257,11 @@ lowerNode env nd b = case nodeOp nd of
     -- and stepped at a row's first slot. For a row at place j of its
     -- block of 8: the running value before the block (c), the last row at
     -- an even place (prev), and lanes 1, 3 and 5 as the order's steps
-    -- leave them (p1, p3, p5); the rows of the last block that isn't
-    -- whole are combined one at a time. A row that isn't present is the
-    -- starting value.
+    -- leave them (p1, p3, p5). A row that isn't present is the starting
+    -- value. (The order doesn't depend on how many rows follow.)
     scanRows cur i lv l zv t0 = do
       let r = lRound l
           k = length (initial t0)
-          n = cLen cur !! i !! lv
           fr = cFresh cur !! i !! lv
           f xs ys = forM (combine t0) \lam -> case lamPassthrough lam of
             Just j | j < 2 * k -> pure ((xs ++ ys) !! j)
@@ -2271,23 +2269,17 @@ lowerNode env nd b = case nodeOp nd of
           pick c xs ys = forM (zip xs ys) \(x', y') -> if x' == y' then pure x' else letIn env b r TWord (Select c x' y')
           eqLit a w = letIn env b r TBool (Eq a (Lit w))
           anyOf = foldM (\a c -> case a of LitB False -> pure c; _ -> letIn env b r TBool (Or a c)) (LitB False)
-      dropL <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
       vars <- mapM (const (mapM (const (fresh env)) [1 .. k])) [1 .. 5 :: Int]
       place <- fresh env
-      from <- fresh env
-      emit b 0 (Carried (concat (replicate 5 [(TWord, z0) | z0 <- initial t0]) ++ [(TWord, Lit 0), (TWord, Lit 0)])) (concat vars ++ [place, from])
+      emit b 0 (Carried (concat (replicate 5 [(TWord, z0) | z0 <- initial t0]) ++ [(TWord, Lit 0)])) (concat vars ++ [place])
       atFirst <- eqLit (cRow cur !! i !! lv) 0 >>= andIn env b r fr
       -- (the level's segment starts: the state starts again)
       state <- forM vars \vs -> pick atFirst (initial t0) (map Var vs)
       j <- letIn env b r TWord (Select atFirst (Lit 0) (Var place))
-      start <- letIn env b r TWord (Select atFirst (Lit 0) (Var from))
       let (c, prev, p1, p3, p5) = case state of
             [a1, a2, a3, a4, a5] -> (a1, a2, a3, a4, a5)
             _ -> error "Loop.IR.Lower: a scan's state"
       e <- pick (lPresent l) (lWords l) (initial t0)
-      -- (fewer than 8 rows left from the block's start: one at a time)
-      left <- letIn env b r TWord (Apply dropL [n, start])
-      serial <- letIn env b r TBool (Lt left (Lit 8))
       a <- f prev e
       b1 <- f p1 e
       b2 <- f p1 a
@@ -2298,34 +2290,27 @@ lowerNode env nd b = case nodeOp nd of
       js <- mapM (eqLit j) [0 .. 7]
       let lane = zip js [e, a, b1, b2, c1, c2, d1, d2]
       v <- foldM (\acc (is, x') -> pick is x' acc) e (drop 1 lane)
-      inBlock <- f c v
-      one' <- f c e
-      out <- pick serial one' inBlock
+      out <- f c v
       -- the state after the row
       odd' <- anyOf [js !! 1, js !! 3, js !! 5, js !! 7]
       even' <- letIn env b r TBool (Not odd')
       let lastLane = js !! 7
-      c' <- pick serial out =<< pick lastLane out c
+      c' <- pick lastLane out c
       prev' <- pick even' e prev
       p1' <- pick (js !! 1) a p1
       p3' <- pick (js !! 3) b2 p3
       p5' <- pick (js !! 5) a p5
       j1 <- letIn env b r TWord (Add j (Lit 1))
-      jn <- letIn env b r TWord (Select lastLane (Lit 0) j1)
-      j' <- letIn env b r TWord (Select serial j jn)
-      startN <- letIn env b r TWord (Add start (Lit 8))
-      endsBlock <- letIn env b r TBool (Not serial) >>= andIn env b r lastLane
-      start' <- letIn env b r TWord (Select endsBlock startN start)
+      j' <- letIn env b r TWord (Select lastLane (Lit 0) j1)
       -- (a slot that isn't a row's first: as it was)
       let keep new old = pick fr new old
       nexts <- forM (zip vars (zip [c', prev', p1', p3', p5'] state)) \(vs, (new, old)) -> zip (map Var vs) <$> keep new old
       jk <- keep [j'] [j]
-      sk <- keep [start'] [start]
       -- (the value at the row's later slots is the row's: kept)
       held <- mapM (const (fresh env)) [1 .. k]
       emit b 0 (Carried [(TWord, z0) | z0 <- initial t0]) held
       shown <- keep out (map Var held)
-      emit b r (Next (concat nexts ++ zip [Var place] jk ++ zip [Var from] sk ++ zip (map Var held) shown)) []
+      emit b r (Next (concat nexts ++ zip [Var place] jk ++ zip (map Var held) shown)) []
       pure (L shown (lPresent l) zv r)
     -- a segment's value in its parent's slot: the node is in this block,
     -- and what it combines is in a loop of this block

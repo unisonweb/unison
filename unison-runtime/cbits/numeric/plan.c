@@ -890,7 +890,7 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
 // scan by a plan, in the Loop README's order: each block of 8 by a three-step
 // tree (the odd lanes with the ones before them; lanes 2, 3 with 1 and 6,
 // 7 with 5; lanes 4 to 7 with 3), then each lane with the running value;
-// the last elements serially. From *carry, which it leaves as the last
+// the last elements, fewer than 8, the same tree as far as it goes. From *carry, which it leaves as the last
 // output. 1, or 0 if a step refused.
 int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *dst,
                                       int64_t doff, const uint8_t *src, int64_t soff, int64_t n, uint64_t *carry) {
@@ -919,11 +919,23 @@ int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint6
     memcpy(o + i, r + 1, 64);
     c = r[8];
   }
-  for (; i < n; i++) {
-    if (!apply1(L, c, x[i], &c)) return 0;
-    o[i] = c;
+  // (the last block, as 'scan_one')
+  uint64_t prev = 0, p1 = 0, p3 = 0, p5 = 0, v = 0, t = 0, out = c;
+  for (int64_t j = 0; i + j < n; j++) {
+    uint64_t e = x[i + j];
+    switch (j) {
+    case 0: v = e; prev = e; break;
+    case 1: if (!apply1(L, prev, e, &v)) return 0; p1 = v; break;
+    case 2: if (!apply1(L, p1, e, &v)) return 0; prev = e; break;
+    case 3: if (!(apply1(L, prev, e, &t) && apply1(L, p1, t, &v))) return 0; p3 = v; break;
+    case 4: if (!apply1(L, p3, e, &v)) return 0; prev = e; break;
+    case 5: if (!(apply1(L, prev, e, &t) && apply1(L, p3, t, &v))) return 0; p5 = t; break;
+    default: if (!(apply1(L, p5, e, &t) && apply1(L, p3, t, &v))) return 0; break;
+    }
+    if (!apply1(L, c, v, &out)) return 0;
+    o[i + j] = out;
   }
-  *carry = c;
+  *carry = out;
   return 1;
 }
 
@@ -1034,6 +1046,49 @@ int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *cons
   return 1;
 }
 
+// One element of a scan in the Loop README's order: e, the element at place
+// pos of its segment, from the running value c before the element's block
+// of 8 (which is updated at a block's last element) and what the element's
+// block has left so far (keep, 4 values of k words: the last element at an
+// even place, and lanes 1, 3 and 5 as the steps leave them). The output is
+// written to out. 1, or 0 if a step refused. (The order doesn't depend on
+// how many elements follow: a last block of fewer than 8 is the tree as far
+// as it goes.)
+static int scan_one(const tlam *T, uint64_t *c, uint64_t *keep, int64_t pos, const uint64_t *e, uint64_t *out) {
+  int k = T->k;
+  uint64_t *prev = keep, *p1 = keep + k, *p3 = keep + 2 * k, *p5 = keep + 3 * k;
+  uint64_t v[k], t[k];
+  switch (pos & 7) {
+  case 0: memcpy(v, e, sizeof v); memcpy(prev, e, sizeof v); break;
+  case 1: if (!tcombine(T, prev, e, v)) return 0; memcpy(p1, v, sizeof v); break;
+  case 2: if (!tcombine(T, p1, e, v)) return 0; memcpy(prev, e, sizeof v); break;
+  case 3: if (!(tcombine(T, prev, e, t) && tcombine(T, p1, t, v))) return 0; memcpy(p3, v, sizeof v); break;
+  case 4: if (!tcombine(T, p3, e, v)) return 0; memcpy(prev, e, sizeof v); break;
+  case 5: if (!(tcombine(T, prev, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(p5, t, sizeof v); break;
+  case 6: if (!(tcombine(T, p5, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(prev, e, sizeof v); break;
+  default: if (!(tcombine(T, prev, e, t) && tcombine(T, p5, t, t) && tcombine(T, p3, t, v))) return 0; break;
+  }
+  if (!tcombine(T, c, v, out)) return 0;
+  if ((pos & 7) == 7) memcpy(c, out, (size_t)k * 8);
+  return 1;
+}
+
+// The last elements of a scan, fewer than 8, from the start of a block: n
+// elements of x (k words each) into o, from carry, which is left as the
+// last output.
+static int scan_tail(const tlam *T, uint64_t *carry, const uint64_t *const *x, uint64_t *const *o, int64_t at,
+                     int64_t n) {
+  int k = T->k;
+  uint64_t keep[4 * k], e[k], out[k];
+  for (int64_t j = 0; j < n; j++) {
+    for (int g = 0; g < k; g++) e[g] = x[g][at + j];
+    if (!scan_one(T, carry, keep, j, e, out)) return 0;
+    for (int g = 0; g < k; g++) o[g][at + j] = out[g];
+  }
+  if (n > 0) memcpy(carry, out, (size_t)k * 8);
+  return 1;
+}
+
 // scan over values that are tuples of k words, in the Loop README's order (as
 // unison_numeric_loop_scan_plan), from *carry (k words), which it leaves
 // as the last output: n elements of the sources into the destinations
@@ -1061,45 +1116,8 @@ static int scan_tuple_run(const tlam *T, uint64_t *carry, const uint64_t *const 
     }
     for (int g = 0; g < k; g++) c[g] = p[7][g];
   }
-  for (; i < n; i++) {
-    uint64_t e[k];
-    for (int g = 0; g < k; g++) e[g] = x[g][i];
-    if (!tcombine(T, c, e, c)) return 0;
-    for (int g = 0; g < k; g++) o[g][i] = c[g];
-  }
+  if (!scan_tail(T, c, x, o, i, n - i)) return 0;
   for (int g = 0; g < k; g++) carry[g] = c[g];
-  return 1;
-}
-
-// One element of a scan in the Loop README's order, for a scan that is
-// given its elements a few at a time: the element at place pos of a
-// segment whose blocks of 8 end at place blocks (the slots from there on
-// are combined one at a time). c is the running value (k words); keep is
-// what the element's block has left so far (4 values of k words: the last
-// element at an even place, and lanes 1, 3 and 5 as the steps leave them).
-// The output is written to out. 1, or 0 if a step refused.
-static int scan_one(const tlam *T, uint64_t *c, uint64_t *keep, int64_t pos, int64_t blocks, const uint64_t *e,
-                    uint64_t *out) {
-  int k = T->k;
-  if (pos >= blocks) {
-    if (!tcombine(T, c, e, c)) return 0;
-    memcpy(out, c, (size_t)k * 8);
-    return 1;
-  }
-  uint64_t *prev = keep, *p1 = keep + k, *p3 = keep + 2 * k, *p5 = keep + 3 * k;
-  uint64_t v[k], t[k];
-  switch (pos & 7) {
-  case 0: memcpy(v, e, sizeof v); memcpy(prev, e, sizeof v); break;
-  case 1: if (!tcombine(T, prev, e, v)) return 0; memcpy(p1, v, sizeof v); break;
-  case 2: if (!tcombine(T, p1, e, v)) return 0; memcpy(prev, e, sizeof v); break;
-  case 3: if (!(tcombine(T, prev, e, t) && tcombine(T, p1, t, v))) return 0; memcpy(p3, v, sizeof v); break;
-  case 4: if (!tcombine(T, p3, e, v)) return 0; memcpy(prev, e, sizeof v); break;
-  case 5: if (!(tcombine(T, prev, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(p5, t, sizeof v); break;
-  case 6: if (!(tcombine(T, p5, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(prev, e, sizeof v); break;
-  default: if (!(tcombine(T, prev, e, t) && tcombine(T, p5, t, t) && tcombine(T, p3, t, v))) return 0; break;
-  }
-  if (!tcombine(T, c, v, out)) return 0;
-  if ((pos & 7) == 7) memcpy(c, out, (size_t)k * 8);
   return 1;
 }
 
@@ -2270,10 +2288,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
     uint64_t *o[k];
     for (int g = 0; g < k; g++) { o[g] = ir_data(b, (int)outs[g]); b->isk[outs[g]] = 0; }
-    const int64_t *wh = present + 4 + 2 * present[2];
     // (in a block run a slot at a time, a batch is one slot: the segment's
     // length is the loop's)
-    if (st[0] == IR_SCAN && (wh[0] || b->seq)) {
+    if (st[0] == IR_SCAN) {
       // A scan told its segment's length (the loop is shorter than the
       // segment, or one of the loops the segment is made of): the
       // elements a batch has, at their places in the segment. Whole
@@ -2282,7 +2299,6 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       // segment it last started in, the next element's place, and what
       // its block has left so far ('scan_one').
       uint64_t *S = ir_state(b, (int)st[2], k + 2 + 4 * k), *keep = S + k + 2;
-      irw whole = wh[0] ? ir_atom(b, wh + 1) : (irw){1, 0, NULL};
       const uint64_t *x[k];
       ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
       int sp = k == 1 && pass[0] < 0 ? sum_plan(plans[0], L.ncaps) : 0;
@@ -2291,12 +2307,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         int64_t n = b->segcount[s];
         if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &S[k])) { memcpy(S, z, sizeof z); S[k + 1] = 0; }
         if (n > 0) {
-          uint64_t N = wh[0] ? WAT(whole, t) : (uint64_t)b->seglen[s];
-          int64_t blocks = (int64_t)(N - (N & 7)), pos = (int64_t)S[k + 1], i = 0;
+          int64_t pos = (int64_t)S[k + 1], i = 0;
           while (i < n) {
-            if ((pos & 7) == 0 && blocks - pos >= 8 && n - i >= 8) {
-              int64_t m = n - i < blocks - pos ? n - i : blocks - pos;
-              m &= ~(int64_t)7;
+            if ((pos & 7) == 0 && n - i >= 8) {
+              int64_t m = (n - i) & ~(int64_t)7;
               if (k == 1 && pass[0] < 0) {
                 uint64_t xfake[2], ofake[2];
                 uint8_t *xa = as_arr(xfake, x[0]), *oa = as_arr(ofake, o[0]);
@@ -2322,51 +2336,13 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
             }
             uint64_t e[k], out[k];
             for (int g = 0; g < k; g++) e[g] = x[g][t + i];
-            if (!scan_one(&L, S, keep, pos, blocks, e, out)) return -1;
+            if (!scan_one(&L, S, keep, pos, e, out)) return -1;
             for (int g = 0; g < k; g++) o[g][t + i] = out[g];
             pos++;
             i++;
           }
           S[k + 1] = (uint64_t)pos;
         }
-        t += n;
-      }
-    } else if (st[0] == IR_SCAN && k == 1 && pass[0] < 0) {
-      // one word: a sum's own loop, or the plan on blocks of 8
-      const uint64_t *x[1];
-      ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, (int)st[2], 1), x);
-      int sp = sum_plan(plans[0], L.ncaps);
-      uint64_t xfake[2], ofake[2];
-      uint8_t *xa = as_arr(xfake, x[0]), *oa = as_arr(ofake, o[0]);
-      int64_t t = 0;
-      for (int s = 0; s < b->nseg; s++) {
-        int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) carry[0] = z[0];
-        if (n > 0) {
-          if (sp == 1) {
-            double zc;
-            memcpy(&zc, carry, 8);
-            unison_numeric_scan_add_f64(oa, t, xa, t, n, zc);
-            carry[0] = o[0][t + n - 1];
-          } else if (sp == 2) {
-            unison_numeric_scan_add_u64(oa, t, xa, t, n, carry[0]);
-            carry[0] = o[0][t + n - 1];
-          } else if (!unison_numeric_loop_scan_plan(plans[0], scs[0], L.caps, L.ncaps, oa, t, xa, t, n, carry))
-            return -1;
-        }
-        t += n;
-      }
-    } else if (st[0] == IR_SCAN) {
-      const uint64_t *x[k];
-      ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
-      int64_t t = 0;
-      for (int s = 0; s < b->nseg; s++) {
-        int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &carry[k])) memcpy(carry, z, sizeof z);
-        const uint64_t *xp[k];
-        uint64_t *op[k];
-        for (int g = 0; g < k; g++) { xp[g] = x[g] + t; op[g] = o[g] + t; }
-        if (!scan_tuple_run(&L, carry, xp, op, n)) return -1;
         t += n;
       }
     } else if (k == 1 && nx == 1 && pass[0] < 0 && sum_plan(plans[0], L.ncaps)) {

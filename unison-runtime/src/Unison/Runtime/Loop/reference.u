@@ -720,14 +720,16 @@ reduceList z f xs =
   List.foldLeft f s (List.drop i xs)
 
 -- The order of scan: a tree within each block of 8, a running value across
--- blocks, then the last elements one at a time.
+-- blocks. A last block of fewer than 8 is the tree as far as it goes (each
+-- lane is of the lanes up to it), so the order doesn't depend on how many
+-- elements follow.
 scanList : a -> (a -> a -> a) -> [a] -> [a]
 scanList z f xs =
   use Nat + - <= == >= mod
   n = List.size xs
   block p0 =
     at p j = List.unsafeAt j p
-    lanes = List.range 0 8
+    lanes = List.range 0 (List.size p0)
     p1 = List.map (j -> if mod j 2 == 1 then f (at p0 (j - 1)) (at p0 j) else at p0 j) lanes
     p2 =
       List.map
@@ -737,17 +739,11 @@ scanList z f xs =
           else at p1 j)
         lanes
     List.map (j -> if j >= 4 then f (at p2 3) (at p2 j) else at p2 j) lanes
-  serial c out rest =
-    match rest with
-      []     -> out
-      x +: t ->
-        c' = f c x
-        serial c' (out :+ c') t
   go c i out =
-    if i + 8 <= n then
+    if i >= n then out
+    else
       outs = List.map (f c) (block (List.slice i (i + 8) xs))
-      go (List.unsafeAt 7 outs) (i + 8) (out ++ outs)
-    else serial c out (List.drop i xs)
+      go (List.unsafeAt (List.size outs - 1) outs) (i + 8) (out ++ outs)
   go z 0 []
 
 -- Examples

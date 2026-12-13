@@ -9,7 +9,7 @@ for s in 9 11; do LOOP_FUZZ_SECONDS=300 $F/fuzz.sh $U $D $s 400 UNISON_LOOP_PIEC
 grep -h "^DIFF\|^KILLED" -A 3 $D/sum[2-5].txt $D/sumj[68].txt $D/sump*.txt | cut -c1-300 | head -12
 grep -h "^--- " -A 4 $D/sum[2-5].txt $D/sumj[68].txt $D/sump*.txt | cut -c1-300 | head -20
 cp unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md
-for e in X=1 UNISON_LOOP_IR=check UNISON_JIT=on UNISON_LOOP_PIECES=only UNISON_OPTIMIZATIONS=-kernels; do $L 1500 8000 env $e stack exec transcripts -- numeric-loops 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200; cmp unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md && echo "SAME $e"; done
+for e in X=1 UNISON_LOOP_IR=check UNISON_JIT=on UNISON_LOOP_PIECES=only UNISON_OPTIMIZATIONS=-kernels; do $L 1500 8000 env $e stack exec transcripts -- numeric-loops 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200; if cmp -s unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md; then echo "SAME $e"; else echo "DIFFERS $e (kept: $D/nl.$e.md)"; cp unison-src/transcripts/idempotent/numeric-loops.md $D/nl.$e.md; diff unison-src/transcripts/idempotent/numeric-loops.md $D/nl.before.md | cut -c1-240 | head -8; cp $D/nl.before.md unison-src/transcripts/idempotent/numeric-loops.md; fi; done
 $L 1500 8000 stack exec transcripts -- numeric 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200
 $L 1500 8000 stack exec transcripts -- README 2>&1 | grep "passed\|FAILURE\|KILLED" | cut -c1-200
 git status --short | grep -v "^??"; echo ROUND-DONE) > $D/round.log 2>&1

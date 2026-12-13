@@ -1555,15 +1555,39 @@ stage tyOf imports loadTagOf items kind totals
               w <- def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 0")
               store "i64" w cp
             done <- def ("shl i64 " ++ nv ++ ", 3")
-            loopG done n \i -> do
-              pos <- at i
-              (x, _) <- elems False pos
-              cur <- mapM (load "i64") carry
-              r <- comb' False cur x
-              forM_ (zip3 [0 :: Int ..] r carry) \(g, w, cp) -> do
-                store "i64" w cp
-                d <- wordAt ("%out" ++ show g) pos
-                store "i64" w d
+            -- the last elements, fewer than 8: the same tree as far as it
+            -- goes (the interpreter's scan_one), each with the running value
+            left <- def ("sub i64 " ++ n ++ ", " ++ done)
+            let held = mapM (const (alloca "i64")) carry
+                put ps ws = forM_ (zip ps ws) \(q, w) -> store "i64" w q
+                get = mapM (load "i64")
+            prev <- held
+            p1 <- held
+            p3 <- held
+            p5 <- held
+            lastOut <- held
+            forM_ [0 .. 6 :: Int] \j -> do
+              has <- def ("icmp ugt i64 " ++ left ++ ", " ++ show j)
+              whenG has do
+                i <- def ("add i64 " ++ done ++ ", " ++ show j)
+                pos <- at i
+                (e, _) <- elems False pos
+                let with a c = get a >>= \av -> comb' False av c
+                v <- case j of
+                  0 -> e <$ put prev e
+                  1 -> do v <- with prev e; v <$ put p1 v
+                  2 -> do v <- with p1 e; v <$ put prev e
+                  3 -> do t <- with prev e; v <- with p1 t; v <$ put p3 v
+                  4 -> do v <- with p3 e; v <$ put prev e
+                  5 -> do t <- with prev e; put p5 t; with p3 t
+                  _ -> do t <- with p5 e; with p3 t
+                r <- with carry v
+                put lastOut r
+                forM_ (zip [0 :: Int ..] r) \(g, w) -> do
+                  d <- wordAt ("%out" ++ show g) pos
+                  store "i64" w d
+            some <- def ("icmp ne i64 " ++ left ++ ", 0")
+            whenG some (get lastOut >>= put carry)
             notLast <- def ("xor i1 " ++ lastP ++ ", true")
             whenG notLast (keep "i64" carry stWord)
           _ -> do

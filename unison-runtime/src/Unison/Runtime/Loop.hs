@@ -597,17 +597,15 @@ slot over bounded given j seen carrying nd =
           Just a -> do
             acc' <- apply f [acc, a]
             pure (Just acc', e, Just (Running acc'))
-      -- in scan's order: the slot's block of 8 as far as the slot, the
-      -- slots after it as the starting value (the order combines none of
-      -- them into it)
+      -- in scan's order: the slot's block of 8 as far as the slot
       Scan z f x -> do
         (v, e) <- at "Loop.scan" x
         let (before, block) = case IM.lookup k carried of
               Just (Block c b) -> (c, b)
               _ -> (z, [])
             block' = block ++ [fromMaybe z v]
-        outs <- scanOrder before f (block' ++ replicate (8 - length block') z)
-        let out = outs !! (length block' - 1)
+        outs <- scanOrder before f block'
+        let out = last outs
         pure (out <$ v, e, Just (if length block' == 8 then Block out [] else Block before block'))
       Broadcast p c -> do
         (v, e) <- at "Loop.broadcast" c
@@ -1379,7 +1377,9 @@ reduceOrder z f xs = do
       | otherwise = pure (a, i)
 
 -- | the Loop README's order of scan: a tree within each block of 8, a running
--- value across blocks, then the last elements one at a time.
+-- value across blocks. (A last block of fewer than 8 is the tree as far as
+-- it goes: each lane is of the lanes up to it, so the order doesn't depend
+-- on how many elements follow.)
 scanOrder :: Val -> Val -> [Val] -> M [Val]
 scanOrder z f xs = go z 0 []
   where
@@ -1388,29 +1388,25 @@ scanOrder z f xs = go z 0 []
     f2 x y = apply f [x, y]
     block :: [Val] -> M [Val]
     block p0 = do
-      p1 <- forM [0 .. 7] \j ->
+      let lanes = [0 .. length p0 - 1]
+      p1 <- forM lanes \j ->
         if odd j then f2 (p0 !! (j - 1)) (p0 !! j) else pure (p0 !! j)
-      p2 <- forM [0 .. 7] \j ->
+      p2 <- forM lanes \j ->
         if j == 2 || j == 3
           then f2 (p1 !! 1) (p1 !! j)
           else
             if j == 6 || j == 7
               then f2 (p1 !! 5) (p1 !! j)
               else pure (p1 !! j)
-      forM [0 .. 7] \j -> if j >= 4 then f2 (p2 !! 3) (p2 !! j) else pure (p2 !! j)
+      forM lanes \j -> if j >= 4 then f2 (p2 !! 3) (p2 !! j) else pure (p2 !! j)
     go :: Val -> Int -> [[Val]] -> M [Val]
     go c i out
-      | i + 8 <= n = do
-          b <- block (V.toList (V.slice i 8 arr))
+      | i < n = do
+          let m = min 8 (n - i)
+          b <- block (V.toList (V.slice i m arr))
           outs <- mapM (f2 c) b
-          go (last outs) (i + 8) (outs : out)
-      | otherwise = do
-          (_, rest) <-
-            foldM
-              (\(acc, os) x -> do acc' <- f2 acc x; pure (acc', acc' : os))
-              (c, [])
-              (V.toList (V.drop i arr))
-          pure (concat (reverse out) ++ reverse rest)
+          go (last outs) (i + m) (outs : out)
+      | otherwise = pure (concat (reverse out))
 
 -- | A value's place in a sorted array: the binary search of
 -- @search.indices@ (PrimitiveArray/README.md) over
