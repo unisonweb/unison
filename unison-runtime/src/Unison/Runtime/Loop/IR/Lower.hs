@@ -219,6 +219,9 @@ data Env = Env
     eCopies :: IORef (Map.Map (Int, Int, Int) Int),
     -- | the spaces that some @takeThrough@ is along
     eCuts :: IORef [Node Val],
+    -- | the @alignWith@s: a loop of one ends where the last of its loops
+    -- does
+    eLongs :: IORef [Node Val],
     -- | for a loop over pieces' block, a side and a @takeThrough@ along
     -- the side's row (by their numbers): whether it ended the row at the
     -- piece before, carried from slot to slot
@@ -729,9 +732,10 @@ spaces env sinks = mapM_ visit sinks
       ZipWith _ a b -> both Shorter a b >>= set nd
       ZipExact _ a b -> both Exact a b >>= set nd
       AlignWith _ _ _ a b
-        | eAligned env -> both Longer a b >>= set nd
+        | eAligned env -> modifyIORef' (eLongs env) (nd :) >> both Longer a b >>= set nd
         -- (one space, which the loop's 'Check' says)
         | otherwise -> do
+            modifyIORef' (eLongs env) (nd :)
             sa <- sp a
             sb <- sp b
             if sa == 0 && sb == 0 then set nd 0 else unify env sa sb >> sp a >>= set nd
@@ -1159,23 +1163,39 @@ pieceOf env pl = do
       -- (Any other row with no last slot is taken to have nothing after
       -- it.)
       cutNodes <- readIORef (eCuts env)
-      let longerIn s0 = do
+      longs <- readIORef (eLongs env)
+      -- (whether a row's loop has no last slot, by what it is made of:
+      -- its length here can be a value worked out, of loops combined)
+      let openRow s0 = do
             s <- find env s0
             shapeOf env s >>= \case
-              Zip h x y -> if h == Longer then pure True else (||) <$> longerIn x <*> longerIn y
-              Copy x _ -> longerIn x
+              Wide -> pure True
+              -- (the numbers from 0 on: a loop of its own with no length)
+              Own es -> pure (any (\e -> case nodeOp e of Naturals -> True; _ -> False) es)
+              Copy x _ -> openRow x
+              Zip how x y -> (if how == Longer then (||) else (&&)) <$> openRow x <*> openRow y
               _ -> pure False
-      -- (A row with a length keeps it: the slots after its cut are
-      -- empty, and the other sides go on along them.)
-      enders <- forM (zip3 [0 :: Int ..] (cSides cur) rows) \(i, sd, (len, _, _)) ->
-        if null (sdRows sd) || len /= Lit endless
+      enders <- forM (zip3 [0 :: Int ..] (cSides cur) rows) \(i, sd, (len, _, _)) -> do
+        open <- if null (sdRows sd) then pure False else (|| len == Lit endless) <$> openRow (sdInner sd)
+        if not open
           then pure []
           else do
             ts <- filterM (\t -> covers env (sdInner sd) =<< spaceOf env t) cutNodes
             -- (a row that ends where the last of its loops does: not
             -- worked out here)
-            longer <- longerIn (sdInner sd)
-            when (not (null ts) && longer) refuse
+            -- (an alignWith's node along the row, or the row's loop
+            -- made as far as the longer of two: a copy of such a loop is
+            -- one of the copies)
+            byNode <- or <$> mapM (\a -> covers env (sdInner sd) =<< spaceOf env a) longs
+            let longerIn s0 = do
+                  s <- find env s0
+                  shapeOf env s >>= \case
+                    Zip h x y -> if h == Longer then pure True else (||) <$> longerIn x <*> longerIn y
+                    Copy x _ -> longerIn x
+                    _ -> pure False
+            longer <- (byNode ||) <$> longerIn (sdInner sd)
+            -- (whichever of its loops the takeThroughs are found along)
+            when longer refuse
             forM ts \t -> do
               e <- fresh env
               emit pl 0 (Carried [(TBool, LitB False)]) [e]
@@ -2111,7 +2131,7 @@ lowerNode env nd b = case nodeOp nd of
         [_] -> pure (if beside then 1 else 0 :: Int)
         -- (as many loops out as the levels joined, less one: what the
         -- backends are told the segments of)
-        ls | length ls <= 5 -> pure (length ls - 1)
+        ls | length ls <= 17 -> pure (length ls - 1)
         _ -> refuse
     -- whether each loop that a flattened one is combined with, into a
     -- space, has a segment: a value of this block
@@ -2541,6 +2561,7 @@ lower aligned sv scalarOf sinks = do
       <*> newIORef IM.empty
       <*> newIORef Map.empty
       <*> newIORef Map.empty
+      <*> newIORef []
       <*> newIORef []
       <*> newIORef Map.empty
       <*> newIORef IM.empty

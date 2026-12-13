@@ -1158,6 +1158,9 @@ enum {
   IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT
 };
 
+// how many enclosing loops a total can be carried over, at most (what
+// makes a program says so too: Unison.Runtime.Loop.IR.C)
+#define IRERAS 16
 typedef struct irblock {
   int nslots, nimports, nstates;
   const int64_t *types, *imports, *stmts;
@@ -1187,7 +1190,7 @@ typedef struct irblock {
   // (segeras): as many as the most that a total of the block, or of a
   // block in it, is carried over
   int eras;
-  int64_t *segeras[4];
+  int64_t *segeras[IRERAS];
   // whether it is run a slot at a time: it has variables carried from a
   // slot to the next (the program says so)
   int seq;
@@ -3066,7 +3069,7 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->stream = i > 0 && (d[3] & 1);
     b->seq = (d[3] & 8) != 0;
     b->eras = (int)((d[3] >> 8) & 255);
-    if (b->eras > 4) b->eras = 4;
+    if (b->eras > IRERAS) b->eras = IRERAS;
     b->carries = (d[3] & 4) != 0 || b->eras > 0;
     if (b->carries) R->carries = 1;
     b->pure = (d[3] & 2) != 0 && !b->carries;
@@ -3077,8 +3080,8 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->statelen = calloc((size_t)b->nstates + 1, sizeof(int));
     b->tmp = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
     b->kept = calloc((size_t)b->nstates + 1, sizeof(uint64_t *));
-    b->segq = calloc(10 * IRSEG, 8);
-    for (int e = 0; e < 4; e++) b->segeras[e] = b->segq + (6 + e) * IRSEG;
+    b->segq = calloc((6 + IRERAS) * IRSEG, 8);
+    for (int e = 0; e < IRERAS; e++) b->segeras[e] = b->segq + (6 + e) * IRSEG;
     b->segstart = b->segq + IRSEG;
     b->segcount = b->segq + 2 * IRSEG;
     b->seglen = b->segq + 3 * IRSEG;

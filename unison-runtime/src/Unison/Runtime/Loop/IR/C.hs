@@ -523,6 +523,9 @@ block enc num outer outerTys blk = do
         p' <- atom p
         cs' <- atoms cs
         -- (the last word: how many loops out it starts again)
+        -- (as many as the interpreter keeps the segments' numbers of:
+        -- IRERAS in plan.c)
+        when (r > 16) refuse
         when (r > 0) (modifyIORef' flags (.|. 4) >> modifyIORef' (eEras enc) (Map.insertWith max num r))
         pure ([f, fromIntegral (length zs)] ++ zs' ++ [fromIntegral (length xs)] ++ xs' ++ p' ++ [fromIntegral (length cs)] ++ cs' ++ [fromIntegral r] ++ w' ++ an')
       stmt s vs = case s of
