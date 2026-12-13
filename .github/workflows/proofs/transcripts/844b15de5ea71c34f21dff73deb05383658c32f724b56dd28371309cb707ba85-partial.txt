@@ -1,0 +1,2 @@
+# transcripts run for the partial attestation 844b15de5ea71c34f21dff73deb05383658c32f724b56dd28371309cb707ba85
+d799132c185fa6c01b1d3e9335acf320aa9035cf481ff527556a60104b996a2a unison-src/transcripts/idempotent/fix6370.md
