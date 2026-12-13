@@ -4498,7 +4498,10 @@ endlessAgree k = (try do
 ## Levels made and joined
 
 `Loop.flatMap`, `Loop.flatten` and `Loop.parents`, each built by the runtime and by the
-reference, over roots of several lengths with gaps in different places. The function given
+reference, over roots of several lengths with gaps in different places. With them, rows
+with no last slot (a `takeThrough` of `Loop.nats` under each slot), joined: they have no
+last slot either, so a loop they are combined with as far as the shorter decides their
+length, and a `takeThrough` ends the rows of `Loop.nats` under every slot. The function given
 to `flatMap` is written twice, once for each: the runtime applies it once, to a loop that
 stands for every slot's value, and the reference applies it to each slot's value.
 
@@ -4550,6 +4553,20 @@ bTotals = cases
       (builtin.Loop.flatMap (x -> builtin.Loop.spread (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 5) x))) (builtin.Loop.expand (builtin.Loop.scalar 2))) l)
       (ref.Loop.flatMap (x -> ref.Loop.spread (ref.Loop.reduce 0 (Nat.+) (ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 5) x))) (ref.Loop.expand (ref.Loop.scalar 2))) r)
 
+-- under each slot, rows with no last slot: the numbers from 0, ended by a takeThrough at
+-- the slot's value (at most 3)
+bCut : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bCut = cases
+  Both l r ->
+    Both
+      (builtin.Loop.flatMap (x -> builtin.Loop.map (v -> Nat.mod v 1000) (builtin.Loop.takeThrough (v -> Nat.mod v 1000 Universal.>= Nat.mod (v Nat./ 1000) 4) (builtin.Loop.zipWith (j y -> j + y * 1000) builtin.Loop.nats (builtin.Loop.spread x builtin.Loop.nats)))) l)
+      (ref.Loop.flatMap (x -> ref.Loop.map (v -> Nat.mod v 1000) (ref.Loop.takeThrough (v -> Nat.mod v 1000 Universal.>= Nat.mod (v Nat./ 1000) 4) (ref.Loop.zipWith (j y -> j + y * 1000) ref.Loop.nats (ref.Loop.spread x ref.Loop.nats)))) r)
+
+-- under each slot, the numbers from 0, never ended
+bNats : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bNats = cases
+  Both l r -> Both (builtin.Loop.flatMap (_ -> builtin.Loop.nats) l) (ref.Loop.flatMap (_ -> ref.Loop.nats) r)
+
 bFlatten : Both (builtin.Loop.Nest (builtin.Loop.Nest d)) (ref.Nest (ref.Nest e)) -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bFlatten = cases Both l r -> Both (builtin.Loop.flatten l) (ref.Loop.flatten r)
 
@@ -4585,7 +4602,22 @@ levelsAgree n k =
       ("parents of three levels", sameSlots (bParents deep)),
       ("reduce of a flatMap", sameSlots (bReduce rows)),
       ("fold of a flatMap", sameSlots (bFold mix (bPairs root))),
-      ("flatMap of a scalar", sameSlots (bRanges (bSum root)))
+      ("flatMap of a scalar", sameSlots (bRanges (bSum root))),
+      -- rows with no last slot: joined, they have none either
+      ("cut rows", sameSlots (bCut root)),
+      ("flatten of cut rows", sameSlots (bFlatten (bCut root))),
+      ("zip of cut rows with a root", sameSlots (bZip (Nat.+) (bFlatten (bCut root)) (bGappy 12 1))),
+      ("align of cut rows with a root", sameSlots (bAlign (x -> x) (x -> x + 50) (Nat.+) (bFlatten (bCut root)) (bGappy 12 1))),
+      ("zip of cut rows with a flatten", sameSlots (bZip (Nat.+) (bFlatten (bCut root)) (bFlatten rows))),
+      ("zip of cut rows with cut rows", sameSlots (bZip (Nat.+) (bFlatten (bCut root)) (bFlatten (bCut (bGappy 5 2))))),
+      ("index of cut rows", sameSlots (bIndex (bFlatten (bCut root)))),
+      ("scan of cut rows", sameSlots (bScan (bFlatten (bCut root)))),
+      ("scanLeft of cut rows", sameSlots (bScanLeft mix (bFlatten (bCut root)))),
+      ("takeThrough of cut rows", sameSlots (bThrough (x -> Nat.eq x 2) (bFlatten (bCut root)))),
+      ("reduce of cut rows", sameSlots (bReduce (bFlatten (bCut root)))),
+      ("fold of cut rows", sameSlots (bFold mix (bFlatten (bCut root)))),
+      ("cut rows of cut rows", sameSlots (bFlatten (bFlatten (bCut (bCut root))))),
+      ("takeThrough of endless rows", sameSlots (bThrough (x -> Nat.eq x 3) (bFlatten (bNats root))))
     ]
   List.foldLeft (bad c -> match c with (name, ok) -> if ok then bad else bad :+ name) [] cases'
 
@@ -4597,6 +4629,7 @@ levelsAgree n k =
 
   + bAcross     : Both (Loop.Nest d) (ref.Nest e)
                   -> Both (Loop.Nest d) (ref.Nest e)
+  + bCut        : Both d e -> Both (Loop.Nest d) (ref.Nest e)
   + bFlatten    : Both
                     (Loop.Nest (Loop.Nest d))
                     (ref.Nest (ref.Nest e))
@@ -4605,6 +4638,7 @@ levelsAgree n k =
                   -> Nat
                   -> Both
                     (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bNats       : Both d e -> Both (Loop.Nest d) (ref.Nest e)
   + bPairs      : Both d e -> Both (Loop.Nest d) (ref.Nest e)
   + bParents    : Both (Loop.Nest d) (ref.Nest e) -> Both d e
   + bRanges     : Both d e -> Both (Loop.Nest d) (ref.Nest e)
@@ -4614,9 +4648,9 @@ levelsAgree n k =
 
   Run `update` to apply these changes to your codebase.
 
-    87 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
-           ⧩
-           []
+    116 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
+            ⧩
+            []
 ```
 
 ## Running values along a flattened loop

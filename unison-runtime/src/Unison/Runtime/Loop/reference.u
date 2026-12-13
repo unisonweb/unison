@@ -342,13 +342,18 @@ Seg.locate rows k =
         if Seg.endedBy row k then go (Nat.increment r) (Nat.drop k (Seg.size row)) else Some (row, k)
   go 0 k
 
--- A segment of segments, joined end to end: as long as its rows together, and with no
--- last slot if it has endlessly many rows.
+-- A segment of segments, joined end to end: as long as its rows together. It has no last
+-- slot if it has endlessly many rows, or if a row has none: that row is as long as the
+-- slots before its end (a takeThrough's cut), and the rows after it follow that.
 Seg.join : Seg (Seg a) -> Seg a
 Seg.join rows =
+  add n = cases
+    Some (Seg (Some m) _ _) -> Optional.map (k -> k Nat.+ m) n
+    Some (Seg None _ _) -> None
+    None -> n
   size = match Seg.sizeIfBounded rows with
     None -> None
-    Some _ -> Some (List.foldLeft (n row -> n Nat.+ Optional.getOrElse 0 (Optional.map Seg.size row)) 0 (Seg.toList rows))
+    Some _ -> List.foldLeft add (Some 0) (Seg.toList rows)
   at k = match Seg.locate rows k with
     Some (row, j) -> Seg.at row j
     None -> None

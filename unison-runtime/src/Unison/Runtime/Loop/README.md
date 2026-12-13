@@ -1474,9 +1474,6 @@ use Nat + *
           [[], [10], [10, 11], [10, 11, 12], [10, 11, 12]]
 ```
 
-(A row with no last slot, as in the third example above, runs only where the loop
-compiles: the generic path raises for one.)
-
 A loop from outside is worked out again for each slot it is under. That costs nothing for
 a range or an array's elements, and for a loop that takes work (a `scan`, a reduction of
 another loop) it is the work once for each slot: collect it into an array first, and give
@@ -1491,6 +1488,12 @@ same loops written with `expand` and `broadcast` do.
 `Loop.flatten l` joins the two deepest levels: under each slot, its segments end to end. A
 parent gap and an empty segment add nothing, and a gap inside a segment stays a gap.
 
+The joined segment has a last slot if there are so many rows and each has one. A row with
+none (a `takeThrough` of `Loop.nats`) is as long as the slots up to its cut, and the next
+row follows; but the rows joined have no last slot either, so what they are combined with
+decides where they end, as with `Loop.nats` itself. That is what lets a `takeThrough` end
+`flatMap (_ -> Loop.nats) l`, which never gets past its first row.
+
 ``` ucm
 scratch/main> view reference.Loop.flatten reference.Seg.join reference.Seg.locate
 
@@ -1503,16 +1506,13 @@ scratch/main> view reference.Loop.flatten reference.Seg.join reference.Seg.locat
   reference.Seg.join : Seg (Seg a) -> Seg a
   reference.Seg.join rows =
     use Nat +
-    size =
-      match sizeIfBounded rows with
-        None -> None
-        Some _ ->
-          Some
-            (foldLeft
-              (n row ->
-                n + getOrElse 0 (Optional.map Seg.size row))
-              0
-              (Seg.toList rows))
+    add n = cases
+      Some (Seg (Some m) _ _) -> Optional.map (k -> k + m) n
+      Some (Seg None _ _)     -> None
+      None                    -> n
+    size = match sizeIfBounded rows with
+      None   -> None
+      Some _ -> foldLeft add (Some 0) (Seg.toList rows)
     at k = match locate rows k with
       Some (row, j) -> Seg.at row j
       None          -> None
@@ -1556,11 +1556,22 @@ rowsOfThree = Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4)
 
 -- a loop of three levels: one flatten for each level joined
 > Loop.toList (Loop.flatten (Loop.flatten (Loop.flatMap (x -> Loop.expand x) rowsOfThree)))
+
+-- rows with no last slot, each ended by a takeThrough of its own
+cutRows = Loop.flatten (Loop.flatMap (_ -> Loop.takeThrough (j -> j >= 2) Loop.nats) (Loop.range 0 3))
+> Loop.toList cutRows
+
+-- with no last slot, they are as long as a loop they are combined with as far as the shorter
+> Loop.toSlots (Loop.zipWith (+) cutRows (Loop.range 0 12))
+
+-- and a takeThrough ends them, as it ends Loop.nats
+> Loop.toList (Loop.takeThrough (x -> x >= 5) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3))))
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
+  + cutRows     : Loop p (Nest One) Nat
   + rowsOfThree : Loop p (Nest (Nest One)) Nat
 
   Run `update` to apply these changes to your codebase.
@@ -1592,6 +1603,30 @@ rowsOfThree = Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4)
     18 | > Loop.toList (Loop.flatten (Loop.flatten (Loop.flatMap (x -> Loop.expand x) rowsOfThree)))
            ⧩
            [0, 0, 0, 1]
+
+    22 | > Loop.toList cutRows
+           ⧩
+           [0, 1, 2, 0, 1, 2, 0, 1, 2]
+
+    25 | > Loop.toSlots (Loop.zipWith (+) cutRows (Loop.range 0 12))
+           ⧩
+           [ Some 0
+           , Some 2
+           , Some 4
+           , Some 3
+           , Some 5
+           , Some 7
+           , Some 6
+           , Some 8
+           , Some 10
+           , None
+           , None
+           , None
+           ]
+
+    28 | > Loop.toList (Loop.takeThrough (x -> x >= 5) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3))))
+           ⧩
+           [0, 1, 2, 3, 4, 5]
 ```
 
 ``` ucm :hide
