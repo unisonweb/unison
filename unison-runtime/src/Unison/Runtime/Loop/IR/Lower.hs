@@ -1175,6 +1175,10 @@ pieceOf env pl = do
               Copy x _ -> openRow x
               Zip how x y -> (if how == Longer then (||) else (&&)) <$> openRow x <*> openRow y
               _ -> pure False
+      -- (a side with no length at all: no rows and no last slot, or rows
+      -- with none that nothing ends)
+      opens <- forM (zip3 (cSides cur) rows (cOuter cur)) \(sd, (len, _, _), (n, _)) ->
+        if null (sdRows sd) then pure (n == Lit endless) else (\o -> o || len == Lit endless || n == Lit endless) <$> openRow (sdInner sd)
       enders <- forM (zip3 [0 :: Int ..] (cSides cur) rows) \(i, sd, (len, _, _)) -> do
         open <- if null (sdRows sd) then pure False else (|| len == Lit endless) <$> openRow (sdInner sd)
         if not open
@@ -1251,7 +1255,16 @@ pieceOf env pl = do
       -- the others: they go on to their length, with nothing of it in
       -- their slots, as any loop with no last slot that has ended.)
       let walk = \case
-            TLeaf i -> pure ((\(_, rest, _) -> rest) (per !! i), done !! i, Var <$> (hads !! i))
+            TLeaf i ->
+              pure
+                ( (\(_, rest, _) -> rest) (per !! i),
+                  done !! i,
+                  case hads !! i of
+                    Just h -> Just (Var h)
+                    -- (no length, and nothing ends it: never out of the way)
+                    Nothing | opens !! i -> Just (LitB True)
+                    Nothing -> Nothing
+                )
             TNode how kids -> do
               rs <- mapM (walk . snd) kids
               let sizedOnes = [(x, d) | (x, d, Nothing) <- rs]
@@ -1704,7 +1717,14 @@ lowerIn env nd b = do
 -- of the segments before it (a running sum in the enclosing block), and
 -- its number there.
 positionIn :: Env -> BlockB -> Int -> IO (Atom V)
-positionIn env b over =
+positionIn env b over0 = do
+  -- (in a piece's slots: the place in the combined loop's segment, which
+  -- a side flattened any number of times is along from its start)
+  inPiece <- if bSpace b == 0 then pure False else pieceSlots env (bSpace b)
+  positionAt env b (if inPiece then 0 else over0)
+
+positionAt :: Env -> BlockB -> Int -> IO (Atom V)
+positionAt env b over =
   IM.lookup over <$> readIORef (bPosition b) >>= \case
     Just i -> pure i
     Nothing -> do
@@ -1730,23 +1750,48 @@ positionIn env b over =
     -- Rows with no last slot: a row is as long as the slots before its
     -- loop leaves, which is known only once it has. So the rows' block is
     -- run a row at a time, with where the next row starts carried from
-    -- row to row: the slots the rows before it ran. (One level of that.)
+    -- row to row: the slots the rows before it ran. A loop flattened more
+    -- than once: each level's block between carries it too, starting from
+    -- the enclosing block's and giving that one the slots its rows ran.
     endlessFrom pb add = do
-      when (over /= 0) refuse
-      start <- fresh env
-      emit pb 0 (Carried [(TWord, Lit 0)]) [start]
+      let ups :: Int -> BlockB -> IO [BlockB]
+          ups 0 blk = pure [blk]
+          ups k blk = (blk :) <$> (maybe (bug "a flattened loop of more levels than loops") pure (bParent blk) >>= ups (k - 1))
+      chain <- ups over pb
+      -- (from the outermost in: each starts at the enclosing one's)
+      starts <-
+        foldM
+          ( \above blk -> do
+              v <- fresh env
+              emit blk 0 (Carried [(TWord, case above of [] -> Lit 0; (a : _) -> Var a)]) [v]
+              pure (v : above)
+          )
+          []
+          (reverse chain)
       ran <- fresh env
       -- (a count of the slots the loop runs: 'whole' says so, to what
       -- lets a loop leave)
       modifyIORef' (bCloses b) ((Fold (Total [add] [Lit 0] [Lit 1] (LitB True) [] 0 (Just (LitB True)) Nothing), [ran]) :)
-      let q' = bRound b + 1
-      counted <- case bOpen b of
-        LitB True -> pure (Var ran)
-        open -> letIn env pb q' TWord (Select open (Var ran) (Lit 0))
-      next <- letIn env pb q' TWord (Add (Var start) counted)
-      emit pb q' (Next [(Var start, next)]) []
+      -- each block's count of the slots under one of its slots goes to its
+      -- start, and, summed over its slots, to the enclosing block
+      let up inner counted = \case
+            [] -> pure ()
+            (blk, start) : more -> do
+              let q' = bRound inner + 1
+              here <- case bOpen inner of
+                LitB True -> pure counted
+                open -> letIn env blk q' TWord (Select open counted (Lit 0))
+              next <- letIn env blk q' TWord (Add (Var start) here)
+              emit blk q' (Next [(Var start, next)]) []
+              case more of
+                [] -> pure ()
+                _ -> do
+                  total <- fresh env
+                  modifyIORef' (bCloses blk) ((Fold (Total [add] [Lit 0] [here] (LitB True) [] 0 (Just (LitB True)) Nothing), [total]) :)
+                  up blk (Var total) more
+      up b (Var ran) (zip chain starts)
       i0 <- letIn env b 0 TWord Index
-      i <- letIn env b 0 TWord (Add (Var start) i0)
+      i <- letIn env b 0 TWord (Add (Var (head starts)) i0)
       i <$ modifyIORef' (bPosition b) (IM.insert over i)
 
 lowerNode :: Env -> Node Val -> BlockB -> IO L

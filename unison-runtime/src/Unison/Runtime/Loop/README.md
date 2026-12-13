@@ -1643,15 +1643,39 @@ elements not yet in them go from each row to the next, which the JIT doesn't com
 second.) A sum of floats that needn't be in `reduce`'s order over the whole is faster
 written the second way.
 
+A flattened loop combines with any other loop: with an array or a loop of its own (`zipWith`,
+`zipExactWith`, `alignWith`), and with a loop flattened from different rows. Two flattened
+loops whose rows differ run as a loop over *pieces*, a piece being the slots in which neither
+changes row, so neither side is made into an array first. A `scan`, `scanLeft`, `fold`,
+`reduce`, `takeThrough` or `index` runs along a loop flattened any number of times, its
+running value carried from each row to the next.
+
+Rows with no last slot that end at a `takeThrough` of their own are joined like any others:
+the next row follows the slot where one ends.
+
+``` unison
+> Loop.toList (Loop.flatten (Loop.flatMap (x -> Loop.takeThrough (j -> j Nat.>= 2) Loop.nats) (Loop.range 0 3)))
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > Loop.toList (Loop.flatten (Loop.flatMap (x -> Loop.takeThrough (j -> j Nat.>= 2) Loop.nats) (Loop.range 0 3)))
+          ⧩
+          [0, 1, 2, 0, 1, 2, 0, 1, 2]
+```
+
 These take the generic path for now, and are a thousand times slower there:
 
-  - a `scan` of a flattened loop by anything but a wrapping sum or product, or a bitwise
-    and, or, xor, of Nats or Ints: so a `scan` by `Float.+` (`scanLeft` is compiled, and is
-    the same but for the order of a sum of floats);
-  - a `reduce` of a flattened loop of tuples;
-  - a `zipExactWith` or an `alignWith` of a flattened loop with another loop;
-  - any combination of two flattened loops whose segments differ;
-  - a `fold`, `scan` or `takeThrough` over a loop flattened twice.
+  - a flattened loop whose rows are the slots of two flattened loops combined
+    (`flatten (expand (map f (zipWith g a b)))`, `a` and `b` flattened from different rows),
+    combined with a third loop;
+  - rows with no last slot made by `alignWith`, flattened and combined with another loop;
+  - a flattened loop beside a loop whose length is neither an `expand`'s nor `nats`';
+  - more than 17 levels joined;
+  - a `scatterWith` of values wider than three words.
 
 ### `parents`
 
