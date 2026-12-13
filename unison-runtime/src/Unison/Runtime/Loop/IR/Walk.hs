@@ -36,6 +36,7 @@ import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
 import Unison.Runtime.Loop.IR.Lower
 import Unison.Runtime.Loop.IR.Pieces (pieces)
+import Unison.Runtime.Loop.IR.Producer (lowerProducers)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
 import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
@@ -72,6 +73,12 @@ rewriting = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_IR_REWRI
 -- made, and each graph that didn't lower is noted.
 trace :: Bool
 trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_TRACE")
+
+-- | @UNISON_LOOP_PRODUCERS=on@ (or @trace@, which also says of each graph
+-- whether it was taken): the lowering by producers is tried first.
+producers, producersTrace :: Bool
+producers = unsafePerformIO (maybe False (`elem` ["on", "trace"]) <$> lookupEnv "UNISON_LOOP_PRODUCERS")
+producersTrace = unsafePerformIO ((== Just "trace") <$> lookupEnv "UNISON_LOOP_PRODUCERS")
 {-# NOINLINE trace #-}
 
 -- | What is kept for a shape: that it doesn't lower, or its program (and
@@ -247,7 +254,16 @@ walkInlined whole scalarOf sinks =
             Scatter _ _ i x -> depth i >= 1 && depth x == depth i
             _ -> False
     build aligned sv = do
-      Lowered prog0 _ _ outs' sts <- lower aligned sv scalarOf sinks
+      -- (the spike: by producers where that is asked for and covers the
+      -- graph, "Unison.Runtime.Loop.IR.Producer")
+      byProducers <-
+        if producers
+          then
+            try (lowerProducers sv scalarOf sinks) >>= \case
+              Right l -> Just l <$ when producersTrace (hPutStrLn stderr "loop ir: by producers")
+              Left Refused -> Nothing <$ when producersTrace (hPutStrLn stderr "loop ir: producers refused")
+          else pure Nothing
+      Lowered prog0 _ _ outs' sts <- maybe (lower aligned sv scalarOf sinks) pure byProducers
       blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))

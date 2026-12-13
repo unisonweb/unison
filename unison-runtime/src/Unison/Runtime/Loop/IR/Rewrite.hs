@@ -564,6 +564,8 @@ dce = \case
         used = any (`Set.member` ABTN.freeVars rest') vs
      in case s of
           Let _ e | not used, safe e -> rest'
+          -- (it only says which slots come before a first)
+          Until _ | not used -> rest'
           Nested l o body -> Then' (Nested l o (dce body)) vs rest'
           _ -> Then' s vs rest'
   End' e -> End' e

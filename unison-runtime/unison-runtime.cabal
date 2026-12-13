@@ -200,6 +200,7 @@ library core
       Unison.Runtime.Loop.IR.Lower
       Unison.Runtime.Loop.IR.Notes
       Unison.Runtime.Loop.IR.Pieces
+      Unison.Runtime.Loop.IR.Producer
       Unison.Runtime.Loop.IR.Rewrite
       Unison.Runtime.Loop.IR.Survey
       Unison.Runtime.Loop.IR.Values

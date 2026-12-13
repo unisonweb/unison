@@ -63,6 +63,10 @@ module Unison.Runtime.Loop.IR.Lower
   ( Lowered (..),
     SinkOut (..),
     lower,
+    -- * for "Unison.Runtime.Loop.IR.Producer"
+    pvar,
+    avar,
+    relayout,
   )
 where
 

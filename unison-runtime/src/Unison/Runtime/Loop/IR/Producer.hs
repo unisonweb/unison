@@ -1,0 +1,997 @@
+-- | A spike: lowering by producers. Another way from a graph of loops to
+-- the IR ("Unison.Runtime.Loop.IR"), written as the reference
+-- implementation is (@reference.u@): a loop is its top slot, and a slot
+-- one level down is a slot of a /producer/, which is what the reference's
+-- @Seg@ is. Depth is one recursion ('under', 'zipUnder'); everything else
+-- is a function on one producer: 'pmap', 'zipP', 'joinP', 'cutP',
+-- 'scanLeftP', 'indexP', and 'runP', which makes the loop.
+--
+-- A producer gives its slots a /run/ at a time: so many consecutive slots,
+-- which are one loop of the IR. Its state is variables carried from run to
+-- run. A range is one run; rows joined end to end are a run for each row
+-- (an empty row: a run of no slots); two producers combined give runs as
+-- long as the shorter of what each has left of its own. A producer that
+-- is one run with no state also says so ('pWhole'), and is then one loop
+-- with no loop around it.
+--
+-- It is tried where @UNISON_LOOP_PRODUCERS=on@
+-- ("Unison.Runtime.Loop.IR.Walk"), and refuses what it doesn't cover: the
+-- lowering of "Unison.Runtime.Loop.IR.Lower" takes that.
+module Unison.Runtime.Loop.IR.Producer (lowerProducers) where
+
+import Control.Monad (forM, unless, when)
+import Data.IORef
+import Data.IntMap.Strict qualified as IM
+import Data.Maybe (isJust)
+import Data.Text qualified as T
+import Data.Word (Word64)
+import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
+import Unison.Runtime.Loop.Graph qualified as G
+import Unison.Runtime.Loop.IR
+import Unison.Runtime.Loop.IR.Lower (Lowered (..), SinkOut (..), avar, pvar, relayout)
+import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
+import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
+import Unison.Runtime.PrimitiveArray (Kind (..))
+import Unison.Runtime.PrimitiveArray qualified as P
+import Unison.Runtime.PrimitiveArray.Lambda
+  ( Lam (..),
+    VShape (..),
+    WTy (..),
+    capturedCount,
+    eraseV,
+    joinV,
+    lamArgument,
+    lamConstPart,
+    lamNatAdd,
+    lamNatDrop,
+    lamOrderless,
+    lamPassthrough,
+    lamWord,
+    lambdaTypedR,
+    normal,
+    planBits,
+    shapeWidth,
+    sumLayout,
+  )
+import Unison.Runtime.Stack (Val)
+import Unison.Runtime.TypeTags qualified as TT
+import Unison.Symbol (Symbol (..))
+import Unison.Var qualified as Var
+
+-- * Blocks being built
+
+-- | A block being built: its statements, last first, and its closes.
+data B = B {bStmts :: IORef [(Stmt V Block, [V])], bCloses :: IORef [(Close V, [V])]}
+
+data Env = Env
+  { eSurvey :: Survey,
+    eScalar :: Node Val -> Maybe (Maybe Val),
+    eFresh :: IORef Word64,
+    eInputs :: IORef [(V, InputTy)],
+    eTop :: B,
+    -- | the scalars worked out, in the program's block: once each
+    eScalars :: IORef (IM.IntMap Opt)
+  }
+
+newB :: IO B
+newB = B <$> newIORef [] <*> newIORef []
+
+emit :: B -> Stmt V Block -> [V] -> IO ()
+emit b s vs = modifyIORef' (bStmts b) ((s, vs) :)
+
+closeB :: B -> Close V -> [V] -> IO ()
+closeB b c vs = modifyIORef' (bCloses b) (++ [(c, vs)])
+
+-- | A loop's body, and the variables its closes give.
+finish :: B -> IO (Block, [V])
+finish b = do
+  ss <- reverse <$> readIORef (bStmts b)
+  cs <- readIORef (bCloses b)
+  pure (foldr (\(s, vs) r -> Then' s vs r) (End' (Finish (map fst cs))) ss, concatMap snd cs)
+
+fresh :: Env -> IO V
+fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
+
+letB :: Env -> B -> Ty -> Exp V -> IO (Atom V)
+letB env b t e = do
+  v <- fresh env
+  Var v <$ emit b (Let t e) [v]
+
+bug :: String -> IO a
+bug what = error ("Loop.IR.Producer: " ++ what)
+
+andB, orB :: Env -> B -> Atom V -> Atom V -> IO (Atom V)
+andB env b x y = case (x, y) of
+  (LitB False, _) -> pure x
+  (_, LitB False) -> pure y
+  (LitB True, _) -> pure y
+  (_, LitB True) -> pure x
+  _ | x == y -> pure x
+  _ -> letB env b TBool (And x y)
+orB env b x y = case (x, y) of
+  (LitB True, _) -> pure x
+  (_, LitB True) -> pure y
+  (LitB False, _) -> pure y
+  (_, LitB False) -> pure x
+  _ | x == y -> pure x
+  _ -> letB env b TBool (Or x y)
+
+notB :: Env -> B -> Atom V -> IO (Atom V)
+notB env b = \case
+  LitB v -> pure (LitB (not v))
+  x -> letB env b TBool (Not x)
+
+-- | One of two values of a type, by a Boolean.
+sel :: Env -> B -> Ty -> Atom V -> Atom V -> Atom V -> IO (Atom V)
+sel env b t c x y
+  | x == y = pure x
+  | otherwise = case (c, t) of
+      (LitB True, _) -> pure x
+      (LitB False, _) -> pure y
+      (_, TWord) -> letB env b TWord (Select c x y)
+      (_, TBool) -> do
+        l <- andB env b c x
+        r <- notB env b c >>= \n -> andB env b n y
+        orB env b l r
+
+addW, minW, dropW :: Env -> B -> Atom V -> Atom V -> IO (Atom V)
+addW env b x y = case (x, y) of
+  (Lit 0, _) -> pure y
+  (_, Lit 0) -> pure x
+  _ -> letB env b TWord (Add x y)
+minW env b x y
+  | x == y = pure x
+  | x == Lit endless = pure y
+  | y == Lit endless = pure x
+  | otherwise = letB env b TBool (Lt x y) >>= \lt -> letB env b TWord (Select lt x y)
+-- (the first less the second, or 0)
+dropW env b x y
+  | y == Lit 0 = pure x
+  | x == Lit endless = pure x
+  | otherwise = do
+      d <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
+      letB env b TWord (Apply d [x, y])
+
+ltW :: Env -> B -> Atom V -> Atom V -> IO (Atom V)
+ltW env b x y
+  | y == Lit endless = pure (LitB True)
+  | otherwise = letB env b TBool (Lt x y)
+
+-- * Slots and producers
+
+-- | A value: its words, laid out as its shape says.
+data Val' = Val' {vWords :: [Atom V], vShape :: VShape}
+
+-- | What a slot holds: a value, or (a slot of a level above the deepest)
+-- the producer of the slots under it.
+data Elem = EVal Val' | EProd Producer
+
+-- | A slot: whether it holds anything (a gap doesn't), and what.
+data Opt = Opt {oPresent :: Atom V, oElem :: Elem}
+
+-- | How two loops are combined: as far as the shorter of two segments, or
+-- the longer.
+data How = Shorter | Longer
+  deriving (Eq)
+
+-- | How a run's slots are asked for: every slot of the run, in the run's
+-- loop (the index is the loop's); or the run's first slot alone, in the
+-- block the producer is stepped in (a producer of rows, stepped a row at a
+-- time). What keeps something from slot to slot does it either way.
+data Mode = Batch | Single
+  deriving (Eq)
+
+-- | A producer that is one run and keeps nothing: its length, and a slot
+-- by its number. The first atom: whether the slot is one of the run at all
+-- (a slot past the end of the shorter of two loops isn't, and reads
+-- nothing).
+data Whole = Whole {wLen :: Atom V, wBody :: Atom V -> B -> Atom V -> IO Opt}
+
+-- | The next run of a producer: whether there is one (false: it has
+-- ended, for good); how many slots it has at most; a slot of it, by its
+-- number in the run; and the state after so many of its slots have been
+-- run (which may be fewer than it has: a producer combined with a shorter
+-- run of another). The last: whether the run can end before its length (a
+-- cut), which only running it finds.
+data Run = Run
+  { sAlive :: Atom V,
+    sLen :: Atom V,
+    sBody :: Mode -> Atom V -> B -> Atom V -> IO Opt,
+    sAfter :: Atom V -> IO [Atom V],
+    sStops :: Bool,
+    -- | whether the producer is known, so far, to have no last slot. (Of
+    -- rows joined, only running finds it: with a row that has none, they
+    -- have none; with no such row, they are as long as their rows. It
+    -- goes from false to true, never back.)
+    sOpen :: Atom V
+  }
+
+-- | One level's slots: the reference's @Seg@. Whether it has a last slot
+-- (@sizeIfBounded@); the variables it carries from run to run, with what
+-- they start as (atoms of the block the producer is in); its next run,
+-- given the block it is stepped in and the variables' values there.
+data Producer = Producer
+  { pSized :: Bool,
+    pInit :: [(Ty, Atom V)],
+    pNext :: B -> [Atom V] -> IO Run,
+    pWhole :: Maybe Whole
+  }
+
+nat :: VShape
+nat = VWord (Just WNat)
+
+natOpt :: Atom V -> Atom V -> Opt
+natOpt gate i = Opt gate (EVal (Val' [i] nat))
+
+-- | The numbers below a length.
+rangeP :: Env -> Atom V -> Producer
+rangeP env n = Producer True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i))))
+  where
+    next b st = case st of
+      [pos] -> do
+        alive <- ltW env b pos n
+        left <- dropW env b n pos
+        pure
+          Run
+            { sAlive = alive,
+              sLen = left,
+              sBody = \_ gate rb i -> natOpt gate <$> addW env rb pos i,
+              sAfter = \ran -> (: []) <$> addW env b pos ran,
+              sStops = False,
+              sOpen = LitB (n == Lit endless)
+            }
+      _ -> bug "a range's state"
+
+-- | The numbers from 0 on: no last slot.
+natsP :: Env -> Producer
+natsP env = (rangeP env (Lit endless)) {pSized = False}
+
+pmap :: (B -> Opt -> IO Opt) -> Producer -> Producer
+pmap f p =
+  p
+    { pNext = \b st -> (\s -> s {sBody = \m gate rb i -> sBody s m gate rb i >>= f rb}) <$> pNext p b st,
+      pWhole = (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= f rb}) <$> pWhole p
+    }
+
+-- | A producer under a slot that may be a gap: no slots where it is.
+gateP :: Env -> B -> Atom V -> Producer -> IO Producer
+gateP env b open p
+  | open == LitB True = pure p
+  | otherwise = do
+      whole <- forM (pWhole p) \w -> (\n -> w {wLen = n}) <$> sel env b TWord open (wLen w) (Lit 0)
+      pure p {pNext = \sb st -> pNext p sb st >>= \s -> (\a -> s {sAlive = a}) <$> andB env sb (sAlive s) open, pWhole = whole}
+
+-- | A slot of a producer, worked out where nothing is kept: what it holds
+-- is of use only for its shape.
+probe :: Env -> Producer -> IO Opt
+probe _ p = do
+  scratch <- newB
+  s <- pNext p scratch (map snd (pInit p))
+  sBody s Single (LitB True) scratch (Lit 0)
+
+-- | Two producers, slot by slot: as far as the shorter, or the longer.
+-- The function is given each side's slot, a gap where that side has none.
+zipP :: Env -> B -> How -> (B -> Opt -> Opt -> IO Opt) -> Producer -> Producer -> IO Producer
+zipP env b how f pa pb = do
+  whole <- case (pWhole pa, pWhole pb) of
+    (Just wa, Just wb) -> do
+      len <- case how of
+        Longer
+          | wLen wa == Lit endless || wLen wb == Lit endless -> pure (Lit endless)
+          | wLen wa == wLen wb -> pure (wLen wa)
+          | otherwise -> letB env b TBool (Lt (wLen wa) (wLen wb)) >>= \lt -> letB env b TWord (Select lt (wLen wb) (wLen wa))
+        Shorter -> minW env b (wLen wa) (wLen wb)
+      let side w gate rb i
+            | how == Longer && wLen w /= len = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
+            | otherwise = wBody w gate rb i
+      pure (Just (Whole len (\gate rb i -> do oa <- side wa gate rb i; ob <- side wb gate rb i; f rb oa ob)))
+    _ -> pure Nothing
+  let na = length (pInit pa)
+      next sb st = do
+        let (stA, stB) = splitAt na st
+        a <- pNext pa sb stA
+        c <- pNext pb sb stB
+        alive <- case how of
+          Longer -> orB env sb (sAlive a) (sAlive c)
+          -- (As far as the shorter. Of two with a last slot it ends where
+          -- either does, and so of two with none. Of one with and one
+          -- without, it is as long as the one with: the other's slots are
+          -- gaps once it has ended.)
+          Shorter -> do
+            endA <- notB env sb (sAlive a)
+            endC <- notB env sb (sAlive c)
+            closedA <- notB env sb (sOpen a) >>= andB env sb endA
+            closedC <- notB env sb (sOpen c) >>= andB env sb endC
+            both <- andB env sb (sOpen a) (sOpen c)
+            either' <- orB env sb endA endC
+            bothOpen <- andB env sb both either'
+            bothEnd <- andB env sb endA endC
+            stop <- orB env sb closedA closedC >>= orB env sb bothOpen >>= orB env sb bothEnd
+            notB env sb stop
+        open <- (if how == Longer then orB else andB) env sb (sOpen a) (sOpen c)
+        -- (a side that has ended doesn't bound the run)
+        lenA <- sel env sb TWord (sAlive a) (sLen a) (Lit endless)
+        lenC <- sel env sb TWord (sAlive c) (sLen c) (Lit endless)
+        len <- minW env sb lenA lenC
+        pure
+          Run
+            { sAlive = alive,
+              sLen = len,
+              sBody = \m gate rb i -> do
+                ga <- andB env rb gate (sAlive a)
+                gc <- andB env rb gate (sAlive c)
+                oa <- sBody a m ga rb i
+                oc <- sBody c m gc rb i
+                f rb oa oc,
+              sAfter = \ran -> do
+                xa <- sAfter a ran
+                xc <- sAfter c ran
+                xa' <- forM (zip3 (pInit pa) xa stA) \((t, _), new, old) -> sel env sb t (sAlive a) new old
+                xc' <- forM (zip3 (pInit pb) xc stB) \((t, _), new, old) -> sel env sb t (sAlive c) new old
+                pure (xa' ++ xc'),
+              sStops = sStops a || sStops c,
+              sOpen = open
+            }
+  pure
+    Producer
+      { pSized = if how == Longer then pSized pa && pSized pb else pSized pa || pSized pb,
+        pInit = pInit pa ++ pInit pb,
+        pNext = next,
+        pWhole = whole
+      }
+
+-- | Rows end to end: the reference's @Seg.join@. Its state: the rows'
+-- producer's, the current row's, and whether it is in a row. A run is
+-- what the current row gives next; where the row has ended (or there is
+-- none: a gap, an empty run of rows), a run of no slots, after which the
+-- rows' producer has gone on by one.
+joinP :: Env -> Producer -> IO Producer
+joinP env p = do
+  first <- probe env p
+  q0 <- case oElem first of
+    EProd q -> pure q
+    EVal _ -> bug "a join of a level of values"
+  let no = length (pInit p)
+      itys = map fst (pInit q0)
+      ni = length itys
+      zero t = if t == TBool then LitB False else Lit 0
+      next sb st = do
+        let (so, rest) = splitAt no st
+            (si, more) = splitAt ni rest
+        (have, opened) <- case more of
+          [h, op] -> pure (h, op)
+          _ -> bug "a join's state"
+        o <- pNext p sb so
+        some <- ltW env sb (Lit 0) (sLen o) >>= andB env sb (sAlive o)
+        row <- sBody o Single some sb (Lit 0)
+        q <- case oElem row of
+          EProd q -> pure q
+          EVal _ -> bug "a join of a level of values"
+        -- (in a row: where it had got to; else the row's start)
+        cur <- forM (zip3 itys si (pInit q)) \(t, kept, (_, start)) -> sel env sb t have kept start
+        i <- pNext q sb cur
+        inRow <- andB env sb some (oPresent row) >>= andB env sb (sAlive i)
+        len <- sel env sb TWord inRow (sLen i) (Lit 0)
+        -- (it has no last slot once a row has none, or the rows haven't)
+        openNow <- andB env sb inRow (sOpen i) >>= orB env sb opened >>= orB env sb (sOpen o)
+        pure
+          Run
+            { sAlive = sAlive o,
+              sLen = len,
+              sBody = \m gate rb ix -> andB env rb gate inRow >>= \g -> sBody i m g rb ix,
+              sAfter = \ran -> do
+                inext <- sAfter i ran
+                -- (the row is done: the rows go on by one, or past a run
+                -- of none)
+                one <- sel env sb TWord some (Lit 1) (Lit 0)
+                onext <- sAfter o one
+                so' <- forM (zip3 (pInit p) onext so) \((t, _), new, old) -> sel env sb t inRow old new
+                si' <- forM (zip3 itys inext cur) \(t, new, old) -> sel env sb t inRow new old
+                pure (so' ++ si' ++ [inRow, openNow]),
+              sStops = sStops i,
+              sOpen = openNow
+            }
+  pure
+    Producer
+      { -- (what a takeThrough of it does: of rows with no last slot, it
+        -- ends them)
+        pSized = pSized p && pSized q0,
+        pInit = pInit p ++ [(t, zero t) | t <- itys] ++ [(TBool, LitB False), (TBool, LitB False)],
+        pNext = next,
+        pWhole = Nothing
+      }
+
+-- | Up to the first slot that passes, and that one: @takeThrough@. A
+-- producer with a last slot keeps its length, the slots after the cut
+-- gaps; one with none ends there.
+cutP :: Env -> (B -> Opt -> IO (Atom V)) -> Producer -> Producer
+cutP env passes p
+  | pSized p =
+      Producer
+        { pSized = True,
+          pInit = pInit p ++ [(TBool, LitB False)],
+          pWhole =
+            pWhole p <&&> \w ->
+              w
+                { wBody = \gate rb i -> do
+                    o <- wBody w gate rb i
+                    u <- untilB rb =<< passes rb o
+                    (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) u
+                },
+          pNext = \sb st -> do
+            let (st0, cut) = (init st, last st)
+            s <- pNext p sb st0
+            hit <- newIORef (HitBool (LitB False))
+            pure
+              s
+                { sBody = \m gate rb i -> do
+                    o <- sBody s m gate rb i
+                    passed <- passes rb o
+                    before <- notB env rb cut
+                    case m of
+                      Batch -> do
+                        u <- untilB rb passed
+                        writeIORef hit . HitCount =<< anyOf rb passed
+                        (\pr -> o {oPresent = pr}) <$> (andB env rb (oPresent o) u >>= andB env rb before)
+                      Single -> do
+                        writeIORef hit (HitBool passed)
+                        (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) before,
+                  sAfter = \ran -> do
+                    st' <- sAfter s ran
+                    h <- readIORef hit >>= hitIn sb
+                    (\c -> st' ++ [c]) <$> orB env sb cut h
+                }
+        }
+  | otherwise =
+      Producer
+        { pSized = False,
+          pInit = pInit p ++ [(TBool, LitB False)],
+          pWhole = Nothing,
+          pNext = \sb st -> do
+            let (st0, ended) = (init st, last st)
+            s <- pNext p sb st0
+            hit <- newIORef (HitBool (LitB False))
+            alive <- notB env sb ended >>= andB env sb (sAlive s)
+            pure
+              s
+                { sAlive = alive,
+                  sBody = \m gate rb i -> do
+                    o <- sBody s m gate rb i
+                    passed <- passes rb o
+                    case m of
+                      Batch -> do
+                        u <- untilB rb passed
+                        -- (the run ends with the slot that passes)
+                        emit rb (Leave u passed 0) []
+                        writeIORef hit . HitCount =<< anyOf rb passed
+                      Single -> writeIORef hit (HitBool passed)
+                    pure o,
+                  sAfter = \ran -> do
+                    st' <- sAfter s ran
+                    h <- readIORef hit >>= hitIn sb
+                    (\e -> st' ++ [e]) <$> orB env sb ended h,
+                  sStops = True
+                }
+        }
+  where
+    m <&&> g = fmap g m
+    untilB rb passed = do
+      u <- fresh env
+      Var u <$ emit rb (Until passed) [u]
+    -- whether a Boolean is true at a slot of the run: a count of them,
+    -- which the run's loop gives when it is done
+    anyOf rb passed = do
+      w <- letB env rb TWord (ToWord passed)
+      add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+      v <- fresh env
+      Var v <$ closeB rb (Fold (Total [add] [Lit 0] [w] (LitB True) [] 0 (Just (LitB True)) Nothing)) [v]
+    hitIn sb = \case
+      HitBool a -> pure a
+      HitCount a -> letB env sb TBool (Eq a (Lit 0)) >>= notB env sb
+
+-- | Whether a run had a slot that passed: a count of them (what the run's
+-- loop gives), or, of a slot worked out alone, the Boolean.
+data Hit = HitCount (Atom V) | HitBool (Atom V)
+
+-- | Each slot's number in the segment: @Loop.index@.
+indexP :: Env -> Producer -> Producer
+indexP env p =
+  Producer
+    { pSized = pSized p,
+      pInit = pInit p ++ [(TWord, Lit 0)],
+      pWhole = (\w -> w {wBody = \gate rb i -> (\_ -> natOpt gate i) <$> wBody w gate rb i}) <$> pWhole p,
+      pNext = \sb st -> do
+        let (st0, pos) = (init st, last st)
+        s <- pNext p sb st0
+        pure
+          s
+            { sBody = \m gate rb i -> do
+                _ <- sBody s m gate rb i
+                natOpt gate <$> addW env rb pos i,
+              sAfter = \ran -> do
+                st' <- sAfter s ran
+                (\n -> st' ++ [n]) <$> addW env sb pos ran
+            }
+    }
+
+-- | A running value, left to right, skipping gaps: @scanLeft@ (and a
+-- @scan@ by a function whose order can't be seen). What it needs of the
+-- function: its plans, the starting value's words, the numbers it
+-- captured, and the result's shape.
+scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Producer -> Producer
+scanLeftP env (lams, zs, caps, zv) gaps p =
+  Producer
+    { pSized = pSized p,
+      pInit = pInit p ++ [(TWord, z) | z <- zs],
+      pWhole =
+        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch rb zs o}) <$> pWhole p,
+      pNext = \sb st -> do
+        let (st0, acc) = splitAt (length (pInit p)) st
+        s <- pNext p sb st0
+        after <- newIORef acc
+        pure
+          s
+            { sBody = \m gate rb i -> do
+                o <- sBody s m gate rb i
+                case m of
+                  Batch -> do
+                    (o', final) <- batch rb acc o
+                    o' <$ writeIORef after final
+                  Single -> do
+                    (xs, there) <- filled rb o
+                    new <- forM lams \lam -> case lamPassthrough lam of
+                      Just j | j < length (acc ++ xs) -> pure ((acc ++ xs) !! j)
+                      _ -> letB env rb TWord (Apply lam (caps ++ acc ++ xs))
+                    kept <- forM (zip new acc) \(n, a) -> sel env rb TWord there n a
+                    writeIORef after kept
+                    pure (shown o kept),
+              sAfter = \ran -> do
+                st' <- sAfter s ran
+                (st' ++) <$> readIORef after
+            }
+    }
+  where
+    wordsOf o = case oElem o of
+      EVal v -> pure (vWords v)
+      EProd _ -> bug "a running value of a level of producers"
+    shown o ws = Opt (oPresent o) (EVal (Val' ws zv))
+    -- (to a scan, a gap is the starting value; a scanLeft passes over it)
+    filled rb o = do
+      xs <- wordsOf o
+      if gaps
+        then (,LitB True) <$> forM (zip xs zs) (\(x, z) -> sel env rb TWord (oPresent o) x z)
+        else pure (xs, oPresent o)
+    -- the run's slots, from a starting value: each slot's, and the last
+    batch rb from o = do
+      (xs, there) <- filled rb o
+      let t = Total lams from xs there caps 0 Nothing Nothing
+      vs <- mapM (const (fresh env)) lams
+      emit rb (ScanLeft t) vs
+      fs <- mapM (const (fresh env)) lams
+      closeB rb (Fold t) fs
+      pure (shown o (map Var vs), map Var fs)
+
+-- * Running a producer
+
+-- | What takes a producer's slots: the words it keeps from run to run,
+-- with what they start as; and what it does with a slot, in the run's
+-- loop, given those words. That gives what gives the words after the run
+-- (asked for once the run's loop is made: what its closes give is there
+-- then).
+data Consumer = Consumer {cInit :: [Atom V], cBody :: B -> [Atom V] -> Opt -> IO (IO [Atom V])}
+
+-- | The loop of a producer under a slot (which may be a gap), in the
+-- slot's block: the consumer's words after it. A producer that is one run
+-- is one loop; any other is a loop of its runs, a run to a slot, with the
+-- run's loop in it.
+runP :: Env -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
+runP env b open p c = case pWhole p of
+  Just w -> do
+    rb <- newB
+    i <- letB env rb TWord Index
+    o <- wBody w (LitB True) rb i
+    after <- cBody c rb (cInit c) o
+    (blk, vs) <- finish rb
+    emit b (Nested (wLen w) open blk) vs
+    st <- after
+    forM (zip st (cInit c)) \(new, old) -> sel env b TWord open new old
+  Nothing -> do
+    sb <- newB
+    let tys = map fst (pInit p) ++ map (const TWord) (cInit c)
+        np = length (pInit p)
+    vars <- mapM (const (fresh env)) tys
+    emit sb (Carried 0 (pInit p ++ [(TWord, a) | a <- cInit c])) vars
+    let (stP, stC) = splitAt np (map Var vars)
+    s <- pNext p sb stP
+    ending <- notB env sb (sAlive s)
+    u <- fresh env
+    emit sb (Until ending) [u]
+    emit sb (Leave (Var u) ending 0) []
+    rb <- newB
+    i <- letB env rb TWord Index
+    o <- sBody s Batch (LitB True) rb i
+    after <- cBody c rb stC o
+    ran <-
+      if sStops s
+        then do
+          add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+          v <- fresh env
+          Var v <$ closeB rb (Fold (Total [add] [Lit 0] [Lit 1] (LitB True) [] 0 (Just (LitB True)) Nothing)) [v]
+        else pure (sLen s)
+    (blk, vs) <- finish rb
+    len <- sel env sb TWord (sAlive s) (sLen s) (Lit 0)
+    emit sb (Nested len (sAlive s) blk) vs
+    pNew <- sAfter s ran
+    cNew <- after
+    pNew' <- forM (zip3 (pInit p) pNew stP) \((t, _), new, old) -> sel env sb t (sAlive s) new old
+    cNew' <- forM (zip cNew stC) \(new, old) -> sel env sb TWord (sAlive s) new old
+    emit sb (Next (zip (map Var vars) (pNew' ++ cNew'))) []
+    -- (what the consumer has at the last run: the loop's own total)
+    lastOf <- lamArgument 1
+    outs <- forM (zip cNew' (cInit c)) \(new, start) -> do
+      v <- fresh env
+      v <$ closeB sb (Fold (Total [lastOf] [start] [new] (LitB True) [] 0 Nothing Nothing)) [v]
+    (blk', vs') <- finish sb
+    emit b (Nested (Lit endless) open blk') vs'
+    forM (zip outs (cInit c)) \(v, old) -> sel env b TWord open (Var v) old
+
+-- * Loops
+
+-- | A loop: its depth, and its one top slot, given the block it is
+-- wanted in. At depth 0 the slot is a value; below, a producer whose
+-- slots are a level shallower.
+type Loop = (Int, B -> IO Opt)
+
+-- | A function of the slots so many levels down: the reference's
+-- @mapSlots@.
+under :: Int -> (B -> Opt -> IO Opt) -> B -> Opt -> IO Opt
+under 0 f = f
+under k f = \_ o -> case oElem o of
+  EProd p -> pure o {oElem = EProd (pmap (under (k - 1) f) p)}
+  EVal _ -> bug "a level of values above the deepest"
+
+-- | Two loops' slots so many levels down, combined at every level above:
+-- the reference's @zipSlots@ and @alignSlots@.
+zipUnder :: Env -> How -> Int -> (B -> Opt -> Opt -> IO Opt) -> B -> Opt -> Opt -> IO Opt
+zipUnder _ _ 0 f = f
+zipUnder env how k f = \b oa ob -> case (oElem oa, oElem ob) of
+  (EProd pa, EProd pb) -> do
+    (pa', pb', present) <- case how of
+      Longer -> (,,) <$> gateP env b (oPresent oa) pa <*> gateP env b (oPresent ob) pb <*> orB env b (oPresent oa) (oPresent ob)
+      Shorter -> (pa,pb,) <$> andB env b (oPresent oa) (oPresent ob)
+    Opt present . EProd <$> zipP env b how (zipUnder env how (k - 1) f) pa' pb'
+  _ -> bug "two levels of values above the deepest"
+
+key :: Node v -> Int
+key = fromIntegral . nodeId
+
+info :: Env -> Node Val -> IO NodeInfo
+info env nd = maybe (bug "a node the survey didn't see") pure (IM.lookup (key nd) (sNodes (eSurvey env)))
+
+valOf :: Opt -> IO Val'
+valOf o = case oElem o of
+  EVal v -> pure v
+  EProd _ -> bug "a producer where a value is"
+
+prodOf :: Opt -> IO Producer
+prodOf o = case oElem o of
+  EProd p -> pure p
+  EVal _ -> bug "a value where a producer is"
+
+-- | A function of values: an atom for each word of its result. (As
+-- "Unison.Runtime.Loop.IR.Lower"'s.)
+planned :: Env -> Node Val -> Int -> Val -> B -> [Val'] -> IO (Val', Int)
+planned env nd skip f0 b vs = do
+  f <- normal f0
+  (sh, lams) <- maybe refuse pure =<< lambdaTypedR (map vShape vs) f
+  let args = concatMap vWords vs
+  unless (length lams == shapeWidth (eraseV sh)) refuse
+  ni <- info env nd
+  ws <- forM lams \lam -> do
+    let caps = capsOf ni skip lam
+    case lamPassthrough lam of
+      Just j | j < length args -> pure (args !! j)
+      _ | Just c <- niBaked ni, Just _ <- lamConstPart lam -> pure (Lit c)
+      _ | Just (Right c) <- lamConstPart lam -> pure (Lit c)
+      _ | Just (Left i) <- lamConstPart lam, i < length caps -> pure (caps !! i)
+      _
+        | planBits (lamPlan lam) -> letB env b TBool (Apply lam (caps ++ args)) >>= \bit -> letB env b TWord (ToWord bit)
+        | otherwise -> letB env b TWord (Apply lam (caps ++ args))
+  pure (Val' ws sh, capturedCount f)
+
+capsOf :: NodeInfo -> Int -> Lam -> [Atom V]
+capsOf ni skip lam = [Var (pvar (niParams ni + skip + i)) | i <- [0 .. length (lamCaps lam) - 1]]
+
+-- | A test of a value: a Boolean.
+tested :: Env -> Node Val -> Val -> B -> Val' -> IO (Atom V)
+tested env nd f0 b v =
+  (normal f0 >>= lambdaTypedR [vShape v]) >>= \case
+    Just (_, [lam]) -> case lamPassthrough lam of
+      Just j -> letB env b TBool (Truthy (vWords v !! j))
+      Nothing
+        | planBits (lamPlan lam) -> do
+            ni <- info env nd
+            letB env b TBool (Apply lam (capsOf ni 0 lam ++ vWords v))
+        | otherwise -> refuse
+    _ -> refuse
+
+-- | A function that combines an accumulator and an element, and what it
+-- starts from: its plans, the starting value's words, the numbers it
+-- captured, and the accumulator's shape.
+combining :: Env -> Node Val -> Bool -> Val -> Val -> VShape -> IO ([Lam], [Atom V], [Atom V], VShape)
+combining env nd same z f0 xv = do
+  f <- normal f0
+  Acc zsh zs zv <- maybe refuse pure (accOf f same xv z)
+  when (same && eraseV xv /= zsh) refuse
+  (rv, lams0) <- maybe refuse pure =<< lambdaTypedR [zv, if same then zv else xv] f
+  lams <- mapM lamWord lams0
+  unless (eraseV rv == zsh && length lams == length zs) refuse
+  v0 <- maybe refuse pure (valueV z)
+  ni <- info env nd
+  let w0 = shapeWidth (eraseV v0)
+  start <- maybe refuse pure (relayout v0 zv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+  let caps = case lams of
+        lam : _ -> capsOf ni w0 lam
+        [] -> []
+  pure (lams, start, caps, zv)
+
+-- | A node as a loop.
+loopOf :: Env -> Node Val -> IO Loop
+loopOf env nd = case eScalar env nd of
+  Just Nothing -> pure (0, \_ -> pure (Opt (LitB False) (EVal (Val' [Lit 0] (VWord Nothing)))))
+  Just (Just v) -> case valueV v of
+    Just sh -> do
+      at <- niParams <$> info env nd
+      pure (0, \_ -> pure (Opt (LitB True) (EVal (Val' [Var (pvar (at + i)) | i <- [0 .. shapeWidth (eraseV sh) - 1]] sh))))
+    Nothing -> refuse
+  Nothing -> do
+    (d, top) <- node
+    -- (a scalar is worked out once, in the program's block: what is made
+    -- while a loop's body is being made comes before the loop)
+    if d /= 0
+      then pure (d, top)
+      else
+        pure
+          ( 0,
+            \_ ->
+              IM.lookup (key nd) <$> readIORef (eScalars env) >>= \case
+                Just o -> pure o
+                Nothing -> do
+                  o <- top (eTop env)
+                  o <$ modifyIORef' (eScalars env) (IM.insert (key nd) o)
+          )
+  where
+    someC = TT.maskTags TT.someTag
+    -- a function of a node's values, slot by slot
+    slots x f = do
+      (d, top) <- loopOf env x
+      pure (d, \b -> top b >>= under d f b)
+    -- a function of a node's deepest producers
+    segments x f = do
+      (d, top) <- loopOf env x
+      when (d < 1) (bug "a loop of no level")
+      pure (d, \b -> top b >>= under (d - 1) (\b' o -> prodOf o >>= f b' >>= \p -> pure o {oElem = EProd p}) b)
+    zipped how x y f = do
+      (dx, tx) <- loopOf env x
+      (dy, ty) <- loopOf env y
+      when (dx /= dy) (bug "two loops of different depths combined")
+      pure (dx, \b -> do ox <- tx b; oy <- ty b; zipUnder env how dx f b ox oy)
+    -- a segment's total, in its parent's slot
+    total same mk z f x = do
+      (d, top) <- loopOf env x
+      when (d < 1) (bug "a total of a scalar")
+      pure
+        ( d - 1,
+          \b ->
+            top b
+              >>= under
+                (d - 1)
+                ( \b' o -> do
+                    p <- prodOf o
+                    xv <- probe env p >>= valOf
+                    (lams, start, caps, zv) <- combining env nd same z f (vShape xv)
+                    let apply rb as = forM lams \lam -> case lamPassthrough lam of
+                          Just k | k < length as -> pure (as !! k)
+                          _ -> letB env rb TWord (Apply lam (caps ++ as))
+                        whole = isJust (pWhole p)
+                        identities = mapM lamOrderless lams
+                    ws <-
+                      if not same || whole
+                        then
+                          -- a fold, left to right; or a reduce of one loop, which is
+                          -- in reduce's own order
+                          runP env b' (oPresent o) p $ Consumer start \rb st slot -> do
+                            v <- valOf slot
+                            vs <- mapM (const (fresh env)) lams
+                            closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps 0 Nothing Nothing)) vs
+                            pure (pure (map Var vs))
+                        else case identities of
+                          -- A reduce of more than one run, by a function whose order
+                          -- can't be seen: the runs' totals from the function's
+                          -- identity, a gap as the starting value; and the starting
+                          -- value as often as reduce's order has it, once for each
+                          -- of its eight lanes.
+                          Just es -> do
+                            ts <- runP env b' (oPresent o) p $ Consumer (map Lit es) \rb st slot -> do
+                              v <- valOf slot
+                              xs <- forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                              vs <- mapM (const (fresh env)) lams
+                              closeB rb (Fold (Total lams st xs (LitB True) caps 0 Nothing Nothing)) vs
+                              pure (pure (map Var vs))
+                            z2 <- apply b' (start ++ start)
+                            z4 <- apply b' (z2 ++ z2)
+                            z8 <- apply b' (z4 ++ z4)
+                            apply b' (z8 ++ ts)
+                          -- (in reduce's own order across runs: not here)
+                          Nothing -> refuse
+                    pure (Opt (oPresent o) (EVal (Val' ws zv)))
+                )
+                b
+        )
+    node = case nodeOp nd of
+      Scalar _ -> bug "a scalar the run wasn't given"
+      Naturals -> pure (1, \_ -> pure (Opt (LitB True) (EProd (natsP env))))
+      Expand x -> do
+        (d, top) <- loopOf env x
+        pure (d + 1, \b -> top b >>= under d (\_ o -> valOf o >>= \v -> case vWords v of [n] -> pure o {oElem = EProd (rangeP env n)}; _ -> refuse) b)
+      G.Index x -> segments x (\_ p -> pure (indexP env p))
+      Read arr x -> slots x \b o -> do
+        v <- valOf o
+        i <- case vWords v of
+          [w] -> pure w
+          _ -> refuse
+        k <- P.kind arr
+        a <- avar . niArray <$> info env nd
+        n <- letB env b TWord (Size a)
+        ok <- letB env b TBool (Lt i n)
+        emit b (Check (oPresent o) ok) []
+        w <- letB env b TWord (Load a i)
+        pure o {oElem = EVal (Val' [w] (VWord (Just (kindTy k))))}
+      Map f x -> slots x \b o -> valOf o >>= \v -> (\(r, _) -> o {oElem = EVal r}) <$> planned env nd 0 f b [v]
+      Filter f x -> slots x \b o -> do
+        keep <- valOf o >>= tested env nd f b
+        (\p -> o {oPresent = p}) <$> andB env b (oPresent o) keep
+      Somes x -> slots x \b o -> do
+        v <- valOf o
+        case (vShape v, vWords v) of
+          (VSum ty cs, tag : fields)
+            | ty == TT.typeTag TT.someTag,
+              Just [fv] <- lookup someC cs,
+              f0 : _ <- sumLayout cs -> do
+                unless (eraseV f0 == eraseV fv) refuse
+                isSome <- letB env b TBool (Eq tag (Lit someC))
+                p <- andB env b (oPresent o) isSome
+                pure (Opt p (EVal (Val' (take (shapeWidth (eraseV fv)) fields) fv)))
+          _ -> refuse
+      ZipWith f x y -> zipped Shorter x y \b ox oy -> do
+        vx <- valOf ox
+        vy <- valOf oy
+        (r, _) <- planned env nd 0 f b [vx, vy]
+        (\p -> Opt p (EVal r)) <$> andB env b (oPresent ox) (oPresent oy)
+      AlignWith fl fr fb x y -> zipped Longer x y \b ox oy -> do
+        vx <- valOf ox
+        vy <- valOf oy
+        (l, nl) <- planned env nd 0 fl b [vx]
+        (r, nr) <- planned env nd nl fr b [vy]
+        (both, _) <- planned env nd (nl + nr) fb b [vx, vy]
+        unless (eraseV (vShape l) == eraseV (vShape r) && eraseV (vShape l) == eraseV (vShape both)) refuse
+        sh <- maybe refuse pure (joinV (vShape l) (vShape r) >>= joinV (vShape both))
+        ws <- forM (zip3 (vWords l) (vWords r) (vWords both)) \(u, v, w) -> do
+          inner <- sel env b TWord (oPresent oy) w u
+          sel env b TWord (oPresent ox) inner v
+        (\p -> Opt p (EVal (Val' ws sh))) <$> orB env b (oPresent ox) (oPresent oy)
+      TakeThrough f x -> segments x \_ p -> pure (cutP env (\rb o -> do v <- valOf o; t <- tested env nd f rb v; andB env rb (oPresent o) t) p)
+      G.ScanLeft z f x -> segments x \_ p -> do
+        xv <- probe env p >>= valOf
+        parts <- combining env nd False z f (vShape xv)
+        pure (scanLeftP env parts False p)
+      G.Scan z f x -> segments x \_ p -> do
+        xv <- probe env p >>= valOf
+        parts@(lams, _, _, _) <- combining env nd True z f (vShape xv)
+        -- (in scan's own order: not here)
+        unless (all (isJust . lamOrderless) lams) refuse
+        pure (scanLeftP env parts True p)
+      Broadcast p c -> do
+        (dp, tp) <- loopOf env p
+        (dc, tc) <- loopOf env c
+        when (dc /= dp + 1) (bug "a broadcast across more than a level")
+        pure
+          ( dc,
+            \b -> do
+              op <- tp b
+              oc <- tc b
+              zipUnder env Shorter dp (\_ x y -> do q <- prodOf y; let pr = oPresent y in pure (Opt pr (EProd (pmap (\rb o -> (\g -> Opt g (oElem x)) <$> andB env rb (oPresent o) (oPresent x)) q)))) b op oc
+          )
+      -- (the first is a scalar as written; inside a flatMap's function it
+      -- is a loop as deep as the flatMap's, whose slots are spread over
+      -- the levels below them)
+      Spread s t -> do
+        (ds, ts) <- loopOf env s
+        (dt, tt) <- loopOf env t
+        when (dt < ds) (bug "a spread over a shallower loop")
+        let over x b' o = (\g -> Opt g (oElem x)) <$> andB env b' (oPresent o) (oPresent x)
+        pure (dt, \b -> do os <- ts b; ot <- tt b; zipUnder env Shorter ds (\b' x y -> under (dt - ds) (over x) b' y) b os ot)
+      Under c l -> do
+        (dc, tc) <- loopOf env c
+        (dl, tl) <- loopOf env l
+        pure (dc + dl, \b -> tl b >>= under dl (\b' o -> tc b' >>= \x -> (\g -> Opt g (oElem x)) <$> andB env b' (oPresent o) (oPresent x)) b)
+      Flatten x -> do
+        (d, top) <- loopOf env x
+        when (d < 2) (bug "a flatten of fewer than two levels")
+        pure (d - 1, \b -> top b >>= under (d - 2) (\_ o -> prodOf o >>= joinP env >>= \p -> pure o {oElem = EProd p}) b)
+      Parents x -> do
+        (d, top) <- loopOf env x
+        when (d < 1) (bug "the parents of a scalar")
+        pure (d - 1, \b -> top b >>= under (d - 1) (\_ o -> pure o {oElem = EVal (Val' [] (VTuple []))}) b)
+      G.Reduce z f x -> total True Reduce z f x
+      G.Fold z f x -> total False Fold z f x
+      _ -> refuse
+
+kindTy :: Kind -> WTy
+kindTy = \case
+  Floats -> WFloat
+  Ints -> WInt
+  Nats -> WNat
+  Bits -> WBool
+
+-- | The program that computes the given results, or a refusal
+-- ('Unison.Runtime.Loop.IR.Values.Refused') of a graph this doesn't cover.
+lowerProducers :: Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
+lowerProducers sv scalarOf sinks = do
+  topB <- newB
+  env <- Env sv known <$> newIORef 1 <*> newIORef [] <*> pure topB <*> newIORef IM.empty
+  results <- newIORef []
+  let buffer k = do
+        v <- fresh env
+        v <$ modifyIORef' (eInputs env) (++ [(v, InBuffer k)])
+      -- every slot of the deepest level, appended to a buffer
+      appended x one = do
+        (d, top) <- loopOf env x
+        when (d < 1) (bug "a result of the scalar's space")
+        o <- top topB
+        first <- deepest d o
+        when (one && length (vWords first) /= 1) refuse
+        buf <- buffer (length (vWords first))
+        each d topB o \rb slot -> do
+          v <- valOf slot
+          emit rb (Emit (Append buf) (vWords v) (oPresent slot)) []
+        pure (OutAppend buf (vShape first))
+      deepest :: Int -> Opt -> IO Val'
+      deepest 0 o = valOf o
+      deepest d o = prodOf o >>= probe env >>= deepest (d - 1)
+      each :: Int -> B -> Opt -> (B -> Opt -> IO ()) -> IO ()
+      each 0 b o k = k b o
+      each d b o k = do
+        p <- prodOf o
+        _ <- runP env b (oPresent o) p (Consumer [] \rb _ slot -> each (d - 1) rb slot k >> pure (pure []))
+        pure ()
+  outs' <- forM sinks \sk -> case nodeOp sk of
+    Collect _ x -> appended x True
+    CollectBoxed x -> appended x False
+    Write {} -> refuse
+    Scatter {} -> refuse
+    _ -> do
+      (d, top) <- loopOf env sk
+      when (d /= 0) (bug "a result that isn't a scalar")
+      o <- top topB
+      v <- valOf o
+      at <- length <$> readIORef results
+      present <- case oPresent o of
+        LitB p -> pure (Lit (if p then 1 else 0))
+        p -> letB env topB TWord (ToWord p)
+      modifyIORef' results (++ vWords v ++ [present])
+      pure (OutValue (vShape v) at (length (vWords v)))
+  rs <- readIORef results
+  ss <- reverse <$> readIORef (bStmts topB)
+  let blk = foldr (\(s, vs) r -> Then' s vs r) (End' (Results rs)) ss
+  bufs <- readIORef (eInputs env)
+  kinds <- mapM (\a -> InArray <$> P.kind a <*> P.width a) (sArrays sv)
+  let ps = map pvar [0 .. nParams sv - 1]
+      as = map avar [0 .. length kinds - 1]
+      ins = [(p, InWord) | p <- ps] ++ zip as kinds ++ bufs
+  pure (Lowered (Program ins blk) ps as outs' [])
+  where
+    -- (the sinks themselves are what is being computed)
+    known nd
+      | any ((== key nd) . key) sinks = Nothing
+      | otherwise = scalarOf nd

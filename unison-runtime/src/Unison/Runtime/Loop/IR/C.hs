@@ -787,7 +787,7 @@ block enc num outer outerTys blk = do
       imports
         | num == 0 = []
         | otherwise = concat [[fromIntegral (Map.findWithDefault 0 v outer), fromIntegral s] | (v, s) <- zip imported [0 :: Int ..]]
-  when (num /= 0 && any (\v -> Map.notMember v outer) imported) (error "Loop.IR.C: a variable of no enclosing block")
+  when (num /= 0 && any (\v -> Map.notMember v outer) imported) (error ("Loop.IR.C: a variable of no enclosing block: " ++ show [v | v <- imported, Map.notMember v outer]))
   fl0 <- readIORef flags
   eras <- Map.findWithDefault 0 num <$> readIORef (eEras enc)
   -- (the flags' second byte: how many enclosing loops' segments the block
