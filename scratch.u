@@ -1,0 +1,109 @@
+use unison_base_7_8_3.data List
+-- Minimal syntax.html stub.
+--
+-- The @html parser lowers a fragment to ordinary term applications of these
+-- names: syntax.htmlFragment, syntax.htmlElement, syntax.htmlText,
+-- syntax.htmlComment, syntax.htmlEmbed, syntax.htmlAttribute,
+-- syntax.htmlAttributeText, and syntax.htmlAttributeEmbed. These names must
+-- resolve in the codebase for @html literals to typecheck.
+type Html.Node
+  = Element Text [Html.Attribute] [Html.Node]
+  | Text Text
+  | Comment Text
+  | Embed Doc.Term
+
+type Html.Fragment =
+  Fragment [Html.Node]
+
+type Html.Attribute =
+  Attribute Text [Html.AttributePart]
+
+type Html.AttributePart
+  = AttributeText Text
+  | AttributeEmbed Doc.Term
+
+Html.Attribute.render : Html.Attribute -> Text
+Html.Attribute.render = cases
+  Attribute name parts -> 
+    unison_base_7_8_3.data.List.map cases
+        AttributeText t -> name ++ "=" ++ "\"" ++ t ++ "\""
+        AttributeEmbed _ -> todo "render inlined unison in HTML attributes"
+      >> unison_base_7_8_3.Text.join " "
+      <| parts
+
+Html.Fragment.render : Html.Fragment -> Text
+Html.Fragment.render = cases Fragment nodes -> unison_base_7_8_3.data.List.map render nodes |> unwords
+
+Html.Node.render : Html.Node -> Text
+Html.Node.render = 
+  use Text ++
+  cases
+    Html.Node.Text t -> t
+    Html.Node.Comment t -> t
+    Embed _ -> todo "render inlined unison in HTML nodes"
+    Element name attrs children -> 
+     open =
+       "<" 
+        ++ name 
+        ++ " " 
+        ++ (attrs |> unison_base_7_8_3.data.List.map Attribute.render |> unison_base_7_8_3.Text.join " ") 
+        ++ ">" 
+     close = 
+       "<"
+        ++ name
+        ++ "/>"
+     open ++ (unison_base_7_8_3.data.List.map render children |> unwords) ++ close
+
+syntax.htmlFragment : [Html.Node] -> Html.Fragment
+syntax.htmlFragment = Fragment
+
+syntax.htmlElement : Text -> [Html.Attribute] -> [Html.Node] -> Html.Node
+syntax.htmlElement = Element
+
+syntax.htmlText : Text -> Html.Node
+syntax.htmlText = Text
+
+syntax.htmlComment : Text -> Html.Node
+syntax.htmlComment = Comment
+
+syntax.htmlEmbed : Doc.Term -> Html.Node
+syntax.htmlEmbed = Embed
+
+syntax.htmlAttribute : Text -> [Html.AttributePart] -> Html.Attribute
+syntax.htmlAttribute = Attribute
+
+syntax.htmlAttributeText : Text -> Html.AttributePart
+syntax.htmlAttributeText = AttributeText
+
+syntax.htmlAttributeEmbed : Doc.Term -> Html.AttributePart
+syntax.htmlAttributeEmbed = AttributeEmbed
+
+logic : '{Route} ()
+logic =
+  use Parser /
+  use Text ++
+  hi = do
+    name = route GET (s "hello" / Parser.text)
+    ok.html <| Fragment.render @html
+      <html>
+        <body>
+          an html fragment
+        </body>
+      </html>
+  bye = do
+    name = route GET (s "goodbye" / Parser.text)
+    ok.text ("😢 goodbye " ++ name)
+  hiJson = do
+    name = route GET (s "someJson" / Parser.text)
+    ok.json (Json.array [Json.text "🤖 hello", Json.text name])
+  noPathVariables = do
+    noCapture GET (s "segmentOne" / s "segmentTwo")
+    ok.text "🔢 "
+  hi <|> bye <|> hiJson <|> noPathVariables
+
+deployLocal : '{IO, Exception} ()
+deployLocal = do
+  stop = serveSimple logic 8081
+  printLine "Server running on port 8081. Press <enter> to stop."
+  _ = readLine()
+  stop()

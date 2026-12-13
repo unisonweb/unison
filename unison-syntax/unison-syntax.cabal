@@ -29,6 +29,8 @@ library
       Unison.Syntax.Parser
       Unison.Syntax.Parser.Doc
       Unison.Syntax.Parser.Doc.Data
+      Unison.Syntax.Parser.Html
+      Unison.Syntax.Parser.Html.Data
       Unison.Syntax.Pattern
       Unison.Syntax.ReservedWords
       Unison.Syntax.ShortHash
@@ -93,6 +95,7 @@ test-suite syntax-tests
   main-is: Main.hs
   other-modules:
       Unison.Test.Doc
+      Unison.Test.Html
       Unison.Test.Unison
   hs-source-dirs:
       test

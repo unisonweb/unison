@@ -20,6 +20,7 @@ module Unison.Syntax.Parser
     closeBlock,
     optionalCloseBlock,
     doc,
+    html,
     failCommitted,
     failureIf,
     hqInfixId,
@@ -104,6 +105,7 @@ import Unison.Syntax.Lexer.Unison qualified as L
 import Unison.Syntax.Name qualified as Name (toVar, unsafeParseVar)
 import Unison.Syntax.Parser.Doc qualified as Doc
 import Unison.Syntax.Parser.Doc.Data qualified as Doc
+import Unison.Syntax.Parser.Html.Data qualified as Html
 import Unison.Syntax.Var qualified as Var
 import Unison.Term (MatchCase (..))
 import Unison.UnisonFile.Error qualified as UF
@@ -534,6 +536,13 @@ doc ::
   P v m (L.Token (Doc.UntitledSection (Doc.Tree (L.Token (ReferenceType, HQ'.HashQualified Name)) [L.Token L.Lexeme])))
 doc = queryToken \case
   L.Doc d -> pure d
+  _ -> Nothing
+
+html ::
+  (Ord v) =>
+  P v m (L.Token (Html.Fragment [L.Token L.Lexeme]))
+html = queryToken \case
+  L.Html fragment -> pure fragment
   _ -> Nothing
 
 -- | Parses a tuple of 'a's, or a single parenthesized 'a'

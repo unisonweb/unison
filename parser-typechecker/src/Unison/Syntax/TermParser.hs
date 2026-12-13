@@ -5,6 +5,7 @@ module Unison.Syntax.TermParser
   ( binding,
     blockTerm,
     doc2Block,
+    htmlBlock,
     imports,
     lam,
     substImports,
@@ -57,6 +58,7 @@ import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser hiding (seq)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Parser.Doc.Data qualified as Doc
+import Unison.Syntax.Parser.Html.Data qualified as Html
 import Unison.Syntax.Pattern qualified as Syntax.Pattern
 import Unison.Syntax.Precedence (operatorPrecedence)
 import Unison.Syntax.TypeParser qualified as TypeParser
@@ -99,7 +101,7 @@ term3 = do
     Just y -> Term.ann (mkAnn t y) t y
 
 keywordBlock :: (Monad m, Var v) => TermP v m
-keywordBlock = letBlock <|> handle <|> ifthen <|> match <|> lamCase <|> rewriteBlock
+keywordBlock = letBlock <|> htmlBlock <|> handle <|> ifthen <|> match <|> lamCase <|> rewriteBlock
 
 rewriteBlock :: (Monad m, Var v) => TermP v m
 rewriteBlock = do
@@ -830,15 +832,75 @@ termLeafNoProjection =
       link,
       recordLiteral,
       recordSection,
+      doc2Block <&> \(spanAnn, trm) -> trm {ABT.annotation = ABT.annotation trm <> spanAnn},
       recordTargetField,
       tupleOrParenthesizedTerm,
       keywordBlock,
       list term,
       delayQuote,
       (snd <$> delayBlock),
-      bang,
-      doc2Block <&> \(spanAnn, trm) -> trm {ABT.annotation = ABT.annotation trm <> spanAnn}
+      bang
     ]
+
+-- | Syntax for HTML fragments introduced by @html. The lexer emits an
+-- `@html` block opener, a token carrying the parsed fragment, and a closer;
+-- holes have been lexed as Unison token streams but not yet parsed.
+--
+-- This mirrors how `@rewrite` is handled: the lexer gives the marker lexical
+-- precedence, and the term parser recognizes the dedicated block without
+-- falling through to `@` record-projection syntax.
+--
+-- This is lowered to ordinary `syntax.html*` term applications, just like
+-- `doc2Block` lowers to `syntax.doc*`. Therefore `@html` literals have the
+-- same hashes as the equivalent hand-written `syntax.html*` terms, and their
+-- meaning can be changed by overriding those names in a namespace.
+htmlBlock :: forall m v. (Monad m, Var v) => P v m (Term v Ann)
+htmlBlock = do
+  open <- openBlockWith "@html"
+  L.Token (Html.Fragment fragmentNodes) _startHtml _endHtml <- html
+  close <- closeBlock
+  let htmlAnn = ann open <> ann close
+  htmlFragment htmlAnn <$> traverse (htmlNode htmlAnn) fragmentNodes
+  where
+    gann :: (Annotated a) => a -> Ann
+    gann = Ann.GeneratedFrom . ann
+
+    addDelay :: Term v Ann -> Term v Ann
+    addDelay tm = Term.delay (ann tm) tm
+
+    f :: (Annotated a) => a -> String -> Term v Ann
+    f a = Term.var (gann a) . Var.nameds . ("syntax.html" <>)
+
+    htmlFragment :: Ann -> [Term v Ann] -> Term v Ann
+    htmlFragment ann nodes =
+      Term.app ann (f ann "Fragment") $ Term.list (gann nodes) nodes
+
+    htmlNode :: Ann -> Html.Node [L.Token L.Lexeme] -> TermP v m
+    htmlNode d = \case
+      Html.Element name attrs children -> do
+        attrs' <- traverse (htmlAttribute d) attrs
+        children' <- traverse (htmlNode d) children
+        pure $ Term.apps' (f d "Element") [Term.text d $ Text.pack name, Term.list (gann attrs') attrs', Term.list (gann children') children']
+      Html.Text txt -> pure $ Term.app (gann d) (f d "Text") . Term.text d $ Text.pack txt
+      Html.Comment txt -> pure $ Term.app (gann d) (f d "Comment") . Term.text d $ Text.pack txt
+      Html.Embed code -> do
+        trm <- subParse term code
+        pure $ Term.app (gann d) (f d "Embed") (addDelay trm)
+
+    htmlAttribute :: Ann -> Html.Attribute [L.Token L.Lexeme] -> TermP v m
+    htmlAttribute d (Html.Attribute name values) = do
+      values' <- traverse (htmlAttributePart d) values
+      pure $ Term.apps' (f d "Attribute")
+        [ Term.text d $ Text.pack name,
+          Term.list (gann values') values'
+        ]
+
+    htmlAttributePart :: Ann -> Html.AttributePart [L.Token L.Lexeme] -> TermP v m
+    htmlAttributePart d = \case
+      Html.AttributeText txt -> pure $ Term.app (gann d) (f d "AttributeText") . Term.text d $ Text.pack txt
+      Html.AttributeEmbed code -> do
+        trm <- subParse term code
+        pure $ Term.app (gann d) (f d "AttributeEmbed") (addDelay trm)
 
 -- | Gives a parser an explicit stream to parse, so that it consumes nothing from the original stream when it runs.
 --
