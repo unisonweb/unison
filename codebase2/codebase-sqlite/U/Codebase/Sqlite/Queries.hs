@@ -142,6 +142,7 @@ module U.Codebase.Sqlite.Queries
     loadProjectBranchHead,
     expectProjectBranchHead,
     expectProjectBranchHeadHash,
+    projectBranchHeadsFingerprint,
     setMostRecentBranch,
     loadMostRecentBranch,
     loadProjectBranchParent,
@@ -217,6 +218,7 @@ module U.Codebase.Sqlite.Queries
     appendProjectBranchReflog,
     getProjectReflog,
     getProjectBranchReflog,
+    reflogSinceReset,
     getGlobalReflog,
 
     -- * garbage collection
@@ -474,7 +476,7 @@ type TextPathSegments = [Text]
 -- * main squeeze
 
 currentSchemaVersion :: SchemaVersion
-currentSchemaVersion = 27
+currentSchemaVersion = 28
 
 runCreateSql :: Transaction ()
 runCreateSql =
@@ -2759,6 +2761,7 @@ c2sTypeAlias saveText saveDefn (C.TypeAlias.TypeAliasR params body) = do
       C.Type.Effects es -> pure $ C.Type.Effects es
       C.Type.Forall a -> pure $ C.Type.Forall a
       C.Type.IntroOuter a -> pure $ C.Type.IntroOuter a
+      C.Type.Record fb fields -> pure $ C.Type.Record fb fields
     done :: (S.TypeAlias.TypeAlias, (Seq Text, Seq Hash)) -> m (LocalIds' t d, S.TypeAlias.TypeAlias)
     done (ta, (localTextValues, localDefnValues)) = do
       textIds <- traverse saveText localTextValues
@@ -2863,6 +2866,7 @@ c2sDecl saveText saveDefn (C.Decl.DataDeclaration dt m b cts) = do
       C.Type.Effects es -> pure $ C.Type.Effects es
       C.Type.Forall a -> pure $ C.Type.Forall a
       C.Type.IntroOuter a -> pure $ C.Type.IntroOuter a
+      C.Type.Record fb fields -> pure $ C.Type.Record fb fields
     done :: (S.Decl.Decl Symbol, (Seq Text, Seq Hash)) -> m (LocalIds' t d, S.Decl.Decl Symbol)
     done (decl, (localTextValues, localDefnValues)) = do
       textIds <- traverse saveText localTextValues
@@ -2896,6 +2900,9 @@ c2xTerm saveText saveDefn tm tp =
         C.Term.Constructor
           <$> bitraverse lookupText lookupDefn typeRef
           <*> pure cid
+      C.Term.Record fields -> pure $ C.Term.Record fields
+      C.Term.RecordSet field r v -> pure $ C.Term.RecordSet field r v
+      C.Term.RecordSetBlock path fields target -> pure $ C.Term.RecordSetBlock path fields target
       C.Term.Request typeRef cid ->
         C.Term.Request <$> bitraverse lookupText lookupDefn typeRef <*> pure cid
       C.Term.Handle a a2 -> pure $ C.Term.Handle a a2
@@ -2931,6 +2938,7 @@ c2xTerm saveText saveDefn tm tp =
       C.Type.Effects es -> pure $ C.Type.Effects es
       C.Type.Forall a -> pure $ C.Type.Forall a
       C.Type.IntroOuter a -> pure $ C.Type.IntroOuter a
+      C.Type.Record fb fields -> pure $ C.Type.Record fb fields
     goCase ::
       forall m w s a.
       ( MonadState s m,
@@ -2967,6 +2975,7 @@ c2xTerm saveText saveDefn tm tp =
       C.Term.PChar c -> pure $ C.Term.PChar c
       C.Term.PBytes b -> pure $ C.Term.PBytes b
       C.Term.PConstructor r i ps -> C.Term.PConstructor <$> bitraverse lookupText lookupDefn r <*> pure i <*> traverse goPat ps
+      C.Term.PRecord fields -> C.Term.PRecord <$> traverse goPat fields
       C.Term.PAs p -> C.Term.PAs <$> goPat p
       C.Term.PEffectPure p -> C.Term.PEffectPure <$> goPat p
       C.Term.PEffectBind r i bindings k -> C.Term.PEffectBind <$> bitraverse lookupText lookupDefn r <*> pure i <*> traverse goPat bindings <*> goPat k
@@ -3104,6 +3113,28 @@ getProjectBranchReflog numEntries projectBranchId =
         ROWID DESC
       LIMIT :numEntries
     |]
+
+-- | The states in a branch's reflog, newest first, back to and including the newest @reset@ entry: the entries @undo@
+-- and @redo@ look at. Entries are ordered by @ROWID@, which is the order they were written in, unlike @time@, which
+-- follows the clock.
+reflogSinceReset :: ProjectBranchId -> Transaction [CausalHashId]
+reflogSinceReset branchId =
+  queryListCol
+    [sql|
+      SELECT entry.to_root_causal_id
+      FROM project_branch_reflog AS entry
+      WHERE entry.project_branch_id = :branchId
+        AND NOT EXISTS (
+          SELECT 1
+          FROM project_branch_reflog AS reset
+          WHERE reset.project_branch_id = :branchId
+            AND reset.reason LIKE :resetPattern
+            AND reset.ROWID > entry.ROWID
+        )
+      ORDER BY entry.ROWID DESC
+    |]
+  where
+    resetPattern = ProjectReflog.resetReasonPrefix <> "%"
 
 -- | Get x number of entries from the global reflog spanning all projects
 getGlobalReflog :: Int -> Transaction [ProjectReflog.Entry ProjectId ProjectBranchId CausalHashId]
@@ -3594,6 +3625,20 @@ setProjectBranchHead description projectId branchId causalHashId = do
 loadProjectBranchHead :: ProjectId -> ProjectBranchId -> Transaction (Maybe CausalHashId)
 loadProjectBranchHead projectId branchId =
   queryMaybeCol (loadProjectBranchHeadSql projectId branchId)
+
+-- | A fingerprint of all project branches and their heads. It changes whenever any branch is created, deleted, or
+-- has its head changed, so it can be used to notice that the codebase was modified.
+projectBranchHeadsFingerprint :: Transaction Text
+projectBranchHeadsFingerprint =
+  queryOneCol
+    [sql|
+      SELECT COALESCE(group_concat(project_id || ':' || branch_id || ':' || causal_hash_id, ','), '')
+      FROM (
+        SELECT project_id, branch_id, causal_hash_id
+        FROM project_branch
+        ORDER BY project_id, branch_id
+      )
+    |]
 
 expectProjectBranchHead :: (HasCallStack) => ProjectId -> ProjectBranchId -> Transaction CausalHashId
 expectProjectBranchHead projectId branchId =

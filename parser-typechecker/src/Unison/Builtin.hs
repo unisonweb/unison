@@ -620,6 +620,13 @@ builtinsSrc =
     B "Debug.trace" $ forall1 "a" (\a -> text --> a --> unit),
     B "Debug.toText" $
       forall1 "a" (\a -> a --> optionalt (eithert text text)),
+    -- specialize f x means f x; the result may be new code with x folded
+    -- in (unison-runtime/src/Unison/Runtime/ANF/Specialize/design.md)
+    B "specialize" . forall3 "a" "b" "g" $ \a b g ->
+      (a --> Type.effect1 () g b) --> a --> Type.effect1 () g b,
+    B "specialize.boundary" . forall3 "a" "b" "g" $ \a b g ->
+      (a --> Type.effect1 () g b) --> a --> Type.effect1 () g b,
+    B "runtime.ir" $ forall1 "a" (\a -> a --> text),
     B "unsafe.coerceAbilities" $
       forall4 "a" "b" "e1" "e2" $ \a b e1 e2 ->
         (a --> Type.effect1 () e1 b) --> (a --> Type.effect1 () e2 b),
@@ -845,6 +852,8 @@ builtinsSrc =
     B "FFI.void" $ ffiType unit,
     B "FFI.ptr" $ forall1 "a" \a -> ffiType (ptr a),
     B "FFI.pinnedByteArray" $ ffiType (pinnedByteArrayt iot),
+    B "FFI.functionPtr" . forall1 "a" $ \a ->
+      ffiSpec a --> ffiType (funptr a),
     B "FFI.base" . forall2 "a" "b" $ \a b ->
       ffiType a --> ffiType b --> ffiSpec (a --> Type.effect () [] b),
     B "FFI.baseIO" . forall2 "a" "b" $ \a b ->
@@ -857,6 +866,10 @@ builtinsSrc =
       dll --> text --> ffiSpec a --> ioexn a,
     B "FFI.getDLLSymPtr" . forall1 "a" $ \a ->
       dll --> text --> ffiSpec a --> ioexn (funptr a),
+    B "FFI.newCallback" . forall1 "a" $ \a ->
+      ffiSpec a --> a --> io (funptr a),
+    B "FFI.freeCallback" . forall1 "a" $ \a ->
+      funptr a --> io unit,
     B "FFI.Ptr.Int8.allocate" $ nat --> io (ptr int8),
     B "FFI.Ptr.Int16.allocate" $ nat --> io (ptr int16),
     B "FFI.Ptr.Int32.allocate" $ nat --> io (ptr int32),
@@ -1085,6 +1098,8 @@ ioBuiltins =
     ("IO.renameFile.impl.v3", text --> text --> iof unit),
     ("IO.getFileTimestamp.impl.v3", text --> iof nat),
     ("IO.getFileSize.impl.v3", text --> iof nat),
+    ("IO.getFilePermissions.impl.v1", text --> iof filePermissions),
+    ("IO.setFilePermissions.impl.v1", text --> filePermissions --> iof unit),
     ("IO.serverSocket.impl.v3", optionalt text --> text --> iof socket),
     ("IO.listen.impl.v3", socket --> iof unit),
     ("IO.clientSocket.impl.v3", text --> text --> iof socket),
@@ -1279,6 +1294,17 @@ forall2 na nb body = Type.foralls () [a, b] (body ta tb)
     ta = Type.var () a
     tb = Type.var () b
 
+forall3 ::
+  Text -> Text -> Text -> (Type -> Type -> Type -> Type) -> Type
+forall3 na nb nc body = Type.foralls () [a, b, c] (body ta tb tc)
+  where
+    a = Var.named na
+    b = Var.named nb
+    c = Var.named nc
+    ta = Type.var () a
+    tb = Type.var () b
+    tc = Type.var () c
+
 forall4 ::
   Text ->
   Text ->
@@ -1319,7 +1345,7 @@ a --> b = Type.arrow () a b
 infixr 9 -->
 
 io, iof :: Type -> Type
-socket, threadId, handle, phandle, unit :: Type
+socket, threadId, handle, phandle, unit, filePermissions :: Type
 udpSocket, udpListenSocket, udpClientSockAddr :: Type
 tls, tlsClientConfig, tlsServerConfig, tlsSignedCert, tlsPrivateKey, tlsVersion, tlsCipher :: Type
 fmode, bmode, smode, stdhandle :: Type
@@ -1378,6 +1404,8 @@ socket = Type.socket ()
 threadId = Type.threadId ()
 
 handle = Type.fileHandle ()
+
+filePermissions = tuple [boolean, boolean, boolean, boolean]
 
 phandle = Type.processHandle ()
 
