@@ -1054,6 +1054,20 @@ whnfAlias ty = do
                 else t
         _ -> t
 
+-- Coverage inspects the type head structurally. Keep alias expansion lazy:
+-- nested fields and constructor arguments are expanded when they are visited.
+expandCoverageHead :: (Var v, Ord loc) => Type v loc -> M v loc (Type v loc)
+expandCoverageHead t = do
+  expanded <- whnfAlias t
+  case expanded of
+    Type.ForallNamed' v body -> Type.forAll (loc expanded) v <$> expandCoverageHead body
+    Type.IntroOuterNamed' v body -> Type.introOuter (loc expanded) v <$> expandCoverageHead body
+    Type.Request' effects result -> do
+      effects <- expandAbilities effects
+      let a = loc expanded
+      pure (Type.apps (Type.effectType a) [(a, Type.effects a effects), (a, result)])
+    _ -> pure expanded
+
 getCurrentDefs :: M v loc [v]
 getCurrentDefs = MT \_ _ _ _ _ _ defs env -> pure (defs, env)
 
@@ -1862,6 +1876,7 @@ data PmcState vt v loc = PmcState
   }
 
 instance (Ord loc, Var v) => Pmc (TypeVar v loc) v loc (StateT (PmcState (TypeVar v loc) v loc) (M v loc)) where
+  expandTypeHead = lift . expandCoverageHead
   getPrettyPrintEnv = lift getPrettyPrintEnv
   getConstructors typ = do
     st@PmcState {constructorCache} <- get
