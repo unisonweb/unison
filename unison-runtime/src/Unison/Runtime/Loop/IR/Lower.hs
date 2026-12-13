@@ -222,10 +222,15 @@ data Env = Env
     -- | the @alignWith@s: a loop of one ends where the last of its loops
     -- does
     eLongs :: IORef [Node Val],
-    -- | for a loop over pieces' block, a side and a @takeThrough@ along
-    -- the side's row (by their numbers): whether it ended the row at the
-    -- piece before, carried from slot to slot
-    eEnded :: IORef (Map.Map (Int, Int, Int) (V, Node Val)),
+    -- | for a loop over pieces' block and a side whose rows end where
+    -- @takeThrough@s of their own do (by their numbers): whether the row
+    -- ended at the piece before, carried from slot to slot; the
+    -- @takeThrough@s; and whether the row goes on past the first of them
+    -- (it is as far as the longer of two loops)
+    eEnded :: IORef (Map.Map (Int, Int) (V, [Node Val], Bool)),
+    -- | for the block of a piece's slots and such a @takeThrough@: the
+    -- slots up to its first pass, whether a slot passes, and their round
+    eCutAt :: IORef (Map.Map (Int, Int) (Atom V, Atom V, Int)),
     -- | for a loop over pieces' block with such a side: how many slots
     -- the piece ran (the loop over its slots leaves where a row ends)
     eRan :: IORef (IM.IntMap V),
@@ -1072,7 +1077,77 @@ childOf env pb c0 deps = do
         -- leaves is known before anything is stored or carried, since a
         -- backend runs a statement over a batch's slots before the next)
         ended <- readIORef (eEnded env)
-        forM_ [t | ((p, _, _), (_, t)) <- Map.toList ended, p == bId pb] \t -> lowerIn env t k
+        forM_ [(i, v) | ((p, i), v) <- Map.toList ended, p == bId pb] \(i, (e, ts, _)) -> do
+          mapM_ (\t -> lowerIn env t k) ts
+          -- Where the row ends, by what its loop is made of: a loop is
+          -- alive up to the first pass of each takeThrough along it; one
+          -- as far as the shorter of two while both are, as far as the
+          -- longer while either is. (Each takeThrough's space, and the
+          -- row's, by the loops they are made of: a copy of a loop is as
+          -- the loop.)
+          let okey s0 = do
+                s <- find env s0
+                shapeOf env s >>= \case
+                  Copy x _ -> okey x
+                  Zip h x y -> (\a b -> "(" ++ show h ++ " " ++ a ++ " " ++ b ++ ")") <$> okey x <*> okey y
+                  _ -> pure (show s)
+          cuts <- forM ts \t -> do
+            kt <- okey =<< spaceOf env t
+            at <- maybe (bug "a takeThrough that ends a row, not lowered in the piece's slots") pure . Map.lookup (bId k, key t) =<< readIORef (eCutAt env)
+            pure (kt, at)
+          let r = maximum (0 : [q | (_, (_, _, q)) <- cuts])
+              andB a c = andIn env k r a c
+              orB a c = case (a, c) of
+                (LitB False, _) -> pure c
+                (_, LitB False) -> pure a
+                (LitB True, _) -> pure a
+                (_, LitB True) -> pure c
+                _ -> letIn env k r TBool (Or a c)
+              notB = \case
+                LitB v -> pure (LitB (not v))
+                a -> letIn env k r TBool (Not a)
+              go s0 = do
+                s <- find env s0
+                (a0, l0) <-
+                  shapeOf env s >>= \case
+                    Copy x _ -> go x
+                    Zip h x y -> do
+                      (ax, lx) <- go x
+                      (ay, ly) <- go y
+                      if h == Longer
+                        then do
+                          -- (ends here: alive, and neither goes on past the slot)
+                          onX <- notB lx >>= andB ax
+                          onY <- notB ly >>= andB ay
+                          a <- orB ax ay
+                          l <- orB onX onY >>= notB >>= andB a
+                          pure (a, l)
+                        else do
+                          a <- andB ax ay
+                          l <- orB lx ly >>= andB a
+                          pure (a, l)
+                    _ -> pure (LitB True, LitB False)
+                ks <- okey s
+                isCopy <- shapeOf env s <&> \case Copy {} -> True; _ -> False
+                -- (the takeThroughs along this loop itself)
+                let own = if isCopy then [] else [at | (kt, at) <- cuts, kt == ks]
+                a <- foldM andB a0 [f | (f, _, _) <- own]
+                l <- foldM orB l0 [h | (_, h, _) <- own] >>= andB a
+                pure (a, l)
+          sides <- maybe (bug "a loop over pieces with no cursors") (pure . cSides) . IM.lookup (bId pb) =<< readIORef (eCursors env)
+          (alive, lastOne) <- go (sdInner (sides !! i))
+          case alive of
+            LitB _ -> bug "a row that takeThroughs end, with none found along it"
+            _ -> do
+              add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+              w1 <- letIn env k r TWord (ToWord lastOne)
+              cnt <- fresh env
+              modifyIORef' (bCloses k) ((Fold (Total [add] [Lit 0] [w1] (LitB True) [] 0 (Just (LitB True)) Nothing), [cnt]) :)
+              let q' = bRound k + 1
+              none <- letIn env pb q' TBool (Eq (Var cnt) (Lit 0))
+              hitB <- letIn env pb q' TBool (Not none)
+              emit pb q' (Next [(Var e, hitB)]) []
+              emit k r (Leave alive lastOne 0) []
       pure k
   where
 
@@ -1184,26 +1259,35 @@ pieceOf env pl = do
         if not open
           then pure []
           else do
-            ts <- filterM (\t -> covers env (sdInner sd) =<< spaceOf env t) cutNodes
+            -- (along the row: one along the flattened loop, whose
+            -- slots are the rows', ends the whole)
+            let along t = do
+                  st <- spaceOf env t
+                  joined <- isJoined env st
+                  if joined then pure False else covers env (sdInner sd) st
+            ts <- filterM along cutNodes
             -- (a row that ends where the last of its loops does: not
             -- worked out here)
             -- (an alignWith's node along the row, or the row's loop
             -- made as far as the longer of two: a copy of such a loop is
             -- one of the copies)
-            byNode <- or <$> mapM (\a -> covers env (sdInner sd) =<< spaceOf env a) longs
+            byNode <- or <$> mapM along longs
             let longerIn s0 = do
                   s <- find env s0
                   shapeOf env s >>= \case
                     Zip h x y -> if h == Longer then pure True else (||) <$> longerIn x <*> longerIn y
                     Copy x _ -> longerIn x
                     _ -> pure False
-            longer <- (byNode ||) <$> longerIn (sdInner sd)
-            -- (whichever of its loops the takeThroughs are found along)
-            when longer refuse
-            forM ts \t -> do
-              e <- fresh env
-              emit pl 0 (Carried [(TBool, LitB False)]) [e]
-              e <$ modifyIORef' (eEnded env) (Map.insert (bId pl, i, key t) (e, t))
+            longer <- longerIn (sdInner sd)
+            -- (the program that takes an alignWith's two loops as one
+            -- can't say where the last of them ends: the other does)
+            when (byNode && not (eAligned env) && not (null ts)) refuse
+            if null ts
+              then pure []
+              else do
+                e <- fresh env
+                emit pl 0 (Carried [(TBool, LitB False)]) [e]
+                [e] <$ modifyIORef' (eEnded env) (Map.insert (bId pl, i) (e, ts, longer))
       let anyCut = any (not . null) enders
       -- (and whether the side has been at a row at all: one with no rows
       -- has a length, none)
@@ -1890,11 +1974,17 @@ lowerNode env nd b = case nodeOp nd of
   TakeThrough f x -> do
     side <- sideOf x
     -- (along a side's row that it ends, in a piece's slots: below)
+    -- (Just: whether the row goes on past this one's cut)
     ender <- case (side, bParent b) of
-      (Just (_, i, Nothing), Just pl) -> fmap ((pl,) . fst) . Map.lookup (bId pl, i, key nd) <$> readIORef (eEnded env)
+      (Just (_, i, Nothing), Just pl) ->
+        (Map.lookup (bId pl, i) <$> readIORef (eEnded env)) <&> \case
+          Just (_, ts, longer) | key nd `elem` map key ts -> Just longer
+          _ -> Nothing
       _ -> pure Nothing
     carried <- case side of
-      _ | isJust ender -> pure 0
+      -- (the row ends at its cut: nothing has passed in the row's pieces
+      -- before this one)
+      _ | ender == Just False -> pure 0
       Just _ -> pure 1
       Nothing -> carriedBy x
     l <- here x
@@ -1953,21 +2043,10 @@ lowerNode env nd b = case nodeOp nd of
     -- side's rows, in a loop over pieces.)
     case (side, ender) of
       (Just (_, _, Just _), _) -> pure ()
-      -- (along a side's row that it can end, in a piece's slots: the
-      -- loop over the piece's slots leaves at the cut, and tells the
-      -- loop over pieces that the row has ended. Nothing has passed in
-      -- the row's pieces before this one: the row would have ended)
-      (_, Just (pl, e)) -> do
-        add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
-        cutNow <- andIn env b r passed alive
-        w1 <- letIn env b r TWord (ToWord cutNow)
-        cnt <- fresh env
-        modifyIORef' (bCloses b) ((Fold (Total [add] [Lit 0] [w1] (LitB True) [] 0 (Just (LitB True)) Nothing), [cnt]) :)
-        let q' = bRound b + 1
-        none <- letIn env pl q' TBool (Eq (Var cnt) (Lit 0))
-        hitB <- letIn env pl q' TBool (Not none)
-        emit pl q' (Next [(Var e, hitB)]) []
-        emit b r (Leave first passed 0) []
+      -- (along a side's row that it can end, in a piece's slots: where
+      -- the row ends is worked out from every such takeThrough, when the
+      -- block is made)
+      (_, Just _) -> modifyIORef' (eCutAt env) (Map.insert (bId b, key nd) (first, passed, r))
       _ -> emit b r (Cut (if carried == 0 then Var c else first) passed alive carried) []
     pure l {lPresent = kept}
   -- in one space (the space's 'Check' has said so): each of the three
@@ -2608,6 +2687,7 @@ lower aligned sv scalarOf sinks = do
       <*> newIORef Map.empty
       <*> newIORef []
       <*> newIORef []
+      <*> newIORef Map.empty
       <*> newIORef Map.empty
       <*> newIORef IM.empty
       <*> newIORef Nothing

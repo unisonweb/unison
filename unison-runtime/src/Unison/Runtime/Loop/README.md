@@ -1651,7 +1651,8 @@ changes row, so neither side is made into an array first. A `scan`, `scanLeft`, 
 running value carried from each row to the next.
 
 Rows with no last slot that end at a `takeThrough` of their own are joined like any others:
-the next row follows the slot where one ends.
+the next row follows the slot where one ends. A row made of two such loops ends where the
+first does (`zipWith`) or the last (`alignWith`).
 
 ``` unison
 > Loop.toList (Loop.flatten (Loop.flatMap (x -> Loop.takeThrough (j -> j Nat.>= 2) Loop.nats) (Loop.range 0 3)))
@@ -1672,7 +1673,9 @@ These take the generic path for now, and are a thousand times slower there:
   - a flattened loop whose rows are the slots of two flattened loops combined
     (`flatten (expand (map f (zipWith g a b)))`, `a` and `b` flattened from different rows),
     combined with a third loop;
-  - rows with no last slot made by `alignWith`, flattened and combined with another loop;
+  - two flattened loops combined, each of rows with no last slot that end at a `takeThrough`,
+    where a row of one carries a running value or goes on past its first cut (an `alignWith`
+    of two cut loops);
   - a flattened loop beside a loop whose length is neither an `expand`'s nor `nats`';
   - more than 17 levels joined;
   - a `scatterWith` of values wider than three words.
