@@ -35,7 +35,9 @@ module Unison.Typechecker.Context
     apply,
     isEqual,
     isSubtype,
+    isSubtypeWithTypeLookup,
     fitsScheme,
+    fitsSchemeWithTypeLookup,
     isRedundant,
     Suggestion (..),
     Replacement (..),
@@ -118,6 +120,7 @@ import Unison.Typechecker.Context.Structure qualified as Ctx
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
 import Unison.Typechecker.Variance (Variance (..), defaultVariances)
+import Unison.Typechecker.Variance qualified as Variance
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
@@ -4684,7 +4687,10 @@ isSubtype' type1 type2 = succeeds $ do
 
 -- See documentation at 'Unison.Typechecker.fitsScheme'
 fitsScheme :: (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
-fitsScheme type1 type2 = run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled defaultVariances Map.empty Map.empty Map.empty $
+fitsScheme = fitsSchemeWithTypeLookup mempty
+
+fitsSchemeWithTypeLookup :: (Var v, Ord loc) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
+fitsSchemeWithTypeLookup tl type1 type2 = run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled (Variance.fromTypeLookup (TL.amap (const ()) tl)) tl.dataDecls tl.effectDecls tl.typeAliases $
   succeeds $ do
     let vars = Set.toList $ Set.union (ABT.freeVars type1) (ABT.freeVars type2)
     reserveAll (TypeVar.underlying <$> vars)
@@ -4724,8 +4730,11 @@ isRedundant userType0 inferredType0 = do
 -- Public interface to `isSubtype`
 isSubtype ::
   (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
-isSubtype t1 t2 =
-  run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled defaultVariances Map.empty Map.empty Map.empty (isSubtype' t1 t2)
+isSubtype = isSubtypeWithTypeLookup mempty
+
+isSubtypeWithTypeLookup :: (Var v, Ord loc) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
+isSubtypeWithTypeLookup tl t1 t2 =
+  run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled (Variance.fromTypeLookup (TL.amap (const ()) tl)) tl.dataDecls tl.effectDecls tl.typeAliases (isSubtype' t1 t2)
 
 isEqual ::
   (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool

@@ -27,6 +27,7 @@ module Unison.Codebase
 
     -- ** Search
     termsOfType,
+    termsWithAliasTypes,
     filterTermsByReferenceIdHavingType,
     filterTermsByReferentHavingType,
     termsMentioningType,
@@ -140,6 +141,7 @@ import Data.Text qualified as Text
 import U.Codebase.Branch qualified as V2Branch
 import U.Codebase.Causal qualified as V2Causal
 import U.Codebase.HashTags (CausalHash)
+import U.Codebase.Reference qualified as V2Reference
 import U.Codebase.Sqlite.DbId qualified as Db
 import U.Codebase.Sqlite.Operations qualified as Operations
 import U.Codebase.Sqlite.ProjectBranch (ProjectBranch (..))
@@ -588,6 +590,11 @@ defnsToRefsIds defns =
         )
         (Set.empty, Set.empty)
         defns.terms
+
+-- | Candidates for alias-aware command type checks, without loading ordinary signatures.
+termsWithAliasTypes :: Sqlite.Transaction (Set TermReferenceId)
+termsWithAliasTypes =
+  Q.getTermsWithAliasTypes >>= fmap Set.fromList . traverse (fmap Cv.referenceid2to1 . V2Reference.idH Q.expectPrimaryHashByObjectId)
 
 -- | Get the set of terms-or-constructors that have the given type.
 termsOfType :: (Var v) => Codebase m v a -> Type v a -> Sqlite.Transaction (Set Referent.Referent)

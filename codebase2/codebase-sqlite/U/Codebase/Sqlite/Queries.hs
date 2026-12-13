@@ -206,6 +206,7 @@ module U.Codebase.Sqlite.Queries
     -- ** type mentions index
     addToTypeMentionsIndex,
     getReferentsByTypeMention,
+    getTermsWithAliasTypes,
     getTypeMentionsReferencesForComponent,
 
     -- * hash prefix lookup
@@ -1685,6 +1686,20 @@ addToTypeMentionsIndex tp tm =
       ) VALUES (@tp, @, @, @tm, @, @)
       ON CONFLICT DO NOTHING
     |]
+
+-- | Terms whose stored signatures mention an alias (including nested aliases).
+getTermsWithAliasTypes :: Transaction [S.Reference.Id]
+getTermsWithAliasTypes =
+  let aliasType = ObjectType.TypeAliasComponent
+   in queryListRow
+        [sql|
+          SELECT DISTINCT m.term_referent_object_id, m.term_referent_component_index
+          FROM object a
+          JOIN hash_object h ON h.object_id = a.id
+          JOIN find_type_mentions_index m ON m.type_reference_hash_id = h.hash_id
+          WHERE a.type_id = :aliasType
+            AND m.term_referent_constructor_index IS NULL
+        |]
 
 getReferentsByTypeMention :: S.ReferenceH -> Transaction [S.Referent.Id]
 getReferentsByTypeMention r =

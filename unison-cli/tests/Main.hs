@@ -4,6 +4,7 @@ import EasyTest
 import System.Environment (getArgs)
 import System.IO
 import System.IO.CodePage (withCP65001)
+import Unison.Test.AliasCommands qualified as AliasCommands
 import Unison.Test.AliasMerge qualified as AliasMerge
 import Unison.Test.AliasRendering qualified as AliasRendering
 import Unison.Test.ClearCache qualified as ClearCache
@@ -18,7 +19,8 @@ import Unison.Test.UriParser qualified as UriParser
 test :: Test ()
 test =
   tests
-    [ AliasMerge.test,
+    [ AliasCommands.test,
+      AliasMerge.test,
       AliasRendering.test,
       LSP.test,
       ClearCache.test,
