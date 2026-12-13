@@ -36,6 +36,7 @@ module U.Codebase.Sqlite.Serialization
     putPatchFormat,
     putTempEntity,
     putTermFormat,
+    putTypeAliasEntry,
     putTypeAliasFormat,
     putWatchResultFormat,
     recomposeBranchFormat,
