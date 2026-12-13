@@ -1673,7 +1673,8 @@ These take the generic path for now, and are a thousand times slower there:
 
   - a flattened loop whose rows are the slots of two flattened loops combined
     (`flatten (expand (map f (zipWith g a b)))`, `a` and `b` flattened from different rows),
-    combined with a third loop;
+    combined with another such loop, or with any loop by `alignWith` or `zipExactWith`
+    (with `zipWith` it compiles);
   - two flattened loops combined, each of rows with no last slot that end at a `takeThrough`,
     where a row of one carries a running value or goes on past its first cut (an `alignWith`
     of two cut loops);

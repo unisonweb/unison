@@ -393,7 +393,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       (Until _, [v]) -> Map.insert v TBool tys
-      (Carried as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
+      (Carried _ as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
       _ -> foldr (\v -> Map.insert v TWord) tys vs
     tyIn tys v = Map.findWithDefault TWord v tys
     outer tys = \case
@@ -595,18 +595,21 @@ block enc num outer outerTys blk = do
           define TBool v
           d <- slot v
           pure (sized 29 ([d, st] ++ ws))
-        -- [op, len, state, k, then for each: its slot, whether it is a
-        -- Boolean, its starting value]: the block is run a slot at a time
-        Carried as -> do
+        -- [op, len, state, k, how many loops it is carried over, then for
+        -- each: its slot, whether it is a Boolean, its starting value]: the
+        -- block is run a slot at a time
+        Carried r as -> do
           st <- state
           modifyIORef' flags (.|. 8)
+          when (r > 16) refuse
+          when (r > 0) (modifyIORef' flags (.|. 4) >> modifyIORef' (eEras enc) (Map.insertWith max num r))
           parts <- forM (zip3 [0 ..] vs as) \(i, v, (t, a)) -> do
             define t v
             modifyIORef' carriedAt (Map.insert v (st, i))
             d <- slot v
             a' <- atom a
             pure ([d, if t == TBool then 1 else 0] ++ a')
-          pure (sized 30 ([st, fromIntegral (length as)] ++ concat parts))
+          pure (sized 30 ([st, fromIntegral (length as), fromIntegral r] ++ concat parts))
         -- [op, len, n, then for each: the Carried's state, the variable's
         -- place there, whether it is a Boolean, its next value]
         Next ps -> do

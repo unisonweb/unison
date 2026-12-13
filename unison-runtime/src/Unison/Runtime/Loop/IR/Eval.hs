@@ -165,6 +165,8 @@ slots ev env0 n blk = do
   outward <- newIORef (0 :: Int)
   -- (each Until's: whether a slot before had its Boolean true)
   passed <- newIORef (Map.empty :: Map.Map V Bool)
+  -- (the variables carried over enclosing loops)
+  over <- newIORef (Set.empty :: Set.Set V)
   let one c = case c of
         CB _ -> Right <$> boolAt c 0
         KB b -> pure (Right b)
@@ -180,15 +182,27 @@ slots ev env0 n blk = do
         mine <- newIORef []
         let record vs vals = modifyIORef' mine (zip vs vals ++)
             go env = \case
-              Then' (Carried as) vs rest -> do
-                vals <- forM (zip vs as) \(v, (_, a)) -> case Map.lookup v carried of
+              Then' (Carried r as) vs rest -> do
+                vals <- forM (zip vs as) \(v, (t, a)) -> case Map.lookup v carried of
                   Just x | i > 0 -> pure x
-                  _ -> one (atom env a)
+                  -- (carried over enclosing loops: what the segment
+                  -- before left, if one under this segment of theirs did)
+                  _ ->
+                    (if r > 0 then Map.lookup (carriedVar v) <$> readIORef (evCarried ev) else pure Nothing) >>= \case
+                      Just [w] -> pure (if t == TBool then Right (w /= 0) else Left w)
+                      _ -> one (atom env a)
+                when (r > 0) $ forM_ (zip vs vals) \(v, x) -> do
+                  modifyIORef' over (Set.insert v)
+                  modifyIORef' (evCarried ev) (Map.insert (carriedVar v) [either id (\b' -> if b' then 1 else 0) x])
                 record vs vals
                 go (foldr (\(v, x) -> Map.insert v (colOf x)) env (zip vs vals)) rest
               Then' (Next ps) _ rest -> do
                 forM_ ps \(v, a) -> case v of
-                  Var u -> one (atom env a) >>= \x -> modifyIORef' nexts (Map.insert u x)
+                  Var u -> do
+                    x <- one (atom env a)
+                    modifyIORef' nexts (Map.insert u x)
+                    kept <- Set.member u <$> readIORef over
+                    when kept (modifyIORef' (evCarried ev) (Map.insert (carriedVar u) [either id (\b' -> if b' then 1 else 0) x]))
                   _ -> error "Loop.IR.Eval: a Next of no variable"
                 go env rest
               Then' (Until a) [v] rest -> do
@@ -317,6 +331,10 @@ bools n f = do
 carriedStmt :: [V] -> String
 carriedStmt vs = "s" ++ concatMap show (take 1 vs)
 
+-- | A carried variable's name there: one carried over enclosing loops.
+carriedVar :: V -> String
+carriedVar v = "k" ++ show v
+
 carriedClose :: Int -> Total V -> String
 carriedClose i t = "c" ++ show i ++ concat [case a of Var v -> show v; Lit w -> show w; LitB b -> show b | a <- inputs t ++ [present t]]
 
@@ -328,6 +346,7 @@ carriedIn = go 1
   where
     go :: Int -> Block -> [String]
     go d = \case
+      Then' (Carried r _) vs rest | r == d -> map carriedVar vs ++ go d rest
       Then' (Scan t) vs rest | reach t == d -> carriedStmt vs : go d rest
       Then' (ScanLeft t) vs rest | reach t == d -> carriedStmt vs : go d rest
       Then' (Nested _ _ body) _ rest -> go (d + 1) body ++ go d rest
@@ -524,7 +543,7 @@ stmtIn bySlotNow ev env n defined = \case
       pure (not before)
     pure [c]
   -- (of a block run a slot at a time: 'slots')
-  Carried _ -> error "Loop.IR.Eval: a Carried of a block not run a slot at a time"
+  Carried {} -> error "Loop.IR.Eval: a Carried of a block not run a slot at a time"
   Next _ -> pure []
   -- (a hint for a loop: nothing to work out)
   Cut {} -> pure []

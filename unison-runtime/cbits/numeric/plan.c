@@ -2174,12 +2174,17 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     return 1;
   }
   case IR_CARRIED: {
-    // [op, len, state, k, then for each: slot, whether a Boolean, its
-    // starting value]: the batch is one slot
-    uint64_t *S = ir_state(b, (int)st[2], (int)st[3] > 0 ? (int)st[3] : 1);
+    // [op, len, state, k, how many loops it is carried over, then for
+    // each: slot, whether a Boolean, its starting value]: the batch is one
+    // slot. The state's last word: the enclosing segment it last started
+    // in (carried over enclosing loops, it starts again only under a new
+    // one of theirs)
+    static const int64_t never[3] = {0, 0, 0};
+    uint64_t *S = ir_state(b, (int)st[2], (int)st[3] + 1);
+    int begins = ir_begins(b, 0, st[4], never, &S[st[3]]);
     for (int g = 0; g < (int)st[3]; g++) {
-      const int64_t *e = st + 4 + 4 * g;
-      if (b->segstart[0] == 0) {
+      const int64_t *e = st + 5 + 4 * g;
+      if (begins) {
         irw a = ir_atom(b, e + 2);
         S[g] = e[1] ? (uint64_t)BAT(a, 0) : WAT(a, 0);
       }

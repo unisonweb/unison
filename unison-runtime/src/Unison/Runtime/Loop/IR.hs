@@ -271,8 +271,12 @@ data Stmt v e
     -- every other slot what the block's 'Next' gave for it at the slot
     -- before. A block with one is run a slot at a time, in order, and no
     -- statement of it is a 'Scan' or a 'ScanLeft'. (A loop whose state is
-    -- some words: a cursor over a flattened loop's rows.)
-    Carried [(Ty, Atom v)]
+    -- some words: a cursor over a flattened loop's rows.) The number: how
+    -- many enclosing loops the variables are carried over, as a total's
+    -- reach. Over one, a segment's first slot has what the 'Next' of the
+    -- last slot of the segment before gave, and the atom's value only
+    -- under a new segment of the enclosing loop; and so on outwards.
+    Carried Int [(Ty, Atom v)]
   | -- | Defines nothing. Each first atom is a variable that a 'Carried' of
     -- the block defines; at the next slot it is the second atom's value
     -- at this one.
@@ -376,7 +380,7 @@ instance Bifunctor Stmt where
     ScanLeft t -> ScanLeft (fmap f t)
     Emit s ws p -> Emit (fmap f s) (map (fmap f) ws) (fmap f p)
     Until a -> Until (fmap f a)
-    Carried as -> Carried [(t, fmap f a) | (t, a) <- as]
+    Carried r as -> Carried r [(t, fmap f a) | (t, a) <- as]
     Next ps -> Next [(fmap f v, fmap f a) | (v, a) <- ps]
     Cut u h k r -> Cut (fmap f u) (fmap f h) (fmap f k) r
     Leave u h o -> Leave (fmap f u) (fmap f h) o
@@ -392,7 +396,7 @@ instance Bifoldable Stmt where
     ScanLeft t -> foldMap f t
     Emit s ws p -> foldMap f s <> foldMap (foldMap f) ws <> foldMap f p
     Until a -> foldMap f a
-    Carried as -> foldMap (foldMap f . snd) as
+    Carried _ as -> foldMap (foldMap f . snd) as
     Next ps -> foldMap (\(v, a) -> foldMap f v <> foldMap f a) ps
     Cut u h k _ -> foldMap f u <> foldMap f h <> foldMap f k
     Leave u h _ -> foldMap f u <> foldMap f h
@@ -419,7 +423,7 @@ defines = \case
   ScanLeft t -> length (initial t)
   Emit {} -> 0
   Until {} -> 1
-  Carried as -> length as
+  Carried _ as -> length as
   Next {} -> 0
   Cut {} -> 0
   Leave {} -> 0
@@ -437,7 +441,7 @@ defines = \case
 -- | Whether a block is run a slot at a time: it has a 'Carried'.
 sequential :: Block -> Bool
 sequential = \case
-  Then' (Carried _) _ _ -> True
+  Then' (Carried _ _) _ _ -> True
   Then' _ _ rest -> sequential rest
   End' _ -> False
 
@@ -451,7 +455,7 @@ stmtAtoms = \case
   ScanLeft t -> totalAtoms t
   Emit sink ws p -> ws ++ [p] ++ [o | StoreAt _ o <- [sink]]
   Until a -> [a]
-  Carried as -> map snd as
+  Carried _ as -> map snd as
   Next ps -> concat [[v, a] | (v, a) <- ps]
   Cut u h k _ -> [u, h, k]
   Leave u h _ -> [u, h]
@@ -492,7 +496,7 @@ mapAtoms f = \case
       (map f ws)
       (f p)
   Until a -> Until (f a)
-  Carried as -> Carried [(t, f a) | (t, a) <- as]
+  Carried r as -> Carried r [(t, f a) | (t, a) <- as]
   -- (the variable is the Carried's: only the value is read)
   Next ps -> Next [(v, f a) | (v, a) <- ps]
   Cut u h k r -> Cut (f u) (f h) (f k) r
@@ -605,7 +609,7 @@ pretty (Program ins blk) =
       Emit (Append b) ws p -> [ind d ("append " ++ name b ++ " " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Emit (StoreAt a o) ws p -> [ind d (name a ++ "[" ++ atom o ++ " + index] := " ++ unwords (map atom ws) ++ " where " ++ atom p)]
       Until a -> [ind d (defs vs ++ "until " ++ atom a ++ "  : Bool")]
-      Carried as -> [ind d (defs vs ++ "carried from " ++ unwords (map (atom . snd) as))]
+      Carried r as -> [ind d (defs vs ++ "carried from " ++ unwords (map (atom . snd) as) ++ (if r > 0 then " over " ++ show r else ""))]
       Next ps -> [ind d ("next " ++ intercalate ", " [atom v ++ " := " ++ atom a | (v, a) <- ps])]
       Cut u h k _ -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
       Leave u h o -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")" ++ (if o > 0 then ", and " ++ show o ++ " out" else ""))]

@@ -56,7 +56,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
     typed tys s vs = case (s, vs) of
       (Let t _, [v]) -> Map.insert v t tys
       (Until _, [v]) -> Map.insert v TBool tys
-      (Carried as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
+      (Carried _ as, _) -> foldr (\(v, (t, _)) -> Map.insert v t) tys (zip vs as)
       _ -> foldr (\v -> Map.insert v TWord) tys vs
     build (ss, e) = foldr (\(s, vs) r -> Then' s vs r) (End' e) ss
     outer tys = \case
