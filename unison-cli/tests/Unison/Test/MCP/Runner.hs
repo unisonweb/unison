@@ -4,7 +4,7 @@ module Unison.Test.MCP.Runner (test) where
 import Control.Exception (finally)
 import Control.Monad.IO.Class (liftIO)
 import Data.Either (isLeft)
-import Data.Foldable (traverse_)
+import Data.Foldable (for_, traverse_)
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -173,6 +173,59 @@ test =
         let setup = Text.unlines ["``` ucm", "scratch/main> builtins.merge lib.builtins", "```", "``` unison", "type alias Count = Nat", "```", "``` ucm", "scratch/main> add", "scratch/main> delete Count", "```"]
         result <- runTranscriptWith mcp setup
         expect (not (failed result)),
+      scope "aliases can be copied from the branch and from lib" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ ucm ["scratch/main> builtins.merge lib.builtins"] <> source "type alias Count = Nat" <> ucm ["scratch/main> add", "scratch/main> alias.type Count Copy", "scratch/main> move.type Count lib.example.Count", "scratch/main> alias.type lib.example.Count FromLib"],
+              ucm ["scratch/main> view Copy"],
+              ucm ["scratch/main> view FromLib"]
+            ]
+        traverse_ (either (crash . show) (const (pure ()))) results
+        case results of
+          [_, copy, fromLib] -> do
+            either (crash . show) (expectTextContaining ["type alias Copy = Nat"] . Text.pack . renderOutput) copy
+            either (crash . show) (expectTextContaining ["type alias FromLib = Nat"] . Text.pack . renderOutput) fromLib
+          _ -> crash "expected three transcript results",
+      scope "a declaration can replace an alias" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ ucm ["scratch/main> builtins.merge lib.builtins"] <> source "type alias Count = Nat" <> ucm ["scratch/main> add"] <> source "structural type Count = Count Nat" <> ucm ["scratch/main> update"],
+              ucm ["scratch/main> view Count"] <> source "value : Count\nvalue = Count.Count 42"
+            ]
+        traverse_ (either (crash . show) (const (pure ()))) results
+        either (crash . show) (expectTextContaining ["structural type Count", "value : Count"] . Text.pack . renderOutput) (last results),
+      scope "replacing a declaration with an alias removes its constructors" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ ucm ["scratch/main> builtins.merge lib.builtins"] <> source "structural type Count = Count Nat" <> ucm ["scratch/main> add"] <> source "type alias Count = Nat" <> ucm ["scratch/main> update"],
+              ucm ["scratch/main> view Count", "scratch/main> find Count"]
+            ]
+        traverse_ (either (crash . show) (const (pure ()))) results
+        case last results of
+          Left err -> crash (show err)
+          Right output -> do
+            let text = Text.pack (renderOutput output)
+            expectTextContaining ["type alias Count = Nat"] text
+            expect (not ("Count.Count" `Text.isInfixOf` text))
+            expect (not ("weren't found" `Text.isInfixOf` text)),
+      scope "find and signature display stored aliases" do
+        results <-
+          runTranscriptsWith
+            mcp
+            [ ucm ["scratch/main> builtins.merge lib.builtins"] <> source "type alias Count = Nat" <> ucm ["scratch/main> add"],
+              ucm ["scratch/main> find Count"],
+              ucm ["scratch/main> find.verbose Count"],
+              ucm ["scratch/main> signature Count"]
+            ]
+        case results of
+          [setup, found, verbose, signature] -> do
+            either (crash . show) (const (pure ())) setup
+            for_ [found, verbose] $ either (crash . show) (expectTextContaining ["type alias Count"] . Text.pack . renderOutput)
+            either (crash . show) (expectTextContaining ["(type alias)"] . Text.pack . renderOutput) signature
+          _ -> crash "expected four transcript results",
       scope "merge preserves alias dependencies and installs aliases" do
         results <-
           runTranscriptsWith

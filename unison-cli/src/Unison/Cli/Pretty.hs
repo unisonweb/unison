@@ -288,6 +288,8 @@ unsafePrettyTermResultSigFull' ppe = \case
 prettyTypeResultHeader' :: (Var v) => SR'.TypeResult' v a -> Pretty
 prettyTypeResultHeader' (SR'.TypeResult' name dt r _aliases) =
   prettyDeclTriple (name, r, dt)
+prettyTypeResultHeader' (SR'.TypeAliasResult' name ta _ _) =
+  P.syntaxToColor $ DeclPrinter.prettyTypeAliasHeader name ta
 
 -- produces:
 -- -- #5v5UtREE1fTiyTsTK2zJ1YNqfiF25SkfUnnji86Lms
@@ -304,6 +306,14 @@ prettyTypeResultHeaderFull' (SR'.TypeResult' name dt r aliases) =
           (name : map HQ'.toHQ (toList aliases))
       where
         greyHash = styleHashQualified' id P.hiBlack
+prettyTypeResultHeaderFull' (SR'.TypeAliasResult' name ta r aliases) =
+  P.lines
+    ( (P.hiBlack "-- " <> styleHashQualified' id P.hiBlack (HQ.fromReference r))
+        : map
+          (P.syntaxToColor . (`DeclPrinter.prettyTypeAliasHeader` ta))
+          (name : map HQ'.toHQ (toList aliases))
+    )
+    <> P.newline
 
 prettyDeclTriple ::
   (Var v) =>

@@ -89,7 +89,6 @@ import Unison.CommandLine.InputPatterns qualified as IP
 import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.ConstructorType qualified as CT
 import Unison.Core.Project (ProjectBranchName (UnsafeProjectBranchName))
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DD
 import Unison.DeclCoherencyCheck (IncoherentDeclReason (..))
 import Unison.Hash qualified as Hash
@@ -1182,9 +1181,9 @@ notifyUser dir issueFn = \case
         <> " They use what this file redefines, so they are part of the file now, and `update` saves them rebuilt on the new definition."
         <> (if written then " A comment above them in the file says so; change them if the new definition doesn't fit the way they use it." else "")
   Typechecked oldPpe newPpe slurpEntries fileAliases aliases isMergeBranch -> do
-    let newTypes0 :: [(Name, DeclOrBuiltin Symbol Ann)]
-        updatedTypes0 :: [(Name, DeclOrBuiltin Symbol Ann, DeclOrBuiltin Symbol Ann)]
-        deletedTypes0 :: [(Name, DeclOrBuiltin Symbol Ann)]
+    let newTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
+        updatedTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann, TypeDefinitionOrBuiltin Symbol Ann)]
+        deletedTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         numUnchangedTypes :: Int
         (newTypes0, updatedTypes0, deletedTypes0, numUnchangedTypes) =
           Map.foldlWithKey'
@@ -1197,11 +1196,11 @@ notifyUser dir issueFn = \case
             ([], [], [], 0)
             slurpEntries.types
 
-    let newTypes :: [(Name, DeclOrBuiltin Symbol Ann)]
+    let newTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         newTypes = sortAlphabeticallyOn (view _1) newTypes0
-        updatedTypes :: [(Name, DeclOrBuiltin Symbol Ann, DeclOrBuiltin Symbol Ann)]
+        updatedTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann, TypeDefinitionOrBuiltin Symbol Ann)]
         updatedTypes = sortAlphabeticallyOn (view _1) updatedTypes0
-        deletedTypes :: [(Name, DeclOrBuiltin Symbol Ann)]
+        deletedTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         deletedTypes = sortAlphabeticallyOn (view _1) deletedTypes0
 
     let toAliases :: Referent -> [Name]
@@ -1243,10 +1242,10 @@ notifyUser dir issueFn = \case
         existDeletes = not (List.null deletedTypes && List.null deletedTerms)
         existChanges = existAdds || existUpdates || existDeletes
 
-    let renderType :: Name -> DeclOrBuiltin Symbol Ann -> Pretty
+    let renderType :: Name -> TypeDefinitionOrBuiltin Symbol Ann -> Pretty
         renderType name decl =
           P.syntaxToColor
-            (DeclPrinter.prettyDeclOrBuiltinHeader DeclPrinter.RenderUniqueTypeGuids'No (HQ.fromName name) decl)
+            (TypeDefinition.prettyHeader DeclPrinter.RenderUniqueTypeGuids'No (HQ.fromName name) decl)
 
     let renderTerm :: PPE.PrettyPrintEnv -> (Pretty -> Pretty) -> Name -> Type Symbol Ann -> (Pretty, Pretty)
         renderTerm ppe colored name ty =

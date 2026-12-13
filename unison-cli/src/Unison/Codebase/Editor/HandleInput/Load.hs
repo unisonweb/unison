@@ -51,10 +51,10 @@ import Unison.Codebase.ProjectPath (ProjectPathG (..))
 import Unison.Codebase.Runtime qualified as Runtime
 import Unison.Codebase.Runtime.Profile (ProfileSpec (NoProf))
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.FileParsers qualified as FileParsers
 import Unison.Merge (GUpdated (..))
+import Unison.Merge.TypeDefinition (TypeDefinition (..), TypeDefinitionOrBuiltin)
 import Unison.Name (Name)
 import Unison.Names (Names (..))
 import Unison.Names qualified as Names
@@ -304,10 +304,10 @@ slurpTerms codebase unisonFile isUpdate =
             _ -> acc
 
 -- | Type aliases live in the same namespace slot as data\/effect decls but
--- their bodies are 'TypeAlias' values, not 'Decl' values. The existing
--- type-slurp diff loads each ref as a decl, so we strip alias refs from the
--- file's types map before diffing — aliases are surfaced via a parallel
--- path in 'OutputMessages' that uses the file's @typeAliasesId'@.
+-- their bodies are 'TypeAlias' values, not 'Decl' values. New aliases are
+-- surfaced via a parallel path in 'OutputMessages', using @typeAliasesId'@,
+-- so omit them from the type-slurp display to avoid showing them twice.
+-- The old side remains alias-aware when an alias becomes a declaration.
 aliasRefs :: TypecheckedUnisonFile Symbol Ann -> Set TypeReference
 aliasRefs unisonFile =
   UF.typeAliasesId' unisonFile
@@ -345,17 +345,17 @@ slurpTypesImpl ::
 slurpTypesImpl codebase unisonFile isUpdate =
   Map.mergeA
     ( if isUpdate
-        then Map.traverseMissing \_ -> fmap TypeSlurp'Delete . getOldDecl . Set.findMin
+        then Map.traverseMissing \_ -> fmap TypeSlurp'Delete . getOldType . Set.findMin
         else Map.dropMissing
     )
-    (Map.traverseMissing \name -> fmap TypeSlurp'Add . getNewDecl name . Set.findMin)
+    (Map.traverseMissing \name -> fmap TypeSlurp'Add . getNewType name . Set.findMin)
     ( Map.zipWithMaybeAMatched \name oldRefs newRefs ->
         let oldRef = Set.findMin oldRefs
             newRef = Set.findMin newRefs
          in if oldRef /= newRef
               then fmap Just do
-                oldDecl <- getOldDecl oldRef
-                newDecl <- getNewDecl name newRef
+                oldDecl <- getOldType oldRef
+                newDecl <- getNewType name newRef
                 pure (TypeSlurp'Update (Updated oldDecl newDecl))
               else
                 pure
@@ -366,16 +366,19 @@ slurpTypesImpl codebase unisonFile isUpdate =
                     else Just TypeSlurp'Unchanged
     )
   where
-    getOldDecl :: TypeReference -> Sqlite.Transaction (DeclOrBuiltin Symbol Ann)
-    getOldDecl = \case
-      Reference.DerivedId ref -> NotBuiltin <$> Codebase.unsafeGetTypeDeclaration codebase ref
+    getOldType :: TypeReference -> Sqlite.Transaction (TypeDefinitionOrBuiltin Symbol Ann)
+    getOldType = \case
+      Reference.DerivedId ref ->
+        Codebase.getTypeAlias codebase ref >>= \case
+          Just alias -> pure (NotBuiltin (Alias alias))
+          Nothing -> NotBuiltin . Declaration <$> Codebase.unsafeGetTypeDeclaration codebase ref
       Reference.Builtin builtin -> pure (Builtin (Builtin.expectBuiltinConstructorType builtin))
-    getNewDecl :: Name -> TypeReference -> Sqlite.Transaction (DeclOrBuiltin Symbol Ann)
-    getNewDecl name = \case
+    getNewType :: Name -> TypeReference -> Sqlite.Transaction (TypeDefinitionOrBuiltin Symbol Ann)
+    getNewType name = \case
       Reference.DerivedId ref ->
         case UF.lookupDecl (Name.toVar name) unisonFile of
-          Just (_, decl) -> pure (NotBuiltin decl)
-          Nothing -> NotBuiltin <$> Codebase.unsafeGetTypeDeclaration codebase ref
+          Just (_, decl) -> pure (NotBuiltin (Declaration decl))
+          Nothing -> getOldType (Reference.DerivedId ref)
       Reference.Builtin builtin -> pure (Builtin (Builtin.expectBuiltinConstructorType builtin))
 
 getTermAliases :: Relation Name Referent -> Map Name TermSlurp -> Map Referent (NESet Name)

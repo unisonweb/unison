@@ -421,30 +421,27 @@ typecheckedUnisonFileToBranchUpdates abort getConstructors tuf = do
     makeDeclUpdates abort = do
       dataDeclUpdates <- Monoid.foldMapM makeDataDeclUpdates (Map.toList $ UF.dataDeclarationsId' tuf)
       effectDeclUpdates <- Monoid.foldMapM makeEffectDeclUpdates (Map.toList $ UF.effectDeclarationsId' tuf)
-      -- Aliases have no constructors, so just rebind the name.
-      let aliasUpdates =
-            foldMap
-              ( \(symbol, (typeRefId, _alias)) ->
-                  let split = splitVar symbol
-                   in [ BranchUtil.makeAnnihilateTypeName split,
-                        BranchUtil.makeAddTypeName split (Reference.fromId typeRefId)
-                      ]
-              )
-              (Map.toList (UF.typeAliasesId' tuf))
+      aliasUpdates <- Monoid.foldMapM makeAliasUpdates (Map.toList (UF.typeAliasesId' tuf))
       pure $ dataDeclUpdates <> effectDeclUpdates <> aliasUpdates
       where
         makeDataDeclUpdates (symbol, (typeRefId, dataDecl)) = makeDeclUpdates (symbol, (typeRefId, Right dataDecl))
         makeEffectDeclUpdates (symbol, (typeRefId, effectDecl)) = makeDeclUpdates (symbol, (typeRefId, Left effectDecl))
 
+        -- An alias may replace a declaration. Its old constructor names must
+        -- disappear together with the old type name.
+        makeAliasUpdates (symbol, (typeRefId, _alias)) = do
+          deleteConstructorActions <- makeDeleteConstructorActions symbol
+          let split = splitVar symbol
+          pure $ BranchUtil.makeAnnihilateTypeName split : deleteConstructorActions <> [BranchUtil.makeAddTypeName split (Reference.fromId typeRefId)]
+
+        makeDeleteConstructorActions symbol =
+          (maybe [] (map (BranchUtil.makeAnnihilateTermName . Path.splitFromName)) <$> getConstructors (Name.unsafeParseVar symbol)) & onLeft abort
+
         makeDeclUpdates :: (Symbol, (TypeReferenceId, Decl Symbol Ann)) -> Transaction [(Path, Branch0 m -> Branch0 m)]
         makeDeclUpdates (symbol, (typeRefId, decl)) = do
           -- some decls will be deleted, we want to delete their
           -- constructors as well
-          deleteConstructorActions <-
-            ( maybe [] (map (BranchUtil.makeAnnihilateTermName . Path.splitFromName))
-                <$> getConstructors (Name.unsafeParseVar symbol)
-            )
-              & onLeft abort
+          deleteConstructorActions <- makeDeleteConstructorActions symbol
           let deleteTypeAction = BranchUtil.makeAnnihilateTypeName split
               split = splitVar symbol
               insertTypeAction = BranchUtil.makeAddTypeName split (Reference.fromId typeRefId)

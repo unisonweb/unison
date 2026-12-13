@@ -1249,8 +1249,14 @@ loadSearchResults c = traverse loadSearchResult
         typ <- loadReferentType c r
         pure $ SR'.Tm name typ r aliases
       SR.Tp (SR.TypeResult name r aliases) -> do
-        dt <- loadTypeDisplayObject c r
-        pure $ SR'.Tp name dt r aliases
+        alias <- case r of
+          Reference.Builtin _ -> pure Nothing
+          Reference.DerivedId rid -> Codebase.getTypeAlias c rid
+        case alias of
+          Just ta -> pure $ SR'.Ta name ta r aliases
+          Nothing -> do
+            dt <- loadTypeDisplayObject c r
+            pure $ SR'.Tp name dt r aliases
 
 loadTypeDisplayObject ::
   Codebase m v Ann ->
