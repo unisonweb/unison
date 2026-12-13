@@ -2011,6 +2011,7 @@ getDirectDependenciesOfScope isBuiltinType scope = do
       ( \deps -> \case
           dep :. Only (Just TermComponent) -> pure $! deps & over #terms (Set.insert dep)
           dep :. Only (Just DeclComponent) -> pure $! deps & over #types (Set.insert dep)
+          dep :. Only (Just TypeAliasComponent) -> pure $! deps & over #types (Set.insert dep)
           dep :. Only Nothing ->
             isBuiltinType dep <&> \case
               False -> deps & over #terms (Set.insert dep)
@@ -2069,6 +2070,7 @@ getDirectDependentsWithinScope scope query = do
           ( \deps -> \case
               dep :. Only TermComponent -> Defns (Set.insert dep deps.terms) deps.types
               dep :. Only DeclComponent -> Defns deps.terms (Set.insert dep deps.types)
+              dep :. Only TypeAliasComponent -> Defns deps.terms (Set.insert dep deps.types)
               _ -> deps -- impossible; could error here
           )
           (Defns Set.empty Set.empty)

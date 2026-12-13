@@ -159,6 +159,20 @@ test =
         contents <- io (Text.readFile file)
         expectTextContaining ["type alias Outer", "identity : Outer -> Outer", "-- Added these definitions from the branch"] contents
         io (removeDirectoryRecursive dir),
+      scope "deleting an alias preserves its dependent alias in the repair file" do
+        before <- io (listDirectory ".")
+        result <- runTranscriptWith mcp (aliasSetup <> ucm ["scratch/main> delete Count"])
+        expectFailureMentioning ["delete"] result
+        after <- io (listDirectory ".")
+        let files = filter (\file -> file `notElem` before && "delete-" `isPrefixOf` file && ".u" `isSuffixOf` file) after
+        expect (length files == 1)
+        contents <- io (Text.concat <$> traverse Text.readFile files)
+        expectTextContaining ["type alias Outer", "identity : Outer -> Outer"] contents
+        io (traverse_ removeFile files),
+      scope "deleting an alias without dependents succeeds" do
+        let setup = Text.unlines ["``` ucm", "scratch/main> builtins.merge lib.builtins", "```", "``` unison", "type alias Count = Nat", "```", "``` ucm", "scratch/main> add", "scratch/main> delete Count", "```"]
+        result <- runTranscriptWith mcp setup
+        expect (not (failed result)),
       scope "a unique type defined after a codebase change doesn't get the GUID of one defined before it" do
         results <-
           runTranscriptsWith
