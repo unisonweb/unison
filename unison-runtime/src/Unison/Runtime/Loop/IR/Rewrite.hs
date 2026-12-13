@@ -648,7 +648,8 @@ leavesIn depth open out blk = go blk
       End' (Finish cs) ->
         all
           ( \case
-              Fold tt -> within t (present tt)
+              -- (or it counts the slots the loop runs, however many)
+              Fold tt -> within t (present tt) || whole tt == Just (LitB True)
               Reduce tt -> open && (within t (present tt) || all (within z) (inputs tt))
           )
           cs

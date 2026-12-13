@@ -197,7 +197,9 @@ data Total v = Total
     -- combined one at a time), so a scan lowered in a loop that is
     -- shorter than its segment (two loops combined), or that is one of
     -- the loops its segment is made of (a flattened loop: a 'reach' of 1
-    -- or more), is told the length. Nothing: the loop's own length.
+    -- or more), is told the length. Nothing: the loop's own length. (Of a
+    -- 'Fold' in a 'Finish', a true Boolean says that it counts the slots
+    -- its loop runs, so a loop that leaves early may: "IR.Rewrite".)
     whole :: Maybe (Atom v),
     -- | of a total that carries on from one segment to the next (a
     -- 'reach' of 1 or more): a Boolean of the enclosing block's slot, true

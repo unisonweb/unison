@@ -107,7 +107,9 @@ data Ev = Ev
     evBySlot :: IORef Bool,
     -- | set when a loop run a slot at a time has left at a 'Leave' that
     -- ends enclosing loops' segments too: how many of them
-    evOut :: IORef Int
+    evOut :: IORef Int,
+    -- | for a block run a slot at a time: how long its segment is
+    evSlots :: IORef Int
   }
 
 -- | Runs a program on its arrays. Throws 'Blocks.Refused' where a 'Check'
@@ -118,7 +120,7 @@ run (Program ins blk) arrays params = do
     cols <- mapM (const (P.newUninit Nats 16)) [1 .. k]
     fl <- P.newUninit Nats 16
     (v,) <$> (Buf k <$> newIORef cols <*> newIORef fl <*> newIORef 0 <*> newIORef 16)
-  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef 0
+  ev <- Ev (Map.fromList arrays) (Map.fromList bufs) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Map.empty <*> newIORef 0 <*> newIORef False <*> newIORef False <*> newIORef 0 <*> newIORef 0
   rs <- block ev (Map.fromList [(v, KW w) | (v, w) <- params]) 1 blk
   outs <- forM bufs \(v, b) -> do
     cols <- readIORef (bCols b)
@@ -157,7 +159,7 @@ slots ev env0 n blk = do
         Then' (ScanLeft t) vs rest | reach t == 0 -> carriedStmt vs : inner rest
         Then' _ _ rest -> inner rest
         End' _ -> []
-      bySlot = not (sequential blk)
+      bySlot = True
   modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (inner blk))
   columns <- newIORef (Map.empty :: Map.Map V [Either Word64 Bool])
   outward <- newIORef (0 :: Int)
@@ -205,6 +207,7 @@ slots ev env0 n blk = do
               Then' s vs rest -> do
                 writeIORef (evNoReset ev) True
                 writeIORef (evBySlot ev) bySlot
+                writeIORef (evSlots ev) n
                 cols <- stmt ev env 1 vs s
                 writeIORef (evNoReset ev) False
                 writeIORef (evBySlot ev) False
@@ -439,11 +442,11 @@ stmtIn bySlotNow ev env n defined = \case
     let k = length (initial t)
         name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
-    -- (a loop with no last slot, run a slot at a time: of no length)
+    -- (run a slot at a time: of the loop's length)
     total <- case whole t of
       Just wa | n > 0 -> fromIntegral <$> wordAt (at wa) 0
       Just _ -> pure (0 :: Int)
-      Nothing -> pure (2 ^ (62 :: Int))
+      Nothing -> readIORef (evSlots ev)
     srcs <- inputsWithZ zs t
     new <- forM [0 .. n - 1] \i -> mapM (\src -> P.readWord src i) srcs
     renew ev env name t

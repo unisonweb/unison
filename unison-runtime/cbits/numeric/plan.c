@@ -2271,7 +2271,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     uint64_t *o[k];
     for (int g = 0; g < k; g++) { o[g] = ir_data(b, (int)outs[g]); b->isk[outs[g]] = 0; }
     const int64_t *wh = present + 4 + 2 * present[2];
-    if (st[0] == IR_SCAN && wh[0]) {
+    // (in a block run a slot at a time, a batch is one slot: the segment's
+    // length is the loop's)
+    if (st[0] == IR_SCAN && (wh[0] || b->seq)) {
       // A scan told its segment's length (the loop is shorter than the
       // segment, or one of the loops the segment is made of): the
       // elements a batch has, at their places in the segment. Whole
@@ -2280,7 +2282,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       // segment it last started in, the next element's place, and what
       // its block has left so far ('scan_one').
       uint64_t *S = ir_state(b, (int)st[2], k + 2 + 4 * k), *keep = S + k + 2;
-      irw whole = ir_atom(b, wh + 1);
+      irw whole = wh[0] ? ir_atom(b, wh + 1) : (irw){1, 0, NULL};
       const uint64_t *x[k];
       ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
       int sp = k == 1 && pass[0] < 0 ? sum_plan(plans[0], L.ncaps) : 0;
@@ -2289,7 +2291,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         int64_t n = b->segcount[s];
         if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &S[k])) { memcpy(S, z, sizeof z); S[k + 1] = 0; }
         if (n > 0) {
-          uint64_t N = WAT(whole, t);
+          uint64_t N = wh[0] ? WAT(whole, t) : (uint64_t)b->seglen[s];
           int64_t blocks = (int64_t)(N - (N & 7)), pos = (int64_t)S[k + 1], i = 0;
           while (i < n) {
             if ((pos & 7) == 0 && blocks - pos >= 8 && n - i >= 8) {
