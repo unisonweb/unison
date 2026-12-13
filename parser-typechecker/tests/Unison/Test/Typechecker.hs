@@ -24,7 +24,8 @@ test =
         aliasCoverageRejectsTest,
         aliasCoverageLazyTest,
         aliasRowTransparencyTest,
-        aliasRowExpansionLimitTest
+        aliasRowExpansionLimitTest,
+        aliasGadtIndexTest
       ]
 
 isSubtypeTest :: Test ()
@@ -253,3 +254,52 @@ aliasRowExpansionLimitTest = scope "aliasRowExpansionLimit" $
     expansionLimit = \case
       Result.TypeError (Context.ErrorNote (Context.AliasRowExpansionLimit _ 4096) _) -> True
       _ -> False
+
+-- An alias reference is transparent when deciding whether a GADT branch is
+-- reachable. Treating its hash as a distinct rigid index skips the branch body.
+aliasGadtIndexTest :: Test ()
+aliasGadtIndexTest =
+  scope "aliasGadtIndex" . tests $
+    [ scope label $ case Common.parseAndSynthesizeAsFile [] "alias-gadt.u" (unlines source) of
+        Result.Result _ (Just (Right _)) -> expect accepts
+        Result.Result notes _ -> if accepts then crash (show notes) else expect (any isTypeMismatch notes)
+    | (label, accepts, source) <-
+        [ ("reachable-data-branch", True, dataCase "Nat" "N" "1"),
+          ("reject-wrong-data-branch", False, dataCase "Nat" "N" "\"wrong\""),
+          ("reject-wrong-expanded-control", False, dataCase "Nat" "Nat" "\"wrong\""),
+          ("reject-wrong-nested-index", False, dataCase "[Nat]" "[N]" "\"wrong\""),
+          ("reachable-ability-branch", True, abilityCase "n"),
+          ("reject-wrong-ability-branch", False, abilityCase "\"wrong\""),
+          ( "impossible-constructor-needs-no-branch",
+            True,
+            [ "type alias N = Nat",
+              "type Expr a where",
+              "  Lit : Nat -> Expr N",
+              "  TextLit : Text -> Expr Text",
+              "f : Expr Text -> Text",
+              "f = cases",
+              "  Expr.TextLit text -> text"
+            ]
+          )
+        ]
+    ]
+  where
+    isTypeMismatch = \case
+      Result.TypeError (Context.ErrorNote Context.TypeMismatch {} _) -> True
+      _ -> False
+    dataCase goal index body =
+      [ "type alias N = Nat",
+        "type Expr a where",
+        "  Lit : Nat -> Expr " <> index,
+        "f : Expr " <> goal <> " -> Nat",
+        "f = cases Expr.Lit _ -> " <> body
+      ]
+    abilityCase body =
+      [ "type alias N = Nat",
+        "unique ability Eff a where",
+        "  emit : Nat ->{Eff N} ()",
+        "f : Request {Eff Nat} r -> Nat",
+        "f = cases",
+        "  { _ } -> 0",
+        "  { Eff.emit n -> _ } -> " <> body
+      ]

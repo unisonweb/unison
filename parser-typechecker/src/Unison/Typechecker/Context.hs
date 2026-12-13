@@ -2327,7 +2327,7 @@ checkPattern scrutineeType p =
                 -- error in `subtype` below is reported rather than mistaken for a
                 -- dead branch.
                 idxResult <- resultTypeOf <$> ungeneralize dct
-                case gadtIndexEquation st0 idxResult of
+                gadtIndexEquation st0 idxResult >>= \case
                   Nothing -> markInconsistent
                   Just refs -> do
                     appendContext refs
@@ -2405,9 +2405,10 @@ checkPattern scrutineeType p =
                   opEffect <- getEffect ref
                   case find (\a -> headMatch a opEffect) (Type.flattenEffects eff0) of
                     Nothing -> pure ()
-                    Just a -> case gadtIndexEquation a opEffect of
-                      Nothing -> markInconsistent
-                      Just refs -> appendContext refs
+                    Just a ->
+                      gadtIndexEquation a opEffect >>= \case
+                        Nothing -> markInconsistent
+                        Just refs -> appendContext refs
                 eff1 <- applyM eff
                 et1 <- applyM et
                 abilityCheck' [eff1] [et1]
@@ -2499,36 +2500,39 @@ resultTypeOf t = case t of
 -- Driving the decision from the declared index keeps it independent of the
 -- constructor's field patterns, so a field-type error is reported as such rather
 -- than mistaken for a dead branch.
-gadtIndexEquation :: forall v loc. (Var v) => Type v loc -> Type v loc -> Maybe [Element v loc]
+gadtIndexEquation :: forall v loc. (Var v) => Type v loc -> Type v loc -> M v loc (Maybe [Element v loc])
 gadtIndexEquation scrutIndex ctorIndex = go Map.empty [] [(scrutIndex, ctorIndex)]
   where
-    go :: Map v (Type v loc) -> [Element v loc] -> [(Type v loc, Type v loc)] -> Maybe [Element v loc]
-    go _ refs [] = Just refs
-    go esub refs ((a0, b0) : rest) =
-      let a = subst esub a0
-          b = subst esub b0
-       in if a == b
-            then go esub refs rest
-            else case (a, b) of
-              -- Solve a constructor existential to the other side.
-              (Type.Var' (TypeVar.Existential _ e), _) -> go (Map.insert e b esub) refs rest
-              (_, Type.Var' (TypeVar.Existential _ e)) -> go (Map.insert e a esub) refs rest
-              -- Refine a rigid scrutinee variable (occurs check), including to
-              -- another rigid variable.
-              (Type.Var' (TypeVar.Universal u), _)
-                | u `Set.notMember` underlyingVars b -> go esub (Refined u b : refs) rest
-              (_, Type.Var' (TypeVar.Universal u))
-                | u `Set.notMember` underlyingVars a -> go esub (Refined u a : refs) rest
-              -- Decompose structurally.
-              (Type.App' a1 a2, Type.App' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              (Type.Arrow' a1 a2, Type.Arrow' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              (Type.Effect1' a1 a2, Type.Effect1' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              -- Distinct rigid structure ⇒ contradiction. Anything we can't
-              -- decide (a variable still involved, a higher-order shape) is left
-              -- for `subtype`, never treated as ⊥.
-              _
-                | definitelyDistinctIndex a b -> Nothing
-                | otherwise -> go esub refs rest
+    go :: Map v (Type v loc) -> [Element v loc] -> [(Type v loc, Type v loc)] -> M v loc (Maybe [Element v loc])
+    go _ refs [] = pure (Just refs)
+    go esub refs ((a0, b0) : rest) = do
+      -- Alias references are not rigid constructors. Comparing their hashes
+      -- here can declare a reachable branch dead and skip checking its body.
+      -- Normalize only the current pair, retaining lazy traversal of indices.
+      a <- whnfAlias (subst esub a0)
+      b <- whnfAlias (subst esub b0)
+      if a == b
+        then go esub refs rest
+        else case (a, b) of
+          -- Solve a constructor existential to the other side.
+          (Type.Var' (TypeVar.Existential _ e), _) -> go (Map.insert e b esub) refs rest
+          (_, Type.Var' (TypeVar.Existential _ e)) -> go (Map.insert e a esub) refs rest
+          -- Refine a rigid scrutinee variable (occurs check), including to
+          -- another rigid variable.
+          (Type.Var' (TypeVar.Universal u), _)
+            | u `Set.notMember` underlyingVars b -> go esub (Refined u b : refs) rest
+          (_, Type.Var' (TypeVar.Universal u))
+            | u `Set.notMember` underlyingVars a -> go esub (Refined u a : refs) rest
+          -- Decompose structurally.
+          (Type.App' a1 a2, Type.App' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          (Type.Arrow' a1 a2, Type.Arrow' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          (Type.Effect1' a1 a2, Type.Effect1' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          -- Distinct rigid structure ⇒ contradiction. Anything we can't
+          -- decide (a variable still involved, a higher-order shape) is left
+          -- for `subtype`, never treated as ⊥.
+          _
+            | definitelyDistinctIndex a b -> pure Nothing
+            | otherwise -> go esub refs rest
     subst esub t = case t of
       Type.Var' (TypeVar.Existential _ e) | Just t' <- Map.lookup e esub -> subst esub t'
       _ -> t
