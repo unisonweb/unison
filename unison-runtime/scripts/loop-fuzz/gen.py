@@ -50,6 +50,13 @@ def fn1(a, b):
     return rnd.choice(["(x -> x Float.* 1.1)", "(x -> x Float.+ 0.1)", "(x -> x Float./ 3.0)"])
 
 
+def rowlen(a):
+    """A row's length from a value: small, whatever the value (a row of 10^18 slots isn't run)."""
+    if a == "N":
+        return rnd.choice(["(x -> Nat.mod (x * 7 + 3) 5)", "(x -> Nat.mod x 4)", "(x -> Nat.mod (x + 1) 3)"])
+    return "(x -> Nat.mod (" + F2N.format("x") + ") 5)"
+
+
 def fn2(a, b, c):
     yy = {("N", "N"): "y", ("F", "N"): "Nat.toFloat y", ("N", "F"): F2N.format("y"), ("F", "F"): "y"}[(a, b)]
     if a == "N":
@@ -167,12 +174,15 @@ def gen(ctx, d, t, fuel):
         add(2, lambda: scan("scanLeft"))
         if t == "N":
             add(2, lambda: f"Loop.index ({gen(ctx, d, anyt(), fuel)})")
-            add(3, lambda: (lambda a: f"Loop.expand (Loop.map {fn1(a, 'N')} ({gen(ctx, d - 1, a, fuel)}))")(anyt()))
+            add(3, lambda: (lambda a: f"Loop.expand (Loop.map {rowlen(a)} ({gen(ctx, d - 1, a, fuel)}))")(anyt()))
         add(2, lambda: f"Loop.alignWith {fn1(t, t)} {fn1(t, t)} {fn2(t, t, t)} ({gen(ctx, d, t, fuel // 2)}) ({gen(ctx, d, t, fuel // 2)})")
         add(2, lambda: (lambda a, b: f"Loop.zipExactWith {fn2(a, b, t)} ({gen(ctx, d, a, fuel // 2)}) ({gen(ctx, d, b, fuel // 2)})")(anyt(), anyt()))
         add(2, lambda: f"Loop.broadcast ({gen(ctx, d - 1, t, fuel // 2)}) ({gen(ctx, d, anyt(), fuel // 2)})")
         add(1, lambda: f"Loop.spread ({gen(ctx, 0, t, fuel // 2)}) ({gen(ctx, d, anyt(), fuel // 2)})")
         add(4, lambda: flatmap(ctx, d, t, fuel))
+        # rows under the slots of any loop of this depth (often loops combined), joined
+        if d + 1 <= MAXD and t == "N":
+            add(2, lambda: (lambda a: f"Loop.flatten (Loop.expand (Loop.map {rowlen(a)} ({gen(ctx, d, a, fuel)})))")(anyt()))
     if d + 1 <= MAXD:
         if d >= 1:
             add(4, lambda: f"Loop.flatten ({gen(ctx, d + 1, t, fuel)})")

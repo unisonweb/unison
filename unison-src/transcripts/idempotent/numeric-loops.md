@@ -5015,7 +5015,9 @@ random pipelines with the generic path: a `reduce` of a flattened loop that is i
 a loop; a `fold` of an `alignWith` where one side has no segment; a `scan`, by a function
 whose order can be seen, in a loop shorter than its own segment; and the same along a
 flattened loop. With them, a `broadcast` from a loop that is longer or shorter than the
-second loop's parent space.
+second loop's parent space, an `alignWith` of two loops of different lengths combined with a
+flattened loop, and one that took the generic path: a loop with no length, ended by a
+`takeThrough`, as far as the longer of it and a loop with a loop in each slot.
 
 ``` unison
 use Nat + *
@@ -5038,7 +5040,14 @@ foundByRandom n =
     joined (texts Nat.toText (builtin.Loop.zipWith (+) (builtin.Loop.scan 0 mix (builtin.Loop.expand (builtin.Loop.scalar (n * 2)))) (builtin.Loop.expand (builtin.Loop.scalar n)))),
     joined (texts Float.toText (builtin.Loop.scan 0.5 (a b -> a Float.* 0.999 Float.+ b) (builtin.Loop.flatten (floats (builtin.Loop.expand (lens n)))))),
     joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar (n + 3))) (builtin.Loop.expand (lens n)))),
-    joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar 2)) (builtin.Loop.expand (lens n))))
+    joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar 2)) (builtin.Loop.expand (lens n)))),
+    -- an alignWith of two loops of different lengths, as a side of a loop over pieces: a
+    -- slot is one of each only below its length
+    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.alignWith (x -> Nat.mod x 4) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.expand (builtin.Loop.scalar 3)) (builtin.Loop.expand (builtin.Loop.scalar n))) (builtin.Loop.flatten (builtin.Loop.expand (lens n))))),
+    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.alignWith (x -> Nat.mod x 4) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.expand (builtin.Loop.scalar (n + 9))) (builtin.Loop.expand (builtin.Loop.scalar 2))) (builtin.Loop.flatten (builtin.Loop.expand (lens n))))),
+    -- a loop with a length and one with none that a takeThrough ends, as far as the longer,
+    -- with a loop in each slot: it leaves where both have ended
+    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.fold 3 (+) (builtin.Loop.expand (lens n))) (builtin.Loop.broadcast (builtin.Loop.scalar 7) (builtin.Loop.takeThrough (x -> x Universal.>= 2) builtin.Loop.nats))))
   ]
 
 > foundByRandom 7
@@ -5053,7 +5062,7 @@ foundByRandom n =
 
   Run `update` to apply these changes to your codebase.
 
-    24 | > foundByRandom 7
+    31 | > foundByRandom 7
            ⧩
            [ " 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0"
            , " 460 460 448 451 460 460 448"
@@ -5062,13 +5071,26 @@ foundByRandom n =
            , " 0.4995 0.8328333333333333 0.8325 1.1658333333333333 1.8318336666666666 1.831167 1.8305009999999997 2.163834333333333 2.1616704989999995 2.495003832333333 3.1613371656666662"
            , " 0 0 1 1 1 3 4 4 5 5 5"
            , " 0 0 1 1 1"
+           , " 0 3 4 4 2 1 2 1 0 1 2"
+           , " 0 3 2 4 2 1 2 4 0 2 4 4 3 0 2 4"
+           , " 1 3 0 4 1 0 4"
            ]
 
-    25 | > foundByRandom 0
+    32 | > foundByRandom 0
            ⧩
-           ["", "", " 202 304", "", "", "", ""]
+           [ ""
+           , ""
+           , " 202 304"
+           , ""
+           , ""
+           , ""
+           , ""
+           , " 3 0 2"
+           , " 3 2 2 4 3 0 2 4 3"
+           , " 3 3 3"
+           ]
 
-    26 | > foundByRandom 23
+    33 | > foundByRandom 23
            ⧩
            [ " 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0 0.3333333333333333 1.3320009996666666 1.3320009996666666 -0.0"
            , " 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448 451 460 460 448"
@@ -5077,6 +5099,9 @@ foundByRandom n =
            , " 0.4995 0.8328333333333333 0.8325 1.1658333333333333 1.8318336666666666 1.831167 1.8305009999999997 2.163834333333333 2.1616704989999995 2.495003832333333 3.1613371656666662 3.160670498999999 3.1596714989999994 3.493004832333333 3.492671498999999 3.8260048323333327 4.488845494167666 4.488178827500999 4.487512827500999 4.820846160834332 4.819847493500999 5.153180826834332 5.819514160167666 5.818847493500999 5.813028646007498 6.146361979340831 6.146028646007498 6.4793619793408315 7.145362312674164 7.144695646007499 7.144029646007498 7.477362979340832 7.469885616361491 7.803218949694824 8.469552283028158"
            , " 0 0 1 1 1 3 4 4 5 5 5 7 8 8 9 9 9 11 12 12 13 13 13 15 16 16 17 17 17 19 20 20 21 21 21"
            , " 0 0 1 1 1"
+           , " 0 3 4 4 2 1 2 4 0 2 4 3 0 2 2 4 2 1 2 4 0 2 4 0 0 1 0 1 2 0 0 1 0 1 2"
+           , " 0 3 2 4 2 1 2 4 0 2 4 3 0 2 2 4 2 1 2 4 0 2 4 3 0 2 2 4 2 1 2 4 0 1 2"
+           , " 1 3 0 4 1 0 4 4 1 0 4 4 1 0 4 4 1 0 4 4 1 0 4"
            ]
 ```
 

@@ -223,6 +223,13 @@ data Env = Env
     -- over. Its cursors over the sides that aren't of those slots, and
     -- its place, go on from one of the slots to the next.
     ePersist :: IORef (IM.IntMap Int),
+    -- | for a loop over pieces (by its enclosing block's number and its
+    -- space), and for its block (by the block's number): for each side,
+    -- the length and whether there is a segment of each loop the side's
+    -- row is combined from (a side that is loops combined as far as the
+    -- longer: a slot is one of each only below its length)
+    eOuterParts :: IORef (Map.Map (Int, Int) [[(Int, (Atom V, Atom V))]]),
+    eParts :: IORef (IM.IntMap [[(Int, (Atom V, Atom V))]]),
     eCuts :: IORef [Node Val],
     -- | the @alignWith@s: a loop of one ends where the last of its loops
     -- does
@@ -1254,6 +1261,7 @@ sized env pb c0 ls = do
                       e : rest -> foldM (if how == Longer then either' else both) e rest
             open <- exists tree
             modifyIORef' (eOuter env) (Map.insert (bId pb, c) [(l, o) | ((l, _, _), o) <- zip ms opens])
+            modifyIORef' (eOuterParts env) (Map.insert (bId pb, c) [ps | (_, _, ps) <- ms])
             pure (Lit endless, open, [])
         )
     -- a piece's slots: as many as the piece is long
@@ -1278,13 +1286,18 @@ pieceOf env pl = do
     Just (_, _, _, piece, r) -> pure (piece, r)
     Nothing -> do
       dropL <- maybe (bug "no plan for Nat.drop") pure =<< lamNatDrop
-      rows <- forM (zip3 [0 ..] (cSides cur) (cOuter cur)) \(i, sd, (n, _)) ->
+      outerParts <- case bParent pl of
+        Just pb -> Map.findWithDefault [] (bId pb, bSpace pl) <$> readIORef (eOuterParts env)
+        Nothing -> pure []
+      rowsParts <- forM (zip3 [0 ..] (cSides cur) (cOuter cur)) \(i, sd, (n, _)) ->
         if null (sdRows sd)
-          then pure (n, LitB True, 0)
+          then pure ((n, LitB True, 0), concat (take 1 (drop i outerParts)))
           else forSide env (Just i) do
             (q, measure) <- sized env pl (sdInner sd) []
-            (len, open, _) <- measure
-            pure (len, open, q)
+            (len, open, parts) <- measure
+            pure ((len, open, q), parts)
+      let rows = map fst rowsParts
+      modifyIORef' (eParts env) (IM.insert (bId pl) (map snd rowsParts))
       -- A row that a takeThrough of its own can end is followed by the
       -- next row, from a slot that only the loop over its slots finds. So
       -- whether each such takeThrough ended the row at the piece before is
@@ -1693,8 +1706,45 @@ maskOf env b s0 = do
             _ <- pieceOf env pl
             cur <- maybe (bug "a loop over pieces with no cursors") pure . IM.lookup (bId pl) =<< readIORef (eCursors env)
             (_, masks, _, _, _) <- maybe (bug "a piece asked for before its loop over pieces has one") pure (cTail cur)
-            hits <- forM (zip (cSides cur) masks) \(sd, m) -> (\ok -> [m | ok]) <$> covers env (sdInner sd) s
-            pure (case concat hits of m : _ -> Just m; [] -> Nothing)
+            hits <- forM (zip3 [0 :: Int ..] (cSides cur) masks) \(i, sd, m) -> (\ok -> [(i, sd, m) | ok]) <$> covers env (sdInner sd) s
+            case concat hits of
+              [] -> pure Nothing
+              (i, sd, m) : _ -> do
+                -- (and, of a side that is loops combined as far as the
+                -- longer: below the length of the one the space is of)
+                parts <- concat . take 1 . drop i . IM.findWithDefault [] (bId pl) <$> readIORef (eParts env)
+                let within c0 = do
+                      c <- find env c0
+                      if c == s
+                        then pure (LitB True)
+                        else
+                          shapeOf env c >>= \case
+                            Copy x _ -> within x
+                            Zip how x0 y0 -> do
+                              x <- find env x0
+                              y <- find env y0
+                              inX <- covers env x s
+                              inY <- covers env y s
+                              if not (inX || inY)
+                                then pure (LitB True)
+                                else do
+                                  let part = if inX then x else y
+                                  rest <- within part
+                                  case (how, lookup part parts) of
+                                    (Longer, Just (len, open)) -> do
+                                      below <-
+                                        if len == Lit endless
+                                          then pure (LitB True)
+                                          else do
+                                            i0 <- letIn env b 0 TWord Index
+                                            place <- letIn env b 0 TWord (Add (cPlace cur !! i) i0)
+                                            letIn env b 0 TBool (Lt place len)
+                                      andIn env b 0 below open >>= andIn env b 0 rest
+                                    (Longer, Nothing) -> refuse
+                                    _ -> pure rest
+                            _ -> pure (LitB True)
+                inSide <- within (sdInner sd)
+                Just <$> andIn env b 0 m inSide
       _ -> pure Nothing
     go s c
       | c == s = pure (LitB True)
@@ -2301,7 +2351,12 @@ lowerNode env nd b = case nodeOp nd of
           pure (p, masks !! i)
     numbers other =
       sideOf nd >>= \case
-        Just side -> (\(p, m) -> L [p] m nat 0) <$> placeOf side 0
+        Just side@(_, _, level) -> do
+          (p, m) <- placeOf side 0
+          -- (in a piece's slots, of a side that is loops combined as far
+          -- as the longer: only below the node's own loop's length)
+          m' <- if isNothing level then maskOf env b =<< spaceOf env nd else pure m
+          pure (L [p] m' nat 0)
         Nothing -> other
     placed x other =
       sideOf x >>= \case
@@ -2753,6 +2808,8 @@ lower aligned sv scalarOf sinks = do
       <*> newIORef Map.empty
       <*> newIORef IM.empty
       <*> newIORef Map.empty
+      <*> newIORef Map.empty
+      <*> newIORef IM.empty
       <*> newIORef Map.empty
       <*> newIORef IM.empty
       <*> newIORef []

@@ -655,8 +655,13 @@ leavesIn depth open out blk = go blk
           cs
       End' (Results _) -> False
     only = \case
-      Var kv -> walk (Set.singleton kv) Set.empty blk
+      Var kv -> walk (implying kv) Set.empty blk
       _ -> False
+    -- what is true only where a variable is: itself, and, of one that is
+    -- an 'Or' (a loop as far as the longer of two is alive where either
+    -- is), what it is the 'Or' of
+    implying v = Set.insert v (Set.unions [implying u | Just (a, b) <- [Map.lookup v ors], Var u <- [a, b]])
+    ors = Map.fromList [(v, (a, b)) | (Let _ (Or a b), [v]) <- stmtsOf blk]
 
 -- | Whether a block's segment can end at the slot where its one loop
 -- leaves for good (a cut carried from segment to segment): the slots after
