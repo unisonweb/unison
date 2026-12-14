@@ -726,8 +726,14 @@ cutP env passes p
               w
                 { wBody = \gate rb i -> do
                     o <- wBody w gate rb i
-                    u <- untilB rb =<< passes rb o
-                    (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) u,
+                    passed <- passes rb o
+                    u <- untilB rb passed
+                    kept <- andB env rb (oPresent o) u
+                    -- (what is kept is false after the cut: a loop of
+                    -- only what it keeps can leave there, "IR.Rewrite"'s
+                    -- 'leaves')
+                    emit rb (Cut u passed kept 0) []
+                    pure o {oPresent = kept},
                   wPure = False
                 },
           pNext = \sb st -> do

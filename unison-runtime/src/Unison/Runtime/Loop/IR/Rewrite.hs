@@ -20,13 +20,14 @@ where
 import Control.Monad (forM)
 import Data.IORef
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
+import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamOrderless, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -666,8 +667,9 @@ dce = \case
 -- 'Select' by what is kept), and its order is by the segment's length:
 -- the loop leaves only where the segment has no last slot, whose length
 -- is then the slots up to the cut (a backend ends the segment at that
--- slot exactly). A segment with a length keeps it, and its reduce runs
--- over every slot.
+-- slot exactly), or where the order can't be seen (a wrapping sum of
+-- words, say: 'lamOrderless'). A segment with a length keeps it
+-- otherwise, and its reduce runs over every slot.
 --
 -- A loop of the program's own block has one segment, and a backend ends
 -- its batch at the slot where it leaves: every slot that the statements
@@ -733,7 +735,7 @@ leavesIn depth open out blk = go blk
           ( \case
               -- (or it counts the slots the loop runs, however many)
               Fold tt -> within t (present tt) || whole tt == Just (LitB True)
-              Reduce tt -> open && (within t (present tt) || all (within z) (inputs tt))
+              Reduce tt -> (open || all (isJust . lamOrderless) (combine tt)) && (within t (present tt) || all (within z) (inputs tt))
           )
           cs
       End' (Results _) -> False
