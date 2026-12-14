@@ -412,6 +412,8 @@ zipP env b how f pa pb = do
           -- either does, and so of two with none. Of one with and one
           -- without, it is as long as the one with: the other's slots are
           -- gaps once it has ended.)
+          Shorter
+            | sOpen a == LitB False && sOpen c == LitB False -> andB env sb (sAlive a) (sAlive c)
           Shorter -> do
             endA <- notB env sb (sAlive a)
             endC <- notB env sb (sAlive c)
@@ -442,8 +444,11 @@ zipP env b how f pa pb = do
               sAfter = \ran -> do
                 xa <- sAfter a ran
                 xc <- sAfter c ran
-                xa' <- forM (zip3 (pInit pa) xa stA) \((t, _), new, old) -> sel env sb t (sAlive a) new old
-                xc' <- forM (zip3 (pInit pb) xc stB) \((t, _), new, old) -> sel env sb t (sAlive c) new old
+                -- (a side that has ended keeps where it is, where the zip
+                -- goes on without it: not where it stops with either)
+                let stops = how == Shorter && sOpen a == LitB False && sOpen c == LitB False
+                xa' <- if stops then pure xa else forM (zip3 (pInit pa) xa stA) \((t, _), new, old) -> sel env sb t (sAlive a) new old
+                xc' <- if stops then pure xc else forM (zip3 (pInit pb) xc stB) \((t, _), new, old) -> sel env sb t (sAlive c) new old
                 pure (xa' ++ xc'),
               sStops = sStops a || sStops c,
               sOpen = open
@@ -528,6 +533,7 @@ joinP env p = do
       itys = map fst (pInit q0)
       ni = length itys
       zero t = if t == TBool then LitB False else Lit 0
+      rowsSized = pSized p && pSized q0
       next sb st = do
         let (so, rest) = splitAt no st
             (si, more) = splitAt ni rest
@@ -545,8 +551,12 @@ joinP env p = do
         i <- pNext q sb cur
         inRow <- andB env sb some (oPresent row) >>= andB env sb (sAlive i)
         len <- sel env sb TWord inRow (sLen i) (Lit 0)
-        -- (it has no last slot once a row has none, or the rows haven't)
-        openNow <- andB env sb inRow (sOpen i) >>= orB env sb opened >>= orB env sb (sOpen o)
+        -- (it has no last slot once a row has none, or the rows haven't;
+        -- with every row and the rows of a last slot, never)
+        openNow <-
+          if rowsSized
+            then pure (LitB False)
+            else andB env sb inRow (sOpen i) >>= orB env sb opened >>= orB env sb (sOpen o)
         pure
           Run
             { sAlive = sAlive o,
@@ -1006,6 +1016,34 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
       Just _ -> pure st
       Nothing -> forM (zip st (cInit c)) \(new, old) -> sel env b TWord open new old
   _ | reach /= 0 -> bug "a producer that is stepped, run carried"
+  -- a result whose work can be done for each run from scratch: each run's,
+  -- and the runs' combined over the steps
+  _ | Just (perRun, combine) <- cSplit c -> do
+    sb <- newB
+    vars <- mapM (const (fresh env)) (pInit p)
+    emit sb (Carried 0 (pInit p)) vars
+    let stP = map Var vars
+    s <- pNext p sb stP
+    ending <- notB env sb (sAlive s)
+    u <- fresh env
+    emit sb (Until ending) [u]
+    emit sb (Leave (Var u) ending 0) []
+    rb <- newB
+    i <- letB env rb TWord Index
+    o <- sBody s Batch (LitB True) rb i
+    after <- cBody perRun 0 rb (cInit perRun) o
+    ran <- ranOf env rb s
+    (blk, vs) <- finish rb
+    len <- sel env sb TWord (sAlive s) (sLen s) (Lit 0)
+    emit sb (Nested len (sAlive s) blk) vs
+    pNew' <- sAfter s ran
+    ts <- after
+    emit sb (Next (zip (map Var vars) pNew')) []
+    combined <- cBody combine 0 sb (cInit combine) (Opt (sAlive s) (EVal (Val' ts nat)))
+    (blk', vs') <- finish sb
+    emit b (Nested (Lit endless) open blk') vs'
+    res <- combined
+    forM (zip res (cInit c)) \(new, old) -> sel env b TWord open new old
   -- a reduce in its own order: streamed from run to run, the run's loop in
   -- the stepping loop, and ended there
   _ | Just (lams, caps) <- cStream c -> do
@@ -1026,9 +1064,8 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
     (blk, vs) <- finish rb
     len <- sel env sb TWord (sAlive s) (sLen s) (Lit 0)
     emit sb (Nested len (sAlive s) blk) vs
-    pNew <- sAfter s ran
+    pNew' <- sAfter s ran
     inner <- after
-    pNew' <- forM (zip3 (pInit p) pNew stP) \((t, _), new, old) -> sel env sb t (sAlive s) new old
     emit sb (Next (zip (map Var vars) pNew')) []
     outs <- mapM (const (fresh env)) lams
     closeB sb (Reduce (Total lams (cInit c) inner (LitB True) caps (-1) Nothing Nothing)) outs
@@ -1055,16 +1092,16 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
     (blk, vs) <- finish rb
     len <- sel env sb TWord (sAlive s) (sLen s) (Lit 0)
     emit sb (Nested len (sAlive s) blk) vs
-    pNew <- sAfter s ran
-    cNew <- after
-    pNew' <- forM (zip3 (pInit p) pNew stP) \((t, _), new, old) -> sel env sb t (sAlive s) new old
-    cNew' <- forM (zip cNew stC) \(new, old) -> sel env sb TWord (sAlive s) new old
+    -- (on the step where it has ended, the loop leaves: what it would
+    -- keep is of no use)
+    pNew' <- sAfter s ran
+    cNew' <- after
     emit sb (Next (zip (map Var vars) (pNew' ++ cNew'))) []
     -- (what the consumer has at the last run: the loop's own total)
     lastOf <- lamArgument 1
     outs <- forM (zip cNew' (cInit c)) \(new, start) -> do
       v <- fresh env
-      v <$ closeB sb (Fold (Total [lastOf] [start] [new] (LitB True) [] 0 Nothing Nothing)) [v]
+      v <$ closeB sb (Fold (Total [lastOf] [start] [new] (sAlive s) [] 0 Nothing Nothing)) [v]
     (blk', vs') <- finish sb
     emit b (Nested (Lit endless) open blk') vs'
     forM (zip outs (cInit c)) \(v, old) -> sel env b TWord open (Var v) old
