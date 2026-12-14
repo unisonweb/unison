@@ -545,22 +545,29 @@ subst m
 -- | Statements on constants worked out, and what they define replaced by
 -- its value where it is read; a check that can't fail removed. Nothing
 -- if a check can only fail.
+--
+-- In a loop's block, a Boolean of the enclosing blocks that holds
+-- wherever the loop has a slot ('holding') is true.
 fold :: Map.Map V (Atom V) -> Block -> Maybe Block
-fold env = \case
-  Then' s0 vs rest ->
-    let s = mapAtoms sub s0
-     in case s of
-          Let _ e | [v] <- vs, Just a <- value e -> fold (Map.insert v a env) rest
-          Check (LitB False) _ -> fold env rest
-          Check _ (LitB True) -> fold env rest
-          Check (LitB True) (LitB False) -> Nothing
-          Nested l o body -> do
-            body' <- fold env body
-            Then' (Nested l o body') vs <$> fold env rest
-          _ -> Then' s vs <$> fold env rest
-  End' e -> Just (End' (mapEndingAtoms sub e))
+fold env0 = go env0 Map.empty
   where
-    sub = \case
+    go env defs = \case
+      Then' s0 vs rest ->
+        let s = mapAtoms (sub env) s0
+         in case s of
+              Let _ e | [v] <- vs, Just a <- value e -> go (Map.insert v a env) defs rest
+              Let _ e | [v] <- vs -> Then' s vs <$> go env (Map.insert v e defs) rest
+              Check (LitB False) _ -> go env defs rest
+              Check _ (LitB True) -> go env defs rest
+              Check (LitB True) (LitB False) -> Nothing
+              Nested l o body -> do
+                let known = holding defs l o
+                    true = Map.fromList [(v, LitB True) | v <- Set.toList (ABTN.freeVars body), known v]
+                body' <- go (Map.union true env) defs body
+                Then' (Nested l o body') vs <$> go env defs rest
+              _ -> Then' s vs <$> go env defs rest
+      End' e -> Just (End' (mapEndingAtoms (sub env) e))
+    sub env = \case
       Var v -> Map.findWithDefault (Var v) v env
       a -> a
     value = \case
@@ -584,6 +591,48 @@ fold env = \case
       Truthy (Lit a) -> Just (LitB (a /= 0))
       Select (LitB c) a b -> Just (if c then a else b)
       _ -> Nothing
+
+-- | Whether a Boolean of the enclosing blocks holds wherever a loop of
+-- the given length and open flag has a slot (given what defines them):
+-- what the flag holding implies, and what the length being more than 0
+-- does. (A 'Select' of a condition known is its branch; @select c x 0@
+-- more than 0 is @c@ and @x@ more than 0; a least of two more than 0 is
+-- both; another select, what both branches do.)
+holding :: Map.Map V (Exp V) -> Atom V -> Atom V -> V -> Bool
+holding defs len open = \v -> Set.member v facts || implied depth v
+  where
+    depth = 8 :: Int
+    def v = Map.lookup v defs
+    -- (iterated: a condition found to hold picks a select's branch)
+    facts = grow (3 :: Int) Set.empty
+    grow n k =
+      let k' = Set.unions [k, trueOf depth open, positive k depth len]
+       in if n == 0 || k' == k then k' else grow (n - 1) k'
+    trueOf d = \case
+      Var v ->
+        Set.insert v case def v of
+          Just (And x y) | d > 0 -> trueOf (d - 1) x <> trueOf (d - 1) y
+          _ -> Set.empty
+      _ -> Set.empty
+    positive k d = \case
+      Var v | d > 0 -> case def v of
+        Just (Select (Var c) x y)
+          | Set.member c k -> positive k (d - 1) x
+          | y == Lit 0 -> trueOf (d - 1) (Var c) <> positive k (d - 1) x
+          | Just (Lt a b) <- def c, a == x, b == y -> positive k (d - 1) x <> positive k (d - 1) y
+          | otherwise -> Set.intersection (positive k (d - 1) x) (positive k (d - 1) y)
+        Just (ToWord b) -> trueOf (d - 1) b
+        _ -> Set.empty
+      _ -> Set.empty
+    implied d v = d > 0 && case def v of
+      Just (And x y) -> holds x && holds y
+      Just (Or x y) -> holds x || holds y
+      _ -> False
+      where
+        holds = \case
+          Var w -> Set.member w facts || implied (d - 1) w
+          LitB b -> b
+          _ -> False
 
 -- * Statements nothing reads
 
