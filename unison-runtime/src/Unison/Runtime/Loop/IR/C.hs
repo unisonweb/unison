@@ -30,7 +30,7 @@ import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..))
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -431,7 +431,9 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
       _ -> False
     -- The stage of each loop of a block (given the codes of its pieces,
     -- in order), where the loop's body is that one stage, of all its
-    -- closes, none carried over an enclosing loop; else none at all.
+    -- closes, none carried over an enclosing loop, or one reduce carried
+    -- over the block's segments that the stage keeps itself (whose end
+    -- the block's Finish has); else none at all.
     innerStages codes blk = maybe [] id (walk codes (statementsOf blk))
       where
         walk cs = \case
@@ -440,12 +442,15 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
           (Nested _ _ body, _) : more -> do
             let n = piecesIn body
                 closes = closesOf body
+                carried = case closes of
+                  [Reduce t] -> reach t == 1
+                  _ -> False
                 whole = case statementsOf body of
                   (Piece (OfCloses is) m, _) : ss ->
-                    m == length ss && is == [0 .. length closes - 1] && all ((== 0) . reach . totalOf) closes
+                    m == length ss && is == [0 .. length closes - 1] && (carried || all ((== 0) . reach . totalOf) closes)
                   _ -> False
             kk <- case take n cs of
-              [CStage kk _] | n == 1 && whole -> Just kk
+              [CStage kk _] | n == 1 && whole && (not carried || isJust (kStateWords kk)) -> Just kk
               _ -> Nothing
             (kk :) <$> walk (drop n cs) more
           _ : more -> walk cs more

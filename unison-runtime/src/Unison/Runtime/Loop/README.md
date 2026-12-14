@@ -1674,7 +1674,7 @@ an element's place in its segment, and a flattened loop's segment is all of its 
 `Loop.reduce z f (Loop.flatten l)` is not the same bits as `Loop.reduce z f (Loop.reduce z f l)`
 for a sum of floats. Its eight running sums and the elements not yet in them go from each
 row to the next, which the JIT compiles, for a value of any width: a `reduce` of pairs
-along the flattened matrix runs at 1.5 billion elements per second, and the least element
+along the flattened matrix runs at 5.4 billion elements per second, and the least element
 and its place (an `Optional` pair) at 2.4 billion. (A wrapping sum or product of Nats or
 Ints is the same either way, and runs as the second.)
 

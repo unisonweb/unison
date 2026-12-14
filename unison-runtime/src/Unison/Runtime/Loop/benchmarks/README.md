@@ -26,6 +26,6 @@ says at its top how to run it. Use an optimized build
 | [2026-12-13 carried totals compiled](2026-12-13-carried-totals.md) | a `scanLeft` along a flattened loop from 2,470 ps an element to 457, a `fold` from 1,038 to 846 (one chain of steps: what is left) |
 | [2026-12-13 the lowering by producers](2026-12-13-producers.md) | both transcripts with the producers' lowering and the old one, JIT on and off: at parity but for rows with no last slot cut (385 ps against 679) and two flattened loops of different rows (855 against 746: steps interpreted) |
 | [2026-12-14 stepping blocks compiled](2026-12-14-compiled-steps.md) | a block run a slot at a time as one function: a step from about 430 ns to 10; two flattened loops of different rows from 874 ps an element to 238, an `alignWith` of a flattened loop and an array from 835 to 196 |
-| [2026-12-14 a reduce along a flattened loop compiled](2026-12-14-carried-reduce.md) | a `reduce` carried from row to row in compiled code: of pairs from 17,110 ps an element to 666, the least element and its place from 36,386 to 419, a sum of floats from 261 to 78 |
+| [2026-12-14 a reduce along a flattened loop compiled](2026-12-14-carried-reduce.md) | a `reduce` carried from row to row in compiled code, stepped blocks too: of pairs from 17,110 ps an element to 184, a sum of floats of two flattened loops of different rows from 708 to 107, the least element and its place from 36,386 to 419, a sum of floats from 261 to 78 |
 
 The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).

@@ -24,6 +24,19 @@ before and after, the rows that changed.
 | three levels flattened twice, summed: floats | 420 | 179 |
 | two flattened loops of different rows (`zipWith`), summed: floats | 708 | 612 |
 
-The other rows are within the runs' noise. A row of 1,000 slots puts about 128 of them
-through the kept elements one at a time (where a round is split between rows); that is
-most of what the pairs' row still costs over a reduce of each row (169).
+The other rows are within the runs' noise.
+
+## Then: stepped
+
+The pairs' row was still 666 because its two flattened loops are of two arrays, so not
+known to have the same rows: a zip of them is a stepping block, and the stepper took a step's
+loop only where its totals start again with each segment, and a Finish of folds only. Each
+step was the interpreter's. The stepper now takes a loop whose stage carries a reduce over
+the block's segments (it tells the stage the segment's number, at which it starts again) and
+a Finish with that reduce's end, which the interpreter does from the stage's state when the
+segment is done. (Copying the kept elements eight at a time, tried first, changed nothing.)
+
+| Pipeline | Compiled reduce | And stepped |
+| --- | --- | --- |
+| a reduce of pairs along the matrix flattened | 666 | 184 |
+| two flattened loops of different rows (`zipWith`), summed: floats | 612 | 107 |

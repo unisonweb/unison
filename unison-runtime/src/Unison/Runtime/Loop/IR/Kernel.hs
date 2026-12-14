@@ -1723,6 +1723,20 @@ stage tyOf imports loadTagOf items kind totals
                   pos <- at j
                   ws <- elems False pos >>= filled False
                   forM_ (zip [0 ..] ws) \(g, w) -> bufAt g d >>= store "i64" w
+                -- so many slots from the one j0 into the piece, kept from
+                -- the state's place d0: eight at a time, then one by one
+                keepRange j0 d0 cnt = do
+                  n8 <- def ("lshr i64 " ++ cnt ++ ", 3")
+                  loopG "0" n8 \c -> do
+                    c8 <- def ("shl i64 " ++ c ++ ", 3")
+                    j <- def ("add i64 " ++ j0 ++ ", " ++ c8)
+                    d <- def ("add i64 " ++ d0 ++ ", " ++ c8)
+                    ws <- at j >>= elems True >>= filled True
+                    forM_ (zip [0 ..] ws) \(g, w) -> bufAt g d >>= store v8 w
+                  done8 <- def ("shl i64 " ++ n8 ++ ", 3")
+                  loopG done8 cnt \i -> do
+                    j <- def ("add i64 " ++ j0 ++ ", " ++ i)
+                    def ("add i64 " ++ d0 ++ ", " ++ i) >>= keepAt j
                 fromSlots base u = def ("add i64 " ++ base ++ ", " ++ show (8 * u)) >>= elems True >>= filled True
                 fromKept u = forM [0 .. k - 1] \g -> bufAt g (show (8 * u)) >>= load v8
             have0 <- sw (irjCount k) >>= load "i64"
@@ -1736,7 +1750,7 @@ stage tyOf imports loadTagOf items kind totals
               room <- def ("sub i64 128, " ++ have0)
               lt <- def ("icmp ult i64 " ++ n ++ ", " ++ room)
               m <- def ("select i1 " ++ lt ++ ", i64 " ++ n ++ ", i64 " ++ room)
-              loopG "0" m \j -> def ("add i64 " ++ have0 ++ ", " ++ j) >>= keepAt j
+              keepRange "0" have0 m
               h1 <- def ("add i64 " ++ have0 ++ ", " ++ m)
               store "i64" h1 haveP
               store "i64" m posP
@@ -1759,9 +1773,7 @@ stage tyOf imports loadTagOf items kind totals
             lo <- def ("shl i64 " ++ nr ++ ", 7") >>= \x -> def ("add i64 " ++ p0 ++ ", " ++ x)
             left <- def ("sub i64 " ++ n ++ ", " ++ lo)
             h <- load "i64" haveP
-            loopG "0" left \j -> do
-              sj <- def ("add i64 " ++ lo ++ ", " ++ j)
-              def ("add i64 " ++ h ++ ", " ++ j) >>= keepAt sj
+            keepRange lo h left
             def ("add i64 " ++ h ++ ", " ++ left) >>= \h2 -> sw (irjCount k) >>= store "i64" h2
             forM_ (zip [0 ..] acc) \(g, p) -> do
               v <- load v8 p
@@ -1991,10 +2003,14 @@ stage tyOf imports loadTagOf items kind totals
 -- What it can be: the 'Carried' first (carried over no enclosing loop),
 -- then 'Let's a kernel can take or the slot's number, 'Until's, 'Leave's
 -- (of the segment only), 'Check's, 'Nested's, a 'Next', and a 'Finish' of
--- folds of no enclosing loop either.
+-- folds of no enclosing loop either, and of the ends of reduces that a
+-- loop's stage carries over the block's segments (which the interpreter
+-- does, from that stage's state, when the segment is done).
 --
 -- The function: @i64 sym(ptr ins, ptr k, ptr st, ptr inner, i64 from,
--- i64 len, i64 max, ptr res)@. @ins@: where each of the block's imported
+-- i64 len, i64 max, ptr res, i64 era)@. @era@: the segment's number, which
+-- a loop's stage that carries a total over the block's segments is told
+-- (it starts again where the number is new). @ins@: where each of the block's imported
 -- variables is (a word; a Boolean is 0 or 1). @st@: the carried
 -- variables' words, the Untils' (whether the segment has had the slot
 -- where its atom holds), the folds' (in the Finish's order): kept from
@@ -2026,6 +2042,10 @@ stepper tyOf imports inners blk
     nFinish = case ending of
       Finish cs -> length cs
       Results _ -> -1
+    -- (the ends of reduces carried over the segments by a loop's stage)
+    ends = case ending of
+      Finish cs -> [t | Reduce t <- cs, reach t == -1]
+      Results _ -> []
     carriedAs = case stmts of
       (Carried 0 as, vs) : _ -> zip vs as
       _ -> []
@@ -2035,7 +2055,7 @@ stepper tyOf imports inners blk
       not (null carriedAs)
         && length [() | (Carried {}, _) <- stmts] == 1
         && all okStmt stmts
-        && nFinish == length folds
+        && nFinish == length folds + length ends
         && all okFold folds
         && length nesteds == length inners
         && and [length vs == length (kOuts kk) || null (kOuts kk) | ((_, _, vs), kk) <- zip nesteds inners]
@@ -2115,12 +2135,13 @@ stepper tyOf imports inners blk
         ++ concatMap innerKey inners
         ++ [8, fromIntegral (length folds)]
         ++ concatMap foldKey folds
+        ++ [9, fromIntegral (length ends)]
 
     text sym =
       T.pack . unlines $
         foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
-          ++ ["define i64 @" ++ sym ++ "(ptr %ins, ptr noalias readonly %k, ptr %S, ptr %inner, i64 %from, i64 %len, i64 %max, ptr %res) {", "entry:"]
+          ++ ["define i64 @" ++ sym ++ "(ptr %ins, ptr noalias readonly %k, ptr %S, ptr %inner, i64 %from, i64 %len, i64 %max, ptr %res, i64 %era) {", "entry:"]
           ++ reverse allocas
           ++ reverse body
           ++ ["fail:", "  ret i64 1", "}"]
@@ -2270,8 +2291,14 @@ stepper tyOf imports inners blk
                 forM_ (zip [1 :: Int ..] [zeroC, zeroC, lenC, lenC]) \(f, cell) -> do
                   p <- def ("getelementptr ptr, ptr " ++ segA ++ ", i64 " ++ show f)
                   ln ("  store ptr " ++ cell ++ ", ptr " ++ p ++ ", align 8")
+                -- (the numbers of the segments out here: this one's, for a
+                -- total carried over them)
+                eraC <- alloca "i64"
+                store "i64" "%era" eraC
+                erasA <- alloca "[1 x ptr]"
+                ln ("  store ptr " ++ eraC ++ ", ptr " ++ erasA ++ ", align 8")
                 p5 <- def ("getelementptr ptr, ptr " ++ segA ++ ", i64 5")
-                ln ("  store ptr null, ptr " ++ p5 ++ ", align 8")
+                ln ("  store ptr " ++ erasA ++ ", ptr " ++ p5 ++ ", align 8")
                 let field f = def ("getelementptr ptr, ptr %inner, i64 " ++ show (4 * j + f)) >>= load "ptr"
                 fn <- field 0
                 kp <- field 1

@@ -2882,11 +2882,16 @@ static int64_t ir_period(irblock *pb, irblock *b) {
 static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64_t *it, irw len, irw open,
                     int64_t *budget) {
   const int64_t *sp = b->steps;
-  int64_t (*f)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *) =
-      (int64_t (*)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *))(intptr_t)sp[2];
+  int64_t (*f)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t) =
+      (int64_t (*)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t))(intptr_t)sp[2];
   uint64_t *S = ir_state(b, (int)sp[4], (int)sp[5]);
   int accAt = (int)sp[6], nacc = (int)sp[7], nins = (int)sp[8], nout = (int)st[8];
-  if (nacc != nout || nins > b->nimports) return -1;
+  if (nacc > nout || nins > b->nimports) return -1;
+  // the block's Finish: its folds' words are the code's (in its state), and
+  // the end of a reduce a loop's stage carries over the segments is done
+  // here from that stage's state ('IRJ_FN'), as a close of code 5 is
+  const int64_t *fin = b->stmts;
+  while (fin[0] != IR_FINISH) fin += fin[1];
   // each loop's stage: its function, numbers, state, and arrays
   int nl = b->nsteploops, narrs = 0;
   for (int j = 0; j < nl; j++) {
@@ -2926,10 +2931,45 @@ static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64
     }
     for (int i = 0; i < nins; i++) ins[i] = &b->kv[i];
     int64_t res[2] = {0, 0};
-    if (f(ins, (const uint64_t *)(intptr_t)sp[3], S, inner, start, L, (int64_t)1 << 20, res)) return -1;
+    // (the segment's number, new at its start: what a total carried over
+    // the segments starts again at)
+    if (start == 0) it[8]++;
+    int64_t era = (int64_t)it[8];
+    if (f(ins, (const uint64_t *)(intptr_t)sp[3], S, inner, start, L, (int64_t)1 << 20, res, era)) return -1;
     start += res[0];
     if (res[1] || start >= L) {
-      for (int g = 0; g < nout; g++) { ir_data(pb, (int)st[9 + g])[q] = S[accAt + g]; pb->isk[st[9 + g]] = 0; }
+      const int64_t *c = fin + 3;
+      int64_t w = 0, a = 0;
+      for (int64_t ci = 0; ci < fin[2]; ci++) {
+        int fold = (int)c[0], k = (int)c[3];
+        const int64_t *zs = c + 4, *xs = zs + 2 * k + 1;
+        const int64_t *present = xs + 2 * zs[2 * k];
+        uint64_t r[k];
+        if (fold == 5) {
+          const irblock *ib = &R->blocks[xs[1]];
+          uint64_t *in = ib->state ? ib->state[xs[3]] : NULL;
+          if (in && in[IRJ_LIVE(k)] && (int64_t)in[IRJ_SEEN(k)] == era) {
+            int64_t (*end)(uint64_t *, uint64_t *) = (int64_t (*)(uint64_t *, uint64_t *))(intptr_t)in[IRJ_FN(k)];
+            if (end(in, r)) return -1;
+            in[IRJ_LIVE(k)] = 0;
+          } else {
+            // (no slot in the segment: the starting value's lanes' tree)
+            const int64_t *plans[k];
+            void *scs[k];
+            int64_t pass[k];
+            uint64_t caps[present[2] > 0 ? present[2] : 1], z[k];
+            tlam Lf = ir_fn(R, b, c[2], present + 2, plans, scs, pass, caps);
+            for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
+            if (!ir_ztree(b, (int)c[1], &Lf, z, r)) return -1;
+          }
+        } else {
+          for (int g = 0; g < k; g++) r[g] = S[accAt + a + g];
+          a += k;
+        }
+        for (int g = 0; g < k; g++) { ir_data(pb, (int)st[9 + w + g])[q] = r[g]; pb->isk[st[9 + w + g]] = 0; }
+        w += k;
+        c = present + 10 + 2 * present[2];
+      }
       q++; start = 0;
     }
     it[0] = (uint64_t)q;
