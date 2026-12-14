@@ -119,7 +119,7 @@ import Unison.Typechecker.Context.Structure (BadContext (..), Context, CtxSegmen
 import Unison.Typechecker.Context.Structure qualified as Ctx
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
-import Unison.Typechecker.Variance (Variance (..), defaultVariances)
+import Unison.Typechecker.Variance (Variance (..))
 import Unison.Typechecker.Variance qualified as Variance
 import Unison.Var (Var)
 import Unison.Var qualified as Var
