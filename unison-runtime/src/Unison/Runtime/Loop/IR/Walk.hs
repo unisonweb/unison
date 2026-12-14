@@ -74,10 +74,12 @@ rewriting = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_IR_REWRI
 trace :: Bool
 trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_TRACE")
 
--- | @UNISON_LOOP_PRODUCERS=on@ (or @trace@, which also says of each graph
--- whether it was taken): the lowering by producers is tried first.
+-- | The lowering by producers ("Unison.Runtime.Loop.IR.Producer") is
+-- tried first, and the one of "Unison.Runtime.Loop.IR.Lower" takes what it
+-- refuses; @UNISON_LOOP_PRODUCERS=off@: only the second. (@trace@ also says
+-- of each graph whether producers took it.)
 producers, producersTrace :: Bool
-producers = unsafePerformIO (maybe False (`elem` ["on", "trace"]) <$> lookupEnv "UNISON_LOOP_PRODUCERS")
+producers = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_PRODUCERS")
 producersTrace = unsafePerformIO ((== Just "trace") <$> lookupEnv "UNISON_LOOP_PRODUCERS")
 {-# NOINLINE trace #-}
 

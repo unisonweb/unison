@@ -118,6 +118,24 @@ minIndex l =
 half : Nat -> Optional Nat
 half x = if Nat.mod x 2 == 0 then Some (x / 2) else None
 
+-- the least value and its place (an Optional of a pair as the reduction's value)
+leastAt : Optional (Nat, Nat) -> Optional (Nat, Nat) -> Optional (Nat, Nat)
+leastAt a b = match (a, b) with
+  (None, y) -> y
+  (x, None) -> x
+  (Some (x, i), Some (y, j)) -> if (y < x) || ((y == x) && (j < i)) then Some (y, j) else Some (x, i)
+
+-- a running value that is an Either: added to on the left, doubled on the right
+alternate : Either Nat Nat -> Nat -> Either Nat Nat
+alternate acc x = match acc with
+  Left a -> Right (a + x)
+  Right b -> Left (Nat.mod (b * 2 + x) 1000003)
+
+leftOr : Either Nat Nat -> Nat
+leftOr = cases
+  Left a -> a
+  Right b -> b
+
 -- arrays of n elements
 natsOf : Nat -> (Nat -> Nat) ->{IO, Exception} PrimitiveArray Nat
 natsOf n f =
@@ -228,7 +246,18 @@ rows = do
     bench "a fold of three levels flattened twice" n do
       sink (Loop.run (Loop.fold 0 (a b -> a * 3 + b) (Loop.flatten (Loop.flatten cn)))),
     bench "rows with no last slot, flattened, a million slots to the cut, folded" n do
-      sink (Loop.run (Loop.fold 0 (+) (Loop.takeThrough (x -> x >= 999999) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3))))))
+      sink (Loop.run (Loop.fold 0 (+) (Loop.takeThrough (x -> x >= 999999) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3)))))),
+    -- sum types
+    bench "Optional values of the matrix flattened, somes, summed: Nats" n do
+      sumNat (Loop.somes (Loop.map half fn)),
+    bench "the least element of the matrix flattened and its place (reduce of an Optional pair)" n do
+      sink (Loop.run (Loop.reduce None leastAt (Loop.zipWith (x i -> Some (x, i)) fn (Loop.index fn)))),
+    bench "the least element of each row and its place, the least of those" n do
+      sink (Loop.run (Loop.reduce None leastAt (Loop.reduce None leastAt (Loop.zipWith (x i -> Some (x, i)) mn (Loop.index mn))))),
+    bench "a scanLeft with an Either running value along the matrix flattened, summed" n do
+      sumNat (Loop.map leftOr (Loop.scanLeft (Left 0) alternate fn)),
+    bench "Optional values of two flattened loops of different rows, somes, summed" n do
+      sumNat (Loop.somes (Loop.map half (Loop.zipWith (+) fn gn)))
   ]
 ```
 
