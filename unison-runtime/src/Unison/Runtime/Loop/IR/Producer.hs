@@ -20,9 +20,14 @@
 module Unison.Runtime.Loop.IR.Producer (lowerProducers) where
 
 import Control.Monad (foldM, forM, unless, when)
+import Data.Function ((&))
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
+import Data.Set qualified as Set
+import System.IO.Unsafe (unsafePerformIO)
+import Unison.ABT.Normalized qualified as ABTN
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
@@ -60,24 +65,44 @@ import Unison.Var qualified as Var
 
 -- * Blocks being built
 
--- | A block being built: its statements, last first, and its closes.
-data B = B {bStmts :: IORef [(Stmt V Block, [V])], bCloses :: IORef [(Close V, [V])]}
+-- | A block being built: a number of its own, its statements (last
+-- first), and its closes. A statement may be a loop still open: what
+-- other results over the same slots can be worked out in ('runAt').
+data B = B {bId :: Int, bStmts :: IORef [Item], bCloses :: IORef [(Close V, [V])]}
+
+data Item
+  = Plain (Stmt V Block) [V]
+  | -- | a loop of one run: its length, where its parent has a segment,
+    -- its body (still open), its slot's number there, and what its
+    -- slots were made from
+    Open (Atom V) (Atom V) B (Atom V) [Int]
+
+{-# NOINLINE blockIds #-}
+blockIds :: IORef Int
+blockIds = unsafePerformIO (newIORef 0)
 
 data Env = Env
-  { eSurvey :: Survey,
+  { -- | the second program: two loops as far as the longer are of two
+    -- lengths. (The first takes them to be of one, which a 'Check' says;
+    -- where it doesn't hold, the run is abandoned and this one made.)
+    eAligned :: Bool,
+    eSurvey :: Survey,
     eScalar :: Node Val -> Maybe (Maybe Val),
     eFresh :: IORef Word64,
     eInputs :: IORef [(V, InputTy)],
     eTop :: B,
     -- | the scalars worked out, in the program's block: once each
-    eScalars :: IORef (IM.IntMap Opt)
+    eScalars :: IORef (IM.IntMap Opt),
+    -- | a node's slot worked out in a block from the same slot below it:
+    -- once (by the block, the node, and the slot's atoms)
+    eSlots :: IORef (Map.Map (Int, Int, String) Opt)
   }
 
 newB :: IO B
-newB = B <$> newIORef [] <*> newIORef []
+newB = B <$> atomicModifyIORef' blockIds (\n -> (n + 1, n)) <*> newIORef [] <*> newIORef []
 
 emit :: B -> Stmt V Block -> [V] -> IO ()
-emit b s vs = modifyIORef' (bStmts b) ((s, vs) :)
+emit b s vs = modifyIORef' (bStmts b) (Plain s vs :)
 
 closeB :: B -> Close V -> [V] -> IO ()
 closeB b c vs = modifyIORef' (bCloses b) (++ [(c, vs)])
@@ -85,9 +110,31 @@ closeB b c vs = modifyIORef' (bCloses b) (++ [(c, vs)])
 -- | A loop's body, and the variables its closes give.
 finish :: B -> IO (Block, [V])
 finish b = do
-  ss <- reverse <$> readIORef (bStmts b)
+  ss <- statements b
   cs <- readIORef (bCloses b)
   pure (foldr (\(s, vs) r -> Then' s vs r) (End' (Finish (map fst cs))) ss, concatMap snd cs)
+
+-- | A block's statements, in order, its open loops closed.
+statements :: B -> IO [(Stmt V Block, [V])]
+statements b =
+  readIORef (bStmts b) >>= mapM \case
+    Plain s vs -> pure (s, vs)
+    Open len open rb _ _ -> (\(blk, vs) -> (Nested len open blk, vs)) <$> finish rb
+  & fmap reverse
+
+-- | The variables some items of a block read, and those they define.
+itemVars :: [Item] -> IO (Set.Set V, Set.Set V)
+itemVars items = do
+  parts <- forM items \case
+    Plain s vs -> pure (reads s, Set.fromList vs)
+    Open len open rb _ _ -> do
+      (blk, vs) <- finish rb
+      pure (reads (Nested len open blk), Set.fromList vs)
+  pure (Set.unions (map fst parts), Set.unions (map snd parts))
+  where
+    reads s = Set.fromList [v | Var v <- stmtAtoms s] `Set.union` case s of
+      Nested _ _ body -> ABTN.freeVars body
+      _ -> Set.empty
 
 fresh :: Env -> IO V
 fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
@@ -342,11 +389,15 @@ zipP env b how f pa pb = do
         Longer
           | wLen wa == Lit endless || wLen wb == Lit endless -> pure (Lit endless)
           | wLen wa == wLen wb -> pure (wLen wa)
+          -- (the first program: of one length, which a check says)
+          | not (eAligned env) -> do
+              same <- letB env b TBool (Eq (wLen wa) (wLen wb))
+              wLen wa <$ emit b (Check (LitB True) same) []
           | otherwise -> letB env b TBool (Lt (wLen wa) (wLen wb)) >>= \lt -> letB env b TWord (Select lt (wLen wb) (wLen wa))
         Shorter -> minW env b (wLen wa) (wLen wb)
         Exact -> bug "an exact zip of two producers (the parent's slot says where their lengths agree)"
       let side w gate rb i
-            | how == Longer && wLen w /= len = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
+            | how == Longer && wLen w /= len && (eAligned env || len == Lit endless) = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
             | otherwise = wBody w gate rb i
       pure (Just (Whole len (\gate rb i -> do oa <- side wa gate rb i; ob <- side wb gate rb i; f rb oa ob) (wPure wa && wPure wb)))
     _ -> pure Nothing
@@ -845,6 +896,47 @@ runP env = runAt env 0
 runAt :: Env -> Int -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
 runAt env reach b open p c = runAtWith env reach b open p c
 
+-- | A result over one run's slots, worked out in a loop of the block over
+-- the same slots, if it has one still open: the same length, where the
+-- same parent has segments, and slots made from the same things. Not if
+-- what it reads is defined in the block after that loop (what it is
+-- worked out from comes after the loop: a result of the loop, say); then
+-- nothing is kept of the try.
+fuse :: Env -> B -> Atom V -> Producer -> Whole -> (B -> Atom V -> IO a) -> IO (Maybe a)
+fuse env b open p w body = case pOrigin p of
+  Nothing -> pure Nothing
+  Just origin -> do
+    items <- readIORef (bStmts b)
+    let matches = [(k, rb, i) | (k, Open l o rb i org) <- zip [0 :: Int ..] items, l == wLen w, o == open, org == origin]
+    case matches of
+      [] -> pure Nothing
+      (k, rb, i) : _ -> do
+        stmts0 <- readIORef (bStmts rb)
+        closes0 <- readIORef (bCloses rb)
+        slots0 <- readIORef (eSlots env)
+        r <- body rb i
+        stmts1 <- readIORef (bStmts rb)
+        closes1 <- readIORef (bCloses rb)
+        items1 <- readIORef (bStmts b)
+        let added = take (length stmts1 - length stmts0) stmts1
+            addedCloses = drop (length closes0) closes1
+            later = take (k + length items1 - length items) items1
+        (reads0, _) <- itemVars added
+        let reads = Set.union reads0 (Set.fromList [v | (cl, _) <- addedCloses, Var v <- closeAtoms cl])
+        (_, defined) <- itemVars later
+        if Set.disjoint reads defined
+          then pure (Just r)
+          else do
+            writeIORef (bStmts rb) stmts0
+            writeIORef (bCloses rb) closes0
+            writeIORef (eSlots env) slots0
+            pure Nothing
+  where
+    closeAtoms = \case
+      Reduce t -> totalAtoms t
+      Fold t -> totalAtoms t
+    totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] pure (whole t) ++ maybe [] pure (anew t)
+
 -- | How many slots a run ran: its length, or, of one that may stop before
 -- it, a count its loop gives.
 ranOf :: Env -> B -> Run -> IO (Atom V)
@@ -895,12 +987,18 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
           Nothing
           (cStream c)
   (Just w, _) -> do
-    rb <- newB
-    i <- letB env rb TWord Index
-    o <- wBody w (LitB True) rb i
-    after <- cBody c reach rb (cInit c) o
-    (blk, vs) <- finish rb
-    emit b (Nested (wLen w) open blk) vs
+    -- (with what other results over the same slots this block has in a
+    -- loop already: 'fuse')
+    fused <- fuse env b open p w (\rb i -> wBody w (LitB True) rb i >>= cBody c reach rb (cInit c))
+    after <- case fused of
+      Just after -> pure after
+      Nothing -> do
+        rb <- newB
+        i <- letB env rb TWord Index
+        o <- wBody w (LitB True) rb i
+        after <- cBody c reach rb (cInit c) o
+        modifyIORef' (bStmts b) (Open (wLen w) open rb i (maybe [] id (pOrigin p)) :)
+        pure after
     st <- after
     case cStream c of
       -- (a reduction streamed from row to row: what ends it reads the
@@ -1134,10 +1232,20 @@ loopOf env nd = case eScalar env nd of
           )
   where
     someC = TT.maskTags TT.someTag
-    -- a function of a node's values, slot by slot
+    -- a function of a node's values, slot by slot: once for a slot of a
+    -- block (a node read twice in one loop is worked out once)
     slots x f = do
       (d, top) <- loopOf env x
-      pure (d, \b -> top b >>= under d f b)
+      let once b o = case oElem o of
+            EVal v -> do
+              let k = (bId b, key nd, show (oPresent o : vWords v))
+              Map.lookup k <$> readIORef (eSlots env) >>= \case
+                Just r -> pure r
+                Nothing -> do
+                  r <- f b o
+                  r <$ modifyIORef' (eSlots env) (Map.insert k r)
+            EProd _ -> f b o
+      pure (d, \b -> top b >>= under d once b)
     -- a function of a node's deepest producers
     segments x f = do
       (d, top) <- loopOf env x
@@ -1342,10 +1450,10 @@ kindTy = \case
 
 -- | The program that computes the given results, or a refusal
 -- ('Unison.Runtime.Loop.IR.Values.Refused') of a graph this doesn't cover.
-lowerProducers :: Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
-lowerProducers sv scalarOf sinks = do
+lowerProducers :: Bool -> Survey -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Lowered
+lowerProducers aligned sv scalarOf sinks = do
   topB <- newB
-  env <- Env sv known <$> newIORef 1 <*> newIORef [] <*> pure topB <*> newIORef IM.empty
+  env <- Env aligned sv known <$> newIORef 1 <*> newIORef [] <*> pure topB <*> newIORef IM.empty <*> newIORef Map.empty
   results <- newIORef []
   stores <- newIORef []
   let buffer k = do
@@ -1424,7 +1532,7 @@ lowerProducers sv scalarOf sinks = do
       modifyIORef' results (++ vWords v ++ [present])
       pure (OutValue (vShape v) at (length (vWords v)))
   rs <- readIORef results
-  ss <- reverse <$> readIORef (bStmts topB)
+  ss <- statements topB
   let blk = foldr (\(s, vs) r -> Then' s vs r) (End' (Results rs)) ss
   bufs <- readIORef (eInputs env)
   kinds <- mapM (\a -> InArray <$> P.kind a <*> P.width a) (sArrays sv)

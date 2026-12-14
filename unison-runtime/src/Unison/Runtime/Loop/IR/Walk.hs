@@ -259,7 +259,7 @@ walkInlined whole scalarOf sinks =
       byProducers <-
         if producers
           then
-            try (lowerProducers sv scalarOf sinks) >>= \case
+            try (lowerProducers aligned sv scalarOf sinks) >>= \case
               Right l -> Just l <$ when producersTrace (hPutStrLn stderr "loop ir: by producers")
               Left Refused -> Nothing <$ when producersTrace (hPutStrLn stderr "loop ir: producers refused")
           else pure Nothing
