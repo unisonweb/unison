@@ -66,9 +66,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
       Nested l o body -> Nested l o (inner tys body)
       s -> s
     inner outerTys blk
-      -- (a block run a slot at a time has no batch for a piece to be of)
-      | sequential blk = outer tys0 blk
-      | otherwise = build (go tys0 Set.empty [] blk)
+      = build (go tys0 Set.empty [] blk)
       where
         -- (the enclosing block's variables that the block reads)
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
