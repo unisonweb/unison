@@ -997,14 +997,42 @@ zipUnder env how k f = \b oa ob -> case (oElem oa, oElem ob) of
       Shorter -> (pa,pb,) <$> andB env b (oPresent oa) (oPresent ob)
       -- (a segment where both have one of the same length: of two whose
       -- lengths are known before their loops)
-      Exact -> case (pWhole pa, pWhole pb) of
-        (Just wa, Just wb) -> do
-          same <- if wLen wa == wLen wb then pure (LitB True) else letB env b TBool (Eq (wLen wa) (wLen wb))
-          present <- andB env b (oPresent oa) (oPresent ob) >>= andB env b same
-          (,,present) <$> gateP env b present pa <*> gateP env b present pb
-        _ -> refuse
+      -- (of two that always have a last slot: a loop counts the slots of
+      -- one whose length isn't known before its loop)
+      Exact
+        | pSized pa && pSized pb -> do
+            both <- andB env b (oPresent oa) (oPresent ob)
+            la <- lengthOf env b both pa
+            lb <- lengthOf env b both pb
+            same <- if la == lb then pure (LitB True) else letB env b TBool (Eq la lb)
+            present <- andB env b both same
+            (,,present) <$> gateP env b present pa <*> gateP env b present pb
+        | otherwise -> refuse
     Opt present . EProd <$> zipP env b (if how == Exact then Shorter else how) (zipUnder env how (k - 1) f) pa' pb'
   _ -> bug "two levels of values above the deepest"
+
+-- | How many slots a producer has (gaps too), under a slot that may be a
+-- gap: one run's length, else counted by a loop of its own.
+lengthOf :: Env -> B -> Atom V -> Producer -> IO (Atom V)
+lengthOf env b open p = case pWhole p of
+  Just w -> pure (wLen w)
+  Nothing -> do
+    add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+    let count r rb st _ = do
+          v <- fresh env
+          closeB rb (Fold (Total [add] st [Lit 1] (LitB True) [] r Nothing Nothing)) [v]
+          pure (pure [Var v])
+        sums r rb st o = do
+          v <- fresh env
+          w <- valOf o
+          closeB rb (Fold (Total [add] st (vWords w) (oPresent o) [] r Nothing Nothing)) [v]
+          pure (pure [Var v])
+        perRow = Consumer [Lit 0] count (Just (perRow, rows)) Nothing
+        rows = Consumer [Lit 0] sums Nothing Nothing
+    ns <- runP env b open p (Consumer [Lit 0] count (Just (perRow, rows)) Nothing)
+    case ns of
+      [n] -> pure n
+      _ -> bug "a count of more than one word"
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
