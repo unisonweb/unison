@@ -2,7 +2,7 @@
 {-# LANGUAGE PatternSynonyms #-}
 
 -- | The one intermediate representation of loops: a typed loop nest that
--- every graph of loops is lowered to ("Unison.Runtime.Loop.IR.Lower"),
+-- every graph of loops is lowered to ("Unison.Runtime.Loop.IR.Producer"),
 -- that an evaluator defines the meaning of
 -- ("Unison.Runtime.Loop.IR.Eval"), and that each backend translates one
 -- construct at a time ("Unison.Runtime.Loop.IR.C",

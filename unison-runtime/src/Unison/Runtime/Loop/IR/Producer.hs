@@ -1,6 +1,6 @@
--- | A spike: lowering by producers. Another way from a graph of loops to
--- the IR ("Unison.Runtime.Loop.IR"), written as the reference
--- implementation is (@reference.u@): a loop is its top slot, and a slot
+-- | Lowering: from a graph of loops to the IR ("Unison.Runtime.Loop.IR"),
+-- by producers, written as the reference implementation is
+-- (@reference.u@): a loop is its top slot, and a slot
 -- one level down is a slot of a /producer/, which is what the reference's
 -- @Seg@ is. Depth is one recursion ('under', 'zipUnder'); everything else
 -- is a function on one producer: 'pmap', 'zipP', 'joinP', 'cutP',
@@ -14,10 +14,22 @@
 -- is one run with no state also says so ('pWhole'), and is then one loop
 -- with no loop around it.
 --
--- It is tried where @UNISON_LOOP_PRODUCERS=on@
--- ("Unison.Runtime.Loop.IR.Walk"), and refuses what it doesn't cover: the
--- lowering of "Unison.Runtime.Loop.IR.Lower" takes that.
-module Unison.Runtime.Loop.IR.Producer (lowerProducers) where
+-- = Refusing
+--
+-- Lowering is the one place that refuses a graph
+-- ('Unison.Runtime.Loop.IR.Values.refuse'), and the whole run then takes
+-- the generic path: where a function can't be planned
+-- ("Unison.Runtime.PrimitiveArray.Lambda"), where a node's values are not
+-- made of words (text, lists, functions), where a result reads every slot
+-- of a loop that nothing ends (the generic path raises), and where a
+-- @scatterWith@'s values are wider than three words. @UNISON_LOOP_TRACE=1@
+-- prints what refused.
+module Unison.Runtime.Loop.IR.Producer
+  ( Lowered (..),
+    SinkOut (..),
+    lowerProducers,
+  )
+where
 
 import Control.Monad (foldM, forM, unless, when)
 import Data.Function ((&))
@@ -33,7 +45,6 @@ import Data.Word (Word64)
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
-import Unison.Runtime.Loop.IR.Lower (Lowered (..), SinkOut (..), avar, pvar, relayout)
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
 import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.PrimitiveArray (Kind (..))
@@ -62,6 +73,62 @@ import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
+
+-- * What lowering gives
+
+-- | What lowering gives: the program, the arrays and buffers its inputs
+-- are, and where each result asked for is.
+data Lowered = Lowered
+  { program :: Program,
+    -- | the variables of the run's words (its parameters) and of its
+    -- arrays, each in the survey's order
+    params :: [V],
+    arrays :: [V],
+    -- | for each sink, in the order given
+    outs :: [SinkOut],
+    -- | each buffer of stores: the offset it is stored from, and the
+    -- array it is for
+    stores :: [(V, Atom V, V)]
+  }
+
+-- | Where a sink's result is.
+data SinkOut
+  = -- | a value: its shape, where its words start among the program's
+    -- results, and how many; after them, whether it is present
+    OutValue VShape Int Int
+  | -- | a buffer of slots stored at their places: the words of each (one,
+    -- and then whether the slot is present)
+    OutStore V VShape
+  | -- | a buffer of the present slots, in order: each slot's words
+    OutAppend V VShape
+
+-- | The variable of a parameter (a word of the run), and of an array.
+pvar, avar :: Int -> V
+pvar j = Symbol (fromIntegral j) (Var.User (T.pack "p"))
+avar i = Symbol (fromIntegral i) (Var.User (T.pack "a"))
+
+-- | A value's words laid out as another shape of the same value has
+-- them: a constructor's words (its tag, then its fields) as a sum of
+-- several constructors has them (the tag, then the fields by place, 0
+-- where the constructor has none).
+relayout :: VShape -> VShape -> [Atom V] -> Maybe [Atom V]
+relayout from to as = case (from, to) of
+  (VWord _, VWord _) -> Just as
+  (VTuple fs, VTuple ts)
+    | length fs == length ts ->
+        concat <$> sequence [relayout f t (take (width f) (drop o as)) | (f, t, o) <- zip3 fs ts (scanl (+) 0 (map width fs))]
+  (VSum r [(_, fs)], VSum r' cs)
+    | r == r',
+      tag : fields <- as ->
+        let lay = sumLayout cs
+            offs = scanl (+) 0 (map width fs)
+            place j l
+              | j < length fs = relayout (fs !! j) l (take (width (fs !! j)) (drop (offs !! j) fields))
+              | otherwise = Just (replicate (width l) (Lit 0))
+         in (tag :) . concat <$> sequence (zipWith place [0 ..] lay)
+  _ -> Nothing
+  where
+    width = shapeWidth . eraseV
 
 -- * Blocks being built
 
@@ -1173,7 +1240,12 @@ zipUnder env how k f = \b oa ob -> case (oElem oa, oElem ob) of
             same <- if la == lb then pure (LitB True) else letB env b TBool (Eq la lb)
             present <- andB env b both same
             (,,present) <$> gateP env b present pa <*> gateP env b present pb
-        | otherwise -> refuse
+        -- (of one with no last slot and one with a length: the lengths
+        -- differ, a gap; of two with none, the same: the reference's
+        -- @Seg.sameLength@ compares the lengths a segment has before its
+        -- loop)
+        | pSized pa /= pSized pb -> (,,LitB False) <$> gateP env b (LitB False) pa <*> gateP env b (LitB False) pb
+        | otherwise -> (pa,pb,) <$> andB env b (oPresent oa) (oPresent ob)
     Opt present . EProd <$> zipP env b (if how == Exact then Shorter else how) (zipUnder env how (k - 1) f) pa' pb'
   _ -> bug "two levels of values above the deepest"
 
@@ -1216,8 +1288,7 @@ prodOf o = case oElem o of
   EProd p -> pure p
   EVal _ -> bug "a value where a producer is"
 
--- | A function of values: an atom for each word of its result. (As
--- "Unison.Runtime.Loop.IR.Lower"'s.)
+-- | A function of values: an atom for each word of its result.
 planned :: Env -> Node Val -> Int -> Val -> B -> [Val'] -> IO (Val', Int)
 planned env nd skip f0 b vs = do
   f <- normal f0

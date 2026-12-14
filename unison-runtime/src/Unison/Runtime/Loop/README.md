@@ -1704,19 +1704,6 @@ first does (`zipWith`) or the last (`alignWith`).
           [0, 1, 2, 0, 1, 2, 0, 1, 2]
 ```
 
-These take the generic path for now, and are a thousand times slower there:
-
-  - a flattened loop whose rows are the slots of two flattened loops combined
-    (`flatten (expand (map f (zipWith g a b)))`, `a` and `b` flattened from different rows),
-    combined with another such loop, or with any loop by `alignWith` or `zipExactWith`
-    (with `zipWith` it compiles);
-  - two flattened loops combined, each of rows with no last slot that end at a `takeThrough`,
-    where a row of one carries a running value or goes on past its first cut (an `alignWith`
-    of two cut loops);
-  - a flattened loop beside a loop whose length is neither an `expand`'s nor `nats`';
-  - more than 17 levels joined;
-  - a `scatterWith` of values wider than three words.
-
 ### `parents`
 
 `Loop.parents l` has a slot for each segment of `l`'s deepest level, holding `()`: the space
@@ -1946,7 +1933,9 @@ scratch/main> update
   - **`into` from a space whose length is known up front** checks that the destination is
     long enough before writing. From a space one level down (a `compact`), the length is only
     known by running, so it writes until the destination is full and then raises.
-  - **`scatterWith` checks every index** before anything is written.
+  - **`scatterWith` checks every index** before anything is written. One whose values are
+    wider than three words (a `Nat` is one, a pair of them two) takes the generic path for
+    now, and is a thousand times slower there.
 
 ``` unison
 -- the old values are read: each element becomes the one before it
@@ -2206,9 +2195,11 @@ A run goes through these stages. Each links to the module that documents it.
     arrays) and *values* (numbers, offsets, the arrays themselves) ([`IR/Survey.hs`](IR/Survey.hs)).
     A compiled program is kept for each shape, so later runs of the same pipeline only bind
     values ([`IR/Walk.hs`](IR/Walk.hs)).
-3.  **Lowering.** The graph becomes a program of the loop IR, a typed loop nest, by one rule
-    for each operation ([`IR/Lower.hs`](IR/Lower.hs); the IR itself is [`IR.hs`](IR.hs)).
-    Each function becomes straight-line steps
+3.  **Lowering.** The graph becomes a program of the loop IR, a typed loop nest
+    ([`IR/Producer.hs`](IR/Producer.hs); the IR itself is [`IR.hs`](IR.hs)). It is written
+    as the reference implementation is: each level of a loop is a *producer* of slots, which
+    gives them a run of consecutive slots at a time, and each operation is a function from
+    producers to a producer. Each function becomes straight-line steps
     ([`PrimitiveArray/Lambda.hs`](../PrimitiveArray/Lambda.hs)). Lowering is the one place
     that can refuse a graph; a refused graph runs the generic path.
 4.  **Rewrites.** Functions from a program to a faster program with the same meaning:
@@ -2240,7 +2231,7 @@ the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program me
 | [`Graph.hs`](Graph.hs) | The graph a `Loop` or `Loop.Sink` value is |
 | [`IR.hs`](IR.hs) | The loop IR: blocks, statements, expressions, types, with a worked example |
 | [`IR/Survey.hs`](IR/Survey.hs) | A graph as its shape and its values |
-| [`IR/Lower.hs`](IR/Lower.hs) | Lowering: from a graph to the IR, one rule for each operation |
+| [`IR/Producer.hs`](IR/Producer.hs) | Lowering: from a graph to the IR, each level of a loop a producer of slots |
 | [`IR/Rewrite.hs`](IR/Rewrite.hs) | Rewrites that make a program fast |
 | [`IR/Pieces.hs`](IR/Pieces.hs) | Which statements compiled code takes together |
 | [`IR/Notes.hs`](IR/Notes.hs) | What the interpreter can skip, noted in the program |
