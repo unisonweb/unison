@@ -346,6 +346,24 @@ rangeP env origin n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\
             }
       _ -> bug "a range's state"
 
+-- | One run whose slots are functions of their number, stepped: its one
+-- state is where it is, and its next run is the rest of it from there.
+positional :: Env -> Whole -> B -> [Atom V] -> IO Run
+positional env w b = \case
+  [pos] -> do
+    alive <- ltW env b pos (wLen w)
+    left <- dropW env b (wLen w) pos
+    pure
+      Run
+        { sAlive = alive,
+          sLen = left,
+          sBody = \_ gate rb i -> addW env rb pos i >>= wBody w gate rb,
+          sAfter = \ran -> (: []) <$> addW env b pos ran,
+          sStops = False,
+          sOpen = LitB (wLen w == Lit endless)
+        }
+  _ -> bug "a run's state, stepped"
+
 -- | The numbers from 0 on: no last slot.
 natsP :: Env -> Producer
 natsP env = (rangeP env (Just [-1]) (Lit endless)) {pSized = False, pEnds = False}
@@ -438,9 +456,12 @@ zipP env b how f pa pb = do
               sBody = \m gate rb i -> do
                 -- (a run's gate is the step's: worked out in the stepping
                 -- block, so that what the run's loop checks by it doesn't
-                -- vary in the loop)
-                ga <- andB env sb gate (sAlive a)
-                gc <- andB env sb gate (sAlive c)
+                -- vary in the loop. Of a zip that stops where either side
+                -- does, a run has slots only where both have: the gate is
+                -- the run's own.)
+                let both = how == Shorter && sOpen a == LitB False && sOpen c == LitB False
+                ga <- if both then pure gate else andB env sb gate (sAlive a)
+                gc <- if both then pure gate else andB env sb gate (sAlive c)
                 oa <- sBody a m ga rb i
                 oc <- sBody c m gc rb i
                 f rb oa oc,
@@ -495,12 +516,17 @@ zipP env b how f pa pb = do
     (Just n, _, Just w, _) -> pure (along n w True)
     (_, Just n, _, Just w) -> pure (along n w False)
     _ -> pure Nothing
+  -- (one run of slots that are functions of their number: stepped, one
+  -- place for both)
+  let positionalW = case whole of
+        Just w | wPure w -> Just w
+        _ -> Nothing
   pure
     Producer
       { pSized = if how == Longer then pSized pa && pSized pb else pSized pa || pSized pb,
         pEnds = if how == Longer then pEnds pa && pEnds pb else pEnds pa || pEnds pb,
-        pInit = pInit pa ++ pInit pb,
-        pNext = next,
+        pInit = maybe (pInit pa ++ pInit pb) (const [(TWord, Lit 0)]) positionalW,
+        pNext = maybe next (positional env) positionalW,
         pWhole = whole,
         pNest = nest,
         pOrigin = if sameOrigin then pOrigin pa else Nothing
@@ -564,7 +590,9 @@ joinP env p = do
           Run
             { sAlive = sAlive o,
               sLen = len,
-              sBody = \m gate rb ix -> andB env sb gate inRow >>= \g -> sBody i m g rb ix,
+              -- (a run of rows joined has slots only in a row: the gate is
+              -- the run's own)
+              sBody = \m gate rb ix -> sBody i m gate rb ix,
               sAfter = \ran -> do
                 inext <- sAfter i ran
                 -- (the row is done: the rows go on by one, or past a run
