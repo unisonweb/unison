@@ -144,7 +144,8 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                     [ (i, inl)
                     | (i, (kind, t)) <- zip [0 :: Int ..] totals,
                       let inl = inlined pend (readsOf t) (others i) (length cs == 1),
-                      reach t == 0 || (kind == KFold && reach t > 0 && anew t == Nothing),
+                      -- (a fold or a reduce carried from segment to segment)
+                      reach t == 0 || (reach t > 0 && anew t == Nothing),
                       viable tys (map snd inl) kind [t]
                     ]
                 inl = maybe (concatMap snd singles) id merged

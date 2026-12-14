@@ -1662,7 +1662,7 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 | --- | --- |
 | a new array of its values (`Sink.collect`) | 2.0 billion, as a collect of the unflattened loop is |
 | a sum of it, of Nats | 11 billion, as the sum of each segment's sums is |
-| a sum of it, of Floats | 3.8 billion (14 billion for the sum of each segment's sums) |
+| a sum of it, of Floats | 13 billion (14 billion for the sum of each segment's sums) |
 | a `zipWith` with an array's elements, summed: Nats | 4.1 billion |
 | the same of Floats | 1.5 billion |
 | a `scan` of it by `Nat.+`, summed | 2.1 billion (4.2 billion for a `scan` of each segment) |
@@ -1672,12 +1672,11 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 **Orders.** `reduce` and `scan` combine in [an order of their own](#orders), which is by
 an element's place in its segment, and a flattened loop's segment is all of its rows. So
 `Loop.reduce z f (Loop.flatten l)` is not the same bits as `Loop.reduce z f (Loop.reduce z f l)`
-for a sum of floats, and it is the slower of the two: its eight running sums and the
-elements not yet in them go from each row to the next, which the JIT doesn't compile yet
-(a `fold` and a `scanLeft` along a flattened loop it does).
-(A wrapping sum or product of Nats or Ints is the same either way, and runs as the
-second.) A sum of floats that needn't be in `reduce`'s order over the whole is faster
-written the second way.
+for a sum of floats. Its eight running sums and the elements not yet in them go from each
+row to the next, which the JIT compiles, for a value of any width: a `reduce` of pairs
+along the flattened matrix runs at 1.5 billion elements per second, and the least element
+and its place (an `Optional` pair) at 2.4 billion. (A wrapping sum or product of Nats or
+Ints is the same either way, and runs as the second.)
 
 A flattened loop combines with any other loop: with an array or a loop of its own (`zipWith`,
 `zipExactWith`, `alignWith`), and with a loop flattened from different rows. Two flattened

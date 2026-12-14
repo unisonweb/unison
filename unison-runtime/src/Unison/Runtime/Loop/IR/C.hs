@@ -302,7 +302,11 @@ data Enc = Enc
     ePassed :: IORef (Map.Map (Int, Int) (Int, Int64)),
     -- | how many enclosing loops each block is told the segments of: the
     -- most that a total of it, or of a block in it, is carried over
-    eEras :: IORef (Map.Map Int Int)
+    eEras :: IORef (Map.Map Int Int),
+    -- | the closes (by block and state) of reductions carried from segment
+    -- to segment that compiled code keeps: their state has their end
+    -- ('Unison.Runtime.Loop.IR.Kernel.irjFn')
+    eCompiledEnds :: IORef (Set.Set (Int, Int64))
   }
 
 -- | A piece's compiled code (each function as a word).
@@ -337,6 +341,7 @@ instantiate (Program ins blk0) = do
       <*> newIORef Map.empty
       <*> newIORef Map.empty
       <*> newIORef Map.empty
+      <*> newIORef Set.empty
   ready <- resolve enc (Program ins blk0)
   let Program _ blk = notes ready
   block enc 0 Map.empty Map.empty blk
@@ -796,7 +801,10 @@ block enc num outer outerTys blk = do
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
                 seen <- carriedBy (maximum (0 : [reach (case cs !! i of Reduce t -> t; Fold t -> t) | i <- is]))
-                native kk f st ((if reduces then 8 * words' else words') + untils + seen) 1 (fromIntegral (sum (take first sizes))) [words']
+                -- (a reduce carried from segment to segment lays its state
+                -- out itself, with its end for the close that ends it)
+                forM_ (kStateWords kk) \_ -> modifyIORef' (eCompiledEnds enc) (Set.insert (num, st))
+                native kk f st (maybe ((if reduces then 8 * words' else words') + untils + seen) fromIntegral (kStateWords kk)) 1 (fromIntegral (sum (take first sizes))) [words']
               -- (it gives nothing: its store is its own)
               (OfStore, CStage kk f, _) -> do
                 st <- state
@@ -836,7 +844,9 @@ block enc num outer outerTys blk = do
                 total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
                   f : k' : rest -> do
                     when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
-                    pure (st, [if passes then 4 else 3, st, f, k'] ++ rest)
+                    -- (5: the end is the compiled code's, in its state)
+                    compiledEnd <- Set.member (inner, ist) <$> readIORef (eCompiledEnds enc)
+                    pure (st, [if passes then 4 else if compiledEnd then 5 else 3, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
               Nothing -> do
                 st <- state

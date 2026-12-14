@@ -1777,6 +1777,10 @@ static inline int ir_begins(irblock *b, int s, int64_t reach, const int64_t *an,
 #define IRJ_ZSET(k) (IRJ_Z(k) + (int64_t)(k))
 #define IRJ_ENDED(k) (IRJ_ZSET(k) + 1)
 #define IRJ_WORDS(k) (IRJ_ENDED(k) + IRSEG * (1 + (int64_t)(k)))
+// (compiled code that keeps such a reduction: its end, a function of the
+// state and where the result goes, giving 1 if a step failed; then what
+// that reads, Unison.Runtime.Loop.IR.Kernel's 'irjFn')
+#define IRJ_FN(k) IRJ_WORDS(k)
 
 // The end of such a reduction, from its state: as the end of a segment's
 // reduce is (a segment shorter than a vector starts from the lanes' tree
@@ -2506,9 +2510,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         c = present + 10 + 2 * present[2];
         continue;
       }
-      if (fold == 3 && !(k == 1 && pass[0] < 0)) {
+      if (fold == 5 || (fold == 3 && !(k == 1 && pass[0] < 0))) {
         // (of values of k words: the state is laid out as 'IRJ_BUF' and
-        // the rest say)
+        // the rest say. 5: compiled code keeps it, of any k, and its end
+        // is the code's too, after the state: 'IRJ_FN')
         const irblock *inner = &R->blocks[xs[1]];
         uint64_t *in = inner->state ? inner->state[xs[3]] : NULL;
         int64_t ended = 0;
@@ -2526,7 +2531,10 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
             memcpy(res, e + 1, sizeof res);
             ended++;
           } else if (in && in[IRJ_LIVE(k)] && in[IRJ_SEEN(k)] == ser) {
-            if (!ir_join_end(&L, in, res)) return -1;
+            if (fold == 5) {
+              int64_t (*end)(uint64_t *, uint64_t *) = (int64_t (*)(uint64_t *, uint64_t *))(intptr_t)in[IRJ_FN(k)];
+              if (end(in, res)) return -1;
+            } else if (!ir_join_end(&L, in, res)) return -1;
             in[IRJ_LIVE(k)] = 0;
           }
           for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
