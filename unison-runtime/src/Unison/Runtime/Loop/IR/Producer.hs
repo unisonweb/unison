@@ -185,7 +185,11 @@ data Mode = Batch | Single
 -- by its number. The first atom: whether the slot is one of the run at all
 -- (a slot past the end of the shorter of two loops isn't, and reads
 -- nothing).
-data Whole = Whole {wLen :: Atom V, wBody :: Atom V -> B -> Atom V -> IO Opt}
+--
+-- The last: whether a slot is a function of its number alone, so that the
+-- slots can be asked for in any order, in loops of their own (nothing is
+-- kept from slot to slot).
+data Whole = Whole {wLen :: Atom V, wBody :: Atom V -> B -> Atom V -> IO Opt, wPure :: Bool}
 
 -- | The next run of a producer: whether there is one (false: it has
 -- ended, for good); how many slots it has at most; a slot of it, by its
@@ -218,8 +222,51 @@ data Producer = Producer
     pEnds :: Bool,
     pInit :: [(Ty, Atom V)],
     pNext :: B -> [Atom V] -> IO Run,
-    pWhole :: Maybe Whole
+    pWhole :: Maybe Whole,
+    -- | the same slots as rows joined end to end, run as a loop nest: what
+    -- a producer of rows joined is, where its rows' producer and its rows
+    -- are each one run or such a nest
+    pNest :: Maybe Nest
   }
+
+-- | Rows joined, as a loop nest: the rows' producer (whose slots hold the
+-- rows); how many loops its slots are under, from its own block; whether
+-- each row is one run, and has a last slot; and how many loops the joined
+-- slots are under.
+data Nest = Nest
+  { nRows :: Producer,
+    nRowsLoops :: Int,
+    nRowsWhole :: Bool,
+    nRowsSized :: Bool,
+    nLoops :: Int
+  }
+
+-- | How many loops a producer's slots are under, from its own block: one
+-- for one run, more for rows joined.
+loopsOf :: Producer -> Int
+loopsOf p = case (pWhole p, pNest p) of
+  (Just _, _) -> 1
+  (_, Just n) -> nLoops n
+  _ -> error "Loop.IR.Producer: the loops of a producer that is stepped"
+
+-- | The stepped form of a row of a loop nest, which only the nest runs.
+noStep :: B -> [Atom V] -> IO Run
+noStep _ _ = bug "a row of a loop nest, stepped"
+
+-- | Each row of a nest made something else, given how many loops the rows'
+-- slots are under: what is pushed into the rows, one level further from
+-- where it is kept.
+pushRows :: Int -> (Int -> Producer -> Producer) -> Nest -> Nest
+pushRows r g n = n {nRows = pmap (\_ o -> (\q -> o {oElem = EProd (g (r + nRowsLoops n) q)}) <$> prodOf o) (nRows n)}
+
+-- | A function of each slot of a producer that is one run or a nest, which
+-- may keep something from slot to slot: given how many enclosing loops
+-- that is carried over.
+smapAt :: Int -> (Int -> B -> Opt -> IO Opt) -> Producer -> Producer
+smapAt r f p = case (pWhole p, pNest p) of
+  (Just w, _) -> p {pWhole = Just w {wBody = \g rb i -> wBody w g rb i >>= f r rb, wPure = False}, pNest = Nothing, pNext = noStep}
+  (_, Just n) -> p {pNest = Just (pushRows r (\r' q -> smapAt r' f q) n), pWhole = Nothing, pNext = noStep}
+  _ -> error "Loop.IR.Producer: a function of the slots of a producer that is stepped"
 
 nat :: VShape
 nat = VWord (Just WNat)
@@ -229,7 +276,7 @@ natOpt gate i = Opt gate (EVal (Val' [i] nat))
 
 -- | The numbers below a length.
 rangeP :: Env -> Atom V -> Producer
-rangeP env n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i))))
+rangeP env n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i)) True)) Nothing
   where
     next b st = case st of
       [pos] -> do
@@ -254,7 +301,8 @@ pmap :: (B -> Opt -> IO Opt) -> Producer -> Producer
 pmap f p =
   p
     { pNext = \b st -> (\s -> s {sBody = \m gate rb i -> sBody s m gate rb i >>= f rb}) <$> pNext p b st,
-      pWhole = (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= f rb}) <$> pWhole p
+      pWhole = (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= f rb}) <$> pWhole p,
+      pNest = pushRows 0 (\_ q -> pmap f q) <$> pNest p
     }
 
 -- | A producer under a slot that may be a gap: no slots where it is.
@@ -263,15 +311,20 @@ gateP env b open p
   | open == LitB True = pure p
   | otherwise = do
       whole <- forM (pWhole p) \w -> (\n -> w {wLen = n}) <$> sel env b TWord open (wLen w) (Lit 0)
-      pure p {pNext = \sb st -> pNext p sb st >>= \s -> (\a -> s {sAlive = a}) <$> andB env sb (sAlive s) open, pWhole = whole}
+      nest <- forM (pNest p) \n -> (\rows -> n {nRows = rows}) <$> gateP env b open (nRows n)
+      pure p {pNext = \sb st -> pNext p sb st >>= \s -> (\a -> s {sAlive = a}) <$> andB env sb (sAlive s) open, pWhole = whole, pNest = nest}
 
 -- | A slot of a producer, worked out where nothing is kept: what it holds
 -- is of use only for its shape.
 probe :: Env -> Producer -> IO Opt
-probe _ p = do
+probe env p = do
   scratch <- newB
-  s <- pNext p scratch (map snd (pInit p))
-  sBody s Single (LitB True) scratch (Lit 0)
+  case (pWhole p, pNest p) of
+    (Just w, _) -> wBody w (LitB True) scratch (Lit 0)
+    (_, Just n) -> probe env (nRows n) >>= prodOf >>= probe env
+    _ -> do
+      s <- pNext p scratch (map snd (pInit p))
+      sBody s Single (LitB True) scratch (Lit 0)
 
 -- | Two producers, slot by slot: as far as the shorter, or the longer.
 -- The function is given each side's slot, a gap where that side has none.
@@ -288,7 +341,7 @@ zipP env b how f pa pb = do
       let side w gate rb i
             | how == Longer && wLen w /= len = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
             | otherwise = wBody w gate rb i
-      pure (Just (Whole len (\gate rb i -> do oa <- side wa gate rb i; ob <- side wb gate rb i; f rb oa ob)))
+      pure (Just (Whole len (\gate rb i -> do oa <- side wa gate rb i; ob <- side wb gate rb i; f rb oa ob) (wPure wa && wPure wb)))
     _ -> pure Nothing
   let na = length (pInit pa)
       next sb st = do
@@ -336,14 +389,57 @@ zipP env b how f pa pb = do
               sStops = sStops a || sStops c,
               sOpen = open
             }
+  -- (rows joined, as far as the shorter of them and one run: a row is
+  -- combined with the run's slots from the row's place on, which a running
+  -- sum of the rows' lengths gives)
+  let along n w nestFirst
+        | how == Shorter && nRowsWhole n && nRowsSized n && wPure w =
+            Just
+              n
+                { nRows =
+                    smapAt 0 (\r rb o -> offsetRow env r rb o \off _ q wq -> do
+                      left <- dropW env rb (wLen w) off
+                      len <- minW env rb (wLen wq) left
+                      pure
+                        q
+                          { pWhole = Just $ flip (Whole len) (wPure wq) \g rb2 i -> do
+                              j <- addW env rb2 off i
+                              oq <- wBody wq g rb2 i
+                              ow <- wBody w g rb2 j
+                              if nestFirst then f rb2 oq ow else f rb2 ow oq,
+                            pNest = Nothing,
+                            pNext = noStep
+                          }) (nRows n)
+                }
+        | otherwise = Nothing
+      nest = case (pNest pa, pWhole pb, pWhole pa, pNest pb) of
+        (Just n, Just w, _, _) -> along n w True
+        (_, _, Just w, Just n) -> along n w False
+        _ -> Nothing
   pure
     Producer
       { pSized = if how == Longer then pSized pa && pSized pb else pSized pa || pSized pb,
         pEnds = if how == Longer then pEnds pa && pEnds pb else pEnds pa || pEnds pb,
         pInit = pInit pa ++ pInit pb,
         pNext = next,
-        pWhole = whole
+        pWhole = whole,
+        pNest = nest
       }
+
+-- | A row of a nest, made something else given where it starts among the
+-- joined slots: a running sum of the rows' lengths, at the rows' level,
+-- carried over so many loops.
+offsetRow :: Env -> Int -> B -> Opt -> (Atom V -> B -> Producer -> Whole -> IO Producer) -> IO Opt
+offsetRow env r rb o g = do
+  q <- prodOf o
+  w <- maybe (bug "a row of a loop nest that isn't one run") pure (pWhole q)
+  n <- sel env rb TWord (oPresent o) (wLen w) (Lit 0)
+  add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+  run <- fresh env
+  emit rb (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing)) [run]
+  off <- dropW env rb (Var run) n
+  q' <- g off rb q w
+  pure o {oElem = EProd q'}
 
 -- | Rows end to end: the reference's @Seg.join@. Its state: the rows'
 -- producer's, the current row's, and whether it is in a row. A run is
@@ -405,8 +501,16 @@ joinP env p = do
         pEnds = pEnds p && pEnds q0,
         pInit = pInit p ++ [(t, zero t) | t <- itys] ++ [(TBool, LitB False), (TBool, LitB False)],
         pNext = next,
-        pWhole = Nothing
+        pWhole = Nothing,
+        pNest =
+          if nestable p && nestable q0
+            then Just (Nest p (loopsOf p) (isJust (pWhole q0)) (pSized q0) (loopsOf p + loopsOf q0))
+            else Nothing
       }
+
+-- | Whether a producer is one run or a nest.
+nestable :: Producer -> Bool
+nestable p = isJust (pWhole p) || isJust (pNest p)
 
 -- | Up to the first slot that passes, and that one: @takeThrough@. A
 -- producer with a last slot keeps its length, the slots after the cut
@@ -418,13 +522,15 @@ cutP env passes p
         { pSized = True,
           pEnds = True,
           pInit = pInit p ++ [(TBool, LitB False)],
+          pNest = Nothing,
           pWhole =
             pWhole p <&&> \w ->
               w
                 { wBody = \gate rb i -> do
                     o <- wBody w gate rb i
                     u <- untilB rb =<< passes rb o
-                    (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) u
+                    (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) u,
+                  wPure = False
                 },
           pNext = \sb st -> do
             let (st0, cut) = (init st, last st)
@@ -456,6 +562,7 @@ cutP env passes p
           pEnds = True,
           pInit = pInit p ++ [(TBool, LitB False)],
           pWhole = Nothing,
+          pNest = Nothing,
           pNext = \sb st -> do
             let (st0, ended) = (init st, last st)
             s <- pNext p sb st0
@@ -510,6 +617,17 @@ indexP env p =
       pEnds = pEnds p,
       pInit = pInit p ++ [(TWord, Lit 0)],
       pWhole = (\w -> w {wBody = \gate rb i -> (\_ -> natOpt gate i) <$> wBody w gate rb i}) <$> pWhole p,
+      -- (of rows joined: each row's numbers from its place among them)
+      pNest = case pNest p of
+        Just n
+          | nRowsWhole n && nRowsSized n ->
+              Just
+                n
+                  { nRows =
+                      smapAt 0 (\r rb o -> offsetRow env r rb o \off _ q w ->
+                        pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep}) (nRows n)
+                  }
+        _ -> Nothing,
       pNext = \sb st -> do
         let (st0, pos) = (init st, last st)
         s <- pNext p sb st0
@@ -528,14 +646,19 @@ indexP env p =
 -- @scan@ by a function whose order can't be seen). What it needs of the
 -- function: its plans, the starting value's words, the numbers it
 -- captured, and the result's shape.
-scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Producer -> Producer
-scanLeftP env (lams, zs, caps, zv) gaps p =
+--
+-- The number: how many enclosing loops the running value is carried over,
+-- from the producer's own block (0: it starts again with each segment).
+-- Of rows joined, run as a nest, it is carried from row to row.
+scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Int -> Producer -> Producer
+scanLeftP env parts@(lams, zs, caps, zv) gaps reach p =
   Producer
     { pSized = pSized p,
       pEnds = pEnds p,
       pInit = pInit p ++ [(TWord, z) | z <- zs],
       pWhole =
-        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch False rb zs o}) <$> pWhole p,
+        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch False rb zs o, wPure = False}) <$> pWhole p,
+      pNest = pushRows reach (scanLeftP env parts gaps) <$> pNest p,
       pNext = \sb st -> do
         let (st0, acc) = splitAt (length (pInit p)) st
         s <- pNext p sb st0
@@ -578,7 +701,7 @@ scanLeftP env (lams, zs, caps, zv) gaps p =
     -- eight lanes at a time) is the same.
     batch carried rb from o = do
       (xs, there) <- filled rb o
-      let t = Total lams from xs there caps 0 Nothing Nothing
+      let t = Total lams from xs there caps (if carried then 0 else reach) Nothing Nothing
       vs <- mapM (const (fresh env)) lams
       emit rb ((if gaps then Scan else ScanLeft) t) vs
       fs <-
@@ -596,24 +719,67 @@ scanLeftP env (lams, zs, caps, zv) gaps p =
 -- loop, given those words. That gives what gives the words after the run
 -- (asked for once the run's loop is made: what its closes give is there
 -- then).
-data Consumer = Consumer {cInit :: [Atom V], cBody :: B -> [Atom V] -> Opt -> IO (IO [Atom V])}
+--
+-- The number given to the body: how many enclosing loops of the run's what
+-- it keeps is carried over (a consumer of rows joined, run as a nest, keeps
+-- it from row to row). And a consumer whose work can be done for each row
+-- from scratch and the rows' results combined (a reduce by a function
+-- whose order can't be seen) says how: what it does for a row, and what
+-- combines the rows'.
+data Consumer = Consumer
+  { cInit :: [Atom V],
+    cBody :: Int -> B -> [Atom V] -> Opt -> IO (IO [Atom V]),
+    cSplit :: Maybe (Consumer, Consumer)
+  }
 
 -- | The loop of a producer under a slot (which may be a gap), in the
 -- slot's block: the consumer's words after it. A producer that is one run
--- is one loop; any other is a loop of its runs, a run to a slot, with the
--- run's loop in it.
+-- is one loop; a nest, a loop of rows with each row's loop in it; any
+-- other is a loop of its runs, a run to a slot, with the run's loop in it.
 runP :: Env -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
-runP env b open p c = (unless (pEnds p) refuse >>) $ case pWhole p of
-  Just w -> do
+runP env = runAt env 0
+
+runAt :: Env -> Int -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
+runAt env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, pNest p) of
+  (_, Just n) | Nothing <- pWhole p -> case cSplit c of
+    -- each row from scratch, and the rows' results combined
+    Just (perRow, combine) ->
+      runAt env reach b open (nRows n) $
+        Consumer
+          (cInit combine)
+          ( \r rb st o -> do
+              q <- prodOf o
+              ts <- runAt env 0 rb (oPresent o) q perRow
+              cBody combine r rb st (Opt (oPresent o) (EVal (Val' ts nat)))
+          )
+          Nothing
+    -- what is kept carried from row to row; the rows' level keeps the
+    -- last row's
+    Nothing ->
+      runAt env reach b open (nRows n) $
+        Consumer
+          (cInit c)
+          ( \r rb st o -> do
+              q <- prodOf o
+              inner <- runAt env (r + 1) rb (oPresent o) q c
+              lastOf <- lamArgument 1
+              vs <- forM (zip inner st) \(v, s0) -> do
+                u <- fresh env
+                u <$ closeB rb (Fold (Total [lastOf] [s0] [v] (oPresent o) [] r Nothing Nothing)) [u]
+              pure (pure (map Var vs))
+          )
+          Nothing
+  (Just w, _) -> do
     rb <- newB
     i <- letB env rb TWord Index
     o <- wBody w (LitB True) rb i
-    after <- cBody c rb (cInit c) o
+    after <- cBody c reach rb (cInit c) o
     (blk, vs) <- finish rb
     emit b (Nested (wLen w) open blk) vs
     st <- after
     forM (zip st (cInit c)) \(new, old) -> sel env b TWord open new old
-  Nothing -> do
+  _ | reach /= 0 -> bug "a producer that is stepped, run carried"
+  _ -> do
     sb <- newB
     let tys = map fst (pInit p) ++ map (const TWord) (cInit c)
         np = length (pInit p)
@@ -628,7 +794,7 @@ runP env b open p c = (unless (pEnds p) refuse >>) $ case pWhole p of
     rb <- newB
     i <- letB env rb TWord Index
     o <- sBody s Batch (LitB True) rb i
-    after <- cBody c rb stC o
+    after <- cBody c 0 rb stC o
     ran <-
       if sStops s
         then do
@@ -818,10 +984,11 @@ loopOf env nd = case eScalar env nd of
                         then
                           -- a fold, left to right; or a reduce of one loop, which is
                           -- in reduce's own order
-                          runP env b' (oPresent o) p $ Consumer start \rb st slot -> do
+                          runP env b' (oPresent o) p $ flip (Consumer start) Nothing \r rb st slot -> do
+                            when (same && r /= 0) (bug "a reduce carried")
                             v <- valOf slot
                             vs <- mapM (const (fresh env)) lams
-                            closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps 0 Nothing Nothing)) vs
+                            closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
                             pure (pure (map Var vs))
                         else case identities of
                           -- A reduce of more than one run, by a function whose order
@@ -830,12 +997,20 @@ loopOf env nd = case eScalar env nd of
                           -- value as often as reduce's order has it, once for each
                           -- of its eight lanes.
                           Just es -> do
-                            ts <- runP env b' (oPresent o) p $ Consumer (map Lit es) \rb st slot -> do
-                              v <- valOf slot
-                              xs <- forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
-                              vs <- mapM (const (fresh env)) lams
-                              closeB rb (Fold (Total lams st xs (LitB True) caps 0 Nothing Nothing)) vs
-                              pure (pure (map Var vs))
+                            let ids = map Lit es
+                                -- the slots, a gap as the starting value
+                                filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                                totalOf mk' st xs present r rb = do
+                                  vs <- mapM (const (fresh env)) lams
+                                  closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                                  pure (pure (map Var vs))
+                                -- (of rows joined: each row reduced from the
+                                -- identity, and the rows' totals folded; a row
+                                -- that is itself rows joined, the same way. A
+                                -- reduce is only ever of one run.)
+                                perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows))
+                                rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing
+                            ts <- runP env b' (oPresent o) p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows))
                             z2 <- apply b' (start ++ start)
                             z4 <- apply b' (z2 ++ z2)
                             z8 <- apply b' (z4 ++ z4)
@@ -902,13 +1077,13 @@ loopOf env nd = case eScalar env nd of
       G.ScanLeft z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
         parts <- combining env nd False z f (vShape xv)
-        pure (scanLeftP env parts False p)
+        pure (scanLeftP env parts False 0 p)
       G.Scan z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
         parts@(lams, _, _, _) <- combining env nd True z f (vShape xv)
         -- (in scan's own order: not here)
         unless (all (isJust . lamOrderless) lams) refuse
-        pure (scanLeftP env parts True p)
+        pure (scanLeftP env parts True 0 p)
       Broadcast p c -> do
         (dp, tp) <- loopOf env p
         (dc, tc) <- loopOf env c
@@ -981,7 +1156,7 @@ lowerProducers sv scalarOf sinks = do
       each 0 b o k = k b o
       each d b o k = do
         p <- prodOf o
-        _ <- runP env b (oPresent o) p (Consumer [] \rb _ slot -> each (d - 1) rb slot k >> pure (pure []))
+        _ <- runP env b (oPresent o) p (Consumer [] (\_ rb _ slot -> each (d - 1) rb slot k >> pure (pure [])) Nothing)
         pure ()
   outs' <- forM sinks \sk -> case nodeOp sk of
     Collect _ x -> appended x True
