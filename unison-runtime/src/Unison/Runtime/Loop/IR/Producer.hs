@@ -436,8 +436,11 @@ zipP env b how f pa pb = do
             { sAlive = alive,
               sLen = len,
               sBody = \m gate rb i -> do
-                ga <- andB env rb gate (sAlive a)
-                gc <- andB env rb gate (sAlive c)
+                -- (a run's gate is the step's: worked out in the stepping
+                -- block, so that what the run's loop checks by it doesn't
+                -- vary in the loop)
+                ga <- andB env sb gate (sAlive a)
+                gc <- andB env sb gate (sAlive c)
                 oa <- sBody a m ga rb i
                 oc <- sBody c m gc rb i
                 f rb oa oc,
@@ -561,7 +564,7 @@ joinP env p = do
           Run
             { sAlive = sAlive o,
               sLen = len,
-              sBody = \m gate rb ix -> andB env rb gate inRow >>= \g -> sBody i m g rb ix,
+              sBody = \m gate rb ix -> andB env sb gate inRow >>= \g -> sBody i m g rb ix,
               sAfter = \ran -> do
                 inext <- sAfter i ran
                 -- (the row is done: the rows go on by one, or past a run

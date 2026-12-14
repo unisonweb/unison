@@ -104,7 +104,9 @@ affine defs local = \case
 -- | In every loop, a read whose index is the slot's number plus
 -- something that doesn't vary in the loop, at every slot, becomes a run
 -- from that base ('LoadRun'), and its check of each slot's index becomes
--- one check, in the enclosing block, that the whole run is in bounds.
+-- one check, in the enclosing block, that the whole run is in bounds. (A
+-- check of the slots where something that doesn't vary in the loop holds:
+-- the whole run's, where it holds.)
 runs :: IORef Word64 -> Block -> IO Block
 runs supply = \case
   Then' (Nested len open body) vs rest -> do
@@ -114,7 +116,12 @@ runs supply = \case
     pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
       -- the run's base, its array's size, and that base + length fits
-      hoisted (arr, base, bv, extra, step, guards) = do
+      hoisted (arr, base, bv, extra, step, guards, (prS, pr)) = do
+        -- (where the loop has a segment, and where the reads were checked)
+        (sOpen, checked) <- case (pr, open) of
+          (LitB True, _) -> pure (prS, open)
+          (_, LitB True) -> pure (prS, pr)
+          _ -> (\(st, v) -> (prS ++ [st], v)) <$> letS supply TBool (And open pr)
         (sumS0, b) <- sumOf supply base 0
         let sumS = extra ++ sumS0
         -- (the body names the base by one variable)
@@ -126,18 +133,18 @@ runs supply = \case
         within <-
           concat <$> forM guards \(gk, gr) -> do
             (s0, ok) <- letS supply TBool (Within gr gk len (Lit (2 ^ (62 :: Int))))
-            pure [s0, (Check open ok, [])]
+            pure [s0, (Check checked ok, [])]
         if step == Lit 1
           then do
             (s1, sz) <- letS supply TWord (Size arr)
             (s2, end) <- letS supply TWord (Add len b)
             (s3, bad) <- letS supply TBool (Lt sz end)
             (s4, ok) <- letS supply TBool (Not bad)
-            pure (sumS ++ named ++ within ++ [s1, s2, s3, s4, (Check open ok, [])])
+            pure (sOpen ++ sumS ++ named ++ within ++ [s1, s2, s3, s4, (Check checked ok, [])])
           else do
             (s1, sz) <- letS supply TWord (Size arr)
             (s2, ok) <- letS supply TBool (Within b step len sz)
-            pure (sumS ++ named ++ within ++ [s1, s2, (Check open ok, [])])
+            pure (sOpen ++ sumS ++ named ++ within ++ [s1, s2, (Check checked ok, [])])
   Then' s vs rest -> Then' s vs <$> runs supply rest
   End' e -> pure (End' e)
   where
@@ -147,18 +154,21 @@ runs supply = \case
       found <- newIORef []
       let go defs local = \case
             -- the check of an index against its array's size, at every slot
-            Then' s@(Check (LitB True) (Var okv)) [] rest
+            Then' s@(Check pr (Var okv)) [] rest
               | Just (Lt ix (Var nv)) <- Map.lookup okv defs,
                 Just (Size arr) <- Map.lookup nv defs ->
-                  baseOf defs local ix >>= \case
-                    Just (base, extra, step, guards) -> do
-                      bv <- fresh supply
-                      modifyIORef' found (++ [(arr, ix, base, bv, extra, step, guards)])
-                      go defs local rest
+                  steady defs local pr >>= \case
                     Nothing -> Then' s [] <$> go defs local rest
+                    Just prOut ->
+                      baseOf defs local ix >>= \case
+                        Just (base, extra, step, guards) -> do
+                          bv <- fresh supply
+                          modifyIORef' found (++ [(arr, ix, base, bv, extra, step, guards, prOut)])
+                          go defs local rest
+                        Nothing -> Then' s [] <$> go defs local rest
             Then' (Let TWord (Load arr ix)) [v] rest -> do
               fs <- readIORef found
-              case [(base, bv, step) | (a, i, base, bv, _, step, _) <- fs, a == arr, i == ix] of
+              case [(base, bv, step) | (a, i, base, bv, _, step, _, _) <- fs, a == arr, i == ix] of
                 (base, bv, step) : _ ->
                   let at = case base of
                         [a] -> a
@@ -177,10 +187,32 @@ runs supply = \case
             End' e -> pure (End' e)
       body' <- go Map.empty Set.empty body
       fs <- readIORef found
-      pure (body', [(arr, base, bv, extra, step, guards) | (arr, _, base, bv, extra, step, guards) <- fs])
+      pure (body', [(arr, base, bv, extra, step, guards, pr) | (arr, _, base, bv, extra, step, guards, pr) <- fs])
     isIndex defs = \case
       Var j | Just Index <- Map.lookup j defs -> True
       _ -> False
+    -- a Boolean the loop works out from what doesn't vary in it (where a
+    -- slot is checked: its sides' presences, combined): the statements
+    -- that work it out in the enclosing block, and it there
+    steady defs local a
+      | outer local a = pure (Just ([], a))
+      | Var v <- a, Just e <- Map.lookup v defs =
+          let two k x y =
+                ((,) <$> steady defs local x <*> steady defs local y) >>= \case
+                  (Just (sx, x'), Just (sy, y')) -> (\(st, w) -> Just (sx ++ sy ++ [st], w)) <$> letS supply TBool (k x' y')
+                  _ -> pure Nothing
+              one k x =
+                steady defs local x >>= \case
+                  Just (sx, x') -> (\(st, w) -> Just (sx ++ [st], w)) <$> letS supply TBool (k x')
+                  _ -> pure Nothing
+           in case e of
+                And x y -> two And x y
+                Or x y -> two Or x y
+                Not x -> one Not x
+                Eq x y | outer local x, outer local y -> two Eq x y
+                Lt x y | outer local x, outer local y -> two Lt x y
+                _ -> pure Nothing
+      | otherwise = pure Nothing
     -- (an atom of the enclosing block, or a number)
     outer local = \case
       Var x -> Set.notMember x local
