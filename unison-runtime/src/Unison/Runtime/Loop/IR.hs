@@ -333,6 +333,13 @@ data Piece
     -- stored in fewer than 64 bits: the loop is then one that works in
     -- lanes of the elements' width where the operations allow it.
     OfStore
+  | -- | a block run a slot at a time ('sequential'), at its start: the
+    -- next so many statements are the block's (with its pieces), and
+    -- they are one function over a segment's slots, which takes the steps
+    -- in order, each loop of the block a call of its stage
+    -- ("IR.Kernel"'s stepper). Without it, the statements after it are
+    -- run as they are.
+    OfSteps
   deriving (Eq, Show)
 
 -- | One value for each segment, in the enclosing block.
@@ -614,7 +621,7 @@ pretty (Program ins blk) =
       Cut u h k _ -> [ind d ("cut where not " ++ atom u ++ " (until " ++ atom h ++ ") keeps " ++ atom k)]
       Leave u h o -> [ind d ("leave where not " ++ atom u ++ " (until " ++ atom h ++ ")" ++ (if o > 0 then ", and " ++ show o ++ " out" else ""))]
       Note n -> [ind d ("note: " ++ (case n of NoColumns -> "no columns"; AnyOrder -> "any order"; Straight v -> name v ++ " is written straight to its array"))]
-      Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is); OfStore -> "a store's"))]
+      Piece k n -> [ind d ("piece of " ++ show n ++ ": " ++ (case k of OfLets -> "a kernel"; OfRunning -> "a running total's"; OfCloses is -> "of closes " ++ unwords (map show is); OfStore -> "a store's"; OfSteps -> "the block's steps"))]
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t

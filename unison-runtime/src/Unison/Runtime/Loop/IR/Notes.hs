@@ -134,6 +134,8 @@ notes (Program ins blk0) = Program ins (outer blk0)
     -- a block's units, its ending, and the closes that stages work out
     units :: Block -> ([Unit], Ending V, [Int])
     units = \case
+      -- (the steps' function: its statements are the block's as they are)
+      Then' (Piece OfSteps _) _ more -> units more
       Then' (Piece kind n) _ more ->
         let (ss, rest) = split n more
             (us, e, done) = units rest

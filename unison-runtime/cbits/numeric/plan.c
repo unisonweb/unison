@@ -1155,7 +1155,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT, IR_STEPS
 };
 
 // how many enclosing loops a total can be carried over, at most (what
@@ -1214,6 +1214,12 @@ typedef struct irblock {
   // the enclosing block, and the Nested statement this block is the body of
   struct irblock *parent;
   const int64_t *nested;
+  // a block run a slot at a time whose steps are one compiled function
+  // ('IR_STEPS', its first statement): the statement, and the blocks of
+  // its loops, in order, each of which is one compiled stage
+  const int64_t *steps;
+  int nsteploops;
+  int *steploops;
 } irblock;
 
 typedef struct {
@@ -2192,6 +2198,9 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     }
     return 1;
   }
+  case IR_STEPS:
+    // (what the block's steps are as a function: 'ir_steps')
+    return 1;
   case IR_NEXT: {
     // [op, len, n, then for each: the Carried's state, the place there,
     // whether a Boolean, the value]
@@ -2856,6 +2865,74 @@ static int64_t ir_period(irblock *pb, irblock *b) {
   return 0;
 }
 
+// A block's steps as one compiled function ('IR_STEPS': [op, len, the
+// function, its numbers, its state, the state's words, where the folds'
+// words start there and how many there are, how many variables the block
+// imports]; Unison.Runtime.Loop.IR.Kernel's stepper): for each slot of
+// the enclosing batch from where the Nested's state says, the segment's
+// slots in order, a call doing as many as it can. As 'ir_nested'.
+static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64_t *it, irw len, irw open,
+                    int64_t *budget) {
+  const int64_t *sp = b->steps;
+  int64_t (*f)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *) =
+      (int64_t (*)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *))(intptr_t)sp[2];
+  uint64_t *S = ir_state(b, (int)sp[4], (int)sp[5]);
+  int accAt = (int)sp[6], nacc = (int)sp[7], nins = (int)sp[8], nout = (int)st[8];
+  if (nacc != nout || nins > b->nimports) return -1;
+  // each loop's stage: its function, numbers, state, and arrays
+  int nl = b->nsteploops, narrs = 0;
+  for (int j = 0; j < nl; j++) {
+    const int64_t *ns = R->blocks[b->steploops[j]].stmts;
+    narrs += (int)ns[9 + 3 * ns[8] + 1];
+  }
+  void *inner[4 * (nl > 0 ? nl : 1)];
+  const uint64_t *arrs[narrs > 0 ? narrs : 1];
+  for (int j = 0, a = 0; j < nl; j++) {
+    irblock *c = &R->blocks[b->steploops[j]];
+    const int64_t *ns = c->stmts;
+    const int64_t *ar = ns + 9 + 3 * ns[8] + 1;
+    inner[4 * j] = (void *)(intptr_t)ns[2];
+    inner[4 * j + 1] = (void *)(intptr_t)ns[3];
+    inner[4 * j + 2] = ir_state(c, (int)ns[4], (int)ns[5]);
+    inner[4 * j + 3] = (void *)&arrs[a];
+    for (int i = 0; i < (int)ar[0]; i++) arrs[a++] = (const uint64_t *)R->arrs[ar[1 + i]]->payload;
+  }
+  const void *ins[nins > 0 ? nins : 1];
+  int64_t q = (int64_t)it[0], start = (int64_t)it[1];
+  while (q < pb->T) {
+    if (!BAT(open, q)) {
+      // (no segment: what the loop defines is 0, as 'ir_nested' has it)
+      for (int g = 0; g < nout; g++) { ir_data(pb, (int)st[9 + g])[q] = 0; pb->isk[st[9 + g]] = 0; }
+      q++; start = 0; continue;
+    }
+    int64_t L = (int64_t)WAT(len, q);
+    // the enclosing slot's values of the variables the block reads
+    for (int i = 0; i < b->nimports; i++) {
+      int o = (int)b->imports[2 * i], l = (int)b->imports[2 * i + 1];
+      b->lazy[l] = 0;
+      if (pb->isk[o]) ir_const(b, l, pb->kv[o]);
+      else {
+        const uint64_t *src = ir_data(pb, o);
+        ir_const(b, l, b->types[l] == 1 ? (uint64_t)get_bit(src, q) : src[q]);
+      }
+    }
+    for (int i = 0; i < nins; i++) ins[i] = &b->kv[i];
+    int64_t res[2] = {0, 0};
+    if (f(ins, (const uint64_t *)(intptr_t)sp[3], S, inner, start, L, (int64_t)1 << 20, res)) return -1;
+    start += res[0];
+    if (res[1] || start >= L) {
+      for (int g = 0; g < nout; g++) { ir_data(pb, (int)st[9 + g])[q] = S[accAt + g]; pb->isk[st[9 + g]] = 0; }
+      q++; start = 0;
+    }
+    it[0] = (uint64_t)q;
+    it[1] = (uint64_t)start;
+    if (--*budget <= 0 && q < pb->T) return 0;
+  }
+  it[0] = (uint64_t)q;
+  it[1] = (uint64_t)start;
+  return 1;
+}
+
 static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) {
   // the state: the enclosing slot and the place in its segment to go on
   // from; then, for a loop taken in strips (below): 2 while it is, the
@@ -2868,6 +2945,7 @@ static int ir_nested(irrun *R, irblock *pb, const int64_t *st, int64_t *budget) 
   irw len = ir_atom(pb, st + 3), open = ir_atom(pb, st + 5);
   b->parent = pb;
   b->nested = st;
+  if (b->steps) return ir_steps(R, pb, b, st, it, len, open, budget);
   int64_t q = (int64_t)it[0], start = (int64_t)it[1];
   // Segments of one length whose enclosing values repeat with a period
   // (rows of that many slots) are taken in strips: eight columns of every
@@ -3094,6 +3172,27 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     b->seglen = b->segq + 3 * IRSEG;
     b->segser = b->segq + 5 * IRSEG;
   }
+  // a block whose steps are one function ('IR_STEPS', its first
+  // statement): its loops, each of which has to be one compiled stage of
+  // all its closes (else the block runs a slot at a time)
+  for (int i = 0; i < R->nblocks; i++) {
+    irblock *b = &R->blocks[i];
+    if (b->stmts[0] != IR_STEPS) continue;
+    int n = 0, ok = 1;
+    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
+      if (st[0] == IR_NESTED) n++;
+    b->steploops = calloc((size_t)n + 1, sizeof(int));
+    n = 0;
+    for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
+      if (st[0] == IR_NESTED) {
+        int c = (int)st[7];
+        const int64_t *ns = R->blocks[c].stmts;
+        if (ns[0] != IR_NATIVE || ns[6] != 1 || (ns + ns[1])[0] != IR_FINISH) ok = 0;
+        b->steploops[n++] = c;
+      }
+    b->nsteploops = n;
+    if (ok) b->steps = b->stmts;
+  }
   R->bufs = calloc((size_t)R->nbufs + 1, sizeof(irbuf));
   for (int i = 0; i < R->nbufs; i++) {
     irbuf *u = &R->bufs[i];
@@ -3228,7 +3327,7 @@ void unison_loop_ir_free(void *h) {
     for (int s = 0; s < b->nstates; s++) { free(b->state[s]); free(b->tmp[s]); free(b->kept[s]); }
     free(b->kept);
     free(b->col); free(b->view); free(b->direct); free(b->isk); free(b->lazy); free(b->kv); free(b->state); free(b->statelen);
-    free(b->tmp);
+    free(b->tmp); free(b->steploops);
     free(b->segq);
   }
   for (int i = 0; i < R->nbufs; i++) {

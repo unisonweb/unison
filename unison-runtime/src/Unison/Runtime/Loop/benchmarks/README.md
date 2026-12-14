@@ -25,5 +25,6 @@ says at its top how to run it. Use an optimized build
 | [2026-12-12 after the lowering was restructured](2026-12-12-remeasured.md) | both transcripts again: no row slower from the restructuring; `takeThrough` at 217 ps (498 in the record of December 8) |
 | [2026-12-13 carried totals compiled](2026-12-13-carried-totals.md) | a `scanLeft` along a flattened loop from 2,470 ps an element to 457, a `fold` from 1,038 to 846 (one chain of steps: what is left) |
 | [2026-12-13 the lowering by producers](2026-12-13-producers.md) | both transcripts with the producers' lowering and the old one, JIT on and off: at parity but for rows with no last slot cut (385 ps against 679) and two flattened loops of different rows (855 against 746: steps interpreted) |
+| [2026-12-14 stepping blocks compiled](2026-12-14-compiled-steps.md) | a block run a slot at a time as one function: a step from about 430 ns to 10; two flattened loops of different rows from 874 ps an element to 238, an `alignWith` of a flattened loop and an array from 835 to 196 |
 
 The JIT's own runs are in [JIT/benchmarks](../../JIT/benchmarks/README.md).

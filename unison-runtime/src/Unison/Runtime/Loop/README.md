@@ -2219,7 +2219,9 @@ A run goes through these stages. Each links to the module that documents it.
     ([`IR/C.hs`](IR/C.hs), [`plan.c`](../../../../cbits/numeric/plan.c)). With the JIT on,
     the straight-line parts of each block and its totals are compiled through LLVM to vector
     code, eight slots at a time, and the interpreter calls them
-    ([`IR/Kernel.hs`](IR/Kernel.hs)).
+    ([`IR/Kernel.hs`](IR/Kernel.hs)). A block that runs a slot at a time (a step of loops
+    of rows joined end to end) is compiled whole: one function takes a segment's steps in
+    order, with each step's inner loop a call of that loop's compiled code.
 6.  **Checks.** A program checks what it assumed (a bound, a length). A failed check
     abandons the program before anything it wrote is seen, and the generic path computes the
     run and raises what should be raised.
@@ -2244,7 +2246,7 @@ the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program me
 | [`IR/Notes.hs`](IR/Notes.hs) | What the interpreter can skip, noted in the program |
 | [`IR/Eval.hs`](IR/Eval.hs) | The evaluator: what a program means |
 | [`IR/C.hs`](IR/C.hs) | The C backend: a program encoded for the interpreter |
-| [`IR/Kernel.hs`](IR/Kernel.hs) | The LLVM backend: kernels and stages |
+| [`IR/Kernel.hs`](IR/Kernel.hs) | The LLVM backend: kernels, stages, and stepping blocks |
 | [`IR/Values.hs`](IR/Values.hs) | Values as words and back; the refusal that sends a graph to the generic path |
 | [`IR/Walk.hs`](IR/Walk.hs) | A run by the IR: survey, find or build the program, run it |
 | [`../../../../cbits/numeric/plan.c`](../../../../cbits/numeric/plan.c) | The interpreter of IR programs and of functions' plans, in C |

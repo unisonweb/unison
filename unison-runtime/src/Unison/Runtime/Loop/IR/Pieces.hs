@@ -10,7 +10,11 @@
 --
 -- * a /stage/: the statements that only a total reads (a 'Scan', a
 --   'ScanLeft', or closes of the block's 'Finish' of one kind), with the
---   total, as one loop over a segment.
+--   total, as one loop over a segment;
+--
+-- * /steps/: a block run a slot at a time, as one loop over a segment's
+--   slots in order, its own pieces in it as they are (the piece is
+--   before them, of all of them).
 --
 -- An 'Until' that only a total reads is a statement of the total's stage.
 -- The slot's number is worked out again in each piece that reads it
@@ -66,7 +70,10 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
       Nested l o body -> Nested l o (inner tys body)
       s -> s
     inner outerTys blk
-      = build (go tys0 Set.empty [] blk)
+      -- (a block run a slot at a time: its steps one function too, where
+      -- that compiles; the statements are the block's either way)
+      | sequential blk = let (ss, e) = go tys0 Set.empty [] blk in build ((Piece OfSteps (length ss), []) : ss, e)
+      | otherwise = build (go tys0 Set.empty [] blk)
       where
         -- (the enclosing block's variables that the block reads)
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]

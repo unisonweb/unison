@@ -45,7 +45,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Eval (BufOut (..), Output (..))
-import Unison.Runtime.Loop.IR.Kernel (Item (..), Kernel (..), TotalKind (..), kernel, stage)
+import Unison.Runtime.Loop.IR.Kernel (Item (..), Kernel (..), TotalKind (..), kernel, stage, stepper)
 import Unison.Runtime.Loop.IR.Notes (notes)
 import Unison.Runtime.Loop.IR.Survey (Words (..))
 import Unison.Runtime.Loop.IR.Values (refuse)
@@ -311,6 +311,8 @@ data Code
     -- enclosing block's variables one value each) and for any batch
     CKernel Kernel Int64 Int64
   | CStage Kernel Int64
+  | -- | a block's steps ('OfSteps')
+    CSteps Kernel Int64
 
 -- | The interpreter's state for the program, with the program's words.
 instantiate :: Program -> IO Instance
@@ -414,6 +416,37 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
       Then' _ _ rest -> closesOf rest
       End' (Finish cs) -> cs
       End' (Results _) -> []
+    statementsOf = \case
+      Then' s vs rest -> (s, vs) : statementsOf rest
+      End' _ -> []
+    -- (the codes a block's pieces have, in order, as many as it has)
+    piecesIn blk = length [() | (s, _) <- statementsOf blk, isPiece s] + sum [piecesIn body | (Nested _ _ body, _) <- statementsOf blk]
+    isPiece = \case
+      Piece {} -> True
+      _ -> False
+    -- The stage of each loop of a block (given the codes of its pieces,
+    -- in order), where the loop's body is that one stage, of all its
+    -- closes, none carried over an enclosing loop; else none at all.
+    innerStages codes blk = maybe [] id (walk codes (statementsOf blk))
+      where
+        walk cs = \case
+          [] -> Just []
+          (Piece {}, _) : more -> walk (drop 1 cs) more
+          (Nested _ _ body, _) : more -> do
+            let n = piecesIn body
+                closes = closesOf body
+                whole = case statementsOf body of
+                  (Piece (OfCloses is) m, _) : ss ->
+                    m == length ss && is == [0 .. length closes - 1] && all ((== 0) . reach . totalOf) closes
+                  _ -> False
+            kk <- case take n cs of
+              [CStage kk _] | n == 1 && whole -> Just kk
+              _ -> Nothing
+            (kk :) <$> walk (drop n cs) more
+          _ : more -> walk cs more
+    totalOf = \case
+      Reduce t -> t
+      Fold t -> t
     inner outerTys blk = go tys0 blk
       where
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
@@ -423,6 +456,20 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
             Nothing -> pure Nothing
             Just kk -> fmap (CStage kk) <$> request enc (what ++ " with " ++ show (length items) ++ " statements") kk
         go tys = \case
+          -- (the block's statements first, with their pieces; then the
+          -- steps' function, whose code goes before theirs)
+          Then' (Piece OfSteps _) _ more -> do
+            before <- length <$> readIORef (eCodes enc)
+            rest <- go tys more
+            codes <- drop before <$> readIORef (eCodes enc)
+            made <- case stepper (tyIn tys) imported (innerStages codes rest) rest of
+              Nothing -> pure Nothing
+              Just kk -> fmap (CSteps kk) <$> request enc ("the steps of " ++ show (length (statementsOf rest)) ++ " statements") kk
+            case made of
+              Just c -> do
+                modifyIORef' (eCodes enc) (\cs -> take before cs ++ [c] ++ drop before cs)
+                pure (Then' (Piece OfSteps (length (statementsOf rest))) [] rest)
+              Nothing -> pure rest
           Then' (Piece kind n) _ more -> do
             let (ss, rest) = split n more
                 -- (with the piece's own Lets)
@@ -687,6 +734,26 @@ block enc num outer outerTys blk = do
       -- The block's statements in order: a piece ("IR.Pieces"; here its
       -- code is ready) is a call of its code.
       go = \case
+        -- [op, len, the function, its numbers, its state, the state's
+        -- words, where the folds' words start there and how many there
+        -- are, how many variables the block imports]: the block's steps,
+        -- each segment's in one call. The statements after it are the
+        -- block's, as they are (what the interpreter runs without it).
+        Then' (Piece OfSteps _) _ more ->
+          code >>= \case
+            CSteps kk f -> do
+              consts <- numbers kk
+              st <- state
+              let flat = \case
+                    Then' s' vs' rest' -> (s', vs') : flat rest'
+                    End' _ -> []
+                  ss = flat more
+                  nc = sum [length as | (Carried _ as, _) <- ss]
+                  nu = length [() | (Until _, _) <- ss]
+                  nacc = sum [length (initial t) | Fold t <- closesOf more]
+                  ws = sized 32 [f, consts, st, fromIntegral (nc + nu + nacc), fromIntegral (nc + nu), fromIntegral nacc, fromIntegral (length imported)]
+              (ws ++) <$> go more
+            _ -> error "Loop.IR.C: the steps' piece and its code don't match"
         Then' (Piece kind n) _ more -> do
           let (ss, rest) = split n more
               -- (each Until of a stage: a word of its state, after the
