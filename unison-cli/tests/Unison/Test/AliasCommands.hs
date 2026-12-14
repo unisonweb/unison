@@ -12,7 +12,36 @@ test :: Test ()
 test =
   scope "alias-commands" $
     tests
-      [ scope "pure-tests-are-discovered" do
+      [ scope "type-directed-name-resolution" do
+          output <- io $ bracket (Ucm.initCodebase Ucm.CodebaseFormat2) Ucm.deleteCodebase \c -> do
+            _ <-
+              Ucm.runTranscript
+                c
+                [i|
+              ```ucm:hide
+              scratch/main> builtins.merge
+              ```
+              ```unison
+              type alias Count = Nat
+              a.value : Count
+              a.value = 41
+              b.value = "wrong"
+              answer = value Nat.+ 1
+              > answer
+              ```
+              ```ucm
+              scratch/main> add
+              ```
+              |]
+            Ucm.runTranscript
+              c
+              [i|
+              ```unison
+              > value Nat.+ 1
+              ```
+              |]
+          expect ("42" `isInfixOf` output),
+        scope "pure-tests-are-discovered" do
           cached <- io $ bracket (Ucm.initCodebase Ucm.CodebaseFormat2) Ucm.deleteCodebase \c -> do
             _ <-
               Ucm.runTranscript
