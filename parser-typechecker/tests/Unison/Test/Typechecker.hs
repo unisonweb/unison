@@ -12,6 +12,7 @@ import Unison.Test.Common qualified as Common
 import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.Typechecker.Context qualified as Context
+import Unison.Typechecker.Variance qualified as Variance
 import Unison.UnisonFile qualified as UF
 import Unison.Var qualified as Var
 
@@ -25,7 +26,9 @@ test =
         aliasCoverageLazyTest,
         aliasRowTransparencyTest,
         aliasRowExpansionLimitTest,
-        aliasGadtIndexTest
+        aliasGadtIndexTest,
+        aliasVarianceTest,
+        aliasVarianceRowsTest
       ]
 
 isSubtypeTest :: Test ()
@@ -302,4 +305,47 @@ aliasGadtIndexTest =
         "f = cases",
         "  { _ } -> 0",
         "  { Eff.emit n -> _ } -> " <> body
+      ]
+
+-- Aliases in constructor fields must contribute the same parameter variance
+-- as their expanded bodies, so record rows open in the same positions.
+aliasVarianceTest :: Test ()
+aliasVarianceTest =
+  scope "aliasVariance" $
+    tests
+      [ scope label $ case Common.parseAndSynthesizeAsFile [] "alias-variance.u" source of
+          Result.Result _ (Just (Right file)) -> do
+            let refs = fmap fst (UF.typeAliasesId' file) <> fmap fst (UF.dataDeclarationsId' file)
+                ref = Reference.fromId (refs Map.! Var.named name)
+                inferred = Variance.fromTypeLookup (UF.typecheckedToTypeLookup file)
+            expectEqual (show (Just expected)) (show (Map.lookup ref inferred))
+          Result.Result notes _ -> crash (show notes)
+      | (label, source, name, expected) <-
+          [ ("identity", "type alias Id a = a\ntype Wrapper a = Wrap (Id a)", "Wrapper", [Variance.Pos]),
+            ("contravariant", "type alias Consumer a = a -> Nat\ntype Wrapper a = Wrap (Consumer a)", "Wrapper", [Variance.Neg]),
+            ("invariant", "type alias Endo a = a -> a\ntype Wrapper a = Wrap (Endo a)", "Wrapper", [Variance.Inv]),
+            ("phantom", "type alias Const a = Nat\ntype Wrapper a = Wrap (Const a)", "Wrapper", [Variance.Any]),
+            ("record", "type alias Rec a = {value: a}\ntype Wrapper a = Wrap (Rec a)", "Wrapper", [Variance.Pos]),
+            ("recursive-data", "type alias Id a = a\ntype Chain a = End | More (Id a) (Chain a)", "Chain", [Variance.Pos]),
+            ("shadowed-parameter", "type alias Shadow a a = a", "Shadow", [Variance.Any, Variance.Pos]),
+            ("quantified-shadow", "type alias Shadow a = forall a. a", "Shadow", [Variance.Any]),
+            ("shared-alias-graph", unlines (["type alias Layer0 a = a"] <> ["type alias Layer" <> show i <> " a = {left: Layer" <> show (i - 1) <> " a, right: Layer" <> show (i - 1) <> " a}" | i <- [1 .. 40 :: Int]]), "Layer40", [Variance.Pos])
+          ]
+      ]
+
+aliasVarianceRowsTest :: Test ()
+aliasVarianceRowsTest =
+  scope "aliasVarianceRows" $
+    tests
+      [ scope label $ case Common.parseAndSynthesizeAsFile [] "alias-variance-rows.u" source of
+          Result.Result _ (Just (Right _)) -> expect success
+          Result.Result notes _ | not success -> expect (any (\case Result.TypeError {} -> True; _ -> False) notes)
+          Result.Result notes _ -> crash (show notes)
+      | (label, success, source) <-
+          [ ("direct-record", True, "type Wrapper a = Wrap a\nf : Wrapper {x: Nat} -> Nat\nf w = match w with Wrap r -> r@x\nresult = f (Wrap {x: 1, y: 2})"),
+            ("aliased-field", True, "type alias Id a = a\ntype Wrapper a = Wrap (Id a)\nf : Wrapper {x: Nat} -> Nat\nf w = match w with Wrap r -> r@x\nresult = f (Wrap {x: 1, y: 2})"),
+            ("aliased-record-and-field", True, "type alias Id a = a\ntype alias Point = {x: Nat}\ntype Wrapper a = Wrap (Id a)\nf : Wrapper Point -> Nat\nf w = match w with Wrap r -> r@x\nresult = f (Wrap {x: 1, y: 2})"),
+            ("contravariant-field", False, "type alias Consumer a = a -> Nat\ntype Wrapper a = Wrap (Consumer a)\nf : Wrapper {x: Nat} -> Nat\nf w = match w with Wrap k -> k {x: 1, y: 2}"),
+            ("invariant-field", False, "type alias Endo a = a -> a\ntype Wrapper a = Wrap (Endo a)\nf : Wrapper {x: Nat} -> Nat\nf w = match w with Wrap k -> (k {x: 1, y: 2})@x")
+          ]
       ]
