@@ -9,12 +9,14 @@ module Unison.Syntax.DeclParser
 where
 
 import Control.Lens
+import Control.Monad.Reader (asks)
 import Data.List.NonEmpty (pattern (:|))
 import Data.List.NonEmpty qualified as NonEmpty
 import Unison.ABT qualified as ABT
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.Name qualified as Name
 import Unison.Parser.Ann (Ann)
+import Unison.Parser.Ann qualified as Ann
 import Unison.Prelude
 import Unison.Syntax.Lexer qualified as L
 import Unison.Syntax.Name qualified as Name (toText, unsafeParseVar)
@@ -53,7 +55,8 @@ data SynDataDecl v = SynDataDecl
     fields :: !(Maybe [(L.Token v, Type v Ann)]),
     modifier :: !DataDeclaration.Modifier,
     name :: !(L.Token v),
-    tyvars :: ![v]
+    tyvars :: ![v],
+    isClass :: !Bool
   }
   deriving stock (Generic)
 
@@ -101,7 +104,8 @@ synDeclP = do
 
 synDataDeclP :: forall m v. (Monad m, Var v) => Maybe (L.Token UnresolvedModifier) -> P v m (SynDataDecl v)
 synDataDeclP modifier0 = do
-  typeToken <- fmap void (reserved "type") <|> openBlockWith "type"
+  let keyword word = fmap void (reserved word) <|> openBlockWith word
+  (isClass, typeToken) <- (False,) <$> keyword "type" <|> (asks allowImplicitSyntax >>= guard >> (True,) <$> keyword "class")
   (name, typeArgs) <- (,) <$> prefixVar <*> many prefixVar
   let tyvars = L.payload <$> typeArgs
   let -- go gives the type of the constructor, given the types of
@@ -140,6 +144,7 @@ synDataDeclP modifier0 = do
     -- constructor declares its own explicit (possibly type-indexed) type,
     -- exactly as ability operations do.
     Just blockStart -> do
+      when isClass (fail "A class declaration requires a record body.")
       constructors <- sepBy semi (gadtConstructorP name)
       -- `type` opens a block, as does `where`
       _ <- closeBlock <* closeBlock
@@ -153,12 +158,14 @@ synDataDeclP modifier0 = do
             fields = Nothing,
             modifier,
             name,
-            tyvars
+            tyvars,
+            isClass
           }
     Nothing -> do
       eq <- reserved "="
       optional record >>= \case
         Nothing -> do
+          when isClass (fail "A class declaration requires a record body.")
           constructors <- sepBy (reserved "|") (go <$> prefixVar <*> many TypeParser.valueTypeLeaf)
           _ <- closeBlock
           let closingAnn :: Ann
@@ -171,19 +178,21 @@ synDataDeclP modifier0 = do
                 fields = Nothing,
                 modifier,
                 name,
-                tyvars
+                tyvars,
+                isClass
               }
         Just (constructor, fields, closingAnn) -> do
           _ <- closeBlock
           modifier <- resolveModifier name modifier0
           pure
             SynDataDecl
-              { annotation = maybe (ann typeToken) ann modifier0 <> closingAnn,
+              { annotation = (if isClass then Ann.withSourceRole Ann.ClassDeclaration else id) (maybe (ann typeToken) ann modifier0 <> closingAnn),
                 constructors = [constructor],
                 fields,
                 modifier,
                 name,
-                tyvars
+                tyvars,
+                isClass
               }
   where
     prefixVar :: P v m (L.Token v)

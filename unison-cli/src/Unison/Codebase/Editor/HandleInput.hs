@@ -74,6 +74,7 @@ import Unison.Codebase.Editor.HandleInput.EditDependents (handleEditDependents)
 import Unison.Codebase.Editor.HandleInput.EditNamespace (handleEditNamespace)
 import Unison.Codebase.Editor.HandleInput.FindAndReplace (handleStructuredFindI, handleStructuredFindReplaceI, handleTextFindI)
 import Unison.Codebase.Editor.HandleInput.FormatFile qualified as Format
+import Unison.Codebase.Editor.HandleInput.Givens (handleGivens, handleMarkGiven, handleUnmarkGiven)
 import Unison.Codebase.Editor.HandleInput.Global qualified as Global
 import Unison.Codebase.Editor.HandleInput.History (handleHistory)
 import Unison.Codebase.Editor.HandleInput.HistoryComment (handleHistoryComment)
@@ -294,6 +295,9 @@ loop e = do
 
             fixupOutput :: HQ'.HashQualified (Path.Split Path) -> HQ.HashQualified Name
             fixupOutput = HQ'.toHQ . fmap Path.nameFromSplit
+        MarkGivenI name -> handleMarkGiven name
+        UnmarkGivenI name -> handleUnmarkGiven name
+        GivensI -> handleGivens
         AliasTermI force src' dest' -> do
           src <- traverse (traverse Cli.resolveSplit') src'
           srcTerms <-
@@ -440,7 +444,8 @@ loop e = do
                    in pure (PPED.makePPED (PPE.hqNamer 10 names') (PPE.suffixifyByHashName names'))
             let formatWidth = 80
             currentPath <- lift $ Cli.getCurrentPath
-            updates <- MaybeT $ Format.formatFile buildPPED formatWidth currentPath pf tf Nothing
+            implicitSyntax <- lift Cli.implicitSyntaxEnabled
+            updates <- MaybeT $ Format.formatFile implicitSyntax buildPPED formatWidth currentPath pf tf Nothing
             source <-
               liftIO (env.loadSource (Text.pack filePath)) >>= \case
                 Cli.InvalidSourceNameError -> lift $ Cli.returnEarly $ Output.InvalidSourceName filePath
@@ -547,7 +552,7 @@ loop e = do
         EditNamespaceI outputLoc paths -> handleEditNamespace outputLoc paths
         ExecuteI prof main args -> handleRun prof main args
         FindShallowI pathArg -> handleLs pathArg
-        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws input
+        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws
         ForkLocalBranchI src0 dest0 -> do
           (srcb, branchEmpty) <-
             case src0 of
@@ -779,6 +784,9 @@ loop e = do
 inputDescription :: Input -> Cli Text
 inputDescription input =
   case input of
+    MarkGivenI name -> ("mark.given " <>) <$> hqs' name
+    UnmarkGivenI name -> ("unmark.given " <>) <$> hqs' name
+    GivensI -> pure "givens"
     AliasTermI force src0 dest0 -> do
       src <- hhqs' src0
       dest <- ps' dest0
@@ -956,9 +964,8 @@ handleFindI ::
   Bool ->
   FindScope ->
   [String] ->
-  Input ->
   Cli ()
-handleFindI isVerbose fscope ws input = do
+handleFindI isVerbose fscope ws = do
   Cli.Env {codebase} <- ask
   case fscope of
     FindLocal p -> do
@@ -1017,7 +1024,7 @@ handleFindI isVerbose fscope ws input = do
         [] -> pure (List.sortBy SR.compareByName (SR.fromNames names))
         -- type query
         ":" : ws -> do
-          typ <- parseSearchType (show input) (unwords ws)
+          typ <- parseSearchType (unwords ws)
           let keepNamed = Set.intersection (Branch.deepReferents searchBranch)
           (noExactTypeMatches, matches) <- do
             Cli.runTransaction do
@@ -1330,32 +1337,24 @@ printWhatIsDocumented src = do
     ([], signatures) -> True <$ Cli.respond (DisplayDefinitions (P.lines signatures))
     (headings, _) -> True <$ Cli.respond (DisplayDefinitions (P.lines headings))
 
-lexedSource :: Text -> Text -> Cli (Text, [L.Token L.Lexeme])
-lexedSource name src = do
-  let tokens = L.lexer (Text.unpack name) (Text.unpack src)
-  pure (src, tokens)
+parseSearchType :: String -> Cli (Type Symbol Ann)
+parseSearchType src = Type.removeAllEffectVars <$> parseType src
 
-parseSearchType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseSearchType srcLoc typ = Type.removeAllEffectVars <$> parseType srcLoc typ
-
--- | A description of where the given parse was triggered from, for error messaging purposes.
-type SrcLoc = String
-
-parseType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseType input src = do
-  -- `show Input` is the name of the "file" being lexed
-  lexed <- lexedSource (Text.pack input) (Text.pack src)
+parseType :: String -> Cli (Type Symbol Ann)
+parseType src = do
   names <- Cli.currentNames
+  allowImplicitSyntax <- Cli.implicitSyntaxEnabled
   let parsingEnv =
         Parser.ParsingEnv
           { uniqueNames = mempty,
             uniqueTypeGuid = \_ -> pure Nothing,
             names,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax
           }
   typ <-
-    Parsers.parseType (Text.unpack (fst lexed)) parsingEnv & onLeftM \err ->
+    Parsers.parseType src parsingEnv & onLeftM \err ->
       Cli.returnEarly (TypeParseError src err)
 
   Type.bindNames Name.unsafeParseVar Name.toVar Set.empty names (Type.generalizeLowercase mempty typ) & onLeft \errs ->

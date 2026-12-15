@@ -29,16 +29,18 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
 import Unison.Cli.ProjectUtils qualified as Cli
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
+import Unison.Cli.UpdateUtils (checkDependentSyntax, getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch0)
 import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Editor.HandleInput.Branch (CreateFrom (..))
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
 import Unison.Codebase.Editor.HandleInput.Update2 (typecheckedUnisonFileToBranchUpdates)
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath qualified as PP
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.CommandLine.InputPatterns qualified as InputPatterns
 import Unison.DeclCoherencyCheck qualified as DeclCoherencyCheck
 import Unison.DeclNameLookup (DeclNameLookup (..))
@@ -61,7 +63,10 @@ import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Sqlite (Transaction)
 import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
+import Unison.Syntax.ImplicitFilePrinter qualified as ImplicitFilePrinter
 import Unison.Syntax.NameSegment qualified as NameSegment (toEscapedText)
+import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.UnconflictedLocalDefnsView qualified
 import Unison.Util.Alphabetical (sortAlphabeticallyOn)
 import Unison.Util.BiMultimap qualified as BiMultimap
@@ -192,25 +197,25 @@ handleUpgrade1 namePairs = do
 
       pure (declNameLookup, dependents, dependentsRefs, hydratedDependents1)
 
-  let prettyUnisonFile =
-        makePrettyUnisonFile $
-          renderDefnsForUnisonFile
-            declNameLookup
-            ( PPED.leftBiased
-                [ makeOldDepPPE upgradeInfos currentDeepDefnsSansOlds,
-                  PPED.makePPED
-                    (PPE.namer (Names.fromUnconflictedReferenceIds dependents))
-                    (PPE.suffixifyByName (Names.fromRelations currentDeepDefnsSansOlds)),
-                  PPED.makePPED
-                    (PPE.hqNamer 10 (Names.fromRelations currentDeepDefnsSansOlds))
-                    (PPE.suffixifyByHash (Names.fromRelations currentDeepDefnsSansOlds))
-                ]
-            )
-            Set.empty
-            (over (#terms . Lens.mapped) snd hydratedDependents)
-
-  parsingEnv <-
-    Cli.makeParsingEnv pp (Names.fromRelations currentDeepDefnsSansOlds)
+  parsingEnv <- Cli.makeParsingEnv pp (Names.fromRelations currentDeepDefnsSansOlds)
+  let ppe =
+        PPED.leftBiased
+          [ makeOldDepPPE upgradeInfos currentDeepDefnsSansOlds,
+            PPED.makePPED
+              (PPE.namer (Names.fromUnconflictedReferenceIds dependents))
+              (PPE.suffixifyByName (Names.fromRelations currentDeepDefnsSansOlds)),
+            PPED.makePPED
+              (PPE.hqNamer 10 (Names.fromRelations currentDeepDefnsSansOlds))
+              (PPE.suffixifyByHash (Names.fromRelations currentDeepDefnsSansOlds))
+          ]
+  unless (Parser.allowImplicitSyntax parsingEnv) (checkDependentSyntax env.codebase hydratedDependents)
+  rendered <-
+    if Parser.allowImplicitSyntax parsingEnv
+      then
+        ImplicitFilePrinter.renderMarkedDefns (SourceMarks.fromBranch currentNamespace0) declNameLookup ppe Set.empty hydratedDependents
+          & onLeft (Cli.returnEarly . Output.SourceFileRenderingFailure . SourceFilePrinter.MissingClassFields)
+      else pure (renderDefnsForUnisonFile declNameLookup ppe Set.empty (over (#terms . Lens.mapped) snd hydratedDependents))
+  let prettyUnisonFile = makePrettyUnisonFile rendered
 
   typecheckedUnisonFile <- do
     parseAndTypecheck prettyUnisonFile parsingEnv & onNothingM do
@@ -225,7 +230,7 @@ handleUpgrade1 namePairs = do
               ( unconflictedView.defns
                   & NamesUtils.byName
                   & subtractDependents dependentsRefs
-                  & Branch.fromUnconflictedDefns
+                  & NamespaceMarks.rebuild currentNamespace0
                   & Branch.setLibdeps
                     (Branch.getAt0 (Path.singleton NameSegment.libSegment) currentNamespaceSansOlds0)
                   & (`Branch.cons` currentNamespace)

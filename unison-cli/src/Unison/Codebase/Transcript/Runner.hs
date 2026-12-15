@@ -109,7 +109,7 @@ data Config = Config
   }
 
 -- | What carries over between transcripts when 'rememberFiles' is on: the latest file and the latest typechecked file.
-type CarriedFiles = IORef (Maybe (FilePath, Bool), Maybe (Either (UF.UnisonFile Symbol Ann) (UF.TypecheckedUnisonFile Symbol Ann)))
+type CarriedFiles = IORef (Bool, Maybe (FilePath, Bool), Maybe (Either (UF.UnisonFile Symbol Ann) (UF.TypecheckedUnisonFile Symbol Ann)))
 
 -- | A reasonable set of defaults to use.
 --
@@ -178,7 +178,7 @@ withRunner ::
   m r
 withRunner jit config verbosity ucmVersion action = do
   credMan <- liftIO . AuthN.newCredentialManager $ credentialsFile config
-  carried <- liftIO (newIORef (Nothing, Nothing))
+  carried <- liftIO (newIORef (False, Nothing, Nothing))
   sharedUniqueNameSeed <- case uniqueNameSeedMode config of
     DeterministicUniqueNameSeed -> pure Nothing
     RandomUniqueNameSeed -> do
@@ -678,7 +678,7 @@ run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticated
         Cli.runCli env s0 awaitInput >>= \case
           (Cli.Success input, s1) ->
             let next s = do
-                  for_ carried \ref -> writeIORef ref (s ^. #latestFile, s ^. #latestTypecheckedFile)
+                  for_ carried \ref -> writeIORef ref (s ^. #implicitMode, s ^. #latestFile, s ^. #latestTypecheckedFile)
                   saveUniqueNameSeed s
                   loop $ either (const s) (\inp -> s & #lastInput ?~ inp) input
              in Cli.runCli env s1 (HandleInput.loop input) >>= \case
@@ -691,13 +691,13 @@ run config verbosity codebase runtime sbRuntime ucmVersion baseURL authenticated
           onHalt = readIORef out
           saveUniqueNameSeed s = for_ sharedUniqueNameSeed \ref -> writeIORef ref (Cli.uniqueNameSeed s)
 
-  (latestFile, latestTypecheckedFile) <- maybe (pure (Nothing, Nothing)) readIORef carried
+  (implicitMode, latestFile, latestTypecheckedFile) <- maybe (pure (False, Nothing, Nothing)) readIORef carried
   state0 <- case sharedUniqueNameSeed of
     Nothing -> pure (Cli.loopState0 (PP.toIds initialPP)) {Cli.latestFile, Cli.latestTypecheckedFile, Cli.uniqueNameSeed = Cli.DeterministicUniqueNameSeed 0}
     Just ref -> do
       uniqueNameSeed <- liftIO (readIORef ref)
       pure (Cli.loopState0 (PP.toIds initialPP)) {Cli.latestFile, Cli.latestTypecheckedFile, Cli.uniqueNameSeed = uniqueNameSeed}
-  Transcript (frontmatter transcript) . toList <$> loop state0
+  Transcript (frontmatter transcript) . toList <$> loop state0 {Cli.implicitMode}
 
 transcriptFailure :: Aeson.Value -> IORef (Seq Stanza) -> Text -> Maybe Text -> IO b
 transcriptFailure frontmatter out heading mbody = do
