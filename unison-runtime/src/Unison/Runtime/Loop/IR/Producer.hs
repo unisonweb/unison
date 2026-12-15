@@ -38,10 +38,10 @@ import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
-import System.IO.Unsafe (unsafePerformIO)
-import Unison.ABT.Normalized qualified as ABTN
 import Data.Text qualified as T
 import Data.Word (Word64)
+import System.IO.Unsafe (unsafePerformIO)
+import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft, Search))
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
@@ -184,10 +184,11 @@ finish b = do
 -- | A block's statements, in order, its open loops closed.
 statements :: B -> IO [(Stmt V Block, [V])]
 statements b =
-  readIORef (bStmts b) >>= mapM \case
-    Plain s vs -> pure (s, vs)
-    Open len open rb _ _ -> (\(blk, vs) -> (Nested len open blk, vs)) <$> finish rb
-  & fmap reverse
+  readIORef (bStmts b)
+    >>= mapM \case
+      Plain s vs -> pure (s, vs)
+      Open len open rb _ _ -> (\(blk, vs) -> (Nested len open blk, vs)) <$> finish rb
+    & fmap reverse
 
 -- | The variables some items of a block read, and those they define.
 itemVars :: [Item] -> IO (Set.Set V, Set.Set V)
@@ -199,9 +200,10 @@ itemVars items = do
       pure (reads (Nested len open blk), Set.fromList vs)
   pure (Set.unions (map fst parts), Set.unions (map snd parts))
   where
-    reads s = Set.fromList [v | Var v <- stmtAtoms s] `Set.union` case s of
-      Nested _ _ body -> ABTN.freeVars body
-      _ -> Set.empty
+    reads s =
+      Set.fromList [v | Var v <- stmtAtoms s] `Set.union` case s of
+        Nested _ _ body -> ABTN.freeVars body
+        _ -> Set.empty
 
 fresh :: Env -> IO V
 fresh env = atomicModifyIORef' (eFresh env) \n -> (n + 1, Symbol n (Var.User (T.pack "v")))
@@ -552,20 +554,24 @@ zipP env b how f pa pb = do
             Just
               n
                 { nRows =
-                    smapAt 0 (\r rb o -> offsetRow env r rb o \off _ q wq -> do
-                      left <- dropW env rb (wLen w) off
-                      len <- minW env rb (wLen wq) left
-                      pure
-                        q
-                          { pWhole = Just $ flip (Whole len) (wPure wq) \g rb2 i -> do
-                              j <- addW env rb2 off i
-                              oq <- wBody wq g rb2 i
-                              ow <- wBody w g rb2 j
-                              if nestFirst then f rb2 oq ow else f rb2 ow oq,
-                            pNest = Nothing,
-                            pNext = noStep,
-                            pOrigin = Nothing
-                          }) (nRows n)
+                    smapAt
+                      0
+                      ( \r rb o -> offsetRow env r rb o \off _ q wq -> do
+                          left <- dropW env rb (wLen w) off
+                          len <- minW env rb (wLen wq) left
+                          pure
+                            q
+                              { pWhole = Just $ flip (Whole len) (wPure wq) \g rb2 i -> do
+                                  j <- addW env rb2 off i
+                                  oq <- wBody wq g rb2 i
+                                  ow <- wBody w g rb2 j
+                                  if nestFirst then f rb2 oq ow else f rb2 ow oq,
+                                pNest = Nothing,
+                                pNext = noStep,
+                                pOrigin = Nothing
+                              }
+                      )
+                      (nRows n)
                 }
         | otherwise = Nothing
       sameOrigin = isJust (pOrigin pa) && pOrigin pa == pOrigin pb
@@ -573,12 +579,20 @@ zipP env b how f pa pb = do
   nest <- case (pNest pa, pNest pb, pWhole pb, pWhole pa) of
     (Just na, Just nb, _, _)
       | sameOrigin -> do
-          rows <- zipP env b how (\rb oa ob -> do
-            qa <- prodOf oa
-            qb <- prodOf ob
-            q <- zipP env rb how f qa qb
-            present <- (if how == Longer then orB else andB) env rb (oPresent oa) (oPresent ob)
-            pure (Opt present (EProd q))) (nRows na) (nRows nb)
+          rows <-
+            zipP
+              env
+              b
+              how
+              ( \rb oa ob -> do
+                  qa <- prodOf oa
+                  qb <- prodOf ob
+                  q <- zipP env rb how f qa qb
+                  present <- (if how == Longer then orB else andB) env rb (oPresent oa) (oPresent ob)
+                  pure (Opt present (EProd q))
+              )
+              (nRows na)
+              (nRows nb)
           pure (Just na {nRows = rows, nRowsWhole = nRowsWhole na && nRowsWhole nb, nRowsSized = nRowsSized na && nRowsSized nb})
     (Just n, _, Just w, _) -> pure (along n w True)
     (_, Just n, _, Just w) -> pure (along n w False)
@@ -830,8 +844,12 @@ indexP env p =
               Just
                 n
                   { nRows =
-                      smapAt 0 (\r rb o -> offsetRow env r rb o \off _ q w ->
-                        pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep}) (nRows n)
+                      smapAt
+                        0
+                        ( \r rb o -> offsetRow env r rb o \off _ q w ->
+                            pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep}
+                        )
+                        (nRows n)
                   }
         _ -> Nothing,
       pNext = \sb st -> do
@@ -1461,15 +1479,17 @@ loopOf env nd = case eScalar env nd of
                           -- outermost level. (Stepped: not here.)
                           Nothing
                             | isJust (pNest p) || isNothing (pWhole p) ->
-                                runP env b' (oPresent o) p $ Consumer start
-                                  ( \r rb st slot -> do
-                                      v <- valOf slot
-                                      vs <- mapM (const (fresh env)) lams
-                                      closeB rb (Reduce (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
-                                      pure (pure (map Var vs))
-                                  )
-                                  Nothing
-                                  (Just (lams, caps))
+                                runP env b' (oPresent o) p $
+                                  Consumer
+                                    start
+                                    ( \r rb st slot -> do
+                                        v <- valOf slot
+                                        vs <- mapM (const (fresh env)) lams
+                                        closeB rb (Reduce (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
+                                        pure (pure (map Var vs))
+                                    )
+                                    Nothing
+                                    (Just (lams, caps))
                             | otherwise -> refuse
                     pure (Opt (oPresent o) (EVal (Val' ws zv)))
                 )
@@ -1650,11 +1670,20 @@ lowerProducers aligned sv scalarOf sinks = do
       when (di /= dx || di < 1) (bug "a scatter of loops of different depths")
       oi <- ti topB
       ox <- tx topB
-      o <- zipUnder env Shorter di (\b oa ob -> do
-        va <- valOf oa
-        vb <- valOf ob
-        pr <- andB env b (oPresent oa) (oPresent ob)
-        pure (Opt pr (EVal (Val' (vWords va ++ vWords vb) (vShape vb))))) topB oi ox
+      o <-
+        zipUnder
+          env
+          Shorter
+          di
+          ( \b oa ob -> do
+              va <- valOf oa
+              vb <- valOf ob
+              pr <- andB env b (oPresent oa) (oPresent ob)
+              pure (Opt pr (EVal (Val' (vWords va ++ vWords vb) (vShape vb))))
+          )
+          topB
+          oi
+          ox
       first <- deepest di o
       -- (an index of one word, a value of up to three: what a scatter by a
       -- function's plan takes)

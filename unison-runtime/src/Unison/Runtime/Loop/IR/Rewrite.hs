@@ -197,7 +197,8 @@ runs supply = \case
     -- that work it out in the enclosing block, and it there
     steady defs local a
       | outer local a = pure (Just ([], a))
-      | Var v <- a, Just e <- Map.lookup v defs =
+      | Var v <- a,
+        Just e <- Map.lookup v defs =
           let two k x y =
                 ((,) <$> steady defs local x <*> steady defs local y) >>= \case
                   (Just (sx, x'), Just (sy, y')) -> (\(st, w) -> Just (sx ++ sy ++ [st], w)) <$> letS supply TBool (k x' y')
@@ -625,10 +626,11 @@ holding defs len open = \v -> Set.member v facts || implied depth v
         Just (ToWord b) -> trueOf (d - 1) b
         _ -> Set.empty
       _ -> Set.empty
-    implied d v = d > 0 && case def v of
-      Just (And x y) -> holds x && holds y
-      Just (Or x y) -> holds x || holds y
-      _ -> False
+    implied d v =
+      d > 0 && case def v of
+        Just (And x y) -> holds x && holds y
+        Just (Or x y) -> holds x || holds y
+        _ -> False
       where
         holds = \case
           Var w -> Set.member w facts || implied (d - 1) w

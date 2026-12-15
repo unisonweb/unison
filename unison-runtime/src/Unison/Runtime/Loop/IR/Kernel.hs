@@ -437,38 +437,50 @@ data Mode
 
 v8 :: String
 v8 = "<8 x i64>"
+
 ln :: String -> G ()
 ln l = modify' (\(n, as, ls) -> (n, as, l : ls))
+
 fresh :: G String
 fresh = state (\(n, as, ls) -> ("%t" ++ show n, (n + 1, as, ls)))
+
 label :: G String
 label = state (\(n, as, ls) -> ("b" ++ show n, (n + 1, as, ls)))
+
 def :: String -> G String
 def rhs = do
   r <- fresh
   ln ("  " ++ r ++ " = " ++ rhs)
   pure r
+
 -- a place of the function's own (a register, once optimized)
 alloca :: String -> G String
 alloca ty = do
   r <- fresh
   modify' (\(n, as, ls) -> (n, ("  " ++ r ++ " = alloca " ++ ty ++ ", align 8") : as, ls))
   pure r
+
 store :: String -> String -> String -> G ()
 store ty v p = ln ("  store " ++ ty ++ " " ++ v ++ ", ptr " ++ p ++ ", align 8")
+
 load :: String -> String -> G String
 load ty p = def ("load " ++ ty ++ ", ptr " ++ p ++ ", align 8")
+
 start :: String -> G ()
 start l = ln (l ++ ":")
+
 br :: String -> G ()
 br l = ln ("  br label %" ++ l)
+
 cbr :: String -> String -> String -> G ()
 cbr c a b = ln ("  br i1 " ++ c ++ ", label %" ++ a ++ ", label %" ++ b)
+
 failIf :: String -> G ()
 failIf f = do
   ok <- label
   cbr f "fail" ok
   start ok
+
 whenG :: String -> G () -> G ()
 whenG c act = do
   yes <- label
@@ -478,6 +490,7 @@ whenG c act = do
   () <- act
   br no
   start no
+
 -- for each number from one to (not including) another
 loopG :: String -> String -> (String -> G ()) -> G ()
 loopG from to act = do
@@ -497,6 +510,7 @@ loopG from to act = do
   store "i64" i1 iv
   br h
   start e
+
 -- (the body can say that it has done more than one)
 loopBy :: String -> String -> (String -> G ()) -> G ()
 loopBy more to act = do
@@ -519,20 +533,27 @@ loopBy more to act = do
   store "i64" i2 iv
   br h
   start e
+
 iota :: String
 iota = "<i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>"
+
 allOf :: String -> G String
 allOf c = def ("bitcast <8 x i1> " ++ c ++ " to i8") >>= \b -> def ("icmp eq i8 " ++ b ++ ", -1")
+
 anyOf :: String -> G String
 anyOf c = def ("bitcast <8 x i1> " ++ c ++ " to i8") >>= \b -> def ("icmp ne i8 " ++ b ++ ", 0")
+
 splat :: String -> String -> G String
 splat ty x = do
   a <- def ("insertelement <8 x " ++ ty ++ "> poison, " ++ ty ++ " " ++ x ++ ", i64 0")
   def ("shufflevector <8 x " ++ ty ++ "> " ++ a ++ ", <8 x " ++ ty ++ "> poison, <8 x i32> zeroinitializer")
+
 shuf :: String -> String -> [Int] -> G String
 shuf a b ixs = def ("shufflevector " ++ v8 ++ " " ++ a ++ ", " ++ v8 ++ " " ++ b ++ ", <8 x i32> <" ++ intercalate ", " ["i32 " ++ show i | i <- ixs :: [Int]] ++ ">")
+
 wordAt :: String -> String -> G String
 wordAt p i = def ("getelementptr i64, ptr " ++ p ++ ", i64 " ++ i)
+
 -- a product or a sum, and whether it wrapped
 wrapping :: String -> String -> String -> G (String, String)
 wrapping op x y = do
@@ -540,9 +561,9 @@ wrapping op x y = do
   v <- def ("extractvalue { i64, i1 } " ++ r ++ ", 0")
   o <- def ("extractvalue { i64, i1 } " ++ r ++ ", 1")
   pure (v, o)
+
 lit :: (Integral a) => a -> String
 lit w = show (fromIntegral w :: Int64)
-
 
 atomN :: Bool -> Map.Map V String -> Atom V -> String
 atomN vec env = \case
@@ -2312,24 +2333,29 @@ stepper tyOf imports inners blk
             [] -> error "Loop.IR.Kernel: a loop with no stage"
       (env, pending) <- step env0 [] untilC (zip [0 :: Int ..] inners) (zip [0 :: Int ..] stmts)
       -- the folds, where present
-      _ <- foldM (\g (cs, t) -> do
-        let nl = length (combine t)
-        whenG (atomN False env (present t)) do
-          accs <- mapM (load "i64") cs
-          xs <- mapM (asWord env) (inputs t)
-          caps <- mapM (asWord env) (captured t)
-          rs <- forM (zip [g ..] (combine t)) \(g', lam) -> case lamPassthrough lam of
-            Just p -> pure ((accs ++ xs) !! p)
-            Nothing -> do
-              let np = piPlan (lamInfo lam)
-                  args = planFit np "0" (caps ++ accs ++ xs)
-                  rt = "{ i64, i1 }"
-              r <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g' ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- args] ++ ", ptr %kt" ++ show g' ++ ")")
-              f <- def ("extractvalue " ++ rt ++ " " ++ r ++ ", 1")
-              failIf f
-              def ("extractvalue " ++ rt ++ " " ++ r ++ ", 0")
-          forM_ (zip rs cs) \(r, cell) -> store "i64" r cell
-        pure (g + nl)) 0 (zip foldC folds)
+      _ <-
+        foldM
+          ( \g (cs, t) -> do
+              let nl = length (combine t)
+              whenG (atomN False env (present t)) do
+                accs <- mapM (load "i64") cs
+                xs <- mapM (asWord env) (inputs t)
+                caps <- mapM (asWord env) (captured t)
+                rs <- forM (zip [g ..] (combine t)) \(g', lam) -> case lamPassthrough lam of
+                  Just p -> pure ((accs ++ xs) !! p)
+                  Nothing -> do
+                    let np = piPlan (lamInfo lam)
+                        args = planFit np "0" (caps ++ accs ++ xs)
+                        rt = "{ i64, i1 }"
+                    r <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g' ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- args] ++ ", ptr %kt" ++ show g' ++ ")")
+                    f <- def ("extractvalue " ++ rt ++ " " ++ r ++ ", 1")
+                    failIf f
+                    def ("extractvalue " ++ rt ++ " " ++ r ++ ", 0")
+                forM_ (zip rs cs) \(r, cell) -> store "i64" r cell
+              pure (g + nl)
+          )
+          0
+          (zip foldC folds)
       -- the carried variables' next values
       nexts <- forM pending \(v, a) -> (v,) <$> asWord env a
       forM_ nexts \(v, w) -> case [cell | (cell, (u, _)) <- zip carriedC carriedAs, Var u == v] of

@@ -72,7 +72,6 @@ rewriting = unsafePerformIO ((/= Just "off") <$> lookupEnv "UNISON_LOOP_IR_REWRI
 -- made, and each graph that didn't lower is noted.
 trace :: Bool
 trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_TRACE")
-
 {-# NOINLINE trace #-}
 
 -- | What is kept for a shape: that it doesn't lower, or its program (and
