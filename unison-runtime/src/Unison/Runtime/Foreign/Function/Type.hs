@@ -572,7 +572,7 @@ data ForeignFunc
   | Loop_broadcast
   | Loop_spread
   | Loop_reduce
-  | Loop_fold
+  | Loop_foldLeft
   | Loop_collectBoxed
   | Loop_Sink_into
   | Loop_Sink_scatterWith
@@ -638,6 +638,7 @@ data ForeignFunc
   | Loop_internal_placeholder
   | Loop_internal_flatMap
   | Loop_readBoxed
+  | Loop_fold
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1120,7 +1121,7 @@ foreignFuncBuiltinName = \case
   Loop_broadcast -> "Loop.broadcast"
   Loop_spread -> "Loop.spread"
   Loop_reduce -> "Loop.reduce"
-  Loop_fold -> "Loop.fold"
+  Loop_foldLeft -> "Loop.foldLeft"
   Loop_collectBoxed -> "Loop.collectBoxed"
   Loop_Sink_into -> "Loop.Sink.into"
   Loop_Sink_scatterWith -> "Loop.Sink.scatterWith"
@@ -1271,3 +1272,4 @@ foreignFuncBuiltinName = \case
   Loop_internal_placeholder -> "Loop.internal.placeholder"
   Loop_internal_flatMap -> "Loop.internal.flatMap"
   Loop_readBoxed -> "Loop.readBoxed"
+  Loop_fold -> "Loop.fold"

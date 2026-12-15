@@ -380,10 +380,22 @@ Loop.reduce z f l =
   group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 
+-- Each segment combined into the parent's slot in scan's order: the last of the
+-- segment's scan (z for an empty segment); a parent gap gives a gap. f must be
+-- associative, with z its identity: the order is scan's, a tree within each block of
+-- 8 and the blocks left to right, so it keeps the elements' order (f needn't be
+-- commutative).
+Loop.fold : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
+Loop.fold z f l =
+  group seg = match scanList z f (List.map (Optional.getOrElse z) (Seg.toList seg)) with
+    [] -> z
+    sums -> List.unsafeAt (Nat.drop (List.size sums) 1) sums
+  Loop.mapSlots (Optional.map group) (Loop.parent l)
+
 -- Each segment folded left, in path order, from z, skipping gaps; a parent gap gives a
 -- gap.
-Loop.fold : b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
-Loop.fold z f l =
+Loop.foldLeft : b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
+Loop.foldLeft z f l =
   step acc = cases
     Some x -> f acc x
     None   -> acc
@@ -641,7 +653,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   j = Loop.expand (Loop.map (_ -> kLen) i)                    -- the taps
   ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
-  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
+  Loop.foldLeft z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
 -- The mean of each window of w consecutive elements of x[off], ..., x[off + n - 1]: one
 -- window per start, n - w + 1 of them, each a segment of w taps reduced in reduce's order.
@@ -826,9 +838,9 @@ test.convolve =
 -- left to right, from z, skipping gaps
 test.fold =
   ts = Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b", "c"])
-  toSlots (Loop.fold ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
+  toSlots (Loop.foldLeft ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
 test.foldRoot =
-  Loop.run (Loop.fold ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b"])))
+  Loop.run (Loop.foldLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromList ["a", "x", "b"])))
 test.centered = toSlots (centered (fromList [1.0, 2.0, 6.0]))
 -- a scalar spread into a nested loop, every slot
 test.spread =

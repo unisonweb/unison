@@ -273,6 +273,7 @@ startGeneralAt slotsCap root = do
       sinkOf nd = case nodeOp nd of
         Reduce _ _ x -> depthOf' x == 1
         Fold _ _ x -> depthOf' x == 1
+        FoldLeft _ _ x -> depthOf' x == 1
         Write _ _ x -> depthOf' x >= 1
         Collect _ x -> depthOf' x >= 1
         CollectBoxed x -> depthOf' x >= 1
@@ -337,6 +338,7 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       Expand _ -> False
       Reduce {} -> False
       Fold {} -> False
+      FoldLeft {} -> False
       Write {} -> False
       Scatter {} -> False
       Collect {} -> False
@@ -453,6 +455,7 @@ endlessly run nd = case nodeOp nd of
     result = \case
       Reduce {} -> True
       Fold {} -> True
+      FoldLeft {} -> True
       Collect {} -> True
       CollectBoxed _ -> True
       Scatter {} -> True
@@ -1008,7 +1011,16 @@ evalOp run nd = case nodeOp nd of
     rs <- forM (segments s) $ traverse \seg ->
       reduceOrder z f (map (fromMaybe z) (V.toList seg))
     pure (up s rs)
+  -- the last of the segment's scan, in scan's order (z for an empty
+  -- segment)
   Fold z f n -> do
+    s <- eval run n
+    closed n
+    rs <- forM (segments s) $ traverse \seg -> do
+      sums <- scanOrder z f (map (fromMaybe z) (V.toList seg))
+      pure (if null sums then z else last sums)
+    pure (up s rs)
+  FoldLeft z f n -> do
     s <- eval run n
     closed n
     rs <- forM (segments s) $ traverse \seg ->

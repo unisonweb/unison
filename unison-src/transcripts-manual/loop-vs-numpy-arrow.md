@@ -179,7 +179,7 @@ rows = do
     bench "sparse matrix (CSR, 1M rows of 1-20) times a vector, summed" m showF do
       Loop.run (Loop.reduce 0.0 (Float.+) (Loop.reduce 0.0 (Float.+) (Loop.zipWith (Float.*) (rowsOf starts vals) (Loop.read v (rowsOf starts cols))))),
     bench "exponential moving average (fold, 10M)" n showF do
-      Loop.run (Loop.fold 0.0 (s x -> s Float.* 0.99 Float.+ x Float.* 0.01) xs),
+      Loop.run (Loop.foldLeft 0.0 (s x -> s Float.* 0.99 Float.+ x Float.* 0.01) xs),
     bench "elements until the running sum passes 50,000 (10M)" n Nat.toText do
       Loop.run (Loop.reduce 0 (+) (Loop.map (_ -> 1) (Loop.takeThrough (s -> Float.gt s 50000.0) (Loop.scanLeft 0.0 (Float.+) xs))))
   ]

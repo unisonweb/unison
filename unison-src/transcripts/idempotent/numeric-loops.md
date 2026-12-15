@@ -246,7 +246,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   j = Loop.expand (Loop.map (_ -> kLen) i)
   ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
-  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
+  Loop.foldLeft z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
 Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 Loop.slidingMean w x off n =
@@ -703,9 +703,9 @@ slot; `centered` spreads a reduction back over its own loop.
     toSlots (Loop.convolve (acc k v -> acc Nat.+ k Nat.* v) 0 (natsI [1, 2]) 0 2 (natsI [1, 2, 3, 4]) 0 3)
 > try do Scope.run do
     ts = Loop.filter (t -> Text.neq t "x") (fromValues ["a", "x", "b", "c"])
-    toSlots (Loop.fold ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
+    toSlots (Loop.foldLeft ">" (Text.++) (Loop.expandWith (_ -> 2) (t j -> t Text.++ Nat.toText j) ts))
 > try do Scope.run do
-    Loop.run (Loop.fold ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromValues ["a", "x", "b"])))
+    Loop.run (Loop.foldLeft ">" (Text.++) (Loop.filter (t -> Text.neq t "x") (fromValues ["a", "x", "b"])))
 > try do Scope.run do toSlots (centered (fromFloats [1.0, 2.0, 6.0]))
 > try do Scope.run do
     toSlots (Loop.zipWith (Nat.+) (Loop.expand (fromNats [2, 1])) (Loop.spread (Loop.scalar 10) (Loop.expand (fromNats [2, 1]))))
@@ -1005,13 +1005,15 @@ view (the reads see it as it was).
            Right [4, 2]
 ```
 
-## The orders of `reduce` and `scan`
+## The orders of `reduce`, `scan` and `fold`
 
 For an associative function the orders don't show; for `mix`, which is neither associative
 nor commutative, every grouping and order gives a different answer. Each segment's result is
-the Loop README's order (the models above), at every length up to 300 for `reduce` and 60 for
-`scan`, as roots and as segments of one loop. Text concatenation shows `reduce`'s tree: the
-reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
+the Loop README's order (the models above), at every length up to 300 for `reduce` and
+`fold` and 60 for `scan`, as roots and as segments of one loop; `fold`'s is the last of the
+segment's scan. Text concatenation shows `reduce`'s tree: the reference gives
+`"084122106141951331171516171819"` for the numbers 0 to 19. `fold` keeps the elements'
+order, so it gives them in order.
 
 ``` unison
 > try do
@@ -1025,6 +1027,15 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
     segs = Loop.run (Loop.collectBoxed (Loop.scan 7 mix (Loop.expand (Loop.range n))))
     ImmutableArray.toList segs Universal.== expected
 > try do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+> try do
+    n = 300
+    model k = match scanModel 7 mix (List.range 0 k) with
+      [] -> 7
+      xs -> List.at! (Nat.drop (List.size xs) 1) xs
+    roots = List.all (k -> Nat.eq (Loop.run (Loop.fold 7 mix (Loop.range k))) (model k)) (List.range 0 n)
+    segs = Loop.run (Loop.collectBoxed (Loop.fold 7 mix (Loop.expand (Loop.range n))))
+    (roots, ImmutableArray.toList segs Universal.== List.map model (List.range 0 n))
+> try do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
 ```
 
 ``` ucm :added-by-ucm
@@ -1043,6 +1054,14 @@ reference gives `"084122106141951331171516171819"` for the numbers 0 to 19.
     11 | > try do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
            ⧩
            Right "084122106141951331171516171819"
+
+    12 | > try do
+           ⧩
+           Right (true, true)
+
+    20 | > try do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 20)))
+           ⧩
+           Right "012345678910111213141516171819"
 ```
 
 `reduce` by `Float.+`, which has a loop of its own in the runner, gives the bits of
@@ -1271,7 +1290,7 @@ pipeline seed = Scope.run do
       use Loop.Sink map2 value
       results =
         map2 Tuple.pair (value (Loop.zipWith Tuple.pair (Loop.reduce 7 mix l) (Loop.reduce 0 (Nat.+) l)))
-          (map2 Tuple.pair (value (Loop.fold 1 mix l)) (Loop.Sink.into dst 0 l))
+          (map2 Tuple.pair (value (Loop.foldLeft 1 mix l)) (Loop.Sink.into dst 0 l))
       ((r, sum), (f, c)) = Loop.Sink.run results
       collected = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new l))
       boxed = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
@@ -1318,7 +1337,7 @@ pairs of tap and input, in a child space.
     ifs n = ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map (x -> if Nat.lt x 5000 then x Nat.* 2 else x Nat.+ 100) (Loop.range n))))
     tuples n =
       pairs = Loop.map (x -> (x, x Nat.* 2 Nat.+ 1)) (Loop.range n)
-      Loop.run (Loop.fold 7 (acc -> cases (a, b) -> mix (mix acc a) b) pairs)
+      Loop.run (Loop.foldLeft 7 (acc -> cases (a, b) -> mix (mix acc a) b) pairs)
     zipped n =
       l = Loop.range n
       Loop.run (Loop.reduce 0 (Nat.+) (Loop.zipWith3 (a b c -> a Nat.* b Nat.+ c) l (Loop.map (x -> x Nat.+ 1) l) l))
@@ -1783,10 +1802,10 @@ type St = Idle | Run Nat
       lens = List.map (x -> Nat.mod x 4) kept
       segs = List.map (k -> List.range 0 k) lens
       boxed (Loop.scanLeft St.Idle step src) Universal.== scanSt kept
-        && Loop.run (Loop.fold None maxO src) Universal.== List.foldLeft maxO None kept
+        && Loop.run (Loop.foldLeft None maxO src) Universal.== List.foldLeft maxO None kept
         && Loop.run (Loop.reduce None bothMax (Loop.map Some src)) Universal.== List.foldLeft maxO None kept
         && boxed (Loop.scan None bothMax (Loop.map Some src)) Universal.== scanO kept
-        && boxed (Loop.fold None maxO (Loop.expand (Loop.map (x -> Nat.mod x 4) src))) Universal.== List.map (List.foldLeft maxO None) segs
+        && boxed (Loop.foldLeft None maxO (Loop.expand (Loop.map (x -> Nat.mod x 4) src))) Universal.== List.map (List.foldLeft maxO None) segs
         && boxed (Loop.scanLeft St.Idle step (Loop.expand (Loop.map (x -> Nat.mod x 4) src))) Universal.== List.flatMap scanSt segs
     List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
 ```
@@ -1827,7 +1846,7 @@ over lists.
         && boxed (Loop.filter (b -> b) bs) Universal.== List.filter (b -> b) lbs
         && boxed (Loop.zipWith (a b -> a && b) bs (Loop.map (x -> Nat.gt x 1) src)) Universal.== List.map (x -> Nat.lt x 5 && Nat.gt x 1) kept
         && boxed (Loop.zipWith (a b -> a || b) bs (Loop.map (x -> Nat.gt x 10) src)) Universal.== List.map (x -> Nat.lt x 5 || Nat.gt x 10) kept
-        && Loop.run (Loop.fold 0 (acc b -> if b then acc + 1 else acc) bs) Universal.== List.size (List.filter (b -> b) lbs)
+        && Loop.run (Loop.foldLeft 0 (acc b -> if b then acc + 1 else acc) bs) Universal.== List.size (List.filter (b -> b) lbs)
     List.all ok [0, 1, 7, 8, 9, 100, 4096, 5000]
 ```
 
@@ -1888,13 +1907,13 @@ tupled n = Scope.run do
   (fs Universal.== mf)
     && (MutablePrimitiveArray.toList d Universal.== mf)
     && Nat.eq c n
-    && (Loop.run (Loop.fold (1000, 0) lohi src) Universal.== List.foldLeft lohi (1000, 0) xs)
-    && (Loop.run (Loop.fold (0, 7) step (Loop.filter keep src)) Universal.== List.foldLeft (acc x -> if keep x then step acc x else acc) (0, 7) xs)
+    && (Loop.run (Loop.foldLeft (1000, 0) lohi src) Universal.== List.foldLeft lohi (1000, 0) xs)
+    && (Loop.run (Loop.foldLeft (0, 7) step (Loop.filter keep src)) Universal.== List.foldLeft (acc x -> if keep x then step acc x else acc) (0, 7) xs)
     && (seconds Universal.== mseconds)
-    && (Loop.run (Loop.fold (0, 0, 7) three src) Universal.== List.foldLeft three (0, 0, 7) xs)
-    && (Loop.run (Loop.fold ((0, 1), 7) inner src) Universal.== List.foldLeft inner ((0, 1), 7) xs)
-    && (Loop.run (Loop.fold (0, 0) best pairs) Universal.== List.foldLeft best (0, 0) mpairs)
-    && (Loop.run (Loop.fold ((1, 2), (3, 4)) deep nest) Universal.== List.foldLeft deep ((1, 2), (3, 4)) mnest)
+    && (Loop.run (Loop.foldLeft (0, 0, 7) three src) Universal.== List.foldLeft three (0, 0, 7) xs)
+    && (Loop.run (Loop.foldLeft ((0, 1), 7) inner src) Universal.== List.foldLeft inner ((0, 1), 7) xs)
+    && (Loop.run (Loop.foldLeft (0, 0) best pairs) Universal.== List.foldLeft best (0, 0) mpairs)
+    && (Loop.run (Loop.foldLeft ((1, 2), (3, 4)) deep nest) Universal.== List.foldLeft deep ((1, 2), (3, 4)) mnest)
     && (scanned Universal.== mscanned)
 ```
 
@@ -1939,7 +1958,7 @@ counted n = Scope.run do
   keep x = Nat.neq (Nat.mod x 3) 0
   kept = List.foldLeft (acc x -> if keep x then acc :+ x else acc) [] xs
   c = n + 3
-  both l ys f z = Loop.run (Loop.fold z f l) Universal.== List.foldLeft f z ys
+  both l ys f z = Loop.run (Loop.foldLeft z f l) Universal.== List.foldLeft f z ys
   -- a count and a sum
   cs = cases (k, s), x -> (k + 1, s + x)
   -- a count by a captured number, the sum the other way round, a word kept
@@ -2029,11 +2048,11 @@ carried n = Scope.run do
   scans l = ImmutableArray.toList (Loop.run (Loop.collectBoxed l))
   -- a fold and a scanLeft of Nats (or of tuples of them) against the lists'
   nat l ys f z =
-    (Loop.run (Loop.fold z f l) Universal.== List.foldLeft f z ys)
+    (Loop.run (Loop.foldLeft z f l) Universal.== List.foldLeft f z ys)
       && (scans (Loop.scanLeft z f l) Universal.== running z f ys)
   -- of Floats, by their bits
   flt l ys f z =
-    (bits (Loop.run (Loop.fold z f l)) Universal.== bits (List.foldLeft f z ys))
+    (bits (Loop.run (Loop.foldLeft z f l)) Universal.== bits (List.foldLeft f z ys))
       && (List.map bits (scans (Loop.scanLeft z f l)) Universal.== List.map bits (running z f ys))
   both f z = nat src xs f z && nat (Loop.filter keep src) kept f z
   fboth f z = flt fsrc fs f z && flt (Loop.filter fkeep fsrc) fkept f z
@@ -2042,7 +2061,7 @@ carried n = Scope.run do
   -- several words, each carried, beside one that reads another
   many = cases (s, lo, h, d), x -> (s + x * x, if Nat.lt x lo then x else lo, h * 31 + x, mix d (s + x))
   fmany = cases (s, hi), x -> (s Float.+ x Float.* x, if Float.gt x hi then x else hi)
-  fmanyOk = match (Loop.run (Loop.fold (0.0, -1000.0) fmany fsrc), List.foldLeft fmany (0.0, -1000.0) fs) with
+  fmanyOk = match (Loop.run (Loop.foldLeft (0.0, -1000.0) fmany fsrc), List.foldLeft fmany (0.0, -1000.0) fs) with
     ((a, b), (a', b')) -> (bits a Universal.== bits a') && (bits b Universal.== bits b')
   fboth (s x -> s Float.+ x Float.* x) 0.5
     && fboth (s x -> x Float.* x Float.+ s) 0.5
@@ -2148,14 +2167,14 @@ segCarried seed = Scope.run do
   -- a fold of each window of Nats (or into tuples of them), all its slots and
   -- those that pass
   nat f z =
-    (run (Loop.fold z f vs) Universal.== List.map (p -> List.foldLeft f z (window xs p)) ps)
-      && (run (Loop.fold z f (Loop.filter keep vs)) Universal.== List.map (p -> List.foldLeft f z (only keep (window xs p))) ps)
+    (run (Loop.foldLeft z f vs) Universal.== List.map (p -> List.foldLeft f z (window xs p)) ps)
+      && (run (Loop.foldLeft z f (Loop.filter keep vs)) Universal.== List.map (p -> List.foldLeft f z (only keep (window xs p))) ps)
   flt f z =
-    (List.map bits (run (Loop.fold z f fvs)) Universal.== List.map (p -> bits (List.foldLeft f z (window fs p))) ps)
-      && (List.map bits (run (Loop.fold z f (Loop.filter fkeep fvs))) Universal.== List.map (p -> bits (List.foldLeft f z (only fkeep (window fs p)))) ps)
+    (List.map bits (run (Loop.foldLeft z f fvs)) Universal.== List.map (p -> bits (List.foldLeft f z (window fs p))) ps)
+      && (List.map bits (run (Loop.foldLeft z f (Loop.filter fkeep fvs))) Universal.== List.map (p -> bits (List.foldLeft f z (only fkeep (window fs p)))) ps)
   two = cases (s, hi), x -> (s Float.+ x Float.* x, if Float.gt x hi then x else hi)
   twoOk =
-    List.map (cases (a, b) -> (bits a, bits b)) (run (Loop.fold (0.5, -1000.0) two fvs))
+    List.map (cases (a, b) -> (bits a, bits b)) (run (Loop.foldLeft (0.5, -1000.0) two fvs))
       Universal.== List.map (p -> match List.foldLeft two (0.5, -1000.0) (window fs p) with (a, b) -> (bits a, bits b)) ps
   flt (s x -> s Float.+ x Float.* x) 0.5
     && flt (s x -> x Float.- s) 0.5
@@ -2254,12 +2273,12 @@ windowed w = Scope.run do
   window off ys p = List.take w (List.drop (p + off) ys)
   ps = List.range 0 n
   bits = Float.toRepresentation
-  (run (Loop.fold 7 mix (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft mix 7 (window 0 xs p)) ps)
-    && (run (Loop.fold 7 (h x -> h * 31 + x) (Loop.read arr at3)) Universal.== List.map (p -> List.foldLeft (h x -> h * 31 + x) 7 (window 3 xs p)) ps)
+  (run (Loop.foldLeft 7 mix (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft mix 7 (window 0 xs p)) ps)
+    && (run (Loop.foldLeft 7 (h x -> h * 31 + x) (Loop.read arr at3)) Universal.== List.map (p -> List.foldLeft (h x -> h * 31 + x) 7 (window 3 xs p)) ps)
     && (run (Loop.reduce 7 mix (Loop.read arr at)) Universal.== List.map (p -> reduceModel 7 mix (window 0 xs p)) ps)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.read farr at))) Universal.== List.map (p -> bits (reduceModel -0.0 (Float.+) (window 0 fs p))) ps)
-    && (List.map bits (run (Loop.map (s -> s Float./ 5.0) (Loop.fold 0.5 (s x -> s Float.+ x Float.* x) (Loop.read farr at)))) Universal.== List.map (p -> bits (List.foldLeft (s x -> s Float.+ x Float.* x) 0.5 (window 0 fs p) Float./ 5.0)) ps)
-    && (run (Loop.fold 1 (m x -> if Nat.lt m x then x else m) (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft (m x -> if Nat.lt m x then x else m) 1 (window 0 xs p)) ps)
+    && (List.map bits (run (Loop.map (s -> s Float./ 5.0) (Loop.foldLeft 0.5 (s x -> s Float.+ x Float.* x) (Loop.read farr at)))) Universal.== List.map (p -> bits (List.foldLeft (s x -> s Float.+ x Float.* x) 0.5 (window 0 fs p) Float./ 5.0)) ps)
+    && (run (Loop.foldLeft 1 (m x -> if Nat.lt m x then x else m) (Loop.read arr at)) Universal.== List.map (p -> List.foldLeft (m x -> if Nat.lt m x then x else m) 1 (window 0 xs p)) ps)
 ```
 
 ``` ucm :hide
@@ -2354,10 +2373,10 @@ products = cases (r, c, len) -> Scope.run do
     && (run (Loop.reduce 7 mix (Loop.zipWith (xy z -> xy + z) (Loop.zipWith (x y -> x * y + cap) as bs) as2)) Universal.== List.map (ps -> reduceModel 7 mix (List.map (cases (x, y) -> x * y + cap + x) ps)) pq)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read af ia) (Loop.read bf ib))))
           Universal.== List.map (ps -> bits (reduceModel -0.0 (Float.+) (List.map (cases (x, y) -> x Float.* y) ps))) fq)
-    && (List.map bits (run (Loop.fold 0.5 (acc -> cases (x, y) -> Float.mulAdd x y acc) (Loop.zipWith (x y -> (x, y)) (Loop.read af ia) (Loop.read bf ib))))
+    && (List.map bits (run (Loop.foldLeft 0.5 (acc -> cases (x, y) -> Float.mulAdd x y acc) (Loop.zipWith (x y -> (x, y)) (Loop.read af ia) (Loop.read bf ib))))
           Universal.== List.map (ps -> bits (List.foldLeft (acc -> cases (x, y) -> Float.mulAdd x y acc) 0.5 ps)) fq)
-    && (run (Loop.fold (0, 7) pairStep (Loop.zipWith (x y -> (x, y)) as bs)) Universal.== List.map (ps -> List.foldLeft pairStep (0, 7) ps) pq)
-    && (run (Loop.fold 7 (h x -> h * 31 + x) bs) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (colOf xb q)) outs)
+    && (run (Loop.foldLeft (0, 7) pairStep (Loop.zipWith (x y -> (x, y)) as bs)) Universal.== List.map (ps -> List.foldLeft pairStep (0, 7) ps) pq)
+    && (run (Loop.foldLeft 7 (h x -> h * 31 + x) bs) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (colOf xb q)) outs)
 ```
 
 ``` ucm :hide
@@ -2407,7 +2426,7 @@ stripsLoop a b r c len =
   k = Loop.expand (Loop.map (_ -> len) p)
   as = Loop.read a (Loop.zipWith (s t -> s + t) (Loop.broadcast (Loop.map (q -> q / c * len) p) k) k)
   bs = Loop.read b (Loop.zipWith (j t -> t * c + j) (Loop.broadcast (Loop.map (q -> Nat.mod q c) p) k) k)
-  Loop.fold 7 (h -> cases (x, y) -> h * 31 + x * y) (Loop.zipWith (x y -> (x, y)) as bs)
+  Loop.foldLeft 7 (h -> cases (x, y) -> h * 31 + x * y) (Loop.zipWith (x y -> (x, y)) as bs)
 
 strips : (Nat, Nat, Nat) -> Boolean
 strips = cases (r, c, len) -> Scope.run do
@@ -2515,11 +2534,11 @@ wide n = Scope.run do
   mwsix p = List.map (t -> val6 (List.at! (p + t) xs)) (List.range 0 w)
   ps = List.range 0 n
   (boxed (Loop.map f10 src) Universal.== List.map f10 mxs)
-    && (Loop.run (Loop.fold z6 step five) Universal.== List.foldLeft step z6 mfive)
+    && (Loop.run (Loop.foldLeft z6 step five) Universal.== List.foldLeft step z6 mfive)
     && (boxed (Loop.scanLeft z6 step five) Universal.== mscanLeft)
     && (Loop.run (Loop.reduce z6 join six) Universal.== reduceModel z6 join msix)
     && (boxed (Loop.scan z6 join six) Universal.== scanModel z6 join msix)
-    && (boxed (Loop.fold z6 step wfive) Universal.== List.map (p -> List.foldLeft step z6 (mwfive p)) ps)
+    && (boxed (Loop.foldLeft z6 step wfive) Universal.== List.map (p -> List.foldLeft step z6 (mwfive p)) ps)
     && (boxed (Loop.reduce z6 join wsix) Universal.== List.map (p -> reduceModel z6 join (mwsix p)) ps)
 ```
 
@@ -2584,10 +2603,10 @@ rowsOf = cases (rows, len) -> Scope.run do
     && (run (Loop.reduce 7 mix (Loop.filter keep (Loop.read a scaled))) Universal.== List.map (q -> reduceModel 7 mix (List.map (x -> if keep x then x else 7) (row xs q))) qs)
     && (run (Loop.reduce (7, 9) pairMix (Loop.map (x -> (x, x + 1)) (Loop.read a scaled))) Universal.== List.map (q -> reduceModel (7, 9) pairMix (List.map (x -> (x, x + 1)) (row xs q))) qs)
     && (List.map bits (run (Loop.reduce -0.0 (Float.+) (Loop.map (x -> x Float.* x) (Loop.read af scaled)))) Universal.== List.map (q -> bits (reduceModel -0.0 (Float.+) (List.map (x -> x Float.* x) (row fs q)))) qs)
-    && (List.map bits (run (Loop.fold -1000.0 greater (Loop.read af scaled))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
-    && (List.map bits (run (Loop.fold -1000.0 greater (Loop.read af based))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
-    && (run (Loop.fold 7 (h x -> h * 31 + x) (Loop.read a scaled)) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (row xs q)) qs)
-    && (run (Loop.fold (0, 7) (cases (c, h), x -> (c + 1, mix h x)) (Loop.read a based)) Universal.== List.map (q -> List.foldLeft (cases (c, h), x -> (c + 1, mix h x)) (0, 7) (row xs q)) qs)
+    && (List.map bits (run (Loop.foldLeft -1000.0 greater (Loop.read af scaled))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
+    && (List.map bits (run (Loop.foldLeft -1000.0 greater (Loop.read af based))) Universal.== List.map (q -> bits (List.foldLeft greater -1000.0 (row fs q))) qs)
+    && (run (Loop.foldLeft 7 (h x -> h * 31 + x) (Loop.read a scaled)) Universal.== List.map (q -> List.foldLeft (h x -> h * 31 + x) 7 (row xs q)) qs)
+    && (run (Loop.foldLeft (0, 7) (cases (c, h), x -> (c + 1, mix h x)) (Loop.read a based)) Universal.== List.map (q -> List.foldLeft (cases (c, h), x -> (c + 1, mix h x)) (0, 7) (row xs q)) qs)
     && failed
 ```
 
@@ -2714,7 +2733,7 @@ nested seed = Scope.run do
   match List.at! (List.size cs Nat.- 1) cs with
     C l ss ->
       sums = Loop.reduce 7 mix l
-      folds = Loop.fold 1 mix l
+      folds = Loop.foldLeft 1 mix l
       plus = Loop.reduce 0 (Nat.+) l
       rs = ImmutableArray.toList (Loop.run (Loop.collectBoxed sums))
       fs = ImmutableArray.toList (Loop.run (Loop.collectBoxed folds))
@@ -2775,9 +2794,9 @@ windows seed = Scope.run do
   segs = List.map (p -> List.map (t -> List.at! (start p + t + 3) xs) (List.range 0 (len p)))
            (List.foldLeft (acc p -> if present p then acc :+ p else acc) [] (List.range 0 n))
   (run (Loop.reduce 7 mix vs) Universal.== List.map (reduceModel 7 mix) segs)
-    && (run (Loop.fold 1 mix vs) Universal.== List.map (List.foldLeft mix 1) segs)
+    && (run (Loop.foldLeft 1 mix vs) Universal.== List.map (List.foldLeft mix 1) segs)
     && (run (Loop.reduce 7 mix kept) Universal.== List.map (seg -> reduceModel 7 mix (List.map (x -> if keep x then x else 7) seg)) segs)
-    && (run (Loop.fold 1 mix kept) Universal.== List.map (List.foldLeft (acc x -> if keep x then mix acc x else acc) 1) segs)
+    && (run (Loop.foldLeft 1 mix kept) Universal.== List.map (List.foldLeft (acc x -> if keep x then mix acc x else acc) 1) segs)
     && Nat.eq (Loop.run (Loop.reduce 0 (Nat.+) sums)) (List.foldLeft (Nat.+) 0 (List.map (List.foldLeft (Nat.+) 0) segs))
 ```
 
@@ -2975,8 +2994,8 @@ segScans seed = Scope.run do
   sums = Loop.reduce -0.0 (Float.+) (Loop.scan -0.0 (Float.+) fvs)
   msums p = reduceModel -0.0 (Float.+) (scanModel -0.0 (Float.+) (window fxs p))
   (run (Loop.reduce 7 mix lefts) Universal.== List.map (p -> reduceModel 7 mix (mlefts p)) ps)
-    && (run (Loop.fold 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
-    && (run (Loop.fold 1 mix keptL) Universal.== List.map (p -> List.foldLeft mix 1 (mkept p)) ps)
+    && (run (Loop.foldLeft 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
+    && (run (Loop.foldLeft 1 mix keptL) Universal.== List.map (p -> List.foldLeft mix 1 (mkept p)) ps)
     && (List.map Float.toRepresentation (run sums) Universal.== List.map (p -> Float.toRepresentation (msums p)) ps)
 ```
 
@@ -3030,7 +3049,7 @@ segTupleScans seed = Scope.run do
   mixes = cases (a, b), (c, d) -> (mix a c, mix d b)
   scans = Loop.map (cases (a, b) -> mix a b) (Loop.scan (7, 9) mixes (Loop.map (x -> (x, x + 1)) vs))
   mscans p = List.map (cases (a, b) -> mix a b) (scanModel (7, 9) mixes (List.map (x -> (x, x + 1)) (window p)))
-  (run (Loop.fold 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
+  (run (Loop.foldLeft 1 mix lefts) Universal.== List.map (p -> List.foldLeft mix 1 (mlefts p)) ps)
     && (run (Loop.reduce 7 mix lefts) Universal.== List.map (p -> reduceModel 7 mix (mleftsZ p)) ps)
     && (run (Loop.reduce 7 mix scans) Universal.== List.map (p -> reduceModel 7 mix (mscans p)) ps)
 ```
@@ -3082,10 +3101,10 @@ segmented n = Scope.run do
   tapped = Loop.zipWith (k x -> (k, x)) (Loop.read taps j) vs
   mtapped p = List.map (t -> (t * 3 + 1, List.at! (p + t) xs)) (List.range 0 w)
   ps = List.range 0 n
-  (run (Loop.map (cases (lo, hi) -> hi Nat.- lo) (Loop.fold (1000, 0) lohi vs)) Universal.== List.map (p -> match List.foldLeft lohi (1000, 0) (window p) with (lo, hi) -> hi Nat.- lo) ps)
-    && (run (Loop.map at2 (Loop.fold (0, 0) best pairs)) Universal.== List.map (p -> at2 (List.foldLeft best (0, 0) (mpairs p))) ps)
-    && (run (Loop.fold 7 tap tapped) Universal.== List.map (p -> List.foldLeft tap 7 (mtapped p)) ps)
-    && (run (Loop.map (cases ((a, b), c) -> a + b + c) (Loop.fold ((1, 2), 3) deep pairs)) Universal.== List.map (p -> match List.foldLeft deep ((1, 2), 3) (mpairs p) with ((a, b), c) -> a + b + c) ps)
+  (run (Loop.map (cases (lo, hi) -> hi Nat.- lo) (Loop.foldLeft (1000, 0) lohi vs)) Universal.== List.map (p -> match List.foldLeft lohi (1000, 0) (window p) with (lo, hi) -> hi Nat.- lo) ps)
+    && (run (Loop.map at2 (Loop.foldLeft (0, 0) best pairs)) Universal.== List.map (p -> at2 (List.foldLeft best (0, 0) (mpairs p))) ps)
+    && (run (Loop.foldLeft 7 tap tapped) Universal.== List.map (p -> List.foldLeft tap 7 (mtapped p)) ps)
+    && (run (Loop.map (cases ((a, b), c) -> a + b + c) (Loop.foldLeft ((1, 2), 3) deep pairs)) Universal.== List.map (p -> match List.foldLeft deep ((1, 2), 3) (mpairs p) with ((a, b), c) -> a + b + c) ps)
 ```
 
 ``` ucm :hide
@@ -3153,7 +3172,7 @@ shaped seed = Scope.run do
   r5 = Loop.run (Loop.reduce 7 mix (Loop.filter keep zipped))
   r6 = Loop.run (Loop.reduce 0 (Nat.+) (Loop.reduce 0 (Nat.+) (Loop.read arr (Loop.zipWith (s t -> s + t + off) (Loop.broadcast i j) j))))
   -- a fold, a collect and a scatter of computed values
-  r7 = Loop.run (Loop.fold 3 mix (Loop.filter keep zipped))
+  r7 = Loop.run (Loop.foldLeft 3 mix (Loop.filter keep zipped))
   c8 = PrimitiveArray.toList (MutablePrimitiveArray.freeze (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Nats.Scope.new (Loop.map (x -> x + off) (Loop.filter keep zipped)))))
   bins = List.map (i -> i * 2) (List.range 0 8)
   h9 = nats bins
@@ -3976,7 +3995,7 @@ Loop.takeWhile : (a -> Boolean) -> Loop p d a -> Loop p d a
 Loop.takeWhile p l = Loop.filter p (Loop.takeThrough (x -> Boolean.not (p x)) l)
 
 Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
-Loop.foldUntil z done f l = Loop.fold z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
+Loop.foldUntil z done f l = Loop.foldLeft z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
 
 throughModel : (a -> Boolean) -> [a] -> [a]
 throughModel p = cases
@@ -3998,8 +4017,8 @@ cutsAgree n =
       above x = Nat.gt x c
       through = Universal.eq (collected (Loop.takeThrough above (fromNats xs))) (throughModel above xs)
       while = Universal.eq (collected (Loop.takeWhile (x -> Boolean.not (above x)) (fromNats xs))) (whileModel (x -> Boolean.not (above x)) xs)
-      summed = Universal.eq (Loop.run (Loop.fold 0 (Nat.+) (Loop.takeThrough above (fromNats xs)))) (sumOf (throughModel above xs))
-      found = Universal.eq (Loop.run (Loop.fold 0 (_ x -> x) (Loop.filter above (Loop.takeThrough above (fromNats xs))))) (List.foldLeft (acc x -> if Nat.eq acc 0 && above x then x else acc) 0 xs)
+      summed = Universal.eq (Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.takeThrough above (fromNats xs)))) (sumOf (throughModel above xs))
+      found = Universal.eq (Loop.run (Loop.foldLeft 0 (_ x -> x) (Loop.filter above (Loop.takeThrough above (fromNats xs))))) (List.foldLeft (acc x -> if Nat.eq acc 0 && above x then x else acc) 0 xs)
       ended = Universal.eq (Loop.run (Loop.foldUntil 0 (s -> Nat.gt s (c * 3)) (Nat.+) (fromNats xs))) (List.foldLeft (acc x -> if Nat.gt acc (c * 3) then acc else acc + x) 0 xs)
       through && while && summed && found && ended
     with
@@ -4011,7 +4030,7 @@ cutsAgree n =
       j = Loop.expand (Loop.map (_ -> w) i)
       l = Loop.read (natsI xs) (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j)
       row q = List.take w (List.drop (q * w) xs)
-      Universal.eq (toSlots (Loop.fold 0 (Nat.+) (Loop.takeThrough above l))) (List.map (q -> Some (sumOf (throughModel above (row q)))) (List.range 0 (n / w)))
+      Universal.eq (toSlots (Loop.foldLeft 0 (Nat.+) (Loop.takeThrough above l))) (List.map (q -> Some (sumOf (throughModel above (row q)))) (List.range 0 (n / w)))
     with
       Right same -> same
       Left _ -> false
@@ -4092,8 +4111,8 @@ unfoldsAgree k =
       numbers = Universal.eq (collected (Loop.unfold 0 squares)) (unfoldModel 0 squares)
       paired = Universal.eq (collected (Loop.unfold (0, 1) pairs)) (unfoldModel (0, 1) pairs)
       boxed = Universal.eq (ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.unfold 0 texts)))) (unfoldModel 0 texts)
-      summed = Universal.eq (Loop.run (Loop.fold 0 (Nat.+) (Loop.unfold 0 squares))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares))
-      two = Universal.eq (Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) (Loop.unfold 0 squares)) (Loop.fold 0 (n _ -> n + 1) (Loop.unfold (0, 1) pairs)))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares), List.size (unfoldModel (0, 1) pairs))
+      summed = Universal.eq (Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.unfold 0 squares))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares))
+      two = Universal.eq (Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) (Loop.unfold 0 squares)) (Loop.foldLeft 0 (n _ -> n + 1) (Loop.unfold (0, 1) pairs)))) (List.foldLeft (Nat.+) 0 (unfoldModel 0 squares), List.size (unfoldModel (0, 1) pairs))
       numbers && paired && boxed && summed && two
     with
       Right same -> same
@@ -4101,7 +4120,7 @@ unfoldsAgree k =
 
 -- the place of the first element equal to v, by a read of the array at 0, 1, 2 and on
 firstAt : PrimitiveArray Nat -> Nat ->{Exception} Nat
-firstAt arr v = Loop.run (Loop.fold 0 (_ i -> i) (Loop.somes (Loop.map (cases (i, x) -> if Nat.eq x v then Some i else None) (Loop.takeThrough (cases (_, x) -> Nat.eq x v) (Loop.zipWith Tuple.pair Loop.nats (Loop.read arr Loop.nats))))))
+firstAt arr v = Loop.run (Loop.foldLeft 0 (_ i -> i) (Loop.somes (Loop.map (cases (i, x) -> if Nat.eq x v then Some i else None) (Loop.takeThrough (cases (_, x) -> Nat.eq x v) (Loop.zipWith Tuple.pair Loop.nats (Loop.read arr Loop.nats))))))
 
 collatz : Nat -> Optional (Nat, Nat)
 collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then s Nat./ 2 else 3 Nat.* s Nat.+ 1)
@@ -4114,8 +4133,8 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
     use Nat + *
     upTo c = Loop.takeThrough (i -> Nat.gt i c) Loop.nats
     both = MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.zipWith (Nat.+) (upTo 700) (Loop.map (i -> i * 2) (upTo 5)))))
-    either = Loop.run (Loop.fold 0 (n _ -> n + 1) (Loop.orElse (upTo 700) (upTo 300)))
-    total = Loop.run (Loop.fold 0 (_ acc -> acc) (Loop.takeThrough (acc -> Nat.gt acc 100000) (Loop.scanLeft 0 (Nat.+) Loop.nats)))
+    either = Loop.run (Loop.foldLeft 0 (n _ -> n + 1) (Loop.orElse (upTo 700) (upTo 300)))
+    total = Loop.run (Loop.foldLeft 0 (_ acc -> acc) (Loop.takeThrough (acc -> Nat.gt acc 100000) (Loop.scanLeft 0 (Nat.+) Loop.nats)))
     (both, either, total)
 ```
 
@@ -4161,11 +4180,11 @@ space can be expanded from its slots, and a write by slot number gives the numbe
 A loop of `Loop.nats` zipped with a loop of a length is as long as the shorter.
 
 ``` unison
-> try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
-> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
-> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
-> try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
-> try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
+> try do Loop.run (Loop.foldLeft 0 (Nat.+) Loop.nats)
+> try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
+> try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
+> try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
+> try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.foldLeft 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
 > try do Scope.run do Loop.Sink.run (Loop.Sink.into (nats [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) 0 (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))
 ```
 
@@ -4174,25 +4193,25 @@ A loop of `Loop.nats` zipped with a loop of a length is as long as the shorter.
 
   No changes found.
 
-    1 | > try do Loop.run (Loop.fold 0 (Nat.+) Loop.nats)
+    1 | > try do Loop.run (Loop.foldLeft 0 (Nat.+) Loop.nats)
           ⧩
           Left
-            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
+            "Loop.foldLeft: of a loop with no last slot that no Loop.takeThrough ends"
 
-    2 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
+    2 | > try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.orElse (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) Loop.nats))
           ⧩
           Left
-            "Loop.fold: of a loop with no last slot that no Loop.takeThrough ends"
+            "Loop.foldLeft: of a loop with no last slot that no Loop.takeThrough ends"
 
-    3 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
+    3 | > try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.index (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats)))
           ⧩
           Right 10
 
-    4 | > try do Loop.run (Loop.fold 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
+    4 | > try do Loop.run (Loop.foldLeft 0 (Nat.+) (Loop.zipWith (Nat.+) (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats) (Loop.range 256)))
           ⧩
           Right 20
 
-    5 | > try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.fold 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
+    5 | > try do Loop.run (Loop.reduce 0 (Nat.+) (Loop.foldLeft 0 (Nat.+) (Loop.expand (Loop.takeThrough (i -> Nat.gt i 3) Loop.nats))))
           ⧩
           Right 10
 
@@ -4213,7 +4232,7 @@ one loop, two writes of one loop, a write and a total.
     d1 = nats [0, 0, 0, 0, 0, 0, 0, 0]
     d2 = nats [0, 0, 0, 0, 0, 0, 0, 0, 0]
     d3 = nats [0, 0, 0, 0, 0, 0, 0, 0]
-    sums = Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) l) (Loop.fold 0 (k _ -> k + 1) l))
+    sums = Loop.run (Loop.zipWith Tuple.pair (Loop.reduce 0 (Nat.+) l) (Loop.foldLeft 0 (k _ -> k + 1) l))
     ends = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.value (Loop.reduce 1000 (x y -> if Nat.lt x y then x else y) l)) (Loop.Sink.value (Loop.reduce 0 (x y -> if Nat.gt x y then x else y) l)))
     wrote = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.into d1 0 l) (Loop.Sink.into d2 1 (Loop.map (x -> x + 1) l)))
     both = Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.into d3 0 (Loop.map (x -> x * x) l)) (Loop.Sink.value (Loop.reduce 0 (Nat.+) l)))
@@ -4362,7 +4381,11 @@ bSum : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
 bSum = cases Both l r -> Both (builtin.Loop.reduce 0 (Nat.+) l) (ref.Loop.reduce 0 (Nat.+) r)
 
 bFold : (Nat -> Nat -> Nat) -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
-bFold f = cases Both l r -> Both (builtin.Loop.fold 1 f l) (ref.Loop.fold 1 f r)
+bFold f = cases Both l r -> Both (builtin.Loop.foldLeft 1 f l) (ref.Loop.foldLeft 1 f r)
+
+-- a fold in scan's order, by a function with no laws, so the order is all there is to agree on
+bFoldScan : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
+bFoldScan = cases Both l r -> Both (builtin.Loop.fold 7 mix l) (ref.Loop.fold 7 mix r)
 
 -- whether the runtime gives the reference's value
 agree : Either Text a -> a -> Boolean
@@ -4392,7 +4415,7 @@ sameResults k root child = match (root, child) with
       builtin.Loop.Sink.run (builtin.Loop.Sink.map2 Tuple.pair
         (builtin.Loop.Sink.map2 Tuple.pair (builtin.Loop.Sink.into d1 0 l) (builtin.Loop.Sink.into e1 0 m))
         (builtin.Loop.Sink.map2 Tuple.pair
-          (builtin.Loop.Sink.map2 Tuple.pair (Loop.Sink.value (builtin.Loop.reduce 7 mix l)) (Loop.Sink.value (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.fold 1 mix m))))
+          (builtin.Loop.Sink.map2 Tuple.pair (Loop.Sink.value (builtin.Loop.reduce 7 mix l)) (Loop.Sink.value (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.foldLeft 1 mix m))))
           (builtin.Loop.Sink.scatterWith (Nat.+) h1 (builtin.Loop.map (i -> Nat.mod i k) m) m)))
     d2 = ref.arrayOf 5 (fives (size r))
     e2 = ref.arrayOf 5 (fives (size s))
@@ -4402,7 +4425,7 @@ sameResults k root child = match (root, child) with
       ref.Loop.Sink.run (map2 Tuple.pair
         (map2 Tuple.pair (ref.Loop.Sink.into d2 0 r) (ref.Loop.Sink.into e2 0 s))
         (map2 Tuple.pair
-          (map2 Tuple.pair (value (ref.Loop.reduce 7 mix r)) (value (ref.Loop.reduce 0 (Nat.+) (ref.Loop.fold 1 mix s))))
+          (map2 Tuple.pair (value (ref.Loop.reduce 7 mix r)) (value (ref.Loop.reduce 0 (Nat.+) (ref.Loop.foldLeft 1 mix s))))
           (ref.Loop.Sink.scatterWith (Nat.+) h2 (ref.Loop.map (i -> Nat.mod i k) s) s)))
     lists d e h = (MutablePrimitiveArray.toList d, MutablePrimitiveArray.toList e, MutablePrimitiveArray.toList h)
     boxed a = ImmutableArray.toList (MutableArray.freeze a 0 (MutableArray.size a))
@@ -4443,7 +4466,7 @@ againstRef seed = (try do Scope.run do
       pick xs s = List.at! (below s (List.size xs)) xs
       root s = pick rs s
       kid s = pick cs s
-      next = match below s1 35 with
+      next = match below s1 37 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
         2 -> (ss, rs :+ bZip (pick zips s2) (root s3) (root (rnd s3)), cs)
@@ -4480,6 +4503,8 @@ againstRef seed = (try do Scope.run do
         32 -> (ss, rs, cs :+ bAlign (pick maps s2) (x -> x Nat.+ c1) (pick zips s3) (kid s3) (kid (rnd s3)))
         33 -> (ss, rs :+ bExact (pick zips s2) (root s3) (root (rnd s3)), cs)
         34 -> (ss, rs, cs :+ bExact (pick zips s2) (kid s3) (kid (rnd s3)))
+        35 -> (ss :+ bFoldScan (root s3), rs, cs)
+        36 -> (ss, rs :+ bFoldScan (kid s3), cs)
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'
@@ -4682,12 +4707,14 @@ levelsAgree n k =
       ("takeThrough of a flatten", sameSlots (bThrough (x -> Nat.eq x 2) (bFlatten rows))),
       ("reduce of a flatten", sameSlots (bReduce (bFlatten rows))),
       ("fold of a flatten", sameSlots (bFold mix (bFlatten rows))),
+      ("fold in scan's order of a flatten", sameSlots (bFoldScan (bFlatten rows))),
       ("zip of a flatten with a root", sameSlots (bZip (Nat.+) (bFlatten rows) (bGappy 6 1))),
       ("zip of two flattens", sameSlots (bZip (Nat.+) (bFlatten rows) (bFlatten (bPairs root)))),
       ("parents", sameSlots (bParents rows)),
       ("parents of three levels", sameSlots (bParents deep)),
       ("reduce of a flatMap", sameSlots (bReduce rows)),
       ("fold of a flatMap", sameSlots (bFold mix (bPairs root))),
+      ("fold in scan's order of a flatMap", sameSlots (bFoldScan (bPairs root))),
       ("flatMap of a scalar", sameSlots (bRanges (bSum root))),
       -- rows with no last slot: joined, they have none either
       ("cut rows", sameSlots (bCut root)),
@@ -4702,6 +4729,7 @@ levelsAgree n k =
       ("takeThrough of cut rows", sameSlots (bThrough (x -> Nat.eq x 2) (bFlatten (bCut root)))),
       ("reduce of cut rows", sameSlots (bReduce (bFlatten (bCut root)))),
       ("fold of cut rows", sameSlots (bFold mix (bFlatten (bCut root)))),
+      ("fold in scan's order of cut rows", sameSlots (bFoldScan (bFlatten (bCut root)))),
       ("cut rows of cut rows", sameSlots (bFlatten (bFlatten (bCut (bCut root))))),
       ("takeThrough of endless rows", sameSlots (bThrough (x -> Nat.eq x 3) (bFlatten (bNats root))))
     ]
@@ -4734,7 +4762,7 @@ levelsAgree n k =
 
   Run `update` to apply these changes to your codebase.
 
-    116 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
+    119 | > List.foldLeft (bad n -> List.foldLeft (bad k -> bad List.++ levelsAgree n k) bad [0, 1, 2]) [] [0, 1, 2, 3, 5, 9, 17]
             ⧩
             []
 ```
@@ -4773,11 +4801,11 @@ carried n step m =
     sumOf (builtin.Loop.index f),
     sumOf (builtin.Loop.scan 0 (+) f),
     sumOf (builtin.Loop.scanLeft 1 carryMix f),
-    valueOf (builtin.Loop.fold 1 carryMix f),
+    valueOf (builtin.Loop.foldLeft 1 carryMix f),
     sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) f),
     sumOf (builtin.Loop.map (v -> Nat.mod v 5) (builtin.Loop.takeThrough (v -> Nat.gt v 100000000) (builtin.Loop.scan 0 (+) f))),
     sumOf (builtin.Loop.scanLeft 0 carryMix (builtin.Loop.filter (v -> Nat.eq (Nat.mod v 2) 0) (builtin.Loop.scan 0 (+) f))),
-    valueOf (builtin.Loop.fold 0 (a v -> if Nat.gt v a then v else a) (builtin.Loop.scanLeft 1 carryMix f))
+    valueOf (builtin.Loop.foldLeft 0 (a v -> if Nat.gt v a then v else a) (builtin.Loop.scanLeft 1 carryMix f))
   ]
 
 > carried 30 5 13
@@ -4876,7 +4904,7 @@ beside n step m k =
     sumOf (builtin.Loop.index z),
     sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.scan 0 (+) t)),
     sumOf (builtin.Loop.zipWith (+) (builtin.Loop.scanLeft 1 carryMix f) (builtin.Loop.scanLeft 2 carryMix t)),
-    valueOf (builtin.Loop.fold 1 carryMix z),
+    valueOf (builtin.Loop.foldLeft 1 carryMix z),
     sumOf (builtin.Loop.scan 0 (+) z),
     sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) z),
     sumOf (builtin.Loop.zipWith (+) z (builtin.Loop.map (v -> v * 3) (upTo (k + 5)))),
@@ -5156,7 +5184,7 @@ foundByRandom n =
   joined ts = List.foldLeft (a t -> a Text.++ " " Text.++ t) "" ts
   [ joined (texts Float.toText (builtin.Loop.reduce -0.0 (a b -> a Float.* 0.999 Float.+ b) (builtin.Loop.flatten (floats deep)))),
     joined (texts Nat.toText (builtin.Loop.reduce 7 (a b -> Nat.mod (a + b * 3) 1000) (builtin.Loop.flatten deep))),
-    joined (texts Nat.toText (builtin.Loop.fold 1 (+) (builtin.Loop.alignWith (x -> x) (x -> x + 100) (+) (builtin.Loop.expand (lens n)) (builtin.Loop.expand (lens (n + 2)))))),
+    joined (texts Nat.toText (builtin.Loop.foldLeft 1 (+) (builtin.Loop.alignWith (x -> x) (x -> x + 100) (+) (builtin.Loop.expand (lens n)) (builtin.Loop.expand (lens (n + 2)))))),
     joined (texts Nat.toText (builtin.Loop.zipWith (+) (builtin.Loop.scan 0 mix (builtin.Loop.expand (builtin.Loop.scalar (n * 2)))) (builtin.Loop.expand (builtin.Loop.scalar n)))),
     joined (texts Float.toText (builtin.Loop.scan 0.5 (a b -> a Float.* 0.999 Float.+ b) (builtin.Loop.flatten (floats (builtin.Loop.expand (lens n)))))),
     joined (texts Nat.toText (builtin.Loop.broadcast (builtin.Loop.expand (builtin.Loop.scalar (n + 3))) (builtin.Loop.expand (lens n)))),
@@ -5167,7 +5195,7 @@ foundByRandom n =
     joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.alignWith (x -> Nat.mod x 4) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.expand (builtin.Loop.scalar (n + 9))) (builtin.Loop.expand (builtin.Loop.scalar 2))) (builtin.Loop.flatten (builtin.Loop.expand (lens n))))),
     -- a loop with a length and one with none that a takeThrough ends, as far as the longer,
     -- with a loop in each slot: it leaves where both have ended
-    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.fold 3 (+) (builtin.Loop.expand (lens n))) (builtin.Loop.broadcast (builtin.Loop.scalar 7) (builtin.Loop.takeThrough (x -> x Universal.>= 2) builtin.Loop.nats))))
+    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.foldLeft 3 (+) (builtin.Loop.expand (lens n))) (builtin.Loop.broadcast (builtin.Loop.scalar 7) (builtin.Loop.takeThrough (x -> x Universal.>= 2) builtin.Loop.nats))))
   ]
 
 > foundByRandom 7
@@ -5258,7 +5286,7 @@ piecesOf n k =
     nats (builtin.Loop.zipExactWith (x y -> x * 100 + y) a a),
     nats (builtin.Loop.scan 0 mix z),
     one (builtin.Loop.reduce 3 (x y -> Nat.mod (x + y * 3) 1000) z),
-    one (builtin.Loop.fold 3 (x y -> x * 7 + y) z),
+    one (builtin.Loop.foldLeft 3 (x y -> x * 7 + y) z),
     one (builtin.Loop.reduce 3 (+) z),
     nats (builtin.Loop.index z),
     nats (builtin.Loop.zipWith (+) (builtin.Loop.scanLeft 0 (+) a) (builtin.Loop.scan 1 (x y -> x * 3 + y) b)),
@@ -5390,7 +5418,7 @@ endlessRows n =
     _ -> "none"
   [ values (builtin.Loop.takeThrough (x -> x Universal.>= n) flat),
     values (builtin.Loop.takeThrough (x -> x Universal.>= n) builtin.Loop.nats),
-    one (builtin.Loop.fold 0 (a b -> a * 3 + b) (builtin.Loop.takeThrough (x -> x Universal.>= n) flat)),
+    one (builtin.Loop.foldLeft 0 (a b -> a * 3 + b) (builtin.Loop.takeThrough (x -> x Universal.>= n) flat)),
     one (builtin.Loop.reduce 1 (a b -> Nat.mod (a + b * 3) 1000) (builtin.Loop.takeThrough (x -> x Universal.>= n * 300) flat)),
     values (builtin.Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) (count 1)))),
     values (builtin.Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) builtin.Loop.nats))),
@@ -5484,16 +5512,16 @@ flattenedTwice n =
     _ -> "none"
   [ nats (builtin.Loop.index f2),
     nats (builtin.Loop.scan 0 mix f2),
-    one Float.toText (builtin.Loop.fold 0.0 (a b -> b) (builtin.Loop.scan 0.5 (a b -> a Float.* 0.999 Float.+ b) ff)),
+    one Float.toText (builtin.Loop.foldLeft 0.0 (a b -> b) (builtin.Loop.scan 0.5 (a b -> a Float.* 0.999 Float.+ b) ff)),
     nats (builtin.Loop.scanLeft 1 (a b -> a * 3 + b) f2),
-    one Nat.toText (builtin.Loop.fold 3 (a b -> a * 7 + b) f2),
+    one Nat.toText (builtin.Loop.foldLeft 3 (a b -> a * 7 + b) f2),
     one Float.toText (builtin.Loop.reduce 0.5 (a b -> a Float.* 0.999 Float.+ b) ff),
     one Nat.toText (builtin.Loop.reduce 3 (+) f2),
     nats (builtin.Loop.takeThrough (x -> x Universal.>= 2) f2),
-    one Nat.toText (builtin.Loop.fold 3 (a b -> a * 7 + b) f3),
+    one Nat.toText (builtin.Loop.foldLeft 3 (a b -> a * 7 + b) f3),
     nats (builtin.Loop.index f3),
     one Float.toText (builtin.Loop.reduce 0.5 (Float.+) (builtin.Loop.map (x -> Nat.toFloat x Float./ 3.0) f3)),
-    nats (builtin.Loop.fold 0 (a b -> a * 7 + b + 1) (builtin.Loop.flatten (builtin.Loop.flatten deeper)))
+    nats (builtin.Loop.foldLeft 0 (a b -> a * 7 + b + 1) (builtin.Loop.flatten (builtin.Loop.flatten deeper)))
   ]
 
 > flattenedTwice 9

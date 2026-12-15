@@ -963,7 +963,9 @@ builtinsSrc =
       loopt p onet a --> loopt p d b --> loopt p d a,
     B "Loop.reduce" . forall3 "p" "d" "a" $ \p d a ->
       a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
-    B "Loop.fold" . forall4 "p" "d" "a" "b" $ \p d a b ->
+    B "Loop.fold" . forall3 "p" "d" "a" $ \p d a ->
+      a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
+    B "Loop.foldLeft" . forall4 "p" "d" "a" "b" $ \p d a b ->
       b --> (b --> a --> b) --> loopt p (nestt d) a --> loopt p d b,
     -- (the function is applied once, to a loop that stands for each slot's
     -- value: nothing made from it can be run, by its marker)

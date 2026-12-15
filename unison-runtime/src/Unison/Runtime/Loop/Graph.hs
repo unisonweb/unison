@@ -72,7 +72,10 @@ data Op v
   | -- | the scalar, then the loop it spreads over
     Spread (Node v) (Node v)
   | Reduce v v (Node v)
-  | Fold v v (Node v)
+  | -- | each segment combined in scan's order (the last of its scan)
+    Fold v v (Node v)
+  | -- | each segment folded left to right
+    FoldLeft v v (Node v)
   | Write MPrimArr Word64 (Node v)
   | -- | the function that combines an element with a value, the
     -- indices, then the values
@@ -122,6 +125,7 @@ children = \case
   Spread s t -> [s, t]
   Reduce _ _ n -> [n]
   Fold _ _ n -> [n]
+  FoldLeft _ _ n -> [n]
   Write _ _ n -> [n]
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
@@ -158,6 +162,7 @@ withChildren op cs = case (op, cs) of
   (Spread _ _, [s, t]) -> Spread s t
   (Reduce z f _, [n]) -> Reduce z f n
   (Fold z f _, [n]) -> Fold z f n
+  (FoldLeft z f _, [n]) -> FoldLeft z f n
   (Write a o _, [n]) -> Write a o n
   (Scatter f a _ _, [i, v]) -> Scatter f a i v
   (Collect new _, [n]) -> Collect new n
@@ -187,6 +192,7 @@ depthIn m (Node _ op) = case op of
   Expand n -> d n + 1
   Reduce _ _ n -> d n - 1
   Fold _ _ n -> d n - 1
+  FoldLeft _ _ n -> d n - 1
   Write {} -> 0
   Scatter {} -> 0
   Collect {} -> 0
@@ -226,6 +232,7 @@ opName = \case
   Spread _ _ -> "Loop.spread"
   Reduce {} -> "Loop.reduce"
   Fold {} -> "Loop.fold"
+  FoldLeft {} -> "Loop.foldLeft"
   Write {} -> "Loop.Sink.into"
   Scatter {} -> "Loop.Sink.scatterWith"
   Collect _ _ -> "Loop.Sink.collect"

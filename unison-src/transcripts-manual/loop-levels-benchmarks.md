@@ -220,8 +220,8 @@ rows = do
     bench "a scan of the matrix flattened, summed (Nats)" n do sumNat (Loop.scan 0 (+) fn),
     bench "a scan by Float.+ of the matrix flattened, summed" n do sumFloat (Loop.scan -0.0 (Float.+) ff),
     bench "a scanLeft by Float.+ of the matrix flattened, folded" n do
-      sink (Loop.run (Loop.fold 0.0 (a b -> b) (Loop.scanLeft -0.0 (Float.+) ff))),
-    bench "a fold of the matrix flattened" n do sink (Loop.run (Loop.fold 0 (a b -> a * 3 + b) fn)),
+      sink (Loop.run (Loop.foldLeft 0.0 (a b -> b) (Loop.scanLeft -0.0 (Float.+) ff))),
+    bench "a fold of the matrix flattened" n do sink (Loop.run (Loop.foldLeft 0 (a b -> a * 3 + b) fn)),
     bench "index of the matrix flattened, summed" n do sumNat (Loop.index fn),
     bench "the matrix flattened, times an array (zipWith), summed: floats" n do
       sumFloat (Loop.zipWith (Float.*) ff (Loop.fromArray fs)),
@@ -239,14 +239,14 @@ rows = do
     bench "a reduce of pairs along the matrix flattened" n do
       sink (Loop.run (Loop.reduce (0, 0.0) (cases (a, s), (b, t) -> (a + b, s Float.+ t)) (Loop.zipWith (x y -> (x, y)) fn ff))),
     bench "a takeThrough along the matrix flattened that never passes, folded" n do
-      sink (Loop.run (Loop.fold 0 (+) (Loop.takeThrough (x -> x > 5000) fn))),
+      sink (Loop.run (Loop.foldLeft 0 (+) (Loop.takeThrough (x -> x > 5000) fn))),
     bench "three levels flattened twice, summed: floats" n do sumFloat (Loop.flatten (Loop.flatten cf)),
     bench "three levels flattened twice, summed: Nats" n do sumNat (Loop.flatten (Loop.flatten cn)),
     bench "three levels: each sum, summed: floats" n do sumFloat (rowSums (rowSums cf)),
     bench "a fold of three levels flattened twice" n do
-      sink (Loop.run (Loop.fold 0 (a b -> a * 3 + b) (Loop.flatten (Loop.flatten cn)))),
+      sink (Loop.run (Loop.foldLeft 0 (a b -> a * 3 + b) (Loop.flatten (Loop.flatten cn)))),
     bench "rows with no last slot, flattened, a million slots to the cut, folded" n do
-      sink (Loop.run (Loop.fold 0 (+) (Loop.takeThrough (x -> x >= 999999) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3)))))),
+      sink (Loop.run (Loop.foldLeft 0 (+) (Loop.takeThrough (x -> x >= 999999) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3)))))),
     -- sum types
     bench "Optional values of the matrix flattened, somes, summed: Nats" n do
       sumNat (Loop.somes (Loop.map half fn)),

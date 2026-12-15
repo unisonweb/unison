@@ -1621,7 +1621,42 @@ loopOf env nd = case eScalar env nd of
         when (d < 1) (bug "the parents of a scalar")
         pure (d - 1, \b -> top b >>= under (d - 1) (\_ o -> pure o {oElem = EVal (Val' [] (VTuple []))}) b)
       G.Reduce z f x -> total True Reduce z f x
-      G.Fold z f x -> total False Fold z f x
+      G.FoldLeft z f x -> total False Fold z f x
+      -- the last of each segment's scan: the scan's producer, and a total
+      -- that keeps the last of its running values, at every slot (a gap's
+      -- is the running value with the gap as z, as the generic path's)
+      G.Fold z f x -> do
+        (d, top) <- loopOf env x
+        when (d < 1) (bug "a fold of a scalar")
+        pure
+          ( d - 1,
+            \b ->
+              top b
+                >>= under
+                  (d - 1)
+                  ( \b' o -> do
+                      p <- prodOf o
+                      xv <- probe env p >>= valOf
+                      parts@(lams, start, _, zv) <- combining env nd True z f (vShape xv)
+                      let scanned = scanLeftP env parts True (not (all (isJust . lamOrderless) lams)) 0 p
+                      lastOf <- lamArgument 1
+                      ws <-
+                        runP env b' (oPresent o) scanned $
+                          Consumer
+                            start
+                            ( \r rb st slot -> do
+                                v <- valOf slot
+                                us <- forM (zip st (vWords v)) \(s0, w) -> do
+                                  u <- fresh env
+                                  u <$ closeB rb (Fold (Total [lastOf] [s0] [w] (LitB True) [] r Nothing Nothing)) [u]
+                                pure (pure (map Var us))
+                            )
+                            Nothing
+                            Nothing
+                      pure (Opt (oPresent o) (EVal (Val' ws zv)))
+                  )
+                  b
+          )
       _ -> refuse
 
 kindTy :: Kind -> WTy

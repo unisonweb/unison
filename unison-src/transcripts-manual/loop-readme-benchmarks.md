@@ -212,9 +212,9 @@ rows = do
       vals = Loop.read fs (Loop.zipWith (+) (Loop.broadcast (Loop.map (r -> r * 16) i) j) j)
       sink (Loop.Sink.run (Loop.Sink.collect MutablePrimitiveArray.Floats.IO.new (Loop.reduce -0.0 (Float.+) vals))),
     bench "fold" n do
-      sink (Loop.run (Loop.fold (0, 0) (cases (c, s), x -> (c + 1, s + x)) (Loop.filter (x -> x > 1) (Loop.fromArray ns)))),
+      sink (Loop.run (Loop.foldLeft (0, 0) (cases (c, s), x -> (c + 1, s + x)) (Loop.filter (x -> x > 1) (Loop.fromArray ns)))),
     bench "foldText" n do
-      sink (Loop.run (Loop.fold "" (acc x -> acc Text.++ Nat.toText x) (Loop.fromArray ns))),
+      sink (Loop.run (Loop.foldLeft "" (acc x -> acc Text.++ Nat.toText x) (Loop.fromArray ns))),
     bench "generic" n do
       -- a function that captured a list is not compiled: the generic path
       ys = [1, 2, 3]

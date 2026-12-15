@@ -122,7 +122,7 @@ convolve step z kernel kOff kLen x xOff len =
   j = Loop.expand (Loop.map (_ -> kLen) i)
   ks = Loop.read kernel (Loop.map (t -> kOff + t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff + o + t) (Loop.broadcast i j) j)
-  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (k v -> (k, v)) ks xs)
+  Loop.foldLeft z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (k v -> (k, v)) ks xs)
 
 -- a fold over each window that isn't the reference's convolve: a child space of pairs
 dots : PrimitiveArray Float -> Nat -> PrimitiveArray Float -> Nat -> Loop p (Nest One) Float
@@ -157,7 +157,7 @@ rowFolds : PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 rowFolds a w n =
   i = range (n / w)
   j = Loop.expand (Loop.map (_ -> w) i)
-  Loop.fold 0.0 (acc x -> acc Float.* 0.5 Float.+ x) (Loop.read a (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j))
+  Loop.foldLeft 0.0 (acc x -> acc Float.* 0.5 Float.+ x) (Loop.read a (Loop.zipWith (s t -> s * w + t) (Loop.broadcast i j) j))
 
 rows : Nat ->{IO, Exception} [(Text, Nat, Nat)]
 rows n =

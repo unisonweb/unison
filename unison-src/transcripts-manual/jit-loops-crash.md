@@ -251,7 +251,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   j = Loop.expand (Loop.map (_ -> kLen) i)
   ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
-  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
+  Loop.foldLeft z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith Tuple.pair ks xs)
 
 Loop.slidingMean : Nat -> PrimitiveArray Float -> Nat -> Nat -> Loop p (Nest One) Float
 Loop.slidingMean w x off n =

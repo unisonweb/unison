@@ -87,7 +87,7 @@ Loop.run l = match Loop.runOptional l with
 
 -- The values of a root, in order, without its gaps.
 Loop.toList : Loop () (Nest One) a -> [a]
-Loop.toList l = noFail do Loop.run (Loop.fold [] (acc x -> acc :+ x) l)
+Loop.toList l = noFail do Loop.run (Loop.foldLeft [] (acc x -> acc :+ x) l)
 
 -- Every slot as Some of its value, or None for a gap. (How this works is under alignWith.)
 Loop.optionals : Loop p d a -> Loop p d (Optional a)
@@ -99,7 +99,7 @@ Loop.toSlots l = Loop.toList (Loop.optionals l)
 
 -- The segments of a loop of depth 2, each as a list of its values.
 Loop.rows : Loop () (Nest (Nest One)) a -> [[a]]
-Loop.rows l = Loop.toList (Loop.fold [] (acc x -> acc :+ x) l)
+Loop.rows l = Loop.toList (Loop.foldLeft [] (acc x -> acc :+ x) l)
 
 -- A copy of a root loop under every slot, as a new level.
 Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a

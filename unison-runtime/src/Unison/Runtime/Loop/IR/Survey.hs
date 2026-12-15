@@ -251,6 +251,7 @@ surveyIn pcap kcap scalarOf sinks = do
                       (Expand _, d : _) -> d + 1
                       (Reduce {}, d : _) -> d - 1
                       (Fold {}, d : _) -> d - 1
+                      (FoldLeft {}, d : _) -> d - 1
                       (Broadcast {}, [_, d]) -> d
                       (Spread {}, [_, d]) -> d
                       (Write {}, _) -> 0
@@ -308,7 +309,8 @@ surveyIn pcap kcap scalarOf sinks = do
         Broadcast _ _ -> plain 10
         Spread _ _ -> plain 11
         Reduce z f _ -> plain 12 <* (value z >> fn f)
-        Fold z f _ -> plain 13 <* (value z >> fn f)
+        FoldLeft z f _ -> plain 13 <* (value z >> fn f)
+        Fold z f _ -> plain 31 <* (value z >> fn f)
         -- (its three functions' numbers in order: left, right, both)
         AlignWith l r f _ _ -> plain 14 <* (fn l >> fn r >> fn f)
         ZipExact f _ _ -> plain 23 <* fn f

@@ -1460,6 +1460,9 @@ foreignCallHelper = \case
   Loop_reduce -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Reduce z f =<< dv n
     vs -> loopArity "reduce" vs
+  Loop_foldLeft -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.FoldLeft z f =<< dv n
+    vs -> loopArity "foldLeft" vs
   Loop_fold -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Fold z f =<< dv n
     vs -> loopArity "fold" vs

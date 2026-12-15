@@ -90,7 +90,7 @@ Loop.convolve step z kernel kOff kLen x xOff len =
   j = Loop.expand (Loop.map (_ -> kLen) i)
   ks = Loop.read kernel (Loop.map (t -> kOff Nat.+ t) j)
   xs = Loop.read x (Loop.zipWith (o t -> xOff Nat.+ o Nat.+ t) (Loop.broadcast i j) j)
-  Loop.fold z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (x y -> (x, y)) ks xs)
+  Loop.foldLeft z (acc -> cases (k, v) -> step acc k v) (Loop.zipWith (x y -> (x, y)) ks xs)
 
 L.map : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} ()
 L.map f d dOff a aOff n = ignore (Loop.Sink.run (Loop.Sink.into d dOff (Loop.map f (Loop.fromArray (view a) aOff n))))
@@ -111,7 +111,7 @@ L.filter.indices : (a -> Boolean) -> MutablePrimitiveArray g Nat -> Nat -> Mutab
 L.filter.indices p d dOff a aOff n = Loop.Sink.run (Loop.Sink.into d dOff (Loop.positions p (Loop.fromArray (view a) aOff n)))
 
 L.foldLeft : b -> (b -> a -> b) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} b
-L.foldLeft z f a off n = Loop.run (Loop.fold z f (Loop.fromArray (view a) off n))
+L.foldLeft z f a off n = Loop.run (Loop.foldLeft z f (Loop.fromArray (view a) off n))
 
 L.reduce : a -> (a -> a -> a) -> MutablePrimitiveArray g a -> Nat -> Nat ->{g, Exception} a
 L.reduce z f a off n = Loop.run (Loop.reduce z f (Loop.fromArray (view a) off n))

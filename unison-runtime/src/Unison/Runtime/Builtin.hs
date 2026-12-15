@@ -1407,7 +1407,7 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_broadcast
   declareForeign Untracked 2 Loop_spread
   declareForeign Untracked 3 Loop_reduce
-  declareForeign Untracked 3 Loop_fold
+  declareForeign Untracked 3 Loop_foldLeft
   declareForeign Untracked 1 Loop_collectBoxed
   declareForeign Untracked 3 Loop_Sink_into
   declareForeign Untracked 4 Loop_Sink_scatterWith
@@ -1760,6 +1760,7 @@ declareForeigns = do
   declareForeign Untracked 1 Loop_parents
   declareForeign Untracked 1 Loop_var
   declareForeign Untracked 2 Loop_readBoxed
+  declareForeign Untracked 3 Loop_fold
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

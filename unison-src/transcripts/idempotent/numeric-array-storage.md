@@ -918,9 +918,9 @@ loopsAgree = do
   singles = stored Floats.Scope.new32 sampleFloats
   wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
   [ -- reads
-    Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.Scope.new8 samples))) == Loop.run (Loop.fold 0 (+) (Loop.fromArray (wide Nats.Scope.new nats8)))
+    Loop.run (Loop.foldLeft 0 (+) (Loop.fromArray (wide Nats.Scope.new8 samples))) == Loop.run (Loop.foldLeft 0 (+) (Loop.fromArray (wide Nats.Scope.new nats8)))
   , Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.Scope.new16 sampleInts))) Universal.== Loop.run (Loop.reduce +0 (Int.+) (Loop.fromArray (wide Ints.Scope.new ints16)))
-  , Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new16 sampleFloats))) Universal.== Loop.run (Loop.fold 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new halves)))
+  , Loop.run (Loop.foldLeft 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new16 sampleFloats))) Universal.== Loop.run (Loop.foldLeft 0.0 (Float.+) (Loop.fromArray (wide Floats.Scope.new halves)))
   , Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.Scope.new32 sampleFloats)))) Universal.== Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map (x -> x Float.* 2.0) (Loop.fromArray (wide Floats.Scope.new singles))))
   , -- into
     let
@@ -1003,7 +1003,7 @@ shapesAgree = do
   wide new xs = MutablePrimitiveArray.unsafeFreeze (packed new xs)
   at a = Loop.read a
   gathered z plus a = Loop.run (Loop.reduce z plus (at a (Loop.map (i -> Nat.mod (i * 7) n) (Loop.range n))))
-  stepped z plus a = Loop.run (Loop.fold z plus (at a (Loop.map (i -> i * 3) (Loop.range (n Nat./ 3)))))
+  stepped z plus a = Loop.run (Loop.foldLeft z plus (at a (Loop.map (i -> i * 3) (Loop.range (n Nat./ 3)))))
   rowSums z plus a =
     i = Loop.range rows
     j = Loop.expand (Loop.map (_ -> cols) i)
@@ -1011,7 +1011,7 @@ shapesAgree = do
   colSums z plus a =
     i = Loop.range cols
     j = Loop.expand (Loop.map (_ -> rows) i)
-    Loop.run (Loop.collectBoxed (Loop.fold z plus (at a (Loop.zipWith (c r -> r * cols + c) (Loop.broadcast i j) j))))
+    Loop.run (Loop.collectBoxed (Loop.foldLeft z plus (at a (Loop.zipWith (c r -> r * cols + c) (Loop.broadcast i j) j))))
   ns = lmap (i -> Nat.mod (i * 7919 + 13) 70000) (upTo n)
   is = lmap (i -> Int.fromRepresentation (Nat.mod (i * 7919 + 13) 70000) Int.- +35000) (upTo n)
   fs = lmap (i -> Nat.toFloat (Nat.mod (i * 7919 + 13) 1000) Float./ 7.0) (upTo n)
