@@ -4,10 +4,13 @@ module Unison.Test.Cli.Monad
 where
 
 import Control.Lens
+import Crypto.Random qualified as Random
 import EasyTest
 import Unison.Cli.Monad qualified as Cli
 import Unison.Codebase.Editor.StructuredArgument qualified as SA
+import Unison.Lexer.Pos qualified as L
 import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.Parser qualified as Parser
 
 test :: Test ()
 test =
@@ -27,6 +30,14 @@ test =
         expectEqual'
           [SA.Name $ Name.unsafeParseText "foo"]
           (state ^. #numberedArgs)
+        ok,
+      scope "a random unique-name seed is reused until the codebase fingerprint changes" do
+        u <- io (Parser.uniqueBase32Namegen <$> Random.getSystemDRG)
+        let nameAt (Parser.UniqueName f) = f (L.Pos 1 1) 52
+        (same, _) <- io (Cli.uniqueNameForFingerprint (Just "a") (Cli.RandomUniqueNameSeed u (Just "a")))
+        expectEqual (nameAt u) (nameAt same)
+        (different, _) <- io (Cli.uniqueNameForFingerprint (Just "b") (Cli.RandomUniqueNameSeed u (Just "a")))
+        expect (nameAt different /= nameAt u)
         ok
     ]
 
@@ -41,5 +52,6 @@ dummyLoopState =
       latestTypecheckedFile = Nothing,
       lastInput = Nothing,
       numberedArgs = [],
-      lastRunResult = Nothing
+      lastRunResult = Nothing,
+      uniqueNameSeed = Cli.DeterministicUniqueNameSeed 0
     }
