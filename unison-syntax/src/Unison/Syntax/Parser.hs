@@ -156,7 +156,9 @@ data ParsingEnv (m :: Type -> Type) = ParsingEnv
     -- New development: this namespace is now also used during decl parsing, because in order to accurately reuse a
     -- unique type guid we need to look up by namespaced name.
     maybeNamespace :: Maybe Name,
-    localNamespacePrefixedTypesAndConstructors :: Names
+    localNamespacePrefixedTypesAndConstructors :: Names,
+    -- Internal opt-in until the complete elaboration and printing path is wired.
+    allowImplicitSyntax :: Bool
   }
 
 newtype UniqueName = UniqueName (L.Pos -> Int -> Maybe Text)
@@ -295,7 +297,7 @@ rootFile p = p <* P.eof
 
 run' :: (Monad m, Ord v) => P v m a -> String -> String -> ParsingEnv m -> m (Either (Err v) a)
 run' p s name env =
-  let lex = bool id (traceWith L.debugPreParse) debug . L.preParse $ L.lexer name s
+  let lex = bool id (traceWith L.debugPreParse) debug . L.preParse $ L.lexerWithClasses (allowImplicitSyntax env) name s
       pTraced = traceRemainingTokens "parser receives" *> p
    in runReaderT (runParserT pTraced name . Input $ toList lex) env <&> \case
         Left err -> Left (Nel.head (P.bundleErrors err))
