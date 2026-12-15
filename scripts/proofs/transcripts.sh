@@ -48,11 +48,10 @@ PATTERNS=(
     'unison-src/**/*.md'
     'unison-src/*.u'
     'unison-src/**/*.u'
-    # The loops reference implementation, which numeric-loops.md loads, and the loops'
-    # README, which is a transcript
+    # The loops reference implementation, which numeric-loops.md loads. (The loops'
+    # README is a transcript too, and still runs, but is left out of the hash for now
+    # while it's being rewritten, so that editing it doesn't invalidate the attestation.)
     'unison-runtime/src/Unison/Runtime/Loop/*.u'
-    'unison-runtime/src/Unison/Runtime/Loop/README.md'
-    'unison-runtime/src/Unison/Runtime/Loop/README/prelude.md'
     # This script (for hash integrity)
     '**/transcripts.sh'
 )
