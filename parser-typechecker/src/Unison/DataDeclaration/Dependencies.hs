@@ -7,6 +7,7 @@ module Unison.DataDeclaration.Dependencies
     DD.labeledDeclDependenciesIncludingSelf,
     labeledDeclDependenciesIncludingSelfAndFieldAccessors,
     hashFieldAccessors,
+    hashClassFieldAccessors,
   )
 where
 
@@ -14,10 +15,12 @@ import Control.Lens
 import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Set.Lens (setOf)
+import Unison.ABT qualified as ABT
 import Unison.DataDeclaration qualified as DD
-import Unison.DataDeclaration.Records (generateRecordAccessors)
+import Unison.DataDeclaration.Records (generateRecordAccessors, generateRecordGetters)
 import Unison.Hashing.V2.Convert qualified as Hashing
 import Unison.LabeledDependency qualified as LD
+import Unison.Parser.Ann (Ann (External), SourceRole (ExplicitDictionaries), withSourceRole)
 import Unison.Prelude
 import Unison.PrettyPrintEnv (PrettyPrintEnv)
 import Unison.PrettyPrintEnv qualified as PPE
@@ -27,9 +30,12 @@ import Unison.Referent qualified as Referent
 import Unison.Result qualified as Result
 import Unison.Syntax.Var qualified as Var (namespaced)
 import Unison.Term (Term)
+import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
+import Unison.Typechecker.GivenElaboration qualified as Elaboration
+import Unison.Typechecker.GivenFinish qualified as Finish
 import Unison.Typechecker.TypeLookup (TypeLookup (..))
 import Unison.Typechecker.Variance (defaultVariances)
 import Unison.Util.Tuple qualified as Tuple
@@ -87,7 +93,14 @@ hashFieldAccessors ::
   TypeReference ->
   DD.DataDeclaration v a ->
   Maybe (Map v (TermReferenceId, Term v (), Type v ()))
-hashFieldAccessors ppe declName vars declRef dd = do
+hashFieldAccessors = hashFieldAccessorsWith False
+
+-- | Reconstruct the qualified getter hashes used by class declarations.
+hashClassFieldAccessors :: (Var.Var v) => PrettyPrintEnv -> v -> [v] -> TypeReference -> DD.DataDeclaration v a -> Maybe (Map v (TermReferenceId, Term v (), Type v ()))
+hashClassFieldAccessors = hashFieldAccessorsWith True
+
+hashFieldAccessorsWith :: forall v a. (Var.Var v) => Bool -> PrettyPrintEnv -> v -> [v] -> TypeReference -> DD.DataDeclaration v a -> Maybe (Map v (TermReferenceId, Term v (), Type v ()))
+hashFieldAccessorsWith classMode ppe declName vars declRef dd = do
   -- The data declaration's single constructor type is
   -- @forall ddTyvars. t1 -> t2 -> … -> tn -> SelfType@. Peel the
   -- input arrow chain to get each field's declared type so the
@@ -101,12 +114,27 @@ hashFieldAccessors ppe declName vars declRef dd = do
       fields = zipWith (\v t -> (v, (), () <$ t)) vars fieldTypes
       accessors :: [(v, (), Term v ())]
       accessors =
-        generateRecordAccessors Var.namespaced id fields ddTyvars declName declRef
+        (if classMode then generateRecordGetters else generateRecordAccessors) Var.namespaced id fields ddTyvars declName declRef
+
+  guard (not classMode || (not (null fields) && length fieldTypes == length vars))
 
   typecheckedAccessors <-
     for accessors \(v, _a, term) -> do
-      typ <- typecheck term
-      Just (v, (term, typ, ()))
+      if classMode
+        then do
+          Term.Ann' body declared <- Just (Term.amap (const External) term)
+          qualified <- qualify declared
+          let explicit node = ABT.annotate (withSourceRole ExplicitDictionaries (ABT.annotation node)) node
+              variables node = case node of Term.Var' _ -> explicit node; _ -> node
+              checked = Term.ann External (explicit (ABT.rebuildUp' variables body)) qualified
+              source = Term.letRec' True [(v, External, checked)] (Term.nat External 0)
+              env = Typechecker.Env [] (fmap (const External) (Typechecker.typeLookup typecheckingEnv)) mempty mempty mempty defaultVariances
+          (verified, _) <- either (const Nothing) Just (Elaboration.synthesizeWith Typechecker.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled ppe env [] source)
+          [(name, core, typ)] <- Just (concat (Finish.components verified))
+          Just (name, (Term.amap (const ()) (Term.typeMap Type.toExplicitArrows core), void typ, ()))
+        else do
+          typ <- typecheck term
+          Just (v, (term, typ, ()))
 
   typecheckedAccessors
     & Map.fromList
@@ -115,6 +143,11 @@ hashFieldAccessors ppe declName vars declRef dd = do
     & Map.map Tuple.drop4th
     & Just
   where
+    qualify :: Type v Ann -> Maybe (Type v Ann)
+    qualify (Type.ForallNamed' v body) = Type.forAll External v <$> qualify body
+    qualify (Type.Arrow' input result) = Just (Type.implicitArrow External input result)
+    qualify _ = Nothing
+
     typecheck :: Term v () -> Maybe (Type v ())
     typecheck term = do
       typ <- Result.result (Typechecker.synthesize ppe Typechecker.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled typecheckingEnv term)

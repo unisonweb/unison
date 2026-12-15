@@ -7,6 +7,7 @@ import System.IO.CodePage (withCP65001)
 import Unison.Test.ClearCache qualified as ClearCache
 import Unison.Test.Cli.Monad qualified as Cli.Monad
 import Unison.Test.LSP qualified as LSP
+import Unison.Test.LSP.Givens qualified as Givens
 import Unison.Test.MCP qualified as MCP
 import Unison.Test.MCP.Learn qualified as MCP.Learn
 import Unison.Test.MCP.Runner qualified as MCP.Runner
@@ -16,7 +17,8 @@ import Unison.Test.UriParser qualified as UriParser
 test :: Test ()
 test =
   tests
-    [ LSP.test,
+    [ Givens.test,
+      LSP.test,
       ClearCache.test,
       Cli.Monad.test,
       MCP.test,
