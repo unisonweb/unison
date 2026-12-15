@@ -4,13 +4,19 @@
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ViewPatterns #-}
 
+-- Typechecker is derived from the paper: "Complete and Easy Bidirectional Typechecking for Higher-Rank Polymorphism" by
+-- Jana Dunfield and Neelakantan Krishnaswami
+--
+-- https://arxiv.org/abs/1306.6032
+
 module Unison.Typechecker.Context
   ( synthesizeClosed,
     ErrorNote (..),
     CompilerBug (..),
     InfoNote (..),
     Cause (..),
-    Context (..),
+    Context,
+    Ctx.elements,
     Warn (..),
     ActualArgCount,
     ExpectedArgCount,
@@ -65,12 +71,14 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as Nel
 import Data.Map qualified as Map
 import Data.Monoid (Ap (..))
+import Data.Semialign qualified as Align
 import Data.Sequence qualified as Seq
 import Data.Sequence.NonEmpty (NESeq)
 import Data.Sequence.NonEmpty qualified as NESeq
 import Data.Set qualified as Set
 import Data.Set.NonEmpty (NESet)
 import Data.Text qualified as Text
+import Data.These (These (..))
 import Unison.ABT qualified as ABT
 import Unison.Blank qualified as B
 import Unison.Builtin.Decls qualified as DDB
@@ -104,11 +112,7 @@ import Unison.Syntax.TypePrinter qualified as TP
 import Unison.Term qualified as Term
 import Unison.Type qualified as Type
 import Unison.Typechecker.Components (minimize')
-import Unison.Typechecker.Context.Structure hiding
-  ( filter,
-    mapMaybe,
-    partition,
-  )
+import Unison.Typechecker.Context.Structure (BadContext (..), Context, CtxSegment, Element (..), apply, context0, lookupAnn, lookupSolved, variable)
 import Unison.Typechecker.Context.Structure qualified as Ctx
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
@@ -347,6 +351,8 @@ data PathElement v loc
   | InMatchGuard
   | InMatchBody
   | InActionRestriction
+  | InRecordLiteral loc -- location of record
+  | InRecordField (loc {- location of field being checked -}) (Text {- name of field -})
   deriving (Show)
 
 type ExpectedArgCount = Int
@@ -421,9 +427,13 @@ substituteSolved ::
   InfoNote v loc ->
   InfoNote v loc
 substituteSolved ctx = \case
-  (SolvedBlank b v t) -> SolvedBlank b v (apply ctx t)
-  VarBinding v loc t -> VarBinding v loc (apply ctx t)
+  (SolvedBlank b v t) -> SolvedBlank b v (subst t)
+  VarBinding v loc t -> VarBinding v loc (subst t)
   i -> i
+  where
+    -- Bound once per segment, so the segment's solutions are collected once
+    -- however many notes are substituted.
+    subst = Ctx.applySegment ctx
 
 -- The typechecker generates synthetic type variables as part of type inference.
 -- This function converts these synthetic type variables to regular named type
@@ -497,6 +507,23 @@ data Cause v loc
   | -- A `run>` watch whose type isn't a valid `'{IO, Exception} a`. Carries the
     -- watch's location and its (offending) inferred type.
     RunWatchTypeMismatch loc (Type.Type v loc)
+  | MissingRecordField
+      (Text {- the missing field name -})
+      (Type v loc {- the type we expected the field to have -})
+      (Type v loc {- the record which is missing the field -})
+      (Type v loc {- the record which requires the field -})
+  | UnexpectedRecordField
+      (Text {- the extra/unexpected field name -})
+      (Type v loc {- the type we inferred for the field -})
+      (Type v loc {- the record which does not want the field -})
+      (Type v loc {- the record which has the extra field -})
+  | PatternMatchedMissingField
+      (Text {- the field name we tried to match, but wasn't in the type -})
+      (Pattern loc {- the place we matched on the missing field -})
+      (Type v loc {- The type of the record which is missing the field -})
+  | RecordPatternMatchOnNonRecordType
+      (Pattern loc {- the place we matched on the non-record -})
+      (Type v loc {- The type which is not a record -})
   deriving (Show)
 
 errorTerms :: ErrorNote v loc -> [Term v loc]
@@ -523,16 +550,14 @@ scope p (MT m) = MT \ppe pmcSwitch vars datas effects defs env ->
   mapErrors (scope' p) (m ppe pmcSwitch vars datas effects defs env)
 
 occursAnn :: (Var v) => (Ord loc) => TypeVar v loc -> Context v loc -> Bool
-occursAnn v ctx = any (p . snd) . termVarAnnotations $ info ctx
+occursAnn v ctx = any p (Ctx.annotations ctx)
   where
-    p ty = v `Set.member` ABT.freeVars (apply ctx ty)
+    p (_, _, ty) = v `Set.member` ABT.freeVars (apply ctx ty)
 
 -- | Delete from the end of this context up to and including
 -- the given `Element`. Returns `Nothing` if the element is not found.
 retract0 :: (Var v, Ord loc) => Element v loc -> Context v loc -> Maybe (Context v loc, CtxSegment v loc)
-retract0 e ctx = proj <$> split (Ctx.variable e) ctx
-  where
-    proj (remaining, _, discarded) = (remaining, discarded)
+retract0 e = Ctx.retract (variable e)
 
 -- | Adds a marker to the end of the context, runs the `body` and then discards
 -- from the end of the context up to and including the marker. Returns the result
@@ -571,7 +596,7 @@ markThenCallWithRetract hint k = do
         Just (t, discarded) -> do
           let go (v, (b, sa)) = solveBlank b v (inst sa)
               inst = apply ctx
-          Foldable.traverse_ go (Map.toList . recorded $ info discarded)
+          Foldable.traverse_ go (Map.toList (Ctx.recorded discarded))
           setContext t
           pure discarded
 
@@ -584,19 +609,12 @@ replace ::
   CtxSegment v loc ->
   Context v loc ->
   M v loc (Context v loc)
-replace e es ctx = case split (Ctx.variable e) ctx of
-  Just (l, _, r) -> extends (es <> r) l
-  Nothing -> pure ctx
+replace e es ctx =
+  either (compilerCrash . explainRejected) pure (Ctx.replace (variable e) es ctx)
 
 -- | ordered Γ α β = True <=> Γ[α^][β^]
 ordered :: (Var v, Ord loc) => Context v loc -> v -> v -> Bool
-ordered ctx v v2 = Set.member v (existentials (retract' (existential v2) ctx))
-  where
-    -- Like `retract`, but returns the empty context if retracting would remove
-    -- all elements.
-    retract' ::
-      (Var v, Ord loc) => Element v loc -> Context v loc -> Context v loc
-    retract' e ctx = maybe context0 fst $ retract0 e ctx
+ordered = Ctx.ordered
 
 -- env0 :: Env v loc
 -- env0 = Env 0 context0
@@ -634,9 +652,6 @@ _logContext msg = when debugEnabled $ do
   let !_ = trace ("\n" ++ msg ++ ": " ++ show ctx) ()
   setContext ctx
 
-usedVars :: (Ord v) => Context v loc -> Set v
-usedVars = allBoundVars . info
-
 getContext :: M v loc (Context v loc)
 getContext = gets ctx
 
@@ -667,20 +682,13 @@ modifyContextChecked act seg =
               <> "variable, which would be wrong."
 
 markRetained :: (Var v, Ord loc) => Set v -> M v loc ()
-markRetained keep = setContext . marks =<< getContext
-  where
-    marks (Context eis) = Context (fmap' mark eis)
-    mark (Existential B.Blank v)
-      | v `Set.member` keep = Var (TypeVar.Existential B.Retain v)
-    mark (Solved B.Blank v t)
-      | v `Set.member` keep = Solved B.Retain v t
-    mark p = p
+markRetained keep = setContext . Ctx.markRetained keep =<< getContext
 
 appendContext :: (Var v) => [Element v loc] -> M v loc ()
-appendContext = extendsContext . fromList
+appendContext = extendsContext
 
 extendContext :: (Var v) => Element v loc -> M v loc ()
-extendContext e = extendsContext (single e)
+extendContext e = extendsContext [e]
 
 -- | Mark the current context inconsistent (the DK indexed-types paper's `⊥`):
 -- the branch-local equalities are contradictory, so the enclosing pattern-match
@@ -698,9 +706,7 @@ extendsContext seg = modifyContextChecked extends seg
 -- context.
 replaceContext ::
   (Var v) => Element v loc -> [Element v loc] -> M v loc ()
-replaceContext e es = modifyContextChecked (replace e) seg
-  where
-    seg = fromList es
+replaceContext e es = modifyContextChecked (replace e) es
 
 isReservedIn :: (Var v) => v -> Env v loc -> Bool
 isReservedIn v e = freshId e > Var.freshId v
@@ -709,22 +715,13 @@ allReserved ::
   (Var v) => CtxSegment v loc -> M v loc (Maybe (Element v loc))
 allReserved seg = do
   env <- get
-  let p = all (`isReservedIn` env) . allBoundVars
-  if p (info seg)
-    then pure Nothing
-    else case focusProblem (not . p) seg of
-      Position _ e _ -> pure $ Just e
-      _ ->
-        compilerCrash . OtherBug $
-          "I found an unreserved context extension, but couldn't "
-            <> "narrow it down to a specific example"
-  where
+  let unreserved e = maybe False (not . (`isReservedIn` env)) (Ctx.declares e)
+  pure (find unreserved seg)
 
-universals :: (Ord v) => Context v loc -> Set v
-universals = boundUniversalVars . info
-
-existentials :: (Ord v) => Context v loc -> Set v
-existentials = boundExistentialVars . info
+-- | Whether the variable is bound in the context as an existential, solved or
+-- not.
+isExistentialIn :: (Ord v) => Context v loc -> v -> Bool
+isExistentialIn ctx v = Ctx.existentialIn Ctx.AtEnd v ctx
 
 -- | "Reserves" the given variables in this typechecking environment,
 -- i.e. ensures that they won't be returned from `freshenVar` as fresh.
@@ -753,34 +750,201 @@ freshenTypeVar v =
 
 -- | Check that the type is well formed wrt the given `Context`, see Figure 7 of paper
 wellformedType :: (Var v) => Context v loc -> Type v loc -> Bool
-wellformedType c t = case t of
-  Type.Var' (TypeVar.Existential _ v) -> Set.member v (existentials c)
-  Type.Var' (TypeVar.Universal v) -> Set.member v (universals c)
-  Type.Ref' _ -> True
-  Type.Arrow' i o -> wellformedType c i && wellformedType c o
-  Type.ImplicitArrow' i o -> wellformedType c i && wellformedType c o
-  Type.Ann' t' _ -> wellformedType c t'
-  Type.App' x y -> wellformedType c x && wellformedType c y
-  Type.Effect1' e a -> wellformedType c e && wellformedType c a
-  Type.Effects' es -> all (wellformedType c) es
-  Type.IntroOuterNamed' _ t -> wellformedType c t
-  Type.Forall' t' ->
-    let (v, ctx2) = extendUniversal c
-     in wellformedType ctx2 (ABT.bind t' (universal' (ABT.annotation t) v))
-  _ -> error $ "Match failure in wellformedType: " ++ show t
+wellformedType = wellformedTypeIn Ctx.AtEnd
+
+-- | 'wellformedType' at a place in the context: only variables declared before
+-- that place count as declared.
+wellformedTypeIn :: (Var v) => Ctx.Scope -> Context v loc -> Type v loc -> Bool
+wellformedTypeIn sc c = go Set.empty
   where
-    -- Extend this `Context` with a single variable, guaranteed fresh
-    extendUniversal ctx =
-      let v = Var.freshIn (usedVars ctx) (Var.named "var")
-          ctx' = fromRight (error "wellformedType: Expected Right") $ extend' (Universal v) ctx
-       in (v, ctx')
+    -- `bnd` holds the variables bound by the quantifiers passed on the way
+    -- down, which are well scoped without being in the context.
+    go bnd t = case t of
+      Type.Var' tv | Set.member tv bnd -> True
+      Type.Var' (TypeVar.Existential _ v) -> Ctx.existentialIn sc v c
+      Type.Var' (TypeVar.Universal v) -> Ctx.universalIn sc v c
+      Type.Ref' _ -> True
+      Type.Arrow' i o -> go bnd i && go bnd o
+      Type.ImplicitArrow' i o -> go bnd i && go bnd o
+      Type.Ann' t' _ -> go bnd t'
+      Type.App' x y -> go bnd x && go bnd y
+      Type.Effect1' e a -> go bnd e && go bnd a
+      Type.Effects' es -> all (go bnd) es
+      Type.IntroOuterNamed' _ t' -> go bnd t'
+      Type.ForallNamed' tv t' -> go (Set.insert tv bnd) t'
+      Type.Record' fb fields ->
+        all (go bnd) fields && all (go bnd) fb
+      _ -> error $ "Match failure in wellformedType: " ++ show t
+
+-- | Open closed record types in negative position to a named row variable,
+-- reusing the same variable for records of the same shape. A record type in
+-- negative position means "at least these fields", so it is sugar for
+-- @{ … | rest }@; the named row is what a caller's extra fields flow into.
+--
+-- The row variables are generated as existentials (see 'isOpenedRow'):
+-- those that remain unsolved once the definition body has been checked are
+-- generalized over by the usual machinery (see 'generalizeExistentials'),
+-- while a row the body forces to a concrete shape (e.g. by returning a
+-- parameter as a closed record) stays solved.
+--
+-- A shape that also occurs in positive position is left closed: opening it
+-- would let extra fields leak into a result the signature doesn't mention
+-- them in. So @{x} -> {x}@ stays exact, while @{x} -> {x} -> Nat@ shares one
+-- row between the parameters. The positive shapes are collected up front, so
+-- no occurrence order is privileged.
+--
+-- This runs wherever signatures are introduced (alongside `addAbilities`, in
+-- `prepare` and `checkScoped`), never at call sites: the stored type already
+-- says which rows are open -- via @forall@-bound variables that each use
+-- freshens -- and anything still closed is exact.
+openNegativeRows ::
+  forall v loc.
+  (Var v, Ord loc) =>
+  Map Reference [Variance] ->
+  Type v loc ->
+  M v loc (Type v loc)
+openNegativeRows vars t =
+  fst <$> runStateT (go True t) Map.empty
+  where
+    positiveShapes = collectPositive True t
+
+    go :: Bool -> Type v loc -> StateT (Map (Map Text (Type v loc)) v) (M v loc) (Type v loc)
+    go positive t = case t of
+      Type.Ann' t' k -> Type.ann (loc t) <$> go positive t' <*> pure k
+      Type.Arrow' i o -> Type.arrow (loc t) <$> go (not positive) i <*> go positive o
+      Type.ImplicitArrow' i o -> Type.implicitArrow (loc t) <$> go (not positive) i <*> go positive o
+      Type.Effect1' e o -> Type.effect1 (loc t) <$> go positive e <*> go positive o
+      Type.Effects' es -> Type.effects (loc t) <$> traverse (go positive) es
+      Type.App' f x ->
+        let x' = case checkVarianceWith vars f of
+              Just (Pos : _) -> go positive x
+              Just (Neg : _) -> go (not positive) x
+              _ -> pure x
+         in Type.app (loc t) <$> go positive f <*> x'
+      Type.Record' fb fields -> do
+        fb' <- case fb of
+          Type.NoExtraFields
+            | not positive,
+              Set.notMember fields positiveShapes -> do
+                m <- get
+                case Map.lookup fields m of
+                  Just rest -> pure (Type.HasExtraFields (existentialp (loc t) rest))
+                  Nothing -> do
+                    rest <- lift (extendExistential Var.inferOpenedRowType)
+                    put (Map.insert fields rest m)
+                    pure (Type.HasExtraFields (existentialp (loc t) rest))
+          _ -> traverse (go positive) fb
+        fields' <- traverse (go positive) fields
+        pure (Type.record (loc t) fb' fields')
+      Type.ForallNamed' v t' -> Type.forAll (loc t) v <$> go positive t'
+      Type.IntroOuterNamed' v t' -> Type.introOuter (loc t) v <$> go positive t'
+      _ -> pure t
+
+    -- Mirror of `go`'s traversal, gathering the shapes of positive records.
+    collectPositive positive t = case t of
+      Type.Ann' t' _ -> collectPositive positive t'
+      Type.Arrow' i o -> collectPositive (not positive) i <> collectPositive positive o
+      Type.ImplicitArrow' i o -> collectPositive (not positive) i <> collectPositive positive o
+      Type.Effect1' e o -> collectPositive positive e <> collectPositive positive o
+      Type.Effects' es -> foldMap (collectPositive positive) es
+      Type.App' f x ->
+        collectPositive positive f <> case checkVarianceWith vars f of
+          Just (Pos : _) -> collectPositive positive x
+          Just (Neg : _) -> collectPositive (not positive) x
+          _ -> mempty
+      Type.Record' fb fields ->
+        (if positive then Set.singleton fields else mempty)
+          <> foldMap (collectPositive positive) fields
+          <> foldMap (collectPositive positive) fb
+      Type.ForallNamed' _ t' -> collectPositive positive t'
+      Type.IntroOuterNamed' _ t' -> collectPositive positive t'
+      _ -> mempty
+
+-- | A row variable introduced by opening a closed record in a negative
+-- position (see 'openNegativeRows'). It is an ordinary existential for
+-- solving, but 'checkPattern' and 'goRecord' must
+-- not grow it with fields the signature didn't mention.
+isOpenedRow :: (Var v) => v -> Bool
+isOpenedRow v = Var.typeOf v == Var.Inference Var.OpenedRowType
+
+-- | Remove @forall@-bound row variables that occur only in negative positions
+-- (as a record's row). This is the exact inverse of 'openNegativeRows': such
+-- rows are implied by the rewrite of closed record types in negative
+-- positions and are re-added at each call site, so the @forall@ says nothing.
+-- A row that occurs anywhere else -- as @r\@age.set@ does, where the result's
+-- row is the argument's -- ties its positions together and is kept.
+--
+-- This is a display-side cleanup only: stored types keep their rows (see
+-- `generalizeExistentials`), so each use site gets a fresh row variable to
+-- solve with the caller's extra fields.
+--
+-- The polarity walk matches `subtype`'s variance handling: the type of a value
+-- starts out positive, an arrow flips in its domain, and a type constructor's
+-- argument takes the polarity of the parameter. Under an invariant or unknown
+-- parameter, the variable must be absent for the row to be implied.
+closeNegativeRows :: (Var v) => Map Reference [Variance] -> Type v loc -> Type v loc
+closeNegativeRows vars t
+  | Set.null toStrip = t
+  | otherwise = go True t
+  where
+    toStrip =
+      Set.fromList
+        [ TypeVar.underlying v
+        | sub <- ABT.subterms t,
+          Type.ForallNamed' v body <- [sub],
+          onlyNegativeRow v body
+        ]
+    go positive ty = case ty of
+      Type.ForallNamed' v body
+        | Set.member (TypeVar.underlying v) toStrip -> go positive body
+        | otherwise -> Type.forAll (loc ty) v (go positive body)
+      Type.Arrow' i o -> Type.arrow (loc ty) (go (not positive) i) (go positive o)
+      Type.ImplicitArrow' i o -> Type.implicitArrow (loc ty) (go (not positive) i) (go positive o)
+      Type.Effect1' e o -> Type.effect1 (loc ty) (go positive e) (go positive o)
+      Type.Effects' es -> Type.effects (loc ty) (fmap (go positive) es)
+      Type.App' f x ->
+        let x' = case checkVarianceWith vars f of
+              Just (Pos : _) -> go positive x
+              Just (Neg : _) -> go (not positive) x
+              _ -> x
+         in Type.app (loc ty) (go positive f) x'
+      Type.Record' fb fields -> Type.record (loc ty) (goFb positive fb) (fmap (go positive) fields)
+      Type.IntroOuterNamed' v body -> Type.introOuter (loc ty) v (go positive body)
+      _ -> ty
+    goFb positive fb = case fb of
+      Type.HasExtraFields (Type.Var' v)
+        | Set.member (TypeVar.underlying v) toStrip && not positive -> Type.NoExtraFields
+      _ -> fmap (go positive) fb
+
+    onlyNegativeRow v body = goOcc True body
+      where
+        goOcc positive ty = case ty of
+          Type.Var' v' -> TypeVar.underlying v' /= TypeVar.underlying v
+          Type.Arrow' i o -> goOcc (not positive) i && goOcc positive o
+          Type.ImplicitArrow' i o -> goOcc (not positive) i && goOcc positive o
+          Type.Effect1' e o -> goOcc positive e && goOcc positive o
+          Type.Effects' es -> all (goOcc positive) es
+          Type.App' f x ->
+            let x' = case checkVarianceWith vars f of
+                  Just (Pos : _) -> goOcc positive x
+                  Just (Neg : _) -> goOcc (not positive) x
+                  _ -> notMemberUnderlying v x
+             in goOcc positive f && x'
+          Type.Record' fb fields -> fbOk positive fb && all (goOcc positive) fields
+          Type.ForallNamed' v' b | TypeVar.underlying v' /= TypeVar.underlying v -> goOcc positive b
+          Type.IntroOuterNamed' _ b -> goOcc positive b
+          _ -> True
+        fbOk positive fb = case fb of
+          Type.HasExtraFields (Type.Var' v') | TypeVar.underlying v' == TypeVar.underlying v -> not positive
+          Type.HasExtraFields row -> goOcc positive row
+          _ -> True
+        notMemberUnderlying v x = TypeVar.underlying v `Set.notMember` Set.map TypeVar.underlying (ABT.freeVars x)
 
 addNotes :: (Var v) => CtxSegment v loc -> M v loc ()
 addNotes seg =
   getAp
     . Map.foldMapWithKey (\v (l, t) -> Ap $ noteVarBinding v l t)
-    . termVarAnnotations
-    $ info seg
+    $ Map.fromList [(v, (l, t)) | Ann v l t <- seg]
 
 explainExtErr ::
   (Var v) =>
@@ -798,55 +962,26 @@ explainExtErr ctx e = IllegalContextExtension ctx e . msg
 
     tmsg t = "type " <> show t <> " is not well-formed in the context"
 
-    msg Shadowing =
+    msg DuplicateVariable =
       edesc <> show v <> " already defined in the context"
+    msg NotRedeclared =
+      "the replacement for " <> edesc <> show v <> " does not declare it again"
     msg _
       | Ann _ _ t <- e = tmsg t
       | Solved _ _ (Type.getPolytype -> t) <- e = tmsg t
       | otherwise = "a variable occurrence is not well-scoped"
 
-explainExtErrs ::
-  (Var v) =>
-  CtxSegment v loc ->
-  BadContext ->
-  CompilerBug v loc
-explainExtErrs whole err
-  | (pre, e) <- Ctx.culprit whole err =
-      explainExtErr (Context pre) e err
-
--- Adds an element to the context. This takes logarithmic time to
--- aggregate the context information.
-extend' ::
-  (Var v) =>
-  Element v loc ->
-  Context v loc ->
-  Either (CompilerBug v loc) (Context v loc)
-extend' e ctx@(Context c) =
-  first (explainExtErr ctx e) . Ctx.validateSegment $ c |> e
+explainRejected :: (Var v) => Ctx.Rejected v loc -> CompilerBug v loc
+explainRejected (Ctx.Rejected ctx e err) = explainExtErr ctx e err
 
 extends ::
   (Var v) =>
   CtxSegment v loc ->
   Context v loc ->
   M v loc (Context v loc)
-extends r (Context l) = do
+extends r l = do
   addNotes r
-  either (compilerCrash . explainExtErrs whole) pure $
-    Ctx.validateSegment whole
-  where
-    whole = l <> r
-
-extendsAround ::
-  (Var v) =>
-  Context v loc ->
-  Element v loc ->
-  CtxSegment v loc ->
-  M v loc (Context v loc)
-extendsAround ctx@(Context l) e r = do
-  addNotes (single e)
-  either (compilerCrash . explainExtErr ctx e) pure
-    . Ctx.validateSegment
-    $ surround l e r
+  either (compilerCrash . explainRejected) pure (Ctx.extends r l)
 
 -- | doesn't combine notes
 orElse :: M v loc a -> M v loc a -> M v loc a
@@ -949,6 +1084,7 @@ getDataConstructors typ
               (ListPat.Nil, [])
             ]
        in pure (SequenceType xs)
+  | Type.Record' _fb fields <- typ = pure (RecordType fields)
   | Just r <- theRef typ = ConstructorType . crFromDecl r <$> getDataDeclaration r
   | otherwise = pure OtherType
   where
@@ -1088,8 +1224,6 @@ synthesizeApp fun (Type.stripIntroOuters -> Type.Effect'' es ft) argp@(arg, argN
       replaceContext (existential a) ctxMid
       synthesizeApp fun (Type.getPolytype soln) argp
     go _ = getContext >>= \ctx -> failWith $ TypeMismatch ctx
-synthesizeApp _ _ _ =
-  error "unpossible - Type.Effect'' pattern always succeeds"
 
 -- For arity 3, creates the type `∀ a . a -> a -> a -> Sequence a`
 -- For arity 2, creates the type `∀ a . a -> a -> Sequence a`
@@ -1120,24 +1254,27 @@ noteTopLevelType ::
   Term v loc ->
   Type v loc ->
   M v loc ()
-noteTopLevelType e binding typ = case binding of
-  Term.Ann' strippedBinding _ -> do
-    inferred <- (Just <$> synthesizeTop strippedBinding) `orElse` pure Nothing
-    case inferred of
-      Nothing -> do
-        btw $
-          topLevelComponent
-            [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, False)]
-      Just inferred -> do
-        redundant <- isRedundant typ inferred
-        btw $
-          topLevelComponent
-            [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, redundant)]
-  -- The signature didn't exist, so was definitely redundant
-  _ -> do
-    btw $
-      topLevelComponent
-        [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, True)]
+noteTopLevelType e binding typ0 = do
+  vars <- getVariances
+  let typ = closeNegativeRows vars typ0
+  case binding of
+    Term.Ann' strippedBinding _ -> do
+      inferred <- (Just <$> synthesizeTop strippedBinding) `orElse` pure Nothing
+      case inferred of
+        Nothing -> do
+          btw $
+            topLevelComponent
+              [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, False)]
+        Just inferred -> do
+          redundant <- isRedundant typ inferred
+          btw $
+            topLevelComponent
+              [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, redundant)]
+    -- The signature didn't exist, so was definitely redundant
+    _ -> do
+      btw $
+        topLevelComponent
+          [(Var.reset (ABT.variable e), generalizeAndUnTypeVar typ, True)]
 
 -- | Take note of the types and locations of all bindings, including let bindings, letrec
 -- bindings, lambda argument bindings and top-level bindings.
@@ -1156,8 +1293,8 @@ synthesizeTop ::
   M v loc (Type v loc)
 synthesizeTop tm = do
   (ty, want) <- synthesize tm
-  ctx@(Context out) <- getContext
-  want <- substAndDefaultWanted want out
+  ctx <- getContext
+  want <- substAndDefaultWanted want (Ctx.elements ctx)
   when (not $ null want) . failWith $ do
     AbilityCheckFailure
       []
@@ -1241,6 +1378,12 @@ synthesizeWanted (Term.Ann' (Term.Ref' _) t)
       t <- existentializeArrows t
       -- See note about ungeneralizing above in the Var case.
       t <- ungeneralize t
+      -- Stored types have their implied rows stripped (see
+      -- `closeNegativeRows`), so re-open them here: each use gets fresh
+      -- rows for the caller's extra fields to solve. Rows left unsolved
+      -- are generalized by the enclosing scope as usual.
+      vars <- getVariances
+      t <- openNegativeRows vars t
       (,[]) <$> discard t
   | otherwise = compilerCrash $ FreeVarsInTypeAnnotation s
   where
@@ -1360,6 +1503,61 @@ synthesizeWanted e
       v <- freshenVar freshType
       appendContext [Var (TypeVar.Existential blank v)]
       pure (existential' l blank v, [])
+  | Term.Record' fields <- e = scope (InRecordLiteral (ABT.annotation e)) $ do
+      -- Record literals have an exact field set.
+      let fb = Type.NoExtraFields
+      (fieldTypes, wantedSets) <-
+        fields
+          & Map.traverseWithKey
+            ( \fieldName v -> do
+                scope (InRecordField (ABT.annotation v) fieldName) $ do
+                  (t, w) <- synthesize v
+                  -- A field's inferred type is a monotype: a polymorphic
+                  -- field type comes only from a signature, by checking
+                  -- (the record case of 'checkWanted'). Some terms
+                  -- synthesize to a type with a leading forall (an empty
+                  -- list literal, a constructor, an annotation), which
+                  -- would otherwise become a polymorphic field.
+                  t <- ungeneralize t
+                  pure (t, [w])
+            )
+          <&> Align.unzip
+      -- Unify ability wants for the whole record
+      wanteds <- foldM coalesceWanted [] (fold wantedSets)
+      pure (Type.record l fb fieldTypes, wanteds)
+  | Term.RecordSetBlock' _ _ _ <- e =
+      -- A record-set block is sugar for a match over a chain of `RecordSet`s; it
+      -- has no typing rules of its own.
+      synthesize (Term.expandRecordSetBlock e)
+  | Term.RecordSet' fieldName record newValue <- e = scope (InRecordLiteral (ABT.annotation e)) $ do
+      -- These are created before the record is synthesized on purpose: the
+      -- record's type may still be an unbound variable, whose solution is
+      -- written in place in the context, and a solution can only mention
+      -- variables bound before it.
+      fieldV <- extendExistential Var.inferRecordFieldType
+      rowV <- extendExistential Var.inferRecordRowType
+      -- The record must already have the field; an update changes only that
+      -- field's type, so a missing field is an error rather than an extension.
+      (recordType, wRecord) <- synthesize record
+      let wanted =
+            Type.record
+              l
+              (Type.HasExtraFields (existentialp l rowV))
+              (Map.singleton fieldName (existentialp l fieldV))
+      subtype recordType wanted
+      -- Solving the constraint above fills the row in with the record's other
+      -- fields, so the result is the same record with one field replaced.
+      rowType <- applyM (existentialp l rowV)
+      -- a monotype, as for a record literal's fields
+      (newFieldType, wValue) <- synthesize newValue
+      newFieldType <- ungeneralize newFieldType
+      let result =
+            Type.normalize $
+              Type.record
+                l
+                (Type.HasExtraFields rowType)
+                (Map.singleton fieldName newFieldType)
+      (result,) <$> coalesceWanted wValue wRecord
   | Term.List' v <- e = do
       ft <- vectorConstructorOfArity l (Foldable.length v)
       case Foldable.toList v of
@@ -1498,7 +1696,7 @@ synthesizeBinding top binding = do
                 k s (Solved b _ (Type.getPolytype -> sa))
                   | retain b = Set.union vs s
                   where
-                    vs = freeExistentials (apply ctx sa)
+                    vs = freeExistentials (Ctx.applySegment ctx sa)
                 k s _ = s
 
                 freeExistentials =
@@ -1511,11 +1709,11 @@ synthesizeBinding top binding = do
                   | v `Set.member` keep =
                       Left . Var $ TypeVar.Existential B.Retain v
                 p e = Right e
-                (repush, discard) = Ctx.partition p ctx
+                (repush, discard) = partitionEithers (map p ctx)
             extendsContext repush
             markRetained keep
             vars <- getVariances
-            let tf = generalizeExistentials discard vars (apply ctx tb)
+            let tf = generalizeExistentials discard vars (Ctx.applySegment ctx tb)
             pure ((tf, []), substituteSolved ctx)
 
 getDataConstructorsAtType :: forall v loc. (Ord loc, Var v) => Type v loc -> M v loc (EnumeratedConstructors (TypeVar v loc) v loc)
@@ -1645,6 +1843,9 @@ instance (Ord loc, Var v) => Pmc (TypeVar v loc) v loc (StateT (PmcState (TypeVa
       BooleanType -> pure []
       OtherType -> pure []
       SequenceType {} -> pure []
+      -- Records have no `ConstructorReference`, so this is never reached for
+      -- them; `withConstructors` gets the field types from `RecordType`.
+      RecordType {} -> pure []
     where
       extractArgs (Type.Arrows' xs) = init xs
       extractArgs _ = []
@@ -1748,7 +1949,6 @@ getEffect ref = do
     Type.Effect'' [et] _ -> pure et
     t@(Type.Effect'' _ _) ->
       compilerCrash $ EffectConstructorHadMultipleEffects t
-    _ -> compilerCrash PatternMatchFailure
 
 requestType ::
   (Var v) => (Ord loc) => [Pattern loc] -> M v loc (Maybe [Type v loc])
@@ -1782,7 +1982,7 @@ checkCase scrutineeType outputType (Term.MatchCase pat guard rhs) = do
     -- unreachable (its index equalities are contradictory). Per the DK
     -- indexed-types paper (`⊥`) it is vacuously well-typed, so we don't check the
     -- guard or body and it demands no abilities.
-    dead <- inconsistent . info <$> getContext
+    dead <- Ctx.inconsistent <$> getContext
     if dead
       then pure []
       else do
@@ -1805,6 +2005,20 @@ checkCase scrutineeType outputType (Term.MatchCase pat guard rhs) = do
 -- The output (assuming no type errors) is [(x,x'), (y,y'), (z,z')]
 -- where x', y', z' are freshened versions of x, y, z. These will be substituted
 -- into `blah x y z` to produce `blah x' y' z'` before typechecking it.
+
+-- | Whether a type could still turn out to be a record: either it already is
+-- one, or it isn't yet determined. Used to decide whether a record pattern is
+-- definitely being matched against something that isn't a record, which
+-- deserves a better error than a generic type mismatch.
+couldBeRecord :: (Var v) => Type v loc -> Bool
+couldBeRecord = \case
+  Type.Record' {} -> True
+  Type.Var' _ -> True
+  Type.Forall' _ -> True
+  Type.Ann' t _ -> couldBeRecord t
+  Type.Effect1' _ t -> couldBeRecord t
+  _ -> False
+
 checkPattern ::
   (Var v, Ord loc) =>
   Type v loc ->
@@ -1813,6 +2027,78 @@ checkPattern ::
 checkPattern tx ty | (debugEnabled || debugPatternsEnabled) && traceShow ("checkPattern" :: String, tx, ty) False = undefined
 checkPattern scrutineeType p =
   case p of
+    Pattern.RecordLiteral recordLoc fieldPatterns -> do
+      -- The scrutinee may already be solved to a concrete type by an
+      -- enclosing pattern or an annotation, so look through solutions before
+      -- inspecting it.
+      scrutineeType <- lift $ Type.stripIntroOuters <$> applyM scrutineeType
+      -- Create unification variables for each field in the pattern
+      inferredFieldTypes <- lift $ for fieldPatterns \pat -> do
+        fieldTypeV <- freshenVar Var.inferOther
+        let vt = existentialp (Pattern.loc pat) fieldTypeV
+        appendContext [existential fieldTypeV]
+        pure vt
+      -- The scrutinee's type may be a record whose row is still an unsolved
+      -- variable. Such a record can *grow* to include a field the pattern needs
+      -- but doesn't have yet, which is how `r -> (r@a, r@b)` learns that the
+      -- argument has both `a` and `b`: the first projection learns about `a` and
+      -- leaves the row a variable, and the second adds `b` to that row.
+      --
+      -- The scrutinee type was applied to the context above, so this only fires
+      -- for fields that really aren't there yet: a field already present would
+      -- mean the row variable is already solved, and re-solving it would be both
+      -- pointless and a way to loop.
+      case scrutineeType of
+        Type.Record' (Type.HasExtraFields (Type.Var' (TypeVar.Existential b v))) typeFields
+          -- A signature-introduced row stands for fields the body may not
+          -- depend on, so the pattern can't grow it; it falls through to the
+          -- missing-field error below.
+          | not (isOpenedRow v) -> do
+              let missing = Map.difference inferredFieldTypes typeFields
+              unless (Map.null missing) $ do
+                rowV <- lift $ extendExistential Var.inferRecordRowType
+                let grown =
+                      Type.record
+                        recordLoc
+                        (Type.HasExtraFields (existentialp recordLoc rowV))
+                        missing
+                lift $ instantiateL b v (Type.normalize grown)
+        _ -> pure ()
+      -- The growth above may have changed the scrutinee's type, so re-apply
+      -- before inspecting it. If we already know what we're matching, we can
+      -- produce a much better error than the `subtype` check below would.
+      scrutineeType <- lift $ Type.stripIntroOuters <$> applyM scrutineeType
+      case scrutineeType of
+        Type.Record' _fb typeFields ->
+          -- Matching a field the record doesn't have. A row that could grow was
+          -- grown above, so getting here means it genuinely can't: the record is
+          -- closed, or its row is rigid (a `forall` row or a signature-opened
+          -- row; see `isOpenedRow`).
+          for_ (Map.toList (Map.difference fieldPatterns typeFields)) \(fieldName, fieldPat) ->
+            lift . failWith $ PatternMatchedMissingField fieldName fieldPat scrutineeType
+        _
+          | couldBeRecord scrutineeType -> pure ()
+          | otherwise -> lift . failWith $ RecordPatternMatchOnNonRecordType p scrutineeType
+      -- Record patterns allow extra unmatched fields, and the scrutinee's type
+      -- may not be known yet, so give the pattern a named row variable: that way
+      -- instantiating an unknown scrutinee solves it to `{ field: v | row }` with
+      -- `row` still solvable, rather than sealing it with `...`.
+      rowV <- lift $ freshenVar Var.inferRecordFieldType
+      lift $ appendContext [existential rowV]
+      let fb = Type.HasExtraFields (existentialp recordLoc rowV)
+      -- Build the type of the pattern, filled with those unification variables
+      let patternRecordType = Type.record recordLoc fb inferredFieldTypes
+      lift $ subtype scrutineeType patternRecordType
+      -- Solving the subtype constraint above may have solved some of the field
+      -- variables; the recursive calls need the solutions, since `subtype`
+      -- doesn't apply the context to its arguments itself.
+      inferredFieldTypes <- lift $ traverse applyM inferredFieldTypes
+      -- Check each field pattern against the variable for that field. The two
+      -- maps have the same key set by construction, so this is a zip.
+      vs <-
+        Map.intersectionWith (,) inferredFieldTypes fieldPatterns
+          & traverse (\(fieldTyp, fieldPat) -> checkPattern fieldTyp fieldPat)
+      pure $ fold vs
     Pattern.Unbound _ -> pure []
     Pattern.Var loc -> do
       v <- getAdvance p
@@ -2221,12 +2507,6 @@ hasUnsolvedExistentials t = any isExistential (Set.toList (Type.freeVars t))
 applyM :: (Var v, Ord loc) => Type v loc -> M v loc (Type v loc)
 applyM t = (`apply` t) <$> getContext
 
-lookupAnn :: (Ord v) => Context v loc -> v -> Maybe (Type v loc)
-lookupAnn ctx v = snd <$> Map.lookup v (termVarAnnotations . info $ ctx)
-
-lookupSolved :: (Ord v) => Context v loc -> v -> Maybe (Monotype v loc)
-lookupSolved ctx v = Map.lookup v (solvedExistentials . info $ ctx)
-
 resetContextAfter :: a -> M v loc a -> M v loc a
 resetContextAfter x a = do
   ctx <- getContext
@@ -2259,7 +2539,8 @@ annotateLetRecBindings isTop letrec =
         resetContextAfter Nothing $
           Just <$> annotateLetRecBindings' letrec False
       -- convert from typechecker TypeVar back to regular `v` vars
-      let unTypeVar (v, t) = (v, generalizeAndUnTypeVar t)
+      vars <- getVariances
+      let unTypeVar (v, t) = (v, generalizeAndUnTypeVar (closeNegativeRows vars t))
       case withoutAnnotations of
         Just (_, vts') -> do
           r <- and <$> zipWithM isRedundant (fmap snd vts) (fmap snd vts')
@@ -2398,10 +2679,16 @@ annotateLetRecBindings' letrec useAnn = do
       -- If a term has an annotation add any missing ability
       -- annotations. We indicate whether the type is completely
       -- closed, because such types can be separated out of the
-      -- binding cycle.
+      -- binding cycle. Opening closed records in negative positions to
+      -- named rows here -- before `indicate` classifies the binding --
+      -- introduces the row existentials the body may solve, and the
+      -- unsolved remainder is generalized over by
+      -- `generalizeExistentials` below.
       | useAnn,
         Term.Ann' e t <- binding = do
           t <- addAbilities (countLambdas e) =<< applyM t
+          vars <- getVariances
+          t <- openNegativeRows vars t
           pure $ indicate t (Term.ann (loc binding) e t, t, v, vloc)
       -- If the term is a lambda, we immediately make a refined type
       -- for better inference.
@@ -2514,6 +2801,7 @@ ungeneralize' t = pure ([], t)
 -- de-generalized, and replaces simple freshening of the
 -- polymorphic variable.
 tweakEffects ::
+  forall v loc.
   (Var v) =>
   (Ord loc) =>
   TypeVar v loc ->
@@ -2537,6 +2825,10 @@ tweakEffects v0 t0
       appendContext (existential <$> vs)
       pure (vs, ABT.substInheritAnnotation v0 (typ vs) ty)
 
+    rewrite ::
+      Maybe Bool ->
+      ABT.Term Type.F (TypeVar v loc) a ->
+      MT v loc (Result v loc) ([v], Type.Type (TypeVar v loc) a)
     rewrite p ty
       | Type.ForallNamed' v t <- ty,
         v0 /= v =
@@ -2561,6 +2853,14 @@ tweakEffects v0 t0
           (vfs, f) <- rewrite p f
           (vxs, x) <- rewrite Nothing x
           pure (vfs ++ vxs, Type.app (loc ty) f x)
+      | Type.Record' fb fields <- ty = do
+          (vs, fields') <- getCompose $ for fields (Compose . rewrite p)
+          (vfb, fb') <- case fb of
+            Type.HasExtraFields row -> do
+              (v, row') <- rewrite p row
+              pure (v, Type.HasExtraFields row')
+            _ -> pure ([], fb)
+          pure (vfb ++ vs, Type.record (loc ty) fb' fields')
       | otherwise = pure ([], ty)
       where
         a = loc ty
@@ -2589,6 +2889,7 @@ isVariant u = walk True
       walk var i && walk var o && all (walk var) es
     walk var (Type.App' f x) = walk var f && walk False x
     walk var (Type.Var' v) = u /= v || var
+    walk var (Type.Record' fb fields) = all (walk var) fb && all (walk var) fields
     walk _ _ = True
 
 skolemize ::
@@ -2622,7 +2923,9 @@ forcedData (Type.Arrow' _ o) = forcedData o
 forcedData ty = Type.freeVars ty
 
 -- | Apply the context to the input type, then convert any unsolved existentials
--- to universals.
+-- to universals. Open rows are kept as @forall@-bound variables in the stored
+-- type (call sites instantiate them afresh); see `closeNegativeRows` for the
+-- display-side cleanup.
 generalizeExistentials ::
   (Var v, Ord loc) =>
   CtxSegment v loc ->
@@ -2631,9 +2934,9 @@ generalizeExistentials ::
   Type v loc
 generalizeExistentials ctx vars ty0 = generalizeP pred ctx ty
   where
-    gens = unsolvedExistentials $ info ctx
+    gens = Ctx.unsolvedExistentials ctx
 
-    ty = discardCovariant vars gens $ apply ctx ty0
+    ty = discardCovariant vars gens $ Ctx.applySegment ctx ty0
     fvs = Type.freeVars ty
 
     pred e
@@ -2649,9 +2952,9 @@ generalizeP ::
   CtxSegment v loc ->
   Type v loc ->
   Type v loc
-generalizeP p ctx0 ty = foldr gen (apply ctx0 ty) ctx
+generalizeP p ctx0 ty = foldr gen (Ctx.applySegment ctx0 ty) ctx
   where
-    ctx = Ctx.mapMaybe p ctx0
+    ctx = mapMaybe p ctx0
 
     gen (tv, v) t
       | tv `ABT.isFreeIn` t =
@@ -2696,6 +2999,8 @@ checkScoped e (Type.Forall' body) = do
   pure (generalizeP variableP pop ty, want)
 checkScoped e t = do
   t <- addAbilities (countLambdas e) t
+  vars <- getVariances
+  t <- openNegativeRows vars t
   (t,) <$> check e t
 
 checkScopedWith ::
@@ -2824,9 +3129,9 @@ substAndDefaultWanted ::
   CtxSegment v loc ->
   M v loc (Wanted v loc)
 substAndDefaultWanted want ctx
-  | want <- (fmap . fmap) (Ctx.apply ctx) want,
+  | want <- (fmap . fmap) (Ctx.applySegment ctx) want,
     want <- filter q want,
-    repush <- Ctx.filter keep ctx =
+    repush <- filter keep ctx =
       extendsContext repush *> coalesceWanted want []
   where
     isExistential TypeVar.Existential {} = True
@@ -2840,7 +3145,7 @@ substAndDefaultWanted want ctx
     keep (Var v) = v `Set.member` keeps
     keep _ = False
 
-    outScope = boundExistentialVars $ info ctx
+    outScope = Ctx.existentialVars ctx
 
     q (_, Type.Var' u) = TypeVar.underlying u `Set.notMember` outScope
     q _ = True
@@ -2888,6 +3193,10 @@ discardCovariant vars gens ty =
       | Just vs <- checkVarianceWith vars f,
         length vs == length xs =
           keepVarsT pos f <> foldMap (keepVarsV pos) (zip vs xs)
+    -- Records place no field in a negative position, so every field is
+    -- treated the same way as the covariant part of an application.
+    keepVarsT pos (Type.Record' fb fields) =
+      foldMap (keepVarsT pos) fields <> foldMap (keepVarsT pos) fb
     keepVarsT _ t = foldMap exi $ Type.freeVars t
 
     exi (TypeVar.Existential _ v) = Set.singleton v
@@ -2996,6 +3305,10 @@ relax' vars nonArrow fv = rebuild True
             Just (Pos : _) -> rebuild False x
             _ -> pure x
           pure $ Type.app loc f x
+      | Type.Record' fb fields <- t = do
+          fields <- traverse (rebuild False) fields
+          fb <- traverse (rebuild False) fb
+          pure $ Type.record loc fb fields
       | top, nonArrow = ftv loc <&> \tv -> Type.effect loc [tv] t
       | otherwise = pure t
       where
@@ -3022,7 +3335,7 @@ checkWantedScoped exact want m ty =
 -- updated set.
 --
 -- The Maybe argument determines whether an exact ability match is
--- required for function maches. This is to check for suspicious
+-- required for function matches. This is to check for suspicious
 -- ability handler situations like:
 --
 --   foo : '{X, Y} r -> r
@@ -3135,6 +3448,27 @@ checkWanted exact want (Term.List' es) lty
       Foldable.foldlM f want es
   where
     bexact = isJust exact
+-- A record literal checked against a record type with exactly its fields,
+-- some of them polymorphic (a signature made them so, as a constructor's
+-- does for `type Monad f = Monad { pure : forall a . a -> f a, ... }`):
+-- each field is checked against its field type. Synthesizing instead gives
+-- each field a monotype, which is no subtype of a polymorphic one. Any
+-- other expected type falls through to synthesizing, whose record case
+-- coalesces every field's wanted abilities, and which keeps the errors a
+-- mismatch reports about the whole record (a list's elements of different
+-- record types, say).
+checkWanted exact want e@(Term.Record' fields) (Type.Record' Type.NoExtraFields fieldTypes)
+  | Map.keysSet fields == Map.keysSet fieldTypes,
+    any isForall fieldTypes =
+      scope (InRecordLiteral (ABT.annotation e)) $
+        Foldable.foldlM field want (Map.toList (Map.intersectionWith (,) fields fieldTypes))
+  where
+    field want (fieldName, (v, t)) =
+      scope (InRecordField (ABT.annotation v) fieldName) $
+        checkWantedScoped (isJust exact) want v =<< applyM t
+    isForall = \case
+      Type.Forall' _ -> True
+      _ -> False
 checkWanted _ want e t = do
   (u, wnew) <- synthesize e
   ctx <- getContext
@@ -3200,7 +3534,8 @@ check m0 t0 = scope (InCheck m0 t0) $ do
           checkWanted Nothing [] m (Type.stripIntroOuters t0)
 
 -- | `subtype ctx t1 t2` returns successfully if `t1` is a subtype of `t2`.
--- This may have the effect of altering the context.
+-- This may have the effect of altering the context, since unsolved existentials
+-- will be instantiated as needed.
 subtype :: forall v loc. (Var v, Ord loc) => Type v loc -> Type v loc -> M v loc ()
 subtype tx ty | debugTypes "subtype" tx ty = undefined
 subtype tx ty = scope (InSubtype tx ty) $ do
@@ -3257,20 +3592,90 @@ subtype tx ty = scope (InSubtype tx ty) $ do
       subtype es (Type.effects (loc es) [])
       subtype a a2
     go ctx (Type.Var' (TypeVar.Existential b v)) t -- `InstantiateL`
-      | Set.member v (existentials ctx)
+      | isExistentialIn ctx v
           && notMember v (Type.freeVars t) = do
           instantiateL b v t
     go ctx t (Type.Var' (TypeVar.Existential b v)) -- `InstantiateR`
-      | Set.member v (existentials ctx)
+      | isExistentialIn ctx v
           && notMember v (Type.freeVars t) = do
           vars <- getVariances
           t <- relax' vars False (extendExistential Var.inferAbility) t
           instantiateR t b v
+    go _ r1 r2
+      | Type.Record' _ _ <- r1,
+        Type.Record' _ _ <- r2 = do
+          -- Look through solved row variables and flatten nested rows before
+          -- comparing, mirroring `checkPattern`: an already-solved (or itself a
+          -- record) row must be compared by its fields, not re-solved or skipped.
+          ctx <- getContext
+          goRecord ctx (Type.normalize (apply ctx r1)) (Type.normalize (apply ctx r2))
     go _ (Type.Effects' es1) (Type.Effects' es2) =
       void $ subAbilities ((,) Nothing <$> es1) es2
     go _ t t2@(Type.Effects' _) | expand t = subtype (Type.effects (loc t) [t]) t2
     go _ t@(Type.Effects' _) t2 | expand t2 = subtype t (Type.effects (loc t2) [t2])
     go ctx _ _ = failWith $ TypeMismatch ctx
+
+    goRecord :: Context v loc -> Type v loc -> Type v loc -> M v loc ()
+    goRecord ctx r1@(Type.Record' fb1 fields1) r2@(Type.Record' fb2 fields2)
+      -- A field r2 requires that r1 doesn't have is normally a hard error, but
+      -- when r1 is an open record whose row is still an unsolved variable, r1 can
+      -- grow to include it: the row variable stands for fields we don't know
+      -- about yet, and solving it is the same growth `checkPattern` does when a
+      -- record pattern needs a field the scrutinee doesn't have yet.
+      --
+      -- Without this, a *second* update of the same record is rejected once the
+      -- first one has sealed its field set: `{f1: t | r} <: {f2: u | r'}`
+      -- grows `r` to `{f2: u | r1}`. The retry below sees a record whose fields
+      -- include everything r2 asks for, so it terminates.
+      | not (Map.null missing),
+        Type.HasExtraFields (Type.Var' (TypeVar.Existential b v)) <- fb1,
+        isExistentialIn ctx v,
+        -- An opened row can't gain fields the opened row didn't
+        -- mention; it falls through to the missing-field error below.
+        not (isOpenedRow v) = do
+          rowV <- extendExistential Var.inferRecordRowType
+          let loc1 = loc r1
+              grown =
+                Type.record
+                  loc1
+                  (Type.HasExtraFields (existentialp loc1 rowV))
+                  missing
+          instantiateL b v (Type.normalize grown)
+          ctx' <- getContext
+          go ctx' r1 r2
+      | otherwise = do
+          leftover <-
+            Align.align fields1 fields2
+              & Map.traverseWithKey
+                ( \fieldName -> \case
+                    -- An extra field is only a problem when r2 is closed; when it
+                    -- is open the field flows into the row comparison below.
+                    This t1 -> case fb2 of
+                      Type.NoExtraFields -> failWith $ UnexpectedRecordField fieldName t1 r2 r1
+                      Type.HasExtraFields _ -> pure (Just t1)
+                    -- A missing field is always an error (the growth case above
+                    -- already handled a row that could grow).
+                    That t2 -> failWith $ MissingRecordField fieldName t2 r1 r2
+                    These t1 t2 -> subtype t1 t2 $> Nothing
+                )
+              <&> Map.mapMaybe id
+          -- The rows subtype: the leftover fields plus r1's row must be a subtype
+          -- of r2's row (a closed record stands for an empty row), so
+          -- `{x | rest} <: {x | other}` becomes `rest <: other` and
+          -- `{x | rest} <: {x}` becomes `rest <: {}`.
+          let lhsRow = case (fb1, Map.null leftover) of
+                (Type.HasExtraFields rest, True) -> rest
+                (Type.NoExtraFields, True) -> Type.record (loc r1) Type.NoExtraFields Map.empty
+                (fb, False) -> Type.record (loc r1) fb leftover
+              rhsRow = case fb2 of
+                Type.HasExtraFields other -> other
+                Type.NoExtraFields -> Type.record (loc r1) Type.NoExtraFields Map.empty
+          when (not (isEmpty lhsRow && isEmpty rhsRow)) $ subtype lhsRow rhsRow
+      where
+        missing = Map.difference fields2 fields1
+        isEmpty (Type.Record' Type.NoExtraFields fields) = Map.null fields
+        isEmpty _ = False
+    goRecord ctx _ _ = failWith $ TypeMismatch ctx
 
     expand :: Type v loc -> Bool
     expand t = case t of
@@ -3348,6 +3753,25 @@ equate0 t (Type.Var' (TypeVar.Existential b v))
       instantiateL b v t
 equate0 (Type.Effects' es1) (Type.Effects' es2) =
   equateAbilities es1 es2
+equate0 r1@(Type.Record' fb1 fields1) r2@(Type.Record' fb2 fields2) =
+  do
+    -- Equality is invariant, so unlike `subtype` an open record is not
+    -- interchangeable with a closed one even when the fields line up.
+    ctx <- getContext
+    case (fb1, fb2) of
+      (Type.NoExtraFields, Type.NoExtraFields) -> pure ()
+      (Type.HasExtraFields row1, Type.HasExtraFields row2) -> equate row1 row2
+      _ -> failWith $ TypeMismatch ctx
+    Align.align fields1 fields2
+      & Map.traverseWithKey
+        ( \fieldName -> \case
+            -- r1 has a field r2 doesn't, so r1 carries the extra one.
+            This fieldType -> failWith $ UnexpectedRecordField fieldName fieldType r2 r1
+            -- r1 lacks a field r2 has.
+            That fieldType -> failWith $ MissingRecordField fieldName fieldType r1 r2
+            These t1 t2 -> equate t1 t2
+        )
+      & void
 equate0 y1 y2 = do
   subtype y1 y2
   y1 <- applyM y1
@@ -3355,6 +3779,20 @@ equate0 y1 y2 = do
   -- performing the subtype check in both directions means
   -- the types must be equal
   subtype y2 y1
+
+-- | Give an instantiated record its own row variable, mirroring how each field
+-- gets a fresh existential. Returns the fresh existential together with the row
+-- type it stands for, and the behavior to use in the instantiated record.
+freshenRow ::
+  (Var v, Ord loc) =>
+  loc ->
+  Type.RecordTail (Type v loc) ->
+  M v loc (Maybe (v, Type v loc), Type.RecordTail (Type v loc))
+freshenRow l fb = case fb of
+  Type.HasExtraFields row@(Type.Var' _) -> do
+    rv <- freshenVar (nameFrom Var.inferRecordFieldType row)
+    pure (Just (rv, row), Type.HasExtraFields (existentialp l rv))
+  _ -> pure (Nothing, fb)
 
 -- | Instantiate the given existential such that it is
 -- a subtype of the given type, updating the context
@@ -3413,6 +3851,33 @@ instantiateL blank v (Type.stripIntroOuters -> t) =
           [existential y', existential x', s]
         applyM x >>= instantiateL B.Blank x'
         applyM y >>= instantiateL B.Blank y'
+      Type.Record' fb fields -> do
+        -- For now, treat record instantiation similarly to a Constructor Application,
+        -- we require that record types match exactly, no record field subsets are allowed yet.
+        -- First generate a new var and existential for each field's type
+        (fieldVars, fieldExistentials) <-
+          for
+            fields
+            ( \tp -> do
+                v' <- freshenVar (nameFrom Var.inferRecordFieldType tp)
+                pure $ (v', existentialp (loc tp) v')
+            )
+            <&> Align.unzip
+        let recordLoc = ABT.annotation t
+        (mRow, fb') <- freshenRow (loc t) fb
+        -- We can assert that the result type is equal to the record filled with the existentials
+        let solved = Solved blank v (Type.Monotype (Type.record recordLoc fb' fieldExistentials))
+        -- Now, update the context, replacing the existential of the current var to
+        -- include the new field existentials and the solved type, which depends on them.
+        replaceContext
+          (existential v)
+          ((existential <$> Map.elems fieldVars) <> foldMap (\(rv, _) -> [existential rv]) mRow <> [solved])
+        -- Finally, instantiate each field type to the corresponding existential
+        -- Any missing fields are simply not instantiated
+        for_ (Align.zip fields fieldVars) \(fieldTyp, fieldVar) ->
+          applyM fieldTyp >>= instantiateL B.Blank fieldVar
+        for_ mRow \(rv, rowTyp) ->
+          applyM rowTyp >>= instantiateL B.Blank rv
       Type.Effect1' es vt -> do
         es' <- freshenVar Var.inferAbility
         vt' <- freshenVar Var.inferOther
@@ -3526,6 +3991,37 @@ instantiateR (Type.stripIntroOuters -> t) blank v =
         replaceContext (existential v) [existential y', existential x', s]
         applyM x >>= \x -> instantiateR x B.Blank x'
         applyM y >>= \y -> instantiateR y B.Blank y'
+      Type.Record' fb fields -> do
+        -- For now, treat record instantiation similarly to a Constructor Application
+        --
+        -- { name : n } <: v' will
+        -- 1. create result', n', add these to the context
+        -- 2. add result' = { name : n' } to the context
+        -- 3. recurse to refine the type of n'
+        (fieldVars, fieldExistentials) <-
+          for
+            fields
+            ( \tp -> do
+                v' <- freshenVar (nameFrom Var.inferRecordFieldType tp)
+                pure $ (v', existentialp (loc tp) v')
+            )
+            <&> Align.unzip
+        let recordLoc = ABT.annotation t
+        (mRow, fb') <- freshenRow (loc t) fb
+        -- We can assert that the result type is equal to the record filled with the existentials
+        let solved = Solved blank v (Type.Monotype (Type.record recordLoc fb' fieldExistentials))
+        -- Now, update the context, replacing the existential of the current var to
+        -- include the new field existentials and the solved type, which depends on them.
+        replaceContext
+          (existential v)
+          ((existential <$> Map.elems fieldVars) <> foldMap (\(rv, _) -> [existential rv]) mRow <> [solved])
+        -- Finally, instantiate each field type to the corresponding existential.
+        -- Note this is the R direction, matching the surrounding function; the
+        -- two agree for monotype fields but not for arrow- or forall-typed ones.
+        for_ (Align.zip fields fieldVars) \(fieldTyp, fieldVar) ->
+          applyM fieldTyp >>= \fieldTyp -> instantiateR fieldTyp B.Blank fieldVar
+        for_ mRow \(rv, rowTyp) ->
+          applyM rowTyp >>= \rowTyp -> instantiateR rowTyp B.Blank rv
       Type.Effect1' es vt -> do
         es' <- freshenVar (nameFrom Var.inferAbility es)
         vt' <- freshenVar (nameFrom Var.inferTypeConstructorArg vt)
@@ -3574,11 +4070,11 @@ solve ctx v t = case lookupSolved ctx v of
       else failWith $ TypeMismatch ctx
     where
       same t1 t2 = apply ctx (Type.getPolytype t1) == apply ctx (Type.getPolytype t2)
-  Nothing -> case Ctx.split v ctx of
-    Just (ctxL, Existential blank v, ctxR) ->
-      if wellformedType ctxL (Type.getPolytype t)
-        then Just <$> extendsAround ctxL (Solved blank v t) ctxR
-        else pure Nothing
+  Nothing -> case (Ctx.lookupElement v ctx, Ctx.scopeOf v ctx) of
+    (Just (Existential blank _), Just sc)
+      | wellformedTypeIn sc ctx (Type.getPolytype t) ->
+          either (compilerCrash . explainRejected) (pure . Just) (Ctx.replace v [Solved blank v t] ctx)
+      | otherwise -> pure Nothing
     _ -> compilerCrash $ UnknownExistentialVariable v ctx
 
 expandAbilities ::

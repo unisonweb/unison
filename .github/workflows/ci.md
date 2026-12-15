@@ -1,9 +1,4 @@
-The new CI workflow builds `ucm`, generates racket source, and generates `unison-runtime` (aka `ucr`), saving them all as build artifacts.
-
-At a high level, the CI process is:
-1. On all platforms, build `unisonweb/unison` Haskell program and run tests; save the resulting binaries as build artifacts
-2. On Ubuntu, generate and save the Racket sources as a build artifact
-3. On all platforms, build the `unison-runtime` Racket program save the resulting binaries as build artifacts.
+The CI workflow builds `ucm` on all platforms, runs the tests, and saves the binaries as build artifacts.
 
 ### `env` vars at the top of `CI.yaml`:
 
@@ -26,6 +21,8 @@ Caches build outputs for unison packages themselves.
 - The **cache key** includes the os, the stackage resolver, `stack.yaml`, and any `package.yaml`.
 
 This currently will re-save on success or failure, but only on a cache miss (source changed).If we find we want to re-save even on a cache key miss (e.g. due to `stack` weirdness), we can change the condition.
+
+Both caches can only be restored by runs on the branch that saved them or on `trunk`. The merge queue runs on throwaway `gh-readonly-queue/*` branches, so [warm-caches.yaml](./warm-caches.yaml) builds the dependencies and packages on every platform after each push to `trunk` and saves these caches under `trunk`, where every pull request and merge-queue build can restore them. Without it every merge-queue build started cold (20 to 48 minutes of dependency builds).
 
 #### `ucm_local_bin`
 A built `ucm` is cached in `ucm_local_bin` after a successful build and Haskell tests pass.

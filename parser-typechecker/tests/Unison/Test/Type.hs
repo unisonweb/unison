@@ -64,6 +64,8 @@ implicitArrows =
       qualified = implicitArrow () av (arrow () bv cv)
       mixed = arrow () av (implicitArrow () bv cv)
       concrete = implicitArrow () (nat ()) (arrow () (text ()) (nat ())) :: Type Symbol ()
+      recordType = record () NoExtraFields (Map.fromList [("dictionary", concrete), ("value", nat ())])
+      storedRecord = Convert.type1to2' localReference recordType :: Format.Type
       printType = TypePrinter.prettyStr 80 PPE.empty
       hash = Hashing.typeToReference
       stored = Convert.type1to2' localReference concrete :: Format.Type
@@ -110,6 +112,11 @@ implicitArrows =
           scope "well-kinded" $ expect (isRight (checkKind concrete)),
           scope "higher-kinded-premise" $ expect (isLeft (checkKind (implicitArrow () (ref () listRef) (nat ()) :: Type Symbol ()))),
           scope "binary-roundtrip" $ expectEqual (snd <$> runGetS Serialization.getTermAndType (encode stored)) (Right stored),
+          scope "record-with-implicit-roundtrip" $
+            expectEqual (snd <$> runGetS Serialization.getTermAndType (encode storedRecord)) (Right storedRecord),
+          scope "record-and-implicit-distinct" $ do
+            expect (hash recordType /= hash concrete)
+            expect (encode storedRecord /= encode stored),
           scope "legacy-encoding" $ expectEqual (encode legacy) legacyBytes,
           scope "legacy-decoding" $ expectEqual (snd <$> runGetS Serialization.getTermAndType legacyBytes) (Right legacy)
         ]
