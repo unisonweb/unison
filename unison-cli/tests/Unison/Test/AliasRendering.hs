@@ -52,15 +52,17 @@ test = scope "alias-rendering.persisted" do
   result <- io $ Temp.withSystemTempDirectory "alias-rendering" \dir ->
     Init.withCreatedCodebase SC.init "alias-rendering" dir SC.DoLock \codebase -> do
       Codebase.runTransaction codebase $ traverse_ (uncurry (Codebase.putTypeAlias codebase)) entries
-      (header, dependencies) <- Codebase.runTransaction codebase do
+      (header, dependencies, components) <- Codebase.runTransaction codebase do
         header <- Backend.typeDeclHeader codebase (PPED.suffixifiedPPE pped) countRef
-        definitions <- Backend.definitionsByName codebase search Backend.DontIncludeCycles Names.ExactName (Set.singleton (HQ.NameOnly outerName))
-        pure (header, Backend.definitionResultsDependencies definitions)
+        definitions <- Backend.definitionsByName codebase search Backend.IncludeCycles Names.ExactName (Set.singleton (HQ.NameOnly outerName))
+        components <- traverse Codebase.componentReferencesForReference [countRef, outerRef]
+        pure (header, Backend.definitionResultsDependencies definitions, components)
       definition <- bracket (JIT.newJIT =<< JIT.readConfig) JIT.jitShutdown \jit ->
         Runtime.withRuntime jit True Runtime.Persistent \runtime ->
           runExceptT $ runReaderT (Backend.runBackend (Definitions.typeDefinitionByName codebase pped search 80 runtime outerName)) Backend.BackendEnv
-      pure (header, dependencies, definition)
-  (header, dependencies, definition) <- either (crash . show) pure result
+      pure (header, dependencies, definition, components)
+  (header, dependencies, definition, components) <- either (crash . show) pure result
+  expect (components == [Set.singleton countRef, Set.singleton outerRef])
   expect (rendered header == Just "type alias Count")
   expect (dependencies == Set.fromList [LD.TypeReference outerRef, LD.TypeReference countRef])
   case definition of

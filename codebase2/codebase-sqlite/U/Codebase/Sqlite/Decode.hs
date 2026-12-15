@@ -48,6 +48,7 @@ import U.Codebase.Reference qualified as C.Reference
 import U.Codebase.Sqlite.Branch.Format qualified as NamespaceFormat
 import U.Codebase.Sqlite.Decl.Format qualified as DeclFormat
 import U.Codebase.Sqlite.LocalIds (LocalIds)
+import U.Codebase.Sqlite.ObjectType qualified as ObjectType
 import U.Codebase.Sqlite.Patch.Format qualified as PatchFormat
 import U.Codebase.Sqlite.Serialization as Serialization
 import U.Codebase.Sqlite.Symbol (Symbol)
@@ -81,9 +82,22 @@ decodeBranchFormat :: ByteString -> Either DecodeError NamespaceFormat.BranchFor
 decodeBranchFormat =
   getFromBytesOr "getBranchFormat" Serialization.getBranchFormat
 
-decodeComponentLengthOnly :: ByteString -> Either DecodeError Word64
-decodeComponentLengthOnly =
-  getFromBytesOr "lengthFramedArray" (Get.skip 1 >> Serialization.lengthFramedArray)
+-- Aliases are acyclic singletons. Their format byte is followed by local
+-- IDs, so reading a framed array here would interpret those IDs as offsets.
+decodeComponentLengthOnly :: ObjectType.ObjectType -> ByteString -> Either DecodeError (Maybe Word64)
+decodeComponentLengthOnly = \case
+  ObjectType.TypeAliasComponent -> const (Right (Just 1))
+  ObjectType.TermComponent -> framed
+  ObjectType.DeclComponent -> framed
+  ObjectType.Namespace -> const (Right Nothing)
+  ObjectType.Patch -> const (Right Nothing)
+  where
+    framed :: ByteString -> Either DecodeError (Maybe Word64)
+    framed = getFromBytesOr "lengthFramedArray" do
+      Get.skip 1
+      len <- Serialization.lengthFramedArray
+      when (len == 0) $ fail "Empty component"
+      pure (Just len)
 
 decodeDeclElement :: Word64 -> ByteString -> Either DecodeError (LocalIds, DeclFormat.Decl Symbol)
 decodeDeclElement i =

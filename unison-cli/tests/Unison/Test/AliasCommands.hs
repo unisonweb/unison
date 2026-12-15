@@ -12,7 +12,28 @@ test :: Test ()
 test =
   scope "alias-commands" $
     tests
-      [ scope "type-directed-name-resolution" do
+      [ scope "edit-stored-aliases" do
+          output <- io $ bracket (Ucm.initCodebase Ucm.CodebaseFormat2) Ucm.deleteCodebase \c ->
+            Ucm.runTranscript
+              c
+              [i|
+              ```ucm:hide
+              scratch/main> builtins.merge
+              ```
+              ```unison:hide
+              type alias Count = Nat
+              type alias Outer = Count
+              ```
+              ```ucm
+              scratch/main> add
+              scratch/main> edit.new Count Outer
+              ```
+              ```ucm
+              scratch/main> load scratch.u
+              ```
+              |]
+          expect ("type alias Outer = Count" `isInfixOf` output),
+        scope "type-directed-name-resolution" do
           output <- io $ bracket (Ucm.initCodebase Ucm.CodebaseFormat2) Ucm.deleteCodebase \c -> do
             _ <-
               Ucm.runTranscript

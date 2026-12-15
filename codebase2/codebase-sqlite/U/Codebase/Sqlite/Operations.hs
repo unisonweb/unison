@@ -396,14 +396,8 @@ getCycleLen :: H.Hash -> Transaction (Maybe Word64)
 getCycleLen h = do
   when debug $ traceM $ "\ngetCycleLen " ++ (Text.unpack . Base32Hex.toText $ H.toBase32Hex h)
   runMaybeT do
-    -- actually want Nothing in case of non term/decl component hash
     oid <- MaybeT (Q.loadObjectIdForAnyHash h)
-    -- todo: decodeComponentLengthOnly is unintentionally a hack that relies on
-    -- the fact the two things that references can refer to (term and decl
-    -- components) have the same basic serialized structure: first a format
-    -- byte that is always 0 for now, followed by a framed array representing
-    -- the strongly-connected component. :grimace:
-    lift (Q.expectObject oid decodeComponentLengthOnly)
+    MaybeT (Q.expectObjectWithType oid decodeComponentLengthOnly)
 
 -- | Get the 'C.DeclType.DeclType' of a 'C.Reference.Id'.
 expectDeclTypeById :: C.Reference.Id -> Transaction C.Decl.DeclType
@@ -413,8 +407,9 @@ expectDeclTypeById =
 componentByObjectId :: Db.ObjectId -> Transaction [S.Reference.Id]
 componentByObjectId id = do
   when debug . traceM $ "Operations.componentByObjectId " ++ show id
-  len <- Q.expectObject id decodeComponentLengthOnly
-  pure [C.Reference.Id id i | i <- [0 .. len - 1]]
+  Q.expectObjectWithType id decodeComponentLengthOnly >>= \case
+    Nothing -> pure []
+    Just len -> pure [C.Reference.Id id i | i <- [0 .. len - 1]]
 
 -- * Codebase operations
 
