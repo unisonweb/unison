@@ -15,6 +15,9 @@ module Unison.Var
     inferPatternPureV,
     inferTypeConstructor,
     inferTypeConstructorArg,
+    inferRecordFieldType,
+    inferRecordRowType,
+    inferOpenedRowType,
     isAction,
     missingResult,
     name,
@@ -74,6 +77,9 @@ rawName typ = case typ of
   Inference PatternBindV -> "𝕧"
   Inference TypeConstructor -> "𝕗"
   Inference TypeConstructorArg -> "𝕦"
+  Inference RecordFieldType -> "𝕤" -- "s" for "struct"
+  Inference RecordRowType -> "_row"
+  Inference OpenedRowType -> "_rest"
   MissingResult -> "_"
   Blank -> "_"
   Eta -> "_eta"
@@ -81,6 +87,7 @@ rawName typ = case typ of
   AffBlank -> "_aff"
   Float -> "_float"
   Pattern -> "_pattern"
+  PatternNamed n -> n
   Irrelevant -> "_irrelevant"
   UnnamedReference ref -> Reference.idToText ref
   UnnamedWatch k guid -> fromString k <> "." <> guid
@@ -122,6 +129,9 @@ missingResult,
   inferPatternBindV,
   inferTypeConstructor,
   inferTypeConstructorArg,
+  inferRecordFieldType,
+  inferRecordRowType,
+  inferOpenedRowType,
   inferOther ::
     (Var v) => v
 missingResult = typed MissingResult
@@ -135,6 +145,9 @@ inferPatternBindE = typed (Inference PatternBindE)
 inferPatternBindV = typed (Inference PatternBindV)
 inferTypeConstructor = typed (Inference TypeConstructor)
 inferTypeConstructorArg = typed (Inference TypeConstructorArg)
+inferRecordFieldType = typed (Inference RecordFieldType)
+inferRecordRowType = typed (Inference RecordRowType)
+inferOpenedRowType = typed (Inference OpenedRowType)
 inferOther = typed (Inference Other)
 
 unnamedRef :: (Var v) => Reference.Id -> v
@@ -169,6 +182,11 @@ data Type
     Float
   | -- An unnamed variable introduced from pattern compilation
     Pattern
+  | -- | A variable introduced from pattern compilation for a part of a
+    -- pattern the user named: unique like a 'Pattern' variable (it is a
+    -- different type from the user's variable, so it never equals it), and
+    -- named like the user's, for showing intermediate code (`ir` in ucm).
+    PatternNamed Text
   | -- A variable for situations where we need to make up one that
     -- definitely won't be used.
     Irrelevant
@@ -188,6 +206,12 @@ data InferenceType
   | PatternBindV
   | TypeConstructor
   | TypeConstructorArg
+  | RecordFieldType
+  | RecordRowType
+  | -- A row introduced by opening a closed record in a negative position.
+    -- Solvable like any existential, but pattern matching and subtyping must
+    -- not grow it with unmentioned fields.
+    OpenedRowType
   | Other
   deriving (Eq, Ord, Show)
 

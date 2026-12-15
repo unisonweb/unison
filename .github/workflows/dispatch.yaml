@@ -20,13 +20,29 @@ jobs:
     if: github.event_name == 'merge_group'
     uses: ./.github/workflows/test.yaml
     with:
-      skip-attested-transcripts: true
+      # The merge queue runs transcripts on every platform with its own IO and
+      # path behavior (Linux, macOS arm64, Windows), so platform-specific
+      # transcript output is caught before release, not at it. The arm64 Linux
+      # and Intel Mac runners behave like macos-15 here.
+      transcripts-os: '["ubuntu-24.04","macos-15","windows-2025"]'
+  release-build:
+    name: release build
+    if: github.event_name == 'merge_group'
+    # Build the release artifacts exactly as pre-release and release do, so a
+    # merge can't break the dev build (or a tagged release) in a way the merge
+    # queue didn't see.
+    uses: ./.github/workflows/bundle-ucm.yaml
+    with:
+      ref: ${{ github.sha }}
   ci-result:
     if: ${{ !cancelled() }}
-    needs: [quick, full]
+    needs: [quick, full, release-build]
     runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
     steps:
       - name: check results
+        id: check
         run: |
           if [[ "${{ needs.quick.result }}" == "failure" ]]; then
             echo "::error::Quick check failed. Please fix the issues and push again."
@@ -34,6 +50,24 @@ jobs:
           elif [[ "${{ needs.full.result }}" == "failure" ]]; then
             echo "::error::Full check failed. Please fix the issues and push again."
             exit 1
+          elif [[ "${{ needs.release-build.result }}" == "failure" ]]; then
+            echo "::error::Release build failed. Please fix the issues and push again."
+            exit 1
           else
             echo "All checks passed!"
           fi
+      # A failed merge-queue run removes the pull request from the queue
+      # without telling anyone on the pull request itself; the merge-group ref
+      # (refs/heads/gh-readonly-queue/<base>/pr-<number>-<sha>) names it.
+      - name: tell the pull request when its merge-queue run failed
+        if: failure() && github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          number=$(sed -n 's|^refs/heads/gh-readonly-queue/.*/pr-\([0-9]*\)-[0-9a-f]*$|\1|p' <<< "$HEAD_REF")
+          if [[ -z "$number" ]]; then
+            echo "Could not find the pull request number in $HEAD_REF"
+            exit 0
+          fi
+          gh pr comment "$number" --repo "${{ github.repository }}" --body "🤖 The merge queue's full run failed, which removed this pull request from the queue: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
