@@ -288,6 +288,8 @@ m2hType = ABT.transform \case
   Memory.Type.Effects a1s -> Hashing.TypeEffects a1s
   Memory.Type.Forall a1 -> Hashing.TypeForall a1
   Memory.Type.IntroOuter a1 -> Hashing.TypeIntroOuter a1
+  -- Implicit arrows hash with a distinct tag from regular arrows.
+  Memory.Type.ImplicitArrow a1 a1' -> Hashing.TypeImplicitArrow a1 a1'
   Memory.Type.Record fb a1 -> Hashing.TypeRecord (m2hRecordTail fb) a1
 
 m2hRecordTail :: Memory.Type.RecordTail a -> Hashing.RecordTail a
@@ -332,6 +334,8 @@ h2mType = ABT.transform \case
   Hashing.TypeEffects a1s -> Memory.Type.Effects a1s
   Hashing.TypeForall a1 -> Memory.Type.Forall a1
   Hashing.TypeIntroOuter a1 -> Memory.Type.IntroOuter a1
+  -- Implicit arrows round-trip back to memory representation.
+  Hashing.TypeImplicitArrow a1 a1' -> Memory.Type.ImplicitArrow a1 a1'
   Hashing.TypeRecord fb a1 -> Memory.Type.Record (h2mRecordTail fb) a1
 
 h2mRecordTail :: Hashing.RecordTail a -> Memory.Type.RecordTail a
