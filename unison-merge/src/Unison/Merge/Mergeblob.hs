@@ -222,7 +222,8 @@ makeMergeblob hydrate loadDependents loadLibdepsNames loadTypeLookup blob author
                        in \name -> Identity (Map.lookup name guids),
                     names = Names.fromUnconflicted unconflictedDefns <> libdepsNames.new,
                     maybeNamespace = Nothing,
-                    localNamespacePrefixedTypesAndConstructors = mempty
+                    localNamespacePrefixedTypesAndConstructors = mempty,
+                    allowImplicitSyntax = False
                   }
            in case runIdentity (Parsers.parseFile "<merge>" (Text.unpack $ Pretty.toPlain 80 unparsedFile) parsingEnv) of
                 Left _err -> pure Nothing
