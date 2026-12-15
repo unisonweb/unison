@@ -10,7 +10,28 @@ import Unison.Util.Bytes qualified as Bytes
 test :: Test ()
 test =
   scope "lexer" . tests $
-    [ t "" [],
+    [ scope "class-layout-is-opt-in" $ do
+        let tokens enabled = map payload . toList . preParse . lexerWithClasses enabled "test"
+        expectEqual (tokens False "class = 1") (map payload (toList (preParse (lexer "test" "class = 1"))))
+        expect (simpleWordyId "class" `elem` tokens False "class = 1")
+        expect (simpleWordyId "class" `elem` tokens True "`class` = 1")
+        expect (simpleWordyId "classy" `elem` tokens True "classy = 1"),
+      scope "class-declaration-layout" $ do
+        let tokens = map payload . toList . preParse . lexerWithClasses True "test"
+            decl = "class Box a = { get : a }"
+        expectEqual (tokens decl) [Open "test", Open "class", simpleWordyId "Box", simpleWordyId "a", Reserved "=", Open "{", simpleWordyId "get", Reserved ":", simpleWordyId "a", Close, Close, Close]
+        for_ ["structural", "unique"] \modifier -> do
+          let actual = tokens (modifier <> " " <> decl)
+          expect (Open modifier `elem` actual)
+          expect (Reserved "class" `elem` actual)
+          expect (not (Open "class" `elem` actual)),
+      scope "classes-move-before-terms" $ do
+        let actual = map payload (toList (preParse (lexerWithClasses True "test" "x = 1\nclass Box = { get : Nat }")))
+        expectEqual (take 2 actual) [Open "test", Open "class"],
+      scope "class-documentation-is-named" $ do
+        let actual = map payload (toList (preParse (lexerWithClasses True "test" "{{ Box docs }}\nstructural class Box = { get : Nat }")))
+        expect (simpleWordyId "Box.doc" `elem` actual),
+      t "" [],
       t "1" [Numeric "1"],
       t "+1" [Numeric "+1"],
       t "-1" [Numeric "-1"],
