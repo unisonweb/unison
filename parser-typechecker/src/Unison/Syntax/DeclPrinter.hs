@@ -1,6 +1,8 @@
 module Unison.Syntax.DeclPrinter
   ( prettyDecl,
     prettyDeclW,
+    prettyClassDeclW,
+    prettyClassDeclWithFieldsW,
     prettyDeclHeader,
     prettyDeclOrBuiltinHeader,
     getFieldAndAccessorNames,
@@ -33,6 +35,7 @@ import Unison.PrettyPrintEnvDecl (PrettyPrintEnvDecl (..))
 import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference (Reference, TypeReference)
 import Unison.Referent qualified as Referent
+import Unison.Syntax.ClassFields qualified as ClassFields
 import Unison.Syntax.HashQualified qualified as HQ (toText)
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.NamePrinter (prettyName, styleHashQualified'')
@@ -77,6 +80,32 @@ prettyDecl ::
   DD.Decl v a ->
   Pretty SyntaxText
 prettyDecl ppe guid r hq d = fst . runWriter $ prettyDeclW ppe guid r hq d
+
+-- | Render a class only when all qualified getter names can be recovered.
+-- Missing names must be reported by callers that need to retain class provenance.
+prettyClassDeclW ::
+  (Var v) => PrettyPrintEnvDecl -> RenderUniqueTypeGuids -> TypeReference -> HQ.HashQualified Name -> DataDeclaration v a -> Maybe (Writer (Set AccessorName) (Pretty SyntaxText))
+prettyClassDeclW ppe guid ref name decl = do
+  typename <- HQ.toName name
+  fields <- ClassFields.fields (PPED.unsuffixifiedPPE ppe) ref typename decl
+  prettyClassDeclWithFieldsW ppe guid ref name decl fields
+
+-- | Share rendering with parsed files, whose getters have source identities
+-- but do not yet have checked term hashes.
+prettyClassDeclWithFieldsW ::
+  (Var v) => PrettyPrintEnvDecl -> RenderUniqueTypeGuids -> TypeReference -> HQ.HashQualified Name -> DataDeclaration v a -> [(Name, Type.Type v a)] -> Maybe (Writer (Set AccessorName) (Pretty SyntaxText))
+prettyClassDeclWithFieldsW ppe guid ref name decl fields = do
+  typename <- HQ.toName name
+  let suffixified = PPED.suffixifiedPPE ppe
+      field (fieldName, typ) =
+        P.group $
+          fmt (S.TypeReference (PPE.typeFQN suffixified ref) ref) (prettyName fieldName)
+            <> fmt S.TypeAscriptionColon " :"
+              `P.hang` runPretty suffixified (TypePrinter.prettyRaw Map.empty 0 typ)
+      body = P.group $ fmt S.DelimiterChar "{ " <> P.sep (fmt S.DelimiterChar "," <> " " `P.orElse` "\n      ") (field <$> fields) <> fmt S.DelimiterChar " }"
+  pure $ do
+    tell (Set.fromList [typename `Name.joinDot` fieldName | (fieldName, _) <- fields])
+    pure (prettyDataHeaderWithKeyword "class" guid name decl <> fmt S.DelimiterChar (" = " `P.orElse` "\n  = ") <> body)
 
 prettyEffectDecl ::
   (Var v) =>
@@ -338,11 +367,15 @@ prettyModifier RenderUniqueTypeGuids'Yes (DD.Unique guid) = fmt S.DataTypeModifi
 
 prettyDataHeader ::
   (Var v) => RenderUniqueTypeGuids -> HQ.HashQualified Name -> DD.DataDeclaration v a -> Pretty SyntaxText
-prettyDataHeader guid name dd =
+prettyDataHeader = prettyDataHeaderWithKeyword "type"
+
+prettyDataHeaderWithKeyword ::
+  (Var v) => P.Pretty SyntaxText -> RenderUniqueTypeGuids -> HQ.HashQualified Name -> DD.DataDeclaration v a -> Pretty SyntaxText
+prettyDataHeaderWithKeyword keyword guid name dd =
   P.sepNonEmpty
     " "
     [ prettyModifier guid (DD.modifier dd),
-      fmt S.DataTypeKeyword "type",
+      fmt S.DataTypeKeyword keyword,
       styleHashQualified'' (fmt $ S.HashQualifier name) name,
       P.sep " " (fmt S.DataTypeParams . P.text . Var.name <$> DD.bound dd)
     ]
