@@ -117,7 +117,8 @@ checkFileContents fileUri sourceName fileVersion contents = do
             uniqueTypeGuid = Cli.loadUniqueTypeGuid pp,
             names = parseNames,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax = False
           }
   (localBindingInfo, notes, parsedFile, typecheckedFile, pulledIn) <- do
     liftIO do
