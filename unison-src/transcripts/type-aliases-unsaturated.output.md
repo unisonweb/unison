@@ -20,5 +20,5 @@ type Box = Box Endo
         2 | type Box = Box Endo
     
     The arrow type (->) expects arguments of kind Type; however,
-    it is applied to #degd6fsii4 which has kind: Type -> Type.
+    it is applied to Endo which has kind: Type -> Type.
 ```
