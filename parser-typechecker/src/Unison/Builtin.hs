@@ -935,6 +935,8 @@ builtinsSrc =
     B "Loop.index" . forall3 "p" "d" "a" $ \p d a -> loopt p d a --> loopt p d nat,
     B "Loop.read" . forall3 "p" "d" "a" $ \p d a ->
       iprimarrayt a --> loopt p d nat --> loopt p d a,
+    B "Loop.readBoxed" . forall3 "p" "d" "a" $ \p d a ->
+      iarrayt a --> loopt p d nat --> loopt p d a,
     B "Loop.searchSorted" . forall3 "p" "d" "a" $ \p d a ->
       iprimarrayt a --> loopt p d a --> loopt p d nat,
     B "Loop.map" . forall4 "p" "d" "a" "b" $ \p d a b ->

@@ -544,6 +544,13 @@ slot over bounded given j seen carrying nd =
           unless (i' < size) . io $ outOfBounds "Loop.read" i'
           io (primRead arr i')
         pure (r, e, Nothing)
+      ReadBoxed arr x -> do
+        (v, e) <- at "Loop.readBoxed" x
+        r <- forM v \i -> do
+          i' <- natOf i
+          unless (i' < PA.sizeofArray arr) . io $ outOfBounds "Loop.readBoxed" i'
+          pure (PA.indexArray arr i')
+        pure (r, e, Nothing)
       Search arr x -> do
         (v, e) <- at "Loop.searchSorted" x
         r <- forM v (io . searchIn arr)
@@ -712,6 +719,7 @@ inheritOpen run nd = do
   unless mine case nodeOp nd of
     Index n -> same n
     Read _ n -> same n
+    ReadBoxed _ n -> same n
     Search _ n -> same n
     Map _ n -> same n
     Somes n -> same n
@@ -866,6 +874,15 @@ evalOp run nd = case nodeOp nd of
         j <- natOf v
         unless (j < size) . io $ outOfBounds "Loop.read" j
         Just <$> io (primRead arr j)
+    pure s {vals = vs}
+  ReadBoxed arr n -> do
+    s <- eval run n
+    vs <- forM (vals s) \case
+      Nothing -> pure Nothing
+      Just v -> do
+        j <- natOf v
+        unless (j < PA.sizeofArray arr) . io $ outOfBounds "Loop.readBoxed" j
+        pure (Just (PA.indexArray arr j))
     pure s {vals = vs}
   Search arr n -> do
     s <- eval run n

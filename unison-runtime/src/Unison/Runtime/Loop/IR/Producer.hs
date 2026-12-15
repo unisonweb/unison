@@ -1523,6 +1523,24 @@ loopOf env nd = case eScalar env nd of
         emit b (Check (oPresent o) ok) []
         w <- letB env b TWord (Load a i)
         pure o {oElem = EVal (Val' [w] (VWord (Just (kindTy k))))}
+      -- (each word of an element from its column: the first is the
+      -- node's array, the others after it. The columns are of one length,
+      -- but each is checked, as a read's array is, so that each read can
+      -- be rewritten as a read's is)
+      ReadBoxed _ x -> slots x \b o -> do
+        v <- valOf o
+        i <- case vWords v of
+          [w] -> pure w
+          _ -> refuse
+        sh <- maybe refuse pure (IM.lookup (key nd) (sShapes (eSurvey env)))
+        a0 <- niArray <$> info env nd
+        ws <- forM [0 .. shapeWidth (eraseV sh) - 1] \j -> do
+          let a = avar (a0 + j)
+          n <- letB env b TWord (Size a)
+          ok <- letB env b TBool (Lt i n)
+          emit b (Check (oPresent o) ok) []
+          letB env b TWord (Load a i)
+        pure o {oElem = EVal (Val' ws sh)}
       Map f x -> slots x \b o -> valOf o >>= \v -> (\(r, _) -> o {oElem = EVal r}) <$> planned env nd 0 f b [v]
       Filter f x -> slots x \b o -> do
         keep <- valOf o >>= tested env nd f b

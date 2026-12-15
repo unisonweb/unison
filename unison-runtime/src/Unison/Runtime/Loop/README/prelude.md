@@ -75,6 +75,10 @@ Loop.range start stop =
 Loop.fromArray : PrimitiveArray a -> Loop p (Nest One) a
 Loop.fromArray a = Loop.read a (Loop.range 0 (PrimitiveArray.size a))
 
+-- The elements of an array of any values, in a root.
+Loop.fromBoxedArray : ImmutableArray a -> Loop p (Nest One) a
+Loop.fromBoxedArray a = Loop.readBoxed a (Loop.range 0 (ImmutableArray.size a))
+
 -- A scalar loop's value, raising if its slot is a gap.
 Loop.run : Loop () One r ->{Exception} r
 Loop.run l = match Loop.runOptional l with

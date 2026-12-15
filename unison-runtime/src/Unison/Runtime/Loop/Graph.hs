@@ -24,6 +24,7 @@ where
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
+import Data.Primitive.Array (Array)
 import Data.Word (Word64)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimitiveArray (MPrimArr)
@@ -42,6 +43,8 @@ data Op v
   | Expand (Node v)
   | Index (Node v)
   | Read MPrimArr (Node v)
+  | -- | the elements of an array of any values at the indices
+    ReadBoxed (Array v) (Node v)
   | -- | each value's place in a sorted array: how many of the array's
     -- elements are less than it, by a binary search
     Search MPrimArr (Node v)
@@ -103,6 +106,7 @@ children = \case
   Expand n -> [n]
   Index n -> [n]
   Read _ n -> [n]
+  ReadBoxed _ n -> [n]
   Search _ n -> [n]
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
@@ -138,6 +142,7 @@ withChildren op cs = case (op, cs) of
   (Expand _, [n]) -> Expand n
   (Index _, [n]) -> Index n
   (Read a _, [n]) -> Read a n
+  (ReadBoxed a _, [n]) -> ReadBoxed a n
   (Search a _, [n]) -> Search a n
   (Map f _, [n]) -> Map f n
   (ZipWith f _ _, [a, b]) -> ZipWith f a b
@@ -205,6 +210,7 @@ opName = \case
   Expand _ -> "Loop.expand"
   Index _ -> "Loop.index"
   Read _ _ -> "Loop.read"
+  ReadBoxed _ _ -> "Loop.readBoxed"
   Search _ _ -> "Loop.searchSorted"
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"

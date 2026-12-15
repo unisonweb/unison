@@ -27,7 +27,7 @@ import Data.IntMap.Strict qualified as IM
 import Data.Primitive.ByteArray
 import Data.Word (Word64)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR.Values (valueV, wordsIn)
+import Unison.Runtime.Loop.IR.Values (columnsOf, refuse, valueV, wordsIn)
 import Unison.Runtime.MCode (CombIx, pattern LamI)
 import Unison.Runtime.PrimitiveArray (MPrimArr)
 import Unison.Runtime.PrimitiveArray qualified as P
@@ -87,6 +87,8 @@ data Survey = Survey
     -- (not when a function captured something a plan takes as it is but
     -- the shape can't name)
     sKeep :: !Bool,
+    -- | the shape of each readBoxed's elements, by its node's id
+    sShapes :: IM.IntMap VShape,
     -- | whether the given scalars are all of the graph's scalar space but
     -- the results themselves (so the run has nothing else to work out)
     sWhole :: !Bool
@@ -138,6 +140,7 @@ surveyIn pcap kcap scalarOf sinks = do
   arrs <- newIORef []
   infos <- newIORef []
   more <- newIORef IM.empty
+  shapes <- newIORef IM.empty
   let -- a word to a region (0: the shape's, 1: the run's)
       push (slot :: Int) (w :: Word64) = do
         n <- readByteArray sc slot
@@ -277,6 +280,15 @@ surveyIn pcap kcap scalarOf sinks = do
           kind <- P.tag a
           i <- array a
           (i, Nothing) <$ (ki 4 >> ki kind >> ki i)
+        -- (its elements as columns of words, one array each, in order: the
+        -- node's array is the first. The elements' shape is the shape's)
+        ReadBoxed a _ ->
+          columnsOf a >>= \case
+            Just (sh, cols@(_ : _)) -> do
+              i : _ <- mapM array cols
+              modifyIORef' shapes (IM.insert (key nd) sh)
+              (i, Nothing) <$ (ki 30 >> ks sh >> ki i)
+            _ -> refuse
         Search a _ -> do
           kind <- P.tag a
           i <- array a
@@ -334,4 +346,5 @@ surveyIn pcap kcap scalarOf sinks = do
   cs <- readIORef cixs
   as <- readIORef arrs
   ns <- readIORef infos
-  pure (Survey (fromIntegral h) (Words frozen kat nk) cs (Words frozen 8 np) as (IM.fromList ns) ns (keep /= (0 :: Int)) (whole /= (0 :: Int)))
+  shs <- readIORef shapes
+  pure (Survey (fromIntegral h) (Words frozen kat nk) cs (Words frozen 8 np) as (IM.fromList ns) ns (keep /= (0 :: Int)) shs (whole /= (0 :: Int)))

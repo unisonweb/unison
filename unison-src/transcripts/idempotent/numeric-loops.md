@@ -3535,6 +3535,92 @@ searchAgree before sorted sl queries ql =
              ]
 ```
 
+## Reads of an array of any values
+
+`Loop.readBoxed` reads an `ImmutableArray` at each index, as `Loop.read` reads a
+`PrimitiveArray`. Elements made of numbers, tuples and constructors are laid out as
+columns of words, which the loop reads: constructors with different fields, and fields
+of different types at one position, Booleans and `Optional`s. Elements of another kind
+(`Text`) and an empty array run on the generic path. Each is checked against the same
+computation over a list.
+
+``` unison
+type Shape = Circle Float | Rect Float Float | Triangle Float Float
+
+area : Shape -> Float
+area = cases
+  Circle r -> 3.0 Float.* r Float.* r
+  Rect w h -> w Float.* h
+  Triangle b h -> 0.5 Float.* b Float.* h
+
+type Mixed = MixedNat Nat | MixedFloat Float
+
+> try do
+    sl = List.map (i -> match Nat.mod i 3 with
+                          0 -> Circle (Nat.toFloat i)
+                          1 -> Rect (Nat.toFloat i) 2.0
+                          _ -> Triangle 1.0 (Nat.toFloat i)) (List.range 0 1000)
+    sa = ImmutableArray.fromList sl
+    all = Loop.readBoxed sa (Loop.range 1000)
+    sumOf = List.foldLeft (Float.+) 0.0
+    circles = List.foldLeft (acc x -> match x with
+                                        Circle _ -> acc :+ x
+                                        _ -> acc) []
+    isCircle = cases
+      Circle _ -> true
+      _ -> false
+    ix = List.map (i -> Nat.mod (i Nat.* 7919) 1000) (List.range 0 500)
+    ps = [(1, true, Some 2.5), (2, false, None), (3, true, Some 1.0), (4, true, None)]
+    pf = cases
+      (n, true, Some x) -> x Float.* Nat.toFloat n
+      (_, true, None) -> 100.0
+      _ -> 0.0
+    ms = [MixedNat 3, MixedFloat 2.5, MixedNat 4]
+    mf = cases
+      MixedNat n -> Nat.toFloat n
+      MixedFloat x -> x
+    [ Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map area all)) Universal.== sumOf (List.map area sl),
+      Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map area (Loop.filter isCircle all))) Universal.== sumOf (List.map area (circles sl)),
+      -- a gather, out of order and repeating, collected
+      ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.map area (Loop.readBoxed sa (Loop.fromArray (natsI ix) 0 500))))) Universal.== List.map (i -> area (List.at! i sl)) ix,
+      -- rows of 0 to 4 elements
+      ImmutableArray.toList (Loop.run (Loop.collectBoxed (Loop.reduce 0.0 (Float.+) (Loop.map area (Loop.readBoxed sa (Loop.expand (Loop.map (i -> Nat.mod i 5) (Loop.range 100)))))))) Universal.== List.map (i -> sumOf (List.map area (List.take (Nat.mod i 5) sl))) (List.range 0 100),
+      Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map pf (Loop.readBoxed (ImmutableArray.fromList ps) (Loop.range 4)))) Universal.== sumOf (List.map pf ps),
+      Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map mf (Loop.readBoxed (ImmutableArray.fromList ms) (Loop.range 3)))) Universal.== sumOf (List.map mf ms),
+      -- not numbers, and empty: the generic path
+      Loop.run (Loop.reduce 0 (Nat.+) (Loop.map Text.size (Loop.readBoxed (ImmutableArray.fromList ["a", "bb", "ccc"]) (Loop.range 3)))) Universal.== 6,
+      Loop.runOptional (Loop.reduce 0.0 (Float.+) (Loop.map area (Loop.readBoxed (ImmutableArray.fromList []) (Loop.range 0)))) Universal.== Some 0.0,
+      -- an index out of bounds
+      (match try do Loop.run (Loop.reduce 0.0 (Float.+) (Loop.map area (Loop.readBoxed sa (Loop.fromArray (natsI [5, 1000]) 0 2)))) with
+        Left _ -> true
+        Right _ -> false) ]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + type Mixed
+  + type Shape
+
+  + area : Shape -> Float
+
+  Run `update` to apply these changes to your codebase.
+
+    11 | > try do
+           ⧩
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
+```
+
 ## Scatters by any function
 
 A scatter combines by any function that plans to one word with no step that can fail, a

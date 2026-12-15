@@ -637,6 +637,7 @@ data ForeignFunc
   | Loop_var
   | Loop_internal_placeholder
   | Loop_internal_flatMap
+  | Loop_readBoxed
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1269,3 +1270,4 @@ foreignFuncBuiltinName = \case
   Loop_var -> "Loop.var"
   Loop_internal_placeholder -> "Loop.internal.placeholder"
   Loop_internal_flatMap -> "Loop.internal.flatMap"
+  Loop_readBoxed -> "Loop.readBoxed"

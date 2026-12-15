@@ -213,6 +213,11 @@ Loop.nats = Loop.Nest (Loop.One (Some (Seg None (_ -> false) (i -> Some i))))
 Loop.read : data.Array a -> Loop p d Nat -> Loop p d a
 Loop.read xs = Loop.mapSlots (Optional.map (i -> orBug do data.Array.read xs i))
 
+-- The runtime's Loop.read takes a PrimitiveArray, and its Loop.readBoxed an array of any
+-- values. Here an array of any values stands for both.
+Loop.readBoxed : data.Array a -> Loop p d Nat -> Loop p d a
+Loop.readBoxed = Loop.read
+
 -- Each value's place in a sorted array: the binary search of
 -- MutablePrimitiveArray.Nats.search.indices over the whole array, which on a sorted array gives how many of its elements are before
 -- the value. `before` is the array's order. (The runtime's Loop.searchSorted takes no

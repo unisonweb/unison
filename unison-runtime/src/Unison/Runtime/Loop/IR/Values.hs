@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 
 -- | What the one IR of loops needs of values: a result of a walk, the
@@ -13,6 +14,7 @@ module Unison.Runtime.Loop.IR.Values
     boxable,
     valueV,
     wordsIn,
+    columnsOf,
     Acc (..),
     accOf,
     packBits,
@@ -23,13 +25,20 @@ module Unison.Runtime.Loop.IR.Values
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (when)
+import Control.Monad (filterM, forM_, replicateM, when)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.List (sortOn)
 import Data.Maybe (isJust)
+import Data.Primitive.Array qualified as PA
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Word (Word64)
-import GHC.Exts (MutableByteArray#, RealWorld)
+import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Exts (MutableByteArray#, RealWorld, isTrue#, mkWeakNoFinalizer#, sameArray#)
+import GHC.IO (IO (..))
 import GHC.Stack (HasCallStack, callStack, prettyCallStack)
+import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
+import GHC.Weak (Weak (..), deRefWeak)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -41,6 +50,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     VShape (..),
     WTy (..),
     eraseV,
+    joinV,
     kernelsOn,
     resultShape,
     shapeWidth,
@@ -259,6 +269,230 @@ wordsIn sh v = case sh of
       parts <- sequence [if j < length fs then wordsIn l (fs !! j) else Just (replicate (shapeWidth (eraseV l)) 0) | (j, l) <- zip [0 ..] lay]
       Just (TT.maskTags t : concat parts)
     _ -> Nothing
+
+-- | An array of values made of numbers, tuples and constructors (the
+-- elements of a @Loop.readBoxed@), as columns: the shape of every element
+-- (a sum's constructors: the ones the elements have, by tag), and for
+-- each of its words an array of that word of each element. Nothing for
+-- an empty array, or one with an element of another kind.
+--
+-- The columns of an array are kept for as long as the array is alive, so
+-- that the runs after the first that read it don't lay it out again.
+columnsOf :: PA.Array Val -> IO (Maybe (VShape, [MPrimArr]))
+columnsOf arr =
+  laidOut arr >>= \case
+    Just found -> pure (Just found)
+    Nothing
+      | n == 0 -> pure Nothing
+      | otherwise -> do
+          t0 <- getMonotonicTimeNSec
+          g0 <- gcNs
+          r <- maybe (pure Nothing) (layOut 0 . byTag) (prefixShape 0 Nothing)
+          forM_ r \found -> do
+            keepLaidOut arr found
+            when layOutTrace do
+              t1 <- getMonotonicTimeNSec
+              g1 <- gcNs
+              hPutStrLn stderr ("loop: laid out an array of " ++ show n ++ " elements as " ++ show (length (snd found)) ++ " columns in " ++ show ((t1 - t0) `div` 1000) ++ " us, " ++ show ((g1 - g0) `div` 1000) ++ " us of it collecting garbage")
+          pure r
+  where
+    n = PA.sizeofArray arr
+    -- (the shape of the first few elements, joined: what the pass starts
+    -- with, so that it rarely starts again)
+    prefixShape :: Int -> Maybe VShape -> Maybe VShape
+    prefixShape !i acc
+      | i >= min n 1024 = acc
+      | otherwise = case valueV (PA.indexArray arr i) of
+          Nothing -> Nothing
+          Just v -> case acc of
+            Nothing -> prefixShape (i + 1) (Just v)
+            Just a -> joinV a v >>= prefixShape (i + 1) . Just
+    -- (in one pass, with the shape of the elements so far: an element of
+    -- another shape, a constructor or a type of a word not seen yet, joins
+    -- it, and the pass starts again. Each start sees more of the type, so
+    -- there are few)
+    layOut :: Int -> VShape -> IO (Maybe (VShape, [MPrimArr]))
+    layOut starts sh
+      | w == 0 || starts > 64 = pure Nothing
+      | otherwise = do
+          cols <- replicateM w (P.new P.Nats n)
+          let colArr = PA.arrayFromList cols
+              write = writer sh (\c -> P.putElem (PA.indexArray colArr c)) 0
+              fill i
+                | i >= n = pure (Just (sh, cols))
+                | otherwise =
+                    let v = PA.indexArray arr i
+                     in write v i >>= \case
+                          True -> fill (i + 1)
+                          False -> case valueV v >>= joinV sh of
+                            Just sh' | sh' /= sh -> layOut (starts + 1) (byTag sh')
+                            _ -> pure Nothing
+          fill 0
+      where
+        w = shapeWidth (eraseV sh)
+    byTag = \case
+      VTuple vs -> VTuple (map byTag vs)
+      VSum t cs -> VSum t (sortOn fst [(c, map byTag fs) | (c, fs) <- cs])
+      v -> v
+
+-- | The time spent collecting garbage so far, where the runtime keeps it.
+gcNs :: IO Int64
+gcNs =
+  getRTSStatsEnabled >>= \case
+    True -> gc_elapsed_ns <$> getRTSStats
+    False -> pure 0
+
+-- | With UNISON_LOOP_TRACE set, each array laid out as columns, and the
+-- time it took, is printed.
+layOutTrace :: Bool
+layOutTrace = unsafePerformIO (isJust <$> lookupEnv "UNISON_LOOP_TRACE")
+{-# NOINLINE layOutTrace #-}
+
+-- | What writes a value of a shape as its words, from the given column on
+-- ('wordsIn', worked out once for the shape): the write of a column (by
+-- its number) is given an element's number and the word. False for a
+-- value that isn't of the shape (a constructor the shape doesn't have,
+-- or a word of another type). (A sum's field positions a constructor
+-- doesn't have are left as they are: zeros, in new columns.)
+writer :: VShape -> (Int -> Int -> Word64 -> IO ()) -> Int -> Val -> Int -> IO Bool
+writer sh col at = case sh of
+  VWord (Just WBool) -> \v i -> case v of
+    BoolVal b -> True <$ put i (if b then 1 else 0)
+    _ -> pure False
+  VWord t -> \v i -> case v of
+    Val u c@(UnboxedTypeTag tt)
+      | notWitness tt && maybe True (\ty -> wordTy c == Just ty) t -> True <$ put i (fromIntegral u)
+    _ -> pure False
+  VTuple [] -> \v _ -> pure case v of
+    BoxedVal (Enum t) -> t == TT.unitTag
+    _ -> False
+  VTuple (c : cs) ->
+    let first = writer c col at
+        rest = writer (VTuple cs) col (at + shapeWidth (eraseV c))
+     in \v i -> case v of
+          BoxedVal (Data2 t a r) | t == TT.pairTag -> first a i `andThen` rest r i
+          _ -> pure False
+  VSum r cs ->
+    let lay = sumLayout cs
+        starts = scanl (+) (at + 1) (map (shapeWidth . eraseV) lay)
+        -- (each constructor's fields: written as the layout's positions
+        -- have them, whatever their words' types, as 'wordsIn' does, and
+        -- checked against the constructor's own)
+        field l st own =
+          let wr = writer (untypedWords l) col st
+           in \x i -> if conforms own x then wr x i else pure False
+        byCon = [(ct, fieldsWriter [field l st own | (l, st, own) <- zip3 lay starts fs]) | (ct, fs) <- cs]
+        go v i = case v of
+          Val u (UnboxedTypeTag (WitnessTag 0)) -> go (BoxedVal (Enum (TT.PackedTag (fromIntegral u)))) i
+          BoxedVal c
+            | Just t <- tagOf c,
+              TT.typeTag t == r,
+              Just fw <- lookup (TT.maskTags t) byCon ->
+                put i (TT.maskTags t) >> fw c i
+          _ -> pure False
+     in go
+  where
+    put = col at
+    notWitness = \case
+      WitnessTag _ -> False
+      _ -> True
+
+andThen :: IO Bool -> IO Bool -> IO Bool
+andThen a b = a >>= \ok -> if ok then b else pure False
+{-# INLINE andThen #-}
+
+-- | A constructor's tag (not a pair's or the unit's, which are tuples).
+tagOf :: Closure -> Maybe TT.PackedTag
+tagOf = \case
+  Enum t -> ok t
+  Data1 t _ -> ok t
+  Data2 t _ _ -> ok t
+  Data3 t _ _ _ -> ok t
+  Data4 t _ _ _ _ -> ok t
+  Data5 t _ _ _ _ _ -> ok t
+  Data6 t _ _ _ _ _ _ -> ok t
+  _ -> Nothing
+  where
+    ok t = if t /= TT.pairTag && t /= TT.unitTag then Just t else Nothing
+
+-- | What writes a constructor's fields, by their writers: false for a
+-- constructor of another number of fields.
+fieldsWriter :: [Val -> Int -> IO Bool] -> Closure -> Int -> IO Bool
+fieldsWriter = \case
+  [] -> \c _ -> pure case c of Enum _ -> True; _ -> False
+  [f] -> \c i -> case c of Data1 _ a -> f a i; _ -> pure False
+  [f, g] -> \c i -> case c of Data2 _ a b -> f a i `andThen` g b i; _ -> pure False
+  [f, g, h] -> \c i -> case c of Data3 _ a b d -> f a i `andThen` g b i `andThen` h d i; _ -> pure False
+  fs -> \c i -> case dataOf c of
+    Just (_, xs) | length xs == length fs -> foldr (\(f, x) k -> f x i `andThen` k) (pure True) (zip fs xs)
+    _ -> pure False
+
+-- | A shape with its words' types left out (not a Boolean's: its word is
+-- read from the value differently).
+untypedWords :: VShape -> VShape
+untypedWords = \case
+  VWord (Just WBool) -> VWord (Just WBool)
+  VWord _ -> VWord Nothing
+  VTuple vs -> VTuple (map untypedWords vs)
+  VSum r cs -> VSum r [(c, map untypedWords fs) | (c, fs) <- cs]
+
+-- | Whether a value is of a shape: its constructors among the shape's, its
+-- words of the shape's types.
+conforms :: VShape -> Val -> Bool
+conforms sh v = case sh of
+  VWord (Just WBool) -> case v of BoolVal _ -> True; _ -> False
+  VWord t -> case unboxed v of
+    Just (_, c) -> maybe True (\ty -> wordTy c == Just ty) t
+    Nothing -> False
+  VTuple [] -> case v of BoxedVal (Enum t) -> t == TT.unitTag; _ -> False
+  VTuple (c : cs) -> case v of
+    BoxedVal (Data2 t a rest) | t == TT.pairTag -> conforms c a && conforms (VTuple cs) rest
+    _ -> False
+  VSum r cs -> case v of
+    Val u (UnboxedTypeTag (WitnessTag 0)) -> conforms sh (BoxedVal (Enum (TT.PackedTag (fromIntegral u))))
+    BoxedVal c
+      | Just (t, fs) <- dataOf c,
+        TT.typeTag t == r,
+        Just ls <- lookup (TT.maskTags t) cs ->
+          length ls == length fs && and (zipWith conforms ls fs)
+    _ -> False
+
+wordTy :: Closure -> Maybe WTy
+wordTy = \case
+  UnboxedTypeTag t -> case t of
+    NatTag -> Just WNat
+    IntTag -> Just WInt
+    FloatTag -> Just WFloat
+    CharTag -> Just WChar
+    _ -> Nothing
+  _ -> Nothing
+
+-- | The arrays laid out as columns, as long as each is alive: each by a
+-- weak pointer keyed on the array, holding the array and its columns.
+laidOutArrays :: IORef [Weak (PA.Array Val, (VShape, [MPrimArr]))]
+laidOutArrays = unsafePerformIO (newIORef [])
+{-# NOINLINE laidOutArrays #-}
+
+laidOut :: PA.Array Val -> IO (Maybe (VShape, [MPrimArr]))
+laidOut arr = do
+  ws <- readIORef laidOutArrays
+  let find = \case
+        [] -> pure Nothing
+        w : more ->
+          deRefWeak w >>= \case
+            Just (a, found) | sameArray a arr -> pure (Just found)
+            _ -> find more
+  find ws
+
+keepLaidOut :: PA.Array Val -> (VShape, [MPrimArr]) -> IO ()
+keepLaidOut arr@(PA.Array a#) found = do
+  w <- IO \s -> case mkWeakNoFinalizer# a# (arr, found) s of (# s', w# #) -> (# s', Weak w# #)
+  -- (with the ones whose arrays are gone dropped)
+  live <- filterM (fmap isJust . deRefWeak) =<< readIORef laidOutArrays
+  atomicModifyIORef' laidOutArrays \_ -> (w : live, ())
+
+sameArray :: PA.Array a -> PA.Array a -> Bool
+sameArray (PA.Array a) (PA.Array b) = isTrue# (sameArray# a b)
 
 -- | So many words (each 0 or 1) as bits from the start of a Bits array.
 packBits :: MPrimArr -> MPrimArr -> Int -> IO ()
