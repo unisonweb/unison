@@ -49,11 +49,11 @@ foo n = "hello, world!"
   definitions would no longer typecheck.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in update-main-e99a4d5a.u.
+  definitions to fix are in update-main-d06d7f75.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load update-main-e99a4d5a.u
+      scratch/update-main> load update-main-d06d7f75.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -68,7 +68,7 @@ foo n = "hello, world!"
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm update-main-e99a4d5a.u
+``` unison :added-by-ucm update-main-d06d7f75.u
 foo n = "hello, world!"
 
 -- The definitions below no longer typecheck with the changes above.
