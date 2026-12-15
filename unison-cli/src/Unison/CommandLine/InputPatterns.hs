@@ -1687,6 +1687,30 @@ deleteBranch =
           branchInclusion = AllBranches
         }
 
+markGiven :: InputPattern
+markGiven =
+  InputPattern
+    "mark.given"
+    []
+    I.Visible
+    (Parameters [("definition to mark", exactDefinitionTermQueryArg)] $ Optional [] Nothing)
+    (P.wrap "`mark.given foo` tags a term as a given in the current namespace. Its term hash is unchanged; aliases in the same namespace share the mark.")
+    \case
+      [name] -> Input.MarkGivenI <$> handleHashQualifiedSplit'Arg name
+      _ -> Left $ P.wrap "`mark.given` takes one argument, like `mark.given foo`."
+
+unmarkGiven :: InputPattern
+unmarkGiven =
+  InputPattern
+    "unmark.given"
+    []
+    I.Visible
+    (Parameters [("definition to unmark", exactDefinitionTermQueryArg)] $ Optional [] Nothing)
+    (P.wrap "`unmark.given foo` removes a term’s given mark in its namespace. Its term hash is unchanged; aliases in the same namespace share the change.")
+    \case
+      [name] -> Input.UnmarkGivenI <$> handleHashQualifiedSplit'Arg name
+      _ -> Left $ P.wrap "`unmark.given` takes one argument, like `unmark.given foo`."
+
 aliasTerm :: InputPattern
 aliasTerm =
   InputPattern
@@ -4449,6 +4473,8 @@ validInputs =
       load,
       makeStandalone,
       bundle,
+      markGiven,
+      unmarkGiven,
       mergeBuiltins,
       mergeIOBuiltins,
       mergeInputPattern,
