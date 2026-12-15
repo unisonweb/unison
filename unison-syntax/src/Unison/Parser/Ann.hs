@@ -2,7 +2,22 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE ViewPatterns #-}
 
-module Unison.Parser.Ann where
+module Unison.Parser.Ann
+  ( Ann (Intrinsic, External, GeneratedFrom, Ann, start, end),
+    SiteId (..),
+    siteId,
+    atSite,
+    SourceRole (..),
+    sourceRole,
+    withSourceRole,
+    clearSourceRole,
+    isFileAnn,
+    startingLine,
+    contains,
+    encompasses,
+    Annotated (..),
+  )
+where
 
 import Control.Comonad.Cofree (Cofree ((:<)))
 import Data.List.NonEmpty (NonEmpty)
@@ -10,16 +25,75 @@ import Data.Void (absurd)
 import Unison.Lexer.Pos qualified as L
 import Unison.Prelude
 
-data Ann
-  = -- Used for things like Builtins which don't have a source position.
-    Intrinsic -- { sig :: String, start :: L.Pos, end :: L.Pos }
-  | External
-  | -- Indicates that the term was generated from something at this location.
-    -- E.g. generated record field accessors (get, modify, etc.) are generated from their field definition, so are tagged
-    -- with @GeneratedFrom <field position>@
-    GeneratedFrom Ann
-  | Ann {start :: L.Pos, end :: L.Pos}
-  deriving (Eq, Ord, Show)
+-- | Expression identity is separate from source location: several AST nodes
+-- may occupy the same source range. Location comparisons intentionally ignore it.
+newtype SiteId = SiteId Word64
+  deriving stock (Eq, Ord, Show)
+
+-- | Parser intent belongs to one node, never to its enclosing source range.
+data SourceRole = GivenBinder | ExplicitDictionaries
+  deriving stock (Eq, Ord, Show)
+
+data Ann = AnnData (Maybe SiteId) (Maybe SourceRole) Location
+
+data Location
+  = IntrinsicLocation
+  | ExternalLocation
+  | GeneratedLocation Ann
+  | FileLocation L.Pos L.Pos
+  deriving stock (Eq, Ord)
+
+pattern Intrinsic :: Ann
+pattern Intrinsic <- AnnData _ _ IntrinsicLocation
+  where
+    Intrinsic = AnnData Nothing Nothing IntrinsicLocation
+
+pattern External :: Ann
+pattern External <- AnnData _ _ ExternalLocation
+  where
+    External = AnnData Nothing Nothing ExternalLocation
+
+pattern GeneratedFrom :: Ann -> Ann
+pattern GeneratedFrom a <- AnnData _ _ (GeneratedLocation a)
+  where
+    GeneratedFrom a = AnnData Nothing Nothing (GeneratedLocation a)
+
+pattern Ann :: L.Pos -> L.Pos -> Ann
+pattern Ann {start, end} <- AnnData _ _ (FileLocation start end)
+  where
+    Ann s e = AnnData Nothing Nothing (FileLocation s e)
+
+{-# COMPLETE Intrinsic, External, GeneratedFrom, Ann #-}
+
+instance Eq Ann where
+  AnnData _ _ a == AnnData _ _ b = a == b
+
+instance Ord Ann where
+  compare (AnnData _ _ a) (AnnData _ _ b) = compare a b
+
+-- Keep diagnostics independent of transient expression identities.
+instance Show Ann where
+  showsPrec p = \case
+    Intrinsic -> showString "Intrinsic"
+    External -> showString "External"
+    GeneratedFrom a -> showParen (p > 10) (showString "GeneratedFrom " . showsPrec 11 a)
+    Ann s e -> showParen (p > 10) (showString "Ann {start = " . shows s . showString ", end = " . shows e . showString "}")
+
+siteId :: Ann -> Maybe SiteId
+siteId (AnnData site _ _) = site
+
+-- | Replace the identity of this node, leaving its source location unchanged.
+atSite :: SiteId -> Ann -> Ann
+atSite site (AnnData _ role location) = AnnData (Just site) role location
+
+sourceRole :: Ann -> Maybe SourceRole
+sourceRole (AnnData _ role _) = role
+
+withSourceRole :: SourceRole -> Ann -> Ann
+withSourceRole role (AnnData site _ location) = AnnData site (Just role) location
+
+clearSourceRole :: Ann -> Ann
+clearSourceRole (AnnData site _ location) = AnnData site Nothing location
 
 -- | Checks whether an annotation has a concrete position in a file.
 isFileAnn :: Ann -> Bool
@@ -38,10 +112,10 @@ instance Monoid Ann where
 instance Semigroup Ann where
   Ann s1 e1 <> Ann s2 e2 = Ann (min s1 s2) (max e1 e2)
   -- If we have a concrete location from a file, use it
-  External <> a = a
-  a <> External = a
-  Intrinsic <> a = a
-  a <> Intrinsic = a
+  External <> a = clearSourceRole a
+  a <> External = clearSourceRole a
+  Intrinsic <> a = clearSourceRole a
+  a <> Intrinsic = clearSourceRole a
   GeneratedFrom a <> b = a <> b
   a <> GeneratedFrom b = a <> b
 
