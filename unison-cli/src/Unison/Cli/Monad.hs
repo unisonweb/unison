@@ -235,7 +235,9 @@ data LoopState = LoopState
     -- captures the state of dependencies when the last run occurred
     lastRunResult :: Maybe (Term Symbol Ann, Type Symbol Ann, UF.TypecheckedUnisonFile Symbol Ann),
     -- | The source of unique names for parsing.
-    uniqueNameSeed :: UniqueNameSeed
+    uniqueNameSeed :: UniqueNameSeed,
+    -- | Snapshot for the entire command, including any dependent rechecks.
+    implicitMode :: Bool
   }
   deriving stock (Generic)
 
@@ -249,7 +251,8 @@ loopState0 p =
       lastInput = Nothing,
       numberedArgs = [],
       lastRunResult = Nothing,
-      uniqueNameSeed = DeterministicUniqueNameSeed 0
+      uniqueNameSeed = DeterministicUniqueNameSeed 0,
+      implicitMode = False
     }
 
 -- | A fresh random source of unique names.

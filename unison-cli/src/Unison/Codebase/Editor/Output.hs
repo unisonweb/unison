@@ -94,6 +94,7 @@ import Unison.Symbol (Symbol)
 import Unison.Sync.Types qualified as Share (DownloadEntitiesError, UploadEntitiesError)
 import Unison.SyncV2.Types qualified as SyncV2
 import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.SourceFilePrinter (SourcePrintingError)
 import Unison.Term (Term)
 import Unison.Type (Type)
 import Unison.Typechecker.Context qualified as Context
@@ -261,6 +262,12 @@ data Output
   | EmptyProjectBranchPush (ProjectAndBranch ProjectName ProjectBranchName)
   | TermAndOrTypeNameNotFound !(Maybe (Defn () ())) !(HQ'.HashQualified Name)
   | TypeNotFound (HQ'.HashQualified (Path.Split Path'))
+  | MarkedGiven (HQ'.HashQualified Name)
+  | UnmarkedGiven (HQ'.HashQualified Name)
+  | NotMarkedGiven (HQ'.HashQualified Name)
+  | ListGivens Int [(Name, Referent)]
+  | AlreadyMarkedGiven (HQ'.HashQualified Name)
+  | GivenConstructorUnsupported (HQ'.HashQualified Name)
   | TermNotFound (HQ'.HashQualified (Path.Split Path'))
   | MoveNothingFound Path'
   | MoveToResult
@@ -490,6 +497,7 @@ data Output
       (ProjectAndBranch ProjectName ProjectBranchName)
       (ProjectAndBranch ProjectName ProjectBranchName)
   | RenamedProject ProjectName ProjectName
+  | SourceFileRenderingFailure !SourcePrintingError
   | OutputRewrittenFile FilePath (Maybe FilePath {- where the version before was saved, for a file rewritten in place -}) ([Symbol {- symbols rewritten -}])
   | RenamedProjectBranch ProjectName ProjectBranchName ProjectBranchName
   | CantRenameBranchTo ProjectBranchName
@@ -707,6 +715,12 @@ isFailure o = case o of
   TermAndOrTypeNameNotFound {} -> True
   TypeNotFound {} -> True
   TypeNotFound' {} -> True
+  MarkedGiven {} -> False
+  UnmarkedGiven {} -> False
+  NotMarkedGiven {} -> False
+  ListGivens {} -> False
+  AlreadyMarkedGiven {} -> False
+  GivenConstructorUnsupported {} -> True
   TermNotFound {} -> True
   MoveNothingFound {} -> True
   MoveToResult {} -> False
@@ -833,6 +847,7 @@ isFailure o = case o of
   DraftingRelease {} -> False
   CannotCreateReleaseBranchWithBranchCommand {} -> True
   RenamedProject {} -> False
+  SourceFileRenderingFailure {} -> True
   OutputRewrittenFile {} -> False
   RenamedProjectBranch {} -> False
   CantRenameBranchTo {} -> True
