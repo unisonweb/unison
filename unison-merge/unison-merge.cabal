@@ -25,10 +25,12 @@ library
       Unison.Merge.EitherWay
       Unison.Merge.EitherWayI
       Unison.Merge.FindConflictedAlias
+      Unison.Merge.ImplicitRender
       Unison.Merge.Internal.Types
       Unison.Merge.Libdeps
       Unison.Merge.Mergeblob
       Unison.Merge.Narrow
+      Unison.Merge.NamespaceMarks
       Unison.Merge.PartitionCombinedDiffs
       Unison.Merge.Rename
       Unison.Merge.Render
@@ -100,4 +102,61 @@ library
     , unison-util-relation
     , witch
     , witherable
+  default-language: Haskell2010
+
+test-suite merge-tests
+  type: exitcode-stdio-1.0
+  main-is: Main.hs
+  other-modules:
+      Unison.Test.Merge.ImplicitRender
+      Unison.Test.Merge.NamespaceMarks
+      Unison.Test.Merge.Render
+  hs-source-dirs:
+      tests
+  default-extensions:
+      ApplicativeDo
+      BangPatterns
+      BlockArguments
+      DeriveAnyClass
+      DeriveFunctor
+      DeriveFoldable
+      DeriveTraversable
+      DeriveGeneric
+      DerivingStrategies
+      DerivingVia
+      DoAndIfThenElse
+      DuplicateRecordFields
+      FlexibleContexts
+      FlexibleInstances
+      GADTs
+      GeneralizedNewtypeDeriving
+      ImportQualifiedPost
+      InstanceSigs
+      LambdaCase
+      MultiParamTypeClasses
+      MultiWayIf
+      NamedFieldPuns
+      NumericUnderscores
+      OverloadedLabels
+      OverloadedRecordDot
+      OverloadedStrings
+      PatternSynonyms
+      QuantifiedConstraints
+      RankNTypes
+      ScopedTypeVariables
+      TupleSections
+      TypeApplications
+      ViewPatterns
+  ghc-options: -Wall
+  build-depends:
+      base
+    , containers
+    , easytest
+    , text
+    , unison-core1
+    , unison-hash
+    , unison-pretty-printer
+    , unison-merge
+    , unison-prelude
+    , unison-syntax
   default-language: Haskell2010
