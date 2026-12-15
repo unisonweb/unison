@@ -77,6 +77,7 @@ library
       Unison.Codebase.Editor.HandleInput.History
       Unison.Codebase.Editor.HandleInput.HistoryComment
       Unison.Codebase.Editor.HandleInput.InstallLib
+      Unison.Codebase.Editor.HandleInput.Givens
       Unison.Codebase.Editor.HandleInput.Load
       Unison.Codebase.Editor.HandleInput.Ls
       Unison.Codebase.Editor.HandleInput.LSPDebug

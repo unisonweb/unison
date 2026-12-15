@@ -61,6 +61,7 @@ import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Editor.RemoteRepo (ReadShareLooseCode (..))
+import Unison.Codebase.FileMarks qualified as FileMarks
 import Unison.Codebase.Path (Path)
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath (ProjectPathG (..))
@@ -565,7 +566,7 @@ mangleMergeSource = \case
 
 typecheckedUnisonFileToBranchAdds :: TypecheckedUnisonFile Symbol Ann -> [(Path, Branch0 m -> Branch0 m)]
 typecheckedUnisonFileToBranchAdds tuf = do
-  declAdds ++ termAdds
+  declAdds ++ termAdds ++ FileMarks.updates tuf
   where
     declAdds :: [(Path, Branch0 m -> Branch0 m)]
     declAdds = do
