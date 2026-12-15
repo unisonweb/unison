@@ -84,6 +84,8 @@ v2ToH2Type' mkReference = ABT.transform convertF
       V2.Type.Effects a -> H2.TypeEffects a
       V2.Type.Forall a -> H2.TypeForall a
       V2.Type.IntroOuter a -> H2.TypeIntroOuter a
+      -- Implicit arrows hash distinctly via 'TypeImplicitArrow'.
+      V2.Type.ImplicitArrow a b -> H2.TypeImplicitArrow a b
       V2.Type.Record fb fields -> H2.TypeRecord (convertRecordTail fb) fields
     convertRecordTail :: V2.Type.RecordTail a -> H2.RecordTail a
     convertRecordTail = \case
