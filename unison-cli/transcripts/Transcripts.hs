@@ -12,7 +12,7 @@ import Data.Text qualified as Text
 import Data.Text.IO qualified as Text
 import EasyTest
 import System.Directory
-import System.Environment (getArgs)
+import System.Environment (getArgs, setEnv)
 import System.FilePath
   ( replaceExtension,
     splitFileName,
@@ -29,6 +29,7 @@ import Unison.Codebase.Transcript.Parser qualified as Transcript
 import Unison.Codebase.Transcript.Runner qualified as Transcript
 import Unison.Codebase.Verbosity qualified as Verbosity
 import Unison.Prelude
+import Unison.Runtime.JIT qualified as JIT
 import Unison.Util.Timing
 import UnliftIO qualified
 import UnliftIO.STM qualified as STM
@@ -63,8 +64,9 @@ testBuilder expectFailure replaceOriginal recordFailure inputDir outputDir prelu
     let debugName = "transcript"
     outputs <-
       io $ UnliftIO.withSystemTempDirectory debugName \tempDir ->
-        withNewUcmCodebaseOrExit SC.init Verbosity.Silent debugName tempDir SC.DoLock \codebase ->
-          Transcript.withRunner (Transcript.testConfig (tempDir </> "credentials.json")) Verbosity.Silent "TODO: pass version here" \runTranscript ->
+        withNewUcmCodebaseOrExit SC.init Verbosity.Silent debugName tempDir SC.DoLock \codebase -> do
+          jit <- JIT.newJIT =<< JIT.readConfig
+          flip UnliftIO.finally (JIT.jitShutdown jit) $ Transcript.withRunner jit (Transcript.testConfig (tempDir </> "credentials.json")) Verbosity.Silent "TODO: pass version here" \runTranscript ->
             for files \filePath -> do
               transcriptSrc <- BS.readFile $ inputDir </> filePath
               out <- silence $ runTranscript filePath transcriptSrc codebase
@@ -207,4 +209,9 @@ defaultConfig :: TestConfig
 defaultConfig = TestConfig Nothing
 
 main :: IO ()
-main = withCP65001 $ run . test =<< handleArgs defaultConfig <$> getArgs
+main = withCP65001 $ do
+  -- a deoptimization table the optimizer cannot build fails the transcript
+  -- instead of loading the code unoptimized with a warning
+  -- (Unison.Runtime.Machine.strictDeopt)
+  setEnv "UNISON_STRICT_DEOPT" "1"
+  run . test =<< handleArgs defaultConfig <$> getArgs
