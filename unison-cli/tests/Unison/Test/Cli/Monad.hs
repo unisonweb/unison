@@ -7,15 +7,26 @@ import Control.Lens
 import Crypto.Random qualified as Random
 import EasyTest
 import Unison.Cli.Monad qualified as Cli
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (cliDefinitionPrinters)
 import Unison.Codebase.Editor.StructuredArgument qualified as SA
 import Unison.Lexer.Pos qualified as L
+import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.Parser qualified as Parser
 
 test :: Test ()
 test =
   (scope "Unison.Cli.Monad" . tests)
-    [ scope "label" do
+    [ scope "selecting ordinary printers preserves the next generated name" do
+        (result, state) <- io $ Cli.runCli dummyEnv dummyLoopState do
+          _ <- cliDefinitionPrinters PPED.empty False
+          _ <- cliDefinitionPrinters PPED.empty True
+          pure ()
+        expectEqual' (Cli.Success ()) result
+        expect case state ^. #uniqueNameSeed of
+          Cli.DeterministicUniqueNameSeed 0 -> True
+          _ -> False,
+      scope "label" do
         (r, state) <-
           io do
             Cli.runCli dummyEnv dummyLoopState do
