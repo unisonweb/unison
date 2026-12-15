@@ -1088,14 +1088,14 @@ evalOp run nd = case nodeOp nd of
             go rs (Just k : rest) = let (mine, others) = splitAt k rs in Just (sum (catMaybes mine)) : go others rest
             -- with open rows: a slot's rows as far as the first open one
             -- (what is after it is never reached), and open with it
-            starts = scanl (+) 0 (map (fromMaybe 0) (V.toList rows))
+            starts = V.scanl (+) 0 (V.map (fromMaybe 0) rows)
             cut _ [] = []
             cut ri ((_, Nothing) : rest) = Nothing : cut ri rest
             cut ri ((j, Just k) : rest) =
               let mine = [ri .. ri + k - 1]
                   (before, from) = break (`IS.member` oRows) mine
                   kept = before ++ take 1 from
-                  slice r = maybe V.empty (\sz -> V.slice (starts !! r) sz (vals s)) (rows V.! r)
+                  slice r = maybe V.empty (\sz -> V.slice (starts V.! r) sz (vals s)) (rows V.! r)
                in Just (V.concat (map slice kept), not (null from) || IS.member j oOuter) : cut (ri + k) rest
         setEnd run nd (reverse (drop 2 (reverse (levelsOpen (depth s) e))) ++ [endedOuter])
         if IS.null oRows && IS.null oOuter

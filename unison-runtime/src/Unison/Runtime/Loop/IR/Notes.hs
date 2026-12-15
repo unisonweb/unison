@@ -20,7 +20,7 @@ module Unison.Runtime.Loop.IR.Notes
   )
 where
 
-import Data.List (nub)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Set qualified as Set
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
@@ -60,7 +60,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           stores = [(w, off, p) | UOne (Emit (StoreAt _ off) [Var w] p, _) <- us]
           -- a stored variable that something before the store gives as
           -- words it can write anywhere
-          straight = nub [w | (before, UOne (Emit (StoreAt a _) [Var w] _, _)) <- zip (prefixes us) us, Set.member a wordArrays, any (gives w) before, w `notElem` narrowed]
+          straight = nubOrd [w | (before, UOne (Emit (StoreAt a _) [Var w] _, _)) <- zip (prefixes us) us, Set.member a wordArrays, any (gives w) before, w `notElem` narrowed]
           -- (a variable also stored into an array of fewer bits keeps its
           -- column, which that store reads)
           narrowed = [w | UOne (Emit (StoreAt a _) [Var w] _, _) <- us, Set.notMember a wordArrays]
@@ -122,7 +122,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
     -- the variables some statements (and totals) read that they don't define
     outside ss ts =
       let defined = concatMap snd ss
-       in nub [v | v <- [x | (s, _) <- ss, Var x <- stmtAtoms s] ++ concatMap totalReads ts, v `notElem` defined]
+       in nubOrd [v | v <- [x | (s, _) <- ss, Var x <- stmtAtoms s] ++ concatMap totalReads ts, v `notElem` defined]
     gives w = \case
       UKernel lets outs -> w `elem` outs && or [v == w | (Let TWord _, [v]) <- lets]
       UStage _ vs _ -> w `elem` vs

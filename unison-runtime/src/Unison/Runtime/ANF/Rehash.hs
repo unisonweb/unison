@@ -5,8 +5,9 @@ import Data.Bifunctor (bimap, second)
 import Data.ByteArray (convert)
 import Data.ByteString (cons)
 import Data.ByteString.Lazy (toChunks)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Graph as Gr
-import Data.List (nub, sortBy)
+import Data.List (sortBy)
 import Data.Map.Strict qualified as Map
 import Data.Ord (comparing)
 import Data.Set qualified as Set
@@ -58,7 +59,7 @@ checkMissing ::
   Either (Text, [Referent]) [Reference]
 checkMissing (unzip -> (rs, cs)) = do
   is <- fmap Set.fromList . traverse f $ rs
-  pure . nub . foldMap (filter (p is) . groupTermLinks . codeGroup) $ cs
+  pure . nubOrd . foldMap (filter (p is) . groupTermLinks . codeGroup) $ cs
   where
     f (Ref (DerivedId i)) = pure i
     f r@Ref {} =

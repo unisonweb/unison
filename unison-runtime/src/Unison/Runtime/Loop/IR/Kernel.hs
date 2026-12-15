@@ -30,8 +30,9 @@ where
 
 import Control.Monad (foldM, forM, forM_, when)
 import Control.Monad.State.Strict (State, modify', runState, state)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Int (Int64)
-import Data.List (elemIndex, intercalate, nub)
+import Data.List (elemIndex, intercalate)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
@@ -408,7 +409,7 @@ storeV vec ty v p h
 -- an array, which are by the segment. Nothing of them is a column: only
 -- what is read after the stage is written.
 data TotalKind = KReduce | KFold | KScan | KScanLeft | KStore | KLets [V]
-  deriving (Eq, Show)
+  deriving (Eq, Ord, Show)
 
 -- | What a stage works out at each slot, before its total: a variable,
 -- or a check (the run is abandoned where the first is true and the second
@@ -660,7 +661,7 @@ stage tyOf imports loadTagOf items kind totals
     -- (the total that gives the accumulators' word g)
     partOf g = head ([p | p@(_, ao, kp, _, _) <- parts, g >= ao, g < ao + kp] ++ take 1 parts)
     lets = [(t, e, v) | ILet t e v <- items]
-    arrays = nub ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items] ++ [a | IEmit (StoreAt a _) _ _ <- items])
+    arrays = nubOrd ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items] ++ [a | IEmit (StoreAt a _) _ _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
     loads a = isJust (loadTagOf a)
     -- how an array's elements are stored: so many bits each, of a kind (0
@@ -765,11 +766,11 @@ stage tyOf imports loadTagOf items kind totals
         && all (\case LitB _ -> False; _ -> True) (zs ++ caps ++ xs)
         && all (\v -> tyOf v == TWord) runVars
     defined = concatMap (\case ILet _ _ v -> [v]; IUntil _ v -> [v]; _ -> []) items
-    runVars = nub [v | Var v <- zs ++ caps]
+    runVars = nubOrd [v | Var v <- zs ++ caps]
     ins =
       [(v, TWord, MRun) | v <- runVars]
         ++ [ (v, tyOf v, if v `elem` imports then MSeg else MSlot)
-           | v <- nub ([v | it <- items, Var v <- itemAtoms it] ++ [v | Var v <- xs ++ [pres]]),
+           | v <- nubOrd ([v | it <- items, Var v <- itemAtoms it] ++ [v | Var v <- xs ++ [pres]]),
              v `notElem` defined,
              v `notElem` runVars
            ]

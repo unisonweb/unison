@@ -25,16 +25,17 @@ module Unison.Runtime.Loop.IR.Values
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (filterM, forM_, replicateM, when)
+import Control.Monad (forM_, replicateM, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IM
 import Data.List (sortOn)
 import Data.Maybe (isJust)
 import Data.Primitive.Array qualified as PA
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
-import GHC.Exts (MutableByteArray#, RealWorld, isTrue#, mkWeakNoFinalizer#, sameArray#)
+import GHC.Exts (Array#, Int (I#), MutableByteArray#, RealWorld, StableName#, eqStableName#, isTrue#, makeStableName#, mkWeak#, stableNameToInt#)
 import GHC.IO (IO (..))
 import GHC.Stack (HasCallStack, callStack, prettyCallStack)
 import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
@@ -467,32 +468,45 @@ wordTy = \case
     _ -> Nothing
   _ -> Nothing
 
--- | The arrays laid out as columns, as long as each is alive: each by a
--- weak pointer keyed on the array, holding the array and its columns.
-laidOutArrays :: IORef [Weak (PA.Array Val, (VShape, [MPrimArr]))]
-laidOutArrays = unsafePerformIO (newIORef [])
+-- | The arrays laid out as columns, by the hash of each array's stable
+-- name: each entry the name, and a weak pointer keyed on the array that
+-- holds its columns (so they are kept as long as the array is alive, and
+-- don't keep it alive). The weak pointer's finalizer removes the entry.
+laidOutArrays :: IORef (IM.IntMap [Entry])
+laidOutArrays = unsafePerformIO (newIORef IM.empty)
 {-# NOINLINE laidOutArrays #-}
+
+data Entry = Entry ArrayName (Weak (VShape, [MPrimArr]))
+
+-- | An array's stable name: the same for the same array, whatever box
+-- holds it.
+data ArrayName = ArrayName (StableName# (Array# Val))
+
+arrayName :: PA.Array Val -> IO ArrayName
+arrayName (PA.Array a) = IO \s -> case makeStableName# a s of (# s', n #) -> (# s', ArrayName n #)
+
+nameHash :: ArrayName -> Int
+nameHash (ArrayName n) = I# (stableNameToInt# n)
+
+sameName :: ArrayName -> ArrayName -> Bool
+sameName (ArrayName a) (ArrayName b) = isTrue# (eqStableName# a b)
 
 laidOut :: PA.Array Val -> IO (Maybe (VShape, [MPrimArr]))
 laidOut arr = do
-  ws <- readIORef laidOutArrays
-  let find = \case
-        [] -> pure Nothing
-        w : more ->
-          deRefWeak w >>= \case
-            Just (a, found) | sameArray a arr -> pure (Just found)
-            _ -> find more
-  find ws
+  name <- arrayName arr
+  entries <- IM.findWithDefault [] (nameHash name) <$> readIORef laidOutArrays
+  case [w | Entry n w <- entries, sameName n name] of
+    w : _ -> deRefWeak w
+    [] -> pure Nothing
 
 keepLaidOut :: PA.Array Val -> (VShape, [MPrimArr]) -> IO ()
-keepLaidOut arr@(PA.Array a#) found = do
-  w <- IO \s -> case mkWeakNoFinalizer# a# (arr, found) s of (# s', w# #) -> (# s', Weak w# #)
-  -- (with the ones whose arrays are gone dropped)
-  live <- filterM (fmap isJust . deRefWeak) =<< readIORef laidOutArrays
-  atomicModifyIORef' laidOutArrays \_ -> (w : live, ())
-
-sameArray :: PA.Array a -> PA.Array a -> Bool
-sameArray (PA.Array a) (PA.Array b) = isTrue# (sameArray# a b)
+keepLaidOut arr@(PA.Array a) found = do
+  name <- arrayName arr
+  let h = nameHash name
+      IO forget = atomicModifyIORef' laidOutArrays \m ->
+        (IM.update (\es -> case [e | e@(Entry n _) <- es, not (sameName n name)] of [] -> Nothing; es' -> Just es') h m, ())
+  w <- IO \s -> case mkWeak# a found forget s of (# s', w #) -> (# s', Weak w #)
+  atomicModifyIORef' laidOutArrays \m -> (IM.insertWith (++) h [Entry name w] m, ())
 
 -- | So many words (each 0 or 1) as bits from the start of a Bits array.
 packBits :: MPrimArr -> MPrimArr -> Int -> IO ()

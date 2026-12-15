@@ -23,6 +23,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Set qualified as Set
+import Data.Vector qualified as V
 import Data.Word (Word64)
 import Foreign.Marshal.Array (allocaArray, peekArray, pokeArray, withArray)
 import Foreign.Ptr (Ptr)
@@ -687,9 +688,10 @@ close ev env n place = \case
     -- (the elements kept, each of as many words as the value)
     let k = length zs
         m = length xs `div` max 1 k
+        xv = V.fromList xs
     srcs <- forM [0 .. k - 1] \g -> do
       src <- P.newUninit Nats (max 1 m)
-      src <$ forM_ [0 .. m - 1] \i -> P.writeWord src i (xs !! (i * k + g))
+      src <$ forM_ [0 .. m - 1] \i -> P.writeWord src i (xv V.! (i * k + g))
     withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
       withArray zs \zp ->
         withArray (replicate k 0) \offs ->

@@ -30,7 +30,6 @@ where
 import Control.Monad (forM)
 import Control.Monad.State.Strict (State, evalState, state)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
@@ -135,7 +134,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 ts1 = map snd totals
                 -- (totals of one kind are one stage, if that compiles)
                 inlAll = inlined pend (concatMap readsOf ts1) Set.empty True
-                merged = case nub (map fst totals) of
+                merged = case nubOrd (map fst totals) of
                   [kind] | length cs > 1, all ((== 0) . reach) ts1, viable tys (map snd inlAll) kind ts1 -> Just inlAll
                   _ -> Nothing
                 singles = case merged of
