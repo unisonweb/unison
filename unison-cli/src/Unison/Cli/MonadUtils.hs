@@ -73,6 +73,7 @@ module Unison.Cli.MonadUtils
 
     -- * Parsing env
     makeParsingEnv,
+    implicitSyntaxEnabled,
   )
 where
 
@@ -541,6 +542,7 @@ expectLatestTypecheckedFile =
 -- @makeParsingEnv path names@ makes a parsing environment with @names@ in scope, which are all relative to @path@.
 makeParsingEnv :: ProjectPath -> Names -> Cli (ParsingEnv Transaction)
 makeParsingEnv path names = do
+  allowImplicitSyntax <- implicitSyntaxEnabled
   uniqueName <- Cli.generateUniqueName
   pure do
     ParsingEnv
@@ -548,5 +550,10 @@ makeParsingEnv path names = do
         uniqueTypeGuid = loadUniqueTypeGuid path,
         names,
         maybeNamespace = Nothing,
-        localNamespacePrefixedTypesAndConstructors = mempty
+        localNamespacePrefixedTypesAndConstructors = mempty,
+        allowImplicitSyntax
       }
+
+-- | Reading the feature gate must not allocate names or change parsing state.
+implicitSyntaxEnabled :: Cli Bool
+implicitSyntaxEnabled = pure False
