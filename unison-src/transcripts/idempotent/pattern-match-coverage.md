@@ -914,7 +914,7 @@ result f = handle !f with cases
     
 
   Patterns not matched:
-   * { give B -> _ }
+   * { `give` B -> _ }
 ```
 
 ``` unison :error
@@ -1081,7 +1081,7 @@ result f =
 
   Patterns not matched:
 
-    * { give _ -> _ }
+    * { `give` _ -> _ }
     * { give2 _ -> _ }
 ```
 
