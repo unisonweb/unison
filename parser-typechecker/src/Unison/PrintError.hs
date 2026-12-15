@@ -74,6 +74,8 @@ import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.Typechecker.Context qualified as C
+import Unison.Typechecker.GivenGoal qualified as GivenGoal
+import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeError
 import Unison.Typechecker.TypeVar qualified as TypeVar
 import Unison.UnisonFile.Error qualified as UF
@@ -1143,6 +1145,14 @@ renderTypeError e env src = case e of
         "",
         "but you supplied " <> (Pr.shown num) <> " arguments."
       ]
+  Other (C.cause -> C.ImplicitGoalFailure loc problem) ->
+    Pr.lines [renderImplicitGoalError env problem, "", annotatedAsErrorSite src loc]
+  Other (C.cause -> C.ImplicitGivenNeedsAnnotation loc name) ->
+    Pr.lines
+      [ Pr.wrap ("The given " <> prettyVar (Var.reset name) <> " needs a type annotation before implicit search can use it."),
+        "",
+        annotatedAsErrorSite src loc
+      ]
   Other note ->
     mconcat
       [ "Sorry, you hit an error we didn't make a nice message for yet.\n\n",
@@ -1299,6 +1309,10 @@ renderTypeError e env src = case e of
         mconcat ["HandlerOfUnexpectedType\n", Pr.shown loc, "type:\n", renderType' env typ]
       C.RunWatchTypeMismatch loc typ ->
         mconcat ["RunWatchTypeMismatch\n", annotatedAsErrorSite src loc, "type:\n", renderType' env typ]
+      C.ImplicitGoalFailure loc problem ->
+        Pr.lines [renderImplicitGoalError env problem, annotatedAsErrorSite src loc]
+      C.ImplicitGivenNeedsAnnotation loc name ->
+        Pr.lines ["Given needs an annotation: " <> prettyVar name, annotatedAsErrorSite src loc]
       C.IllFormedType c ->
         mconcat ["IllFormedType\n", "  context:\n", renderContext env c]
       C.UnguardedLetRecCycle vs _ts ->
@@ -1652,6 +1666,11 @@ renderType env f t = renderType0 env f (0 :: Int) (cleanup t)
       Type.Arrow' i (Type.Effect1' e o) ->
         paren (p >= 2) $ go 2 i <> " ->{" <> go 1 e <> "} " <> go 1 o
       Type.Arrow' i o -> paren (p >= 2) $ go 2 i <> " -> " <> go 1 o
+      Type.ImplicitArrow' i o ->
+        let input = case i of
+              TupleType' _ -> paren True (go 0 i)
+              _ -> go 2 i
+         in paren (p >= 2) $ input <> " => " <> go 1 o
       Type.Ann' t k -> paren True $ go 1 t <> " : " <> renderKind k
       TupleType' ts -> paren True $ commas (go 0) ts
       Type.Apps' (Type.Ref' (R.Builtin "Sequence")) [arg] ->
@@ -1685,6 +1704,29 @@ renderType env f t = renderType0 env f (0 :: Int) (cleanup t)
       _ -> error $ "pattern match failure in PrintError.renderType " ++ show t
       where
         go = renderType0 env f
+
+renderImplicitGoalError :: (Var v) => Env -> GivenGoal.GoalError v loc -> Pretty ColorText
+renderImplicitGoalError env = \case
+  GivenGoal.AnnotationRequired _ ->
+    Pr.wrap "I need a type annotation to determine this implicit argument before searching for a given."
+  GivenGoal.ResolutionFailed problem -> case problem of
+    Given.NoGiven typ ->
+      Pr.lines ["I couldn't find a given of type:", "", Pr.indentN 2 (renderType' env typ)]
+    Given.Ambiguous typ candidates ->
+      Pr.lines
+        [ "More than one given matches this implicit argument:",
+          "",
+          Pr.indentN 2 (renderType' env typ),
+          "",
+          Pr.bulleted (map candidateName (toList candidates)),
+          "",
+          Pr.wrap "Use give to pass a dictionary explicitly, or choose a more local given."
+        ]
+    Given.SearchLimit _ ->
+      Pr.wrap "Implicit search exceeded its size, depth, or work limit. Check for recursive givens, or pass a dictionary explicitly with give."
+  where
+    candidateName (Given.Local name) = prettyVar (Var.reset name)
+    candidateName (Given.Global ref) = prettyHashQualified0 (PPE.termNameOrHashOnly env (Referent.Ref ref))
 
 renderSuggestion :: (IsString s, Semigroup s, Var v) => Env -> C.Suggestion v loc -> s
 renderSuggestion env sug =
@@ -1806,6 +1848,8 @@ rangeForErrorNote note =
       C.KindInferenceFailure ke -> rangeForAnnotated (KindInference.lspLoc ke)
       C.InaccessiblePattern loc -> rangeForAnnotated loc
       C.RunWatchTypeMismatch loc _ -> rangeForAnnotated loc
+      C.ImplicitGoalFailure loc _ -> rangeForAnnotated loc
+      C.ImplicitGivenNeedsAnnotation loc _ -> rangeForAnnotated loc
       C.MissingRecordField _ _ recordWithoutField _ -> rangeForAnnotated (ABT.annotation recordWithoutField)
       C.UnexpectedRecordField _ _ _ recordWithField -> rangeForAnnotated (ABT.annotation recordWithField)
       C.PatternMatchedMissingField _ pat _ -> rangeForAnnotated (Pattern.loc pat)
