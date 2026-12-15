@@ -52,6 +52,8 @@ test = scope "sync.aliases" do
       rejected "large-text-index" (Alias.TypeAliasR [] (ref (Ref.ReferenceBuiltin (fromIntegral (maxBound :: Word64))))),
       rejected "large-hash-index" (Alias.TypeAliasR [] (ref (Ref.ReferenceDerived (Ref.Id (fromIntegral (maxBound :: Word64)) 0)))),
       rejected "unbound-parameter" (Alias.TypeAliasR [] (ABT.var () a)),
+      rejected "cycle-in-arrow" (Alias.TypeAliasR [a] (ABT.cycle () (ABT.tm () (Type.Arrow (ABT.var () a) (ABT.var () a))))),
+      rejected "nested-cycle" (Alias.TypeAliasR [a] (ABT.tm () (Type.Arrow (ABT.var () a) (ABT.cycle () (ABT.var () a))))),
       accepted "shadowed-parameters" emptyLocals (Alias.TypeAliasR [a, a] (ABT.var () a)),
       scope "invalid-bytes" $
         expect case validate (Sync.TAC (Sync.TypeAliasComponent emptyLocals "\255")) of

@@ -49,10 +49,18 @@ verifyTypeAliasFormatHash (ComponentHash expected) hashFmt =
 resolveRefs :: TypeAliasFormat.HashTypeAliasFormat -> Maybe (C.TypeAlias.TypeAlias S.Symbol)
 resolveRefs (TypeAliasFormat.TypeAlias ids (C.TypeAlias.TypeAliasR params body)) = do
   let bound = Set.fromList params
+  guard (acyclic body)
   guard (ABT.freeVars body `Set.isSubsetOf` bound)
   resolved <- C.Type.rmapM (bitraverse substText substHash) body
   pure (C.TypeAlias.TypeAliasR params resolved)
   where
+    -- Type bodies never contain recursive ABT binders. The generic binary ABT
+    -- decoder accepts them, but type hashing assumes they are absent.
+    acyclic term = case ABT.out term of
+      ABT.Cycle _ -> False
+      ABT.Var _ -> True
+      ABT.Abs _ nested -> acyclic nested
+      ABT.Tm children -> all acyclic children
     substText (LocalIds.LocalTextId index) = lookupLocal index (LocalIds.textLookup ids)
     substHash (LocalIds.LocalDefnId index) = Hash32.toHash <$> lookupLocal index (LocalIds.defnLookup ids)
     lookupLocal index vector = do
