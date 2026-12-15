@@ -1,0 +1,66 @@
+-- | Canonical source for definitions which have already been elaborated.
+module Unison.Syntax.ImplicitFilePrinter (renderDefns) where
+
+import Control.Monad.Writer (WriterT (..), runWriter, runWriterT)
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Unison.Builtin.Decls qualified as Builtin
+import Unison.DataDeclaration (Decl)
+import Unison.DeclNameLookup (DeclNameLookup)
+import Unison.HashQualified qualified as HQ
+import Unison.Name (Name)
+import Unison.Prelude
+import Unison.PrettyPrintEnvDecl (PrettyPrintEnvDecl (..))
+import Unison.Reference (TypeReferenceId)
+import Unison.Reference qualified as Reference
+import Unison.Syntax.DeclPrinter qualified as DeclPrinter
+import Unison.Syntax.FilePrinter qualified as FilePrinter
+import Unison.Syntax.TermPrinter qualified as TermPrinter
+import Unison.Term (Term)
+import Unison.Type (Type)
+import Unison.Typechecker qualified as Typechecker
+import Unison.Util.Defns (Defns (..), DefnsF)
+import Unison.Util.Pretty (ColorText, Pretty)
+import Unison.Util.Pretty qualified as Pretty
+import Unison.Var (Var)
+
+-- | The sets describe exact names in this file, after namespace metadata has
+-- been resolved against their references. Missing class getter names are an
+-- error: silently printing an ordinary type would lose class provenance.
+-- Every term is explicit core, including ordinary results which depend on
+-- qualified functions. No dictionary search is needed to reload this source.
+renderDefns ::
+  forall v a.
+  (Var v, Monoid a) =>
+  Set Name ->
+  Set Name ->
+  DeclNameLookup ->
+  PrettyPrintEnvDecl ->
+  Set Name ->
+  DefnsF (Map Name) (Term v a, Type v a) (TypeReferenceId, Decl v a) ->
+  Either Name (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
+renderDefns givens classes constructors ppe needsGuid defns = do
+  (types, accessors) <- runWriterT (Map.traverseWithKey renderType defns.types)
+  pure Defns {types, terms = Map.mapMaybeWithKey (renderTerm accessors) defns.terms}
+  where
+    renderType name (ref, decl) = WriterT do
+      let guid = if Set.member name needsGuid then DeclPrinter.RenderUniqueTypeGuids'Yes else DeclPrinter.RenderUniqueTypeGuids'No
+          ordinary = DeclPrinter.prettyDeclW (FilePrinter.setPpedToConstructorNames constructors name ref ppe) guid (Reference.fromId ref) (HQ.NameOnly name) decl
+      rendered <-
+        if Set.member name classes
+          then case decl of
+            Right dataDecl -> maybe (Left name) Right (DeclPrinter.prettyClassDeclW ppe guid (Reference.fromId ref) (HQ.NameOnly name) dataDecl)
+            Left _ -> Left name
+          else Right ordinary
+      pure (first Pretty.syntaxToColor (runWriter rendered))
+
+    renderTerm accessors name (body, typ) = do
+      guard (Set.notMember name accessors)
+      let marked = Set.member name givens
+          isTest = not marked && Typechecker.isEqual (Builtin.testResultListType mempty) typ
+          printer
+            | isTest = TermPrinter.prettyBindingExplicitWithoutTypeSignature
+            | marked = TermPrinter.prettyGivenBindingExplicit
+            | otherwise = TermPrinter.prettyBindingExplicit
+          prefix = if isTest then "test> " else mempty
+      pure (Pretty.syntaxToColor (prefix <> printer ppe.suffixifiedPPE (HQ.NameOnly name) body typ))

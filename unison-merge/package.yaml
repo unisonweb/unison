@@ -4,34 +4,45 @@ copyright: Copyright (C) 2013-2018 Unison Computing, PBC and contributors
 
 ghc-options: -Wall
 
-dependencies:
-  - base
-  - containers
-  - deepseq
-  - lens
-  - nonempty-containers
-  - semialign
-  - semigroups
-  - text
-  - these
-  - transformers
-  - unison-core
-  - unison-core1
-  - unison-hash
-  - unison-parser-typechecker
-  - unison-prelude
-  - unison-pretty-printer
-  - unison-syntax
-  - unison-util-bytes
-  - unison-util-relation
-  - witch
-  - witherable
-
 library:
+  dependencies:
+    - base
+    - containers
+    - deepseq
+    - lens
+    - nonempty-containers
+    - semialign
+    - semigroups
+    - text
+    - these
+    - transformers
+    - unison-core
+    - unison-core1
+    - unison-hash
+    - unison-parser-typechecker
+    - unison-prelude
+    - unison-pretty-printer
+    - unison-syntax
+    - unison-util-bytes
+    - unison-util-relation
+    - witch
+    - witherable
   source-dirs: src
   when:
     - condition: false
       other-modules: Paths_unison_merge
+
+tests:
+  merge-tests:
+    source-dirs: tests
+    main: Main.hs
+    dependencies:
+      - base
+      - containers
+      - easytest
+      - unison-merge
+      - unison-prelude
+      - unison-syntax
 
 default-extensions:
   - ApplicativeDo
