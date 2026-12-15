@@ -74,6 +74,7 @@ import Unison.Codebase.Editor.HandleInput.EditDependents (handleEditDependents)
 import Unison.Codebase.Editor.HandleInput.EditNamespace (handleEditNamespace)
 import Unison.Codebase.Editor.HandleInput.FindAndReplace (handleStructuredFindI, handleStructuredFindReplaceI, handleTextFindI)
 import Unison.Codebase.Editor.HandleInput.FormatFile qualified as Format
+import Unison.Codebase.Editor.HandleInput.Givens (handleGivens, handleMarkGiven, handleUnmarkGiven)
 import Unison.Codebase.Editor.HandleInput.Global qualified as Global
 import Unison.Codebase.Editor.HandleInput.History (handleHistory)
 import Unison.Codebase.Editor.HandleInput.HistoryComment (handleHistoryComment)
@@ -294,6 +295,9 @@ loop e = do
 
             fixupOutput :: HQ'.HashQualified (Path.Split Path) -> HQ.HashQualified Name
             fixupOutput = HQ'.toHQ . fmap Path.nameFromSplit
+        MarkGivenI name -> handleMarkGiven name
+        UnmarkGivenI name -> handleUnmarkGiven name
+        GivensI -> handleGivens
         AliasTermI force src' dest' -> do
           src <- traverse (traverse Cli.resolveSplit') src'
           srcTerms <-
@@ -779,6 +783,9 @@ loop e = do
 inputDescription :: Input -> Cli Text
 inputDescription input =
   case input of
+    MarkGivenI name -> ("mark.given " <>) <$> hqs' name
+    UnmarkGivenI name -> ("unmark.given " <>) <$> hqs' name
+    GivensI -> pure "givens"
     AliasTermI force src0 dest0 -> do
       src <- hhqs' src0
       dest <- ps' dest0
@@ -1352,7 +1359,8 @@ parseType input src = do
             uniqueTypeGuid = \_ -> pure Nothing,
             names,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax = False
           }
   typ <-
     Parsers.parseType (Text.unpack (fst lexed)) parsingEnv & onLeftM \err ->
