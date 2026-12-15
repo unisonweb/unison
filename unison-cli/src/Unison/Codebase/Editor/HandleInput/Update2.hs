@@ -39,6 +39,7 @@ import Unison.Codebase.Editor.HandleInput.DeleteBranch qualified as DeleteBranch
 import Unison.Codebase.Editor.HandleInput.Merge2 qualified as Merge
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
+import Unison.Codebase.FileMarks qualified as FileMarks
 import Unison.Codebase.Path (Path)
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath (ProjectPathG (..))
@@ -406,7 +407,7 @@ typecheckedUnisonFileToBranchUpdates ::
   Transaction [(Path, Branch0 m -> Branch0 m)]
 typecheckedUnisonFileToBranchUpdates abort getConstructors tuf = do
   declUpdates <- makeDeclUpdates abort
-  pure $ declUpdates ++ termUpdates
+  pure $ declUpdates ++ termUpdates ++ FileMarks.updates tuf
   where
     makeDeclUpdates :: forall m. (forall void. Output -> Transaction void) -> Transaction [(Path, Branch0 m -> Branch0 m)]
     makeDeclUpdates abort = do
