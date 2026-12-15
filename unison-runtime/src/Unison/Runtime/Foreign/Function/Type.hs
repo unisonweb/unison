@@ -64,6 +64,8 @@ data ForeignFunc
   | IO_renameFile_impl_v3
   | IO_getFileTimestamp_impl_v3
   | IO_getFileSize_impl_v3
+  | IO_getFilePermissions_impl_v1
+  | IO_setFilePermissions_impl_v1
   | IO_serverSocket_impl_v3
   | Socket_toText
   | Handle_toText
@@ -318,7 +320,6 @@ data ForeignFunc
   | Json_toText
   | Json_unconsText
   | Json_tryUnconsText
-  | Avro_decodeBinary
   | Integer_fromText
   | Integer_unsafeFromText
   | Integer_toText
@@ -478,6 +479,8 @@ data ForeignFunc
   | IO_signal_Subscription_close
   | -- Append new entries: the Enum values are used in serialized code.
     FFI_Spec_variadic
+  | FFI_funcType
+  | FFI_freeCallback
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -537,6 +540,8 @@ foreignFuncBuiltinName = \case
   IO_removeFile_impl_v3 -> "IO.removeFile.impl.v3"
   IO_renameFile_impl_v3 -> "IO.renameFile.impl.v3"
   IO_getFileTimestamp_impl_v3 -> "IO.getFileTimestamp.impl.v3"
+  IO_getFilePermissions_impl_v1 -> "IO.getFilePermissions.impl.v1"
+  IO_setFilePermissions_impl_v1 -> "IO.setFilePermissions.impl.v1"
   IO_getFileSize_impl_v3 -> "IO.getFileSize.impl.v3"
   IO_serverSocket_impl_v3 -> "IO.serverSocket.impl.v3"
   Socket_toText -> "Socket.toText"
@@ -792,7 +797,6 @@ foreignFuncBuiltinName = \case
   Json_toText -> "Json.toText"
   Json_unconsText -> "Json.unconsText"
   Json_tryUnconsText -> "Json.tryUnconsText"
-  Avro_decodeBinary -> "avro.Value.tryDecodeBytes"
   Integer_toText -> "Integer.toText"
   Integer_fromText -> "Integer.fromText"
   Integer_unsafeFromText -> "Integer.unsafeFromText"
@@ -866,6 +870,8 @@ foreignFuncBuiltinName = \case
   FFI_baseIO -> "FFI.baseIO"
   FFI_arr -> "FFI.arr"
   FFI_Spec_variadic -> "FFI.Spec.variadic"
+  FFI_funcType -> "FFI.functionPtr"
+  FFI_freeCallback -> "FFI.freeCallback"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"
