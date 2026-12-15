@@ -35,6 +35,7 @@ data F' r a
   -- bound by outer type signatures, to support scoped type
   -- variables
   | Record (RecordTail a) (Map Text a)
+  | ImplicitArrow a a
   deriving (Foldable, Functor, Eq, Ord, Show, Traversable)
 
 -- | Non-recursive type

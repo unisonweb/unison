@@ -23,6 +23,7 @@ library
       U.Codebase.Projects
       Unison.Builtin
       Unison.Builtin.Decls
+      Unison.Builtin.Implicits
       Unison.Builtin.Terms
       Unison.Codebase
       Unison.Codebase.Branch
@@ -36,11 +37,14 @@ library
       Unison.Codebase.BuiltinAnnotation
       Unison.Codebase.Causal
       Unison.Codebase.Causal.Type
+      Unison.Codebase.Classes
       Unison.Codebase.CodeLookup
       Unison.Codebase.CodeLookup.Util
       Unison.Codebase.Editor.DisplayObject
       Unison.Codebase.Editor.RemoteRepo
       Unison.Codebase.FileCodebase
+      Unison.Codebase.FileMarks
+      Unison.Codebase.Givens
       Unison.Codebase.Init
       Unison.Codebase.Init.CreateCodebaseError
       Unison.Codebase.Init.OpenCodebaseError
@@ -122,6 +126,7 @@ library
       Unison.PrettyPrintEnvDecl
       Unison.PrintError
       Unison.Result
+      Unison.Syntax.ClassFields
       Unison.Syntax.DeclParser
       Unison.Syntax.DeclPrinter
       Unison.Syntax.FileParser
@@ -137,6 +142,14 @@ library
       Unison.Typechecker.Context
       Unison.Typechecker.Context.Structure
       Unison.Typechecker.Extractor
+      Unison.Typechecker.GivenApply
+      Unison.Typechecker.GivenCore
+      Unison.Typechecker.GivenElaboration
+      Unison.Typechecker.GivenFinish
+      Unison.Typechecker.GivenGoal
+      Unison.Typechecker.GivenPlan
+      Unison.Typechecker.GivenResolver
+      Unison.Typechecker.GivenSites
       Unison.Typechecker.TypeError
       Unison.Typechecker.TypeLookup
       Unison.Typechecker.TypeVar
@@ -255,8 +268,13 @@ test-suite parser-typechecker-tests
   other-modules:
       Unison.Core.Test.Name
       Unison.Test.ABT
+      Unison.Test.ClassFields
+      Unison.Test.ClassHashes
       Unison.Test.Codebase.Branch
       Unison.Test.Codebase.Causal
+      Unison.Test.Codebase.Classes
+      Unison.Test.Codebase.FileMarks
+      Unison.Test.Codebase.Givens
       Unison.Test.Codebase.Path
       Unison.Test.CodebaseInit
       Unison.Test.Common
@@ -272,6 +290,24 @@ test-suite parser-typechecker-tests
       Unison.Test.Typechecker.Components
       Unison.Test.Typechecker.Context
       Unison.Test.Typechecker.Context.Structure
+      Unison.Test.Typechecker.GivenApply
+      Unison.Test.Typechecker.GivenBindings
+      Unison.Test.Typechecker.GivenCore
+      Unison.Test.Typechecker.GivenDiagnostics
+      Unison.Test.Typechecker.GivenElaboration
+      Unison.Test.Typechecker.GivenFiles
+      Unison.Test.Typechecker.GivenFinish
+      Unison.Test.Typechecker.GivenGoal
+      Unison.Test.Typechecker.GivenGoals
+      Unison.Test.Typechecker.GivenLexical
+      Unison.Test.Typechecker.GivenParameters
+      Unison.Test.Typechecker.GivenPlan
+      Unison.Test.Typechecker.GivenPrinting
+      Unison.Test.Typechecker.GivenResolver
+      Unison.Test.Typechecker.GivenSites
+      Unison.Test.Typechecker.GivenSyntax
+      Unison.Test.Typechecker.GivenTdnr
+      Unison.Test.Typechecker.ImplicitTypeSyntax
       Unison.Test.Typechecker.TypeError
       Unison.Test.Util.Pretty
       Unison.Test.Util.Relation
@@ -312,6 +348,8 @@ test-suite parser-typechecker-tests
   ghc-options: -Wall -fno-warn-name-shadowing -fno-warn-missing-pattern-synonym-signatures -W -threaded -rtsopts "-with-rtsopts=-N -T" -v0
   build-depends:
       base
+    , bytes
+    , bytestring
     , code-page
     , containers
     , easytest
@@ -320,6 +358,8 @@ test-suite parser-typechecker-tests
     , raw-strings-qq
     , temporary
     , text
+    , unison-codebase
+    , unison-codebase-sqlite
     , unison-core
     , unison-core1
     , unison-hash
