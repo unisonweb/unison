@@ -156,7 +156,9 @@ data ParsingEnv (m :: Type -> Type) = ParsingEnv
     -- New development: this namespace is now also used during decl parsing, because in order to accurately reuse a
     -- unique type guid we need to look up by namespaced name.
     maybeNamespace :: Maybe Name,
-    localNamespacePrefixedTypesAndConstructors :: Names
+    localNamespacePrefixedTypesAndConstructors :: Names,
+    -- Internal opt-in until the complete elaboration and printing path is wired.
+    allowImplicitSyntax :: Bool
   }
 
 newtype UniqueName = UniqueName (L.Pos -> Int -> Maybe Text)
