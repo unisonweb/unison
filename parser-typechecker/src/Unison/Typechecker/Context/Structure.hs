@@ -302,6 +302,7 @@ apply' solved refined t0
       Type.Var' (TypeVar.Existential _ v) ->
         maybe t (\(Type.Monotype t') -> go t') (solved v)
       Type.Arrow' i o -> Type.arrow a (go i) (go o)
+      Type.ImplicitArrow' i o -> Type.implicitArrow a (go i) (go o)
       Type.App' x y -> Type.app a (go x) (go y)
       Type.Ann' v k -> Type.ann a (go v) k
       Type.Effect1' e t -> Type.effect1 a (go e) (go t)
