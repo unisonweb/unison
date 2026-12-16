@@ -2,6 +2,7 @@
 module Unison.Codebase.Classes
   ( classSentinel,
     isClass,
+    classTypeNames,
     isClassAt,
     markClassAt,
     unmarkClassAt,
@@ -9,9 +10,14 @@ module Unison.Codebase.Classes
 where
 
 import Control.Lens (over, view)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.Codebase.Branch.Type (Branch0, types_)
+import Unison.Codebase.Branch.Type qualified as Branch
 import Unison.Codebase.Metadata qualified as Metadata
+import Unison.Name (Name)
+import Unison.Name qualified as Name
 import Unison.NameSegment (NameSegment)
 import Unison.Reference (TermReference, TypeReference)
 import Unison.Reference qualified as Reference
@@ -39,3 +45,18 @@ unmarkClassAt :: TypeReference -> NameSegment -> Branch0 m -> Branch0 m
 unmarkClassAt r n b
   | Star2.memberD1 (r, n) (view types_ b) = over types_ (Metadata.delete (r, classSentinel)) b
   | otherwise = b
+
+-- | Retain all class aliases in their exact namespaces, including libraries.
+-- Shared type identity does not transfer a mark into an unmarked namespace.
+classTypeNames :: Branch0 m -> Map.Map TypeReference (Set.Set Name)
+classTypeNames = go []
+  where
+    go prefix branch =
+      Map.unionsWith Set.union $
+        Map.fromListWith
+          Set.union
+          [ (ref, Set.singleton (Name.fromReverseSegments (segment :| prefix)))
+          | (ref, segment) <- Relation.toList (Star2.d1 (view types_ branch)),
+            isClass ref branch
+          ]
+          : [go (segment : prefix) (Branch.head child) | (segment, child) <- Map.toList (view Branch.children_ branch)]
