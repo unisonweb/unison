@@ -146,7 +146,9 @@ handleSequence ::
   [v] ->
   m (GrdTree (PmGrd vt v loc) loc)
 handleSequence typ v pat k vs = do
-  let listArg = case typ of
+  -- under any leading foralls, as 'getConstructors' sees the type: a
+  -- record field can have a polymorphic list type (@forall a. [a]@)
+  let listArg = case Type.unforall typ of
         Type.App' _list arg -> arg
         _ -> error "list type is not an application?"
   listToGrdTree typ listArg v (normalizeList pat) k vs

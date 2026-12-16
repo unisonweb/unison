@@ -68,6 +68,7 @@ putLayout (FrameLayout wide base depth encl) =
       PackSlot t slots -> BU.word8 1 <> putPackedTag t <> putFoldable putSlot slots
       RecSlot shape slots -> BU.word8 2 <> putRecordShape shape <> putFoldable putSlot slots
       Dead -> BU.word8 3
+      SetSlot field b x -> BU.word8 4 <> putFieldRef field <> putSlot b <> putSlot x
 
 getLayout :: (PrimBase m) => Get m FrameLayout
 getLayout = FrameLayout <$> getList (getPair gInt gInt) <*> getMaybe (Deopt <$> getList getBaseFrame) <*> gInt <*> gInt
@@ -79,6 +80,7 @@ getLayout = FrameLayout <$> getList (getPair gInt gInt) <*> getMaybe (Deopt <$> 
         1 -> PackSlot <$> getPackedTag <*> getList getSlot
         2 -> RecSlot <$> getRecordShape <*> getList getSlot
         3 -> pure Dead
+        4 -> SetSlot <$> getFieldRef <*> getSlot <*> getSlot
         t -> fail $ "getLayout: unknown slot tag: " ++ show t
 
 getMForeignFunc :: (PrimBase m) => Get m ForeignFunc

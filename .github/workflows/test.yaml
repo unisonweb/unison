@@ -24,7 +24,10 @@ on:
       jit-os:
         description: JSON array of OSes for the JIT smoke test (needs an LLVM package)
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15","windows-2025"]'
+        # no macos-15-intel: Homebrew has no Intel macOS bottle of LLVM (since
+        # 2026-12), so installing one there builds LLVM from source for hours;
+        # x86-64 stays tested on ubuntu-24.04 and windows-2025
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
   workflow_call:
     inputs:
       ref:
@@ -49,7 +52,10 @@ on:
       jit-os:
         description: JSON array of OSes for the JIT smoke test (needs an LLVM package)
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15","windows-2025"]'
+        # no macos-15-intel: Homebrew has no Intel macOS bottle of LLVM (since
+        # 2026-12), so installing one there builds LLVM from source for hours;
+        # x86-64 stays tested on ubuntu-24.04 and windows-2025
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
 
 defaults:
   run:

@@ -1507,6 +1507,13 @@ synthesizeWanted e
             ( \fieldName v -> do
                 scope (InRecordField (ABT.annotation v) fieldName) $ do
                   (t, w) <- synthesize v
+                  -- A field's inferred type is a monotype: a polymorphic
+                  -- field type comes only from a signature, by checking
+                  -- (the record case of 'checkWanted'). Some terms
+                  -- synthesize to a type with a leading forall (an empty
+                  -- list literal, a constructor, an annotation), which
+                  -- would otherwise become a polymorphic field.
+                  t <- ungeneralize t
                   pure (t, [w])
             )
           <&> Align.unzip
@@ -1536,7 +1543,9 @@ synthesizeWanted e
       -- Solving the constraint above fills the row in with the record's other
       -- fields, so the result is the same record with one field replaced.
       rowType <- applyM (existentialp l rowV)
+      -- a monotype, as for a record literal's fields
       (newFieldType, wValue) <- synthesize newValue
+      newFieldType <- ungeneralize newFieldType
       let result =
             Type.normalize $
               Type.record
@@ -3434,9 +3443,27 @@ checkWanted exact want (Term.List' es) lty
       Foldable.foldlM f want es
   where
     bexact = isJust exact
--- Note: no case is needed for `Term.Record'`. The fallthrough synthesizes,
--- and `synthesizeWanted`'s record case already coalesces every field's wanted
--- abilities.
+-- A record literal checked against a record type with exactly its fields,
+-- some of them polymorphic (a signature made them so, as a constructor's
+-- does for `type Monad f = Monad { pure : forall a . a -> f a, ... }`):
+-- each field is checked against its field type. Synthesizing instead gives
+-- each field a monotype, which is no subtype of a polymorphic one. Any
+-- other expected type falls through to synthesizing, whose record case
+-- coalesces every field's wanted abilities, and which keeps the errors a
+-- mismatch reports about the whole record (a list's elements of different
+-- record types, say).
+checkWanted exact want e@(Term.Record' fields) (Type.Record' Type.NoExtraFields fieldTypes)
+  | Map.keysSet fields == Map.keysSet fieldTypes,
+    any isForall fieldTypes =
+      scope (InRecordLiteral (ABT.annotation e)) $
+        Foldable.foldlM field want (Map.toList (Map.intersectionWith (,) fields fieldTypes))
+  where
+    field want (fieldName, (v, t)) =
+      scope (InRecordField (ABT.annotation v) fieldName) $
+        checkWantedScoped (isJust exact) want v =<< applyM t
+    isForall = \case
+      Type.Forall' _ -> True
+      _ -> False
 checkWanted _ want e t = do
   (u, wnew) <- synthesize e
   ctx <- getContext

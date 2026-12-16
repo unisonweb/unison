@@ -30,7 +30,7 @@ import Unison.PatternMatchCoverage.UFMap qualified as UFMap
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.Syntax.TypePrinter qualified as TypePrinter
-import Unison.Type (Type, booleanRef, bytesRef, charRef, effectRef, floatRef, intRef, listRef, natRef, textRef, pattern App', pattern Apps', pattern Record', pattern Ref')
+import Unison.Type (Type, booleanRef, bytesRef, charRef, effectRef, floatRef, intRef, listRef, natRef, textRef, unforall, pattern App', pattern Apps', pattern Record', pattern Ref')
 import Unison.Util.Bytes (Bytes)
 import Unison.Util.Pretty
 import Unison.Var (Var)
@@ -183,7 +183,11 @@ mkVarInfo v t =
   VarInfo
     { vi_id = v,
       vi_typ = t,
-      vi_con = case t of
+      -- Classified under any leading foralls, as 'getConstructors' sees the
+      -- type: a record field can have a polymorphic type (@b@ in
+      -- @{a: 0, b: []}@ is @forall a. [a]@), and a list taken for a
+      -- constructor here is a list root there.
+      vi_con = case unforall t of
         Apps' (Ref' r) _ | r == effectRef -> Vc'Effect Nothing mempty
         -- A record is a product with exactly one constructor, so there is no
         -- negative information to track: the only thing we can learn is which
