@@ -38,7 +38,7 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #ompun5o448
+  ⊙ 1. #pkb3b3he7j
 
     + Adds / updates:
     
@@ -49,13 +49,13 @@ scratch/main> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #hcmtrt4o6o
+  ⊙ 2. #50tkqeuogv
 
     + Adds / updates:
     
       x
 
-  □ 3. #cef43meu7h (start of history)
+  □ 3. #r4rqsdcdsj (start of history)
 
 scratch/main> undo
 
@@ -76,13 +76,13 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #hcmtrt4o6o
+  ⊙ 1. #50tkqeuogv
 
     + Adds / updates:
     
       x
 
-  □ 2. #cef43meu7h (start of history)
+  □ 2. #r4rqsdcdsj (start of history)
 ```
 
 -----
@@ -125,7 +125,7 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #ompun5o448
+  ⊙ 1. #pkb3b3he7j
 
     + Adds / updates:
     
@@ -136,13 +136,13 @@ scratch/branch1> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #hcmtrt4o6o
+  ⊙ 2. #50tkqeuogv
 
     + Adds / updates:
     
       x
 
-  □ 3. #cef43meu7h (start of history)
+  □ 3. #r4rqsdcdsj (start of history)
 
 -- Make some changes on an unrelated branch
 
@@ -173,13 +173,13 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #hcmtrt4o6o
+  ⊙ 1. #50tkqeuogv
 
     + Adds / updates:
     
       x
 
-  □ 2. #cef43meu7h (start of history)
+  □ 2. #r4rqsdcdsj (start of history)
 ```
 
 -----

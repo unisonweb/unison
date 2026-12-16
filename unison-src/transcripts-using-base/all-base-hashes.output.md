@@ -2624,160 +2624,160 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Loop p (Nest d) b
         -> Loop p (Nest d) a
         
-  727.  -- ##Loop.collectBoxed
+  727.  -- ##Loop.capture
+        builtin.Loop.capture : Loop p d a -> Loop Var d a
+        
+  728.  -- ##Loop.collectBoxed
         builtin.Loop.collectBoxed : Loop p d a
         -> Loop p One (ImmutableArray a)
         
-  728.  -- ##Loop.expand
+  729.  -- ##Loop.expand
         builtin.Loop.expand : Loop p d Nat
         -> Loop p (Nest d) Nat
         
-  729.  -- ##Loop.filter
+  730.  -- ##Loop.filter
         builtin.Loop.filter : (a -> Boolean)
         -> Loop p d a
         -> Loop p d a
         
-  730.  -- ##Loop.flatMap
+  731.  -- ##Loop.flatMap
         builtin.Loop.flatMap : (Loop Var One a
          -> Loop Var (Nest One) b)
         -> Loop p d a
         -> Loop p (Nest d) b
         
-  731.  -- ##Loop.flatten
+  732.  -- ##Loop.flatten
         builtin.Loop.flatten : Loop p (Nest (Nest d)) a
         -> Loop p (Nest d) a
         
-  732.  -- ##Loop.fold
+  733.  -- ##Loop.fold
         builtin.Loop.fold : a
         -> (a -> a -> a)
         -> Loop p (Nest d) a
         -> Loop p d a
         
-  733.  -- ##Loop.foldLeft
+  734.  -- ##Loop.foldLeft
         builtin.Loop.foldLeft : b
         -> (b -> a -> b)
         -> Loop p (Nest d) a
         -> Loop p d b
         
-  734.  -- ##Loop.index
+  735.  -- ##Loop.index
         builtin.Loop.index : Loop p d a -> Loop p d Nat
         
-  735.  -- ##Loop.map
+  736.  -- ##Loop.map
         builtin.Loop.map : (a -> b) -> Loop p d a -> Loop p d b
         
-  736.  -- ##Loop.nats
+  737.  -- ##Loop.nats
         builtin.Loop.nats : Loop p (Nest One) Nat
         
-  737.  -- ##Loop.Nest
+  738.  -- ##Loop.Nest
         builtin type builtin.Loop.Nest
         
-  738.  -- ##Loop.One
+  739.  -- ##Loop.One
         builtin type builtin.Loop.One
         
-  739.  -- ##Loop.parents
+  740.  -- ##Loop.parents
         builtin.Loop.parents : Loop p (Nest d) a -> Loop p d ()
         
-  740.  -- ##Loop.read
+  741.  -- ##Loop.read
         builtin.Loop.read : PrimitiveArray a
         -> Loop p d Nat
         -> Loop p d a
         
-  741.  -- ##Loop.readBoxed
+  742.  -- ##Loop.readBoxed
         builtin.Loop.readBoxed : ImmutableArray a
         -> Loop p d Nat
         -> Loop p d a
         
-  742.  -- ##Loop.reduce
+  743.  -- ##Loop.reduce
         builtin.Loop.reduce : a
         -> (a -> a -> a)
         -> Loop p (Nest d) a
         -> Loop p d a
         
-  743.  -- ##Loop.runOptional
+  744.  -- ##Loop.runOptional
         builtin.Loop.runOptional : Loop () One r
         ->{Exception} Optional r
         
-  744.  -- ##Loop.scalar
+  745.  -- ##Loop.scalar
         builtin.Loop.scalar : a -> Loop p One a
         
-  745.  -- ##Loop.scan
+  746.  -- ##Loop.scan
         builtin.Loop.scan : a
         -> (a -> a -> a)
         -> Loop p d a
         -> Loop p d a
         
-  746.  -- ##Loop.scanLeft
+  747.  -- ##Loop.scanLeft
         builtin.Loop.scanLeft : b
         -> (b -> a -> b)
         -> Loop p d a
         -> Loop p d b
         
-  747.  -- ##Loop.searchSorted
+  748.  -- ##Loop.searchSorted
         builtin.Loop.searchSorted : PrimitiveArray a
         -> Loop p d a
         -> Loop p d Nat
         
-  748.  -- ##Loop.Sink
+  749.  -- ##Loop.Sink
         builtin type builtin.Loop.Sink
         
-  749.  -- ##Loop.Sink.collect
+  750.  -- ##Loop.Sink.collect
         builtin.Loop.Sink.collect : (Nat
          ->{g} MutablePrimitiveArray g a)
         -> Loop () d a
         -> Sink g (MutablePrimitiveArray g a)
         
-  750.  -- ##Loop.Sink.into
+  751.  -- ##Loop.Sink.into
         builtin.Loop.Sink.into : MutablePrimitiveArray g a
         -> Nat
         -> Loop () d a
         -> Sink g Nat
         
-  751.  -- ##Loop.Sink.map
+  752.  -- ##Loop.Sink.map
         builtin.Loop.Sink.map : (a ->{Exception} b)
         -> Sink g a
         -> Sink g b
         
-  752.  -- ##Loop.Sink.map2
+  753.  -- ##Loop.Sink.map2
         builtin.Loop.Sink.map2 : (a -> b ->{Exception} c)
         -> Sink g a
         -> Sink g b
         -> Sink g c
         
-  753.  -- ##Loop.Sink.pure
+  754.  -- ##Loop.Sink.pure
         builtin.Loop.Sink.pure : r -> Sink g r
         
-  754.  -- ##Loop.Sink.run
+  755.  -- ##Loop.Sink.run
         builtin.Loop.Sink.run : Sink g r ->{g, Exception} r
         
-  755.  -- ##Loop.Sink.scatterWith
+  756.  -- ##Loop.Sink.scatterWith
         builtin.Loop.Sink.scatterWith : (a -> b -> a)
         -> MutablePrimitiveArray g a
         -> Loop () d Nat
         -> Loop () d b
         -> Sink g ()
         
-  756.  -- ##Loop.Sink.valueOptional
+  757.  -- ##Loop.Sink.valueOptional
         builtin.Loop.Sink.valueOptional : Loop () One r
         -> Sink g (Optional r)
         
-  757.  -- ##Loop.somes
+  758.  -- ##Loop.somes
         builtin.Loop.somes : Loop p d (Optional a) -> Loop p d a
         
-  758.  -- ##Loop.spread
+  759.  -- ##Loop.spread
         builtin.Loop.spread : Loop p One a
         -> Loop p d b
         -> Loop p d a
         
-  759.  -- ##Loop.takeThrough
+  760.  -- ##Loop.takeThrough
         builtin.Loop.takeThrough : (a -> Boolean)
         -> Loop p d a
         -> Loop p d a
         
-  760.  -- ##Loop.Var
+  761.  -- ##Loop.Var
         builtin type builtin.Loop.Var
-        
-  761.  -- ##Loop.var
-        builtin.Loop.var : Loop p d a -> Loop Var d a
         
   762.  -- ##Loop.zipExactWith
         builtin.Loop.zipExactWith : (a -> b -> c)
