@@ -110,12 +110,15 @@ resolveWith limits pool goal = evalState (search [] goal) 0
 
     searchScopes _ goal [] = pure (Left (NoGiven goal))
     searchScopes ancestors goal (scope : rest) = do
-      attempts <- traverse (attempt (goal : ancestors) goal) scope
-      case [chain | Left (SearchLimit chain) <- attempts] of
+      attempts <- for scope \given -> (given,) <$> attempt (goal : ancestors) goal given
+      case [chain | (_, Left (SearchLimit chain)) <- attempts] of
         chain : _ -> pure (Left (SearchLimit chain))
-        [] -> case [(given, tree) | Right (given, tree) <- attempts] of
+        [] -> case filter viable attempts of
           [] -> searchScopes ancestors goal rest
-          successes -> pure (select goal successes)
+          candidates -> pure (select goal candidates)
+
+    viable (_, Left NoGiven {}) = False
+    viable _ = True
 
     attempt ancestors goal given = do
       work <- get
@@ -125,12 +128,22 @@ resolveWith limits pool goal = evalState (search [] goal) 0
         else case instantiate goal given of
           Nothing -> pure (Left (NoGiven goal))
           Just premises -> do
-            children <- runExceptT (traverse (ExceptT . search ancestors) premises)
-            pure ((\trees -> (given, ResolutionTree (givenName given) goal trees)) <$> children)
+            children <- runExceptT (traverse (premise ancestors) premises)
+            pure (ResolutionTree (givenName given) goal <$> (children >>= sequence))
+
+    -- An ambiguous prerequisite keeps the candidate in contention. Continue
+    -- checking its other prerequisites: a missing one rules it out entirely.
+    -- Only a winning candidate can surface its prerequisite's ambiguity.
+    premise ancestors goal = ExceptT do
+      result <- search ancestors goal
+      pure case result of
+        Left e@NoGiven {} -> Left e
+        Left e@SearchLimit {} -> Left e
+        _ -> Right result
 
     select goal successes = case filter (\(g, _) -> not (any (\(h, _) -> moreSpecific h g) successes)) successes of
       [] -> Left (NoGiven goal)
-      [(_, tree)] -> Right tree
+      [(_, result)] -> result
       (g, _) : gs -> Left (Ambiguous goal (givenName g :| map (givenName . fst) gs))
 
 -- | Compare declared conclusions, before specializing either to the goal.
