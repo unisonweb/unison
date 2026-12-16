@@ -15,6 +15,7 @@ import Data.Set qualified as Set
 import Data.Set.NonEmpty (NESet)
 import Data.Set.NonEmpty qualified as Set.NonEmpty
 import Data.Text qualified as Text
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.DataDeclaration (Decl)
 import Unison.DataDeclaration qualified as DataDeclaration
@@ -25,6 +26,7 @@ import Unison.Merge.Diffblob (Diffblob (..))
 import Unison.Merge.EitherWay (EitherWay (..))
 import Unison.Merge.EitherWay qualified as EitherWay
 import Unison.Merge.FindConflictedAlias (findConflictedAlias)
+import Unison.Merge.ImplicitRender qualified as ImplicitRender
 import Unison.Merge.PartitionCombinedDiffs (narrowConflictsToNonBuiltins)
 import Unison.Merge.Render (renderUnisonFiles)
 import Unison.Merge.ThreeWay (ThreeWay)
@@ -81,9 +83,11 @@ data Mergeblob libdep = Mergeblob
 data MergeblobError
   = MergeblobError'ConflictedAlias (EitherWay (Defn (Name, Name) (Name, Name)))
   | MergeblobError'ConflictedBuiltin (Defn Name Name)
+  | MergeblobError'MissingClassFields Name
 
 makeMergeblob ::
   (Monad m) =>
+  Maybe (ThreeWay SourceMarks.Marks) ->
   ( ThreeWay (DefnsF Set TermReferenceId TypeReferenceId) ->
     m (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (Decl Symbol Ann)))
   ) ->
@@ -96,7 +100,7 @@ makeMergeblob ::
   Diffblob libdep ->
   TwoWay Text ->
   m (Either MergeblobError (Mergeblob libdep))
-makeMergeblob hydrate loadDependents loadLibdepsNames loadTypeLookup blob authors = Except.runExceptT do
+makeMergeblob sourceMarks hydrate loadDependents loadLibdepsNames loadTypeLookup blob authors = Except.runExceptT do
   -- Bail early if it looks like we can't proceed with the merge, because Alice or Bob has one or more conflicted alias
   whenJust (findConflictedAlias blob.defns.lca.defns blob.diffsFromLCA.alice) \conflict ->
     Except.throwE (MergeblobError'ConflictedAlias (Alice conflict))
@@ -107,88 +111,86 @@ makeMergeblob hydrate loadDependents loadLibdepsNames loadTypeLookup blob author
     Except.except (narrowConflictsToNonBuiltins blob.conflicts)
       & Except.withExceptT MergeblobError'ConflictedBuiltin
 
-  lift do
-    let conflictsNames :: TwoWay (DefnsF Set Name Name)
-        conflictsNames =
-          bimap Map.keysSet Map.keysSet <$> conflicts
+  let conflictsNames :: TwoWay (DefnsF Set Name Name)
+      conflictsNames =
+        bimap Map.keysSet Map.keysSet <$> conflicts
 
-    let coreDependencies :: TwoWay (DefnsF Set TermReference TypeReference)
-        coreDependencies =
-          identifyCoreDependencies
-            ((.defns) <$> ThreeWay.forgetLca blob.defns)
-            (bimap (Set.fromList . Map.elems) (Set.fromList . Map.elems) <$> conflicts)
-            blob.unconflicts
+  let coreDependencies :: TwoWay (DefnsF Set TermReference TypeReference)
+      coreDependencies =
+        identifyCoreDependencies
+          ((.defns) <$> ThreeWay.forgetLca blob.defns)
+          (bimap (Set.fromList . Map.elems) (Set.fromList . Map.elems) <$> conflicts)
+          blob.unconflicts
 
-    dependentsIds <- do
-      for ((,) <$> ThreeWay.forgetLca blob.defnsIds <*> coreDependencies) \(defns, deps) ->
-        loadDependents defns deps
+  dependentsIds <- lift do
+    for ((,) <$> ThreeWay.forgetLca blob.defnsIds <*> coreDependencies) \(defns, deps) ->
+      loadDependents defns deps
 
-    hydratedDefnsById <- do
-      let unhydratedConflictsAndDependentsIds :: TwoWay (DefnsF Set TermReferenceId TypeReferenceId)
-          unhydratedConflictsAndDependentsIds =
-            zipDefnsWith
-              Set.differenceMap
-              Set.differenceMap
-              <$> ((bimap Map.elemsSet Map.elemsSet <$> conflicts) <> dependentsIds)
-              <*> TwoWay.bothWays blob.hydratedNarrowedDefns
+  hydratedDefnsById <- lift do
+    let unhydratedConflictsAndDependentsIds :: TwoWay (DefnsF Set TermReferenceId TypeReferenceId)
+        unhydratedConflictsAndDependentsIds =
+          zipDefnsWith
+            Set.differenceMap
+            Set.differenceMap
+            <$> ((bimap Map.elemsSet Map.elemsSet <$> conflicts) <> dependentsIds)
+            <*> TwoWay.bothWays blob.hydratedNarrowedDefns
 
-      hydratedConflictsAndDependents <-
-        hydrate (TwoWay.toThreeWay (Defns Set.empty Set.empty) unhydratedConflictsAndDependentsIds)
+    hydratedConflictsAndDependents <-
+      hydrate (TwoWay.toThreeWay (Defns Set.empty Set.empty) unhydratedConflictsAndDependentsIds)
 
-      -- Left-biased map union is ok here since the maps are disjoint
-      pure (blob.hydratedNarrowedDefns <> hydratedConflictsAndDependents)
+    -- Left-biased map union is ok here since the maps are disjoint
+    pure (blob.hydratedNarrowedDefns <> hydratedConflictsAndDependents)
 
-    let hydratedDefnsByName ::
-          ThreeWay
-            ( DefnsF
-                (Map Name)
-                (TermReferenceId, (Term Symbol Ann, Type Symbol Ann))
-                (TypeReferenceId, Decl Symbol Ann)
-            )
-        hydratedDefnsByName =
-          nameHydratedRefs hydratedDefnsById . NamesUtils.byName . (.defns) <$> blob.defns
+  let hydratedDefnsByName ::
+        ThreeWay
+          ( DefnsF
+              (Map Name)
+              (TermReferenceId, (Term Symbol Ann, Type Symbol Ann))
+              (TypeReferenceId, Decl Symbol Ann)
+          )
+      hydratedDefnsByName =
+        nameHydratedRefs hydratedDefnsById . NamesUtils.byName . (.defns) <$> blob.defns
 
-    let dependentsNames :: TwoWay (DefnsF Set Name Name)
-        dependentsNames =
-          let -- Compute the set of dependents names
-              allDependentsNames :: TwoWay (DefnsF Set Name Name)
-              allDependentsNames =
-                zipDefnsWith
-                  (\defns deps -> Map.foldMapWithKey (f deps) (BiMultimap.domain defns))
-                  (\defns deps -> Map.foldMapWithKey (g deps) (BiMultimap.domain defns))
-                  <$> ((.defns) <$> ThreeWay.forgetLca blob.defns)
-                  <*> dependentsIds
-                where
-                  f :: Set TermReferenceId -> Referent -> NESet Name -> Set Name
-                  f deps defn0 names
-                    | Just defn <- Referent.toTermReferenceId defn0,
-                      Set.member defn deps =
-                        Set.NonEmpty.toSet names
-                    | otherwise = Set.empty
-                  g :: Set TypeReferenceId -> TypeReference -> NESet Name -> Set Name
-                  g deps defn0 names
-                    | ReferenceDerived defn <- defn0,
-                      Set.member defn deps =
-                        Set.NonEmpty.toSet names
-                    | otherwise = Set.empty
-           in -- Filter it down by identifying the unconflicted dependents we need to pull into the Unison file (either
-              -- first for typechecking, if there aren't conflicts, or else for manual conflict resolution without a
-              -- typechecking step, if there are)
-              mergeDependents conflictsNames blob.unconflicts allDependentsNames
+  let dependentsNames :: TwoWay (DefnsF Set Name Name)
+      dependentsNames =
+        let -- Compute the set of dependents names
+            allDependentsNames :: TwoWay (DefnsF Set Name Name)
+            allDependentsNames =
+              zipDefnsWith
+                (\defns deps -> Map.foldMapWithKey (f deps) (BiMultimap.domain defns))
+                (\defns deps -> Map.foldMapWithKey (g deps) (BiMultimap.domain defns))
+                <$> ((.defns) <$> ThreeWay.forgetLca blob.defns)
+                <*> dependentsIds
+              where
+                f :: Set TermReferenceId -> Referent -> NESet Name -> Set Name
+                f deps defn0 names
+                  | Just defn <- Referent.toTermReferenceId defn0,
+                    Set.member defn deps =
+                      Set.NonEmpty.toSet names
+                  | otherwise = Set.empty
+                g :: Set TypeReferenceId -> TypeReference -> NESet Name -> Set Name
+                g deps defn0 names
+                  | ReferenceDerived defn <- defn0,
+                    Set.member defn deps =
+                      Set.NonEmpty.toSet names
+                  | otherwise = Set.empty
+         in -- Filter it down by identifying the unconflicted dependents we need to pull into the Unison file (either
+            -- first for typechecking, if there aren't conflicts, or else for manual conflict resolution without a
+            -- typechecking step, if there are)
+            mergeDependents conflictsNames blob.unconflicts allDependentsNames
 
-    libdepsNames <- loadLibdepsNames
+  libdepsNames <- lift loadLibdepsNames
 
-    let (unparsedFile, unparsedSoloFiles, conflictTexts) =
-          renderUnisonFiles
-            authors
-            blob.declNameLookups
-            (NamesUtils.byName . (.defns) <$> blob.defns)
-            hydratedDefnsByName
-            libdepsNames
-            conflictsNames
-            dependentsNames
+  (unparsedFile, unparsedSoloFiles, conflictTexts) <-
+    let render = case sourceMarks of
+          Nothing -> \a b c d e f g -> Right (renderUnisonFiles a b c d e f g)
+          Just marks -> ImplicitRender.renderUnisonFiles marks
+     in render authors blob.declNameLookups (NamesUtils.byName . (.defns) <$> blob.defns) hydratedDefnsByName libdepsNames conflictsNames dependentsNames
+          & first MergeblobError'MissingClassFields
+          & Except.except
 
-    typecheckedFile <-
+  typecheckedFile <-
+    lift $
       if defnsAreEmpty conflicts.alice
         then
           let uniqueTypeGuids =
@@ -223,7 +225,7 @@ makeMergeblob hydrate loadDependents loadLibdepsNames loadTypeLookup blob author
                     names = Names.fromUnconflicted unconflictedDefns <> libdepsNames.new,
                     maybeNamespace = Nothing,
                     localNamespacePrefixedTypesAndConstructors = mempty,
-                    allowImplicitSyntax = False
+                    allowImplicitSyntax = isJust sourceMarks
                   }
            in case runIdentity (Parsers.parseFile "<merge>" (Text.unpack $ Pretty.toPlain 80 unparsedFile) parsingEnv) of
                 Left _err -> pure Nothing
@@ -238,31 +240,34 @@ makeMergeblob hydrate loadDependents loadLibdepsNames loadTypeLookup blob author
                             topLevelComponents = Map.empty,
                             variances = Variance.fromTypeLookup typeLookup
                           }
-                  FileParsers.synthesizeFile typecheckingEnv file
+                  ( if isJust sourceMarks
+                      then FileParsers.synthesizeFileWithGivens typecheckingEnv [] file
+                      else FileParsers.synthesizeFile typecheckingEnv file
+                    )
                     & Result.runResultT
                     & runIdentity
                     & fst
                     & pure
         else pure Nothing
 
-    pure $
-      Mergeblob
-        { conflicts,
-          typecheckedFile,
-          unconflictedDefns =
-            makeUnconflictedDefns
-              (ThreeWay.gforgetLca blob.declNameLookups)
-              conflictsNames
-              blob.unconflicts
-              dependentsNames
-              (NamesUtils.byName blob.defns.lca.defns),
-          uniqueTypeGuids =
-            Map.mapMaybe (DataDeclaration.uniqueTypeGuid . snd) . (.types)
-              <$> ThreeWay.forgetLca hydratedDefnsByName,
-          unparsedFile,
-          unparsedSoloFiles,
-          conflictTexts
-        }
+  pure $
+    Mergeblob
+      { conflicts,
+        typecheckedFile,
+        unconflictedDefns =
+          makeUnconflictedDefns
+            (ThreeWay.gforgetLca blob.declNameLookups)
+            conflictsNames
+            blob.unconflicts
+            dependentsNames
+            (NamesUtils.byName blob.defns.lca.defns),
+        uniqueTypeGuids =
+          Map.mapMaybe (DataDeclaration.uniqueTypeGuid . snd) . (.types)
+            <$> ThreeWay.forgetLca hydratedDefnsByName,
+        unparsedFile,
+        unparsedSoloFiles,
+        conflictTexts
+      }
 
 identifyCoreDependencies ::
   TwoWay (Defns (BiMultimap Referent Name) (BiMultimap TypeReference Name)) ->
