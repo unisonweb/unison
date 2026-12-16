@@ -44,8 +44,8 @@ import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
-import Unison.Codebase.Editor.HandleInput.Load (insertAboveFold, pulledInDefinitions, pulledInDefinitionsWith, pulledInHeader, pulledInStarts)
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (implicitPrinters, mapPrinters)
+import Unison.Codebase.Editor.HandleInput.Load (insertAboveFold, pulledInDefinitionsWith, pulledInHeader, pulledInStarts)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (guardedPrinters, implicitPrinters, mapPrinters)
 import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration qualified as DD
 import Unison.Debug qualified as Debug
@@ -141,7 +141,7 @@ checkFileContents fileUri sourceName fileVersion contents = do
           pulled <-
             if allowImplicitSyntax
               then pulledInDefinitionsWith (\ppe -> mapPrinters Except.except . implicitPrinters (SourceMarks.fromBranch branch) ppe True) cb parseNames parsedFile0
-              else liftIO (pulledInDefinitions cb parseNames parsedFile0)
+              else pulledInDefinitionsWith (\ppe -> guardedPrinters cb Except.throwE ppe True) cb parseNames parsedFile0
           case pulled of
             Nothing -> pure (parseResult, Nothing)
             Just (names, redefined, source) -> do
