@@ -34,6 +34,7 @@ import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Path qualified as Path
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
 import Unison.ConstructorType (ConstructorType)
 import Unison.DataDeclaration (Decl)
@@ -56,7 +57,9 @@ import Unison.Referent qualified as Referent
 import Unison.Symbol (Symbol)
 import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
 import Unison.Syntax.HashQualifiedPrime qualified as HQ'
+import Unison.Syntax.ImplicitFilePrinter qualified as ImplicitFilePrinter
 import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
 import Unison.UnconflictedLocalDefnsView (UnconflictedLocalDefnsView (..))
@@ -67,7 +70,6 @@ import Unison.Util.Defn (Defn (..))
 import Unison.Util.Defns (Defns (..), DefnsF, defnsAreEmpty, zipDefnsWith)
 import Unison.Util.Defns qualified as Defns
 import Unison.Util.Map qualified as Map
-import Unison.Util.Pretty (ColorText, Pretty)
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Relation (Relation)
 import Unison.Util.Relation qualified as Relation
@@ -197,6 +199,28 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
               & Branch.setLibdeps (Branch.getAt0 (Path.singleton NameSegment.libSegment) currentNamespace0)
               & (`Branch.cons` currentNamespace)
 
+      implicitSyntax <- Cli.implicitSyntaxEnabled
+      let ppe = Branch.toPrettyPrintEnvDecl 10 currentNamespace0
+          hydrated = nameHydratedRefIds2 unconflictedView.defns dependentsOfNameless
+      dependents <-
+        if implicitSyntax
+          then
+            ImplicitFilePrinter.renderMarkedDefns (SourceMarks.fromBranch currentNamespace0) declNameLookup ppe Set.empty hydrated
+              & onLeft (Cli.returnEarly . Output.SourceFileRenderingFailure . SourceFilePrinter.MissingClassFields)
+          else pure (renderDefnsForUnisonFile declNameLookup ppe Set.empty (over (#terms . mapped) snd hydrated))
+      let renderDefns =
+            foldMap (\(_, defn) -> defn <> Pretty.newline <> Pretty.newline)
+              . sortAlphabeticallyOn fst
+              . Map.toList
+          prettyUnisonFile =
+            "-- The definitions below depend on the deleted definitions."
+              <> Pretty.newline
+              <> "-- Please fix the errors and run `update`."
+              <> Pretty.newline
+              <> Pretty.newline
+              <> renderDefns dependents.types
+              <> renderDefns dependents.terms
+
       -- A failed delete makes an "update" branch, since it behaves like an update branch in every way. We even name the
       -- branch update-* so it doesn't feel like a weird new thing.
       (_updateBranchId, temporaryBranch) <-
@@ -214,33 +238,6 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
                   & unsafeFrom @Text
               )
           )
-
-      let prettyUnisonFile :: Pretty ColorText
-          prettyUnisonFile =
-            "-- The definitions below depend on the deleted definitions."
-              <> Pretty.newline
-              <> "-- Please fix the errors and run `update`."
-              <> Pretty.newline
-              <> Pretty.newline
-              <> renderDefns dependents.types
-              <> renderDefns dependents.terms
-            where
-              dependents :: DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
-              dependents =
-                renderDefnsForUnisonFile
-                  declNameLookup
-                  (Branch.toPrettyPrintEnvDecl 10 currentNamespace0)
-                  Set.empty
-                  ( dependentsOfNameless
-                      & nameHydratedRefIds2 unconflictedView.defns
-                      & over (#terms . mapped) snd
-                  )
-
-              renderDefns :: Map Name (Pretty ColorText) -> Pretty ColorText
-              renderDefns =
-                foldMap (\(_, defn) -> defn <> Pretty.newline <> Pretty.newline)
-                  . sortAlphabeticallyOn fst
-                  . Map.toList
 
       scratchFilePath <-
         ScratchFile.writeActionScratchFile
