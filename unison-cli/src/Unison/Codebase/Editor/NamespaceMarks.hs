@@ -1,5 +1,5 @@
--- | Restore given/class membership after rebuilding a merged namespace.
-module Unison.Codebase.Editor.NamespaceMarks (restore) where
+-- | Restore given/class membership after rebuilding a namespace.
+module Unison.Codebase.Editor.NamespaceMarks (restore, rebuild) where
 
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
@@ -10,7 +10,7 @@ import Unison.Codebase.Classes qualified as Classes
 import Unison.Codebase.Givens qualified as Givens
 import Unison.Codebase.Path qualified as Path
 import Unison.Merge.NamespaceMarks qualified as Marks
-import Unison.Merge.ThreeWay (ThreeWay)
+import Unison.Merge.ThreeWay (ThreeWay (..))
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.Prelude
@@ -34,3 +34,9 @@ restore branches (Defns terms types) = Branch.batchUpdates (termActions <> typeA
     classNames prefix branch =
       [(Name.fromReverseSegments (segment :| prefix), ref) | (ref, segment) <- Relation.toList (Star2.d1 (view Branch.types_ branch)), Classes.isClass ref branch]
         <> concat [classNames (segment : prefix) (Branch.head child) | (segment, child) <- Map.toList (view Branch.children_ branch)]
+
+-- | Rebuild a temporary refactoring branch without losing marks on surviving
+-- references. Callers install their selected library subtrees afterwards.
+rebuild :: (Monad m) => Branch0 m -> Defns (Map Name Referent) (Map Name TypeReference) -> Branch0 m
+rebuild source definitions =
+  restore (ThreeWay source source source) definitions (Branch.fromUnconflictedDefns definitions)
