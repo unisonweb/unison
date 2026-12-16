@@ -995,13 +995,22 @@ foreignCallHelper = \case
     \n -> PA.newArray n emptyVal
   IO_arrayOf -> mkForeign $
     \(v :: Val, n) -> PA.newArray n v
-  IO_bytearray -> mkForeign $ PA.newByteArray
+  -- zeroed, so a read before any write is defined, and a Scope.run stays pure
+  IO_bytearray -> mkForeign $
+    \sz -> do
+      arr <- PA.newByteArray sz
+      PA.fillByteArray arr 0 sz 0
+      pure arr
   IO_bytearrayOf -> mkForeign $
     \(init, sz) -> do
       arr <- PA.newByteArray sz
       PA.fillByteArray arr 0 sz init
       pure arr
-  IO_pinnedByteArray -> mkForeign $ PA.newPinnedByteArray
+  IO_pinnedByteArray -> mkForeign $
+    \sz -> do
+      arr <- PA.newPinnedByteArray sz
+      PA.fillByteArray arr 0 sz 0
+      pure arr
   IO_pinnedByteArrayOf -> mkForeign $
     \(init, sz) -> do
       arr <- PA.newPinnedByteArray sz
@@ -1011,13 +1020,22 @@ foreignCallHelper = \case
     \n -> PA.newArray n emptyVal
   Scope_arrayOf -> mkForeign $
     \(v :: Val, n) -> PA.newArray n v
-  Scope_bytearray -> mkForeign $ PA.newByteArray
+  -- zeroed, so a read before any write is defined, and a Scope.run stays pure
+  Scope_bytearray -> mkForeign $
+    \sz -> do
+      arr <- PA.newByteArray sz
+      PA.fillByteArray arr 0 sz 0
+      pure arr
   Scope_bytearrayOf -> mkForeign $
     \(init, sz) -> do
       arr <- PA.newByteArray sz
       PA.fillByteArray arr 0 sz init
       pure arr
-  Scope_pinnedByteArray -> mkForeign $ PA.newPinnedByteArray
+  Scope_pinnedByteArray -> mkForeign $
+    \sz -> do
+      arr <- PA.newPinnedByteArray sz
+      PA.fillByteArray arr 0 sz 0
+      pure arr
   Scope_pinnedByteArrayOf -> mkForeign $
     \(init, sz) -> do
       arr <- PA.newPinnedByteArray sz

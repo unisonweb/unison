@@ -109,8 +109,8 @@ void *unison_jit_barray_from_bytes(UnisonJitCtx *ctx, void *bytes) {
 }
 
 // Scope.bytearray / bytearrayOf and the pinned variants (also the IO ones):
-// n bytes, filled with `fill` when fill >= 0 (newByteArray leaves them as
-// they are). A pinned array comes from the RTS's pinned allocator, as
+// n bytes, filled with `fill` when fill >= 0. The builtins without an
+// initial byte pass 0: every new byte array is zeroed. A pinned array comes from the RTS's pinned allocator, as
 // newPinnedByteArray# does, 16-byte aligned.
 void *unison_jit_barray_new(UnisonJitCtx *ctx, int64_t n, int64_t fill, int64_t pinned) {
   if (!AK.ok || n < 0) return NULL;

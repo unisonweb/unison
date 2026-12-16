@@ -6034,7 +6034,8 @@ genArrayForeign fe d op srcs instr sect = do
       listHelper d slow ("@unison_jit_parray_new(ptr %ctx, i64 " <> n <> ", i64 1, i64 " <> u <> ", ptr " <> b <> ")")
     (BNew False pinned, kn :<| Empty) -> do
       n <- loadU kn
-      listHelper d slow ("@unison_jit_barray_new(ptr %ctx, i64 " <> n <> ", i64 -1, i64 " <> bool pinned <> ")")
+      -- zeroed, as the interpreter's are
+      listHelper d slow ("@unison_jit_barray_new(ptr %ctx, i64 " <> n <> ", i64 0, i64 " <> bool pinned <> ")")
     (BNew True pinned, kf :<| kn :<| Empty) -> do
       f <- loadU kf
       -- the fill is a Word8: the low byte of the Nat

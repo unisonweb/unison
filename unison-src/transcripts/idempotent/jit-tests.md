@@ -4211,9 +4211,11 @@ scoped = do
       p = Scope.pinnedByteArrayOf 1 8
       pm = PinnedByteArray.cast p
       MutableByteArray.write32be pm 0 4278255360
+      -- new byte arrays are zeroed, so the reads add nothing
       zero = Scope.bytearray 4
-      MutableByteArray.write32le zero 0 0
-      (MutableArray.read a 2, MutableArray.read z 3, MutableByteArray.read8 ba 5 + MutableByteArray.read8 ba 0, MutableByteArray.read16be pm 1, MutableByteArray.read32be pm 4, MutableByteArray.size zero)
+      pinnedZero = PinnedByteArray.cast (Scope.pinnedByteArray 4)
+      zeros = MutableByteArray.read32le zero 0 + MutableByteArray.read32le pinnedZero 0
+      (MutableArray.read a 2, MutableArray.read z 3, MutableByteArray.read8 ba 5 + MutableByteArray.read8 ba 0, MutableByteArray.read16be pm 1, MutableByteArray.read32be pm 4, MutableByteArray.size zero + zeros)
 
 tickets : '{IO} (Nat, Boolean, Nat, Boolean, Nat, Boolean, Nat)
 tickets = do
