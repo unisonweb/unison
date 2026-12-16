@@ -24,6 +24,11 @@ test =
                 (Type.forAll () a (Type.implicitArrow () (app "C" va) (app "R" va)))
         expectChoice "generic" (resolve [candidate, ambient "cNat" (app "C" nat)] (app "R" nat))
         expectMissing (resolve [candidate, ambient "cText" (app "C" text)] (app "R" nat)),
+      scope "preserve-required-abilities" do
+        let derived es = givenFromType (Global (Reference.Builtin "derived")) Ambient (Type.implicitArrow () text (Type.effect () es nat))
+            solve es = resolve [derived es, ambient "text" text] nat
+        expectChoice "derived" (solve [])
+        expectMissing (solve [Type.builtin () "IO"]),
       scope "shadowed-quantifier-is-not-the-same-variable" do
         let a = Var.named "a"
             va = Type.var () a

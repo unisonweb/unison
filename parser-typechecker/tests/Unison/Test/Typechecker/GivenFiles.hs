@@ -80,6 +80,10 @@ test =
               case Map.elems hashed of
                 [(ref, _, _, _)] -> expect (ref /= Implicits.summonReference)
                 _ -> crash "missing explicit identity",
+            scope "pure-qualified-given-supplies-its-result" $
+              success [] "given flag : Boolean = true\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \file -> do
+                body <- bodyOf "answer" file
+                expectEqual (ABT.freeVars body) (Set.fromList [Var.named "inner", Var.named "flag"]),
             scope "forward-given-is-inserted-before-hashing" $
               success [] "result : Nat\nresult = test.summon\ngiven dictionary : Nat = number\nnumber = 42" \file -> do
                 body <- bodyOf "result" file
