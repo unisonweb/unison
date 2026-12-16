@@ -299,7 +299,7 @@ each written with those operations and run as one loop, or as a loop nest:
     each tap as an element.
   - `csrTimes`, a sparse matrix in compressed sparse row form times a vector. With 8 nonzeros
     in each row, it runs at 340 million elements per second, counting nonzeros.
-  - `minIndex`, the index of the first smallest value of each segment. 
+  - `minIndex`, the index of the first smallest value of each segment.
 
 ``` ucm :hide
 scratch/main> load unison-runtime/src/Unison/Runtime/Loop/examples.u
@@ -506,4 +506,3 @@ the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program me
 
 Benchmark runs are in [benchmarks](benchmarks/README.md). Ideas and known slow spots are in
 [scratch.md](scratch.md).
-
