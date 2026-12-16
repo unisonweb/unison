@@ -18,24 +18,33 @@ no higher-order builtins of their own.
 
 In the rest of this document:
 
-  - [The model](#the-model) gives the types, the element types and their storage widths.
+  - [The types](#the-types) gives the types, the element types and their storage widths.
   - [The full API](#the-full-api) lists every builtin. Each is described, one at a time with
     examples, in [`API.md`](API.md).
   - [Rules](#rules) collects what holds for every bulk operation, for arrays as values, and for
     arrays over borrowed bytes.
   - [Implementation](#implementation) is a tour of the code.
 
-## The model
+## The types
 
 There are two types:
 
 | Type | What it is |
 | --- | --- |
-| `PrimitiveArray a` | Immutable. A value: it compares, hashes, prints and serializes. |
-| `MutablePrimitiveArray g a` | Mutable. `g` is the region it lives in: `{IO}` or `Scope s`. It can be read and written only where `g` is available. |
+| `PrimitiveArray a` | Immutable unboxed array. |
+| `MutablePrimitiveArray g a` | Mutable. `g` is the region it lives in: `IO` or `Scope s`. It can be read and written only where `g` is available. |
 
-Only the builtins create arrays, so `a` is always one of four types. Each element type has a
-set of storage widths. The width is fixed when the array is made, and is not part of its type.
+Only the builtins create arrays, so `a` is always one of four types. Each element type has a set of storage widths. The width is fixed when the array is made, and is not part of its type.
+
+For instance, here are the functions for making a `Float` array whose elements are stored in 64, 32 and 16 bits:
+
+``` 
+MutablePrimitiveArray.Floats.IO.new   : Nat ->{IO} MutablePrimitiveArray {IO} Float
+MutablePrimitiveArray.Floats.IO.new32 : Nat ->{IO} MutablePrimitiveArray {IO} Float
+MutablePrimitiveArray.Floats.IO.new16 : Nat ->{IO} MutablePrimitiveArray {IO} Float
+```
+
+All three give an array of the same type. Each also exists in a `Scope` version (`Floats.Scope.new`, `Floats.Scope.new32`, `Floats.Scope.new16`), and the other element types have the same functions for their widths: `Ints.IO.new8`, `Ints.Scope.new32`, `Nats.IO.new16`, and so on. Here are the available element types and their widths:
 
 | Element type | Namespace | Storage widths (bits) | A read gives |
 | --- | --- | --- | --- |
@@ -44,8 +53,7 @@ set of storage widths. The width is fixed when the array is made, and is not par
 | `Nat` | `Nats` | 64, 32, 16, 8 | the stored bits, zero-extended |
 | `Boolean` | `Bits` | 1 | the bit |
 
-A program always sees 64-bit `Float`, `Int` and `Nat` values. A write narrows the value to
-the array's width and never fails because of the value:
+A program always sees 64-bit `Float`, `Int` and `Nat` values whenever reading a scalar from an array. A write narrows the value to the array's width and never fails because of the value:
 
   - An `Int` or `Nat` write stores the low bits.
   - A `Float` write to 32 or 16 bits rounds once to the nearest value of that width, ties to
@@ -57,8 +65,7 @@ value it writes reads back unchanged. [`elementBits`](API.md#elementbits) gives 
 
 ### Examples
 
-A mutable array is made in a region. In a `Scope`, it cannot escape, so a computation that
-fills one and returns it frozen is pure. Here are the squares of the numbers below `n`:
+Here are the squares of the numbers below `n`:
 
 ``` unison
 squares : Nat -> PrimitiveArray Nat
@@ -168,26 +175,32 @@ map f dst dOff src sOff n =
            [10.0, 20.0, 30.0]
 ```
 
-An array can also be a view of bytes it does not own, such as a memory-mapped file. This reads
-a file of 32-bit floats that follow a 16-byte header, without copying it. The `main` below
-writes such a file to a temporary directory and reads it back:
+An array can also be a view of bytes it does not own, such as a memory-mapped file. Say a
+file format starts with a 16-byte header, and the rest of the file is 32-bit floats. This
+reads the floats where they are in the file, without copying them. The `main` below writes
+such a file to a temporary directory and reads it back:
 
 ``` unison
+-- the bytes before the floats
+headerBytes = 16
+
 floatsOfFile : Text ->{IO, Exception} MutablePrimitiveArray {IO} Float
 floatsOfFile path =
   use Nat - /
   buf = IO.mmap.read path
-  n = (PinnedByteArray.size buf - 16) / 4
-  MutablePrimitiveArray.Floats.fromRepresentation
-    (MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 16 n)
+  -- each float is 4 bytes
+  count = (PinnedByteArray.size buf - headerBytes) / 4
+  -- the floats' bits, as count 32-bit Nats starting headerBytes into the file
+  bits = MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf headerBytes count
+  MutablePrimitiveArray.Floats.fromRepresentation bits
 
 main : '{IO, Exception} [Float]
 main = do
   use Nat + *
   writeAndRead dir =
     path = dir ++ "/floats"
-    file = IO.mmap.create path (16 + 3 * 4)
-    bits = MutablePrimitiveArray.Nats.fromPinnedByteArray32 file 16 3
+    file = IO.mmap.create path (headerBytes + 3 * 4)
+    bits = MutablePrimitiveArray.Nats.fromPinnedByteArray32 file headerBytes 3
     floats = MutablePrimitiveArray.Floats.fromRepresentation bits
     MutablePrimitiveArray.write floats 0 0.5
     MutablePrimitiveArray.write floats 2 -1.25
@@ -202,6 +215,7 @@ main = do
   + floatsOfFile : Text
                    ->{IO, Exception} MutablePrimitiveArray
                      {IO} Float
+  + headerBytes  : Nat
   + main         : '{IO, Exception} [Float]
 
   Run `update` to apply these changes to your codebase.
@@ -398,8 +412,19 @@ narrow = noFail do PrimitiveArray.withElementBits 8 wide
 
 [`matrixMultiply`](API.md#floatsmatrixmultiply) uses the machine's BLAS library when it finds
 one (`cblas_dgemm` from Accelerate on macOS; OpenBLAS, MKL or BLIS elsewhere). The runtime
-links none: it loads the library on the first product. The environment variable `UNISON_BLAS`
-names a library to load (a path), or is `off`. Without a library, each output is
+links none: it loads the library on the first product, trying these in order and taking the
+first that loads and has `cblas_dgemm` (`blas_libs` in
+[matmul.c](../../../../cbits/numeric/matmul.c)):
+
+  - **macOS:** Accelerate (`/System/Library/Frameworks/Accelerate.framework/Accelerate`), then
+    `libopenblas.dylib` on the loader's path, in `/opt/homebrew/opt/openblas/lib` and in
+    `/usr/local/opt/openblas/lib`.
+  - **Linux and other Unix:** `libopenblas.so.0`, `libopenblas.so`, `libmkl_rt.so.2`,
+    `libmkl_rt.so`, `libblis.so.4`, `libblis.so` and `libcblas.so.3`, on the loader's path.
+  - **Windows:** `libopenblas.dll`, `openblas.dll` and `mkl_rt.2.dll`, on the loader's path.
+
+The environment variable `UNISON_BLAS` replaces the list: a path loads only that library (and
+if it doesn't load, there is none), and `off` loads none. Without a library, each output is
 `Float.mulAdd a[i, t] b[t, j] acc` from `0.0` with `t` ascending, which is the same on every
 machine. With a library the order of each sum is the library's, so a program that needs the
 same bits everywhere writes the fold with `Loop` instead.
@@ -412,7 +437,8 @@ keeps its owner alive, so it never outlives its bytes. `freeze`, `thaw` and `toB
 a view copy; `unsafeFreeze`, `unsafeThaw` and the `Representation` conversions share.
 
 Borrowed bytes are first read as `Nat`s of a chosen width with
-[`fromPinnedByteArray`](API.md#frompinnedbytearray), then converted without copying. The array
+[`fromPinnedByteArray`](API.md#frompinnedbytearray), in the machine's byte order (little-endian
+on x86-64 and arm64), then converted without copying. The array
 has the buffer's region `g`, so an array over a `Scope.pinnedByteArray` cannot escape its
 scope. The buffer I/O builtins (`IO.fillBuf.impl.v1`, `IO.getBufSome.impl.v1`,
 `IO.putBuf.impl.v1`, `IO.socketReceiveBuf.impl.v1`, `IO.socketSendBuf.impl.v1`) work on
@@ -430,8 +456,10 @@ What a user must know:
   - **An empty file** maps to a buffer of no bytes.
   - **Misaligned data** (64-bit floats starting at byte 3) must be copied to an aligned buffer
     first.
-  - **Big-endian data** has no builtins. Swap the bytes of the `Nat` array with a loop of shifts
-    and masks, then convert with `fromRepresentation`.
+  - **Data in the other byte order** (big-endian, on x86-64 and arm64) has no builtins. A view
+    reads the bytes in the machine's order and can't swap them, since it doesn't copy. Swap the
+    bytes of the `Nat` array with a loop of shifts and masks, then convert with
+    `fromRepresentation`.
 
 ## Implementation
 
@@ -462,9 +490,19 @@ a pinned heap byte array, or a `Borrowed` (an address, a size, and the `ForeignP
 keeps the bytes valid). File mapping is [cbits/mmap.c](../../../../cbits/mmap.c), with a POSIX
 side and a Windows side.
 
+C never sees which of the two it is. A `PinnedByteArray` passed to a C function through the FFI
+(argument type `FFI.pinnedByteArray`) arrives as a plain pointer to its first byte, with
+nothing copied: the address of the heap array's contents, which stays put because the array is
+pinned, or the borrowed address, with its `ForeignPtr` kept alive until the call returns
+(`store DLL.MBArr` in [Machine.hs](../Machine.hs)). The size is not passed; a C function that
+needs it takes it as another argument. A C function cannot return a `PinnedByteArray`: memory
+from C becomes one through `PinnedByteArray.fromForeignPtr`.
+
 In the runtime's value type the arrays are the `Foreign` constructors `WrapPrimArray` and
 `WrapMutablePrimArray` ([Stack.hs](../Stack.hs)), where equality and ordering are defined.
-Printing is in [Render.hs](../Render.hs). Serialization goes through `stored` and `fromStored`
+UCM prints an array by decompiling it to the `fromList` that rebuilds it (`decompileForeign` in
+[Decompile.hs](../../../../ucm/Unison/Runtime/Decompile.hs)); a program run without a codebase
+prints it with [Render.hs](../Render.hs). Serialization goes through `stored` and `fromStored`
 from [Machine.hs](../Machine.hs).
 
 ### Where each operation runs
@@ -485,25 +523,11 @@ Under the JIT, `size`, `read` and `write` are generated inline (`primArray` in
 [JIT/Codegen.hs](../JIT/Codegen.hs)); everything else is the same foreign call the interpreter
 makes.
 
-### Adding a builtin
+### Adding a new array builtin
 
-1.  Give it a type in the typechecker's
-    [Builtin.hs](../../../../../parser-typechecker/src/Unison/Builtin.hs), beside the other
-    `PrimitiveArray` entries. This file is the authoritative list.
-2.  Append a constructor to `ForeignFunc` in [Foreign/Function/Type.hs](../Foreign/Function/Type.hs)
-    and its name to `foreignFuncBuiltinName`. Always append: the `Enum` values are used in
-    serialized code.
-3.  Declare it with `declareForeign Untracked <arity> <constructor>` in [Builtin.hs](../Builtin.hs).
-4.  Implement it as a case of `foreignCallHelper` in [Foreign/Function.hs](../Foreign/Function.hs).
-    Use `mkForeignExn` for an operation that can raise, and `mkForeignVals` with `Ops.runCheck`
-    for one that takes many slices. Put the checks and the definition in [Ops.hs](Ops.hs).
-5.  Add it to a transcript, and to [JIT/builtins.md](../JIT/builtins.md) if the JIT should do
-    more than call the interpreter's function.
-
-A builtin with no type in step 1 cannot be named by user code; `Loop.internal.drive` in
-[Builtin/Numeric.hs](../Builtin/Numeric.hs) is such a helper. The `ForeignFunc` constructors
-`MutablePrimitiveArray_internal_read`, `_internal_write` and `_internal_newLike` are declared
-nowhere and are unused; they stay in the enum because its positions cannot change.
+[docs/adding-builtins.markdown](../../../../../docs/adding-builtins.markdown) is the general guide for adding builtins. For
+array ops specifically, checks and the element-at-a-time definition go in [Ops.hs](Ops.hs), and an
+operation over many slices is wrapped with `mkForeignVals` and `Ops.runCheck`.
 
 ### The C kernels
 
@@ -533,27 +557,7 @@ The files are in [cbits/numeric/](../../../../cbits/numeric/).
   - **After a change to `vector.inc`,** remove the object file of `kernels.c`: the build
     recompiles `kernels.c` only when its own text changes.
 
-### Functions given to loops
-
-The modules below serve `Loop`; [../Loop/README.md](../Loop/README.md) describes how a loop is
-planned and compiled. They live here because they work on array bytes.
-
-  - **[Kernels.hs](Kernels.hs)** imports every C kernel and recognizes a function from its
-    closure: `recognize` accepts a builtin alone or applied to one unboxed argument
-    (`Float.+`, `Float.* 2.0`).
-  - **[Lambda.hs](Lambda.hs)** reads a *plan* from a closure's machine code. A lambda whose
-    body is a straight line of numeric primitives over its arguments, literals and captured
-    numbers becomes a list of steps, each a kernel. Plans are cached by the lambda's code. A
-    step that would fail refuses its block before writing; the caller then finishes on the
-    generic path, which raises where the function would have.
-  - **[plan.c](../../../../cbits/numeric/plan.c)** runs a plan in blocks of 1,024 elements, one
-    kernel call per step per block, in a single foreign call.
-  - **[Fused.hs](Fused.hs)** is the registry of plans compiled by the JIT into one loop over
-    the elements. A loop is keyed by the plan's shape, with the plan's numbers passed as
-    arguments. Until a loop is ready, the blocks run.
-
-Each element goes through the same operations in the same order on every path, so which path
-runs shows only in time.
+[Kernels.hs](Kernels.hs), [Lambda.hs](Lambda.hs) and [Fused.hs](Fused.hs) have functionality for working with array bytes and are used by the [Loop API](../Loop/README.md#implementation).
 
 ### Environment switches
 
@@ -561,10 +565,10 @@ runs shows only in time.
 | --- | --- | --- |
 | `UNISON_OPTIMIZATIONS` | `-kernels` | Functions given to loops are not recognized or planned: every loop calls its function once per element. The sorts, searches and gathers still use their C kernels. |
 | `UNISON_JIT` | `off` (default), `on`, `eager` | With `on`, kernels and fused loops are compiled for the host CPU on the compile thread while the other paths run. With `eager`, at startup and at first use. |
-| `UNISON_NUMERIC_ISA` | `base`, `avx2`, `avx512` | Caps the per-CPU copy on x86-64, to test every copy on one machine. |
-| `UNISON_BLAS` | a path, or `off` | The BLAS library `matrixMultiply` loads, or none. |
-| `UNISON_JIT_DISABLE` | `numeric` | Keeps the runtime's own kernel copies under the JIT. |
-| `UNISON_LOOP_REFUSED` | `ignore` | Runs the blocks for a fused loop that LLVM refused, instead of failing. |
+| `UNISON_NUMERIC_ISA` | `base`, `avx2`, `avx512` | x86-64 only. The C kernels are built three times, for AVX-512, for AVX2 with FMA, and for plain x86-64, and each call uses the best copy the CPU supports. This caps that choice: with `avx2`, a CPU that has AVX-512 still runs the AVX2 copy, and with `base`, the plain one. Every copy gives the same bits, so this is for testing each copy on one machine, as the transcripts proof does. |
+| `UNISON_BLAS` | a path, or `off` | The BLAS library `matrixMultiply` loads, or none. Unset, it tries a list of the usual libraries ([`matrixMultiply` and BLAS](#matrixmultiply-and-blas)). |
+| `UNISON_JIT_DISABLE` | `numeric` | With the JIT on, the runtime compiles its C kernels again from LLVM IR for the exact CPU it is running on, and every kernel call switches to those copies (the same bits, sometimes faster). `numeric` turns that off, so the calls keep using the copies built into the runtime: for debugging, or for comparing the two. (`UNISON_JIT_DISABLE` takes a list of JIT features to turn off; `numeric` is the one about arrays.) |
+| `UNISON_LOOP_REFUSED` | `ignore` | With the JIT on, a function given to a loop is compiled into one fused loop over the elements; until that is ready, its plan runs in blocks of 1,024 elements, a kernel call per step (the same answers, slower). If LLVM rejects a fused loop the runtime wrote, that is a bug in the runtime, so by default the next run of a fused loop fails with LLVM's message, rather than leaving the bug to show only as a slowdown. With `ignore`, the blocks keep running for that loop instead. |
 
 ### Tests
 
@@ -581,12 +585,6 @@ runs shows only in time.
 `numeric-arrays.md` with the JIT off, on and eager, with kernels off, and on x86-64 under
 each `UNISON_NUMERIC_ISA` cap. The output must be identical every time.
 
-### Speed
-
-On an Apple M6 a sort of 64-bit elements costs about 4 to 9 ns an element, and
-`matrixMultiply` with Accelerate about 0.003 to 0.01 ns a multiply-add (0.05 to 0.08 without a
-library). Benchmark runs are in [../Loop/benchmarks/](../Loop/benchmarks/).
-
 ### Where the code is
 
 | File | What it holds |
@@ -602,7 +600,7 @@ library). Benchmark runs are in [../Loop/benchmarks/](../Loop/benchmarks/).
 | [../Builtin.hs](../Builtin.hs) | `declareForeign` for each builtin. |
 | [../Builtin/Numeric.hs](../Builtin/Numeric.hs) | `Loop.Sink.run` and `Loop.runOptional` as intermediate code. |
 | [parser-typechecker/src/Unison/Builtin.hs](../../../../../parser-typechecker/src/Unison/Builtin.hs) | The type of every builtin. |
-| [../Stack.hs](../Stack.hs), [../Render.hs](../Render.hs), [../Machine.hs](../Machine.hs) | The value wrappers, equality and order; printing; serialization. |
+| [../Stack.hs](../Stack.hs), [ucm/.../Decompile.hs](../../../../ucm/Unison/Runtime/Decompile.hs), [../Render.hs](../Render.hs), [../Machine.hs](../Machine.hs) | The value wrappers, equality and order; printing in UCM, and without a codebase; serialization. |
 | [../JIT/Codegen.hs](../JIT/Codegen.hs), [../JIT.hs](../JIT.hs) | Inline `size`, `read` and `write`; compiling the kernels and fused loops for the host. |
 | [../Optimizations.hs](../Optimizations.hs) | The `kernels` setting of `UNISON_OPTIMIZATIONS`. |
 | [cbits/numeric/array.h](../../../../cbits/numeric/array.h) | The header layout and `arr_data` in C; 16-bit float conversion. |

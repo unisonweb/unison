@@ -472,6 +472,7 @@ the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program me
 | [`IR/Walk.hs`](IR/Walk.hs) | A run by the IR: survey, find or build the program, run it |
 | [`../../../../cbits/numeric/plan.c`](../../../../cbits/numeric/plan.c) | The interpreter of IR programs and of functions' plans, in C |
 | [`../Builtin/Numeric.hs`](../Builtin/Numeric.hs) | The builtins' intermediate code, including `Loop.runOptional` |
+| [`../PrimitiveArray/Kernels.hs`](../PrimitiveArray/Kernels.hs) | The C kernels' imports, and recognizing a builtin (alone, or applied to a number) from a function's closure |
 | [`../PrimitiveArray/Lambda.hs`](../PrimitiveArray/Lambda.hs) | The planner: a function's code as straight-line steps |
 | [`../PrimitiveArray/Fused.hs`](../PrimitiveArray/Fused.hs) | Where compiled code is asked of the JIT and kept by shape |
 

@@ -834,7 +834,8 @@ MutablePrimitiveArray.Floats.sort.descending : MutablePrimitiveArray g Float -> 
 ```
 
 `sort dst dOff src sOff len` writes the `len` elements of `src` from `sOff`, sorted, to `dst`
-at `dOff`. It may work exactly in place.
+at `dOff`. It may work exactly in place. On an Apple M6, a sort of 64-bit elements takes about 4
+to 9 ns an element (benchmark runs are in [../Loop/benchmarks/](../Loop/benchmarks/)).
 
 ``` unison
 > Scope.run do
@@ -1076,6 +1077,9 @@ It uses the machine's BLAS library when it finds one (see the
 [README](README.md#matrixmultiply-and-blas)), whose order of addition is its own: a program that
 needs the same bits on every machine writes the sum with `Loop` instead. The example's values
 are exact in any order.
+
+On an Apple M6, a product takes about 0.003 to 0.01 ns a multiply-add with Accelerate, and 0.05
+to 0.08 ns without a library.
 
 ``` unison
 > Scope.run do
@@ -1323,7 +1327,10 @@ PinnedByteArray.size                             : PinnedByteArray g -> Nat
 ```
 
 `fromPinnedByteArray16 buf offset count` is `count` 16-bit `Nat`s starting `offset` bytes into
-the buffer, little-endian, sharing the buffer's bytes; `fromPinnedByteArray` is 64-bit. It raises
+the buffer, sharing the buffer's bytes; `fromPinnedByteArray` is 64-bit. The bytes are read in
+the machine's byte order, which is little-endian on x86-64 and arm64: a view doesn't copy, so
+it can't swap. Data in the other byte order needs its bytes swapped (a loop of shifts and masks
+over the `Nat` array) before it is converted with `fromRepresentation`. It raises
 if the range runs past the buffer, or the offset is not a multiple of the element size. The
 array has the buffer's region, so an array over a `Scope.pinnedByteArray` cannot escape its
 scope. To read other types, convert with [`fromRepresentation`](#torepresentation-and-fromrepresentation).
