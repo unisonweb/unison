@@ -141,6 +141,7 @@ data TypeSignatureHint = TypeSignatureHint
 data FileAnalysis = FileAnalysis
   { fileUri :: Uri,
     fileVersion :: FileVersion,
+    implicitMode :: Bool,
     lexedSource :: LexedSource,
     tokenMap :: IM.IntervalMap Position Lexer.Lexeme,
     parsedFile :: Maybe (UF.UnisonFile Symbol Ann),
