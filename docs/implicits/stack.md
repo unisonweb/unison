@@ -161,6 +161,19 @@ Check disabled-mode safety and opt-in behavior. Keep the final writer separate f
 | [#6436](https://github.com/unisonweb/unison/pull/6436) | Detect changes in dictionary passing in namespace diffs | 16 | targeted |
 | [#6437](https://github.com/unisonweb/unison/pull/6437) **draft** | Share the codebase opt-in between UCM and the language server | 78 | full |
 
+## Compatibility follow-ups
+
+The original 90 changes above end at the opt-in writer. Review these additional changes before enabling writes. Their deployment order differs from the order in which they were proposed.
+
+| Change | Review focus |
+| --- | --- |
+| [UCM #6439](https://github.com/unisonweb/unison/pull/6439) | Advertise the ability to decode stored implicit arrows in both sync protocols. This eight-line change follows #6437 in ghstack. |
+| [Share #182](https://github.com/unisonweb/share-api/pull/182) | Read and serve persistent type aliases from [#6243](https://github.com/unisonweb/unison/pull/6243). |
+| [Share #183](https://github.com/unisonweb/share-api/pull/183) | Render explicit choices through aliases and track given and class markers in contribution diffs. |
+| [Share #184](https://github.com/unisonweb/share-api/pull/184) | Classify stored component bytes and reject unsupported downloads before sending incompatible data. |
+
+See the [mixed-version tests](review.md#protecting-older-clients) and [release order](README.md#release-order). The combined dependency is for testing. Repeat with release pins and deploy the server guard before any public writers.
+
 ## Reading the evidence
 
 At publication, every prefix passed formatting, unit and CLI integration checks. Forty ran the full transcript suite and fifty ran selected transcripts. The line column counts production Haskell additions plus deletions, excluding tests and documentation. The median was 46 and the largest change was 199. These results describe the submitted trees based on `6aebdecc3`. A rebase or code change needs fresh verification.
