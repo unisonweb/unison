@@ -51,6 +51,10 @@ test =
           Left err -> crash (show err)
           Right file -> action file (runIdentity (Files.computeTypecheckingEnvironment (Files.ShouldUseTndr'Yes parsingEnv) [] (const (pure lookup)) file))
       check ambient source action = prepare source \file env -> action (Files.synthesizeFileWithGivens env ambient file)
+      expectCycle source = check [] source \case
+        Result.Result notes Nothing ->
+          expect (not (null [() | Result.TypeError (Context.ErrorNote Context.UnguardedLetRecCycle {} _) <- toList notes]))
+        Result.Result _ (Just _) -> crash "unguarded dictionary recursion was stored"
       success ambient source action = check ambient source \case
         Result.Result _ (Just file) -> action file
         Result.Result notes Nothing -> crash (show notes)
@@ -89,6 +93,10 @@ test =
                 body <- bodyOf "result" file
                 expect (Set.member (Var.named "dictionary") (ABT.freeVars body))
                 expectEqual (Map.size (UF.hashTermsId file)) 3,
+            scope "self-summon-reports-a-cycle" $
+              expectCycle "given loop : Nat = test.summon",
+            scope "mutual-summon-reports-a-cycle" $
+              expectCycle "given one : Nat = if (test.summon : Boolean) then 1 else 2\nignore : Nat -> Boolean\nignore n = true\ngiven two : Boolean = ignore test.summon",
             scope "undetermined-goal-cannot-produce-a-stored-file" $
               check [] "given dictionary : Nat = 42\nresult = test.summon" \case
                 Result.Result notes Nothing ->
