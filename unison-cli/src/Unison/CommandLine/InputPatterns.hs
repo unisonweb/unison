@@ -1687,6 +1687,40 @@ deleteBranch =
           branchInclusion = AllBranches
         }
 
+markGiven :: InputPattern
+markGiven =
+  InputPattern
+    "mark.given"
+    []
+    I.Visible
+    (Parameters [("definition to mark", exactDefinitionTermQueryArg)] $ Optional [] Nothing)
+    (P.wrap "`mark.given foo` tags a term as a given in the current namespace. Its term hash is unchanged; aliases in the same namespace share the mark.")
+    \case
+      [name] -> Input.MarkGivenI <$> handleHashQualifiedSplit'Arg name
+      _ -> Left $ P.wrap "`mark.given` takes one argument, like `mark.given foo`."
+
+unmarkGiven :: InputPattern
+unmarkGiven =
+  InputPattern
+    "unmark.given"
+    []
+    I.Visible
+    (Parameters [("definition to unmark", exactDefinitionTermQueryArg)] $ Optional [] Nothing)
+    (P.wrap "`unmark.given foo` removes a term’s given mark in its namespace. Its term hash is unchanged; aliases in the same namespace share the change.")
+    \case
+      [name] -> Input.UnmarkGivenI <$> handleHashQualifiedSplit'Arg name
+      _ -> Left $ P.wrap "`unmark.given` takes one argument, like `unmark.given foo`."
+
+givens :: InputPattern
+givens =
+  InputPattern
+    "givens"
+    []
+    I.Visible
+    noParams
+    (P.wrap "`givens` lists marked definitions and their aliases, including nested namespaces and excluding libraries.")
+    (const (pure Input.GivensI))
+
 aliasTerm :: InputPattern
 aliasTerm =
   InputPattern
@@ -2752,6 +2786,8 @@ configSet =
           value' <- unsupportedStructuredArgument configSet "a config value" value
           case Config.keyFromText (Text.pack key') of
             Nothing -> Left . P.text $ "I don't recognize that config key. Available keys are: " <> Text.intercalate ", " Config.allKeysText
+            Just Config.ExperimentalImplicitsKey
+              | value' `notElem` ["true", "false"] -> Left "experimental.implicits accepts only true or false."
             Just pkey -> Right $ Input.ConfigSetI pkey (Text.pack value')
         args -> wrongArgsLength "exactly two arguments" args
     }
@@ -4449,6 +4485,9 @@ validInputs =
       load,
       makeStandalone,
       bundle,
+      givens,
+      markGiven,
+      unmarkGiven,
       mergeBuiltins,
       mergeIOBuiltins,
       mergeInputPattern,

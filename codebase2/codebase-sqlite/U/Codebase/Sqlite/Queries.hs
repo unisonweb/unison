@@ -313,6 +313,7 @@ module U.Codebase.Sqlite.Queries
     getAuthorName,
     setAuthorName,
     getConfigValue,
+    getImplicitSyntaxEnabled,
     setConfigValue,
 
     -- * Personal Keys
@@ -2741,6 +2742,7 @@ c2sDecl saveText saveDefn (C.Decl.DataDeclaration dt m b cts) = do
       C.Type.Forall a -> pure $ C.Type.Forall a
       C.Type.IntroOuter a -> pure $ C.Type.IntroOuter a
       C.Type.Record fb fields -> pure $ C.Type.Record fb fields
+      C.Type.ImplicitArrow i o -> pure $ C.Type.ImplicitArrow i o
     done :: (S.Decl.Decl Symbol, (Seq Text, Seq Hash)) -> m (LocalIds' t d, S.Decl.Decl Symbol)
     done (decl, (localTextValues, localDefnValues)) = do
       textIds <- traverse saveText localTextValues
@@ -2813,6 +2815,7 @@ c2xTerm saveText saveDefn tm tp =
       C.Type.Forall a -> pure $ C.Type.Forall a
       C.Type.IntroOuter a -> pure $ C.Type.IntroOuter a
       C.Type.Record fb fields -> pure $ C.Type.Record fb fields
+      C.Type.ImplicitArrow i o -> pure $ C.Type.ImplicitArrow i o
     goCase ::
       forall m w s a.
       ( MonadState s m,
@@ -4472,6 +4475,10 @@ setConfigValue key value =
       VALUES (:key, :value)
       ON CONFLICT (key) DO UPDATE SET value = excluded.value
     |]
+
+-- | Use the ordinary language unless the codebase explicitly opts in.
+getImplicitSyntaxEnabled :: Transaction Bool
+getImplicitSyntaxEnabled = (== Just "true") <$> getConfigValue Config.ExperimentalImplicitsKey
 
 getConfigValue :: ConfigKey -> Transaction (Maybe Text)
 getConfigValue key =
