@@ -12,7 +12,26 @@ and writes to `README.output.md` beside this file. The prelude defines a few hel
 examples use (`Loop.range`, `Loop.fromArray`, `Loop.run`, `Loop.toList`, `Loop.rows` and
 others), each a line or two over the builtins, and loads the reference implementation. (`stack exec transcripts README` does the same and rewrites this file in place; the transcripts proof runs that.)
 
-Where performance numbers are noted, measurements were taken on an Apple M6 chip. See
+This program takes the numbers up to ten million, multiplies each by 5, keeps the ones under ten million, and sums them:
+
+``` unison :hide
+example : '{Exception} Float
+example = do
+  Loop.range 0 10000000
+    |> Loop.map Nat.toFloat
+    |> Loop.map (x -> x Float.* 5.0)
+    |> Loop.filter (x -> x < 10000000.0)
+    |> Loop.reduce 0.0 (Float.+)
+    |> Loop.run
+```
+
+``` ucm
+scratch/main> run example
+
+  9.999995e12
+```
+
+The `Loop.run` runs the pipeline as one loop with no intermediate arrays. It processes 3.6 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip). See
 [`loop-readme-benchmarks.md`](../../../../../unison-src/transcripts-manual/loop-readme-benchmarks.md),
 and runs in [benchmarks](benchmarks/README.md).
 
@@ -23,6 +42,12 @@ In the rest of this document:
     its reference definition and examples, in [`API.md`](API.md).
   - [Rules](#rules) collects what holds for every loop: orders, failures, sharing.
   - [Implementation](#implementation) is a tour of the code.
+
+The `Loop` type and its implementation draws on [Strymonas](https://arxiv.org/pdf/2211.13461) work (also see [this follow up](https://arxiv.org/abs/2412.15768)) by Kiselyov et. al, which gives an approach to highly performant and expressive fused stream processing. Our treatment is a little different and makes a few extensions:
+
+  - We use the JIT rather than explicit staging, to allow ordinary Unison functions to be used `Loop.map`, `filter`, etc.
+  - We also explicitly track the dimensionality of the streams in the types, so you can have 2D streams (a lazy matrix), 3D streams, and beyond.
+  - We allow gaps in the streams, with collapsing these gaps being a separate operation (whereas traditionally, `filter` will do both filtering and collapsing in one operation). This separation turns out to be extremely useful when doing work on sum types in columnar form, so for instance, you can do a vectorized match and multiplexing within a `Loop`.
 
 ## The model
 
@@ -60,30 +85,9 @@ A `Seg` has three fields:
 
 Notice that with this representation, a gap can exist at the leaves, or at any parent node. We'll see later that operations like `filter` create gaps, without renumbering slots after the gap, so loops created from the same source will stay lined up after a filter.
 
-### Examples
+### A few examples
 
-This program takes the numbers up to ten million, multiplies each by 5, keeps the ones under ten million, and sums them:
-
-``` unison :hide
-example : '{Exception} Optional Float
-example = do
-  Loop.range 0 10000000
-    |> Loop.map Nat.toFloat
-    |> Loop.map (x -> x Float.* 5.0)
-    |> Loop.filter (x -> x < 10000000.0)
-    |> Loop.reduce 0.0 (Float.+)
-    |> Loop.runOptional
-```
-
-``` ucm
-scratch/main> run example
-
-  Some 9.999995e12
-```
-
-The `Loop.runOptional` runs the pipeline as one loop with no intermediate arrays. It runs at 3.6 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip).
-
-Here's another example, the dot product of two `Float` arrays:
+Here's the dot product of two `Float` arrays:
 
 ``` unison
 dot : Loop p (Nest One) Float -> Loop p (Nest One) Float -> Loop p One Float
