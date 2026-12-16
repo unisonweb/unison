@@ -28,7 +28,7 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.Load (parseAndTypecheckUnisonFile)
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (renderToFile)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (cliDefinitionPrinters, renderToFileWith)
 import Unison.Codebase.Editor.Input (RelativeToFold (..), RewriteTarget (..), RewritesSpec (..))
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Editor.StructuredArgument qualified as SA
@@ -55,6 +55,8 @@ import Unison.Referent qualified as Referent
 import Unison.Symbol (Symbol)
 import Unison.Syntax.HashQualified qualified as HQ (toText, toVar)
 import Unison.Syntax.Name qualified as Name (toVar, unsafeParseText, unsafeParseVar)
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
+import Unison.Syntax.SourceFileRewrite qualified as SourceFileRewrite
 import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.UnisonFile qualified as UF
@@ -103,9 +105,10 @@ handleStructuredFindReplaceI spec target = do
                 types = mempty
               }
       (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
+      printers <- cliDefinitionPrinters ppe True
       rendered <- liftIO (newIORef Nothing)
       _ <-
-        renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
+        renderToFileWith printers codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
       branchNames <- Branch.toNames <$> Cli.getCurrentBranch0
       pp <- Cli.getCurrentProjectPath
       liftIO (readIORef rendered) >>= \case
@@ -137,6 +140,7 @@ applyRewrites ::
   Cli ()
 applyRewrites onlyChanged ruleTerms0 ruleNames branchNames destination uf0 = do
   env <- ask
+  implicitSyntax <- Cli.implicitSyntaxEnabled
   hqLength <- Cli.runTransaction Codebase.hashLength
   fileNames <- Cli.getNamesFromLatestFile
   let (prepare, uf, finish) = UF.prepareRewrite uf0
@@ -177,9 +181,9 @@ applyRewrites onlyChanged ruleTerms0 ruleNames branchNames destination uf0 = do
         Nothing -> go n tm rules
         Just tm -> go (n + 1) tm rules
       leaveAlone = Set.fromList [HQ.toVar rule | (rule, _) <- ruleTerms]
-      (vs, uf0') = UF.rewrite leaveAlone (\tm -> go 0 tm rules) uf
+      (vs, uf0') = SourceFileRewrite.rewrite leaveAlone (\tm -> go 0 tm rules) uf
       finished = finish uf0'
-      uf' = (vs, if onlyChanged then finished & #terms %~ (`Map.restrictKeys` Set.fromList vs) else finished)
+      uf' = (vs, if onlyChanged then SourceFileRewrite.restrictToBindings (Set.fromList vs) finished else finished)
       (dest, backup) = case destination of
         NewFile path -> (path, Nothing)
         InPlace path previous _ -> (path, Just previous)
@@ -187,16 +191,19 @@ applyRewrites onlyChanged ruleTerms0 ruleNames branchNames destination uf0 = do
         [ "Rewrote using: " <> Text.intercalate ", " (HQ.toText . fst <$> ruleTerms),
           "Review the definitions below, then typecheck this file (`load " <> Text.pack dest <> "`) and run `update` when you are done."
         ]
-  #latestTypecheckedFile .= Nothing
   case vs of
     [] -> pure ()
     _ -> do
-      #latestFile ?= (dest, True)
-      -- A file rewritten in place gets no header: it is the user's own file, and a comment naming the rules would be
-      -- one more thing to strip out (and a trap for a script that looks for the rules by name).
+      body <-
+        if implicitSyntax
+          then either (Cli.returnEarly . SourceFileRenderingFailure) pure (SourceFilePrinter.render ppe (snd uf'))
+          else pure (P.prettyUnisonFile ppe (snd uf'))
+      -- Finish validation before changing editor state or touching either file.
       let rendered = P.toPlain 80 case destination of
-            NewFile _ -> renderRewrittenFile ppe header uf'
-            InPlace {} -> P.prettyUnisonFile ppe (snd uf')
+            NewFile _ -> renderRewriteHeader header vs <> "\n\n" <> body
+            InPlace {} -> body
+      #latestTypecheckedFile .= Nothing
+      #latestFile ?= (dest, True)
       liftIO do
         case destination of
           NewFile _ -> pure ()
@@ -429,9 +436,8 @@ extractRules onErr prepare ruleTerms =
             _ -> Cli.returnEarly (onErr rule)
     extractOuter [] tm
 
-renderRewrittenFile :: (Ord a, Var v) => PPED.PrettyPrintEnvDecl -> [Text] -> ([v], UF.UnisonFile v a) -> P.Pretty P.ColorText
-renderRewrittenFile ppe headerLines (vs, uf) = do
+renderRewriteHeader :: (Var v) => [Text] -> [v] -> P.Pretty P.ColorText
+renderRewriteHeader headerLines vs =
   let prettyVar = P.text . Var.name
       modifiedDefs = P.sep " " (P.blue . prettyVar <$> vs)
-      header = P.lines (("-- " <>) . P.text <$> headerLines) <> "\n" <> "-- | Modified definition(s): " <> modifiedDefs
-   in (header <> "\n\n" <> P.prettyUnisonFile ppe uf)
+   in P.lines (("-- " <>) . P.text <$> headerLines) <> "\n" <> "-- | Modified definition(s): " <> modifiedDefs
