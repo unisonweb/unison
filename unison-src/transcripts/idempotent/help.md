@@ -108,7 +108,8 @@
 
   `config.get author.name`
 
-  Configuration options include: author.name
+  Configuration options include:
+    author.name, experimental.implicits
 
   config.set
   The `config.set` command sets the configuration key to the
@@ -116,7 +117,8 @@
 
   `config.set author.name "Author Name"`
 
-  Configuration options include: author.name
+  Configuration options include:
+    author.name, experimental.implicits
 
   create.author
   `create.author alicecoder "Alice McGee"` creates `alicecoder`
@@ -533,6 +535,10 @@
                                                        of
                                                        `srcproject`.
 
+  givens
+  `givens` lists marked definitions and their aliases, including
+  nested namespaces and excluding libraries.
+
   help (or ?)
   `help` shows general help and `help <cmd>` shows help for one command.
 
@@ -676,6 +682,11 @@
                          most recent scratch file.
   `load <scratch file>`  parses, typechecks, and evaluates the
                          given scratch file.
+
+  mark.given
+  `mark.given foo` tags a term as a given in the current
+  namespace. Its term hash is unchanged; aliases in the same
+  namespace share the mark.
 
   merge
   `merge /branch` merges `branch` into the current branch
@@ -1183,6 +1194,11 @@
 
   undo
   `undo` reverts the most recent change to the current branch. It goes back as far as the last `reset`.
+
+  unmark.given
+  `unmark.given foo` removes a term’s given mark in its
+  namespace. Its term hash is unchanged; aliases in the same
+  namespace share the change.
 
   unsafe.force-push (or push.unsafe-force)
   Like `push`, but forcibly overwrites the remote namespace.

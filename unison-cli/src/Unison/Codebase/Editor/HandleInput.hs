@@ -32,6 +32,7 @@ import U.Codebase.Sqlite.ProjectReflog qualified as ProjectReflog
 import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
+import Unison.Builtin.Implicits qualified as Implicits
 import Unison.Builtin.Terms qualified as Builtin
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
@@ -74,6 +75,7 @@ import Unison.Codebase.Editor.HandleInput.EditDependents (handleEditDependents)
 import Unison.Codebase.Editor.HandleInput.EditNamespace (handleEditNamespace)
 import Unison.Codebase.Editor.HandleInput.FindAndReplace (handleStructuredFindI, handleStructuredFindReplaceI, handleTextFindI)
 import Unison.Codebase.Editor.HandleInput.FormatFile qualified as Format
+import Unison.Codebase.Editor.HandleInput.Givens (handleGivens, handleMarkGiven, handleUnmarkGiven)
 import Unison.Codebase.Editor.HandleInput.Global qualified as Global
 import Unison.Codebase.Editor.HandleInput.History (handleHistory)
 import Unison.Codebase.Editor.HandleInput.HistoryComment (handleHistoryComment)
@@ -168,7 +170,7 @@ import Unison.Symbol (Symbol)
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.HashQualified qualified as HQ (parseTextWith, toText)
 import Unison.Syntax.Lexer.Unison qualified as L
-import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseVar)
+import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.TypePrinter qualified as TypePrinter
@@ -222,11 +224,41 @@ moveAlongReflog isTarget nothingToDo description = do
   pure (Branch.head current, Branch.head target)
 
 ------------------------------------------------------------------------------------------------------------------------
+
+-- | Install the derived summon only on an explicit builtin merge. Merge all
+-- names in one branch step so undo removes the entire installation together.
+mergeBuiltinNames :: Text -> PP.ProjectPath -> Names.Names -> Cli ()
+mergeBuiltinNames description pp src = do
+  env <- ask
+  enabled <- Cli.implicitSyntaxEnabled
+  _ <- Cli.updateAtM description pp \dest -> do
+    let existing = Branch.toNames (Branch.head dest)
+        available = Set.null (Names.termsNamed existing (Name.unsafeParseText "summon"))
+        merge a b = liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge a b)
+    withSummon <-
+      if enabled && available
+        then do
+          let uf = UF.typecheckedUnisonFile mempty mempty [[Implicits.summonDefinition Intrinsic]] mempty
+          Cli.runTransaction (Codebase.addDefsToCodebase env.codebase uf)
+          pure (src <> UF.typecheckedToNames uf)
+        else pure src
+    -- Reinstalling a subset as a new merge parent would add an empty undo step.
+    if enabled && Names.isEmpty (Names.difference withSummon existing)
+      then pure dest
+      else merge (BranchUtil.fromNames withSummon) dest
+  pure ()
+
 -- Main loop
 
 loop :: Either Event Input -> Cli ()
 loop e = do
   env <- ask
+  enabled <- Cli.runTransaction Queries.getImplicitSyntaxEnabled
+  previouslyEnabled <- Cli.implicitSyntaxEnabled
+  when (enabled /= previouslyEnabled) do
+    #latestTypecheckedFile .= Nothing
+    #lastRunResult .= Nothing
+    #implicitMode .= enabled
   case e of
     Left (UnisonFileChanged sourceName text) -> Cli.time "UnisonFileChanged" do
       -- We skip this update if it was programmatically generated (UCM wrote the file itself, and the file watcher is about to
@@ -294,6 +326,9 @@ loop e = do
 
             fixupOutput :: HQ'.HashQualified (Path.Split Path) -> HQ.HashQualified Name
             fixupOutput = HQ'.toHQ . fmap Path.nameFromSplit
+        MarkGivenI name -> handleMarkGiven name
+        UnmarkGivenI name -> handleUnmarkGiven name
+        GivensI -> handleGivens
         AliasTermI force src' dest' -> do
           src <- traverse (traverse Cli.resolveSplit') src'
           srcTerms <-
@@ -440,7 +475,8 @@ loop e = do
                    in pure (PPED.makePPED (PPE.hqNamer 10 names') (PPE.suffixifyByHashName names'))
             let formatWidth = 80
             currentPath <- lift $ Cli.getCurrentPath
-            updates <- MaybeT $ Format.formatFile buildPPED formatWidth currentPath pf tf Nothing
+            implicitSyntax <- lift Cli.implicitSyntaxEnabled
+            updates <- MaybeT $ Format.formatFile implicitSyntax buildPPED formatWidth currentPath pf tf Nothing
             source <-
               liftIO (env.loadSource (Text.pack filePath)) >>= \case
                 Cli.InvalidSourceNameError -> lift $ Cli.returnEarly $ Output.InvalidSourceName filePath
@@ -547,7 +583,7 @@ loop e = do
         EditNamespaceI outputLoc paths -> handleEditNamespace outputLoc paths
         ExecuteI prof main args -> handleRun prof main args
         FindShallowI pathArg -> handleLs pathArg
-        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws input
+        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws
         ForkLocalBranchI src0 dest0 -> do
           (srcb, branchEmpty) <-
             case src0 of
@@ -589,14 +625,12 @@ loop e = do
           Cli.runTransaction (Codebase.addDefsToCodebase env.codebase uf)
           -- add the names; note, there are more names than definitions
           -- due to builtin terms; so we don't just reuse `uf` above.
-          let srcb = BranchUtil.fromNames Builtin.names
           currentPath <- Cli.getCurrentPath
           let destPath = case opath of
                 Just path -> Path.resolve currentPath path
                 Nothing -> Path.descend currentPath NameSegment.builtinSegment
           pp <- set PP.absPath_ destPath <$> Cli.getCurrentProjectPath
-          _ <- Cli.updateAtM description pp \destb ->
-            liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge srcb destb)
+          mergeBuiltinNames description pp Builtin.names
           Cli.respond Success
         MergeCommitI ->
           Cli.returnEarly (Output.Literal "The `merge.commit` command has been removed in favor of `update`.")
@@ -618,14 +652,12 @@ loop e = do
           -- add the names; note, there are more names than definitions
           -- due to builtin terms; so we don't just reuse `uf` above.
           let names0 = Builtin.names <> UF.typecheckedToNames IOSource.typecheckedFile'
-          let srcb = BranchUtil.fromNames names0
           currentPath <- Cli.getCurrentPath
           let destPath = case opath of
                 Just path -> Path.resolve currentPath path
                 Nothing -> Path.descend currentPath NameSegment.builtinSegment
           pp <- set PP.absPath_ destPath <$> Cli.getCurrentProjectPath
-          _ <- Cli.updateAtM description pp \destb ->
-            liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge srcb destb)
+          mergeBuiltinNames description pp names0
           Cli.respond Success
         MoveAllI src' dest' -> do
           hasConfirmed <- confirmedCommand input
@@ -779,6 +811,9 @@ loop e = do
 inputDescription :: Input -> Cli Text
 inputDescription input =
   case input of
+    MarkGivenI name -> ("mark.given " <>) <$> hqs' name
+    UnmarkGivenI name -> ("unmark.given " <>) <$> hqs' name
+    GivensI -> pure "givens"
     AliasTermI force src0 dest0 -> do
       src <- hhqs' src0
       dest <- ps' dest0
@@ -956,9 +991,8 @@ handleFindI ::
   Bool ->
   FindScope ->
   [String] ->
-  Input ->
   Cli ()
-handleFindI isVerbose fscope ws input = do
+handleFindI isVerbose fscope ws = do
   Cli.Env {codebase} <- ask
   case fscope of
     FindLocal p -> do
@@ -1017,7 +1051,7 @@ handleFindI isVerbose fscope ws input = do
         [] -> pure (List.sortBy SR.compareByName (SR.fromNames names))
         -- type query
         ":" : ws -> do
-          typ <- parseSearchType (show input) (unwords ws)
+          typ <- parseSearchType (unwords ws)
           let keepNamed = Set.intersection (Branch.deepReferents searchBranch)
           (noExactTypeMatches, matches) <- do
             Cli.runTransaction do
@@ -1330,32 +1364,24 @@ printWhatIsDocumented src = do
     ([], signatures) -> True <$ Cli.respond (DisplayDefinitions (P.lines signatures))
     (headings, _) -> True <$ Cli.respond (DisplayDefinitions (P.lines headings))
 
-lexedSource :: Text -> Text -> Cli (Text, [L.Token L.Lexeme])
-lexedSource name src = do
-  let tokens = L.lexer (Text.unpack name) (Text.unpack src)
-  pure (src, tokens)
+parseSearchType :: String -> Cli (Type Symbol Ann)
+parseSearchType src = Type.removeAllEffectVars <$> parseType src
 
-parseSearchType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseSearchType srcLoc typ = Type.removeAllEffectVars <$> parseType srcLoc typ
-
--- | A description of where the given parse was triggered from, for error messaging purposes.
-type SrcLoc = String
-
-parseType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseType input src = do
-  -- `show Input` is the name of the "file" being lexed
-  lexed <- lexedSource (Text.pack input) (Text.pack src)
+parseType :: String -> Cli (Type Symbol Ann)
+parseType src = do
   names <- Cli.currentNames
+  allowImplicitSyntax <- Cli.implicitSyntaxEnabled
   let parsingEnv =
         Parser.ParsingEnv
           { uniqueNames = mempty,
             uniqueTypeGuid = \_ -> pure Nothing,
             names,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax
           }
   typ <-
-    Parsers.parseType (Text.unpack (fst lexed)) parsingEnv & onLeftM \err ->
+    Parsers.parseType src parsingEnv & onLeftM \err ->
       Cli.returnEarly (TypeParseError src err)
 
   Type.bindNames Name.unsafeParseVar Name.toVar Set.empty names (Type.generalizeLowercase mempty typ) & onLeft \errs ->
