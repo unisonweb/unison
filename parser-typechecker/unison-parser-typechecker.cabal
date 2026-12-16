@@ -292,6 +292,7 @@ test-suite parser-typechecker-tests
       Unison.Test.Typechecker.GivenPlan
       Unison.Test.Typechecker.GivenResolver
       Unison.Test.Typechecker.GivenSites
+      Unison.Test.Typechecker.GivenSyntax
       Unison.Test.Typechecker.GivenTdnr
       Unison.Test.Typechecker.ImplicitTypeSyntax
       Unison.Test.Typechecker.TypeError
