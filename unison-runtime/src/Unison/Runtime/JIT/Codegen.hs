@@ -5577,11 +5577,9 @@ arrayForeign = \case
   PinnedByteArray_contents -> Just Contents
   MutablePrimitiveArray_size -> Just (NSize False)
   MutablePrimitiveArray_read -> Just (NRead False)
-  MutablePrimitiveArray_internal_read -> Just (NRead False)
   PrimitiveArray_size -> Just (NSize True)
   PrimitiveArray_read -> Just (NRead True)
   MutablePrimitiveArray_write -> Just NWrite
-  MutablePrimitiveArray_internal_write -> Just NWrite
   _ -> Nothing
 
 -- | The foreign functions whose result is unit (they need the constant).

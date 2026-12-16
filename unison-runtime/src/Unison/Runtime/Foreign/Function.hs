@@ -1389,14 +1389,6 @@ foreignCallHelper = \case
   PrimitiveArray_read -> mkForeignExn $ \(a :: P.PrimArr, i :: Word64) ->
     checkBounds "PrimitiveArray.read" (P.isize a) i $
       Right <$> (P.unsafeThaw a >>= \m -> primRead m (fromIntegral i))
-  MutablePrimitiveArray_internal_read -> mkForeign $ \(a :: P.MPrimArr, i :: Word64) ->
-    primRead a (fromIntegral i)
-  MutablePrimitiveArray_internal_write -> mkForeign $ \(a :: P.MPrimArr, i :: Word64, v :: Val) ->
-    primWrite a (fromIntegral i) v
-  MutablePrimitiveArray_internal_newLike -> mkForeign $ \(a :: P.MPrimArr, n :: Word64) -> do
-    k <- P.kind a
-    w <- P.width a
-    P.newOf k w (fromIntegral n)
   -- Loops (unison-runtime/src/Unison/Runtime/Loop/README.md): each operation allocates a node
   Loop_scalar -> mkForeignVals \case
     [x] -> loopNode (G.Scalar x)

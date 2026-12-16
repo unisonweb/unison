@@ -511,9 +511,6 @@ data ForeignFunc
   | Bytes_fromNats64be
   | Bytes_fromNats64le
   | PrimitiveArray_read
-  | MutablePrimitiveArray_internal_read
-  | MutablePrimitiveArray_internal_write
-  | MutablePrimitiveArray_internal_newLike
   | MutablePrimitiveArray_compress
   | MutablePrimitiveArray_gather
   | MutablePrimitiveArray_gatherOr
@@ -1060,9 +1057,6 @@ foreignFuncBuiltinName = \case
   Bytes_fromNats64be -> "Bytes.fromNats64be"
   Bytes_fromNats64le -> "Bytes.fromNats64le"
   PrimitiveArray_read -> "PrimitiveArray.read"
-  MutablePrimitiveArray_internal_read -> "MutablePrimitiveArray.internal.read"
-  MutablePrimitiveArray_internal_write -> "MutablePrimitiveArray.internal.write"
-  MutablePrimitiveArray_internal_newLike -> "MutablePrimitiveArray.internal.newLike"
   MutablePrimitiveArray_compress -> "MutablePrimitiveArray.compress"
   MutablePrimitiveArray_gather -> "MutablePrimitiveArray.gather"
   MutablePrimitiveArray_gatherOr -> "MutablePrimitiveArray.gatherOr"
