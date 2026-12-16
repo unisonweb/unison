@@ -230,7 +230,7 @@ Loop.searchSortedBy before sorted =
       if Nat.eq m 0 then lo
       else
         h = m Nat./ 2
-        if before (orBug do data.Array.read sorted (lo Nat.+ h)) q then go (lo Nat.+ h Nat.+ 1) (Nat.drop m (h Nat.+ 1)) else go lo h
+        if before (orBug do data.Array.read sorted (lo Nat.+ h)) q then go (lo Nat.+ h Nat.+ 1) (m Nat.- (h Nat.+ 1)) else go lo h
     go 0 (data.Array.size sorted)
   Loop.mapSlots (Optional.map place)
 
@@ -344,7 +344,7 @@ Seg.locate rows k =
     else match Seg.at rows r with
       None -> go (Nat.increment r) k
       Some row ->
-        if Seg.endedBy row k then go (Nat.increment r) (Nat.drop k (Seg.size row)) else Some (row, k)
+        if Seg.endedBy row k then go (Nat.increment r) (k Nat.- Seg.size row) else Some (row, k)
   go 0 k
 
 -- A segment of segments, joined end to end: as long as its rows together. It has no last
@@ -389,7 +389,7 @@ Loop.fold : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
 Loop.fold z f l =
   group seg = match scanList z f (List.map (Optional.getOrElse z) (Seg.toList seg)) with
     [] -> z
-    sums -> List.unsafeAt (Nat.drop (List.size sums) 1) sums
+    sums -> List.unsafeAt (List.size sums Nat.- 1) sums
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 
 -- Each segment folded left, in path order, from z, skipping gaps; a parent gap gives a

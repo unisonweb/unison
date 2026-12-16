@@ -1115,8 +1115,10 @@ Float.mulAdd : Float -> Float -> Float -> Float
 fuses a multiply and an add: `a * b + c` written out rounds twice.
 
 ``` unison
+use Float * +
+
 -- 0.1 * 10.0 rounds to exactly 1.0, so the separate version loses the difference
-> (Float.mulAdd 0.1 10.0 -1.0, 0.1 Float.* 10.0 Float.+ -1.0)
+> (Float.mulAdd 0.1 10.0 -1.0, 0.1 * 10.0 + -1.0)
 ```
 
 ``` ucm :added-by-ucm
@@ -1124,7 +1126,7 @@ fuses a multiply and an add: `a * b + c` written out rounds twice.
 
   No changes found.
 
-    2 | > (Float.mulAdd 0.1 10.0 -1.0, 0.1 Float.* 10.0 Float.+ -1.0)
+    4 | > (Float.mulAdd 0.1 10.0 -1.0, 0.1 * 10.0 + -1.0)
           ⧩
           (5.551115123125783e-17, 0.0)
 ```
@@ -1385,12 +1387,13 @@ private mapping, writes to that mapping, and reads the file again:
 ``` unison
 main : '{IO, Exception} ([Nat], [Nat], [Nat], Nat, Boolean)
 main = do
+  use Nat *
   squaresFile dir =
     path = dir ++ "/squares"
     created = IO.mmap.create path 32
     squares = MutablePrimitiveArray.Nats.fromPinnedByteArray32 created 0 8
     _ = Loop.Sink.run (Loop.Sink.into squares 0
-          (Loop.map (i -> i Nat.* i) (Loop.expand (Loop.scalar 8))))
+          (Loop.map (i -> i * i) (Loop.expand (Loop.scalar 8))))
     PinnedByteArray.flush created
     private = MutablePrimitiveArray.Nats.fromPinnedByteArray32 (IO.mmap.read path) 0 8
     before = elements private

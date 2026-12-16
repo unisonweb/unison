@@ -4269,6 +4269,8 @@ it also runs its examples.)
 ``` ucm :hide
 scratch/ref> builtins.mergeio lib.builtins
 
+scratch/ref> move lib.builtins.Nat.drop lib.builtins.Nat.-
+
 scratch/ref> alias.type lib.builtins.MutableArray mutable.Array
 
 scratch/ref> alias.type lib.builtins.ImmutableArray data.Array

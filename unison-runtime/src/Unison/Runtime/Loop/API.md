@@ -835,7 +835,7 @@ js = Loop.expand lens
 
 -- each element less the smallest
 smallest = Loop.reduce 1000 (x y -> if x < y then x else y) (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8]))
-> Loop.toList (Loop.zipWith Nat.drop (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 0 3)))
+> Loop.toList (Loop.zipWith (Nat.-) (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 0 3)))
 ```
 
 ``` ucm :added-by-ucm
@@ -851,7 +851,7 @@ smallest = Loop.reduce 1000 (x y -> if x < y then x else y) (Loop.fromArray (Pri
           ⧩
           [[2, 2], [], [3, 3, 3]]
 
-    11 | > Loop.toList (Loop.zipWith Nat.drop (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 0 3)))
+    11 | > Loop.toList (Loop.zipWith (Nat.-) (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 3, 8])) (Loop.spread smallest (Loop.range 0 3)))
            ⧩
            [2, 0, 5]
 ```

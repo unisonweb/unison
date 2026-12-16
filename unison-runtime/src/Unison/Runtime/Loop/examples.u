@@ -11,7 +11,7 @@ mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0
 -- The mean of each window of w consecutive elements: a segment of w taps under each start.
 slidingMean : Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 slidingMean w x =
-  i = Loop.range 0 (Nat.drop (PrimitiveArray.size x + 1) w)
+  i = Loop.range 0 (PrimitiveArray.size x + 1 Nat.- w)
   j = Loop.expand (Loop.map (_ -> w) i)
   mean (Loop.read x (Loop.zipWith (+) (Loop.broadcast i j) j))
 
@@ -19,9 +19,9 @@ slidingMean w x =
 -- nonzeros are vals[rowPtr[r]] to vals[rowPtr[r + 1] - 1], in columns cols[...].
 csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
 csrTimes rowPtr vals cols x =
-  r = Loop.range 0 (Nat.drop (PrimitiveArray.size rowPtr) 1)
+  r = Loop.range 0 (PrimitiveArray.size rowPtr Nat.- 1)
   starts = Loop.read rowPtr r
-  lengths = Loop.zipWith Nat.drop (Loop.read rowPtr (Loop.map Nat.increment r)) starts
+  lengths = Loop.zipWith (Nat.-) (Loop.read rowPtr (Loop.map Nat.increment r)) starts
   js = Loop.expand lengths
   k = Loop.zipWith (+) (Loop.broadcast starts js) js
   Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k)))

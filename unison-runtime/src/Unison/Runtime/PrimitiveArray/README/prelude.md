@@ -14,6 +14,8 @@ the examples use. None of them is a builtin.
 
 ``` ucm :hide
 scratch/main> builtins.mergeio lib.builtins
+
+scratch/main> move lib.builtins.Nat.drop lib.builtins.Nat.-
 ```
 
 ``` unison :hide

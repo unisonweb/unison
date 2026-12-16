@@ -61,62 +61,67 @@ A mutable array is made in a region. In a `Scope`, it cannot escape, so a comput
 fills one and returns it frozen is pure. Here are the squares of the numbers below `n`:
 
 ``` unison
-squares : Nat ->{Exception} PrimitiveArray Nat
+squares : Nat -> PrimitiveArray Nat
 squares n = Scope.run do
+  use Nat + *
+  use Universal ==
   a = MutablePrimitiveArray.Nats.Scope.new n
-  go i = if Nat.eq i n then () else
-    MutablePrimitiveArray.write a i (i Nat.* i)
-    go (i Nat.+ 1)
+  -- every index written is below n, so no write raises
+  go i = if i == n then () else
+    noFail do MutablePrimitiveArray.write a i (i * i)
+    go (i + 1)
   go 0
   MutablePrimitiveArray.unsafeFreeze a
 
-> noFail do squares 6
+> squares 6
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + squares : Nat ->{Exception} PrimitiveArray Nat
+  + squares : Nat -> PrimitiveArray Nat
 
   Run `update` to apply these changes to your codebase.
 
-    10 | > noFail do squares 6
+    13 | > squares 6
            ⧩
            Nats.fromList [0, 1, 4, 9, 16, 25]
 ```
 
 `unsafeFreeze` shares the array's bytes rather than copying them, which is safe here because
-nothing writes to `a` afterwards.
+nothing writes to `a` afterwards. A `write` can raise for an index out of range, but none of
+these is, so `noFail` keeps `Exception` out of the type of `squares`.
 
 The bulk operations take slices: each array is followed by an offset, and one length covers
 them all. Here is a sort that also gives the index each element came from. `sort.indices`
 writes the order, and `gather` reads the elements through it:
 
 ``` unison
-sorted : PrimitiveArray Float ->{Exception} (PrimitiveArray Float, PrimitiveArray Nat)
+sorted : PrimitiveArray Float -> (PrimitiveArray Float, PrimitiveArray Nat)
 sorted xs = Scope.run do
   use MutablePrimitiveArray gather unsafeFreeze
   n = PrimitiveArray.size xs
   src = MutablePrimitiveArray.Scope.unsafeThaw xs
   order = MutablePrimitiveArray.Nats.Scope.new n
-  MutablePrimitiveArray.Floats.sort.indices order 0 src 0 n
   out = MutablePrimitiveArray.Floats.Scope.new n
-  gather out 0 src 0 n order 0 n
+  -- every slice is a whole array of n elements, and every index sort.indices writes is below n
+  noFail do
+    MutablePrimitiveArray.Floats.sort.indices order 0 src 0 n
+    gather out 0 src 0 n order 0 n
   (unsafeFreeze out, unsafeFreeze order)
 
-> noFail do sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
+> sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
   + sorted : PrimitiveArray Float
-             ->{Exception} ( PrimitiveArray Float,
-               PrimitiveArray Nat)
+             -> (PrimitiveArray Float, PrimitiveArray Nat)
 
   Run `update` to apply these changes to your codebase.
 
-    12 | > noFail do sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
+    14 | > sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
            ⧩
            ( Floats.fromList [-1.0, 0.0, 2.5, 7.0]
            , Nats.fromList [1, 3, 0, 2]
@@ -124,21 +129,24 @@ sorted xs = Scope.run do
 ```
 
 Elementwise work is a [`Loop`](../Loop/README.md), which runs as one pass with no intermediate
-arrays. This is `map` from one array into another:
+arrays. This is `map` from one array into another. It keeps `Exception`, since the offsets
+and length it is given may not fit the arrays:
 
 ``` unison
 map : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat
       ->{g, Exception} ()
 map f dst dOff src sOff n =
+  use Nat +
   view = MutablePrimitiveArray.unsafeFreeze src
-  indices = Loop.map (i -> sOff Nat.+ i) (Loop.expand (Loop.scalar n))
+  indices = Loop.map (i -> sOff + i) (Loop.expand (Loop.scalar n))
   _ = Loop.Sink.run (Loop.Sink.into dst dOff (Loop.map f (Loop.read view indices)))
   ()
 
 > Scope.run do
+    use Float *
     src = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0])
     dst = MutablePrimitiveArray.Floats.Scope.new 3
-    noFail do map (x -> x Float.* 10.0) dst 0 src 0 3
+    noFail do map (x -> x * 10.0) dst 0 src 0 3
     elements dst
 ```
 
@@ -155,9 +163,9 @@ map f dst dOff src sOff n =
 
   Run `update` to apply these changes to your codebase.
 
-    9 | > Scope.run do
-          ⧩
-          [10.0, 20.0, 30.0]
+    10 | > Scope.run do
+           ⧩
+           [10.0, 20.0, 30.0]
 ```
 
 An array can also be a view of bytes it does not own, such as a memory-mapped file. This reads
@@ -167,16 +175,18 @@ writes such a file to a temporary directory and reads it back:
 ``` unison
 floatsOfFile : Text ->{IO, Exception} MutablePrimitiveArray {IO} Float
 floatsOfFile path =
+  use Nat - /
   buf = IO.mmap.read path
-  n = Nat.drop (PinnedByteArray.size buf) 16 Nat./ 4
+  n = (PinnedByteArray.size buf - 16) / 4
   MutablePrimitiveArray.Floats.fromRepresentation
     (MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 16 n)
 
 main : '{IO, Exception} [Float]
 main = do
+  use Nat + *
   writeAndRead dir =
     path = dir ++ "/floats"
-    file = IO.mmap.create path (16 Nat.+ 3 Nat.* 4)
+    file = IO.mmap.create path (16 + 3 * 4)
     bits = MutablePrimitiveArray.Nats.fromPinnedByteArray32 file 16 3
     floats = MutablePrimitiveArray.Floats.fromRepresentation bits
     MutablePrimitiveArray.write floats 0 0.5

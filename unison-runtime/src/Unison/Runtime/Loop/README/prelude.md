@@ -30,6 +30,8 @@ It also defines these helpers, which the examples use. None of them is a builtin
 ``` ucm :hide
 scratch/reference> builtins.mergeio lib.builtins
 
+scratch/reference> move lib.builtins.Nat.drop lib.builtins.Nat.-
+
 scratch/reference> alias.type lib.builtins.MutableArray mutable.Array
 
 scratch/reference> alias.type lib.builtins.ImmutableArray data.Array
@@ -55,6 +57,8 @@ scratch/reference> load unison-runtime/src/Unison/Runtime/Loop/reference.u
 scratch/reference> update
 
 scratch/main> builtins.mergeio lib.builtins
+
+scratch/main> move lib.builtins.Nat.drop lib.builtins.Nat.-
 
 scratch/main> move lib.builtins.Loop Loop
 
@@ -86,7 +90,7 @@ noFail f = handle f() with cases
 -- The numbers from start up to, but not including, stop, in a root.
 Loop.range : Nat -> Nat -> Loop p (Nest One) Nat
 Loop.range start stop =
-  fromZero = Loop.expand (Loop.scalar (Nat.drop stop start))
+  fromZero = Loop.expand (Loop.scalar (stop Nat.- start))
   if start Nat.== 0 then fromZero else Loop.map (i -> i + start) fromZero
 
 -- The elements of an array, in a root.

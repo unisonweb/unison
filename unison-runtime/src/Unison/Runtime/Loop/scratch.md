@@ -11,11 +11,8 @@ are slow, and changes that might be worth making.
   `reduce`'s order is a tree, so both could be split across cores without changing a bit of
   the result.
 - **`alignWith` of different shapes** reads each side one element at a time, at about a
-  seventh of the speed of the same shapes. Reading each side as a run up to its own end
-  would fix it.
-- **`broadcast` onto a parent of a different shape** is lowered as one space under a
-  check, and takes the generic path when the check fails. It could be lowered as
-  `zipWith` is, with a space of its own.
+  quarter of the speed of the same shapes (817 ps an element against 217, Dec 16). Reading
+  each side as a run up to its own end would fix it.
 - **The cost of building a graph.** Each `Loop` builtin is a foreign call, about 35 to 85
   ns under the JIT, and a run costs a few hundred ns before its loop starts. At 1,000
   elements that is most of the time. Two ways out: builders written as native helpers, as
