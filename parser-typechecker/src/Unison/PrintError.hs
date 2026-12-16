@@ -1709,6 +1709,12 @@ renderImplicitGoalError :: (Var v) => Env -> GivenGoal.GoalError v loc -> Pretty
 renderImplicitGoalError env = \case
   GivenGoal.AnnotationRequired _ ->
     Pr.wrap "I need a type annotation to determine this implicit argument before searching for a given."
+  GivenGoal.MissingGivenTypes refs ->
+    Pr.lines
+      [ Pr.wrap "I couldn't load the types of these marked givens:",
+        Pr.bulleted (map (candidateName . Given.Global) (Set.toList refs)),
+        Pr.wrap "Restore the missing definitions, or remove their marks with unmark.given."
+      ]
   GivenGoal.ResolutionFailed problem -> case problem of
     Given.NoGiven typ ->
       Pr.lines ["I couldn't find a given of type:", "", Pr.indentN 2 (renderType' env typ)]
