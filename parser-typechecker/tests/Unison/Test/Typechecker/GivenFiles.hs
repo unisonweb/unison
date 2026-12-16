@@ -97,6 +97,11 @@ test =
               expectCycle "given loop : Nat = test.summon",
             scope "mutual-summon-reports-a-cycle" $
               expectCycle "given one : Nat = if (test.summon : Boolean) then 1 else 2\nignore : Nat -> Boolean\nignore n = true\ngiven two : Boolean = ignore test.summon",
+            scope "ambiguous-boolean-must-not-select-an-ambient-nat" $
+              check [Given.givenFromType (Given.Global dictionary) Given.Ambient n] "given flag : Boolean = true\ngiven other : Boolean = false\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ (Goal.ResolutionFailed (Given.Ambiguous ty names))) _) <- toList notes, ty == Type.boolean External, length names == 2]))
+                Result.Result _ (Just _) -> crash "silently selected the ambient Nat",
             scope "undetermined-goal-cannot-produce-a-stored-file" $
               check [] "given dictionary : Nat = 42\nresult = test.summon" \case
                 Result.Result notes Nothing ->

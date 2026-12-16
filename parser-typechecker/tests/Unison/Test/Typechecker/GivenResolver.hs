@@ -154,11 +154,36 @@ test =
             va = Type.var () a
             poly = Given (Global (Reference.Builtin "poly")) [a] [app "C" nat] (app "C" va) Ambient
         expectChoice "poly" (resolve [poly, ambient "base" (app "C" nat)] (app "C" va)),
+      scope "ambiguous-premises-do-not-enable-fallback" do
+        let outer = ambient "outer" nat
+            inner ps = Given (Global (Reference.Builtin "inner")) [] ps nat (Lexical 1)
+            first = ambient "first" text
+            second = ambient "second" text
+            both = [first, second]
+            other = Type.builtin () "Other"
+            bridge = Given (Global (Reference.Builtin "bridge")) [] [text] other Ambient
+            check pool assertion = for_ (permutations (outer : pool)) \ordered -> assertion (resolve ordered nat)
+        check [inner [text]] (expectChoice "outer")
+        check [inner [text], first] (expectChoice "inner")
+        check (inner [text] : both) (expectAmbiguous text ["first", "second"])
+        check (inner [other] : bridge : both) (expectAmbiguous text ["first", "second"])
+        for_ (permutations [text, other]) \ps -> check (inner ps : both) (expectChoice "outer"),
+      scope "rank-before-reporting-ambiguous-premises" do
+        let a = Var.named "a"
+            goal = app "C" nat
+            candidate ty = Given (Global (Reference.Builtin "derived")) [a] [text] ty Ambient
+            generic = app "C" (Type.var () a)
+            check derived direct assertion =
+              for_ (permutations [candidate derived, Given (Global (Reference.Builtin "direct")) [a] [] direct Ambient, ambient "x" text, ambient "y" text]) \pool ->
+                assertion (resolve pool goal)
+        check generic goal (expectChoice "direct")
+        check goal generic (expectAmbiguous text ["x", "y"])
+        check goal goal (expectAmbiguous goal ["derived", "direct"]),
       scope "cycles-do-not-hide-ambiguity" do
         let ty = Type.builtin ()
             edge name premise conclusion = Given (Global (Reference.Builtin name)) [] [ty premise] (ty conclusion) Ambient
             pool = [ambient "B_base" (ty "B"), ambient "C_base" (ty "C"), edge "A_from_B" "B" "A", edge "A_from_C" "C" "A", edge "B_from_C" "C" "B", edge "C_from_B" "B" "C"]
-        for_ (permutations pool) \ordered -> expectMissing (resolve ordered (ty "A")),
+        for_ (permutations pool) \ordered -> expectAmbiguous (ty "A") ["A_from_B", "A_from_C"] (resolve ordered (ty "A")),
       scope "cycle-pruned-per-branch" do
         let self = Given (Global (Reference.Builtin "self")) [] [nat] nat Ambient
         expectChoice "base" (resolve [self, ambient "base" nat] nat),
@@ -235,6 +260,11 @@ test =
     expectChoice name = \case
       Right chosen -> expectEqual (Global (Reference.Builtin name)) (resolvedGiven chosen)
       Left _ -> crash "expected a unique dictionary"
+    expectAmbiguous ty expected = \case
+      Left (Ambiguous goal names) -> do
+        expectEqual ty goal
+        expectEqual (map (Global . Reference.Builtin) expected) (NonEmpty.toList names)
+      _ -> crash "expected competing candidates at the ambiguous goal"
     expectMissing = \case
       Left (NoGiven _) -> ok
       _ -> crash "expected no matching dictionary"
