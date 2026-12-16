@@ -100,13 +100,27 @@ resolveWith limits pool goal = evalState (search [] goal) 0
   where
     candidates = Map.elems (Map.fromListWith deeperGiven [(givenName g, g) | g <- pool])
     deeperGiven g h = if givenScope g >= givenScope h then g else h
-    scopes = map (reverse . snd) (Map.toDescList (Map.fromListWith (<>) [(givenScope g, [g]) | g <- candidates]))
+    -- A named head survives every substitution. Variable-headed applications
+    -- and other shapes must still be matched structurally at every goal.
+    headRef (Type.App' f _) = headRef f
+    headRef (Type.Ref' r) = Just r
+    headRef _ = Nothing
+    index =
+      Map.fromListWith
+        (Map.unionWith Map.union)
+        [ (headRef (givenConclusion g), Map.singleton (givenScope g) (Map.singleton (givenName g) g))
+        | g <- candidates
+        ]
+    bucket key = Map.findWithDefault Map.empty key index
+    scopes goal = map (Map.elems . snd) . Map.toDescList $ case headRef goal of
+      Nothing -> bucket Nothing
+      key -> Map.unionWith Map.union (bucket key) (bucket Nothing)
     search :: [Type v loc] -> Type v loc -> State Int (Either (ResolveError v loc) (ResolutionTree v loc))
     search ancestors goal
       | not (withinGoalSize 4096 goal) = pure (Left (SearchLimit (reverse ancestors)))
       | goal `elem` ancestors = pure (Left (NoGiven goal))
       | length ancestors > depthLimit limits = pure (Left (SearchLimit (reverse (goal : ancestors))))
-      | otherwise = searchScopes ancestors goal scopes
+      | otherwise = searchScopes ancestors goal (scopes goal)
 
     searchScopes _ goal [] = pure (Left (NoGiven goal))
     searchScopes ancestors goal (scope : rest) = do
