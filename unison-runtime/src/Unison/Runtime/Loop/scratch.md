@@ -10,9 +10,13 @@ are slow, and changes that might be worth making.
 - **Threads.** Every loop runs on one core. A loop's segments are independent, and
   `reduce`'s order is a tree, so both could be split across cores without changing a bit of
   the result.
-- **`alignWith` of different shapes** reads each side one element at a time, at about a
-  quarter of the speed of the same shapes (817 ps an element against 217, Dec 16). Reading
-  each side as a run up to its own end would fix it.
+- **`alignWith` of rows of different lengths** reads each side one element at a time, at
+  about a quarter of the speed of rows of the same lengths. Two root loops of different
+  lengths are split into a run where both have slots and one where only the longer does
+  (`zipP`'s stepped form); rows under a parent take the whole form, with each side checked at
+  every slot. Stepping each row the same way would fix it.
+- **`Loop.append` of a loop with no last slot** runs on the generic path (correct, slow):
+  `concatP` takes only sides with a last slot.
 - **The cost of building a graph.** Each `Loop` builtin is a foreign call, about 35 to 85
   ns under the JIT, and a run costs a few hundred ns before its loop starts. At 1,000
   elements that is most of the time. Two ways out: builders written as native helpers, as

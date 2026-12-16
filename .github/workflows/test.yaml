@@ -28,6 +28,10 @@ on:
         # 2026-12), so installing one there builds LLVM from source for hours;
         # x86-64 stays tested on ubuntu-24.04 and windows-2025
         default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
   workflow_call:
     inputs:
       ref:
@@ -56,6 +60,10 @@ on:
         # 2026-12), so installing one there builds LLVM from source for hours;
         # x86-64 stays tested on ubuntu-24.04 and windows-2025
         default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
 
 defaults:
   run:
@@ -346,6 +354,49 @@ jobs:
         run: |
           ${{env.transcripts}} io.md
           git diff --ignore-cr-at-eol --exit-code unison-src/transcripts/idempotent/io.md
+
+  loop-fuzz:
+    # Random Loop pipelines, each run on the generic path and compiled, and compared: a small
+    # round of unison-runtime/scripts/loop-fuzz (see unison-runtime/src/Unison/Runtime/Loop/development.md),
+    # its seeds from the commit. Its binaries come from build-ucm, whose platforms are
+    # dll-ffi-os, so every platform here must be in dll-ffi-os too.
+    name: loop fuzz (${{ matrix.os }})
+    needs: [build-ucm]
+    if: |
+      !cancelled()
+        && needs.build-ucm.result == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.loop-fuzz-os) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+          echo "ucm=$ucm_local_bin/unison" >> $GITHUB_ENV
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      # (the round's scripts are zsh; macOS has it)
+      - name: install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: random loop pipelines
+        run: unison-runtime/scripts/loop-fuzz/round.sh --ci --ucm "${{env.ucm}}"
 
   migration:
     name: migration (${{ matrix.os }})

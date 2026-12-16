@@ -266,6 +266,7 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | [`Loop.capture`](API.md#flatmap) | `Loop p d a -> Loop Var d a` | A loop from outside a function given to `flatMap`, for use inside it. |
 | [`Loop.flatten`](API.md#flatten) | `Loop p (Nest (Nest d)) a -> Loop p (Nest d) a` | The two deepest levels as one: under each slot, its segments end to end. |
 | [`Loop.parents`](API.md#parents) | `Loop p (Nest d) a -> Loop p d ()` | A slot for each segment of the deepest level. |
+| [`Loop.append`](API.md#append) | `Loop p (Nest d) a -> Loop p (Nest d) a -> Loop p (Nest d) a` | The first's slots, then the second's: under each parent slot, the first's segment of the deepest level followed by the second's. |
 
 **Everything else**
 
@@ -510,4 +511,5 @@ the IR's evaluator ([`IR/Eval.hs`](IR/Eval.hs)), which defines what a program me
     of the planner and the C kernels.
 
 Benchmark runs are in [benchmarks](benchmarks/README.md). Ideas and known slow spots are in
-[scratch.md](scratch.md).
+[scratch.md](scratch.md). How to check a change, find what went wrong, and add an operation is
+in [development.md](development.md).
