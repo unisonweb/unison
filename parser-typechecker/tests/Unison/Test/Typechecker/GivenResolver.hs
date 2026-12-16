@@ -3,6 +3,7 @@ module Unison.Test.Typechecker.GivenResolver (test) where
 import Data.List (permutations)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Set qualified as Set
+import Data.Text qualified as Text
 import EasyTest
 import Unison.Prelude
 import Unison.Reference qualified as Reference
@@ -198,6 +199,17 @@ test =
         case resolveWith (Limits 5 1000) [grow, ambient "base" (app "C" nat)] (app "C" nat) of
           Left (SearchLimit _) -> ok
           _ -> crash "a search limit cannot establish that base is the unique winner",
+      scope "unrelated-heads-do-not-spend-the-budget" do
+        let irrelevant = [ambient (Text.pack (show i)) (app "C" nat) | i <- [1 .. 10001 :: Int]]
+            viaText = Given (Global (Reference.Builtin "viaText")) [] [text] nat Ambient
+        expectChoice "viaText" (resolveWith (Limits 5 2) (viaText : ambient "text" text : irrelevant) nat),
+      scope "variable-head-competes-with-named-head" do
+        let f = Var.named "f"
+            variable = Given (Global (Reference.Builtin "variable")) [f] [] (Type.app () (Type.var () f) nat) Ambient
+            named = ambient "named" (app "C" nat)
+        expectChoice "named" (resolve [variable, named] (app "C" nat))
+        expectChoice "variable" (resolve [variable, named] (app "D" nat))
+        expectChoice "variable" (resolve [variable, named] (Type.app () (Type.var () f) nat)),
       scope "work-limit-and-aliases" do
         let aliases = replicate 20 (ambient "base" nat)
         expectChoice "base" (resolveWith (Limits 5 1) aliases nat)
