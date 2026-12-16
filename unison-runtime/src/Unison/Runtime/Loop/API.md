@@ -1530,9 +1530,7 @@ Reference implementation: [`Loop.Sink.run`](reference.u#:~:text=Loop.Sink.run%20
   - **`into` from a space whose length is known up front** checks that the destination is
     long enough before writing. From a space one level down (a `compact`), the length is only
     known by running, so it writes until the destination is full and then raises.
-  - **`scatterWith` checks every index** before anything is written. One whose values are
-    wider than three words (a `Nat` is one, a pair of them two) takes the generic path for
-    now, and is a thousand times slower there.
+  - **`scatterWith` checks every index** before anything is written.
 
 ``` unison
 -- the old values are read: each element becomes the one before it

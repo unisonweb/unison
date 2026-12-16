@@ -3644,7 +3644,8 @@ type Mixed = MixedNat Nat | MixedFloat Float
 
 A scatter combines by any function that plans to one word with no step that can fail, a
 pair at a time in order: a minimum written with an `if`, a function that captured a
-number, a destination whose elements are stored in 8 bits, a value that is a tuple. (The
+number, a destination whose elements are stored in 8 bits, a value that is a tuple, of two
+words and of four and five. (The
 builtins that have a kernel, `Nat.+` and the rest, keep it; a function with a step that
 can fail, the division here, runs on the generic path.) Each is checked against a fold
 over the pairs. An index out of bounds raises before anything is written.
@@ -3676,6 +3677,8 @@ scatterAgree f init dst idx vals vs =
       scatterAgree (a b -> Nat.xor a (b Nat.* 3)) init (nats init) idx vl vs,
       scatterAgree (a b -> Nat.mod (a Nat.+ b) 256) (List.map (i -> Nat.mod i 256) init) (narrow (List.map (i -> Nat.mod i 256) init)) idx vl vs,
       scatterAgree (a p -> match p with (w, v) -> a Nat.+ w Nat.* v) init (nats init) idx (Loop.zipWith (a b -> (a, b)) vl (Loop.map (x -> x Nat.+ 1) vl)) (List.map (v -> (v, v Nat.+ 1)) vs),
+      scatterAgree (a q -> match q with (w, x, y, z) -> Nat.mod (a Nat.* 3 Nat.+ w Nat.* x Nat.+ y Nat.* z) 100003) init (nats init) idx (Loop.map (v -> (v, v Nat.+ 1, v Nat.+ 2, v Nat.+ 3)) vl) (List.map (v -> (v, v Nat.+ 1, v Nat.+ 2, v Nat.+ 3)) vs),
+      scatterAgree (a q -> match q with (w, x, y, z, u) -> Nat.mod (a Nat.* 3 Nat.+ w Nat.+ x Nat.* y Nat.+ z Nat.* u) 100003) init (nats init) idx (Loop.map (v -> (v, v Nat.+ 1, v Nat.+ 2, v Nat.+ 3, v Nat.+ 4)) vl) (List.map (v -> (v, v Nat.+ 1, v Nat.+ 2, v Nat.+ 3, v Nat.+ 4)) vs),
       scatterAgree (a b -> a Nat./ (b Nat.+ 1) Nat.+ b) init (nats init) idx vl vs,
       scatterAgree (a b -> a Nat.+ b) init (nats init) idx vl vs ]
 
@@ -3702,9 +3705,19 @@ scatterAgree f init dst idx vals vs =
 
     11 | > try do Scope.run do
            ⧩
-           Right [true, true, true, true, true, true, true]
+           Right
+             [ true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             , true
+             ]
 
-    30 | > try do Scope.run do
+    32 | > try do Scope.run do
            ⧩
            Left
              "Loop.Sink.scatterWith: array index out of bounds"

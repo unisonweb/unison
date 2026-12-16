@@ -21,8 +21,7 @@
 -- the generic path: where a function can't be planned
 -- ("Unison.Runtime.PrimitiveArray.Lambda"), where a node's values are not
 -- made of words (text, lists, functions), where a result reads every slot
--- of a loop that nothing ends (the generic path raises), and where a
--- @scatterWith@'s values are wider than three words. @UNISON_LOOP_TRACE=1@
+-- of a loop that nothing ends (the generic path raises). @UNISON_LOOP_TRACE=1@
 -- prints what refused.
 module Unison.Runtime.Loop.IR.Producer
   ( Lowered (..),
@@ -1738,10 +1737,9 @@ lowerProducers aligned sv scalarOf sinks = do
           oi
           ox
       first <- deepest di o
-      -- (an index of one word, a value of up to three: what a scatter by a
-      -- function's plan takes)
+      -- (an index of one word, then the value's words, however many)
       let nx = length (vWords first) - 1
-      unless (nx >= 1 && nx <= 3) refuse
+      unless (nx >= 1) refuse
       buf <- buffer (1 + nx)
       each di topB o \rb slot -> do
         v <- valOf slot

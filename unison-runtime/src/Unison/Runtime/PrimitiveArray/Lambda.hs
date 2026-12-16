@@ -2190,7 +2190,7 @@ lambdaScatterWith f dst d src s ix io n
 -- values are read then).
 planScatterWith :: Val -> MPrimArr -> (MPrimArr, Int) -> VShape -> [(MPrimArr, Int)] -> Int -> IO (Maybe (Bool, IO ()))
 planScatterWith f0 dst@(MPrimArr (MutableByteArray d)) (MPrimArr (MutableByteArray ix), io) xsh xs n
-  | not kernelsOn || length xs > 3 || null xs = pure Nothing
+  | not kernelsOn || null xs = pure Nothing
   | otherwise = do
       dk <- P.kind dst
       let dty = case dk of
@@ -2204,12 +2204,11 @@ planScatterWith f0 dst@(MPrimArr (MutableByteArray d)) (MPrimArr (MutableByteArr
           | not (planFails (lamPlan lam)),
             planBits (lamPlan lam) == (dk == P.Bits) -> do
               e <- encodeLam lam
-              let col k = case drop k xs of
-                    (MPrimArr a, o) : _ -> (a, i64 o)
-                    [] -> (MutableByteArray d, 0)
-                  call check = case (col 0, col 1, col 2) of
-                    ((MutableByteArray a0, o0), (MutableByteArray a1, o1), (MutableByteArray a2, o2)) ->
-                      c_scatter_plan (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) d ix (i64 io) a0 o0 a1 o1 a2 o2 (i64 (length xs)) (i64 n) check
+              -- (a column for each word of the values, however many)
+              P.ArrList cols <- P.arrList dst (map fst xs)
+              let call check =
+                    withArray (map (i64 . snd) xs) \offs ->
+                      c_scatter_plan (encProg e) (encScratch e) (encCaps e) (i64 (encNCaps e)) d ix (i64 io) cols offs (i64 (length xs)) (i64 n) check
               inside <- call 1
               pure (Just (inside == 1, call 0 >> freeEncoded e))
         _ -> pure Nothing
@@ -2223,12 +2222,8 @@ foreign import ccall unsafe "unison_numeric_scatter_plan"
     MutableByteArray# RealWorld ->
     MutableByteArray# RealWorld ->
     Int64 ->
-    MutableByteArray# RealWorld ->
-    Int64 ->
-    MutableByteArray# RealWorld ->
-    Int64 ->
-    MutableByteArray# RealWorld ->
-    Int64 ->
+    MutableArray# RealWorld (MutableByteArray# RealWorld) ->
+    Ptr Int64 ->
     Int64 ->
     Int64 ->
     Int64 ->

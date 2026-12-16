@@ -510,18 +510,18 @@ static int apply_words(const int64_t *plan, void *sc, const uint64_t *caps, int 
 // a step of the plan refused (the pairs before it are written: the caller
 // gives only plans with no step that can).
 int64_t unison_numeric_scatter_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint64_t *dst,
-                                    const uint64_t *idx, int64_t ioff, const uint64_t *x0, int64_t o0,
-                                    const uint64_t *x1, int64_t o1, const uint64_t *x2, int64_t o2, int64_t nx,
-                                    int64_t n, int64_t check) {
+                                    const uint64_t *idx, int64_t ioff, StgArrBytes **xarrs, const int64_t *os,
+                                    int64_t nx, int64_t n, int64_t check) {
   if (check) {
     uint64_t size = PARR_SIZE(dst[0]);
     for (int64_t i = 0; i < n; i++)
       if (arr_get(idx, (uint64_t)(ioff + i)) >= size) return 0;
     return 1;
   }
-  const uint64_t *xs[3] = {x0, x1, x2};
-  int64_t os[3] = {o0, o1, o2};
-  uint64_t args[4];
+  // (a column for each word of the values, as many as they have)
+  const uint64_t *xs[nx > 0 ? nx : 1];
+  for (int64_t c = 0; c < nx; c++) xs[c] = (const uint64_t *)xarrs[c]->payload;
+  uint64_t args[1 + nx];
   for (int64_t i = 0; i < n; i++) {
     uint64_t j = arr_get(idx, (uint64_t)(ioff + i)), r;
     args[0] = arr_get(dst, j);
