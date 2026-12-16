@@ -28,13 +28,11 @@ import U.Codebase.Sqlite.Operations qualified as Operations
 import U.Codebase.Sqlite.Project qualified as Sqlite
 import U.Codebase.Sqlite.ProjectBranch qualified as Sqlite
 import U.Codebase.Sqlite.Queries qualified as Queries
-import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
-import Unison.Cli.TypeCheck (computeTypecheckingEnvironment)
-import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
+import Unison.Cli.TypeCheck (computeTypecheckingEnvironment, typecheckFileWithGivens)
 import Unison.Codebase (Codebase)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
@@ -54,6 +52,7 @@ import Unison.ConstructorReference (ConstructorReference, GConstructorReference 
 import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.FileParsers qualified as FileParsers
+import Unison.Lexer.Pos (Pos (..))
 import Unison.Merge (GUpdated (..))
 import Unison.Name (Name)
 import Unison.Names (Names (..))
@@ -66,6 +65,7 @@ import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.PrettyPrintEnvDecl qualified as PPED
+import Unison.PrintError qualified as PrintError
 import Unison.Reference (TermReference, TypeReference)
 import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
@@ -80,13 +80,13 @@ import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Typechecker.Context qualified as Context
-import Unison.Typechecker.TypeError qualified as TypeError
 import Unison.Typed (Typed (..))
 import Unison.UnisonFile (TypecheckedUnisonFile)
 import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UF
 import Unison.UnisonFile.Names qualified as UFN
 import Unison.Util.Defns (Defns (..))
+import Unison.Util.Range qualified as Range
 import Unison.Util.Relation (Relation)
 import Unison.Util.Relation qualified as Relation
 import Unison.Util.Timing qualified as Timing
@@ -475,25 +475,7 @@ pulledInDefinitionAt pulled line
 
 -- | The line a type error points at, when it points somewhere.
 typeErrorLine :: Context.ErrorNote Symbol Ann -> Maybe Int
-typeErrorLine note =
-  site (TypeError.typeErrorFromNote note) >>= Ann.startingLine
-  where
-    site = \case
-      TypeError.Mismatch {mismatchSite} -> Just (ABT.annotation mismatchSite)
-      TypeError.BooleanMismatch {mismatchSite} -> Just (ABT.annotation mismatchSite)
-      TypeError.ExistentialMismatch {mismatchSite} -> Just (ABT.annotation mismatchSite)
-      TypeError.ActionRestrictionFailure {mismatchSite} -> Just (ABT.annotation mismatchSite)
-      TypeError.FunctionUnderApplied {mismatchSite} -> Just (ABT.annotation mismatchSite)
-      TypeError.FunctionApplication {f} -> Just (ABT.annotation f)
-      TypeError.NotFunctionApplication {f} -> Just (ABT.annotation f)
-      TypeError.AbilityCheckFailure {abilityCheckFailureSite} -> Just abilityCheckFailureSite
-      TypeError.AbilitySubtypeFailure {abilityCheckFailureSite} -> Just abilityCheckFailureSite
-      TypeError.AbilityEqFailure {abilityCheckFailureSite} -> Just abilityCheckFailureSite
-      TypeError.UnknownType {typeSite} -> Just typeSite
-      TypeError.UnknownTerm {termSite} -> Just termSite
-      TypeError.RedundantPattern loc -> Just loc
-      TypeError.UncoveredPatterns loc _ -> Just loc
-      _ -> Nothing
+typeErrorLine = fmap (\(Range.Range (Pos line _) _) -> line) . PrintError.rangeForErrorNote
 
 -- | The definitions of the codebase to make part of a parsed file (see 'pullInDependentsOfRedefinitions'): their names,
 -- and their source, rendered with the given names. The LSP uses this too, on the file as it is being edited.
@@ -570,26 +552,22 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
       & (#latestFile .~ Just (Text.unpack sourceName, False))
       & (#latestTypecheckedFile .~ Nothing)
   Cli.Env {codebase} <- ask
-  uniqueName <- Cli.generateUniqueName
-  let parsingEnv =
-        Parser.ParsingEnv
-          { uniqueNames = uniqueName,
-            uniqueTypeGuid = Cli.loadUniqueTypeGuid pp,
-            names,
-            maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty,
-            allowImplicitSyntax = False
-          }
+  parsingEnv <- Cli.makeParsingEnv pp names
   unisonFile0 <-
     Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text) parsingEnv)
       & onLeftM \err -> Cli.returnEarly (Output.ParseErrors sourceName text [err])
   (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text unisonFile0
   -- set that the file at least parsed (but didn't typecheck)
   State.modify' (& #latestTypecheckedFile .~ Just (Left unisonFile))
-  typecheckingEnv <-
-    Cli.runTransaction do
-      computeTypecheckingEnvironment (FileParsers.ShouldUseTndr'Yes parsingEnv) codebase [] unisonFile
-  let Result.Result notes maybeTypecheckedUnisonFile = FileParsers.synthesizeFile typecheckingEnv unisonFile
+  checked <-
+    if Parser.allowImplicitSyntax parsingEnv
+      then do
+        branch <- Cli.getCurrentBranch0
+        Cli.runTransaction (typecheckFileWithGivens (FileParsers.ShouldUseTndr'Yes parsingEnv) codebase [] branch unisonFile)
+      else Cli.runTransaction do
+        typecheckingEnv <- computeTypecheckingEnvironment (FileParsers.ShouldUseTndr'Yes parsingEnv) codebase [] unisonFile
+        pure (FileParsers.synthesizeFile typecheckingEnv unisonFile)
+  let Result.Result notes maybeTypecheckedUnisonFile = checked
       tws = reverse [wrn | Result.TypeWarning wrn <- toList notes]
       suffixifiedPPE = PPED.suffixifiedPPE pped
       pped =
