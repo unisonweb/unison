@@ -104,11 +104,11 @@ handleStructuredFindReplaceI spec target = do
               { terms = Relation.filterRan (\case Referent.Ref ref -> Set.member ref matching; _ -> False) scopeNames.terms,
                 types = mempty
               }
-      (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
+      (types, terms, aliases) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
       printers <- cliDefinitionPrinters ppe True
       rendered <- liftIO (newIORef Nothing)
       _ <-
-        renderToFileWith printers codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
+        renderToFileWith printers codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types aliases
       branchNames <- Branch.toNames <$> Cli.getCurrentBranch0
       pp <- Cli.getCurrentProjectPath
       liftIO (readIORef rendered) >>= \case

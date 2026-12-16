@@ -59,7 +59,6 @@ import Unison.Codebase.Runtime qualified as Runtime
 import Unison.Codebase.ShortCausalHash (ShortCausalHash)
 import Unison.Codebase.ShortCausalHash qualified as SCH
 import Unison.CommandLine.InputPattern qualified as Input
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DD
 import Unison.DataDeclaration.ConstructorId (ConstructorId)
 import Unison.DeclCoherencyCheck (IncoherentDeclReason, IncoherentDeclReasons (..))
@@ -69,6 +68,7 @@ import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.HistoryComment (LatestHistoryComment)
 import Unison.LabeledDependency (LabeledDependency)
 import Unison.Merge qualified as Merge
+import Unison.Merge.TypeDefinition (TypeDefinitionOrBuiltin)
 import Unison.Name (Name)
 import Unison.NameSegment (NameSegment)
 import Unison.Names (Names)
@@ -97,6 +97,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.SourceFilePrinter (SourcePrintingError)
 import Unison.Term (Term)
 import Unison.Type (Type)
+import Unison.TypeAlias (TypeAlias)
 import Unison.Typechecker.Context qualified as Context
 import Unison.Util.Conflicted (Conflicted)
 import Unison.Util.Defn (Defn)
@@ -356,6 +357,11 @@ data Output
       !PPE.PrettyPrintEnv
       !PPE.PrettyPrintEnv
       !(DefnsF (Map Name) SR.TermSlurp SR.TypeSlurp)
+      -- Type aliases declared in the file. They aren't tracked through the
+      -- diff-based slurp pipeline (which compares against existing codebase
+      -- decls); for now we just enumerate them from the file and display
+      -- the always-add form. Cross-file alias updates land later.
+      !(Map Symbol (TypeAlias Symbol Ann))
       !(Map Referent (NESet Name))
       !Bool -- merging? (can expand later to include: upgrading?)
   | DisplayRendered (Maybe FilePath) (P.Pretty P.ColorText)
@@ -554,9 +560,9 @@ data Output
                  Map Name (Type Symbol Ann),
                  Map Name (Type Symbol Ann)
                )
-               ( Map Name (DeclOrBuiltin Symbol Ann),
-                 Map Name (DeclOrBuiltin Symbol Ann),
-                 Map Name (DeclOrBuiltin Symbol Ann)
+               ( Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                 Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                 Map Name (TypeDefinitionOrBuiltin Symbol Ann)
                )
            )
        )

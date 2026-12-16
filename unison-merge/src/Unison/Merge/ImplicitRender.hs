@@ -4,12 +4,13 @@ module Unison.Merge.ImplicitRender (renderUnisonFiles) where
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.Codebase.SourceMarks qualified as SourceMarks
-import Unison.DataDeclaration (Decl)
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.Merge.NamespaceMarks qualified as Marks
 import Unison.Merge.Render qualified as Render
 import Unison.Merge.ThreeWay (GThreeWay, ThreeWay (..))
 import Unison.Merge.TwoWay (TwoWay)
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Updated (Updated)
 import Unison.Name (Name)
 import Unison.Names (Names)
@@ -31,7 +32,7 @@ renderUnisonFiles ::
   TwoWay Text ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
   ThreeWay (DefnsF (Map Name) Referent TypeReference) ->
-  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   Updated Names ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
@@ -42,7 +43,7 @@ renderUnisonFiles sourceMarks authors lookups names hydrated libraries conflicts
       render membership lookup ppe needsGuid definitions =
         let termNames = Map.keysSet (Marks.atSurvivingNames (Reference.fromId . fst <$> definitions.terms) membership.terms)
             typeNames = Map.keysSet (Marks.atSurvivingNames (Reference.fromId . fst <$> definitions.types) membership.types)
-         in Printer.renderDefns termNames typeNames lookup ppe needsGuid (Defns (snd <$> definitions.terms) definitions.types)
+         in TypeDefinition.renderWithAliases ppe (Printer.renderDefns termNames typeNames lookup ppe needsGuid) (Defns (snd <$> definitions.terms) definitions.types)
       run membership = Render.renderUnisonFilesWith (render membership) authors lookups names hydrated libraries conflicts dependents
   (combined, _, _) <- run merged
   -- Dependents appear in every solo file too. Render them under that file's

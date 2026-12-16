@@ -53,7 +53,7 @@ editDefinitionByFQN fileURI fqn = do
     Left err -> throwError err
     Right parsedFQN -> do
       pure parsedFQN
-  Backend.DefinitionResults {termResults, typeResults} <- liftIO $ do
+  Backend.DefinitionResults {termResults, typeResults, typeAliasResults} <- liftIO $ do
     Codebase.runTransaction codebase $ Backend.definitionsByName codebase nameSearch Backend.IncludeCycles Names.ExactName (Set.singleton (HQ.NameOnly parsedFQN))
   pped <- currentPPED
   toIO <- lift $ askRunInIO
@@ -79,5 +79,5 @@ editDefinitionByFQN fileURI fqn = do
             marks = SourceMarks.fromBranch current <> absolute
         pure (mapPrinters (either (throwError . SourceFilePrinter.describeError) pure) . implicitPrinters marks pped True)
       else pure (guardedPrinters codebase (throwError . SourceFilePrinter.describeError) pped True)
-  numRendered <- renderToFileWith printers codebase (const True) appendText mayUnisonFile fp WithinFold pped termResults typeResults
+  numRendered <- renderToFileWith printers codebase (const True) appendText mayUnisonFile fp WithinFold pped termResults typeResults typeAliasResults
   pure (numRendered > 0)

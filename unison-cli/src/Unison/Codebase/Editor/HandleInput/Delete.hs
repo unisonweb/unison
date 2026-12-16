@@ -22,7 +22,7 @@ import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (checkDependentSyntax, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds2)
+import Unison.Cli.UpdateUtils (checkDependentSyntax, hydrateAliases, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds2)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -42,6 +42,7 @@ import Unison.DataDeclaration.ConstructorId (ConstructorId)
 import Unison.DeclCoherencyCheck qualified as DeclCoherencyCheck
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.DeclNameLookup qualified as DeclNameLookup
+import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Name (Name)
 import Unison.NameSegment (NameSegment)
@@ -55,6 +56,7 @@ import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Symbol (Symbol)
+import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
 import Unison.Syntax.HashQualifiedPrime qualified as HQ'
 import Unison.Syntax.ImplicitFilePrinter qualified as ImplicitFilePrinter
@@ -62,6 +64,7 @@ import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
+import Unison.TypeAlias (TypeAlias)
 import Unison.UnconflictedLocalDefnsView (UnconflictedLocalDefnsView (..))
 import Unison.Util.Alphabetical (sortAlphabeticallyOn)
 import Unison.Util.BiMultimap (BiMultimap)
@@ -69,7 +72,6 @@ import Unison.Util.BiMultimap qualified as BiMultimap
 import Unison.Util.Defn (Defn (..))
 import Unison.Util.Defns (Defns (..), DefnsF, defnsAreEmpty, zipDefnsWith)
 import Unison.Util.Defns qualified as Defns
-import Unison.Util.Map qualified as Map
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Relation (Relation)
 import Unison.Util.Relation qualified as Relation
@@ -137,7 +139,8 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
   result ::
     Either
       ( Map Name Text,
-        Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (Decl Symbol Ann))
+        Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (Decl Symbol Ann)),
+        Map TypeReferenceId (TypeAlias Symbol Ann)
       )
       (Map TypeReference ConstructorType) <-
     Cli.runTransaction do
@@ -146,17 +149,20 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
       if defnsAreEmpty (zipDefnsWith Set.difference Set.difference dependents targetIds)
         then do
           -- (2)
-          declTypes <- Map.fromSetA (Codebase.getDeclType env.codebase) (BiMultimap.dom target.types)
+          declTypes <- fmap (Map.fromList . catMaybes) $ for (Set.toList (BiMultimap.dom target.types)) \ref -> do
+            isAlias <- Codebase.isTypeAlias env.codebase ref
+            if isAlias then pure Nothing else Just . (ref,) <$> Codebase.getDeclType env.codebase ref
           pure (Right declTypes)
         else do
           -- (1)
           transitiveDependents <- Operations.transitiveDependentsWithinScope scope nameless
           uniqueTypeGuidsByName <- makeUniqueTypeGuids (BiMultimap.range unconflictedView.defns.types)
           hydratedDependents <- hydrateRefs env.codebase transitiveDependents
-          pure (Left (uniqueTypeGuidsByName, hydratedDependents))
+          aliases <- hydrateAliases env.codebase transitiveDependents.types
+          pure (Left (uniqueTypeGuidsByName, hydratedDependents, aliases))
 
   declTypes <-
-    result & onLeft \(uniqueTypeGuidsByName, dependentsOfNameless) -> do
+    result & onLeft \(uniqueTypeGuidsByName, dependentsOfNameless, aliasDependents) -> do
       -- Identify the name of everything being deleted: the target names, plus the names of all target types' constructors
       let targetPlusConstructorsNames :: DefnsF Set Name Name
           targetPlusConstructorsNames =
@@ -182,7 +188,7 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
                         Map.notMember typeRef dependentsOfNameless.types
                       _ -> True -- keep builtins, they obvioulsy aren't / can't be in dependents
               )
-              ( let dependentTypes = Map.mapKeysMonotonic Reference.fromId dependentsOfNameless.types
+              ( let dependentTypes = Map.fromSet (const ()) (Set.map Reference.fromId (Map.keysSet dependentsOfNameless.types <> Map.keysSet aliasDependents))
                  in \defns target ->
                       defns
                         & BiMultimap.withoutRan target
@@ -202,7 +208,7 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
       implicitSyntax <- Cli.implicitSyntaxEnabled
       let ppe = Branch.toPrettyPrintEnvDecl 10 currentNamespace0
           hydrated = nameHydratedRefIds2 unconflictedView.defns dependentsOfNameless
-      unless (implicitSyntax) (checkDependentSyntax env.codebase hydrated)
+      unless (implicitSyntax) (checkDependentSyntax env.codebase hydrated (Map.elems aliasDependents))
       dependents <-
         if implicitSyntax
           then
@@ -213,12 +219,20 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
             foldMap (\(_, defn) -> defn <> Pretty.newline <> Pretty.newline)
               . sortAlphabeticallyOn fst
               . Map.toList
+          renderedAliases =
+            Map.fromList
+              [ (name, Pretty.syntaxToColor (DeclPrinter.prettyTypeAlias (Branch.toPrettyPrintEnvDecl 10 currentNamespace0) (HQ.NameOnly name) alias))
+              | (ref, alias) <- Map.toList aliasDependents,
+                name <- Set.toList (BiMultimap.lookupDom (Reference.fromId ref) unconflictedView.defns.types)
+              ]
+
           prettyUnisonFile =
             "-- The definitions below depend on the deleted definitions."
               <> Pretty.newline
               <> "-- Please fix the errors and run `update`."
               <> Pretty.newline
               <> Pretty.newline
+              <> renderDefns renderedAliases
               <> renderDefns dependents.types
               <> renderDefns dependents.terms
 

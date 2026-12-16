@@ -26,7 +26,7 @@ test =
       reference = Term.ref a fun
       check typ term =
         let numbered = preparedTerm (prepare term)
-            lookup = TL.TypeLookup (Map.singleton fun typ) Map.empty Map.empty
+            lookup = TL.TypeLookup (Map.singleton fun typ) Map.empty Map.empty mempty
             result = Context.synthesizeClosedWithImplicits siteId PPE.empty Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled Map.empty [] lookup (TV.liftTerm numbered)
          in (numbered, result)
       goals notes = [(site, slot, ty) | Context.ConstraintGoal site slot _ ty _ <- toList notes]

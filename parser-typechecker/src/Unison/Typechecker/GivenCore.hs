@@ -8,6 +8,7 @@ import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
+import Unison.TypeAlias qualified as Alias
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
@@ -55,4 +56,6 @@ verifyBindingsWith coverage ppe abilities lookup bindings =
         (lowerType <$> TL.typeOfTerms lookup)
         (lowerDecl <$> TL.dataDecls lookup)
         (DD.EffectDeclaration . lowerDecl . DD.toDataDecl <$> TL.effectDecls lookup)
+        (lowerAlias <$> TL.typeAliases lookup)
+    lowerAlias alias = alias {Alias.body = lowerType (Alias.body alias)}
     lowerDecl declaration = declaration {DD.constructors' = [(loc, v, lowerType typ) | (loc, v, typ) <- DD.constructors' declaration]}

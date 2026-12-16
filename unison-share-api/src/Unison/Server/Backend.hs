@@ -74,6 +74,8 @@ module Unison.Server.Backend
     typeToSyntax,
     typesToSyntax,
     typesToSyntaxOf,
+    typeAliasToSyntax,
+    displayTypeAlias,
     definitionResultsDependencies,
     evalDocRef,
     mkTermDefinition,
@@ -181,6 +183,8 @@ import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
+import Unison.TypeAlias (TypeAlias)
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker qualified as Typechecker
 import Unison.Util.AnnotatedText (AnnotatedText)
 import Unison.Util.List (uniqueBy)
@@ -519,13 +523,19 @@ typeDeclHeader ::
   Reference ->
   Sqlite.Transaction (DisplayObject Syntax.SyntaxText Syntax.SyntaxText)
 typeDeclHeader code ppe r = case Reference.toId r of
-  Just rid ->
-    Codebase.getTypeDeclaration code rid <&> \case
-      Nothing -> DisplayObject.MissingObject (Reference.toShortHash r)
-      Just decl ->
-        DisplayObject.UserObject $
-          Syntax.convertElement
-            <$> Pretty.render defaultWidth (DeclPrinter.prettyDeclHeader DeclPrinter.RenderUniqueTypeGuids'No name decl)
+  Just rid -> do
+    Codebase.getTypeAlias code rid >>= \case
+      Just alias ->
+        pure $
+          DisplayObject.UserObject $
+            Syntax.convertElement <$> Pretty.render defaultWidth (DeclPrinter.prettyTypeAliasHeader name alias)
+      Nothing ->
+        Codebase.getTypeDeclaration code rid <&> \case
+          Nothing -> DisplayObject.MissingObject (Reference.toShortHash r)
+          Just decl ->
+            DisplayObject.UserObject $
+              Syntax.convertElement
+                <$> Pretty.render defaultWidth (DeclPrinter.prettyDeclHeader DeclPrinter.RenderUniqueTypeGuids'No name decl)
   Nothing ->
     pure (DisplayObject.BuiltinObject (formatTypeName ppe r))
   where
@@ -667,6 +677,7 @@ hqNameQuery codebase NameSearch {typeSearch, termSearch} searchType hqsSet = do
 data DefinitionResults = DefinitionResults
   { termResults :: Map Reference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)),
     typeResults :: Map Reference (DisplayObject () (DD.Decl Symbol Ann)),
+    typeAliasResults :: Map Reference (DisplayObject () (TypeAlias Symbol Ann)),
     noResults :: [HQ.HashQualified Name]
   }
   deriving stock (Show)
@@ -674,7 +685,7 @@ data DefinitionResults = DefinitionResults
 -- | Finds ALL direct references contained within a 'DefinitionResults' so we can
 -- build a pretty printer for them.
 definitionResultsDependencies :: DefinitionResults -> Set LD.LabeledDependency
-definitionResultsDependencies (DefinitionResults {termResults, typeResults}) =
+definitionResultsDependencies (DefinitionResults {termResults, typeResults, typeAliasResults}) =
   let topLevelTerms = Set.fromList . fmap LD.TermReference $ Map.keys termResults
       topLevelTypes = Set.fromList . fmap LD.TypeReference $ Map.keys typeResults
       termDeps =
@@ -689,7 +700,10 @@ definitionResultsDependencies (DefinitionResults {termResults, typeResults}) =
         typeResults
           & ifoldMap \typeRef ddObj ->
             foldMap (DD.labeledDeclDependenciesIncludingSelfAndFieldAccessors typeRef) ddObj
-   in termDeps <> typeDeps <> topLevelTerms <> topLevelTypes
+      aliasDeps =
+        typeAliasResults & ifoldMap \ref alias ->
+          Set.insert (LD.TypeReference ref) (foldMap (Set.map LD.TypeReference . TypeAlias.dependencies) alias)
+   in termDeps <> typeDeps <> aliasDeps <> topLevelTerms <> topLevelTypes
 
 expandShortCausalHash :: ShortCausalHash -> Backend Sqlite.Transaction CausalHash
 expandShortCausalHash hash = do
@@ -1042,16 +1056,20 @@ definitionsByName codebase nameSearch includeCycles searchType query = do
   -- todo: remember to replace this with getting components directly,
   -- and maybe even remove getComponentLength from Codebase interface altogether
   terms <- Map.foldMapM (\ref -> (ref,) <$> displayTerm codebase ref) (searchResultsToTermRefs results)
-  types <- do
-    let typeRefsWithoutCycles = searchResultsToTypeRefs results
-    typeRefs <- case includeCycles of
-      IncludeCycles ->
-        Monoid.foldMapM
-          Codebase.componentReferencesForReference
-          typeRefsWithoutCycles
-      DontIncludeCycles -> pure typeRefsWithoutCycles
-    Map.foldMapM (\ref -> (ref,) <$> displayType codebase ref) typeRefs
-  pure (DefinitionResults terms types misses)
+  let typeRefsWithoutCycles = searchResultsToTypeRefs results
+  typeRefs <- case includeCycles of
+    IncludeCycles ->
+      Monoid.foldMapM
+        Codebase.componentReferencesForReference
+        typeRefsWithoutCycles
+    DontIncludeCycles -> pure typeRefsWithoutCycles
+  types <-
+    Map.fromList . catMaybes
+      <$> traverse (\ref -> fmap (ref,) <$> displayType codebase ref) (Set.toList typeRefs)
+  typeAliases <-
+    Map.fromList . catMaybes
+      <$> traverse (\ref -> fmap (ref,) <$> displayTypeAlias codebase ref) (Set.toList typeRefs)
+  pure (DefinitionResults terms types typeAliases misses)
   where
     searchResultsToTermRefs :: [SR.SearchResult] -> Set Reference
     searchResultsToTermRefs results =
@@ -1081,12 +1099,26 @@ displayTerm codebase = \case
       -- manually annotate if necessary
       _ -> UserObject (Term.ann (ABT.annotation term) term ty)
 
-displayType :: Codebase m Symbol Ann -> Reference -> Sqlite.Transaction (DisplayObject () (DD.Decl Symbol Ann))
+-- | Load a type-position reference as a decl. Returns 'Nothing' for refs
+-- that point at type aliases (which have no 'Decl' body); aliases get loaded
+-- in parallel via 'displayTypeAlias'.
+displayType :: Codebase m Symbol Ann -> Reference -> Sqlite.Transaction (Maybe (DisplayObject () (DD.Decl Symbol Ann)))
 displayType codebase = \case
-  Reference.Builtin _ -> pure (BuiltinObject ())
-  Reference.DerivedId rid -> do
-    decl <- Codebase.unsafeGetTypeDeclaration codebase rid
-    pure (UserObject decl)
+  Reference.Builtin _ -> pure (Just (BuiltinObject ()))
+  Reference.DerivedId rid ->
+    Codebase.getTypeDeclaration codebase rid <&> \case
+      Just decl -> Just (UserObject decl)
+      Nothing -> Nothing
+
+-- | Load a type-position reference as a type alias. Returns 'Nothing' for
+-- refs that point at decls (handled by 'displayType').
+displayTypeAlias :: Codebase m Symbol Ann -> Reference -> Sqlite.Transaction (Maybe (DisplayObject () (TypeAlias Symbol Ann)))
+displayTypeAlias codebase = \case
+  Reference.Builtin _ -> pure Nothing
+  Reference.DerivedId rid ->
+    Codebase.getTypeAlias codebase rid <&> \case
+      Just alias -> Just (UserObject alias)
+      Nothing -> Nothing
 
 -- | Version of 'termsToSyntax' which works over arbitrary traversals.
 --
@@ -1199,6 +1231,22 @@ typeToSyntax suff width ppe0 r =
         then PPED.suffixifiedPPE ppe0
         else PPED.unsuffixifiedPPE ppe0
 
+-- | Render a persistent alias using the same binding-name policy as declarations.
+typeAliasToSyntax ::
+  (Var v) =>
+  Suffixify ->
+  Width ->
+  PPED.PrettyPrintEnvDecl ->
+  TypeReference ->
+  DisplayObject () (TypeAlias v a) ->
+  DisplayObject SyntaxText SyntaxText
+typeAliasToSyntax suff width pped ref =
+  let ppe = if suffixified suff then PPED.suffixifiedPPE pped else PPED.unsuffixifiedPPE pped
+      name = PPE.typeName ppe ref
+   in bimap
+        (\() -> formatTypeName' ppe ref)
+        (Pretty.render width . DeclPrinter.prettyTypeAlias pped name)
+
 -- | Renders a type to its decl header, e.g.
 --
 -- Effect:
@@ -1229,8 +1277,14 @@ loadSearchResults c = traverse loadSearchResult
         typ <- loadReferentType c r
         pure $ SR'.Tm name typ r aliases
       SR.Tp (SR.TypeResult name r aliases) -> do
-        dt <- loadTypeDisplayObject c r
-        pure $ SR'.Tp name dt r aliases
+        alias <- case r of
+          Reference.Builtin _ -> pure Nothing
+          Reference.DerivedId rid -> Codebase.getTypeAlias c rid
+        case alias of
+          Just ta -> pure $ SR'.Ta name ta r aliases
+          Nothing -> do
+            dt <- loadTypeDisplayObject c r
+            pure $ SR'.Tp name dt r aliases
 
 loadTypeDisplayObject ::
   Codebase m v Ann ->
@@ -1300,7 +1354,7 @@ typeSummaryForReference codebase reference mayName mkPPED mayWidth = do
       pped <- mkPPED $ Set.singleton (LD.TypeReference reference)
       let displayName = PPE.typeName (PPED.unsuffixifiedPPE pped) reference
       tag <- getTypeTag codebase reference
-      displayDecl <- displayType codebase reference
+      displayDecl <- fromMaybe (MissingObject shortHash) <$> displayType codebase reference
       let syntaxHeader = typeToSyntaxHeader width displayName displayDecl
       pure $
         TypeSummary

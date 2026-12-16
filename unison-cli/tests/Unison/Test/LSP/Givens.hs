@@ -34,7 +34,7 @@ test =
         names = Names.addTerm (Name.unsafeParseText "test.summon") (Referent.Ref function) Builtin.names
         parser = Parser.ParsingEnv mempty (const (pure Nothing)) names Nothing mempty True
         check label dictionaries source pos = scope label do
-          let lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList ((function, Type.implicitArrow External n n) : dictionaries)) mempty mempty
+          let lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList ((function, Type.implicitArrow External n n) : dictionaries)) mempty mempty mempty
               ambient = [Given.givenFromType (Given.Global ref) Given.Ambient typ | (ref, typ) <- dictionaries]
           case runIdentity (Parsers.parseFile "hover.u" source parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
             Left err -> crash (show err)

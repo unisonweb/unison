@@ -444,5 +444,6 @@ finishFile uf tdnredTlcs = do
     UF.typecheckedUnisonFile
       (UF.dataDeclarationsId uf)
       (UF.effectDeclarationsId uf)
+      (UF.typeAliasesId uf)
       terms'
       watchTlcs

@@ -70,8 +70,11 @@ handleAliasType force src' dest' = do
                 then TypeNotFound name
                 else DeleteNameAmbiguous 10 name Set.empty types
 
+        maybeDeclId <- Cli.runTransaction do
+          isAlias <- Codebase.isTypeAlias env.codebase typ
+          pure (if isAlias then Nothing else Reference.toId typ)
         constructorNames :: Maybe (ConstructorType, [Maybe Name]) <-
-          case Reference.toId typ of
+          case maybeDeclId of
             Nothing -> pure Nothing
             Just typId -> do
               -- expectDeclNumConstructors :: TypeReferenceId -> Sqlite.Transaction Int,

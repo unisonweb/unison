@@ -10,7 +10,9 @@ module Unison.Typechecker
     wellTyped,
     isEqual,
     isSubtype,
+    isSubtypeWithTypeLookup,
     fitsScheme,
+    fitsSchemeWithTypeLookup,
     isMismatchMissingDelay,
     Env (..),
     Notes (..),
@@ -163,6 +165,11 @@ isSubtype t1 t2 =
   where
     tvar = TypeVar.liftType
 
+-- | Compare stored types using their declarations and alias definitions.
+isSubtypeWithTypeLookup :: (Var v) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Bool
+isSubtypeWithTypeLookup tl t1 t2 =
+  handleCompilerBug (Context.isSubtypeWithTypeLookup (TL.amap (const ()) tl) (TypeVar.liftType $ void t1) (TypeVar.liftType $ void t2))
+
 handleCompilerBug :: (Var v) => Either (Context.CompilerBug v ()) a -> a
 handleCompilerBug = \case
   Left bug -> error $ "compiler bug encountered: " ++ show bug
@@ -188,6 +195,10 @@ fitsScheme :: (Var v) => Type v loc -> Type v loc -> Bool
 fitsScheme t1 t2 = handleCompilerBug (Context.fitsScheme (tvar $ void t1) (tvar $ void t2))
   where
     tvar = TypeVar.liftType
+
+fitsSchemeWithTypeLookup :: (Var v) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Bool
+fitsSchemeWithTypeLookup tl t1 t2 =
+  handleCompilerBug (Context.fitsSchemeWithTypeLookup (TL.amap (const ()) tl) (TypeVar.liftType $ void t1) (TypeVar.liftType $ void t2))
 
 isEqual :: (Var v) => Type v loc -> Type v loc -> Bool
 isEqual t1 t2 = isSubtype t1 t2 && isSubtype t2 t1
@@ -473,7 +484,7 @@ typeDirectedNameResolution siteKey candidateType recheck retain done oldNotes en
           Result (Notes v loc) (Maybe (Context.Suggestion v loc))
         resolve fuzzyNameMatch location inferredType (NamedReference fqn foundType replace) =
           -- We found a name that matches or is similar. Check the type matches too.
-          case Context.isSubtype (TypeVar.liftType (candidateType location foundType)) (Context.relax (variances env) inferredType) of
+          case Context.isSubtypeWithTypeLookup (typeLookup env) (TypeVar.liftType (candidateType location foundType)) (Context.relax (variances env) inferredType) of
             Left bug -> Nothing <$ compilerBug bug
             -- Create a suggestion based on name and type similarity.
             Right typeMatches ->

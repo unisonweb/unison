@@ -9,6 +9,8 @@ module Unison.Cli.UpdateUtils
 
     -- * Hydrating definitions
     hydrateRefs,
+    hydrateAliases,
+    hydrateMergeRefs,
     requiresImplicitSyntax,
     checkDependentSyntax,
     nameHydratedRefIds,
@@ -45,6 +47,7 @@ import Unison.DataDeclaration qualified as DD
 import Unison.Debug qualified as Debug
 import Unison.FileParsers qualified as FileParsers
 import Unison.Hash (Hash)
+import Unison.Merge.TypeDefinition (TypeDefinition (..))
 import Unison.Name (Name)
 import Unison.Names qualified as Names
 import Unison.Parser.Ann (Ann)
@@ -63,6 +66,7 @@ import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
+import Unison.TypeAlias (TypeAlias (body))
 import Unison.UnisonFile (TypecheckedUnisonFile)
 import Unison.Util.BiMultimap (BiMultimap)
 import Unison.Util.BiMultimap qualified as BiMultimap
@@ -125,39 +129,85 @@ requiresImplicitSyntax ::
   Codebase IO Symbol Ann ->
   [(Term Symbol Ann, Type Symbol Ann)] ->
   [Decl Symbol Ann] ->
+  [TypeAlias Symbol Ann] ->
   Transaction Bool
-requiresImplicitSyntax cb terms decls
-  | any (any qualifiedType . DD.constructorTypes . DD.asDataDecl) decls = pure True
-  | any (\(body, ty) -> qualifiedType ty || annotated body) terms = pure True
-  | otherwise = checkRefs (Set.toList (foldMap (Term.termDependencies . fst) terms))
+requiresImplicitSyntax cb terms decls aliases
+  | any qualifiedType signatures || any (annotated . fst) terms = pure True
+  | otherwise = do
+      let calls = Set.toList (foldMap (Term.termDependencies . fst) terms)
+      callees <- catMaybes <$> traverse (Codebase.getTypeOfTerm cb) [r | r@Reference.DerivedId {} <- calls]
+      let roots = foldMap Type.dependencies (callees ++ signatures) <> foldMap (Term.typeDependencies . fst) terms
+      if any qualifiedType callees then pure True else checkAliases Set.empty roots
   where
+    signatures = map snd terms ++ concatMap (DD.constructorTypes . DD.asDataDecl) decls ++ map (.body) aliases
     qualifiedType Type.ImplicitArrow' {} = True
     qualifiedType t = any qualifiedType (ABT.out t)
     annotated (Term.Ann' body ty) = qualifiedType ty || annotated body
     annotated tm = any annotated (ABT.out tm)
-    checkRefs [] = pure False
-    checkRefs (Reference.Builtin _ : rest) = checkRefs rest
-    checkRefs (ref : rest) = do
-      ty <- Codebase.getTypeOfTerm cb ref
-      if any qualifiedType ty then pure True else checkRefs rest
+    -- Traverse stored alias bodies once, without expanding their arguments.
+    checkAliases seen pending = case Set.minView pending of
+      Nothing -> pure False
+      Just (Reference.Builtin _, rest) -> checkAliases seen rest
+      Just (ref@(Reference.DerivedId rid), rest)
+        | Set.member ref seen -> checkAliases seen rest
+        | otherwise -> do
+            alias <- Codebase.getTypeAlias cb rid
+            let next = checkAliases (Set.insert ref seen)
+            case alias of
+              Just a | qualifiedType a.body -> pure True
+              Just a -> next (Type.dependencies a.body <> rest)
+              Nothing -> next rest
 
 checkDependentSyntax ::
   Codebase IO Symbol Ann ->
   DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
+  [TypeAlias Symbol Ann] ->
   Cli ()
-checkDependentSyntax cb defs =
-  whenM (Cli.runTransaction (requiresImplicitSyntax cb (snd <$> Map.elems defs.terms) (snd <$> Map.elems defs.types))) $
+checkDependentSyntax cb defs aliases =
+  whenM (Cli.runTransaction (requiresImplicitSyntax cb (snd <$> Map.elems defs.terms) (snd <$> Map.elems defs.types) aliases)) $
     Cli.returnEarly (Output.SourceFileRenderingFailure SourceFilePrinter.ImplicitSyntaxDisabled)
 
--- | Hydrate term/type references to actual terms/types.
+-- | Hydrate term/type references to actual terms/types. Alias type refs
+-- are silently skipped — callers that need to handle alias dependents
+-- should load them via 'hydrateAliases'.
 hydrateRefs ::
-  Codebase m v a ->
+  Codebase m Symbol Ann ->
   DefnsF Set TermReferenceId TypeReferenceId ->
-  Transaction (Defns (Map TermReferenceId (Term v a, Type v a)) (Map TypeReferenceId (Decl v a)))
-hydrateRefs codebase =
+  Transaction (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (Decl Symbol Ann)))
+hydrateRefs codebase refs = do
+  declRefs <- Set.foldCommutativeM keepDecl Set.empty refs.types
   bitraverse
     (hydrateRefs1 (Codebase.unsafeGetTermComponent codebase))
     (hydrateRefs1 (Codebase.expectTypeDeclarationComponent codebase))
+    Defns {terms = refs.terms, types = declRefs}
+  where
+    keepDecl ref acc =
+      Codebase.isTypeAlias codebase (Reference.fromId ref) <&> \case
+        True -> acc
+        False -> Set.insert ref acc
+
+-- | Hydrate type alias references. Decl refs are silently skipped.
+hydrateAliases ::
+  Codebase m Symbol Ann ->
+  Set TypeReferenceId ->
+  Transaction (Map TypeReferenceId (TypeAlias Symbol Ann))
+hydrateAliases codebase = Set.foldCommutativeM step Map.empty
+  where
+    step ref acc =
+      Codebase.getTypeAlias codebase ref <&> \case
+        Just ta -> Map.insert ref ta acc
+        Nothing -> acc
+
+-- | Hydrate every type-position definition for merge and diff. Keeping aliases
+-- in this map is essential: every requested type reference is later synhashed.
+hydrateMergeRefs ::
+  Codebase m Symbol Ann ->
+  DefnsF Set TermReferenceId TypeReferenceId ->
+  Transaction (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (TypeDefinition Symbol Ann)))
+hydrateMergeRefs codebase refs = do
+  definitions <- hydrateRefs codebase refs
+  aliases <- hydrateAliases codebase refs.types
+  pure definitions {types = Map.map Declaration definitions.types <> Map.map Alias aliases}
 
 hydrateRefs1 ::
   forall defn m.
@@ -229,10 +279,16 @@ makeUniqueTypeGuids :: Map Name TypeReference -> Transaction (Map Name Text)
 makeUniqueTypeGuids types = do
   let step :: Map TypeReferenceId Text -> TypeReferenceId -> Transaction (Map TypeReferenceId Text)
       step acc refId = do
-        decl <- Operations.expectDeclByReference refId
-        pure case decl.modifier of
-          V2.Decl.Unique guid -> Map.insert refId guid acc
-          V2.Decl.Structural -> acc
+        -- Type aliases share the type namespace slot with decls but have
+        -- no unique-type guid. Skip them.
+        isAlias <- Operations.isTypeAliasReference (Reference.fromId refId)
+        if isAlias
+          then pure acc
+          else do
+            decl <- Operations.expectDeclByReference refId
+            pure case decl.modifier of
+              V2.Decl.Unique guid -> Map.insert refId guid acc
+              V2.Decl.Structural -> acc
 
   uniqueTypeGuidsByRef <-
     Foldable.foldlM step Map.empty (foldMap toRefIds types)

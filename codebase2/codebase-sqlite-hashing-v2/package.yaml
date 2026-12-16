@@ -18,6 +18,7 @@ dependencies:
   - unison-prelude
   - unison-syntax
   - unison-util-term
+  - vector
 
 library:
   source-dirs: src

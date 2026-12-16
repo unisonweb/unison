@@ -51,7 +51,7 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
 import Unison.Cli.Share.Projects qualified as Share
-import Unison.Cli.UpdateUtils (hydrateRefs, requiresImplicitSyntax)
+import Unison.Cli.UpdateUtils (hydrateMergeRefs, requiresImplicitSyntax)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -79,6 +79,8 @@ import Unison.Merge.EitherWayI qualified as EitherWayI
 import Unison.Merge.Synhashed qualified as Synhashed
 import Unison.Merge.ThreeWay qualified as ThreeWay
 import Unison.Merge.TwoOrThreeWay qualified as TwoOrThreeWay
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Updated qualified as Updated
 import Unison.Name (Name)
 import Unison.NameSegment qualified as NameSegment
@@ -262,13 +264,13 @@ doMerge info = do
                 Transaction
                   ( Defns
                       (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann))
-                      (Map TypeReferenceId (Decl Symbol Ann))
+                      (Map TypeReferenceId (TypeDefinition Symbol Ann))
                   )
               hydrate message refs0
                 | defnsAreEmpty refs = pure (Defns Map.empty Map.empty)
                 | otherwise = do
                     Sqlite.unsafeIO (respondRegion (Output.Literal message))
-                    hydrateRefs env.codebase refs
+                    hydrateMergeRefs env.codebase refs
                 where
                   refs = fold refs0
 
@@ -286,7 +288,7 @@ doMerge info = do
               let checkedHydrate message refs = do
                     defs <- hydrate message refs
                     unless implicitSyntax $
-                      whenM (requiresImplicitSyntax env.codebase (Map.elems defs.terms) (Map.elems defs.types)) $
+                      whenM (requiresImplicitSyntax env.codebase (Map.elems defs.terms) [decl | TypeDefinition.Declaration decl <- Map.elems defs.types] [a | TypeDefinition.Alias a <- Map.elems defs.types]) $
                         rollback (Output.SourceFileRenderingFailure SourceFilePrinter.ImplicitSyntaxDisabled)
                     pure defs
 
@@ -585,7 +587,7 @@ mangleMergeSource = \case
 
 typecheckedUnisonFileToBranchAdds :: TypecheckedUnisonFile Symbol Ann -> [(Path, Branch0 m -> Branch0 m)]
 typecheckedUnisonFileToBranchAdds tuf = do
-  declAdds ++ termAdds ++ FileMarks.updates tuf
+  declAdds ++ aliasAdds ++ termAdds ++ FileMarks.updates tuf
   where
     declAdds :: [(Path, Branch0 m -> Branch0 m)]
     declAdds = do
@@ -604,6 +606,11 @@ typecheckedUnisonFileToBranchAdds tuf = do
                   (DataDeclaration.constructorVars (DataDeclaration.asDataDecl decl))
                   (DataDeclaration.declConstructorReferents typeRefId decl)
            in insertTypeAction : insertTypeConstructorActions
+
+    aliasAdds =
+      [ BranchUtil.makeAddTypeName (splitVar symbol) (Reference.fromId ref)
+      | (symbol, (ref, _)) <- Map.toList (UnisonFile.typeAliasesId' tuf)
+      ]
 
     termAdds :: [(Path, Branch0 m -> Branch0 m)]
     termAdds =

@@ -32,7 +32,7 @@ test =
             numbered = preparedTerm p
             binderSites = [site | node <- nodes numbered, ABT.Abs v _ <- [ABT.out node], v == x, Just site <- [siteId (ABT.annotation node)]]
             marked = Map.fromList [(site, (binderRenamings p Map.! site, binderDepths p Map.! site)) | site <- selected binderSites]
-            lookup = TL.TypeLookup (Map.singleton fun (Type.implicitArrow a n n)) Map.empty Map.empty
+            lookup = TL.TypeLookup (Map.singleton fun (Type.implicitArrow a n n)) Map.empty Map.empty mempty
             result = Context.synthesizeClosedWithGivens siteId marked PPE.empty Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled Map.empty [] lookup (TV.liftTerm numbered)
          in (marked, result)
       scopes notes = [givens | Context.ConstraintGoal _ _ _ _ givens <- toList notes]

@@ -65,7 +65,8 @@ checkMatch scrutineeType cases = do
   v0 <- fresh
   grdtree0 <- desugarMatch scrutineeType v0 cases
   doDebug (P.hang (title "desugared:") (prettyGrdTree (prettyPmGrd ppe) (\_ -> "<loc>") grdtree0)) (pure ())
-  let initialUncovered = Set.singleton (NC.markDirty v0 $ NC.declVar v0 scrutineeType id NC.emptyNormalizedConstraints)
+  initial <- NC.declVar v0 scrutineeType id NC.emptyNormalizedConstraints
+  let initialUncovered = Set.singleton (NC.markDirty v0 initial)
   (uncovered, grdtree1) <- uncoverAnnotate initialUncovered grdtree0
   doDebug
     ( P.sep

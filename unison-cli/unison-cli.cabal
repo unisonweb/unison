@@ -392,6 +392,9 @@ test-suite cli-tests
   type: exitcode-stdio-1.0
   main-is: Main.hs
   other-modules:
+      Unison.Test.AliasCommands
+      Unison.Test.AliasMerge
+      Unison.Test.AliasRendering
       Unison.Test.ClearCache
       Unison.Test.Cli.DefinitionPrinting
       Unison.Test.Cli.Implicits
@@ -471,6 +474,7 @@ test-suite cli-tests
     , unison-prelude
     , unison-pretty-printer
     , unison-runtime
+    , unison-share-api
     , unison-syntax
     , unison-util-recursion
     , unison-util-relation

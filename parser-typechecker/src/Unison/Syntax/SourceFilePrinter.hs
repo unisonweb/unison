@@ -19,6 +19,7 @@ import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.NamePrinter qualified as NamePrinter
 import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Term qualified as Term
+import Unison.TypeAlias (TypeAlias (..))
 import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UF
 import Unison.Util.Pretty (ColorText, Pretty)
@@ -43,9 +44,10 @@ render ppe file = do
   declarations <- traverse renderData (Map.toList (UF.dataDeclarationsId file))
   let accessors = Set.unions (snd <$> declarations)
       terms = [(a, binding v a tm) | (v, a, tm) <- UF.termBindings file, Set.notMember (Name.unsafeParseVar v) accessors]
+      aliases = [(ABT.annotation alias.body, Pretty.syntaxToColor (DeclPrinter.prettyTypeAlias local (HQ.NameOnly (Name.unsafeParseVar v)) alias)) | (v, (_, alias)) <- Map.toList (UF.typeAliasesId file)]
       watches = [(a, watch kind v tm) | (kind, bindings) <- Map.toList (UF.watches file), (v, a, tm) <- bindings]
       effects = [(DD.annotation (DD.toDataDecl decl), Pretty.syntaxToColor (DeclPrinter.prettyDecl local DeclPrinter.RenderUniqueTypeGuids'Yes (Reference.fromId ref) (HQ.NameOnly (Name.unsafeParseVar v)) (Left decl))) | (v, (ref, decl)) <- Map.toList (UF.effectDeclarationsId file)]
-  pure (Pretty.sep "\n\n" (map snd (sortOn fst (map fst declarations <> effects <> terms <> watches))))
+  pure (Pretty.sep "\n\n" (map snd (sortOn fst (map fst declarations <> effects <> terms <> aliases <> watches))))
   where
     names = PPE.makePPE (PPE.namer (UF.toNames file)) PPE.dontSuffixify
     local = PPED.PrettyPrintEnvDecl names names `PPED.addFallback` ppe

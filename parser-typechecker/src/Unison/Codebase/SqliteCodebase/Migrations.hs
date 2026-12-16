@@ -102,7 +102,11 @@ migrations personalKey regionVar getDeclType termBuffer declBuffer rootCodebaseP
       -- serialization: nothing stored in a version 26 codebase changes, the
       -- bump only keeps older versions from opening a codebase that may
       -- hold records.
-      sqlMigration 27 (pure ())
+      sqlMigration 27 (pure ()),
+      sqlMigration 28 Q.addTypeAliasSupport,
+      -- Version 29 permits implicit arrows (type tag 9). Older binaries
+      -- cannot decode them. No existing term or alias needs rewriting.
+      sqlMigration 29 (pure ())
     ]
   where
     runT :: Sqlite.Transaction () -> Sqlite.Connection -> IO ()

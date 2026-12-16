@@ -141,6 +141,7 @@ tests:
       - unison-prelude
       - unison-pretty-printer
       - unison-runtime
+      - unison-share-api
       - unison-syntax
       - unison-util-recursion
       - unison-util-relation

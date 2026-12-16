@@ -45,7 +45,7 @@ test =
       namespace = Builtin.names <> Names.Names (Relation.fromList [(Name.unsafeParseText "test.summon", Referent.Ref summon)]) mempty
       parsingEnv = Parser.ParsingEnv mempty (const (pure Nothing)) namespace Nothing mempty True
       (_, _, summonBody, summonType) = Implicits.summonDefinition External
-      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, summonType), (dictionary, n)]) Map.empty Map.empty
+      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, summonType), (dictionary, n)]) Map.empty Map.empty mempty
       prepare source action =
         case runIdentity (Parsers.parseFile "given-files.u" source parsingEnv) of
           Left err -> crash (show err)

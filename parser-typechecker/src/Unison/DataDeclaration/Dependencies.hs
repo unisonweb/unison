@@ -37,6 +37,7 @@ import Unison.Typechecker qualified as Typechecker
 import Unison.Typechecker.GivenElaboration qualified as Elaboration
 import Unison.Typechecker.GivenFinish qualified as Finish
 import Unison.Typechecker.TypeLookup (TypeLookup (..))
+import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.Variance (defaultVariances)
 import Unison.Util.Tuple qualified as Tuple
 import Unison.Var (Var)
@@ -128,7 +129,7 @@ hashFieldAccessorsWith classMode ppe declName vars declRef dd = do
               variables node = case node of Term.Var' _ -> explicit node; _ -> node
               checked = Term.ann External (explicit (ABT.rebuildUp' variables body)) qualified
               source = Term.letRec' True [(v, External, checked)] (Term.nat External 0)
-              env = Typechecker.Env [] (fmap (const External) (Typechecker.typeLookup typecheckingEnv)) mempty mempty mempty defaultVariances
+              env = Typechecker.Env [] (TL.amap (const External) (Typechecker.typeLookup typecheckingEnv)) mempty mempty mempty defaultVariances
           (verified, _) <- either (const Nothing) Just (Elaboration.synthesizeWith Typechecker.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled ppe env [] source)
           [(name, core, typ)] <- Just (concat (Finish.components verified))
           Just (name, (Term.amap (const ()) (Term.typeMap Type.toExplicitArrows core), void typ, ()))
@@ -172,7 +173,8 @@ hashFieldAccessorsWith classMode ppe declName vars declRef dd = do
             TypeLookup
               { typeOfTerms = mempty,
                 dataDecls = Map.singleton declRef (void dd),
-                effectDecls = mempty
+                effectDecls = mempty,
+                typeAliases = mempty
               },
           termsByShortname = mempty,
           freeNameToFuzzyTermsByShortName = Map.empty,

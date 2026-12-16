@@ -48,6 +48,132 @@ test =
           expect ("summon : a => a" `isInfixOf` output)
           expect ("give dictionary" `isInfixOf` output)
           expect ("I need a type annotation" `isInfixOf` output),
+        scope "qualified-alias-edit" do
+          output <- io $ withCodebase \c ->
+            Ucm.runTranscript c $
+              unlines
+                [ "```ucm",
+                  "scratch/main> config.set experimental.implicits true",
+                  "scratch/main> builtins.merge",
+                  "```",
+                  "```unison",
+                  "type alias Choice = Nat => Nat",
+                  "type alias Choose = Choice",
+                  "given first : Nat = 42",
+                  "f : Choose",
+                  "f = summon",
+                  "```",
+                  "```ucm",
+                  "scratch/main> add",
+                  "```",
+                  "```unison",
+                  "answer : Nat",
+                  "answer = f",
+                  "> answer",
+                  "```",
+                  "```ucm",
+                  "scratch/main> add",
+                  "scratch/main> edit.new Choice Choose f answer",
+                  "```",
+                  "```ucm",
+                  "scratch/main> load scratch.u",
+                  "```",
+                  "```ucm",
+                  "scratch/main> update",
+                  "```",
+                  "```ucm",
+                  "scratch/main> config.set experimental.implicits false",
+                  "```",
+                  "```ucm :error",
+                  "scratch/main> edit.new Choice",
+                  "```",
+                  "```ucm :error",
+                  "scratch/main> edit.new Choose",
+                  "```",
+                  "```ucm :error",
+                  "scratch/main> edit.new f",
+                  "```",
+                  "```ucm :error",
+                  "scratch/main> edit.new answer",
+                  "```"
+                ]
+          expect ("42" `isInfixOf` output)
+          expect ("give first" `isInfixOf` output)
+          expect ("explicit dictionary syntax" `isInfixOf` output),
+        scope "class-alias-edit" do
+          output <- io $ withCodebase \c ->
+            Ucm.runTranscript c $
+              unlines
+                [ "```ucm",
+                  "scratch/main> config.set experimental.implicits true",
+                  "scratch/main> builtins.merge",
+                  "```",
+                  "```unison",
+                  "type alias Count = Nat",
+                  "structural class Box a = { value : a }",
+                  "given box : Box Count = Box.Box 37",
+                  "```",
+                  "```ucm",
+                  "scratch/main> add",
+                  "```",
+                  "```unison",
+                  "answer : Nat",
+                  "answer = Box.value",
+                  "> answer",
+                  "```",
+                  "```ucm",
+                  "scratch/main> add",
+                  "scratch/main> edit.new Count Box box answer",
+                  "```",
+                  "```ucm",
+                  "scratch/main> load scratch.u",
+                  "```",
+                  "```ucm",
+                  "scratch/main> update",
+                  "```"
+                ]
+          expect ("37" `isInfixOf` output)
+          expect ("class Box" `isInfixOf` output)
+          expect ("given box" `isInfixOf` output)
+          expect ("give box" `isInfixOf` output),
+        scope "aliases-in-dictionary-search" do
+          output <- io $ withCodebase \c -> do
+            _ <-
+              Ucm.runTranscript c $
+                unlines
+                  [ "```ucm",
+                    "scratch/main> config.set experimental.implicits true",
+                    "scratch/main> builtins.merge",
+                    "```",
+                    "```unison",
+                    "type alias Count = Nat",
+                    "given dictionary : Count = 42",
+                    "```",
+                    "```ucm",
+                    "scratch/main> add",
+                    "```"
+                  ]
+            Ucm.runTranscript c $
+              unlines
+                [ "```unison",
+                  "answer : Nat",
+                  "answer = summon",
+                  "again : Count",
+                  "again = summon",
+                  "> answer",
+                  "```",
+                  "```ucm",
+                  "scratch/main> add",
+                  "scratch/main> view again",
+                  "```",
+                  "```unison :error",
+                  "unknown = summon",
+                  "```"
+                ]
+          expect ("42" `isInfixOf` output)
+          expect ("again : Count" `isInfixOf` output)
+          expect ("give dictionary" `isInfixOf` output)
+          expect ("I need a type annotation" `isInfixOf` output),
         scope "repeat-install-undoes-in-one-step" do
           (before, installed, repeated, undone) <- io $ withCodebase \c -> do
             _ <-

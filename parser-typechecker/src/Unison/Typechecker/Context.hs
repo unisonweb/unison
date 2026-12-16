@@ -14,6 +14,7 @@ module Unison.Typechecker.Context
     synthesizeClosedWithImplicits,
     synthesizeClosedWithGivens,
     synthesizeClosedWithParameters,
+    normalizeDictionaryTypes,
     ParameterConfig (..),
     ErrorNote (..),
     CompilerBug (..),
@@ -39,7 +40,9 @@ module Unison.Typechecker.Context
     apply,
     isEqual,
     isSubtype,
+    isSubtypeWithTypeLookup,
     fitsScheme,
+    fitsSchemeWithTypeLookup,
     isRedundant,
     Suggestion (..),
     Replacement (..),
@@ -116,6 +119,7 @@ import Unison.Referent (Referent)
 import Unison.Syntax.TypePrinter qualified as TP
 import Unison.Term qualified as Term
 import Unison.Type qualified as Type
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker.Components (minimize')
 import Unison.Typechecker.Context.Structure (BadContext (..), Context, CtxSegment, Element (..), apply, context0, lookupAnn, lookupSolved, variable)
 import Unison.Typechecker.Context.Structure qualified as Ctx
@@ -123,7 +127,8 @@ import Unison.Typechecker.GivenGoal qualified as GivenGoal
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
-import Unison.Typechecker.Variance (Variance (..), defaultVariances)
+import Unison.Typechecker.Variance (Variance (..))
+import Unison.Typechecker.Variance qualified as Variance
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
@@ -176,6 +181,8 @@ data Env v loc = Env
   }
 
 type DataDeclarations v loc = Map Reference (DataDeclaration v loc)
+
+type TypeAliasMap v loc = Map Reference (TypeAlias.TypeAlias v loc)
 
 type EffectDeclarations v loc = Map Reference (EffectDeclaration v loc)
 
@@ -265,6 +272,8 @@ newtype MT v loc f a = MT
       DataDeclarations v loc ->
       -- Effect declarations in scope
       EffectDeclarations v loc ->
+      -- Type aliases in scope
+      TypeAliasMap v loc ->
       -- Stack of definitions being checked
       [v] ->
       Env v loc ->
@@ -280,11 +289,11 @@ type M v loc = MT v loc (Result v loc)
 type TotalM v loc = MT v loc (Either (CompilerBug v loc))
 
 liftResult :: Result v loc a -> M v loc a
-liftResult r = MT (\_ _ _ _ _ _ env -> (,env) <$> r)
+liftResult r = MT (\_ _ _ _ _ _ _ env -> (,env) <$> r)
 
 liftTotalM :: TotalM v loc a -> M v loc a
-liftTotalM (MT m) = MT $ \ppe pmcSwitch vars datas effects defs env ->
-  case m ppe pmcSwitch vars datas effects defs env of
+liftTotalM (MT m) = MT $ \ppe pmcSwitch vars datas effects aliases defs env ->
+  case m ppe pmcSwitch vars datas effects aliases defs env of
     Left bug -> CompilerBug bug mempty mempty
     Right a -> Success mempty a
 
@@ -301,20 +310,20 @@ checkVarianceWith vars = \case
   _ -> Nothing
 
 checkVariance :: Type v loc -> M v loc (Maybe [Variance])
-checkVariance ty = MT \_ _ vars _ _ _ env ->
+checkVariance ty = MT \_ _ vars _ _ _ _ env ->
   Success mempty (checkVarianceWith vars ty, env)
 
 getVariances :: M v loc (Map Reference [Variance])
-getVariances = MT \_ _ vars _ _ _ env -> Success mempty (vars, env)
+getVariances = MT \_ _ vars _ _ _ _ env -> Success mempty (vars, env)
 
 -- Allows modifying the stored notes in a scoped way.
 -- This is based on the `pass` function in e.g. Control.Monad.Writer
 adjustNotes ::
   M v loc (a, InfoNote v loc -> InfoNote v loc) -> M v loc a
 adjustNotes (MT m) =
-  MT $ \ppe pmcSwitch vars datas effects defs env ->
+  MT $ \ppe pmcSwitch vars datas effects aliases defs env ->
     adjustResultNotes
-      (twiddle <$> m ppe pmcSwitch vars datas effects defs env)
+      (twiddle <$> m ppe pmcSwitch vars datas effects aliases defs env)
   where
     twiddle ((a, c), b) = ((a, b), c)
 
@@ -331,7 +340,7 @@ modEnv :: (Env v loc -> Env v loc) -> M v loc ()
 modEnv f = modEnv' $ ((),) . f
 
 modEnv' :: (Env v loc -> (a, Env v loc)) -> M v loc a
-modEnv' f = MT (\_ _ _ _ _ _ env -> pure . f $ env)
+modEnv' f = MT (\_ _ _ _ _ _ _ env -> pure . f $ env)
 
 data Unknown = Data | Effect deriving (Show)
 
@@ -515,6 +524,7 @@ data Cause v loc
   = TypeMismatch (Context v loc)
   | IllFormedType (Context v loc)
   | UnknownSymbol loc v
+  | AliasRowExpansionLimit loc Int
   | UnknownTerm loc v [Suggestion v loc] (Type v loc)
   | AbilityCheckFailure [Type v loc] [Type v loc] (Context v loc) -- ambient, requested
   | AbilityEqFailure [Type v loc] [Type v loc] (Context v loc)
@@ -577,8 +587,8 @@ scope' p (ErrorNote cause path) = ErrorNote cause (path `mappend` pure p)
 
 -- Add `p` onto the end of the `path` of any `ErrorNote`s emitted by the action
 scope :: PathElement v loc -> M v loc a -> M v loc a
-scope p (MT m) = MT \ppe pmcSwitch vars datas effects defs env ->
-  mapErrors (scope' p) (m ppe pmcSwitch vars datas effects defs env)
+scope p (MT m) = MT \ppe pmcSwitch vars datas effects aliases defs env ->
+  mapErrors (scope' p) (m ppe pmcSwitch vars datas effects aliases defs env)
 
 occursAnn :: (Var v) => (Ord loc) => TypeVar v loc -> Context v loc -> Bool
 occursAnn v ctx = any p (Ctx.annotations ctx)
@@ -834,7 +844,64 @@ openNegativeRows ::
   Map Reference [Variance] ->
   Type v loc ->
   M v loc (Type v loc)
-openNegativeRows vars t =
+openNegativeRows vars t = do
+  aliases <- getTypeAliases
+  if Set.null (Type.dependencies t `Set.intersection` Map.keysSet aliases)
+    then openNegativeRowsExpanded vars t
+    else expandRowAliases t >>= openNegativeRowsExpanded vars
+
+-- Keep row analysis bounded even when a compact alias graph represents an
+-- exponentially large record tree. The source signature remains available for
+-- reporting, so this error does not need to render the expanded type.
+expandRowAliases :: forall v loc. (Var v) => Type v loc -> M v loc (Type v loc)
+expandRowAliases original = evalStateT (go original) limit
+  where
+    limit = 4096
+    go :: Type v loc -> StateT Int (M v loc) (Type v loc)
+    go typ = do
+      remaining <- get
+      when (remaining <= 0) (lift (failWith (AliasRowExpansionLimit (loc original) limit)))
+      put (remaining - 1)
+      t <- lift (whnfAlias typ)
+      let a = loc t
+      case ABT.out t of
+        ABT.Var _ -> pure t
+        ABT.Abs v body -> ABT.abs' a v <$> go body
+        ABT.Cycle body -> ABT.cycle' a <$> go body
+        ABT.Tm children -> ABT.tm' a <$> traverse go children
+
+-- Expand aliases for search only after inference has finalized the notes.
+-- Never lower an existential to a rigid variable while comparing goals.
+-- The component signatures still refer to the aliases written by the user.
+normalizeDictionaryTypes ::
+  (Var v, Ord loc) =>
+  TypeAliasMap v loc ->
+  [Given.Given v loc] ->
+  [InfoNote v loc] ->
+  Result v loc ([Given.Given v loc], [InfoNote v loc])
+normalizeDictionaryTypes aliases pool notes
+  | Map.null aliases || not (any hasGoal notes) = pure (pool, notes)
+  | otherwise =
+      run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled mempty mempty mempty aliases $
+        (,) <$> traverse candidate pool <*> traverse note notes
+  where
+    hasGoal ConstraintGoal {} = True
+    hasGoal _ = False
+    expand t
+      | Set.disjoint (Type.dependencies t) (Map.keysSet aliases) = pure t
+      | otherwise = expandRowAliases t
+    candidate (Given.Given name vars premises result scope) = do
+      let a = ABT.annotation result
+          sig = foldr (Type.forAll a) (foldr (Type.implicitArrow a) result premises) vars
+      Given.givenFromType name scope . TypeVar.lowerType <$> expand (TypeVar.liftType sig)
+    note = \case
+      GivenBinding site location name scope t -> GivenBinding site location name scope <$> expand t
+      ConstraintGoal site slot location t visible ->
+        ConstraintGoal site slot location <$> expand t <*> traverse (\(name, depth, ty) -> (name,depth,) <$> expand ty) visible
+      other -> pure other
+
+openNegativeRowsExpanded :: forall v loc. (Var v, Ord loc) => Map Reference [Variance] -> Type v loc -> M v loc (Type v loc)
+openNegativeRowsExpanded vars t =
   fst <$> runStateT (go True t) Map.empty
   where
     positiveShapes = collectPositive True t
@@ -1020,9 +1087,9 @@ extends r l = do
 orElse :: M v loc a -> M v loc a -> M v loc a
 orElse m1 m2 = MT go
   where
-    go ppe pmcSwitch vars datas effects defs env =
-      runM m1 ppe pmcSwitch vars datas effects defs env
-        <|> runM m2 ppe pmcSwitch vars datas effects defs env
+    go ppe pmcSwitch vars datas effects aliases defs env =
+      runM m1 ppe pmcSwitch vars datas effects aliases defs env
+        <|> runM m2 ppe pmcSwitch vars datas effects aliases defs env
     s@(Success _ _) <|> _ = s
     TypeError _ _ <|> r = r
     CompilerBug _ _ _ <|> r = r -- swallowing bugs for now: when checking whether a type annotation
@@ -1036,25 +1103,82 @@ orElse m1 m2 = MT go
 -- hoistMaybe f (Result es is a) = Result es is (f a)
 
 getPrettyPrintEnv :: M v loc PrettyPrintEnv
-getPrettyPrintEnv = MT \ppe _ _ _ _ _ env -> pure (ppe, env)
+getPrettyPrintEnv = MT \ppe _ _ _ _ _ _ env -> pure (ppe, env)
 
 getDataDeclarations :: M v loc (DataDeclarations v loc)
-getDataDeclarations = MT \_ _ _ datas _ _ env -> pure (datas, env)
+getDataDeclarations = MT \_ _ _ datas _ _ _ env -> pure (datas, env)
 
 getEffectDeclarations :: M v loc (EffectDeclarations v loc)
-getEffectDeclarations = MT \_ _ _ _ effects _ env -> pure (effects, env)
+getEffectDeclarations = MT \_ _ _ _ effects _ _ env -> pure (effects, env)
+
+getTypeAliases :: M v loc (TypeAliasMap v loc)
+getTypeAliases = MT \_ _ _ _ _ aliases _ env -> pure (aliases, env)
+
+-- | Expand the type's head when it's a saturated alias reference,
+-- repeatedly until the head is no longer an alias. Returns the input
+-- unchanged when the head isn't an alias or the alias is under-applied.
+whnfAlias ::
+  forall v loc.
+  (Var v) =>
+  Type.Type (TypeVar v loc) loc ->
+  M v loc (Type.Type (TypeVar v loc) loc)
+whnfAlias ty = do
+  aliases <- getTypeAliases
+  pure (go aliases ty)
+  where
+    liftBody :: TypeAlias.TypeAlias v loc -> Type.Type (TypeVar v loc) loc
+    liftBody alias = TypeVar.liftType alias.body
+
+    appsInherit :: Type.Type (TypeVar v loc) loc -> [Type.Type (TypeVar v loc) loc] -> Type.Type (TypeVar v loc) loc
+    appsInherit = foldl' \f arg -> Type.app (ABT.annotation f) f arg
+
+    go :: TypeAliasMap v loc -> Type.Type (TypeVar v loc) loc -> Type.Type (TypeVar v loc) loc
+    go aliases t = case Type.unApps t of
+      Just (Type.Ref' r, args)
+        | Just alias <- Map.lookup r aliases ->
+            let arity = TypeAlias.arity alias
+                nArgs = length args
+             in if nArgs < arity
+                  then t
+                  else
+                    let (sat, extra) = splitAt arity args
+                        paramKeys = TypeVar.Universal <$> alias.paramNames
+                        body' = ABT.substsInheritAnnotation (zip paramKeys sat) (liftBody alias)
+                        expanded = appsInherit body' extra
+                     in go aliases expanded
+      _ -> case ABT.out t of
+        ABT.Tm (Type.Ref r)
+          | Just alias <- Map.lookup r aliases ->
+              if TypeAlias.arity alias == 0
+                then go aliases (liftBody alias)
+                else t
+        _ -> t
+
+-- Coverage inspects the type head structurally. Keep alias expansion lazy:
+-- nested fields and constructor arguments are expanded when they are visited.
+expandCoverageHead :: (Var v, Ord loc) => Type v loc -> M v loc (Type v loc)
+expandCoverageHead t = do
+  expanded <- whnfAlias t
+  case expanded of
+    Type.ForallNamed' v body -> Type.forAll (loc expanded) v <$> expandCoverageHead body
+    Type.IntroOuterNamed' v body -> Type.introOuter (loc expanded) v <$> expandCoverageHead body
+    Type.Request' effects result -> do
+      effects <- expandAbilities effects
+      let a = loc expanded
+      pure (Type.apps (Type.effectType a) [(a, Type.effects a effects), (a, result)])
+    _ -> pure expanded
 
 getCurrentDefs :: M v loc [v]
-getCurrentDefs = MT \_ _ _ _ _ defs env -> pure (defs, env)
+getCurrentDefs = MT \_ _ _ _ _ _ defs env -> pure (defs, env)
 
 insideDef :: v -> M v loc r -> M v loc r
 insideDef v (MT m) =
-  MT $ \ppe pmc vars datas effs defs env ->
-    m ppe pmc vars datas effs (v : defs) env
+  MT $ \ppe pmc vars datas effs aliases defs env ->
+    m ppe pmc vars datas effs aliases (v : defs) env
 
 getPatternMatchCoverageCheckAndKindInferenceSwitch :: M v loc PatternMatchCoverageCheckAndKindInferenceSwitch
 getPatternMatchCoverageCheckAndKindInferenceSwitch =
-  MT \_ pmcSwitch _ _ _ _ env -> pure (pmcSwitch, env)
+  MT \_ pmcSwitch _ _ _ _ _ env -> pure (pmcSwitch, env)
 
 compilerCrash :: CompilerBug v loc -> M v loc a
 compilerCrash bug = liftResult $ compilerBug bug
@@ -1096,30 +1220,35 @@ getDataConstructorType :: (Var v, Ord loc) => ConstructorReference -> M v loc (T
 getDataConstructorType = getConstructorType' Data getDataDeclaration
 
 getDataConstructors :: forall v loc. (Var v) => Type v loc -> M v loc (EnumeratedConstructors (TypeVar v loc) v loc)
-getDataConstructors typ
-  | Type.Forall' body <- typ = do
-      v <- ABT.freshen body freshenTypeVar
-      appendContext [existential v]
-      let ev = existential' () B.Blank v
-      getDataConstructors $ ABT.bindInheritAnnotation body ev
-  | Type.Ref' r <- typ, r == Type.booleanRef = pure BooleanType
-  | Type.Request' effects resultType <- typ =
-      let phi effect =
-            case theRef effect of
-              Just r -> Map.fromList . map (\(v, cr, t) -> (cr, (v, t))) . crFromDecl r . DD.toDataDecl <$> getEffectDeclaration r
-              Nothing -> pure Map.empty
-          crefs = getAp (foldMap (Ap . phi) effects)
-       in AbilityType resultType <$> crefs
-  | Type.App' (Type.Ref' r) arg <- typ,
-    r == Type.listRef =
-      let xs =
-            [ (ListPat.Cons, [arg]),
-              (ListPat.Nil, [])
-            ]
-       in pure (SequenceType xs)
-  | Type.Record' _fb fields <- typ = pure (RecordType fields)
-  | Just r <- theRef typ = ConstructorType . crFromDecl r <$> getDataDeclaration r
-  | otherwise = pure OtherType
+getDataConstructors typ0 = do
+  -- Pattern-match coverage looks up the decl by head ref; expand
+  -- alias-headed types so the lookup sees the underlying decl.
+  typ <- whnfAlias typ0
+  case () of
+    _
+      | Type.Forall' body <- typ -> do
+          v <- ABT.freshen body freshenTypeVar
+          appendContext [existential v]
+          let ev = existential' () B.Blank v
+          getDataConstructors $ ABT.bindInheritAnnotation body ev
+      | Type.Ref' r <- typ, r == Type.booleanRef -> pure BooleanType
+      | Type.Request' effects resultType <- typ ->
+          let phi effect =
+                case theRef effect of
+                  Just r -> Map.fromList . map (\(v, cr, t) -> (cr, (v, t))) . crFromDecl r . DD.toDataDecl <$> getEffectDeclaration r
+                  Nothing -> pure Map.empty
+              crefs = getAp (foldMap (Ap . phi) effects)
+           in AbilityType resultType <$> crefs
+      | Type.App' (Type.Ref' r) arg <- typ,
+        r == Type.listRef ->
+          let xs =
+                [ (ListPat.Cons, [arg]),
+                  (ListPat.Nil, [])
+                ]
+           in pure (SequenceType xs)
+      | Type.Record' _fb fields <- typ -> pure (RecordType fields)
+      | Just r <- theRef typ -> ConstructorType . crFromDecl r <$> getDataDeclaration r
+      | otherwise -> pure OtherType
   where
     crFromDecl :: Reference -> DataDeclaration v loc -> [(v, ConstructorReference, Type v loc)]
     crFromDecl r decl =
@@ -1214,8 +1343,9 @@ synthesizeApp tm ft arg
       undefined
 synthesizeApp fun (Type.stripIntroOuters -> Type.Effect'' es ft) argp@(arg, argNum) =
   scope (InSynthesizeApp ft arg argNum) $ do
-    (t, w) <- go ft
-    (t,) <$> coalesceWanted ((Just fun,) <$> es) w
+    Type.Effect'' aliasEffects expanded <- whnfAlias ft
+    (t, w) <- go expanded
+    (t,) <$> coalesceWanted ((Just fun,) <$> (es ++ aliasEffects)) w
   where
     go (Type.Forall' body) = do
       -- Forall1App
@@ -1369,7 +1499,7 @@ synthesize ::
   Term v loc ->
   M v loc (Type v loc, Wanted v loc)
 synthesize e | debugShow ("synthesize" :: String, e) = undefined
-synthesize e = scope (InSynthesize e) $
+synthesize e = scope (InSynthesize e) $ do
   case minimize' e of
     Left es -> failWith (DuplicateDefinitions es)
     Right e -> do
@@ -1388,32 +1518,34 @@ peelImplicits term typ =
     Nothing -> pure (typ, [])
     Just identify -> do
       explicit <- explicitlyPassed term
-      if explicit then pure (explicitType typ, []) else go identify typ
+      visible <- whnfAlias typ
+      if explicit then pure (explicitType visible, []) else go identify visible
   where
-    go identify typ = case typ of
-      Type.Forall' _ -> ungeneralize typ >>= go identify
-      Type.Effect' effects result -> do
-        (typ, want) <- go identify result
-        (typ,) <$> coalesceWanted ((Just term,) <$> effects) want
-      Type.ImplicitArrow' premise result -> do
-        site <- maybe (compilerCrash (OtherBug "implicit expression has no site identity")) pure (identify (loc term))
-        slots <- gets implicitSlots
-        let slot = Map.findWithDefault 0 site slots
-        modEnv (\env -> env {implicitSlots = Map.insert site (slot + 1) slots})
-        context <- getContext
-        marked <- gets givenBindings
-        parameters <- gets parameterScopes
-        let bindings = Ctx.annotations context
-            givens =
-              [ (identity, Given.Lexical depth, apply context typ)
-              | (_, bindingLocation, typ) <- bindings,
-                Just bindingSite <- [identify bindingLocation],
-                Just (identity, depth) <- [Map.lookup bindingSite marked]
-              ]
-            introduced = [(v, scope, apply context typ) | (v, _, typ) <- bindings, Just scope <- [Map.lookup v parameters]]
-        btw (ConstraintGoal site slot (loc term) (apply context premise) (givens <> introduced))
-        go identify result
-      _ -> pure (typ, [])
+    go identify original =
+      whnfAlias original >>= \typ -> case typ of
+        Type.Forall' _ -> ungeneralize typ >>= go identify
+        Type.Effect' effects result -> do
+          (typ, want) <- go identify result
+          (typ,) <$> coalesceWanted ((Just term,) <$> effects) want
+        Type.ImplicitArrow' premise result -> do
+          site <- maybe (compilerCrash (OtherBug "implicit expression has no site identity")) pure (identify (loc term))
+          slots <- gets implicitSlots
+          let slot = Map.findWithDefault 0 site slots
+          modEnv (\env -> env {implicitSlots = Map.insert site (slot + 1) slots})
+          context <- getContext
+          marked <- gets givenBindings
+          parameters <- gets parameterScopes
+          let bindings = Ctx.annotations context
+              givens =
+                [ (identity, Given.Lexical depth, apply context typ)
+                | (_, bindingLocation, typ) <- bindings,
+                  Just bindingSite <- [identify bindingLocation],
+                  Just (identity, depth) <- [Map.lookup bindingSite marked]
+                ]
+              introduced = [(v, scope, apply context typ) | (v, _, typ) <- bindings, Just scope <- [Map.lookup v parameters]]
+          btw (ConstraintGoal site slot (loc term) (apply context premise) (givens <> introduced))
+          go identify result
+        _ -> pure (typ, [])
 
 -- Explicit dictionary syntax is local to a source site. It exposes core arrow
 -- types, including higher-order qualified parameters, without changing children.
@@ -1509,7 +1641,7 @@ synthesizeWanted tm@(Term.Request' r) =
   fmap (wantRequest tm) . ungeneralize . Type.purifyArrows
     =<< getEffectConstructorType r
 synthesizeWanted (Term.Let1Top' top binding boundVarAnn e) = do
-  (tbinding, wb) <- synthesizeBinding top binding
+  (tbinding, wb, reported) <- synthesizeBinding top binding
   noteGivenBinding boundVarAnn tbinding
   v' <- ABT.freshen e freshenVar
   when (Var.isAction (ABT.variable e)) . scope InActionRestriction $
@@ -1518,7 +1650,7 @@ synthesizeWanted (Term.Let1Top' top binding boundVarAnn e) = do
   appendContext [Ann v' boundVarAnn tbinding]
   (t, w) <- synthesize (ABT.bindInheritAnnotation e (Term.var () v'))
   t <- applyM t
-  when top $ noteTopLevelType e binding tbinding
+  when top $ noteTopLevelType e binding (fromMaybe tbinding reported)
   want <- coalesceWanted w wb
   -- doRetract $ Ann v' tbinding
   pure (t, want)
@@ -1771,35 +1903,59 @@ synthesizeWanted _e = compilerCrash PatternMatchFailure
 -- involved in TDNR, and re-push the variables that are, so that they
 -- can be refined later. This is a bit unusual for the algorithm we
 -- use, but it seems like it should be safe.
+-- Complete the source signature before opening inferred rows, so reporting
+-- can retain its alias references while checking uses the expanded row type.
+prepareAliasSignature :: (Var v, Ord loc) => Term v loc -> M v loc (Term v loc, Maybe (Type v loc))
+prepareAliasSignature binding = case binding of
+  Term.Ann' body typ -> do
+    aliases <- getTypeAliases
+    if Set.disjoint (Type.dependencies typ) (Map.keysSet aliases)
+      then pure (binding, Nothing)
+      else do
+        typ <- addAbilities (countLambdas body) =<< applyM typ
+        pure (Term.ann (loc binding) body typ, Just typ)
+  _ -> pure (binding, Nothing)
+
 synthesizeBinding ::
   (Var v, Semigroup loc) =>
   (Ord loc) =>
   Bool ->
   Term v loc ->
-  M v loc (Type v loc, Wanted v loc)
+  M v loc (Type v loc, Wanted v loc, Maybe (Type v loc))
 synthesizeBinding top binding = do
   markThenCallWithRetract Var.inferOther \retract -> adjustNotes do
+    (binding, original) <-
+      if top then prepareAliasSignature binding else pure (binding, Nothing)
     implicit <- gets (isJust . implicitSite)
     explicit <- explicitlyPassed binding
-    let qualified (Type.ForallNamed' _ body) = qualified body
-        qualified Type.ImplicitArrow' {} = True
-        qualified _ = False
+    let qualified typ =
+          whnfAlias typ >>= \case
+            Type.ForallNamed' _ body -> qualified body
+            Type.ImplicitArrow' {} -> pure True
+            _ -> pure False
     -- A declared qualified binding retains its dictionary parameters; only an
     -- occurrence of the binding consumes them. Recursive groups do this too.
     (tb, wb) <- case binding of
       -- annotateRefs supplies this innermost annotation; it is an occurrence,
       -- not a user-declared qualified signature (which wraps this annotation).
       Term.Ann' Term.Ref' {} _ -> synthesize binding
-      Term.Ann' _ typ | implicit && not explicit && qualified typ -> synthesizeWanted binding
+      Term.Ann' _ typ | implicit && not explicit -> do
+        -- An alias may expose a dictionary binder. Consuming it here
+        -- would apply the newly introduced lambda at its definition.
+        keepParameters <- qualified typ
+        if keepParameters then synthesizeWanted binding else synthesize binding
       _ -> synthesize binding
     if not (null wb)
-      then fmap (\t -> ((t, wb), id)) (applyM tb)
+      then do
+        t <- applyM tb
+        reported <- traverse applyM original
+        pure ((t, wb, reported), id)
       else
         if top
           then do
             ctx <- retract
             vars <- getVariances
-            pure ((generalizeExistentials ctx vars tb, []), substituteSolved ctx)
+            pure ((generalizeExistentials ctx vars tb, [], generalizeExistentials ctx vars <$> original), substituteSolved ctx)
           else do
             ctx <- retract
             -- Note: this is conservative about what we avoid
@@ -1836,7 +1992,7 @@ synthesizeBinding top binding = do
             markRetained keep
             vars <- getVariances
             let tf = generalizeExistentials discard vars (Ctx.applySegment ctx tb)
-            pure ((tf, []), substituteSolved ctx)
+            pure ((tf, [], Nothing), substituteSolved ctx)
 
 getDataConstructorsAtType :: forall v loc. (Ord loc, Var v) => Type v loc -> M v loc (EnumeratedConstructors (TypeVar v loc) v loc)
 getDataConstructorsAtType t0 = do
@@ -1935,6 +2091,7 @@ data PmcState vt v loc = PmcState
   }
 
 instance (Ord loc, Var v) => Pmc (TypeVar v loc) v loc (StateT (PmcState (TypeVar v loc) v loc) (M v loc)) where
+  expandTypeHead = lift . expandCoverageHead
   getPrettyPrintEnv = lift getPrettyPrintEnv
   getConstructors typ = do
     st@PmcState {constructorCache} <- get
@@ -2153,7 +2310,7 @@ checkPattern scrutineeType p =
       -- The scrutinee may already be solved to a concrete type by an
       -- enclosing pattern or an annotation, so look through solutions before
       -- inspecting it.
-      scrutineeType <- lift $ Type.stripIntroOuters <$> applyM scrutineeType
+      scrutineeType <- lift $ applyM scrutineeType >>= whnfAlias <&> Type.stripIntroOuters
       -- Create unification variables for each field in the pattern
       inferredFieldTypes <- lift $ for fieldPatterns \pat -> do
         fieldTypeV <- freshenVar Var.inferOther
@@ -2189,7 +2346,7 @@ checkPattern scrutineeType p =
       -- The growth above may have changed the scrutinee's type, so re-apply
       -- before inspecting it. If we already know what we're matching, we can
       -- produce a much better error than the `subtype` check below would.
-      scrutineeType <- lift $ Type.stripIntroOuters <$> applyM scrutineeType
+      scrutineeType <- lift $ applyM scrutineeType >>= whnfAlias <&> Type.stripIntroOuters
       case scrutineeType of
         Type.Record' _fb typeFields ->
           -- Matching a field the record doesn't have. A row that could grow was
@@ -2339,7 +2496,7 @@ checkPattern scrutineeType p =
                 -- error in `subtype` below is reported rather than mistaken for a
                 -- dead branch.
                 idxResult <- resultTypeOf <$> ungeneralize dct
-                case gadtIndexEquation st0 idxResult of
+                gadtIndexEquation st0 idxResult >>= \case
                   Nothing -> markInconsistent
                   Just refs -> do
                     appendContext refs
@@ -2417,9 +2574,10 @@ checkPattern scrutineeType p =
                   opEffect <- getEffect ref
                   case find (\a -> headMatch a opEffect) (Type.flattenEffects eff0) of
                     Nothing -> pure ()
-                    Just a -> case gadtIndexEquation a opEffect of
-                      Nothing -> markInconsistent
-                      Just refs -> appendContext refs
+                    Just a ->
+                      gadtIndexEquation a opEffect >>= \case
+                        Nothing -> markInconsistent
+                        Just refs -> appendContext refs
                 eff1 <- applyM eff
                 et1 <- applyM et
                 abilityCheck' [eff1] [et1]
@@ -2511,36 +2669,39 @@ resultTypeOf t = case t of
 -- Driving the decision from the declared index keeps it independent of the
 -- constructor's field patterns, so a field-type error is reported as such rather
 -- than mistaken for a dead branch.
-gadtIndexEquation :: forall v loc. (Var v) => Type v loc -> Type v loc -> Maybe [Element v loc]
+gadtIndexEquation :: forall v loc. (Var v) => Type v loc -> Type v loc -> M v loc (Maybe [Element v loc])
 gadtIndexEquation scrutIndex ctorIndex = go Map.empty [] [(scrutIndex, ctorIndex)]
   where
-    go :: Map v (Type v loc) -> [Element v loc] -> [(Type v loc, Type v loc)] -> Maybe [Element v loc]
-    go _ refs [] = Just refs
-    go esub refs ((a0, b0) : rest) =
-      let a = subst esub a0
-          b = subst esub b0
-       in if a == b
-            then go esub refs rest
-            else case (a, b) of
-              -- Solve a constructor existential to the other side.
-              (Type.Var' (TypeVar.Existential _ e), _) -> go (Map.insert e b esub) refs rest
-              (_, Type.Var' (TypeVar.Existential _ e)) -> go (Map.insert e a esub) refs rest
-              -- Refine a rigid scrutinee variable (occurs check), including to
-              -- another rigid variable.
-              (Type.Var' (TypeVar.Universal u), _)
-                | u `Set.notMember` underlyingVars b -> go esub (Refined u b : refs) rest
-              (_, Type.Var' (TypeVar.Universal u))
-                | u `Set.notMember` underlyingVars a -> go esub (Refined u a : refs) rest
-              -- Decompose structurally.
-              (Type.App' a1 a2, Type.App' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              (Type.Arrow' a1 a2, Type.Arrow' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              (Type.Effect1' a1 a2, Type.Effect1' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
-              -- Distinct rigid structure ⇒ contradiction. Anything we can't
-              -- decide (a variable still involved, a higher-order shape) is left
-              -- for `subtype`, never treated as ⊥.
-              _
-                | definitelyDistinctIndex a b -> Nothing
-                | otherwise -> go esub refs rest
+    go :: Map v (Type v loc) -> [Element v loc] -> [(Type v loc, Type v loc)] -> M v loc (Maybe [Element v loc])
+    go _ refs [] = pure (Just refs)
+    go esub refs ((a0, b0) : rest) = do
+      -- Alias references are not rigid constructors. Comparing their hashes
+      -- here can declare a reachable branch dead and skip checking its body.
+      -- Normalize only the current pair, retaining lazy traversal of indices.
+      a <- whnfAlias (subst esub a0)
+      b <- whnfAlias (subst esub b0)
+      if a == b
+        then go esub refs rest
+        else case (a, b) of
+          -- Solve a constructor existential to the other side.
+          (Type.Var' (TypeVar.Existential _ e), _) -> go (Map.insert e b esub) refs rest
+          (_, Type.Var' (TypeVar.Existential _ e)) -> go (Map.insert e a esub) refs rest
+          -- Refine a rigid scrutinee variable (occurs check), including to
+          -- another rigid variable.
+          (Type.Var' (TypeVar.Universal u), _)
+            | u `Set.notMember` underlyingVars b -> go esub (Refined u b : refs) rest
+          (_, Type.Var' (TypeVar.Universal u))
+            | u `Set.notMember` underlyingVars a -> go esub (Refined u a : refs) rest
+          -- Decompose structurally.
+          (Type.App' a1 a2, Type.App' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          (Type.Arrow' a1 a2, Type.Arrow' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          (Type.Effect1' a1 a2, Type.Effect1' b1 b2) -> go esub refs ((a1, b1) : (a2, b2) : rest)
+          -- Distinct rigid structure ⇒ contradiction. Anything we can't
+          -- decide (a variable still involved, a higher-order shape) is left
+          -- for `subtype`, never treated as ⊥.
+          _
+            | definitelyDistinctIndex a b -> pure Nothing
+            | otherwise -> go esub refs rest
     subst esub t = case t of
       Type.Var' (TypeVar.Existential _ e) | Just t' <- Map.lookup e esub -> subst esub t'
       _ -> t
@@ -2645,7 +2806,9 @@ type LetRecInfo v loc =
 -- See usage in `synthesize` and `check` for `LetRec'` case.
 annotateLetRecBindings ::
   (Var v, Ord loc, Semigroup loc) =>
-  Term.IsTop -> LetRecInfo v loc -> M v loc (Term v loc)
+  Term.IsTop ->
+  LetRecInfo v loc ->
+  M v loc (Term v loc)
 annotateLetRecBindings isTop letrec =
   -- If this is a top-level letrec, then emit a TopLevelComponent note,
   -- which asks if the user-provided type annotations were needed.
@@ -2681,12 +2844,12 @@ annotateLetRecBindings isTop letrec =
 -- Probing whether annotations are redundant must not elaborate the source
 -- a second time. Preserve ordinary diagnostics but discard speculative goals.
 withoutImplicitGoals :: M v loc a -> M v loc a
-withoutImplicitGoals (MT action) = MT \ppe pmcSwitch vars datas effects defs env ->
+withoutImplicitGoals (MT action) = MT \ppe pmcSwitch vars datas effects aliases defs env ->
   let keep ConstraintGoal {} = False
       keep DictionaryParameter {} = False
       keep GivenBinding {} = False
       keep _ = True
-   in case action ppe pmcSwitch vars datas effects defs env of
+   in case action ppe pmcSwitch vars datas effects aliases defs env of
         Success notes (result, after) -> Success (Seq.filter keep notes) (result, after {implicitSlots = implicitSlots env})
         TypeError errors notes -> TypeError errors (Seq.filter keep notes)
         CompilerBug bug errors notes -> CompilerBug bug errors (Seq.filter keep notes)
@@ -2754,10 +2917,12 @@ annotateLetRecBindings' ::
 annotateLetRecBindings' letrec useAnn = do
   (binds, body) <- letrec freshenVar
 
-  ((allbnds, abnds, ubnds), ctx) <-
+  ((allbnds, abnds, ubnds, sourceTypes), ctx) <-
     markThenRetract Var.inferOther $ do
-      binds <- traverse prepare binds
-      let (unanns, anns) = partitionEithers binds
+      prepared <- traverse prepare binds
+      let binds = fst <$> prepared
+          sourceTypes = Map.fromList (catMaybes (snd <$> prepared))
+          (unanns, anns) = partitionEithers binds
           ubnds = demuxBindings unanns
           abnds = demuxBindings anns
           allbnds = demuxBindings $ map (either id id) binds
@@ -2774,7 +2939,7 @@ annotateLetRecBindings' letrec useAnn = do
           subtype t (DDB.unitType (ABT.annotation b))
         insideDef v $ checkScopedWith b t []
 
-      pure (allbnds, abnds, ubnds)
+      pure (allbnds, abnds, ubnds, sourceTypes)
 
   -- compute generalized types for bindings that needed inference
   vars <- getVariances
@@ -2805,7 +2970,8 @@ annotateLetRecBindings' letrec useAnn = do
   for_ allAnns \case
     Ann _ location typ -> noteGivenBinding location typ
     _ -> pure ()
-  pure (body, vTypes)
+  let reportedTypes = generalizeExistentials ctx vars <$> sourceTypes
+  pure (body, [(v, Map.findWithDefault typ v reportedTypes) | (v, typ) <- vTypes])
   where
     closed = Set.null . ABT.freeVars
     indicate t = if closed t then Right else Left
@@ -2825,19 +2991,21 @@ annotateLetRecBindings' letrec useAnn = do
       -- `generalizeExistentials` below.
       | useAnn,
         Term.Ann' e t <- binding = do
-          t <- addAbilities (countLambdas e) =<< applyM t
+          original <- addAbilities (countLambdas e) =<< applyM t
+          aliases <- getTypeAliases
+          let reported = if Set.disjoint (Type.dependencies original) (Map.keysSet aliases) then Nothing else Just (v, original)
           vars <- getVariances
-          t <- openNegativeRows vars t
-          pure $ indicate t (Term.ann (loc binding) e t, t, v, vloc)
+          t <- openNegativeRows vars original
+          pure (indicate t (Term.ann (loc binding) e t, t, v, vloc), reported)
       -- If the term is a lambda, we immediately make a refined type
       -- for better inference.
       | Term.Lam' {} <- binding =
-          Left . (binding,,v,vloc)
+          (\typ -> (Left (binding, typ, v, vloc), Nothing))
             <$> existentialFunctionTypeFor binding
       -- otherwise just make up a fresh existential and proceed
       | otherwise = do
           vt <- extendExistential v
-          pure $ Left (binding, existential' (loc binding) B.Blank vt, v, vloc)
+          pure (Left (binding, existential' (loc binding) B.Blank vt, v, vloc), Nothing)
 
 ensureGuardedCycle :: (Var v) => [(v, Term v loc)] -> M v loc ()
 ensureGuardedCycle bindings =
@@ -3465,7 +3633,7 @@ checkWantedScoped ::
   Type v loc ->
   M v loc (Wanted v loc)
 checkWantedScoped exact want m ty =
-  scope (InCheck m ty) $ checkWanted mexact want m ty
+  scope (InCheck m ty) $ whnfAlias ty >>= checkWanted mexact want m
   where
     mexact | exact = Just m | otherwise = Nothing
 
@@ -3503,7 +3671,11 @@ checkWanted exact want term typ = do
 
 checkWanted' ::
   (Var v, Semigroup loc, Ord loc) =>
-  Maybe (Term v loc) -> Wanted v loc -> Term v loc -> Type v loc -> M v loc (Wanted v loc)
+  Maybe (Term v loc) ->
+  Wanted v loc ->
+  Term v loc ->
+  Type v loc ->
+  M v loc (Wanted v loc)
 -- ForallI
 checkWanted' exact want m (Type.Forall' body) = do
   v <- ABT.freshen body freshenTypeVar
@@ -3560,7 +3732,7 @@ checkWanted' exact want tm@(Term.Var' _) ty@(Type.Arrow'' i es o) =
       subtype (apply ctx u) (apply ctx ty)
       coalesceWanted wnew want
 checkWanted' exact want (Term.Let1Top' top binding boundVarAnn m) t = do
-  (tbinding, wbinding) <- synthesizeBinding top binding
+  (tbinding, wbinding, _) <- synthesizeBinding top binding
   noteGivenBinding boundVarAnn tbinding
   want <- coalesceWanted wbinding want
   v <- ABT.freshen m freshenVar
@@ -3693,15 +3865,18 @@ check ::
 check m t | debugShow ("check" :: String, m, t) = undefined
 check m0 t0 = scope (InCheck m0 t0) $ do
   ctx <- getContext
+  -- 'checkWanted' dispatches on the head, so expand alias-headed types
+  -- here rather than threading the lookup through every case.
+  t0Expanded <- whnfAlias t0
   case minimize' m0 of
     Left m -> failWith $ DuplicateDefinitions m
     Right m
-      | not (wellformedType ctx t0) ->
+      | not (wellformedType ctx t0Expanded) ->
           failWith $ IllFormedType ctx
-      | Type.Var' TypeVar.Existential {} <- t0 ->
-          applyM t0 >>= checkWanted Nothing [] m
+      | Type.Var' TypeVar.Existential {} <- t0Expanded ->
+          applyM t0Expanded >>= checkWanted Nothing [] m
       | otherwise ->
-          checkWanted Nothing [] m (Type.stripIntroOuters t0)
+          checkWanted Nothing [] m (Type.stripIntroOuters t0Expanded)
 
 -- | `subtype ctx t1 t2` returns successfully if `t1` is a subtype of `t2`.
 -- This may have the effect of altering the context, since unsolved existentials
@@ -3710,7 +3885,9 @@ subtype :: forall v loc. (Var v, Ord loc) => Type v loc -> Type v loc -> M v loc
 subtype tx ty | debugTypes "subtype" tx ty = undefined
 subtype tx ty = scope (InSubtype tx ty) $ do
   ctx <- getContext
-  go (ctx :: Context v loc) (Type.stripIntroOuters tx) (Type.stripIntroOuters ty)
+  tx' <- whnfAlias (Type.stripIntroOuters tx)
+  ty' <- whnfAlias (Type.stripIntroOuters ty)
+  go (ctx :: Context v loc) tx' ty'
   where
     -- Rules from figure 9
     go :: Context v loc -> Type v loc -> Type v loc -> M v loc ()
@@ -4294,14 +4471,16 @@ solve ctx v t = case lookupSolved ctx v of
 
 expandAbilities ::
   (Var v) => (Ord loc) => [Type v loc] -> M v loc [Type v loc]
-expandAbilities =
-  fmap (concatMap Type.flattenEffects) . traverse applyM
+expandAbilities = fmap concat . traverse expand
+  where
+    expand t =
+      applyM t >>= whnfAlias >>= \case
+        Type.Effects' es -> expandAbilities es
+        t -> pure [t]
 
 expandWanted ::
   (Var v) => (Ord loc) => Wanted v loc -> M v loc (Wanted v loc)
-expandWanted =
-  (fmap . concatMap) (\(l, es) -> (,) l <$> Type.flattenEffects es)
-    . (traverse . traverse) applyM
+expandWanted = fmap concat . traverse (\(l, e) -> fmap (l,) <$> expandAbilities [e])
 
 matchConcrete ::
   (Var v) =>
@@ -4620,12 +4799,10 @@ abilityCheck' ambient0 requested0 = go ambient0 requested0
   where
     go _ [] = pure ()
     go ambient0 (r0 : rs) =
-      applyM r0 >>= \case
+      applyM r0 >>= whnfAlias >>= \case
         Type.Effects' es -> go ambient0 (es ++ rs)
         r -> do
-          ambient <-
-            concatMap Type.flattenEffects
-              <$> traverse applyM ambient0
+          ambient <- expandAbilities ambient0
           abilityCheckSingle die ambient r
           go ambient rs
 
@@ -4714,11 +4891,12 @@ synthesizeClosedUsing ::
 synthesizeClosedUsing identify marked config ppe pmcSwitch vars abilities lookupType term0 =
   let datas = TL.dataDecls lookupType
       effects = TL.effectDecls lookupType
+      aliases = TL.typeAliases lookupType
       term = annotateRefs (TL.typeOfTerm' lookupType) term0
    in case term of
         Left missingRef ->
           compilerCrashResult (UnknownTermReference missingRef)
-        Right term -> run ppe pmcSwitch vars datas effects $ do
+        Right term -> run ppe pmcSwitch vars datas effects aliases $ do
           modEnv (\env -> env {implicitSite = identify, givenBindings = marked, parameterConfig = config})
           unless (Map.null marked) (reserveAll (fst <$> Map.elems marked))
           for_ config (\c -> reserveAll (reservedParameterNames c <> Set.fromList (ABT.allVars term0)))
@@ -4726,7 +4904,7 @@ synthesizeClosedUsing identify marked config ppe pmcSwitch vars abilities lookup
             verifyDataDeclarations datas
               *> verifyDataDeclarations (DD.toDataDecl <$> effects)
               *> verifyClosedTerm term
-          doKindInference ppe datas effects term
+          doKindInference ppe datas effects aliases term
           synthesizeClosed' abilities term
 
 doKindInference ::
@@ -4738,15 +4916,16 @@ doKindInference ::
   PrettyPrintEnv ->
   DataDeclarations v loc ->
   Map Reference (EffectDeclaration v loc) ->
+  Map Reference (TypeAlias.TypeAlias v loc) ->
   Term v loc ->
   MT v loc (Result v loc) ()
-doKindInference ppe datas effects term = do
+doKindInference ppe datas effects aliases term = do
   getPatternMatchCoverageCheckAndKindInferenceSwitch >>= \case
     PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled -> pure ()
     PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled -> do
       let kindInferRes = do
             let decls = (Left <$> effects) <> (Right <$> datas)
-            st <- KindInference.inferDecls ppe decls
+            st <- KindInference.inferDeclsAndAliases ppe decls aliases
             KindInference.kindCheckAnnotations ppe st (TypeVar.lowerTerm term)
       case kindInferRes of
         Left (ke Nel.:| _kes) -> failWith (KindInferenceFailure ke)
@@ -4789,11 +4968,12 @@ run ::
   Map Reference [Variance] ->
   DataDeclarations v loc ->
   EffectDeclarations v loc ->
+  TypeAliasMap v loc ->
   MT v loc f a ->
   f a
-run ppe pmcSwitch vars datas effects m =
+run ppe pmcSwitch vars datas effects aliases m =
   fmap fst
-    . runM m ppe pmcSwitch vars datas effects []
+    . runM m ppe pmcSwitch vars datas effects aliases []
     $ Env 1 context0 Nothing Map.empty Map.empty Nothing Map.empty
 
 synthesizeClosed' ::
@@ -4818,8 +4998,8 @@ synthesizeClosed' abilities term = do
 -- Check if the given typechecking action succeeds.
 succeeds :: M v loc a -> TotalM v loc Bool
 succeeds m =
-  MT \ppe pmccSwitch vars datas effects defs env ->
-    case runM m ppe pmccSwitch vars datas effects defs env of
+  MT \ppe pmccSwitch vars datas effects aliases defs env ->
+    case runM m ppe pmccSwitch vars datas effects aliases defs env of
       Success _ _ -> Right (True, env)
       TypeError _ _ -> Right (False, env)
       CompilerBug bug _ _ -> Left bug
@@ -4834,7 +5014,10 @@ isSubtype' type1 type2 = succeeds $ do
 
 -- See documentation at 'Unison.Typechecker.fitsScheme'
 fitsScheme :: (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
-fitsScheme type1 type2 = run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled defaultVariances Map.empty Map.empty $
+fitsScheme = fitsSchemeWithTypeLookup mempty
+
+fitsSchemeWithTypeLookup :: (Var v, Ord loc) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
+fitsSchemeWithTypeLookup tl type1 type2 = run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled (Variance.fromTypeLookup (TL.amap (const ()) tl)) tl.dataDecls tl.effectDecls tl.typeAliases $
   succeeds $ do
     let vars = Set.toList $ Set.union (ABT.freeVars type1) (ABT.freeVars type2)
     reserveAll (TypeVar.underlying <$> vars)
@@ -4874,8 +5057,11 @@ isRedundant userType0 inferredType0 = do
 -- Public interface to `isSubtype`
 isSubtype ::
   (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
-isSubtype t1 t2 =
-  run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled defaultVariances Map.empty Map.empty (isSubtype' t1 t2)
+isSubtype = isSubtypeWithTypeLookup mempty
+
+isSubtypeWithTypeLookup :: (Var v, Ord loc) => TL.TypeLookup v loc -> Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
+isSubtypeWithTypeLookup tl t1 t2 =
+  run PPE.empty PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled (Variance.fromTypeLookup (TL.amap (const ()) tl)) tl.dataDecls tl.effectDecls tl.typeAliases (isSubtype' t1 t2)
 
 isEqual ::
   (Var v, Ord loc) => Type v loc -> Type v loc -> Either (CompilerBug v loc) Bool
@@ -4884,22 +5070,22 @@ isEqual t1 t2 =
 
 instance (Monad f) => Monad (MT v loc f) where
   return = pure
-  m >>= f = MT \ppe pmccSwitch vars datas effects defs env0 -> do
-    (a, env1) <- runM m ppe pmccSwitch vars datas effects defs env0
-    runM (f a) ppe pmccSwitch vars datas effects defs $! env1
+  m >>= f = MT \ppe pmccSwitch vars datas effects aliases defs env0 -> do
+    (a, env1) <- runM m ppe pmccSwitch vars datas effects aliases defs env0
+    runM (f a) ppe pmccSwitch vars datas effects aliases defs $! env1
 
 instance (Monad f) => MonadFail.MonadFail (MT v loc f) where
   fail = error
 
 instance (Monad f) => Applicative (MT v loc f) where
-  pure a = MT (\_ _ _ _ _ _ env -> pure (a, env))
+  pure a = MT (\_ _ _ _ _ _ _ env -> pure (a, env))
   (<*>) = ap
 
 instance (Monad f) => MonadState (Env v loc) (MT v loc f) where
-  get = MT \_ _ _ _ _ _ env -> pure (env, env)
-  put env = MT \_ _ _ _ _ _ _ -> pure ((), env)
+  get = MT \_ _ _ _ _ _ _ env -> pure (env, env)
+  put env = MT \_ _ _ _ _ _ _ _ -> pure ((), env)
 
 instance (MonadFix f) => MonadFix (MT v loc f) where
-  mfix f = MT \ppe pmccSwitch v a b c d ->
-    let res = mfix (\ ~(wubble, _finalenv) -> runM (f wubble) ppe pmccSwitch v a b c d)
+  mfix f = MT \ppe pmccSwitch v a b c als d ->
+    let res = mfix (\ ~(wubble, _finalenv) -> runM (f wubble) ppe pmccSwitch v a b c als d)
      in res

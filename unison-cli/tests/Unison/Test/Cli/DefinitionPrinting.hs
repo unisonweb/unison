@@ -46,9 +46,10 @@ test =
           DefinitionPrinters
             { term = \(_, reference, _) -> Right (Pretty.shown reference),
               typ = \_ -> Right ("class Box", Set.singleton (name "Box.get")),
+              checkAlias = const (Right ()),
               inlineDoc = const True
             }
-        render selected = renderCodePrettyWith selected (const True) pped terms types (Defns Set.empty Set.empty)
+        render selected = renderCodePrettyWith selected (const True) pped terms types mempty (Defns Set.empty Set.empty)
         canonicalRoundtrip = roundtrip False
         formatRoundtrip = roundtrip True
         roundtrip formatting source = do
@@ -78,7 +79,7 @@ test =
               let text = Format.applyTextReplacements edits (Text.pack source)
               expect (not ("give " `Text.isInfixOf` text))
               verify text
-            else case renderCodePrettyWith (implicitPrinters (Marks.fromFile before) pped True (const False)) (const True) pped terms types (Defns Set.empty Set.empty) of
+            else case renderCodePrettyWith (implicitPrinters (Marks.fromFile before) pped True (const False)) (const True) pped terms types mempty (Defns Set.empty Set.empty) of
               Left err -> crash (show err)
               Right Nothing -> crash "canonical definitions disappeared"
               Right (Just (printed, _)) -> verify (Pretty.toPlain 80 printed)

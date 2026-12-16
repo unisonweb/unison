@@ -17,8 +17,6 @@ import Data.Set.NonEmpty qualified as Set.NonEmpty
 import Data.Text qualified as Text
 import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.ConstructorReference (GConstructorReference (..))
-import Unison.DataDeclaration (Decl)
-import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.DeclNameLookup qualified as DeclNameLookup
 import Unison.FileParsers qualified as FileParsers
@@ -33,6 +31,8 @@ import Unison.Merge.ThreeWay (ThreeWay)
 import Unison.Merge.ThreeWay qualified as ThreeWay
 import Unison.Merge.TwoWay (TwoWay (..))
 import Unison.Merge.TwoWay qualified as TwoWay
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Unconflicts (Unconflicts (..))
 import Unison.Merge.Unconflicts qualified as Unconflicts
 import Unison.Merge.Updated (GUpdated (..), Updated)
@@ -89,7 +89,7 @@ makeMergeblob ::
   (Monad m) =>
   Maybe (ThreeWay SourceMarks.Marks) ->
   ( ThreeWay (DefnsF Set TermReferenceId TypeReferenceId) ->
-    m (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (Decl Symbol Ann)))
+    m (Defns (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann)) (Map TypeReferenceId (TypeDefinition Symbol Ann)))
   ) ->
   ( DefnsF Set TermReferenceId TypeReferenceId ->
     DefnsF Set TermReference TypeReference ->
@@ -146,7 +146,7 @@ makeMergeblob sourceMarks hydrate loadDependents loadLibdepsNames loadTypeLookup
           ( DefnsF
               (Map Name)
               (TermReferenceId, (Term Symbol Ann, Type Symbol Ann))
-              (TypeReferenceId, Decl Symbol Ann)
+              (TypeReferenceId, TypeDefinition Symbol Ann)
           )
       hydratedDefnsByName =
         nameHydratedRefs hydratedDefnsById . NamesUtils.byName . (.defns) <$> blob.defns
@@ -194,7 +194,7 @@ makeMergeblob sourceMarks hydrate loadDependents loadLibdepsNames loadTypeLookup
       if defnsAreEmpty conflicts.alice
         then
           let uniqueTypeGuids =
-                Map.mapMaybe (DataDeclaration.uniqueTypeGuid . snd) . (.types)
+                Map.mapMaybe (TypeDefinition.uniqueTypeGuid . snd) . (.types)
                   <$> ThreeWay.forgetLca hydratedDefnsByName
 
               unconflictedDefns =
@@ -262,7 +262,7 @@ makeMergeblob sourceMarks hydrate loadDependents loadLibdepsNames loadTypeLookup
             dependentsNames
             (NamesUtils.byName blob.defns.lca.defns),
         uniqueTypeGuids =
-          Map.mapMaybe (DataDeclaration.uniqueTypeGuid . snd) . (.types)
+          Map.mapMaybe (TypeDefinition.uniqueTypeGuid . snd) . (.types)
             <$> ThreeWay.forgetLca hydratedDefnsByName,
         unparsedFile,
         unparsedSoloFiles,

@@ -3,6 +3,7 @@ module Unison.Syntax.CheckedFilePrinter (render) where
 
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
+import Unison.ABT qualified as ABT
 import Unison.Codebase.SourceMarks qualified as Marks
 import Unison.DataDeclaration qualified as DD
 import Unison.DeclNameLookup (DeclNameLookup (..))
@@ -13,10 +14,12 @@ import Unison.Prelude
 import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference qualified as Reference
+import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.ImplicitFilePrinter qualified as ImplicitFilePrinter
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.NamePrinter qualified as NamePrinter
 import Unison.Syntax.TermPrinter qualified as TermPrinter
+import Unison.TypeAlias (TypeAlias (..))
 import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UF
 import Unison.Util.Defns (Defns (..))
@@ -33,8 +36,9 @@ render inherited ppe file = do
       typeLocations = DD.annotation . DD.asDataDecl . snd <$> types
       termLocations = Map.fromList [(Name.unsafeParseVar v, a) | (v, a, _, _) <- concat (UF.topLevelComponents' file)]
       rendered = map (at typeLocations) (Map.toList definitions.types) <> map (at termLocations) (Map.toList definitions.terms)
+      aliases = [(Just (ABT.annotation alias.body), Pretty.syntaxToColor (DeclPrinter.prettyTypeAlias local (HQ.NameOnly (Name.unsafeParseVar v)) alias)) | (v, (_, alias)) <- Map.toList (UF.typeAliasesId' file)]
       watches = [(Just a, watch kind v body typ) | (kind, group) <- UF.watchComponents file, (v, a, body, typ) <- group]
-  pure (Pretty.sep "\n\n" (map snd (sortOn fst (rendered <> watches))))
+  pure (Pretty.sep "\n\n" (map snd (sortOn fst (rendered <> aliases <> watches))))
   where
     references = bimap (fmap Reference.fromId) (fmap Reference.fromId) (UF.toDefnsIdsByName file)
     marks = Marks.namesFor references (inherited <> Marks.fromFile file)

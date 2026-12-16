@@ -71,6 +71,7 @@ import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
+import Unison.TypeAlias (TypeAlias)
 import Unison.UnisonFile qualified as UnisonFile
 import Unison.Util.Defns (Defns (..))
 import Unison.Util.Pretty (Pretty)
@@ -124,7 +125,7 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
       let pped = PPED.makePPED (PPE.hqNamer 10 currentNames) (suffixify currentNames)
       pure (currentNames, pped)
   let pped = PPED.biasTo (mapMaybe HQ.toName (Set.toList query)) unbiasedPPED
-  Backend.DefinitionResults terms types misses0 <- do
+  Backend.DefinitionResults terms types typeAliases misses0 <- do
     let nameSearch = NameSearch.makeNameSearch 10 names
     Cli.runTransaction $
       Backend.definitionsByName
@@ -138,7 +139,7 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
         -- Unlikely that both original query list and misses list are both very long, but make a set out of original
         -- query anyway, to replace pathological O(n^2) with O(n log n)
         filter (`Set.member` originalQuerySet) misses0
-  showDefinitions outputLoc (`Set.member` originalQuerySet) pped terms types misses
+  showDefinitions outputLoc (`Set.member` originalQuerySet) pped terms types typeAliases misses
   where
     suffixify =
       case outputLoc of
@@ -162,9 +163,10 @@ showDefinitions ::
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
+  Map TypeReference (DisplayObject () (TypeAlias Symbol Ann)) ->
   [HQ.HashQualified Name] ->
   Cli ()
-showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
+showDefinitions outputLoc nameInOriginalQuery pped terms types typeAliases misses = do
   Cli.Env {codebase, writeSource} <- ask
   outputPath <- getOutputPath
   -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
@@ -175,10 +177,10 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
         Cli.returnEarly (EditDestinationNotUnisonFile path)
     _ -> pure ()
   case outputPath of
-    _ | null terms && null types -> pure ()
+    _ | null terms && null types && null typeAliases -> pure ()
     Nothing -> do
       printers <- cliDefinitionPrinters pped False
-      renderToConsole (printers (const False)) nameInOriginalQuery pped terms types
+      renderToConsole (printers (const False)) nameInOriginalQuery pped terms types typeAliases
     Just (fp, relToFold) -> do
       mayTF <- use #latestTypecheckedFile
       -- The definitions to leave out are the ones the file already has. For a file named on the command line
@@ -187,7 +189,7 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
         FileLocation path _ -> maybe mayTF (Just . Left) <$> parseExistingFile path
         _ -> pure mayTF
       printers <- cliDefinitionPrinters pped True
-      numRendered <- renderToFileWith printers codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
+      numRendered <- renderToFileWith printers codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types typeAliases
 
       when (numRendered > 0) do
         -- We set latestFile to be programmatically generated, if we
@@ -227,6 +229,7 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
 data DefinitionPrinters m = DefinitionPrinters
   { term :: (HQ.HashQualified Name, TermReference, DisplayObject (Type Symbol Ann) (Term Symbol Ann)) -> m (Pretty SyntaxText),
     typ :: (HQ.HashQualified Name, TypeReference, DisplayObject () (Decl Symbol Ann)) -> m (Pretty SyntaxText, Set Name),
+    checkAlias :: TypeAlias Symbol Ann -> m (),
     inlineDoc :: TermReference -> Bool
   }
 
@@ -235,6 +238,7 @@ ordinaryPrinters pped isSourceFile isTest =
   DefinitionPrinters
     { term = \definition@(_, ref, _) -> pure (Pretty.prettyTerm pped isSourceFile (maybe False isTest (Reference.toId ref)) definition),
       typ = \definition -> pure (Pretty.prettyType pped definition, Set.empty),
+      checkAlias = const (pure ()),
       inlineDoc = const True
     }
 
@@ -250,19 +254,20 @@ guardedPrinters ::
   DefinitionPrinters m
 guardedPrinters cb abort pped source isTest =
   let ordinary = ordinaryPrinters pped source isTest
-      check terms types =
-        whenM (liftIO (Codebase.runTransaction cb (requiresImplicitSyntax cb terms types))) (abort ImplicitSyntaxDisabled)
+      check terms types aliases =
+        whenM (liftIO (Codebase.runTransaction cb (requiresImplicitSyntax cb terms types aliases))) (abort ImplicitSyntaxDisabled)
    in ordinary
         { term = \definition@(_, _, display) -> do
             case display of
-              DisplayObject.UserObject (Term.Ann' body ty) -> check [(body, ty)] []
+              DisplayObject.UserObject (Term.Ann' body ty) -> check [(body, ty)] [] []
               _ -> pure ()
             ordinary.term definition,
           typ = \definition@(_, _, display) -> do
             case display of
-              DisplayObject.UserObject decl -> check [] [decl]
+              DisplayObject.UserObject decl -> check [] [decl] []
               _ -> pure ()
-            ordinary.typ definition
+            ordinary.typ definition,
+          checkAlias = \ta -> check [] [] [ta]
         }
 
 -- | Canonical source makes every checked dictionary application explicit.
@@ -296,12 +301,13 @@ implicitPrinters marks pped isSourceFile isTest =
                   else Right (DeclPrinter.prettyDeclW pped guid ref name decl)
               pure (runWriter printer)
             _ -> ordinary.typ definition,
+          checkAlias = ordinary.checkAlias,
           inlineDoc = \ref -> not (any ((== ref) . snd) marks.terms)
         }
 
 mapPrinters :: (forall a. m a -> n a) -> DefinitionPrinters m -> DefinitionPrinters n
 mapPrinters transform printers =
-  DefinitionPrinters (transform . printers.term) (transform . printers.typ) printers.inlineDoc
+  DefinitionPrinters (transform . printers.term) (transform . printers.typ) (transform . printers.checkAlias) printers.inlineDoc
 
 -- | Relative names use the current namespace; absolute queries use root marks.
 -- Keeping those coordinates distinct prevents unrelated aliases sharing marks.
@@ -326,9 +332,10 @@ renderCodePrettyWith ::
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
+  Map TypeReference (DisplayObject () (TypeAlias Symbol Ann)) ->
   Defns (Set Symbol) (Set Symbol) ->
   m (Maybe (Pretty Pretty.ColorText, Int))
-renderCodePrettyWith printers nameInOriginalQuery pped terms types excludeNames = do
+renderCodePrettyWith printers nameInOriginalQuery pped terms types typeAliases excludeNames = do
   let -- Associate each term and type with their best unsuffixified name
       namedTerms :: Map (HQ.HashQualified Name) (TermReference, DisplayObject (Type Symbol Ann) (Term Symbol Ann))
       namedTerms =
@@ -337,6 +344,10 @@ renderCodePrettyWith printers nameInOriginalQuery pped terms types excludeNames 
       namedTypes :: Map (HQ.HashQualified Name) (TypeReference, DisplayObject () (Decl Symbol Ann))
       namedTypes =
         nameTypes pped.unsuffixifiedPPE excludeNames.types types
+
+      namedTypeAliases :: Map (HQ.HashQualified Name) (TypeReference, DisplayObject () (TypeAlias Symbol Ann))
+      namedTypeAliases =
+        nameTypes pped.unsuffixifiedPPE excludeNames.types typeAliases
 
       -- Partition those into two groups: those that end in a .doc segment, and those that don't
       -- Note that the doc-named terms aren't necessarily docs (though they they likely all are)
@@ -430,6 +441,11 @@ renderCodePrettyWith printers nameInOriginalQuery pped terms types excludeNames 
           & Map.map (,Nothing)
           & Map.union termsWithMaybeDocs
 
+  prettyTypeAliases <-
+    for (List.sortBy (\(n0, _) (n1, _) -> Name.compareAlphabetical n0 n1) (Map.toList namedTypeAliases)) \(name, (_, display)) ->
+      case display of
+        DisplayObject.UserObject ta -> printers.checkAlias ta $> DeclPrinter.prettyTypeAlias pped name ta
+        _ -> pure mempty
   renderedTypes <-
     for (List.sortBy (\(n0, _) (n1, _) -> Name.compareAlphabetical n0 n1) (Map.toList typesWithMaybeDocs)) \(name, ((ref, typ), maybeDoc)) -> do
       (printed, accessors) <- printers.typ (name, ref, typ)
@@ -439,7 +455,7 @@ renderCodePrettyWith printers nameInOriginalQuery pped terms types excludeNames 
   prettyTerms <-
     for (List.sortBy (\(n0, _) (n1, _) -> Name.compareAlphabetical n0 n1) (Map.toList selectedTerms)) \(name, ((ref, term), maybeDoc)) ->
       (maybe mempty (<> Pretty.newline) maybeDoc <>) <$> printers.term (name, ref, term)
-  let printed = map fst renderedTypes ++ prettyTerms
+  let printed = map fst renderedTypes ++ prettyTypeAliases ++ prettyTerms
   pure (NEL.nonEmpty printed $> (Pretty.syntaxToColor (Pretty.sep "\n\n" printed), length printed))
 
 renderToConsole ::
@@ -448,9 +464,10 @@ renderToConsole ::
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
+  Map TypeReference (DisplayObject () (TypeAlias Symbol Ann)) ->
   Cli ()
-renderToConsole printers nameInOriginalQuery pped terms types = do
-  rendered <- renderCodePrettyWith printers nameInOriginalQuery pped terms types (Defns Set.empty Set.empty)
+renderToConsole printers nameInOriginalQuery pped terms types typeAliases = do
+  rendered <- renderCodePrettyWith printers nameInOriginalQuery pped terms types typeAliases (Defns Set.empty Set.empty)
   Cli.respond (DisplayDefinitions (maybe mempty fst rendered))
 
 -- | Render definitions to a file.
@@ -467,9 +484,10 @@ renderToFile ::
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
+  Map TypeReference (DisplayObject () (TypeAlias Symbol Ann)) ->
   (m Int)
-renderToFile codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types =
-  renderToFileWith (ordinaryPrinters pped True) codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types
+renderToFile codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types typeAliases =
+  renderToFileWith (ordinaryPrinters pped True) codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types typeAliases
 
 renderToFileWith ::
   (MonadIO m, Monoid a) =>
@@ -483,8 +501,9 @@ renderToFileWith ::
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
+  Map TypeReference (DisplayObject () (TypeAlias Symbol Ann)) ->
   (m Int)
-renderToFileWith printers codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types = do
+renderToFileWith printers codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types typeAliases = do
   -- Of all the names we were asked to show, if this is a `WithinFold` showing, then exclude the ones that are
   -- already bound in the file
   let excludeNames =
@@ -516,7 +535,7 @@ renderToFileWith printers codebase nameInOriginalQuery writeSource mayTF fp relT
         (DD.testResultListType mempty)
         (Map.keysSet terms & Set.mapMaybe Reference.toId)
   let isTest r = Set.member r testRefs
-  mayRenderedCodePretty <- renderCodePrettyWith (printers isTest) nameInOriginalQuery pped terms types excludeNames
+  mayRenderedCodePretty <- renderCodePrettyWith (printers isTest) nameInOriginalQuery pped terms types typeAliases excludeNames
   case mayRenderedCodePretty of
     Just (renderedCodePretty, numRendered) -> do
       let (renderedCodeText) = Pretty.toPlain 80 renderedCodePretty

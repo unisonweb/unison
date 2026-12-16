@@ -13,13 +13,13 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.These (These (..))
 import Data.Zip (unzip)
-import Unison.DataDeclaration (Decl)
-import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.DeclNameLookup (DeclNameLookup (..))
 import Unison.Merge.ThreeWay (GThreeWay, ThreeWay (..))
 import Unison.Merge.ThreeWay qualified as ThreeWay
 import Unison.Merge.TwoWay (TwoWay (..))
 import Unison.Merge.TwoWay qualified as TwoWay
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Updated (GUpdated (..), Updated)
 import Unison.Name (Name)
 import Unison.Names (Names (..))
@@ -34,7 +34,6 @@ import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference (TermReferenceId, TypeReference, TypeReferenceId)
 import Unison.Referent (Referent)
 import Unison.Symbol (Symbol)
-import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
 import Unison.Syntax.Name qualified as Name
 import Unison.Term (Term)
 import Unison.Type (Type)
@@ -46,7 +45,7 @@ import Prelude hiding (unzip)
 
 -- | A renderer receives references as well as bodies so it can resolve exact
 -- source provenance before producing a file. Errors propagate before any write.
-type HydratedDefinitions = DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)
+type HydratedDefinitions = DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)
 
 type RenderedDefinitions = DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
 
@@ -56,7 +55,7 @@ renderUnisonFiles ::
   TwoWay Text ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
   ThreeWay (DefnsF (Map Name) Referent TypeReference) ->
-  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   Updated Names ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
@@ -64,7 +63,7 @@ renderUnisonFiles ::
 renderUnisonFiles authors declNameLookups defnsByName hydratedDefns libdepsNames conflicts dependents =
   runIdentity (renderUnisonFilesWith render authors declNameLookups defnsByName hydratedDefns libdepsNames conflicts dependents)
   where
-    render lookup ppe needsGuid = pure . renderDefnsForUnisonFile lookup ppe needsGuid . over (#terms . mapped) snd
+    render lookup ppe needsGuid = pure . TypeDefinition.renderDefns lookup ppe needsGuid . over (#terms . mapped) snd
 
 renderUnisonFilesWith ::
   (Monad f) =>
@@ -72,7 +71,7 @@ renderUnisonFilesWith ::
   TwoWay Text ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
   ThreeWay (DefnsF (Map Name) Referent TypeReference) ->
-  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   Updated Names ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
@@ -150,7 +149,7 @@ renderConflictsAndDependents ::
   (Applicative f) =>
   RenderDefinitions f ->
   TwoWay DeclNameLookup ->
-  TwoWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  TwoWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)) ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
@@ -169,8 +168,8 @@ renderConflictsAndDependents renderDefinitions declNameLookups hydratedDefns con
   where
     hydratedConflictsAndDependents ::
       TwoWay
-        ( DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann),
-          DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)
+        ( DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann),
+          DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann)
         )
     hydratedConflictsAndDependents =
       ( \as bs cs ->
@@ -193,10 +192,8 @@ renderConflictsAndDependents renderDefinitions declNameLookups hydratedDefns con
                   ( Map.zipWithAMatched
                       \name (_, decl1) (_, decl2) ->
                         Const
-                          case ( DataDeclaration.modifier (DataDeclaration.asDataDecl decl1),
-                                 DataDeclaration.modifier (DataDeclaration.asDataDecl decl2)
-                               ) of
-                            (DataDeclaration.Unique guid1, DataDeclaration.Unique guid2) | guid1 /= guid2 -> Set.singleton name
+                          case (TypeDefinition.uniqueTypeGuid decl1, TypeDefinition.uniqueTypeGuid decl2) of
+                            (Just guid1, Just guid2) | guid1 /= guid2 -> Set.singleton name
                             _ -> Set.empty
                   )
                   aliceConflicts.types
@@ -208,7 +205,7 @@ renderConflictsAndDependents renderDefinitions declNameLookups hydratedDefns con
 renderLcaConflicts ::
   RenderDefinitions f ->
   PartialDeclNameLookup ->
-  DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
+  DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
   f RenderedDefinitions

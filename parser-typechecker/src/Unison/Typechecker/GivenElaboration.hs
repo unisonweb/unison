@@ -21,6 +21,7 @@ import Unison.Typechecker.GivenFinish qualified as Finish
 import Unison.Typechecker.GivenPlan qualified as Plan
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.GivenSites qualified as Sites
+import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TV
 import Unison.Var (Var)
 
@@ -84,7 +85,11 @@ synthesizeWith coverage ppe env ambient source =
         Result notes Nothing -> Left (CheckingFailed notes)
         Result notes (Just (_, resolved)) -> do
           resolved <- maybe (Left ResolutionChangedSource) Right (Sites.acceptResolvedTerm prepared resolved)
-          verified <- first VerificationFailed (Finish.finishWith coverage ppe (TC.ambientAbilities env) (TC.typeLookup env) resolved (Map.keysSet marked) ambient (toList (TC.infos notes)))
+          (pool, planNotes) <- case Context.normalizeDictionaryTypes (TL.typeAliases (TC.typeLookup env)) ambient (toList (TC.infos notes)) of
+            Context.Success _ value -> Right value
+            Context.TypeError errs _ -> Left (CheckingFailed (TC.Notes mempty (Seq.fromList (toList errs)) mempty))
+            Context.CompilerBug bug errs _ -> Left (CheckingFailed (TC.Notes (Seq.singleton bug) errs mempty))
+          verified <- first VerificationFailed (Finish.finishWith coverage ppe (TC.ambientAbilities env) (TC.typeLookup env) resolved (Map.keysSet marked) pool planNotes)
           let components = [Context.TopLevelComponent [(v, typ, False) | (v, _, typ) <- group] | group <- Finish.components verified]
               keep = \case
                 Context.TopLevelComponent {} -> False
