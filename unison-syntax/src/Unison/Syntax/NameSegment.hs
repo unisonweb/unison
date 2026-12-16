@@ -55,7 +55,9 @@ toEscapedText segment@(NameSegment text)
       if isSymboly segment
         then isReservedOperator || symbolNeedsEscaping
         else isKeyword
-    isKeyword = Set.member text keywords
+    -- Contextual words remain valid identifiers, but escaped output is safe
+    -- in both ordinary and implicit source modes.
+    isKeyword = Set.member text keywords || text `elem` ["give", "given", "class"]
     isReservedOperator = Set.member text reservedOperators
     symbolNeedsEscaping = not (Text.all symbolyIdChar text)
 
