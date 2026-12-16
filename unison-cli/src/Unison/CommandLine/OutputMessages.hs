@@ -737,6 +737,8 @@ notifyUser dir issueFn = \case
       "I couldn't recover the fields of class" <> P.syntaxToColor (prettyName name) <> ". Restore its field names before writing this source."
     SourceFilePrinter.MissingGivenAnnotation name ->
       "The rewrite removed the required type annotation on given" <> P.syntaxToColor (prettyName name) <> ". Preserve that annotation in the rewrite rule."
+    SourceFilePrinter.MissingTermAnnotation name ->
+      "I couldn't recover the checked type of" <> P.syntaxToColor (prettyHashQualified name) <> ". Reload its definition before writing source."
   OutputRewrittenFile dest backup vs -> displayOutputRewrittenFile dest backup vs
   DisplayRendered outputLoc pp ->
     displayRendered outputLoc pp
