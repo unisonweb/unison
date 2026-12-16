@@ -57,11 +57,11 @@ ping = 3
   definitions would no longer typecheck.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in update-main-e28d212e.u.
+  definitions to fix are in update-main-fca0c50d.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load update-main-e28d212e.u
+      scratch/update-main> load update-main-fca0c50d.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -76,7 +76,7 @@ ping = 3
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm update-main-e28d212e.u
+``` unison :added-by-ucm update-main-fca0c50d.u
 ping : Nat
 ping = 3
 

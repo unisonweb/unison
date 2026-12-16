@@ -73,13 +73,13 @@ scratch/bob> reflog
        history.
 
        Branch        Hash          Description
-  1.   scratch/bob   #pg9kvu5jpv   update
-  2.   scratch/bob   #ev86hvpuq8   Branch created from scratch/main
+  1.   scratch/bob   #v72vt51poo   update
+  2.   scratch/bob   #04g6ituq3u   Branch created from scratch/main
 
 scratch/bob> branch.diff 2 1
 
   Changes on
-  #pg9kvu5jpvn37dff6o0dbt2fbgf5031u6hv0chbmrodq1ivtit65t0hmeo77am20egu8eaabfgbuqht7p85rku9nu6bn47r7ld2mhe0:
+  #v72vt51poovcrb42tiguvt2ae93hhchgktgncm2936u19bir8e5ijvf692bqdt4f4captnknc0ng5duetopijart3p9lefnc67pbnh0:
 
   ~ bar : Nat
   ~ baz : Nat
