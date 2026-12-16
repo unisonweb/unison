@@ -25,6 +25,7 @@ import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.UnisonFile qualified as UF
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Relation qualified as Relation
+import Unison.Var qualified as Var
 
 test :: Test ()
 test =
@@ -74,5 +75,12 @@ test =
             roundtrip "run-watch" "run> do 42",
             roundtrip "ordinary-test-result-list-stays-ordinary" "results : [Test.Result]\nresults = []",
             roundtrip "given-test-result-list-stays-given" "given results : [Test.Result] = []",
-            roundtrip "nested-delay" "result = do do 42"
+            roundtrip "nested-delay" "result = do do 42",
+            scope "added-given-does-not-reselect-a-checked-dictionary" $ do
+              before <- parse "given dictionary : Nat = 42\nresult : Nat\nresult = summon" >>= check
+              printed <- render before
+              after <- parse (printed <> "\n\ngiven another : Nat = 13") >>= check
+              let reference file = (\(_, ref, _, _, _) -> ref) <$> Map.lookup (Var.named "result") (UF.hashTermsId file)
+              expect (isJust (reference before))
+              expectEqual (reference before) (reference after)
           ]
