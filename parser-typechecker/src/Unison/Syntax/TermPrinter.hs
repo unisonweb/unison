@@ -11,6 +11,8 @@ module Unison.Syntax.TermPrinter
     prettyBindingExplicit,
     prettyBindingExplicitWithoutTypeSignature,
     prettyGivenBindingExplicit,
+    prettySource,
+    prettyBindingSource,
     prettyDoc2,
     pretty0,
     runPretty,
@@ -45,6 +47,7 @@ import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Name (Name)
 import Unison.Name qualified as Name
+import Unison.Parser.Ann qualified as Ann
 import Unison.Pattern (Pattern)
 import Unison.Pattern qualified as Pattern
 import Unison.Prelude
@@ -1073,6 +1076,30 @@ prettyBinding ::
 prettyBinding =
   prettyBinding_ renderPrettyBinding
 
+-- | Preserve parser intent when rewriting source before typechecking. Unlike
+-- canonical core printing, this must not pin ordinary inferred applications.
+prettySource :: (Var v) => PrettyPrintEnv -> Term v Ann.Ann -> Pretty SyntaxText
+prettySource ppe tm = runPretty (avoidShadowing tm ppe) (pretty0 (emptyAc {precedence = Application}) (printSourceAnnotate ppe tm))
+
+prettyBindingSource :: (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Ann.Ann -> Term v Ann.Ann -> Pretty SyntaxText
+prettyBindingSource ppe name binder tm =
+  runPretty (avoidShadowing tm ppe) $ do
+    let printed = printSourceAnnotate ppe tm
+        marked = ABT.annotate ((annotation printed) {givenBinding = Ann.sourceRole binder == Just Ann.GivenBinder}) printed
+    renderPrettyBinding <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name marked
+
+printSourceAnnotate :: (Var v) => PrettyPrintEnv -> Term v Ann.Ann -> Term3 v PrintAnnotation
+printSourceAnnotate ppe = printAnnotateWith intent ppe . ABT.rebuildUp' markBindings . amap (False,)
+  where
+    intent (given, a) printed = printed {givenBinding = given, explicitDictionaries = Ann.sourceRole a == Just Ann.ExplicitDictionaries}
+    mark a tm = ABT.annotate (Ann.sourceRole (snd a) == Just Ann.GivenBinder, snd (annotation tm)) tm
+    markBindings tm = case tm of
+      LetRecNamedAnnotatedTop' top location bindings body ->
+        letRec top location [(binder, mark (fst binder) value) | (binder, value) <- bindings] body
+      ABT.Tm' (Let top value binder@(ABT.Abs'' v body)) ->
+        singleLet top (annotation tm) (annotation binder) (v, mark (annotation binder) value) body
+      _ -> tm
+
 -- | Canonical source for elaborated core. Preserve the qualified public type,
 -- print explicit dictionary lambdas, and pin every reference and local use.
 -- Use this when a binding or one of its dependencies has implicit arrows.
@@ -1201,6 +1228,10 @@ prettyBinding0' a@AmbientContext {imports = im, docContext = doc} v term =
         _ | explicitDictionaries (annotation binding) -> do
           body <- pretty0 a binding
           pure (PrettyBinding Nothing (PP.group (renderName v <> fmt S.BindingEquals " =") `PP.hang` body))
+        Ann' tm tp | givenBinding (annotation binding) -> do
+          signature <- TypePrinter.prettyRaw im (-1) tp
+          expression <- pretty0 a tm
+          pure (PrettyBinding Nothing (PP.group (fmt S.ControlKeyword "given " <> renderName v <> fmt S.TypeAscriptionColon " :" `PP.hang` signature <> fmt S.BindingEquals " =") `PP.hang` expression))
         Ann' tm tp -> do
           -- If the term is an annotated function,
           -- we want to print the type signature on the previous line.
@@ -1520,7 +1551,8 @@ data PrintAnnotation = PrintAnnotation
     -- used with that suffix, and how many times each occurs.
     usages :: Map Suffix (Map Prefix Int),
     explicitDictionaries :: Bool,
-    preserveAbilityAnnotations :: Bool
+    preserveAbilityAnnotations :: Bool,
+    givenBinding :: Bool
   }
   deriving (Show)
 
@@ -1529,13 +1561,14 @@ instance Semigroup PrintAnnotation where
     PrintAnnotation
       { usages = Map.unionWith f (usages a) (usages b),
         explicitDictionaries = explicitDictionaries a || explicitDictionaries b,
-        preserveAbilityAnnotations = preserveAbilityAnnotations a || preserveAbilityAnnotations b
+        preserveAbilityAnnotations = preserveAbilityAnnotations a || preserveAbilityAnnotations b,
+        givenBinding = False
       }
     where
       f a' b' = Map.unionWith (+) a' b'
 
 instance Monoid PrintAnnotation where
-  mempty = PrintAnnotation {usages = Map.empty, explicitDictionaries = False, preserveAbilityAnnotations = False}
+  mempty = PrintAnnotation {usages = Map.empty, explicitDictionaries = False, preserveAbilityAnnotations = False, givenBinding = False}
 
 suffixCounterTerm :: (HasCallStack, Var v) => PrettyPrintEnv -> Set Name -> Set Name -> Term2 v at ap v a -> PrintAnnotation
 suffixCounterTerm n usedTm usedTy = \case
@@ -1559,8 +1592,13 @@ suffixCounterType n used = \case
   _ -> mempty
 
 printAnnotate :: (HasCallStack, Var v, Ord v) => PrettyPrintEnv -> Term2 v at ap v a -> Term3 v PrintAnnotation
-printAnnotate n tm =
-  fmap snd (go annotated)
+printAnnotate = printAnnotateWith (const id)
+
+-- Apply semantic flags after collecting usages, so a child's intent cannot
+-- accidentally spread to its parents.
+printAnnotateWith :: (HasCallStack, Var v, Ord v) => (a -> PrintAnnotation -> PrintAnnotation) -> PrettyPrintEnv -> Term2 v at ap v a -> Term3 v PrintAnnotation
+printAnnotateWith decorate n tm =
+  fmap (uncurry decorate) (go annotated)
   where
     annotated = reannotateUp (suffixCounterTerm n usedTermNames usedTypeNames) tm
     -- See `countHQ` to see how these are used to make sure that
@@ -1634,7 +1672,8 @@ countHQ _ hq =
                 (p, s) <- Name.splits n
                 pure (Name.toText s, Map.singleton (map NameSegment.toEscapedText p) 1),
             explicitDictionaries = False,
-            preserveAbilityAnnotations = False
+            preserveAbilityAnnotations = False,
+            givenBinding = False
           }
       else mempty
 
