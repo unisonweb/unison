@@ -9,6 +9,8 @@ module Unison.Syntax.TermPrinter
     prettyBindingForDiff,
     prettyBindingWithoutTypeSignature,
     prettyBindingExplicit,
+    prettyExplicit,
+    prettyExplicitWithoutTypeSignature,
     prettyBindingExplicitWithoutTypeSignature,
     prettyGivenBindingExplicit,
     prettySource,
@@ -1122,20 +1124,37 @@ prettyBindingExplicitWithoutTypeSignature = prettyBindingExplicitWith False rend
 prettyBindingExplicitWith ::
   (Var v) => Bool -> (PrettyBinding -> Pretty SyntaxText) -> PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
 prettyBindingExplicitWith isGiven render ppe name body typ =
-  runPretty (avoidShadowing body ppe) $ do
-    let core = printableLocals . typeMap Type.toExplicitArrows $ case body of
-          Ann' inner _ -> inner
-          _ -> body
-        printed = ABT.rebuildUp' mark (ABT.amap (\a -> a {preserveAbilityAnnotations = True}) (printAnnotate ppe core))
-        explicit = ABT.annotate ((annotation printed) {explicitDictionaries = True}) printed
-        annotated = ann ((annotation explicit) {explicitDictionaries = False}) explicit (void typ)
-    if isGiven
-      then do
-        signature <- TypePrinter.prettyRaw Map.empty (-1) (void typ)
-        expression <- pretty0 (ac Basement Block Map.empty MaybeDoc) explicit
-        let binder = parenIfInfix name NonInfix (styleHashQualified'' (fmt (S.HashQualifier name)) name)
-        pure $ PP.group (fmt S.ControlKeyword "given " <> binder <> fmt S.TypeAscriptionColon " :" `PP.hang` signature <> fmt S.BindingEquals " =") `PP.hang` expression
-      else render <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
+  let explicit = explicitTerm ppe body
+      annotated = ann ((annotation explicit) {explicitDictionaries = False}) explicit (void typ)
+   in runPretty (avoidShadowing explicit ppe) $
+        if isGiven
+          then do
+            signature <- TypePrinter.prettyRaw Map.empty (-1) (void typ)
+            expression <- pretty0 (ac Basement Block Map.empty MaybeDoc) explicit
+            let binder = parenIfInfix name NonInfix (styleHashQualified'' (fmt (S.HashQualifier name)) name)
+            pure $ PP.group (fmt S.ControlKeyword "given " <> binder <> fmt S.TypeAscriptionColon " :" `PP.hang` signature <> fmt S.BindingEquals " =") `PP.hang` expression
+          else render <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
+
+-- | Canonical expressions for unnamed watches. Parentheses keep a type
+-- annotation inside the watch expression when the source is parsed again.
+prettyExplicit :: (Var v) => PrettyPrintEnv -> Term v a -> Type v a -> Pretty SyntaxText
+prettyExplicit ppe body typ =
+  let explicit = explicitTerm ppe body
+      annotated = ann ((annotation explicit) {explicitDictionaries = False}) explicit (void typ)
+   in runPretty (avoidShadowing explicit ppe) (pretty0 (emptyAc {precedence = Application}) annotated)
+
+prettyExplicitWithoutTypeSignature :: (Var v) => PrettyPrintEnv -> Term v a -> Pretty SyntaxText
+prettyExplicitWithoutTypeSignature ppe body =
+  let explicit = explicitTerm ppe body
+   in runPretty (avoidShadowing explicit ppe) (pretty0 (emptyAc {precedence = Application}) explicit)
+
+explicitTerm :: (Var v) => PrettyPrintEnv -> Term v a -> Term3 v PrintAnnotation
+explicitTerm ppe body =
+  let core = printableLocals . typeMap Type.toExplicitArrows $ case body of
+        Ann' inner _ -> inner
+        _ -> body
+      printed = ABT.rebuildUp' mark (ABT.amap (\a -> a {preserveAbilityAnnotations = True}) (printAnnotate ppe core))
+   in ABT.annotate ((annotation printed) {explicitDictionaries = True}) printed
   where
     mark term = case term of
       Var' _ -> tagged
@@ -1158,7 +1177,10 @@ printableLocals term = evalState (go Map.empty term) (Set.map Var.bakeId (ABT.fr
         let choose candidate
               | Set.member candidate used = choose (Var.bakeId (Var.freshIn used candidate))
               | otherwise = candidate
-            name = choose (Var.bakeId v)
+            name = choose $ case Var.typeOf v of
+              Var.Delay -> Var.named "_delay"
+              Var.User "()" -> Var.named "_delay"
+              _ -> Var.bakeId v
         State.put (Set.insert name used)
         ABT.abs' (annotation node) name <$> go (Map.insert v name names) body
       ABT.Cycle body -> ABT.cycle' (annotation node) <$> go names body
