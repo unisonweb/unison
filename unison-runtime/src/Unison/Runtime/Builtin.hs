@@ -1758,7 +1758,7 @@ declareForeigns = do
   declareForeign Untracked 3 Loop_zipExactWith
   declareForeign Untracked 1 Loop_flatten
   declareForeign Untracked 1 Loop_parents
-  declareForeign Untracked 1 Loop_var
+  declareForeign Untracked 1 Loop_capture
   declareForeign Untracked 2 Loop_readBoxed
   declareForeign Untracked 3 Loop_fold
 

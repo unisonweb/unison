@@ -175,7 +175,7 @@ cube a r c d =
   Loop.read a (Loop.zipWith (+) (Loop.broadcast (Loop.map (x -> x * d) row) ks) ks)
 
 Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a
-Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+Loop.under v l = Loop.flatMap (_ -> Loop.capture v) l
 
 Loop.across : Loop q (Nest One) a -> Loop p (Nest d) b -> Loop p (Nest d) a
 Loop.across v c = Loop.zipWith (x _ -> x) (Loop.under v (Loop.parents c)) c

@@ -103,7 +103,7 @@ Loop.rows l = Loop.toList (Loop.foldLeft [] (acc x -> acc :+ x) l)
 
 -- A copy of a root loop under every slot, as a new level.
 Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a
-Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+Loop.under v l = Loop.flatMap (_ -> Loop.capture v) l
 
 -- A root loop along every segment there is, as far as the shorter of the two.
 Loop.across : Loop q (Nest One) a -> Loop p (Nest d) b -> Loop p (Nest d) a

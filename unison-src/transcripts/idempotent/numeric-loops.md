@@ -4639,7 +4639,7 @@ bUnder = cases
   Both l r ->
     v = builtin.Loop.filter (x -> Nat.neq x 10) (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.scalar 3)))
     w = ref.Loop.filter (x -> Nat.neq x 10) (ref.Loop.map (x -> x * 10) (ref.Loop.expand (ref.Loop.scalar 3)))
-    Both (builtin.Loop.flatMap (_ -> builtin.Loop.var v) l) (ref.Loop.flatMap (_ -> ref.Loop.var w) r)
+    Both (builtin.Loop.flatMap (_ -> builtin.Loop.capture v) l) (ref.Loop.flatMap (_ -> ref.Loop.capture w) r)
 
 -- that root along every segment there is
 bAcross : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
@@ -5634,10 +5634,10 @@ capturedAndTuples n =
   one shown l = match try do builtin.Loop.runOptional l with
     Right (Some v) -> shown v
     _ -> "none"
-  [ nats (builtin.Loop.flatMap (x -> builtin.Loop.var flat) (count 3)),
-    nats (builtin.Loop.flatMap (x -> builtin.Loop.zipWith (a b -> a * 10 + b) (builtin.Loop.var flat) (builtin.Loop.spread x (builtin.Loop.var flat))) (count 3)),
-    nats (builtin.Loop.flatMap (x -> builtin.Loop.reduce 0 (+) (builtin.Loop.var deep)) (count 3)),
-    nats (builtin.Loop.scan 0 (a b -> a * 3 + b) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.var flat) (count 3)))),
+  [ nats (builtin.Loop.flatMap (x -> builtin.Loop.capture flat) (count 3)),
+    nats (builtin.Loop.flatMap (x -> builtin.Loop.zipWith (a b -> a * 10 + b) (builtin.Loop.capture flat) (builtin.Loop.spread x (builtin.Loop.capture flat))) (count 3)),
+    nats (builtin.Loop.flatMap (x -> builtin.Loop.reduce 0 (+) (builtin.Loop.capture deep)) (count 3)),
+    nats (builtin.Loop.scan 0 (a b -> a * 3 + b) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.capture flat) (count 3)))),
     nats (builtin.Loop.flatMap (x -> builtin.Loop.flatMap (y -> builtin.Loop.expand y) (builtin.Loop.map (v -> Nat.mod v 3) x)) (count n)),
     nats (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 3)),
     one pair (builtin.Loop.reduce (1, 0.5) comb pairs),

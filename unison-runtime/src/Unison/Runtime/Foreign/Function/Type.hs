@@ -634,7 +634,7 @@ data ForeignFunc
   | Loop_zipExactWith
   | Loop_flatten
   | Loop_parents
-  | Loop_var
+  | Loop_capture
   | Loop_internal_placeholder
   | Loop_internal_flatMap
   | Loop_readBoxed
@@ -1268,7 +1268,7 @@ foreignFuncBuiltinName = \case
   Loop_zipExactWith -> "Loop.zipExactWith"
   Loop_flatten -> "Loop.flatten"
   Loop_parents -> "Loop.parents"
-  Loop_var -> "Loop.var"
+  Loop_capture -> "Loop.capture"
   Loop_internal_placeholder -> "Loop.internal.placeholder"
   Loop_internal_flatMap -> "Loop.internal.flatMap"
   Loop_readBoxed -> "Loop.readBoxed"

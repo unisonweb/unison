@@ -971,7 +971,7 @@ builtinsSrc =
     -- value: nothing made from it can be run, by its marker)
     B "Loop.flatMap" . forall4 "p" "d" "a" "b" $ \p d a b ->
       (loopt vart onet a --> loopt vart (nestt onet) b) --> loopt p d a --> loopt p (nestt d) b,
-    B "Loop.var" . forall3 "p" "d" "a" $ \p d a ->
+    B "Loop.capture" . forall3 "p" "d" "a" $ \p d a ->
       loopt p d a --> loopt vart d a,
     B "Loop.flatten" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt (nestt d)) a --> loopt p (nestt d) a,

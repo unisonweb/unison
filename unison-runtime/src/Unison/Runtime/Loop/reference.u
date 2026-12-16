@@ -326,10 +326,10 @@ Loop.flatMap f l =
   Loop.Nest (Loop.mapSlots body l)
 
 -- A loop from outside a function given to flatMap, for use inside it: the same slots.
-Loop.var : Loop p d a -> Loop Var d a
-Loop.var = cases
+Loop.capture : Loop p d a -> Loop Var d a
+Loop.capture = cases
   Loop.One o -> Loop.One o
-  Loop.Nest n -> Loop.Nest (Loop.var n)
+  Loop.Nest n -> Loop.Nest (Loop.capture n)
 
 -- A slot for each segment of the deepest level: the parent space. A parent gap is a gap.
 Loop.parents : Loop p (Nest d) a -> Loop p d ()
@@ -587,7 +587,7 @@ Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 -- A copy of a root loop under every slot, as a new level.
 Loop.under : Loop q (Nest One) a -> Loop p d b -> Loop p (Nest d) a
-Loop.under v l = Loop.flatMap (_ -> Loop.var v) l
+Loop.under v l = Loop.flatMap (_ -> Loop.capture v) l
 
 -- A root loop along every segment there is, as far as the shorter of the two.
 Loop.across : Loop q (Nest One) a -> Loop p (Nest d) b -> Loop p (Nest d) a

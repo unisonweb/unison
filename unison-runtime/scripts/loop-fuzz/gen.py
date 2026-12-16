@@ -21,7 +21,7 @@ counter = [0]
 class Ctx:
     def __init__(self, scalars, outer):
         self.scalars = scalars  # [(expr, type)]: the arguments of enclosing flatMap functions
-        self.outer = outer  # [(name, depth, type)]: bound loops that need Loop.var here
+        self.outer = outer  # [(name, depth, type)]: bound loops that need Loop.capture here
         self.pool = []  # [(name, depth, type)]: bound loops usable as they are
         self.lets = []
 
@@ -140,7 +140,7 @@ def gen(ctx, d, t, fuel):
             add(4, lambda nm=nm: nm)
     for (nm, dd, tt) in ctx.outer:
         if dd == d and tt == t:
-            add(2, lambda nm=nm: f"Loop.var {nm}")
+            add(2, lambda nm=nm: f"Loop.capture {nm}")
     if d == 0:
         for (e, tt) in ctx.scalars:
             if tt == t:

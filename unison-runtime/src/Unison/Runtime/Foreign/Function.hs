@@ -1421,9 +1421,9 @@ foreignCallHelper = \case
     [n] -> loopNode . G.Parents =<< dv n
     vs -> loopArity "parents" vs
   -- (the marker is only in the type: the same node)
-  Loop_var -> mkForeignVals \case
+  Loop_capture -> mkForeignVals \case
     [n] -> pure (Right n)
-    vs -> loopArity "var" vs
+    vs -> loopArity "capture" vs
   -- Loop.flatMap f l (its code is in Unison.Runtime.Builtin.Numeric): a
   -- node that stands for a slot's value, which f is applied to once, and
   -- then the node of the loop f gave under each slot of l
