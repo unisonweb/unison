@@ -4319,7 +4319,7 @@ back down over either. Some lambdas call a function (the generic path), some cap
 Every node's slots, gaps included, are compared, and the last root and child nodes' results:
 a write, a scatter, a collect, and a run of several results together. Zips, merges and
 broadcasts combine any two nodes of a depth, so their spaces often differ, and each of
-`zipWith`, `alignWith` and `zipExactWith` is built.
+`zipWith`, `alignWith` and `zipExactWith` is built, and `append` of any two.
 
 ``` unison :hide
 -- a node, both ways
@@ -4350,6 +4350,10 @@ bAlign f g h a b = match (a, b) with
 bExact : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bExact f a b = match (a, b) with
   (Both l r, Both m s) -> Both (builtin.Loop.zipExactWith f l m) (ref.Loop.zipExactWith f r s)
+
+bAppend : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e) -> Both (builtin.Loop.Nest d) (ref.Nest e)
+bAppend a b = match (a, b) with
+  (Both l r, Both m s) -> Both (builtin.Loop.append l m) (ref.Loop.append r s)
 
 -- the branches of a filter, each mapped on its own, merged back
 bBranches : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
@@ -4481,7 +4485,7 @@ againstRef seed = (try do Scope.run do
       pick xs s = List.at! (below s (List.size xs)) xs
       root s = pick rs s
       kid s = pick cs s
-      next = match below s1 37 with
+      next = match below s1 39 with
         0 -> (ss, rs :+ bMap (pick maps s2) (root s3), cs)
         1 -> (ss, rs :+ bFilter (pick refFilters s2) (root s3), cs)
         2 -> (ss, rs :+ bZip (pick zips s2) (root s3) (root (rnd s3)), cs)
@@ -4520,6 +4524,8 @@ againstRef seed = (try do Scope.run do
         34 -> (ss, rs, cs :+ bExact (pick zips s2) (kid s3) (kid (rnd s3)))
         35 -> (ss :+ bFoldScan (root s3), rs, cs)
         36 -> (ss, rs :+ bFoldScan (kid s3), cs)
+        37 -> (ss, rs :+ bAppend (root s3) (root (rnd s3)), cs)
+        38 -> (ss, rs, cs :+ bAppend (kid s3) (kid (rnd s3)))
         _ | Nat.gt (List.size ss) 0 -> (ss, rs, cs :+ bSpread (pick ss s2) (kid s3))
         _ -> (ss, rs :+ bSum (kid s3), cs)
       match next with (ss', rs', cs') -> grow s3 (steps Nat.- 1) ss' rs' cs'
@@ -6294,5 +6300,78 @@ rowsOfCombined n k =
            , " 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001 2 10000 1000 12001 3000 10001 1002 10000 1000 12001 0 10001 1002 12000 3000 10001 1000 10001 1002 12000 0 10001 1000 12001 3002 10000 1000 10001 1000 12001"
            , " 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101 0 101"
            , " 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 100 10 120 30 100 10 100 10 120 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1"
+           ]
+```
+
+## Appends, and rows with no last slot lined up
+
+`append` of loops with no last slot, against the reference: the first ended by a cut and then
+the second, the second with no last slot, and a first that never ends (the second is never
+reached) with a cut after the append. Then rows with no last slot (a flatMap's rows, each
+ended by a cut) under parents of different shapes, combined each way: the rows line up as the
+reference's segments do.
+
+``` unison
+use Nat + *
+
+-- a root from a list, both ways
+bList : [Nat] -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
+bList xs =
+  n = List.size xs
+  Both (builtin.Loop.read (natsI xs) (builtin.Loop.expand (builtin.Loop.scalar n))) (ref.Loop.read (ImmutableArray.fromList xs) (ref.Loop.expand (ref.Loop.scalar n)))
+
+bNatsCut : Nat -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
+bNatsCut k = Both (builtin.Loop.takeThrough (x -> x Universal.>= k) builtin.Loop.nats) (ref.Loop.takeThrough (x -> x Universal.>= k) ref.Loop.nats)
+
+bNats : Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
+bNats = Both builtin.Loop.nats ref.Loop.nats
+
+-- under each slot holding v, the row 0 to v: a row with no last slot that a cut ends
+bRowsUpTo : Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One) -> Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) (ref.Nest (ref.Nest ref.One))
+bRowsUpTo = cases
+  Both l r ->
+    Both
+      (builtin.Loop.flatMap (v -> builtin.Loop.map at2 (builtin.Loop.takeThrough (p -> at2 p Universal.>= at1 p) (builtin.Loop.zipWith (a b -> (a, b)) (builtin.Loop.spread v builtin.Loop.nats) builtin.Loop.nats))) l)
+      (ref.Loop.flatMap (v -> ref.Loop.map at2 (ref.Loop.takeThrough (p -> at2 p Universal.>= at1 p) (ref.Loop.zipWith (a b -> (a, b)) (ref.Loop.spread v ref.Loop.nats) ref.Loop.nats))) r)
+
+> [ sameSlots (bAppend (bNatsCut 2) (bList [10, 11])),
+    sameSlots (bAppend (bList [10, 11]) (bNatsCut 2)),
+    sameSlots (bThrough (x -> x Universal.>= 3) (bAppend bNats (bList [7, 8, 9]))),
+    sameSlots (bThrough (x -> x Universal.== 1) (bAppend (bList [5, 6]) bNats)),
+    sameSlots (bAppend (bList [1, 2]) (bList [])),
+    sameSlots (bAppend (bList []) (bList [])),
+    sameSlots (bAppend (bRowsUpTo (bList [1, 0, 2])) (bRowsUpTo (bList [2, 1]))),
+    sameSlots (bZip (+) (bRowsUpTo (bList [1, 2])) (bRowsUpTo (bList [1, 2, 3]))),
+    sameSlots (bAlign (x -> x) (y -> y * 10) (+) (bRowsUpTo (bList [1, 2])) (bRowsUpTo (bList [1, 2, 3]))),
+    sameSlots (bExact (+) (bRowsUpTo (bList [1, 2, 4])) (bRowsUpTo (bList [1, 3]))) ]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + bList     : [Nat]
+                -> Both (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bNats     : Both (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bNatsCut  : Nat
+                -> Both (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bRowsUpTo : Both (Loop.Nest Loop.One) (ref.Nest ref.One)
+                -> Both
+                  (Loop.Nest (Loop.Nest Loop.One))
+                  (ref.Nest (ref.Nest ref.One))
+
+  Run `update` to apply these changes to your codebase.
+
+    23 | > [ sameSlots (bAppend (bNatsCut 2) (bList [10, 11])),
+           ⧩
+           [ true
+           , true
+           , true
+           , true
+           , true
+           , true
+           , true
+           , true
+           , true
+           , true
            ]
 ```

@@ -327,6 +327,7 @@ surveyIn pcap kcap scalarOf sinks = do
         CollectBoxed _ -> plain 19
         Flatten _ -> plain 25
         Parents _ -> plain 26
+        Concat _ _ -> plain 32
         Placeholder -> plain 27
         FlatMap {} -> plain 28
         Under {} -> plain 29

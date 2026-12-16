@@ -860,6 +860,8 @@ stage tyOf imports loadTagOf items kind totals
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
           -- (a store stage's numbers are in its code: see 'baked')
           ++ ["@" ++ sym ++ "_k = private unnamed_addr constant [" ++ show (length consts) ++ " x i64] [" ++ intercalate ", " ["i64 " ++ lit w | w <- consts] ++ "]" | baked]
+          -- (what a run reads where its piece is out of bounds: nothing uses it)
+          ++ ["@" ++ sym ++ "_z = private unnamed_addr constant [8 x i64] zeroinitializer"]
           ++ ["define i64 @" ++ sym ++ "(i64 %T, ptr %ins, ptr %strides, ptr %outs, ptr noalias readonly %k, ptr %st, ptr %seg, ptr %arrs) {", "entry:"]
           ++ reverse allocas
           ++ reverse body
@@ -1126,9 +1128,12 @@ stage tyOf imports loadTagOf items kind totals
           pure (j, place)
         let segS = Map.fromList [(v, w) | (v, (w, _)) <- segc]
             segV = Map.fromList [(v, w) | (v, (_, w)) <- segc]
-        -- where each run starts for this piece (the enclosing block has
-        -- checked that the segment's whole run is in bounds: if this
-        -- piece's isn't, the run is abandoned)
+        -- where each run starts for this piece, and its step: 1. (The
+        -- enclosing block has checked that the segment's whole run is in
+        -- bounds wherever the run's slots are read for anything, so a piece
+        -- that isn't is one whose reads nothing uses: a side of an alignWith
+        -- that has ended. It reads zeros, as the interpreter's run does: the
+        -- module's block of them, with a step of 0.)
         runp <- fmap Map.fromList . forM [(j, a, b) | (j, ILet _ (LoadRun a b) _) <- zip [0 :: Int ..] items] $ \(j, a, b) -> do
           let ai = arrIx a
           at0 <- def ("add i64 " ++ atomN False (Map.union segS runS) b ++ ", " ++ from)
@@ -1136,9 +1141,10 @@ stage tyOf imports loadTagOf items kind totals
           room <- def ("sub i64 %asz" ++ ai ++ ", " ++ at0)
           c2 <- def ("icmp ugt i64 " ++ n ++ ", " ++ room)
           bad <- def ("or i1 " ++ c1 ++ ", " ++ c2)
-          failIf bad
-          q <- elemAt a ("%ab" ++ ai) at0
-          pure (j, q)
+          q0 <- elemAt a ("%ab" ++ ai) at0
+          q <- def ("select i1 " ++ bad ++ ", ptr @" ++ sym ++ "_z, ptr " ++ q0)
+          step <- def ("select i1 " ++ bad ++ ", i64 0, i64 1")
+          pure (j, (q, step))
         -- and each run by steps: where it starts for this piece, and its
         -- step (the piece's elements in bounds, or the run is abandoned)
         stepp <- fmap Map.fromList . forM [(j, a, b, sa) | (j, ILet _ (LoadStep a b sa) _) <- zip [0 :: Int ..] items] $ \(j, a, b, sa) -> do
@@ -1193,7 +1199,9 @@ stage tyOf imports loadTagOf items kind totals
                     else pure i0
                 pure (Map.insert v r env)
               ILet _ (LoadRun a _) v -> do
-                q <- elemAt a (Map.findWithDefault "poison" j runp) rel
+                let (base, step) = Map.findWithDefault ("poison", "1") j runp
+                at <- def ("mul i64 " ++ rel ++ ", " ++ step)
+                q <- elemAt a base at
                 r <- if vec then loadElems a q else loadElem a q
                 pure (Map.insert v r env)
               ILet _ (LoadStep a _ _) v -> do

@@ -102,6 +102,7 @@ under p l b
       ZipWith f x y -> pair done (ZipWith f) x y
       ZipExact f x y -> pair done (ZipExact f) x y
       AlignWith f g h x y -> pair done (AlignWith f g h) x y
+      Concat x y -> pair done Concat x y
       Scatter f a i x -> pair done (Scatter f a) i x
       -- a parent's value on its segment's slots
       Broadcast q c -> case (reads q, reads c) of

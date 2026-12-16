@@ -88,6 +88,10 @@ data Op v
     Flatten (Node v)
   | -- | a slot for each segment of the deepest level, holding unit
     Parents (Node v)
+  | -- | the first's segments of the deepest level, then the second's, under
+    -- each parent slot: the levels above line up as 'AlignWith''s do (the
+    -- longer of two segments), and a parent slot is a gap where both are
+    Concat (Node v) (Node v)
   | -- | what the function given to @Loop.flatMap@ is applied to: a scalar
     -- that stands for each slot's value of the loop of its 'FlatMap'
     Placeholder
@@ -132,6 +136,7 @@ children = \case
   CollectBoxed n -> [n]
   Flatten n -> [n]
   Parents n -> [n]
+  Concat a b -> [a, b]
   Placeholder -> []
   FlatMap _ b l -> [l, b]
   Under c l -> [c, l]
@@ -169,6 +174,7 @@ withChildren op cs = case (op, cs) of
   (CollectBoxed _, [n]) -> CollectBoxed n
   (Flatten _, [n]) -> Flatten n
   (Parents _, [n]) -> Parents n
+  (Concat _ _, [a, b]) -> Concat a b
   (FlatMap p _ _, [l, b]) -> FlatMap p b l
   (Under _ _, [c, l]) -> Under c l
   _ -> error "Loop.Graph.withChildren: not the operation's number of nodes"
@@ -239,6 +245,7 @@ opName = \case
   CollectBoxed _ -> "Loop.collectBoxed"
   Flatten _ -> "Loop.flatten"
   Parents _ -> "Loop.parents"
+  Concat _ _ -> "Loop.append"
   Placeholder -> "Loop.flatMap's argument"
   FlatMap {} -> "Loop.flatMap"
   Under {} -> "Loop.flatMap's loop"

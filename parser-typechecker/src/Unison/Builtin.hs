@@ -977,6 +977,8 @@ builtinsSrc =
       loopt p (nestt (nestt d)) a --> loopt p (nestt d) a,
     B "Loop.parents" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) a --> loopt p d unit,
+    B "Loop.append" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
     B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
       loopt p d a --> loopt p onet (iarrayt a),
     -- (what runs a loop takes the marker (): not Loop.Var's)

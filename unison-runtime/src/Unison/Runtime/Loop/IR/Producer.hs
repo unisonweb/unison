@@ -347,7 +347,13 @@ data Producer = Producer
     -- 0), through what keeps every slot where it is (a map, a filter, a
     -- running value). Two producers of one origin are slot for slot the
     -- same, rows and all.
-    pOrigin :: Maybe [Int]
+    pOrigin :: Maybe [Int],
+    -- | that its stepped form is the better one, where a loop can be
+    -- stepped (two root loops combined): its whole form reads under a check
+    -- at every slot what its runs read with none (an alignWith of two loops
+    -- of different lengths, as a run where both have slots and then one
+    -- where only the longer does)
+    pStepFirst :: Bool
   }
 
 -- | Rows joined, as a loop nest: the rows' producer (whose slots hold the
@@ -372,7 +378,7 @@ loopsOf p = case (pWhole p, pNest p) of
 
 -- | The stepped form of a row of a loop nest, which only the nest runs.
 noStep :: B -> [Atom V] -> IO Run
-noStep _ _ = bug "a row of a loop nest, stepped"
+noStep _ _ = refuse
 
 -- | Each row of a nest made something else, given how many loops the rows'
 -- slots are under: what is pushed into the rows, one level further from
@@ -385,8 +391,8 @@ pushRows r g n = n {nRows = pmap (\_ o -> (\q -> o {oElem = EProd (g (r + nRowsL
 -- that is carried over.
 smapAt :: Int -> (Int -> B -> Opt -> IO Opt) -> Producer -> Producer
 smapAt r f p = case (pWhole p, pNest p) of
-  (Just w, _) -> p {pWhole = Just w {wBody = \g rb i -> wBody w g rb i >>= f r rb, wPure = False}, pNest = Nothing, pNext = noStep}
-  (_, Just n) -> p {pNest = Just (pushRows r (\r' q -> smapAt r' f q) n), pWhole = Nothing, pNext = noStep}
+  (Just w, _) -> p {pWhole = Just w {wBody = \g rb i -> wBody w g rb i >>= f r rb, wPure = False}, pNest = Nothing, pNext = noStep, pStepFirst = False}
+  (_, Just n) -> p {pNest = Just (pushRows r (\r' q -> smapAt r' f q) n), pWhole = Nothing, pNext = noStep, pStepFirst = False}
   _ -> error "Loop.IR.Producer: a function of the slots of a producer that is stepped"
 
 nat :: VShape
@@ -397,7 +403,7 @@ natOpt gate i = Opt gate (EVal (Val' [i] nat))
 
 -- | The numbers below a length.
 rangeP :: Env -> Maybe [Int] -> Atom V -> Producer
-rangeP env origin n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i)) True)) Nothing origin
+rangeP env origin n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i)) True)) Nothing origin False
   where
     next b st = case st of
       [pos] -> do
@@ -468,7 +474,26 @@ probe env p = do
 -- | Two producers, slot by slot: as far as the shorter, or the longer.
 -- The function is given each side's slot, a gap where that side has none.
 zipP :: Env -> B -> How -> (B -> Opt -> Opt -> IO Opt) -> Producer -> Producer -> IO Producer
-zipP env b how f pa pb = do
+zipP env b how f pa0 pb0 = do
+  -- (the second program's alignWith of two loops of different lengths,
+  -- each a function of its slot's number: stepped as one run where both
+  -- have slots, read with no check at each slot, then one where only the
+  -- longer does, and the other isn't read. Its whole form, with each side
+  -- checked at every slot, is for where it can't be stepped)
+  let split = case (pWhole pa0, pWhole pb0) of
+        (Just wa, Just wb) ->
+          how == Longer
+            && eAligned env
+            && wPure wa
+            && wPure wb
+            && wLen wa /= wLen wb
+            && wLen wa /= Lit endless
+            && wLen wb /= Lit endless
+        _ -> False
+      stepping p = case pWhole p of
+        Just w | wPure w -> p {pInit = [(TWord, Lit 0)], pNext = positional env w}
+        _ -> p
+      (pa, pb) = if split then (stepping pa0, stepping pb0) else (pa0, pb0)
   whole <- case (pWhole pa, pWhole pb) of
     (Just wa, Just wb) -> do
       len <- case how of
@@ -567,6 +592,7 @@ zipP env b how f pa pb = do
                                   if nestFirst then f rb2 oq ow else f rb2 ow oq,
                                 pNest = Nothing,
                                 pNext = noStep,
+                                pStepFirst = False,
                                 pOrigin = Nothing
                               }
                       )
@@ -605,11 +631,73 @@ zipP env b how f pa pb = do
     Producer
       { pSized = if how == Longer then pSized pa && pSized pb else pSized pa || pSized pb,
         pEnds = if how == Longer then pEnds pa && pEnds pb else pEnds pa || pEnds pb,
-        pInit = maybe (pInit pa ++ pInit pb) (const [(TWord, Lit 0)]) positionalW,
-        pNext = maybe next (positional env) positionalW,
+        pInit = if split then pInit pa ++ pInit pb else maybe (pInit pa ++ pInit pb) (const [(TWord, Lit 0)]) positionalW,
+        pNext = if split then next else maybe next (positional env) positionalW,
         pWhole = whole,
         pNest = nest,
-        pOrigin = if sameOrigin then pOrigin pa else Nothing
+        pOrigin = if sameOrigin then pOrigin pa else Nothing,
+        pStepFirst = split
+      }
+
+-- | Two producers' slots end to end, stepped: the first's runs while it
+-- has them, then the second's. Each run's slots are worked out for both,
+-- each where its side is the one stepped, and the one stepped is chosen:
+-- the other's are gaps (a side whose runs are over reads nothing that is
+-- used; past its end, a run reads zeros). A producer that is one run and a
+-- function of its slots' numbers is stepped from its start.
+concatP :: Env -> Producer -> Producer -> IO Producer
+concatP env pa0 pb0 = do
+  let stepping p = case pWhole p of
+        Just w | wPure w -> p {pInit = [(TWord, Lit 0)], pNext = positional env w}
+        _ -> p
+      pa = stepping pa0
+      pb = stepping pb0
+      na = length (pInit pa)
+      next sb st = do
+        let (stA, stB) = splitAt na st
+        a <- pNext pa sb stA
+        c <- pNext pb sb stB
+        let first = sAlive a
+        second <- notB env sb first
+        alive <- orB env sb first (sAlive c)
+        len <- sel env sb TWord first (sLen a) (sLen c)
+        open <- sel env sb TBool first (sOpen a) (sOpen c)
+        pure
+          Run
+            { sAlive = alive,
+              sLen = len,
+              sBody = \m gate rb i -> do
+                ga <- andB env sb gate first
+                gc <- andB env sb gate second
+                oa <- sBody a m ga rb i
+                oc <- sBody c m gc rb i
+                va <- valOf oa
+                vc <- valOf oc
+                unless (eraseV (vShape va) == eraseV (vShape vc)) refuse
+                sh <- maybe refuse pure (joinV (vShape va) (vShape vc))
+                ws <- forM (zip (vWords va) (vWords vc)) \(x, y) -> sel env rb TWord first x y
+                p <- sel env rb TBool first (oPresent oa) (oPresent oc)
+                pure (Opt p (EVal (Val' ws sh))),
+              sAfter = \ran -> do
+                xa <- sAfter a ran
+                xc <- sAfter c ran
+                -- (only the side stepped goes on)
+                xa' <- forM (zip3 (pInit pa) xa stA) \((t, _), new, old) -> sel env sb t first new old
+                xc' <- forM (zip3 (pInit pb) xc stB) \((t, _), new, old) -> sel env sb t first old new
+                pure (xa' ++ xc'),
+              sStops = sStops a || sStops c,
+              sOpen = open
+            }
+  pure
+    Producer
+      { pSized = pSized pa && pSized pb,
+        pEnds = pEnds pa && pEnds pb,
+        pInit = pInit pa ++ pInit pb,
+        pNext = next,
+        pWhole = Nothing,
+        pNest = Nothing,
+        pOrigin = Nothing,
+        pStepFirst = False
       }
 
 -- | A row of a nest, made something else given where it starts among the
@@ -699,7 +787,8 @@ joinP env p = do
           if nestable p && nestable q0
             then Just (Nest p (loopsOf p) (isJust (pWhole q0)) (pSized q0) (loopsOf p + loopsOf q0))
             else Nothing,
-        pOrigin = (\ro eo -> ro ++ [-2] ++ eo) <$> pOrigin p <*> pOrigin q0
+        pOrigin = (\ro eo -> ro ++ [-2] ++ eo) <$> pOrigin p <*> pOrigin q0,
+        pStepFirst = False
       }
 
 -- | Whether a producer is one run or a nest.
@@ -717,6 +806,7 @@ cutP env passes p
           pEnds = True,
           -- (the slots after the cut are gaps, where they were)
           pOrigin = pOrigin p,
+          pStepFirst = False,
           pInit = pInit p ++ [(TBool, LitB False)],
           -- (of rows joined, run as a nest: a count of the passes so far,
           -- carried from row to row, is the slot's own pass only up to the
@@ -778,6 +868,7 @@ cutP env passes p
         { pSized = False,
           pEnds = True,
           pOrigin = Nothing,
+          pStepFirst = False,
           pInit = pInit p ++ [(TBool, LitB False)],
           pWhole = Nothing,
           pNest = Nothing,
@@ -834,6 +925,7 @@ indexP env p =
     { pSized = pSized p,
       pEnds = pEnds p,
       pOrigin = pOrigin p,
+      pStepFirst = False,
       pInit = pInit p ++ [(TWord, Lit 0)],
       pWhole = (\w -> w {wBody = \gate rb i -> (\_ -> natOpt gate i) <$> wBody w gate rb i}) <$> pWhole p,
       -- (of rows joined: each row's numbers from its place among them)
@@ -846,7 +938,7 @@ indexP env p =
                       smapAt
                         0
                         ( \r rb o -> offsetRow env r rb o \off _ q w ->
-                            pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep}
+                            pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep, pStepFirst = False}
                         )
                         (nRows n)
                   }
@@ -887,6 +979,7 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
     { pSized = pSized p,
       pEnds = pEnds p,
       pOrigin = pOrigin p,
+      pStepFirst = False,
       -- (ordered: the order's state, for a slot alone, and whether a run
       -- of it has been: the order carried from run to run starts again
       -- where none has, which a producer of rows starts each row with)
@@ -1272,6 +1365,24 @@ zipUnder env how k f = \b oa ob -> case (oElem oa, oElem ob) of
     Opt present . EProd <$> zipP env b (if how == Exact then Shorter else how) (zipUnder env how (k - 1) f) pa' pb'
   _ -> bug "two levels of values above the deepest"
 
+-- | Two loops' slots so many levels down, the deepest level's segments
+-- end to end (the first's, then the second's) and the levels above lined
+-- up as an alignWith's are: the reference's @Loop.append@. A parent slot
+-- is a gap where both are.
+appendUnder :: Env -> Int -> B -> Opt -> Opt -> IO Opt
+appendUnder env k b oa ob = case (oElem oa, oElem ob) of
+  (EProd pa, EProd pb) -> do
+    pa' <- gateP env b (oPresent oa) pa
+    pb' <- gateP env b (oPresent ob) pb
+    present <- orB env b (oPresent oa) (oPresent ob)
+    -- (of a segment with no last slot: not yet, on either path)
+    when (k == 1 && not (pSized pa && pSized pb)) refuse
+    Opt present . EProd
+      <$> if k == 1
+        then concatP env pa' pb'
+        else zipP env b Longer (appendUnder env (k - 1)) pa' pb'
+  _ -> bug "two levels of values above the deepest"
+
 -- | How many slots a producer has (gaps too), under a slot that may be a
 -- gap: one run's length, else counted by a loop of its own.
 lengthOf :: Env -> B -> Atom V -> Producer -> IO (Atom V)
@@ -1417,7 +1528,14 @@ loopOf env nd = case eScalar env nd of
       (dx, tx) <- loopOf env x
       (dy, ty) <- loopOf env y
       when (dx /= dy) (bug "two loops of different depths combined")
-      pure (dx, \b -> do ox <- tx b; oy <- ty b; zipUnder env how dx f b ox oy)
+      -- (two root loops: where their producer's stepped form is the better
+      -- one, it is the only one. A root's producer stepped is like any
+      -- other a takeThrough makes; one level down, where rows are taken as
+      -- one run each, the whole form stays)
+      let stepped o = case oElem o of
+            EProd p | dx == 1, pStepFirst p -> o {oElem = EProd p {pWhole = Nothing, pNest = Nothing, pStepFirst = False}}
+            _ -> o
+      pure (dx, \b -> do ox <- tx b; oy <- ty b; stepped <$> zipUnder env how dx f b ox oy)
     -- a segment's total, in its parent's slot
     total same mk z f x = do
       (d, top) <- loopOf env x
@@ -1566,6 +1684,11 @@ loopOf env nd = case eScalar env nd of
         vy <- valOf oy
         (r, _) <- planned env nd 0 f b [vx, vy]
         (\p -> Opt p (EVal r)) <$> andB env b (oPresent ox) (oPresent oy)
+      Concat x y -> do
+        (dx, tx) <- loopOf env x
+        (dy, ty) <- loopOf env y
+        when (dx /= dy || dx < 1) (bug "Loop.append of loops of different depths, or of a scalar")
+        pure (dx, \b -> do ox <- tx b; oy <- ty b; appendUnder env dx b ox oy)
       AlignWith fl fr fb x y -> zipped Longer x y \b ox oy -> do
         vx <- valOf ox
         vy <- valOf oy

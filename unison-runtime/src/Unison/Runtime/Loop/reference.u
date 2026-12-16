@@ -373,6 +373,24 @@ Seg.join rows =
 Loop.flatten : Loop p (Nest (Nest d)) a -> Loop p (Nest d) a
 Loop.flatten l = Loop.Nest (Loop.mapSlots (Optional.map Seg.join) (Loop.parent (Loop.parent l)))
 
+-- Two segments end to end: the first's slots, then the second's. It is the join of the two
+-- as rows, so a first with no last slot that a cut ends is followed by the second from
+-- there, and one that nothing ends never reaches it.
+Seg.append : Seg a -> Seg a -> Seg a
+Seg.append s t = Seg.join (Seg.sized 2 (i -> if Nat.eq i 0 then Some s else Some t))
+
+-- Under each parent slot, the first's segment of the deepest level, then the second's. The
+-- levels above line up as alignWith's do: a parent gap only where both have one, and under
+-- one side's parent gap, the other side's segment alone.
+Loop.append : Loop p (Nest d) a -> Loop p (Nest d) a -> Loop p (Nest d) a
+Loop.append a b =
+  segs s t = match (s, t) with
+    (Some s, Some t) -> Some (Seg.append s t)
+    (Some s, None)   -> Some s
+    (None, Some t)   -> Some t
+    (None, None)     -> None
+  Loop.Nest (Loop.alignSlots segs (Loop.parent a) (Loop.parent b))
+
 -- Each segment combined into the parent's slot: in reduce's order with z in the gaps,
 -- z for an empty segment, a gap for a parent gap.
 Loop.reduce : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
@@ -938,6 +956,13 @@ test.runOptional =
 test.valueOptional =
   mismatched = Loop.reduce 0 (Nat.+) (Loop.zipExactWith (Nat.+) (Loop.range 3) (Loop.range 4))
   Loop.Sink.run (Loop.Sink.map2 Tuple.pair (Loop.Sink.valueOptional mismatched) (Loop.Sink.value (Loop.reduce 0 (Nat.+) (Loop.range 4))))
+-- roots end to end; rows end to end, row by row, where one side has more rows; gaps kept;
+-- a first with no last slot, ended by a cut, then the second
+test.appendRoots = toSlots (Loop.append (Loop.range 2) (Loop.map (y -> y Nat.* 10) (Loop.range 3)))
+test.appendRows =
+  toSlots (Loop.append (Loop.expand (fromList [2, 0, 1])) (Loop.map (y -> y Nat.* 10) (Loop.expand (fromList [1, 2]))))
+test.appendGaps = toSlots (Loop.append (Loop.filter (x -> Nat.neq x 1) (Loop.range 3)) (Loop.range 2))
+test.appendCut = toSlots (Loop.append (Loop.takeThrough (x -> Nat.gteq x 2) Loop.nats) (Loop.range 2))
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -1054,6 +1079,14 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- (None, Some 6)
 > test.valueOptional
   -- (None, 6)
+> test.appendRoots
+  -- [Some 0, Some 1, Some 0, Some 10, Some 20]
+> test.appendRows
+  -- [Some 0, Some 1, Some 0, Some 0, Some 10, Some 0]
+> test.appendGaps
+  -- [Some 0, None, Some 2, Some 0, Some 1]
+> test.appendCut
+  -- [Some 0, Some 1, Some 2, Some 0, Some 1]
 > test.reduceOrder
   -- true
 > test.scanOrder

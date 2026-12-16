@@ -348,6 +348,8 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       Under {} -> False
       Flatten _ -> False
       Parents _ -> False
+      -- (worked out whole, with its open segments, as flatten is)
+      Concat {} -> False
       Broadcast _ c -> has m c
       Spread _ t -> has m t
       -- (of one with no last slot and one with a length: a parent gap,
@@ -414,6 +416,7 @@ endlessly run nd = case nodeOp nd of
               ZipWith _ a b -> rootGap a || rootGap b
               ZipExact _ a b -> rootGap a || rootGap b
               AlignWith _ _ _ a b -> rootGap a && rootGap b
+              Concat a b -> rootGap a && rootGap b
               Broadcast _ c -> rootGap c
               Spread _ t -> rootGap t
               op -> any rootGap (children op)
@@ -1122,6 +1125,38 @@ evalOp run nd = case nodeOp nd of
     case reverse (shape s) of
       rows : above -> pure (Slots (reverse above) (V.map (unitVal <$) rows))
       [] -> failWith "Loop.parents: of a scalar"
+  -- under each parent slot, the first's segment then the second's, the
+  -- levels above lined up as an alignWith's are. A first that is open (it
+  -- goes on past the slots worked out) is all there is so far: the second
+  -- isn't reached, and the result is open. One that a cut ended is as long
+  -- as its slots, and the second follows.
+  Concat a b -> do
+    s <- eval run a
+    t <- eval run b
+    d <- pure (depth s)
+    oa <- levelsOpen d <$> openOf run a
+    ob <- levelsOpen d <$> openOf run b
+    ea <- levelsOpen d <$> endOf run a
+    eb <- levelsOpen d <$> endOf run b
+    let (above, parents, aboveO, aboveE) = lineUpLevels Longer (init oa, init ea) (init ob, init eb) (init (shape s)) (init (shape t))
+        segS = V.fromList (segments s)
+        segT = V.fromList (segments t)
+        isIn o = maybe False (`IS.member` deepestOpen o)
+        one (mi, mj) =
+          let x = mi >>= \i -> join (segS V.!? i)
+              y = mj >>= \j -> join (segT V.!? j)
+           in case (x, y) of
+                (Nothing, Nothing) -> (Nothing, False, False)
+                (Just u, _) | isIn oa mi -> (Just u, True, False)
+                (Just u, Nothing) -> (Just u, False, isIn ea mi)
+                (Nothing, Just w) -> (Just w, isIn ob mj, isIn eb mj && not (isIn ob mj))
+                (Just u, Just w) -> (Just (u <> w), isIn ob mj, (isIn ea mi || isIn eb mj) && not (isIn ob mj))
+        rs = map one parents
+        opened = IS.fromList [k | (k, (_, True, _)) <- zip [0 ..] rs]
+        ended = IS.fromList [k | (k, (_, _, True)) <- zip [0 ..] rs]
+    unless (IS.null opened && all IS.null aboveO) (setOpen run nd (aboveO ++ [opened]))
+    unless (IS.null ended && all IS.null aboveE) (setEnd run nd (aboveE ++ [ended]))
+    pure (Slots (above ++ [V.fromList [fmap V.length x | (x, _, _) <- rs]]) (V.concat [v | (Just v, _, _) <- rs]))
   -- (in the memo while its flatMap computes the function's loop for a
   -- slot's value, and not otherwise)
   Under {} -> failWith "Loop.flatMap: a loop of the compiled path, on the generic path"
@@ -1312,17 +1347,94 @@ pairsOpen how oa ob s t = (sh, [(at s a, at t b) | (a, b) <- ps], o)
     (sh, ps, o) = lineUpOpen how oa ob (shape s) (shape t)
     at x = (>>= (vals x V.!))
 
+-- | Two loops' shapes lined up level by level, each level by the rule
+-- for open segments ('lineUpOpen''s deepest): the result's shape, the pairs
+-- of the deepest level's slots, and the result's open segments and the
+-- segments a cut ended, level by level (each by its segment's number in
+-- its level). Of two loops whose rows have no last slot (a flatMap's
+-- loops cut by a takeThrough), lined up where their shapes differ.
+lineUpLevels :: LineUp -> ([IS.IntSet], [IS.IntSet]) -> ([IS.IntSet], [IS.IntSet]) -> [V.Vector (Maybe Int)] -> [V.Vector (Maybe Int)] -> ([V.Vector (Maybe Int)], [(Maybe Int, Maybe Int)], [IS.IntSet], [IS.IntSet])
+lineUpLevels how (oas, eas) (obs, ebs) = go [(Just 0, Just 0)] oas eas obs ebs
+  where
+    go ps (oa : oas') (ea : eas') (ob : obs') (eb : ebs') (s : ss) (t : ts) =
+      let starts v = V.prescanl' (+) 0 (V.map (fromMaybe 0) v)
+          (os, ot) = (starts s, starts t)
+          seg v o mi = mi >>= \i -> (o V.! i,) <$> (v V.! i)
+          from a n = [Just (a + i) | i <- [0 .. n - 1]]
+          isIn o = maybe False (`IS.member` o)
+          one (ms, mt) =
+            let (k, pairs, open) = level (ms, mt)
+                -- (a segment with no length, only an end: of the longer,
+                -- either side's; of the shorter, both)
+                na = isIn oa ms || isIn ea ms
+                nb = isIn ob mt || isIn eb mt
+                ended = isJust k && not open && (case how of Longer -> na || nb; _ -> na && nb)
+             in (k, pairs, open, ended)
+          level (ms, mt) = case (seg s os ms, seg t ot mt, isIn oa ms, isIn ob mt) of
+            (Just (a, n), Just (b, m), False, False) -> case how of
+              Shorter -> case (isIn ea ms, isIn eb mt) of
+                (True, False) -> (Just m, [(if i < n then Just (a + i) else Nothing, Just (b + i)) | i <- [0 .. m - 1]], False)
+                (False, True) -> (Just n, [(Just (a + i), if i < m then Just (b + i) else Nothing) | i <- [0 .. n - 1]], False)
+                _ -> let k = min n m in (Just k, zip (from a k) (from b k), False)
+              Exact
+                | isIn ea ms /= isIn eb mt -> (Nothing, [], False)
+                | isIn ea ms -> let k = min n m in (Just k, zip (from a k) (from b k), False)
+                | n == m -> (Just n, zip (from a n) (from b n), False)
+                | otherwise -> (Nothing, [], False)
+              Longer ->
+                let k = max n m
+                    side c l i = if i < l then Just (c + i) else Nothing
+                 in (Just k, [(side a n i, side b m i) | i <- [0 .. k - 1]], False)
+            (Just (a, n), Just (b, m), True, True) -> let k = min n m in (Just k, zip (from a k) (from b k), True)
+            (Just (a, n), Just (b, m), pa, _) ->
+              let (l, c) = if pa then (n, m) else (m, n)
+                  both k = zip (from a k) (from b k)
+               in case how of
+                    Shorter
+                      | c <= l -> (Just c, both c, False)
+                      | otherwise -> (Just l, both l, True)
+                    Exact -> (Nothing, [], False)
+                    Longer
+                      | c <= l ->
+                          let side x len i = if i < len then Just (x + i) else Nothing
+                           in (Just l, [(side a n i, side b m i) | i <- [0 .. l - 1]], True)
+                      | otherwise -> (Just l, both l, True)
+            (Just (a, n), Nothing, pa, _) | Longer <- how -> (Just n, [(x, Nothing) | x <- from a n], pa)
+            (Nothing, Just (b, m), _, pb) | Longer <- how -> (Just m, [(Nothing, y) | y <- from b m], pb)
+            _ -> (Nothing, [], False)
+          rs = map one ps
+          (sh, deepest, opens, ends) = go (concat [p | (_, p, _, _) <- rs]) oas' eas' obs' ebs' ss ts
+       in ( V.fromList [k | (k, _, _, _) <- rs] : sh,
+            deepest,
+            IS.fromList [i | (i, (_, _, True, _)) <- zip [0 ..] rs] : opens,
+            IS.fromList [i | (i, (_, _, _, True)) <- zip [0 ..] rs] : ends
+          )
+    go ps _ _ _ _ _ _ = ([], ps, [], [])
+
 -- | Two loops lined up, with their open segments: the pairs, and the
 -- result's open segments, level by level.
 linedUp :: Run -> Node Val -> LineUp -> Node Val -> Node Val -> Slots -> Slots -> M ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)], [IS.IntSet])
 linedUp run nd' how a b s t = do
   oa <- openOf run a
   ob <- openOf run b
-  -- (open rows of rows: the two loops' rows are taken to line up)
-  when (any (not . IS.null) (aboveOpen oa ++ aboveOpen ob) && init (shape s) /= init (shape t)) $
-    failWith "Loop: two loops of rows with no last slot, of different shapes, combined: not on the generic path"
   ea <- endOf run a
   eb <- endOf run b
+  -- (open rows of rows, of different shapes: every level by the rule for
+  -- open segments. Of the same shapes, the levels above the deepest line
+  -- up as they are, below)
+  if any (not . IS.null) (aboveOpen oa ++ aboveOpen ob ++ aboveOpen ea ++ aboveOpen eb) && init (shape s) /= init (shape t)
+    then do
+      let d = depth s
+          (sh, ps, opens, ends) = lineUpLevels how (levelsOpen d oa, levelsOpen d ea) (levelsOpen d ob, levelsOpen d eb) (shape s) (shape t)
+          at x = (>>= (vals x V.!))
+      unless (all IS.null ends) (setEnd run nd' ends)
+      pure (sh, [(at s i, at t j) | (i, j) <- ps], opens)
+    else linedUpSame run nd' how a b s t (oa, ea) (ob, eb)
+
+-- | 'linedUp' of two loops whose levels above the deepest have no open
+-- segments, or are of the same shapes.
+linedUpSame :: Run -> Node Val -> LineUp -> Node Val -> Node Val -> Slots -> Slots -> ([IS.IntSet], [IS.IntSet]) -> ([IS.IntSet], [IS.IntSet]) -> M ([V.Vector (Maybe Int)], [(Maybe Val, Maybe Val)], [IS.IntSet])
+linedUpSame run nd' how _ _ s t (oa, ea) (ob, eb) = do
   let (sh, ps, o) = pairsOpen how (deepestOpen oa, deepestOpen ea) (deepestOpen ob, deepestOpen eb) s t
       above = zipWith IS.union (levelsOpen (depth s) oa) (levelsOpen (depth t) ob)
       -- A result's segment has no length of its own if both segments it

@@ -18,7 +18,7 @@ module Unison.Runtime.Loop.IR.Walk
   )
 where
 
-import Control.Exception (try)
+import Control.Exception (ErrorCall (..), try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
@@ -38,7 +38,7 @@ import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Producer (Lowered (..), SinkOut (..), lowerProducers)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
-import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, storeWords)
+import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, refuseTrace, storeWords)
 import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
@@ -188,7 +188,9 @@ walkInlined whole scalarOf sinks =
     refused = do
       when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks)))
       pure Nothing
-    aligns = any (\nd -> case nodeOp nd of AlignWith {} -> True; Broadcast {} -> True; _ -> False) (reach IM.empty sinks)
+    -- (what lines two loops' levels up as far as the longer: an alignWith,
+    -- a broadcast, an append's levels above its deepest)
+    aligns = any (\nd -> case nodeOp nd of AlignWith {} -> True; Broadcast {} -> True; Concat {} -> True; _ -> False) (reach IM.empty sinks)
     reach seen = \case
       [] -> IM.elems seen
       nd : rest
@@ -202,7 +204,14 @@ walkInlined whole scalarOf sinks =
         (filter (keyIs sv . fst) . IM.findWithDefault [] (sHash sv) <$> readIORef keptHere) >>= \case
           (_, e) : _ -> pure e
           [] -> do
-            e <- either (\Refused -> Refuses) id <$> try (build aligned sv)
+            -- (a check of the lowering's own that fails, an 'error': a
+            -- case it doesn't take, as a refusal is, so the generic path
+            -- gives the result)
+            e <-
+              try (try (build aligned sv)) >>= \case
+                Right (Right e) -> pure e
+                Right (Left Refused) -> pure Refuses
+                Left (ErrorCall msg) -> Refuses <$ when refuseTrace (hPutStrLn stderr ("loop: refused at an internal check: " ++ msg))
             when (sKeep sv) (atomicModifyIORef' keptHere \m -> (IM.insertWith (++) (sHash sv) [(keyOf sv, e)] m, ()))
             pure e
       case entry of

@@ -10,6 +10,7 @@ module Unison.Runtime.Loop.IR.Values
     Result (..),
     Refused (..),
     refuse,
+    refuseTrace,
     boxV,
     boxable,
     valueV,
