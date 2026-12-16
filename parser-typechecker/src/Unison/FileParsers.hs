@@ -1,6 +1,7 @@
 module Unison.FileParsers
   ( ShouldUseTndr (..),
     computeTypecheckingEnvironment,
+    computeTypecheckingEnvironmentWithGivens,
     synthesizeFile,
     synthesizeFileWithGivens,
   )
@@ -20,6 +21,7 @@ import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
 import Unison.Blank qualified as Blank
 import Unison.Builtin qualified as Builtin
+import Unison.Codebase.Givens qualified as Givens
 import Unison.Codebase.MainTerm qualified as MainTerm
 import Unison.ConstructorReference qualified as ConstructorReference
 import Unison.Name (Name)
@@ -28,6 +30,7 @@ import Unison.NameSegment qualified as NameSegment
 import Unison.Names qualified as Names
 import Unison.Names.ResolvesTo (ResolvesTo (..))
 import Unison.Parser.Ann (Ann)
+import Unison.Parser.Ann qualified as Ann
 import Unison.Prelude
 import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.Reference (TermReference, TypeReference)
@@ -81,6 +84,26 @@ convertNotes (Typechecker.Notes bugs es is) =
 data ShouldUseTndr m
   = ShouldUseTndr'No
   | ShouldUseTndr'Yes (Parser.ParsingEnv m)
+
+-- | Load namespace dictionary types with the ordinary dependencies so inserted
+-- references are available to core verification. Only file-level given names
+-- shadow ambient aliases. Missing dictionary types are reported to the caller.
+computeTypecheckingEnvironmentWithGivens ::
+  (Var v, Monad m) =>
+  ShouldUseTndr m ->
+  [Type v] ->
+  (DefnsF Set TermReference TypeReference -> m (TL.TypeLookup v Ann)) ->
+  Map TermReference (Set Name) ->
+  UnisonFile v ->
+  m (Either (Set TermReference) (Typechecker.Env v Ann, [Given.Given v Ann]))
+computeTypecheckingEnvironmentWithGivens tdnr abilities load names uf = do
+  let shadowed = Set.fromList [Name.unsafeParseVar v | (v, ann, _) <- UF.termBindings uf, Ann.sourceRole ann == Just Ann.GivenBinder]
+      references = Map.keysSet (Givens.withoutShadowedNames shadowed names)
+  env <- computeTypecheckingEnvironment tdnr abilities (load . (Defns references mempty <>)) uf
+  let types = TL.typeOfTerms (Typechecker.typeLookup env)
+      missing = references `Set.difference` Map.keysSet types
+      pool = [Given.givenFromType (Given.Global ref) Given.Ambient typ | ref <- Set.toList references, Just typ <- [Map.lookup ref types]]
+  pure (if Set.null missing then Right (env, pool) else Left missing)
 
 -- | Compute a typechecking environment, given:
 --
