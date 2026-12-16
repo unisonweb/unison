@@ -4,6 +4,7 @@ module Unison.Typechecker.GivenFinish
     components,
     FinishError (..),
     finish,
+    finishWith,
   )
 where
 
@@ -53,7 +54,20 @@ finish ::
   [Given.Given v Ann] ->
   [Context.InfoNote v Ann] ->
   Either (FinishError v) (VerifiedBindings v)
-finish ppe abilities lookup prepared marked ambient notes = do
+finish = finishWith Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled
+
+finishWith ::
+  (Var v, BuiltinAnnotation Ann) =>
+  Context.PatternMatchCoverageCheckAndKindInferenceSwitch ->
+  PrettyPrintEnv ->
+  [Type v Ann] ->
+  TL.TypeLookup v Ann ->
+  Sites.PreparedTerm v ->
+  Set SiteId ->
+  [Given.Given v Ann] ->
+  [Context.InfoNote v Ann] ->
+  Either (FinishError v) (VerifiedBindings v)
+finishWith coverage ppe abilities lookup prepared marked ambient notes = do
   edits <- first PlanFailure (Plan.planWithVisibleGivens (Sites.visibleGivens prepared marked) ambient notes)
   rewritten <- first InsertionFailure (Apply.apply edits (Sites.renameLocals prepared))
   bindings <- case rewritten of
@@ -63,7 +77,7 @@ finish ppe abilities lookup prepared marked ambient notes = do
   signatures <- foldM (\m (v, typ, _) -> insertUnique DuplicateSignature v typ m) Map.empty [entry | Context.TopLevelComponent entries <- notes, entry <- entries]
   unless (Map.keysSet bodies == Map.keysSet signatures) (Left SignatureMismatch)
   let checked = [(v, loc, body, signatures Map.! v) | (v, (loc, body)) <- Map.toList bodies]
-  case Core.verifyBindings ppe abilities lookup checked of
+  case Core.verifyBindingsWith coverage ppe abilities lookup checked of
     Context.TypeError errors _ -> Left (CoreTypeErrors (toList errors))
     Context.CompilerBug bug errors _ -> Left (CoreCompilerBug bug (toList errors))
     Context.Success checkedNotes () -> do
