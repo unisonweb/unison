@@ -10,6 +10,7 @@ module Unison.Typechecker.GivenSites
     visibleGivens,
     markedBinders,
     explicitSites,
+    acceptResolvedTerm,
   )
 where
 
@@ -17,6 +18,7 @@ import Control.Monad.State.Strict (evalState, state)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
+import Unison.Blank qualified as Blank
 import Unison.Parser.Ann (Ann, SiteId (..), SourceRole (..), atSite, siteId, sourceRole)
 import Unison.Prelude
 import Unison.Term (Term)
@@ -98,6 +100,33 @@ explicitSites PreparedTerm {preparedTerm} = go preparedTerm
     go node =
       Set.fromList [site | sourceRole (ABT.annotation node) == Just ExplicitDictionaries, Just site <- [siteId (ABT.annotation node)]]
         <> foldMap go (ABT.out node)
+
+-- | Adopt TDNR's leaf replacements while retaining planned binder identities.
+-- Re-preparing the resolved term could change the fresh-name supply or site IDs.
+-- Reject changes to scopes, source roles, types, or the expression structure.
+acceptResolvedTerm :: (Var v) => PreparedTerm v -> Term v Ann -> Maybe (PreparedTerm v)
+acceptResolvedTerm prepared resolved =
+  if compatible (preparedTerm prepared) resolved then Just (prepared {preparedTerm = resolved}) else Nothing
+  where
+    compatible original replacement =
+      let a = ABT.annotation original; b = ABT.annotation replacement
+       in a == b && siteId a == siteId b && sourceRole a == sourceRole b && case original of
+            Term.Blank' (Blank.Recorded Blank.Resolve {}) ->
+              original == replacement || case replacement of
+                Term.Var' _ -> True
+                Term.Ref' _ -> True
+                Term.Constructor' _ -> True
+                Term.Request' _ -> True
+                _ -> False
+            _ -> case (ABT.out original, ABT.out replacement) of
+              (ABT.Var v, ABT.Var w) -> v == w
+              (ABT.Abs v body, ABT.Abs w body') -> v == w && compatible body body'
+              (ABT.Cycle body, ABT.Cycle body') -> compatible body body'
+              (ABT.Tm f, ABT.Tm g) -> void f == void g && sameTop f g && and (zipWith compatible (toList f) (toList g))
+              _ -> False
+    sameTop (Term.Let top _ _) (Term.Let top' _ _) = top == top'
+    sameTop (Term.LetRec top _ _) (Term.LetRec top' _ _) = top == top'
+    sameTop _ _ = True
 
 -- | Capture source scope before inference splits recursive blocks into dependency
 -- groups. A forward given remains visible even when its type is inferred later.
