@@ -1,5 +1,5 @@
 -- | Rewrite parsed source while retaining dictionary inference and declaration intent.
-module Unison.Syntax.SourceFilePrinter (SourcePrintingError (..), render) where
+module Unison.Syntax.SourceFilePrinter (SourcePrintingError (..), describeError, render) where
 
 import Control.Monad.Writer (runWriter)
 import Data.Map.Strict qualified as Map
@@ -28,6 +28,13 @@ import Unison.Var qualified as Var
 
 data SourcePrintingError = MissingClassFields Name | MissingGivenAnnotation Name | MissingTermAnnotation (HQ.HashQualified Name)
   deriving stock (Eq, Show)
+
+-- | Shared by CLI file writers and editor diagnostics.
+describeError :: SourcePrintingError -> Text
+describeError = \case
+  MissingClassFields name -> "I couldn't recover the fields of class " <> Name.toText name <> ". Restore its field names before writing this source."
+  MissingGivenAnnotation name -> "The rewrite removed the required type annotation on given " <> Name.toText name <> ". Preserve that annotation in the rewrite rule."
+  MissingTermAnnotation name -> "I couldn't recover the checked type of " <> HQ.toTextWith Name.toText name <> ". Reload its definition before writing source."
 
 render :: (Var v) => PPED.PrettyPrintEnvDecl -> UF.UnisonFile v Ann -> Either SourcePrintingError (Pretty ColorText)
 render ppe file = do
