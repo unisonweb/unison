@@ -7,6 +7,7 @@ module Unison.Codebase.Editor.HandleInput.ShowDefinition
     ordinaryPrinters,
     implicitPrinters,
     mapPrinters,
+    cliDefinitionPrinters,
     renderCodePrettyWith,
   )
 where
@@ -173,7 +174,9 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
     _ -> pure ()
   case outputPath of
     _ | null terms && null types -> pure ()
-    Nothing -> renderToConsole nameInOriginalQuery pped terms types
+    Nothing -> do
+      printers <- cliDefinitionPrinters pped False
+      renderToConsole (printers (const False)) nameInOriginalQuery pped terms types
     Just (fp, relToFold) -> do
       mayTF <- use #latestTypecheckedFile
       -- The definitions to leave out are the ones the file already has. For a file named on the command line
@@ -181,7 +184,8 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
       alreadyInFile <- case outputLoc of
         FileLocation path _ -> maybe mayTF (Just . Left) <$> parseExistingFile path
         _ -> pure mayTF
-      numRendered <- renderToFile codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
+      printers <- cliDefinitionPrinters pped True
+      numRendered <- renderToFileWith printers codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
 
       when (numRendered > 0) do
         -- We set latestFile to be programmatically generated, if we
@@ -270,18 +274,19 @@ mapPrinters :: (forall a. m a -> n a) -> DefinitionPrinters m -> DefinitionPrint
 mapPrinters transform printers =
   DefinitionPrinters (transform . printers.term) (transform . printers.typ) printers.inlineDoc
 
-renderCodePretty ::
-  (HQ.HashQualified Name -> Bool) ->
-  PPED.PrettyPrintEnvDecl ->
-  Bool ->
-  (TermReferenceId -> Bool) ->
-  Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
-  Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
-  Defns (Set Symbol) (Set Symbol) ->
-  -- Result is Nothing if nothing was rendered
-  Maybe (Pretty Pretty.ColorText, Int)
-renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types excludeNames =
-  runIdentity (renderCodePrettyWith (ordinaryPrinters pped isSourceFile isTest) nameInOriginalQuery pped terms types excludeNames)
+-- | Relative names use the current namespace; absolute queries use root marks.
+-- Keeping those coordinates distinct prevents unrelated aliases sharing marks.
+cliDefinitionPrinters :: PPED.PrettyPrintEnvDecl -> Bool -> Cli ((TermReferenceId -> Bool) -> DefinitionPrinters Cli)
+cliDefinitionPrinters pped isSourceFile = do
+  implicitSyntax <- Cli.implicitSyntaxEnabled
+  if not implicitSyntax
+    then pure (ordinaryPrinters pped isSourceFile)
+    else do
+      current <- Cli.getCurrentBranch0
+      root <- Branch.head <$> Cli.getCurrentProjectRoot
+      let absolute = bimap (Set.map (first Name.makeAbsolute)) (Set.map (first Name.makeAbsolute)) (SourceMarks.fromBranch root)
+          marks = SourceMarks.fromBranch current <> absolute
+      pure (mapPrinters (either (Cli.returnEarly . SourceFileRenderingFailure) pure) . implicitPrinters marks pped isSourceFile)
 
 renderCodePrettyWith ::
   (Monad m) =>
@@ -407,27 +412,15 @@ renderCodePrettyWith printers nameInOriginalQuery pped terms types excludeNames 
   pure (NEL.nonEmpty printed $> (Pretty.syntaxToColor (Pretty.sep "\n\n" printed), length printed))
 
 renderToConsole ::
+  DefinitionPrinters Cli ->
   (HQ.HashQualified Name -> Bool) ->
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
   Cli ()
-renderToConsole nameInOriginalQuery pped terms types = do
-  -- If we're writing to console we don't add test-watch syntax
-  let isTest _ = False
-  let isSourceFile = False
-  -- No filepath, render code to console.
-  let renderedCodePretty =
-        fst
-          <$> renderCodePretty
-            nameInOriginalQuery
-            pped
-            isSourceFile
-            isTest
-            terms
-            types
-            (Defns Set.empty Set.empty)
-  Cli.respond $ DisplayDefinitions (fromMaybe mempty renderedCodePretty)
+renderToConsole printers nameInOriginalQuery pped terms types = do
+  rendered <- renderCodePrettyWith printers nameInOriginalQuery pped terms types (Defns Set.empty Set.empty)
+  Cli.respond (DisplayDefinitions (maybe mempty fst rendered))
 
 -- | Render definitions to a file.
 -- Returns whether anything was rendered.
