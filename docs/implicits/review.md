@@ -69,6 +69,14 @@ A second test seeded real UCM namespaces with 10, 100, 500 and 1,000 distinct ma
 - The [worked example](README.md#one-example-from-source-to-storage) produced `(42, 7)`. The explicit call overrides the ambient dictionary. Independent verification rejected both direct and mutual unguarded cycles.
 - The existing [resolver tests](https://github.com/unisonweb/unison/blob/f8e07fceee6fefa1e64aa9f7d5e59eef6475f77f/parser-typechecker/tests/Unison/Test/Typechecker/GivenResolver.hs) exercise permuted pools, rigid variables, alpha-renaming, escaping bound variables, shared substitutions, alias deduplication, path-local cycles and growing goals. These are finite checks. They cannot establish soundness for every program.
 
+## 5. Local schema checks cannot protect an older sync client
+
+A client built from [the alias PR](https://github.com/unisonweb/unison/pull/6243) understands schema 28 and aliases. It correctly refused to open a schema-29 database. But when it cloned the mixed project below into an existing schema-28 codebase, Share sent an alias containing an implicit arrow. Decoding failed in `getTypeAliasEntry` with **unknown tag 9**. UCM displayed an unexpected exception.
+
+The test observed 41 objects, one project, one branch and zero temporary entities before and after the failed clone. An unrelated saved value still evaluated to 533. These checks establish recovery for this case. They do not cover partial transfers or every old client.
+
+**Release blocker.** Before accepting public writes, arrange for unsupported clients to receive an actionable upgrade response before downloading incompatible entities, or ensure all supported readers already understand this encoding. Repeat the clone with both compatible and incompatible clients. A server that can read the new format is only one part of that check.
+
 ## UCM, aliases and Share
 
 The initial round trip used a local schema-29 integration of aliases and implicits with an implicit-aware Share reader built against the same source. The follow-up contribution test used the experimental compiler fixes with that same server. Share listened on loopback with a fresh PostgreSQL 15 database, all 103 migration files and an isolated Redis instance. The fixtures used local development identities. No public service was involved.
@@ -99,4 +107,4 @@ result = Box.value
 | Contribution merge | The completed HTTP diff showed the removed `given` keyword on `first`. A fast-forward merge succeeded and another clone preserved the old answer while rejecting a fresh lookup. |
 | Database and sync internals | Rollback-only fixtures checked staging, dependency order, owner isolation, download bytes, hash validation, search, source rendering and both diff paths. |
 
-Repeat with public pins on the actual release branches. Verify mixed-version users and any deployed replicas before allowing public writes. Production replication, load and deployment remain outside these local results.
+Repeat with public pins on the actual release branches. Verify the mixed-version rejection path and any deployed replicas before allowing public writes. Production replication, load and deployment remain outside these local results.
