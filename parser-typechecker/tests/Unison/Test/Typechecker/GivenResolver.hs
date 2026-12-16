@@ -231,6 +231,29 @@ test =
             concrete = ambient "concrete" (app "C" nat)
         for_ (permutations [generic, concrete]) \pool ->
           expectChoice "concrete" (resolve pool (app "C" nat)),
+      scope "rigid-name-cannot-capture-a-quantifier-during-ranking" do
+        let a = Var.named "a"
+            va = Type.var () a
+            generic = Given (Global (Reference.Builtin "generic")) [a] [] (app "C" va) Ambient
+            rigid = ambient "rigid" (app "C" va)
+        for_ (permutations [generic, rigid]) \pool -> expectChoice "rigid" (resolve pool (app "C" va)),
+      scope "specificity-spends-the-shared-budget" do
+        let a = Var.named "a"
+            generic = Given (Global (Reference.Builtin "generic")) [a] [] (app "C" (Type.var () a)) Ambient
+            goal = app "C" nat
+        for_ (permutations [generic, ambient "rigid" goal]) \pool -> do
+          case resolveWith (Limits 5 2) pool goal of
+            Left (SearchLimit chain) -> expectEqual [goal] chain
+            _ -> crash "an unfinished comparison must not decide the result"
+          expectChoice "rigid" (resolveWith (Limits 5 3) pool goal),
+      scope "large-equivalent-groups" do
+        let a = Var.named "a"
+            pool vars ty = [Given (Global (Reference.Builtin (Text.pack (show i)))) vars [] ty Ambient | i <- [1 .. 800 :: Int]]
+            check budget candidates = case resolveWith (Limits 5 budget) candidates (app "C" nat) of
+              Left (Ambiguous _ names) -> expectEqual 800 (length names)
+              _ -> crash "equivalent heads should require at most one comparison per insertion"
+        check 800 (pool [] (app "C" nat))
+        check 1599 (pool [a] (app "C" (Type.var () a))),
       scope "equivalent-patterns-stay-ambiguous" do
         let a = Var.named "a"
             b = Var.named "b"
