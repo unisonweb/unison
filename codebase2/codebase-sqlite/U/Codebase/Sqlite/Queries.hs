@@ -313,6 +313,7 @@ module U.Codebase.Sqlite.Queries
     getAuthorName,
     setAuthorName,
     getConfigValue,
+    getImplicitSyntaxEnabled,
     setConfigValue,
 
     -- * Personal Keys
@@ -4474,6 +4475,10 @@ setConfigValue key value =
       VALUES (:key, :value)
       ON CONFLICT (key) DO UPDATE SET value = excluded.value
     |]
+
+-- | Use the ordinary language unless the codebase explicitly opts in.
+getImplicitSyntaxEnabled :: Transaction Bool
+getImplicitSyntaxEnabled = (== Just "true") <$> getConfigValue Config.ExperimentalImplicitsKey
 
 getConfigValue :: ConfigKey -> Transaction (Maybe Text)
 getConfigValue key =

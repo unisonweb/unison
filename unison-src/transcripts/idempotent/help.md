@@ -108,7 +108,8 @@
 
   `config.get author.name`
 
-  Configuration options include: author.name
+  Configuration options include:
+    author.name, experimental.implicits
 
   config.set
   The `config.set` command sets the configuration key to the
@@ -116,7 +117,8 @@
 
   `config.set author.name "Author Name"`
 
-  Configuration options include: author.name
+  Configuration options include:
+    author.name, experimental.implicits
 
   create.author
   `create.author alicecoder "Alice McGee"` creates `alicecoder`
