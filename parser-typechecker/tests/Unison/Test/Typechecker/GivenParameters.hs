@@ -34,7 +34,7 @@ test =
       checkMarked select typ body =
         let source = Term.letRec' True [(f, a, Term.ann a body typ)] (Term.nat a 0)
             p = prepare source
-            config = Context.ParameterConfig (expressionDepths p) (Set.fromList (Map.elems (binderRenamings p)))
+            config = Context.ParameterConfig (expressionDepths p) (Set.fromList (Map.elems (binderRenamings p))) (explicitSites p)
             lookup = TL.TypeLookup (Map.singleton summon identity) Map.empty Map.empty
          in (p, lookup, Context.synthesizeClosedWithParameters siteId (select p) config PPE.empty Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled Map.empty [] lookup (TV.liftTerm (preparedTerm p)))
       inspect action (prepared, lookup, result) = case result of
