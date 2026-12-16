@@ -20,7 +20,6 @@ where
 import Control.Monad (forM)
 import Data.IORef
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -670,7 +669,8 @@ dce = \case
 -- the loop leaves only where the segment has no last slot, whose length
 -- is then the slots up to the cut (a backend ends the segment at that
 -- slot exactly), or where the order can't be seen (a wrapping sum of
--- words, say: 'lamOrderless'). A segment with a length keeps it
+-- words, say: 'lamOrderless') and it starts from its function's identity.
+-- A segment with a length keeps it
 -- otherwise, and its reduce runs over every slot.
 --
 -- A loop of the program's own block has one segment, and a backend ends
@@ -737,13 +737,19 @@ leavesIn depth open out blk = go blk
           ( \case
               -- (or it counts the slots the loop runs, however many)
               Fold tt -> within t (present tt) || whole tt == Just (LitB True)
-              Reduce tt -> (open || all (isJust . lamOrderless) (combine tt)) && (within t (present tt) || all (within z) (inputs tt))
+              Reduce tt -> (open || orderless tt) && (within t (present tt) || all (within z) (inputs tt))
           )
           cs
       End' (Results _) -> False
     only = \case
       Var kv -> walk (implying kv) Set.empty blk
       _ -> False
+    -- (a reduce whose order can't be seen, from its function's identity:
+    -- the slots after the cut, each its starting value, then add nothing.
+    -- From any other value they add one each, so the loop runs them)
+    orderless tt =
+      length (combine tt) == length (initial tt)
+        && and (zipWith (\lam z0 -> case (lamOrderless lam, z0) of (Just e, Lit w) -> e == w; _ -> False) (combine tt) (initial tt))
     -- what is true only where a variable is: itself, and, of one that is
     -- an 'Or' (a loop as far as the longer of two is alive where either
     -- is), what it is the 'Or' of
