@@ -62,6 +62,7 @@ data F a
   -- variables
   | -- Record type, mapping field names to types
     Record (RecordTail a) (Map Text a)
+  | ImplicitArrow a a
   deriving (Foldable, Functor, Generic, Generic1, Eq, Ord, Traversable)
 
 _Ref :: Prism' (F a) TypeReference
@@ -114,6 +115,7 @@ monotype t = Monotype <$> ABT.visit isMono t
 arity :: Type v a -> Int
 arity (ForallNamed' _ body) = arity body
 arity (Arrow' _ o) = 1 + arity o
+arity (ImplicitArrow' _ o) = 1 + arity o
 arity (Ann' a _) = arity a
 arity _ = 0
 
@@ -124,6 +126,7 @@ arity _ = 0
 arityIgnoringEffects :: Type v a -> Int
 arityIgnoringEffects (ForallNamed' _ body) = arityIgnoringEffects body
 arityIgnoringEffects (Arrow' _ o) = 1 + arityIgnoringEffects o
+arityIgnoringEffects (ImplicitArrow' _ o) = 1 + arityIgnoringEffects o
 arityIgnoringEffects (Ann' a _) = arityIgnoringEffects a
 arityIgnoringEffects (Effect' _ o) = arityIgnoringEffects o
 arityIgnoringEffects _ = 0
@@ -134,6 +137,9 @@ pattern Ref' r <- ABT.Tm' (Ref r)
 
 pattern Arrow' :: ABT.Term F v a -> ABT.Term F v a -> ABT.Term F v a
 pattern Arrow' i o <- ABT.Tm' (Arrow i o)
+
+pattern ImplicitArrow' :: ABT.Term F v a -> ABT.Term F v a -> ABT.Term F v a
+pattern ImplicitArrow' i o <- ABT.Tm' (ImplicitArrow i o)
 
 pattern Arrow'' :: (Ord v) => ABT.Term F v a -> [Type v a] -> Type v a -> ABT.Term F v a
 pattern Arrow'' i es o <- Arrow' i (Effect'' es o)
@@ -214,7 +220,7 @@ pattern Abs' subst <- ABT.Abs' _ subst
 -- Effect'' matches ANY type and extracts the underlying type and its effects (if any)
 {-# COMPLETE Effect'' #-}
 
-{-# COMPLETE Ref', Arrow', Ann', App', Effect', Effects', Forall', IntroOuter', Record' #-}
+{-# COMPLETE Ref', Arrow', ImplicitArrow', Ann', App', Effect', Effects', Forall', IntroOuter', Record' #-}
 
 unPure :: (Ord v) => Type v a -> Maybe (Type v a)
 unPure (Effect'' [] t) = Just t
@@ -282,6 +288,7 @@ unEffects1 _ = Nothing
 isArrow :: (ABT.Var v) => Type v a -> Bool
 isArrow (ForallNamed' _ t) = isArrow t
 isArrow (Arrow' _ _) = True
+isArrow (ImplicitArrow' _ _) = True
 isArrow _ = False
 
 -- some smart constructors
@@ -546,6 +553,20 @@ arrow a i o = ABT.tm' a (Arrow i o)
 arrow' :: (Semigroup a, Ord v) => Type v a -> Type v a -> Type v a
 arrow' i o = arrow (ABT.annotation i <> ABT.annotation o) i o
 
+-- | A dictionary parameter, distinguished from an explicit function argument.
+implicitArrow :: (Ord v) => a -> Type v a -> Type v a -> Type v a
+implicitArrow a i o = ABT.tm' a (ImplicitArrow i o)
+
+implicitArrow' :: (Semigroup a, Ord v) => Type v a -> Type v a -> Type v a
+implicitArrow' i o = implicitArrow (ABT.annotation i <> ABT.annotation o) i o
+
+-- | Expose dictionaries as ordinary arrows throughout a type, including
+-- higher-order arguments. This is the type of explicit core dictionary passing.
+toExplicitArrows :: (Ord v) => Type v a -> Type v a
+toExplicitArrows = ABT.transform \case
+  ImplicitArrow input output -> Arrow input output
+  other -> other
+
 ann :: (Ord v) => a -> Type v a -> K.Kind -> Type v a
 ann a e t = ABT.tm' a (Ann e t)
 
@@ -734,6 +755,18 @@ existentializeArrows newVar t = ABT.visit go t
         b <- existentializeArrows newVar b
         let ann = ABT.annotation t
         pure $ arrow ann a (effect ann [var ann e] b)
+    go t@(ImplicitArrow' a b) = Just $ do
+      let ann = ABT.annotation t
+          -- A constraint context introduces one computation after its last
+          -- dictionary, without effect wrappers between its premises.
+          needsEffect = case b of
+            Effect1' _ _ -> False
+            ImplicitArrow' _ _ -> False
+            _ -> True
+      es <- if needsEffect then (: []) <$> newVar else pure []
+      a <- existentializeArrows newVar a
+      b <- existentializeArrows newVar b
+      pure $ implicitArrow ann a (if needsEffect then effect ann (var ann <$> es) b else b)
     go _ = Nothing
 
 purifyArrows :: (Ord v) => Type v a -> Type v a
@@ -744,6 +777,10 @@ purifyArrows = ABT.visitPure go
       _ -> Just $ arrow ann a (effect ann [] b)
       where
         ann = ABT.annotation t
+    go t@(ImplicitArrow' a b) = case b of
+      Effect1' _ _ -> Nothing
+      ImplicitArrow' _ _ -> Nothing
+      _ -> Just $ implicitArrow (ABT.annotation t) a (effect (ABT.annotation t) [] b)
     go _ = Nothing
 
 -- Remove free effect variables from the type that are in the set
@@ -807,6 +844,8 @@ removePureEffects keepEmptied t
 
     keepVarsT pos (Arrow' i o) =
       keepVarsT (not pos) i <> keepVarsT pos o
+    keepVarsT pos (ImplicitArrow' i o) =
+      keepVarsT (not pos) i <> keepVarsT pos o
     keepVarsT pos (Effect1' e o) =
       keepVarsT pos e <> keepVarsT pos o
     keepVarsT pos (Effects' es) = foldMap (keepVarsE pos) es
@@ -835,6 +874,8 @@ editFunctionResult f = go
         (\x -> ABT.Term (s <> freeVars x) a . ABT.Tm $ Forall x) $ go t
       ABT.Tm (Arrow i o) ->
         (\x -> ABT.Term (s <> freeVars x) a . ABT.Tm $ Arrow i x) $ go o
+      ABT.Tm (ImplicitArrow i o) ->
+        (\x -> ABT.Term (s <> freeVars x) a . ABT.Tm $ ImplicitArrow i x) $ go o
       ABT.Abs v r ->
         (\x -> ABT.Term (s <> freeVars x) a $ ABT.Abs v x) $ go r
       _ -> f (ABT.Term s a t)
@@ -844,6 +885,7 @@ functionResult = go False
   where
     go inArr (ForallNamed' _ body) = go inArr body
     go _inArr (Arrow' _i o) = go True o
+    go _inArr (ImplicitArrow' _i o) = go True o
     go _inArr (Effect1' _e body) = go True body
     go inArr t = if inArr then Just t else Nothing
 
@@ -946,6 +988,8 @@ instance (Show a) => Show (F a) where
       go _ (Ref r) = shows r
       go p (Arrow i o) =
         showParen (p > 0) $ showsPrec (p + 1) i <> s " -> " <> showsPrec p o
+      go p (ImplicitArrow i o) =
+        showParen (p > 0) $ showsPrec (p + 1) i <> s " => " <> showsPrec p o
       go p (Ann t k) =
         showParen (p > 1) $ shows t <> s ":" <> shows k
       go p (App f x) =
