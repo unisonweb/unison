@@ -1,7 +1,10 @@
 module Unison.FileParsers
   ( ShouldUseTndr (..),
     computeTypecheckingEnvironment,
+    computeTypecheckingEnvironmentWithGivens,
     synthesizeFile,
+    synthesizeFileWithGivens,
+    synthesizeFileInNamespace,
   )
 where
 
@@ -19,6 +22,7 @@ import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
 import Unison.Blank qualified as Blank
 import Unison.Builtin qualified as Builtin
+import Unison.Codebase.Givens qualified as Givens
 import Unison.Codebase.MainTerm qualified as MainTerm
 import Unison.ConstructorReference qualified as ConstructorReference
 import Unison.Name (Name)
@@ -27,6 +31,7 @@ import Unison.NameSegment qualified as NameSegment
 import Unison.Names qualified as Names
 import Unison.Names.ResolvesTo (ResolvesTo (..))
 import Unison.Parser.Ann (Ann)
+import Unison.Parser.Ann qualified as Ann
 import Unison.Prelude
 import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.Reference (TermReference, TypeReference)
@@ -34,6 +39,7 @@ import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Result (CompilerBug (..), Note (..), ResultT, pattern Result)
 import Unison.Result qualified as Result
+import Unison.Syntax.Lexer (Pos (..))
 import Unison.Syntax.Name qualified as Name (toText, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Term qualified as Term
@@ -41,6 +47,10 @@ import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.Extractor (RedundantTypeAnnotation)
+import Unison.Typechecker.GivenElaboration qualified as GivenElaboration
+import Unison.Typechecker.GivenFinish qualified as GivenFinish
+import Unison.Typechecker.GivenGoal qualified as GivenGoal
+import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.Variance qualified as Variance
 import Unison.UnisonFile (definitionLocation)
@@ -77,6 +87,45 @@ convertNotes (Typechecker.Notes bugs es is) =
 data ShouldUseTndr m
   = ShouldUseTndr'No
   | ShouldUseTndr'Yes (Parser.ParsingEnv m)
+
+-- | Load namespace dictionary types with the ordinary dependencies so inserted
+-- references are available to core verification. Only file-level given names
+-- shadow ambient aliases. Missing dictionary types are reported to the caller.
+computeTypecheckingEnvironmentWithGivens ::
+  (Var v, Monad m) =>
+  ShouldUseTndr m ->
+  [Type v] ->
+  (DefnsF Set TermReference TypeReference -> m (TL.TypeLookup v Ann)) ->
+  Map TermReference (Set Name) ->
+  UnisonFile v ->
+  m (Either (Set TermReference) (Typechecker.Env v Ann, [Given.Given v Ann]))
+computeTypecheckingEnvironmentWithGivens tdnr abilities load names uf = do
+  let shadowed = Set.fromList [Name.unsafeParseVar v | (v, ann, _) <- UF.termBindings uf, Ann.sourceRole ann == Just Ann.GivenBinder]
+      references = Map.keysSet (Givens.withoutShadowedNames shadowed names)
+  env <- computeTypecheckingEnvironment tdnr abilities (load . (Defns references mempty <>)) uf
+  let types = TL.typeOfTerms (Typechecker.typeLookup env)
+      missing = references `Set.difference` Map.keysSet types
+      pool = [Given.givenFromType (Given.Global ref) Given.Ambient typ | ref <- Set.toList references, Just typ <- [Map.lookup ref types]]
+  pure (if Set.null missing then Right (env, pool) else Left missing)
+
+-- | Load the complete namespace pool, elaborate, and verify through one entry
+-- point. Missing marked types are a located error, never a partial search pool.
+synthesizeFileInNamespace ::
+  (Var v, Monad m) =>
+  ShouldUseTndr m ->
+  [Type v] ->
+  (DefnsF Set TermReference TypeReference -> m (TL.TypeLookup v Ann)) ->
+  Map TermReference (Set Name) ->
+  UnisonFile v ->
+  m (Result.Result (Seq (Note v Ann)) (UF.TypecheckedUnisonFile v Ann))
+synthesizeFileInNamespace tdnr abilities load names file = do
+  prepared <- computeTypecheckingEnvironmentWithGivens tdnr abilities load names file
+  pure $ case prepared of
+    Right (env, pool) -> synthesizeFileWithGivens env pool file
+    Left missing ->
+      let location = Ann.Ann (Pos 1 1) (Pos 1 1)
+          problem = Context.ImplicitGoalFailure location (GivenGoal.MissingGivenTypes missing)
+       in Result.makeResult (Seq.singleton (TypeError (Context.ErrorNote problem mempty))) Nothing
 
 -- | Compute a typechecking environment, given:
 --
@@ -311,36 +360,7 @@ synthesizeFile env0 uf = do
                     & doTdnrInComponent
                     & \(v, t, tp) -> (v, fromMaybe (error $ "Symbol from typechecked file not present in parsed file" <> show v) (definitionLocation v uf), t, tp)
               )
-    let (watches', terms') = partition isWatch tdnredTlcs
-        isWatch = all (\(v, _, _, _) -> Set.member v watchedVars)
-        watchedVars = Set.fromList [v | (v, _a, _) <- UF.allWatches uf]
-        tlcKind [] = error "empty TLC, should never occur"
-        tlcKind tlc@((v, _, _, _) : _) =
-          let hasE :: WatchKind -> Bool
-              hasE k = elem v . fmap (view _1) $ Map.findWithDefault [] k (UF.watches uf)
-           in case Foldable.find hasE (Map.keys $ UF.watches uf) of
-                Nothing -> error "wat"
-                Just kind -> (kind, tlc)
-        watchTlcs = map tlcKind watches'
-    -- `run>` watches must have a type that fits `'{IO, Exception} a` (the same
-    -- type the `run` command accepts), since they are forced during evaluation.
-    -- The thunk itself typechecks as an ordinary pure binding, so we validate
-    -- the inferred type here and emit a located type error if it doesn't fit.
-    let badRunWatches =
-          [ (loc, typ)
-          | (WK.RunWatch, tlc) <- watchTlcs,
-            (_v, loc, _tm, typ) <- tlc,
-            not (Typechecker.fitsScheme typ (MainTerm.builtinMain loc))
-          ]
-    for_ badRunWatches \(loc, typ) ->
-      Result.tell1 (TypeError (Context.ErrorNote (Context.RunWatchTypeMismatch loc typ) mempty))
-    unless (null badRunWatches) empty
-    pure $
-      UF.typecheckedUnisonFile
-        (UF.dataDeclarationsId uf)
-        (UF.effectDeclarationsId uf)
-        terms'
-        watchTlcs
+    finishFile uf tdnredTlcs
   where
     applyTdnrDecisions ::
       [Context.InfoNote v Ann] ->
@@ -357,3 +377,72 @@ synthesizeFile env0 uf = do
                 -- Decision
                 Just $ replacement
           _ -> Nothing
+
+-- | Opt-in file elaboration. The lookup must include the ambient dictionaries
+-- as well as the file's ordinary dependencies. Accept only verified core, with
+-- the qualified public signatures and dependency groups produced after insertion.
+synthesizeFileWithGivens ::
+  (Monad m, Var v) =>
+  Typechecker.Env v Ann ->
+  [Given.Given v Ann] ->
+  UnisonFile v ->
+  ResultT (Seq (Note v Ann)) m (UF.TypecheckedUnisonFile v Ann)
+synthesizeFileWithGivens env _ uf
+  | Map.null (UF.terms uf) && null (UF.allWatches uf) =
+      synthesizeFile env uf
+synthesizeFileWithGivens env ambient uf =
+  let term = UF.typecheckingTerm uf
+      ppe = PPE.makePPE (PPE.hqNamer 10 (Names.shadowing (UF.toNames uf) Builtin.names)) PPE.dontSuffixify
+   in case GivenElaboration.synthesize ppe env ambient term of
+        Left problem -> Result.makeResult (convertNotes (GivenElaboration.errorNotes problem)) Nothing
+        Right (verified, notes) -> do
+          _ <- Result.makeResult (convertNotes notes) (Just ())
+          located <- for (GivenFinish.components verified) $ traverse \(v, body, typ) ->
+            case definitionLocation v uf of
+              Nothing -> Result.compilerBug (TopLevelComponentNotFound v term)
+              Just loc ->
+                -- Internal ascriptions describe explicit core. Keep a root
+                -- public annotation; hashing supplies the checked signature.
+                let core = case body of
+                      Term.Ann' inner signature -> Term.ann (ABT.annotation body) (Term.typeMap Type.toExplicitArrows inner) signature
+                      _ -> Term.typeMap Type.toExplicitArrows body
+                 in pure (v, loc, core, typ)
+          finishFile uf located
+
+-- Shared watch classification and validation for both checking entry points.
+finishFile ::
+  (Monad m, Var v) =>
+  UnisonFile v ->
+  [[(v, Ann, Term v, Type v)]] ->
+  ResultT (Seq (Note v Ann)) m (UF.TypecheckedUnisonFile v Ann)
+finishFile uf tdnredTlcs = do
+  let (watches', terms') = partition isWatch tdnredTlcs
+      isWatch = all (\(v, _, _, _) -> Set.member v watchedVars)
+      watchedVars = Set.fromList [v | (v, _a, _) <- UF.allWatches uf]
+      tlcKind [] = error "empty TLC, should never occur"
+      tlcKind tlc@((v, _, _, _) : _) =
+        let hasE :: WatchKind -> Bool
+            hasE k = elem v . fmap (view _1) $ Map.findWithDefault [] k (UF.watches uf)
+         in case Foldable.find hasE (Map.keys $ UF.watches uf) of
+              Nothing -> error "wat"
+              Just kind -> (kind, tlc)
+      watchTlcs = map tlcKind watches'
+  -- `run>` watches must have a type that fits `'{IO, Exception} a` (the same
+  -- type the `run` command accepts), since they are forced during evaluation.
+  -- The thunk itself typechecks as an ordinary pure binding, so we validate
+  -- the inferred type here and emit a located type error if it doesn't fit.
+  let badRunWatches =
+        [ (loc, typ)
+        | (WK.RunWatch, tlc) <- watchTlcs,
+          (_v, loc, _tm, typ) <- tlc,
+          not (Typechecker.fitsScheme typ (MainTerm.builtinMain loc))
+        ]
+  for_ badRunWatches \(loc, typ) ->
+    Result.tell1 (TypeError (Context.ErrorNote (Context.RunWatchTypeMismatch loc typ) mempty))
+  unless (null badRunWatches) empty
+  pure $
+    UF.typecheckedUnisonFile
+      (UF.dataDeclarationsId uf)
+      (UF.effectDeclarationsId uf)
+      terms'
+      watchTlcs
