@@ -1,4 +1,0 @@
-# transcripts run for the partial attestation 8697304e800cdd189cec5f4b2fd7ef62122ca96ac5324561502f65823edde6d5
-89abd99f36302f14f6d6edf260ec58891857c2742fea5853de1c868bd3e1c3b8 unison-src/transcripts/idempotent/builtins-merge.md
-ceceba6673d7cdb25421226a9a0db4f07e1e18812d663a913e68f2e0b7abaa65 unison-src/transcripts/idempotent/builtins.md
-b1a8d7bc7103fde3106b47707f29af605f7f01f0db61c3f8df3e360f3cfdc6aa unison-src/transcripts/idempotent/undo-redo.md
