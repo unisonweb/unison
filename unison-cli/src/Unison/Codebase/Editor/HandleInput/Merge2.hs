@@ -51,20 +51,23 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
 import Unison.Cli.Share.Projects qualified as Share
-import Unison.Cli.UpdateUtils (hydrateRefs)
+import Unison.Cli.UpdateUtils (hydrateRefs, requiresImplicitSyntax)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.BranchUtil qualified as BranchUtil
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Editor.RemoteRepo (ReadShareLooseCode (..))
+import Unison.Codebase.FileMarks qualified as FileMarks
 import Unison.Codebase.Path (Path)
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath (ProjectPathG (..))
 import Unison.Codebase.ProjectPath qualified as PP
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration (Decl)
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.Debug qualified as Debug
@@ -99,6 +102,7 @@ import Unison.Sqlite (Transaction)
 import Unison.Sqlite qualified as Sqlite
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
 import Unison.UnconflictedLocalDefnsView qualified as UnconflictedLocalDefnsView
@@ -185,6 +189,7 @@ doMerge info = do
   let mergeSourceAndTarget = MergeSourceAndTarget {alice = aliceBranchNames, bob = info.bob.source}
 
   env <- ask
+  implicitSyntax <- Cli.implicitSyntaxEnabled
 
   finalOutput <-
     Cli.label \done -> do
@@ -278,6 +283,13 @@ doMerge info = do
             Cli.runTransactionWithRollbackE \rollback -> do
               Sqlite.unsafeIO (respondRegion (Output.Literal "Computing diff..."))
 
+              let checkedHydrate message refs = do
+                    defs <- hydrate message refs
+                    unless implicitSyntax $
+                      whenM (requiresImplicitSyntax env.codebase (Map.elems defs.terms) (Map.elems defs.types)) $
+                        rollback (Output.SourceFileRenderingFailure SourceFilePrinter.ImplicitSyntaxDisabled)
+                    pure defs
+
               diffblob <-
                 Merge.makeDiffblob
                   Merge.DiffblobLog
@@ -289,7 +301,7 @@ doMerge info = do
                       logDiffsFromLCA = Sqlite.unsafeIO . debugFunctions.debugDiffs,
                       logDiff = Sqlite.unsafeIO . debugFunctions.debugCombinedDiff
                     }
-                  (hydrate "Loading definitions...")
+                  (checkedHydrate "Loading definitions...")
                   loadNames
                   defns
                   ( let f = view (Branch.head_ . Branch.libdeps_)
@@ -315,9 +327,14 @@ doMerge info = do
                             Merge.Alice defn -> Output.MergeConflictedAliases mergeTarget defn
                             Merge.Bob defn -> Output.MergeConflictedAliases mergeSource defn
                         Merge.MergeblobError'ConflictedBuiltin defn -> Output.MergeConflictInvolvingBuiltin defn
+                        Merge.MergeblobError'MissingClassFields name -> Output.SourceFileRenderingFailure (SourceFilePrinter.MissingClassFields name)
                 onLeftM handleMergeblobError do
                   Merge.makeMergeblob
-                    (hydrate "Loading more definitions...")
+                    ( if implicitSyntax
+                        then Just (SourceMarks.fromBranch <$> Merge.ThreeWay (maybe Branch.empty0 Branch.head branches.lca) (Branch.head branches.alice) (Branch.head branches.bob))
+                        else Nothing
+                    )
+                    (checkedHydrate "Loading more definitions...")
                     Operations.transitiveDependentsWithinScope
                     (pure (Updated.map Branch.toNames libdepsBranches))
                     (Codebase.typeLookupForDependencies env.codebase)
@@ -346,6 +363,9 @@ doMerge info = do
               let unconflictedBranch =
                     Branch.fromUnconflictedDefns mergeblob.unconflictedDefns
                       & Branch.setLibdeps libdepsBranches.new
+                      & NamespaceMarks.restore
+                        (Merge.ThreeWay (maybe Branch.empty0 Branch.head branches.lca) (Branch.head branches.alice) (Branch.head branches.bob))
+                        mergeblob.unconflictedDefns
                in \f ->
                     Branch.mergeNode
                       (f unconflictedBranch)
@@ -565,7 +585,7 @@ mangleMergeSource = \case
 
 typecheckedUnisonFileToBranchAdds :: TypecheckedUnisonFile Symbol Ann -> [(Path, Branch0 m -> Branch0 m)]
 typecheckedUnisonFileToBranchAdds tuf = do
-  declAdds ++ termAdds
+  declAdds ++ termAdds ++ FileMarks.updates tuf
   where
     declAdds :: [(Path, Branch0 m -> Branch0 m)]
     declAdds = do
