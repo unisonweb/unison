@@ -1711,6 +1711,16 @@ unmarkGiven =
       [name] -> Input.UnmarkGivenI <$> handleHashQualifiedSplit'Arg name
       _ -> Left $ P.wrap "`unmark.given` takes one argument, like `unmark.given foo`."
 
+givens :: InputPattern
+givens =
+  InputPattern
+    "givens"
+    []
+    I.Visible
+    noParams
+    (P.wrap "`givens` lists marked definitions and their aliases, including nested namespaces and excluding libraries.")
+    (const (pure Input.GivensI))
+
 aliasTerm :: InputPattern
 aliasTerm =
   InputPattern
@@ -4473,6 +4483,7 @@ validInputs =
       load,
       makeStandalone,
       bundle,
+      givens,
       markGiven,
       unmarkGiven,
       mergeBuiltins,
