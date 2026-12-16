@@ -1189,6 +1189,11 @@
   undo
   `undo` reverts the most recent change to the current branch. It goes back as far as the last `reset`.
 
+  unmark.given
+  `unmark.given foo` removes a term’s given mark in its
+  namespace. Its term hash is unchanged; aliases in the same
+  namespace share the change.
+
   unsafe.force-push (or push.unsafe-force)
   Like `push`, but forcibly overwrites the remote namespace.
 

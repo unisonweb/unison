@@ -108,3 +108,69 @@ structural type Token = Token
 
   dictionaryAlias is already marked as a given.
 ```
+
+``` ucm
+> unmark.given dictionaryAlias
+
+  Unmarked dictionaryAlias as a given.
+
+> unmark.given dictionaryAlias
+
+  dictionaryAlias is not marked as a given.
+
+> mark.given .nested.dictionary
+
+  .nested.dictionary is already marked as a given.
+
+> undo
+
+  Here are the changes I undid
+
+  The namespaces are identical.
+
+> mark.given dictionaryAlias
+
+  dictionaryAlias is already marked as a given.
+
+> unmark.given .nested.dictionary
+
+  Unmarked .nested.dictionary as a given.
+
+> mark.given dictionaryAlias
+
+  dictionaryAlias is already marked as a given.
+
+> view dictionaryAlias
+
+  dictionaryAlias : ##Nat
+  dictionaryAlias = 42
+```
+
+``` ucm :error
+> unmark.given missing
+
+  ⚠️
+
+  I don't know about that term.
+```
+
+``` ucm :error
+> unmark.given dictionary
+
+  🤔
+
+  That name is ambiguous. It could refer to any of the following
+  definitions:
+
+    dictionary#o06tmbnjbn
+    dictionary#qkhkl0n238
+```
+
+``` ucm :error
+> unmark.given Token.Token
+
+  ⚠️
+
+  Token.Token is a constructor. Create a term using the
+  constructor, then mark that term as a given.
+```
