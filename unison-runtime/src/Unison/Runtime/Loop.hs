@@ -1436,7 +1436,7 @@ scanOrder z f xs = go z 0 []
       | otherwise = pure (concat (reverse out))
 
 -- | A value's place in a sorted array: the binary search of
--- @search.indices@ (PrimitiveArray/README.md) over
+-- @search.indices@ (PrimitiveArray/API.md) over
 -- the whole array, in the sort's order. On a sorted array that is how
 -- many of its elements are less than the value.
 searchIn :: MPrimArr -> Val -> IO Val

@@ -169,7 +169,9 @@ buildTests TestConfig {..} testBuilder inputDir outputDir = do
 documentationTranscripts :: [(FilePath, [FilePath], FilePath)]
 documentationTranscripts =
   [ ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "README.md"),
-    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "API.md")
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "API.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "PrimitiveArray", ["README" </> "prelude.md"], "README.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "PrimitiveArray", ["README" </> "prelude.md"], "API.md")
   ]
 
 buildDocumentationTests :: TestConfig -> TestBuilder -> [(FilePath, [FilePath], FilePath)] -> Test ()

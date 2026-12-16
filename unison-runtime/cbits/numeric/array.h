@@ -123,7 +123,7 @@ static inline uint64_t arr_sort_key(uint64_t w, int kind) {
 }
 
 // The place of the word q in the array at a, taken as sorted: the binary
-// search of search.indices (PrimitiveArray/README.md) over all of it. On a
+// search of search.indices (PrimitiveArray/API.md) over all of it. On a
 // sorted array, how many of its elements are less than q.
 static inline uint64_t arr_search(const uint64_t *a, uint64_t q) {
   int kind = PARR_KIND(a[0]), words = PARR_WORDS(a[0]);

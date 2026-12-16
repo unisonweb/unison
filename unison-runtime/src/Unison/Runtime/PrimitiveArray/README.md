@@ -1,23 +1,41 @@
-# Packed primitive arrays
+This document describes packed primitive arrays: arrays of `Float`, `Int`, `Nat` or `Boolean`
+stored unboxed in one block of bytes, for high performance numeric code. It introduces the
+types and the rules the operations follow, and is a tour of the implementation. It is also a
+Unison transcript, runnable with:
 
-`PrimitiveArray a` and `MutablePrimitiveArray g a` are arrays of `Float`, `Int`, `Nat` or
-`Boolean` stored unboxed in one block of bytes. This document describes the Unison API
-first, then the implementation.
+``` 
+ucm transcript unison-runtime/src/Unison/Runtime/PrimitiveArray/README/prelude.md unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md
+```
+
+That runs [`README/prelude.md`](README/prelude.md) first, then this file in the same codebase.
+The prelude defines a few helpers that the examples use (`noFail`, `try`, `elements` and
+`withTempDirectory`), each a line or two over the builtins. (`stack exec transcripts README`
+does the same and rewrites this file in place; the transcripts proof runs that.)
 
 Pipelines of `map`, `zipWith`, `filter`, `reduce`, `scan` and `scatterWith` over arrays are
-written with `Loop` and `Loop.Sink`, which are documented in [../Loop/README.md](../Loop/README.md).
-The arrays have no higher-order builtins of their own.
+written with [`Loop`](../Loop/README.md), which reads and writes these arrays. The arrays have
+no higher-order builtins of their own.
 
-## Types
+In the rest of this document:
+
+  - [The model](#the-model) gives the types, the element types and their storage widths.
+  - [The full API](#the-full-api) lists every builtin. Each is described, one at a time with
+    examples, in [`API.md`](API.md).
+  - [Rules](#rules) collects what holds for every bulk operation, for arrays as values, and for
+    arrays over borrowed bytes.
+  - [Implementation](#implementation) is a tour of the code.
+
+## The model
+
+There are two types:
 
 | Type | What it is |
 | --- | --- |
 | `PrimitiveArray a` | Immutable. A value: it compares, hashes, prints and serializes. |
 | `MutablePrimitiveArray g a` | Mutable. `g` is the region it lives in: `{IO}` or `Scope s`. It can be read and written only where `g` is available. |
 
-Only the builtins below create arrays, so `a` is always one of four types. Each element type
-has a set of storage widths. The width is fixed when the array is allocated and is not part
-of its type.
+Only the builtins create arrays, so `a` is always one of four types. Each element type has a
+set of storage widths. The width is fixed when the array is made, and is not part of its type.
 
 | Element type | Namespace | Storage widths (bits) | A read gives |
 | --- | --- | --- | --- |
@@ -29,30 +47,20 @@ of its type.
 A program always sees 64-bit `Float`, `Int` and `Nat` values. A write narrows the value to
 the array's width and never fails because of the value:
 
-- An `Int` or `Nat` write stores the low bits.
-- A `Float` write to 32 or 16 bits rounds once to the nearest value of that width, ties to
-  even. Too large becomes an infinity, too small a subnormal or zero, and a NaN stays a NaN.
-  The 16-bit format is IEEE binary16 (largest finite value 65,504).
+  - An `Int` or `Nat` write stores the low bits.
+  - A `Float` write to 32 or 16 bits rounds once to the nearest value of that width, ties to
+    even. Too large becomes an infinity, too small a subnormal or zero, and a NaN stays a NaN.
+    The 16-bit format is IEEE binary16 (largest finite value 65,504).
 
 Because the width is not in the type, a function given a mutable array cannot assume that a
-value it writes reads back unchanged. `MutablePrimitiveArray.elementBits` and
-`PrimitiveArray.elementBits` give the width (1 for `Boolean`).
+value it writes reads back unchanged. [`elementBits`](API.md#elementbits) gives the width.
 
-## Creating arrays
+### Examples
 
-A constructor fixes the region, as `IO.arrayOf` and `Scope.arrayOf` do, so each exists in an
-`IO` and a `Scope` version. New arrays are filled with zero (`false` for `Bits`).
+A mutable array is made in a region. In a `Scope`, it cannot escape, so a computation that
+fills one and returns it frozen is pure. Here are the squares of the numbers below `n`:
 
-| Builtin | Result |
-| --- | --- |
-| `MutablePrimitiveArray.Floats.IO.new : Nat ->{IO} MutablePrimitiveArray {IO} Float` | 64-bit storage |
-| `MutablePrimitiveArray.Floats.Scope.new : Nat ->{Scope s} MutablePrimitiveArray (Scope s) Float` | 64-bit storage |
-| `Ints.IO.new`, `Nats.IO.new`, `Bits.IO.new` and their `Scope` versions | the same for the other types |
-| `Nats.IO.new8`, `new16`, `new32`; `Ints.IO.new8`, `new16`, `new32`; `Floats.IO.new16`, `new32`; and their `Scope` versions | narrow storage |
-| `PrimitiveArray.Floats.fromList : [Float] -> PrimitiveArray Float` (and `Ints`, `Nats`, `Bits`) | immutable, 64-bit storage |
-| `PrimitiveArray.withElementBits : Nat -> PrimitiveArray a ->{Exception} PrimitiveArray a` | the same elements at another width, each stored as a write would store it; raises for a width the type does not have |
-
-```unison
+``` unison
 squares : Nat ->{Exception} PrimitiveArray Nat
 squares n = Scope.run do
   a = MutablePrimitiveArray.Nats.Scope.new n
@@ -61,102 +69,30 @@ squares n = Scope.run do
     go (i Nat.+ 1)
   go 0
   MutablePrimitiveArray.unsafeFreeze a
+
+> noFail do squares 6
 ```
 
-## Reading, writing and copying
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
 
-| Builtin | Arguments | Notes |
-| --- | --- | --- |
-| `MutablePrimitiveArray.size`, `PrimitiveArray.size` | array | length in elements |
-| `MutablePrimitiveArray.read`, `PrimitiveArray.read` | array, index | raises out of range |
-| `MutablePrimitiveArray.write` | array, index, value | raises out of range |
-| `MutablePrimitiveArray.copyTo` | dst, dstOff, src, srcOff, len | any overlap is allowed, as for `memmove`; between different widths each element is converted as a write would |
-| `MutablePrimitiveArray.fill` | dst, dstOff, len, value | |
-| `MutablePrimitiveArray.freeze` | array | copies |
-| `MutablePrimitiveArray.IO.thaw`, `Scope.thaw` | immutable array | copies |
-| `MutablePrimitiveArray.unsafeFreeze` | array | shares the bytes |
-| `MutablePrimitiveArray.IO.unsafeThaw`, `Scope.unsafeThaw` | immutable array | shares the bytes |
-| `PrimitiveArray.toList` | immutable array | |
+  + squares : Nat ->{Exception} PrimitiveArray Nat
 
-`freeze` and `thaw` keep the storage width. Nothing checks the unsafe versions: a write to an
-array after `unsafeFreeze`, or to the result of `unsafeThaw`, changes the immutable array.
+  Run `update` to apply these changes to your codebase.
 
-## Rules shared by the bulk operations
+    10 | > noFail do squares 6
+           ⧩
+           Nats.fromList [0, 1, 4, 9, 16, 25]
+```
 
-The operations in the next two sections follow the same conventions.
+`unsafeFreeze` shares the array's bytes rather than copying them, which is safe here because
+nothing writes to `a` afterwards.
 
-- **Slices.** Every array argument is followed by an offset, and one length covers them all.
-  The destination comes first. A `Bits` offset counts bits.
-- **Checks come before writes.** Each slice must lie inside its array. A failed check raises
-  a `Failure` (for example `MutablePrimitiveArray.gather: array index out of bounds`) and
-  leaves the destination untouched.
-- **Overlap.** A destination is either exactly one of the input ranges (the operation works
-  in place) or disjoint from all of them, except where the table says otherwise. A partial
-  overlap raises `the destination partly overlaps an input`. The check compares arrays by
-  identity: it does not detect two views of the same bytes (see
-  [Arrays over borrowed bytes](#arrays-over-borrowed-bytes)).
-- **Indices are `Nat`s relative to a slice.**
-- **The same bits on every machine,** with two exceptions: the sign and payload of a NaN, and
-  the last bits of `matrixMultiply` when a BLAS library computes it.
+The bulk operations take slices: each array is followed by an offset, and one length covers
+them all. Here is a sort that also gives the index each element came from. `sort.indices`
+writes the order, and `gather` reads the elements through it:
 
-## Compress, gather and index builders
-
-| Builtin (under `MutablePrimitiveArray`) | Arguments | Meaning |
-| --- | --- | --- |
-| `compress` | dst, dOff, mask, mOff, src, sOff, len | Writes the elements of `src` whose mask bit is true, in order. Returns how many. |
-| `gather` | dst, dOff, src, sOff, sLen, index, iOff, len | `dst[dOff + i] = src[sOff + index[iOff + i]]`. Raises, before writing, if any index is not less than `sLen`. |
-| `gatherOr` | default, dst, dOff, src, sOff, sLen, index, iOff, len | As `gather`, but writes `default` for an index out of range and never raises on one. |
-| `Bits.count` | mask, mOff, len | How many bits are true. |
-| `Bits.indices` | dst, dOff, mask, mOff, len | Writes the positions of the true bits, relative to `mOff`, in order. Returns how many. |
-| `Nats.range` | dst, dOff, start, step, len | `dst[dOff + i] = start + i * step`, wrapping. |
-| `Floats.matrixMultiply` | c, cOff, a, aOff, b, bOff, m, k, n | `c = a · b`, with `a` m by k, `b` k by n, `c` m by n, each row-major from its offset. |
-
-- `compress` and `Bits.indices` need room for `len` elements at the destination; `Bits.count`
-  gives the exact number first.
-- `compress` may work exactly in place; its mask must be disjoint from the destination.
-- The destination of `gather` and `gatherOr` is disjoint from the source and may be exactly
-  the index range.
-- `matrixMultiply` requires `c` to be disjoint from `a` and `b`; `a` and `b` may be the same.
-  A dimension of 0 is allowed. A size that overflows a word is out of bounds.
-
-`matrixMultiply` uses the machine's BLAS library when it finds one (`cblas_dgemm` from
-Accelerate on macOS; OpenBLAS, MKL or BLIS elsewhere). The runtime links none: it loads the
-library on the first product. The environment variable `UNISON_BLAS` names a library to load
-(a path), or is `off`. Without a library, each output is `Float.mulAdd a[i, t] b[t, j] acc`
-from `0.0` with `t` ascending, which is the same on every machine. With a library the order
-of each sum is the library's, so a program that needs the same bits everywhere writes the
-fold with `Loop` instead.
-
-## Sorting and searching
-
-Each of these exists under `MutablePrimitiveArray.Floats`, `.Ints`, `.Nats` and `.Bits`.
-
-| Builtin | Arguments | Meaning |
-| --- | --- | --- |
-| `sort`, `sort.descending` | dst, dOff, src, sOff, len | Stable sort. May be exactly in place. |
-| `sort.indices`, `sort.descending.indices` | dst, dOff, src, sOff, len | `dst[dOff + r]` is the index, relative to `sOff`, of the element of rank `r`. `dst` holds `Nat`s. |
-| `min.index`, `max.index` | src, sOff, len | The first index of the ascending sort, or of the descending sort. Raises when `len` is 0. |
-| `smallest.indices`, `largest.indices` | k, dst, dOff, src, sOff, len | The first `k` entries of `sort.indices`, or of `sort.descending.indices`, ties included. Raises if `k > len`. |
-| `search.indices` | dst, dOff, sorted, sOff, sLen, queries, qOff, len | For each query, its insertion position in `sorted` (defined below). |
-
-- **Stable.** Equal elements keep their index order, ascending and descending alike, so
-  descending is not the reverse of ascending.
-- **The float order** is the same on every machine: `-0.0` sorts before `+0.0`; every NaN is
-  equal to every other NaN and greater than `+inf`. NaNs therefore come last ascending and
-  first descending, in their original order, and `max.index` of an array with a NaN is the
-  first NaN's index.
-- **`Bits`:** `false` sorts before `true`.
-- **`search.indices`** is this binary search for each query `q`, in the sort's order: `lo`
-  starts at 0 and `n` at `sLen`; while `n > 0`, with `h = n / 2`, if
-  `sorted[sOff + lo + h] < q` then `lo = lo + h + 1` and `n = n - h - 1`, else `n = h`. The
-  result is `lo`. On sorted input that is the first position whose element is not less than
-  `q`. The destination is disjoint from `sorted`.
-- **Composition.** Gathering `src` through `sort.indices` gives `sort`'s result. A sort by
-  several keys is a sort by the last key, then a sort of the next key gathered through those
-  indices.
-
-```unison
--- xs in ascending order, and the index each element came from
+``` unison
 sorted : PrimitiveArray Float ->{Exception} (PrimitiveArray Float, PrimitiveArray Nat)
 sorted xs = Scope.run do
   use MutablePrimitiveArray gather unsafeFreeze
@@ -167,124 +103,325 @@ sorted xs = Scope.run do
   out = MutablePrimitiveArray.Floats.Scope.new n
   gather out 0 src 0 n order 0 n
   (unsafeFreeze out, unsafeFreeze order)
+
+> noFail do sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
 ```
 
-## Map, filter, reduce and the rest
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
 
-These are loops. A loop reads immutable arrays, so an operation over mutable arrays reads its
-inputs through `unsafeFreeze`. This is `map` as the transcript
-[numeric-arrays.md](../../../../../unison-src/transcripts/idempotent/numeric-arrays.md)
-defines it, beside `zipWith`, `filter`, `reduce`, `scan`, `convolve` and `scatterWith`
-(`Loop.range` and `Loop.fromArray` are definitions, not builtins):
+  + sorted : PrimitiveArray Float
+             ->{Exception} ( PrimitiveArray Float,
+               PrimitiveArray Nat)
 
-```unison
-Loop.range : Nat -> Loop (Nest Scalar) Nat
-Loop.range n = Loop.expand (Loop.scalar n)
+  Run `update` to apply these changes to your codebase.
 
-Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop (Nest Scalar) a
-Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
+    12 | > noFail do sorted (PrimitiveArray.Floats.fromList [2.5, -1.0, 7.0, 0.0])
+           ⧩
+           ( Floats.fromList [-1.0, 0.0, 2.5, 7.0]
+           , Nats.fromList [1, 3, 0, 2]
+           )
+```
 
+Elementwise work is a [`Loop`](../Loop/README.md), which runs as one pass with no intermediate
+arrays. This is `map` from one array into another:
+
+``` unison
 map : (a -> b) -> MutablePrimitiveArray g b -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat
       ->{g, Exception} ()
 map f dst dOff src sOff n =
   view = MutablePrimitiveArray.unsafeFreeze src
-  _ = Loop.Sink.run (Loop.Sink.into dst dOff (Loop.map f (Loop.fromArray view sOff n)))
+  indices = Loop.map (i -> sOff Nat.+ i) (Loop.expand (Loop.scalar n))
+  _ = Loop.Sink.run (Loop.Sink.into dst dOff (Loop.map f (Loop.read view indices)))
   ()
+
+> Scope.run do
+    src = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0])
+    dst = MutablePrimitiveArray.Floats.Scope.new 3
+    noFail do map (x -> x Float.* 10.0) dst 0 src 0 3
+    elements dst
 ```
 
-`Loop.reduce z f` and `Loop.scan z f` combine in a fixed order that is part of their
-definition, so a vectorized run and an element-at-a-time run give the same bits. `z` should
-be an identity for `f`. For the float sum use `-0.0`, which is the identity of `Float.+`. The
-orders are defined in the [Loop README](../Loop/README.md#orders).
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
 
-## Scalar builtins that go with arrays
+  + map : (a ->{h} b)
+          -> MutablePrimitiveArray g b
+          -> Nat
+          -> MutablePrimitiveArray g a
+          -> Nat
+          -> Nat
+          ->{g, Exception} ()
 
-| Builtin | Meaning |
-| --- | --- |
-| `Float.mulAdd : Float -> Float -> Float -> Float` | `a * b + c` with one rounding, the same bits on every machine. Nothing else fuses a multiply and an add: `a * b + c` written out is two roundings. |
-| `Float.round32`, `Float.round16 : Float -> Float` | The `Float` nearest the argument that 32 or 16 bits hold: what a write to an array of that width stores and a read gives back. |
+  Run `update` to apply these changes to your codebase.
 
-A `Float` is 64 bits whatever array it was read from, so `x * 3.0 + 1.0` over 32-bit floats
-is computed in 64 bits and rounded once at the store. A function that rounds after each
-operation, `Float.round32 (Float.round32 (x * 3.0) + 1.0)`, is exactly 32-bit arithmetic.
+    9 | > Scope.run do
+          ⧩
+          [10.0, 20.0, 30.0]
+```
 
-## Values: equality, order, hash, print, serialize
+An array can also be a view of bytes it does not own, such as a memory-mapped file. This reads
+a file of 32-bit floats that follow a 16-byte header, without copying it. The `main` below
+writes such a file to a temporary directory and reads it back:
 
-- **Equality** of two `PrimitiveArray`s compares the storage width, then the elements. Two
-  arrays with the same elements and different widths are not equal.
-- **Order** compares the elements first, then the widths (the narrower array first).
-- **Hashing and serialization** use the array's stored bytes: the header (kind, width and
-  length), then the elements as they are in memory. That is little-endian on x86-64 and
-  arm64. A view is serialized as a copy of its elements.
-- **Printing** gives a term that rebuilds the value: `PrimitiveArray.Nats.fromList [3, 1, 4]`,
-  wrapped in `PrimitiveArray.withElementBits 32 (...)` for narrow storage.
-- **`MutablePrimitiveArray`s** are equal only when they are the same array.
-
-## Conversions
-
-| Builtin | Shares or copies | Notes |
-| --- | --- | --- |
-| `PrimitiveArray.Floats.toRepresentation`, `PrimitiveArray.Ints.toRepresentation` | shares | The same bytes as `Nat`s of the same width. |
-| `PrimitiveArray.Ints.fromRepresentation`, `MutablePrimitiveArray.Ints.fromRepresentation` | shares | A 16-bit `Nat` of all ones is the 16-bit `Int` -1. |
-| `PrimitiveArray.Floats.fromRepresentation`, `MutablePrimitiveArray.Floats.fromRepresentation` | shares | Raises for 8-bit `Nat`s: there are no 8-bit `Float`s. |
-| `PrimitiveArray.Nats.fromByteArray bits bytes` (and `Ints`, `Floats`) | shares a pinned `ImmutableByteArray`, copies any other | Elements are little-endian. Raises for a width the type does not have, or a length that is not a multiple of the element size. |
-| `PrimitiveArray.toByteArray` | copies | The elements' bytes, little-endian. |
-| `PrimitiveArray.Nats.fromBytes64be`, `fromBytes64le` | copies | 8 bytes of a `Bytes` to each `Nat`. Raises unless the length is a multiple of 8. |
-| `Bytes.fromNats64be`, `Bytes.fromNats64le` | copies | Works on the values, whatever the storage width. |
-| `PrimitiveArray.withElementBits` | copies, unless the width is already the one asked for | Converts each value; the `Representation` functions convert none. |
-
-There are no mutable `toRepresentation`s. To write `Float`s into bytes, convert the `Nat`
-array over them with `fromRepresentation` and write through the result.
-
-## Arrays over borrowed bytes
-
-An array can be a *view*: its elements are bytes that another value owns. A write through
-the view changes the owner's bytes, and a write to the owner shows through the view. A view
-keeps its owner alive, so it never outlives its bytes. `freeze`, `thaw` and `toByteArray` of
-a view copy; `unsafeFreeze`, `unsafeThaw` and the `Representation` conversions share.
-
-Borrowed bytes are first read as `Nat`s of a chosen width, then converted without copying.
-
-| Builtin | Meaning |
-| --- | --- |
-| `MutablePrimitiveArray.Nats.fromPinnedByteArray8`, `16`, `32`, and `fromPinnedByteArray` (64 bits) `: PinnedByteArray g -> Nat -> Nat ->{Exception} MutablePrimitiveArray g Nat` | `count` `Nat`s starting `offset` bytes into the buffer, sharing its bytes, little-endian. Raises if the range runs past the buffer or the offset is not a multiple of the element size. |
-| `IO.mmap.read : Text ->{IO, Exception} PinnedByteArray {IO}` | The whole file, mapped privately. Pages are read as they are touched. Writes to the buffer stay in the process and never reach the file. |
-| `IO.mmap.write : Text ->{IO, Exception} PinnedByteArray {IO}` | The whole file, mapped so that writes go to the file. |
-| `IO.mmap.create : Text -> Nat ->{IO, Exception} PinnedByteArray {IO}` | Sets the file's size (creating it if needed), then maps it as `write` does. |
-| `PinnedByteArray.flush : PinnedByteArray g ->{IO, Exception} ()` | Returns once writes have reached the file. Does nothing for a buffer that is not a mapped file. |
-| `PinnedByteArray.size : PinnedByteArray g -> Nat` | Size in bytes. |
-| `PinnedByteArray.fromForeignPtr : ForeignPtr a -> Nat ->{IO} PinnedByteArray {IO}` | `n` bytes of memory from C as a buffer, sharing them. The buffer keeps the `ForeignPtr` alive, so its finalizer runs only when nothing refers to either. |
-| `MutablePrimitiveArray.contents : MutablePrimitiveArray g a -> Ptr Nat8` | The address of the first element, to hand to C. It is valid only while the array is alive (`IO.keepAlive`). |
-
-The array has the buffer's region `g`, so an array over a `Scope.pinnedByteArray` cannot
-escape its scope. The buffer I/O builtins (`IO.fillBuf.impl.v1`, `IO.getBufSome.impl.v1`,
-`IO.putBuf.impl.v1`, `IO.socketReceiveBuf.impl.v1`, `IO.socketSendBuf.impl.v1`) work on
-`PinnedByteArray`s, so refilling a buffer refills every array over it.
-
-```unison
--- a file of 32-bit floats after a 16-byte header
+``` unison
 floatsOfFile : Text ->{IO, Exception} MutablePrimitiveArray {IO} Float
 floatsOfFile path =
   buf = IO.mmap.read path
   n = Nat.drop (PinnedByteArray.size buf) 16 Nat./ 4
   MutablePrimitiveArray.Floats.fromRepresentation
     (MutablePrimitiveArray.Nats.fromPinnedByteArray32 buf 16 n)
+
+main : '{IO, Exception} [Float]
+main = do
+  writeAndRead dir =
+    path = dir ++ "/floats"
+    file = IO.mmap.create path (16 Nat.+ 3 Nat.* 4)
+    bits = MutablePrimitiveArray.Nats.fromPinnedByteArray32 file 16 3
+    floats = MutablePrimitiveArray.Floats.fromRepresentation bits
+    MutablePrimitiveArray.write floats 0 0.5
+    MutablePrimitiveArray.write floats 2 -1.25
+    PinnedByteArray.flush file
+    elements (floatsOfFile path)
+  withTempDirectory writeAndRead
 ```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + floatsOfFile : Text
+                   ->{IO, Exception} MutablePrimitiveArray
+                     {IO} Float
+  + main         : '{IO, Exception} [Float]
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> run main
+
+  [0.5, 0.0, -1.25]
+```
+
+## The full API
+
+Here is every builtin. Each links to its section in [`API.md`](API.md), which describes it,
+with examples. Where a builtin is listed for `Floats`, it exists for `Ints`, `Nats` and `Bits`
+too, unless its section says otherwise. Every operation on mutable arrays is in the array's
+region `g`, and every operation that can raise has `Exception`; the tables leave both out.
+
+**Making arrays**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`PrimitiveArray.Floats.fromList`](API.md#fromlist) | `[Float] -> PrimitiveArray Float` | An immutable array of the list's elements, 64-bit storage. |
+| [`MutablePrimitiveArray.Floats.IO.new`](API.md#new) | `Nat ->{IO} MutablePrimitiveArray {IO} Float` | A new array of zeros (`false` for `Bits`), 64-bit storage. |
+| [`MutablePrimitiveArray.Floats.Scope.new`](API.md#new) | `Nat ->{Scope s} MutablePrimitiveArray (Scope s) Float` | The same, in a `Scope`. |
+| [`MutablePrimitiveArray.Nats.IO.new8`](API.md#new8-new16-and-new32) | `Nat ->{IO} MutablePrimitiveArray {IO} Nat` | A new array of zeros, 8-bit storage. Also `new16` and `new32`, for `Nats` and `Ints`, `new16` and `new32` for `Floats`, each in `IO` and `Scope`. |
+| [`PrimitiveArray.elementBits`](API.md#elementbits) | `PrimitiveArray a -> Nat` | The storage width in bits: 64, 32, 16, 8, or 1 for `Bits`. Also `MutablePrimitiveArray.elementBits`. |
+| [`PrimitiveArray.withElementBits`](API.md#withelementbits) | `Nat -> PrimitiveArray a -> PrimitiveArray a` | The same elements at another width, each stored as a write would store it. |
+
+**Reading and writing**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`PrimitiveArray.size`](API.md#size) | `PrimitiveArray a -> Nat` | The number of elements. Also `MutablePrimitiveArray.size`. |
+| [`PrimitiveArray.read`](API.md#read) | `PrimitiveArray a -> Nat -> a` | The element at an index. Raises out of range. |
+| [`MutablePrimitiveArray.read`](API.md#read) | `MutablePrimitiveArray g a -> Nat -> a` | The same, for a mutable array. |
+| [`MutablePrimitiveArray.write`](API.md#write) | `MutablePrimitiveArray g a -> Nat -> a -> ()` | Sets the element at an index. Raises out of range. |
+| [`PrimitiveArray.toList`](API.md#tolist) | `PrimitiveArray a -> [a]` | The elements, in order. |
+| [`MutablePrimitiveArray.freeze`](API.md#freeze-and-thaw) | `MutablePrimitiveArray g a -> PrimitiveArray a` | An immutable copy. |
+| [`MutablePrimitiveArray.IO.thaw`](API.md#freeze-and-thaw) | `PrimitiveArray a ->{IO} MutablePrimitiveArray {IO} a` | A mutable copy. Also `Scope.thaw`. |
+| [`MutablePrimitiveArray.unsafeFreeze`](API.md#unsafefreeze-and-unsafethaw) | `MutablePrimitiveArray g a -> PrimitiveArray a` | The same bytes, as an immutable array. |
+| [`MutablePrimitiveArray.IO.unsafeThaw`](API.md#unsafefreeze-and-unsafethaw) | `PrimitiveArray a ->{IO} MutablePrimitiveArray {IO} a` | The same bytes, as a mutable array. Also `Scope.unsafeThaw`. |
+
+**Copying and filling**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`MutablePrimitiveArray.copyTo`](API.md#copyto) | `MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> ()` | Copies a slice of one array to another, or within one. |
+| [`MutablePrimitiveArray.fill`](API.md#fill) | `MutablePrimitiveArray g a -> Nat -> Nat -> a -> ()` | Sets every element of a slice to one value. |
+| [`MutablePrimitiveArray.Nats.range`](API.md#natsrange) | `MutablePrimitiveArray g Nat -> Nat -> Nat -> Nat -> Nat -> ()` | Writes `start`, `start + step`, `start + 2 * step`, and so on. |
+
+**Selecting and gathering**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`MutablePrimitiveArray.compress`](API.md#compress) | `MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g Boolean -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> Nat` | Writes the elements whose mask bit is true, in order. Gives how many. |
+| [`MutablePrimitiveArray.Bits.count`](API.md#bitscount) | `MutablePrimitiveArray g Boolean -> Nat -> Nat -> Nat` | How many bits of a slice are true. |
+| [`MutablePrimitiveArray.Bits.indices`](API.md#bitsindices) | `MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g Boolean -> Nat -> Nat -> Nat` | Writes the positions of the true bits, in order. Gives how many. |
+| [`MutablePrimitiveArray.gather`](API.md#gather) | `MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> MutablePrimitiveArray g Nat -> Nat -> Nat -> ()` | Writes the source's element at each index. Raises for an index out of range. |
+| [`MutablePrimitiveArray.gatherOr`](API.md#gatheror) | `a -> MutablePrimitiveArray g a -> Nat -> MutablePrimitiveArray g a -> Nat -> Nat -> MutablePrimitiveArray g Nat -> Nat -> Nat -> ()` | As `gather`, with a default for an index out of range. |
+
+**Sorting and searching**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`MutablePrimitiveArray.Floats.sort`](API.md#sort-and-sortdescending) | `MutablePrimitiveArray g Float -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> ()` | A stable sort of a slice. Also `sort.descending`. |
+| [`MutablePrimitiveArray.Floats.sort.indices`](API.md#sortindices-and-sortdescendingindices) | `MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> ()` | The index of each element of the sort, in sorted order. Also `sort.descending.indices`. |
+| [`MutablePrimitiveArray.Floats.min.index`](API.md#minindex-and-maxindex) | `MutablePrimitiveArray g Float -> Nat -> Nat -> Nat` | The index of the first smallest element. Also `max.index`. |
+| [`MutablePrimitiveArray.Floats.smallest.indices`](API.md#smallestindices-and-largestindices) | `Nat -> MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> ()` | The indices of the `k` smallest elements, in sorted order. Also `largest.indices`. |
+| [`MutablePrimitiveArray.Floats.search.indices`](API.md#searchindices) | `MutablePrimitiveArray g Nat -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> ()` | For each query, where it goes in a sorted slice. |
+
+**Arithmetic**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`MutablePrimitiveArray.Floats.matrixMultiply`](API.md#floatsmatrixmultiply) | `MutablePrimitiveArray g Float -> Nat -> MutablePrimitiveArray g Float -> Nat -> MutablePrimitiveArray g Float -> Nat -> Nat -> Nat -> Nat -> ()` | The product of two row-major matrices. `Floats` only. |
+| [`Float.mulAdd`](API.md#floatmuladd) | `Float -> Float -> Float -> Float` | `a * b + c`, rounded once. |
+| [`Float.round32`](API.md#floatround32-and-floatround16) | `Float -> Float` | The nearest `Float` that 32 bits hold. Also `Float.round16`. |
+
+**Conversions**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`PrimitiveArray.Floats.toRepresentation`](API.md#torepresentation-and-fromrepresentation) | `PrimitiveArray Float -> PrimitiveArray Nat` | The same bytes, as `Nat`s. Also for `Ints`. |
+| [`PrimitiveArray.Floats.fromRepresentation`](API.md#torepresentation-and-fromrepresentation) | `PrimitiveArray Nat -> PrimitiveArray Float` | The same bytes, as `Float`s. Also for `Ints`, and for mutable arrays. |
+| [`PrimitiveArray.Nats.fromByteArray`](API.md#frombytearray-and-tobytearray) | `Nat -> ImmutableByteArray -> PrimitiveArray Nat` | The bytes as elements of the given width. Also `Ints` and `Floats`. |
+| [`PrimitiveArray.toByteArray`](API.md#frombytearray-and-tobytearray) | `PrimitiveArray a -> ImmutableByteArray` | The elements' bytes. |
+| [`PrimitiveArray.Nats.fromBytes64be`](API.md#frombytes64be-and-fromnats64be) | `Bytes -> PrimitiveArray Nat` | Each 8 bytes as a `Nat`, big-endian. Also `fromBytes64le`. |
+| [`Bytes.fromNats64be`](API.md#frombytes64be-and-fromnats64be) | `PrimitiveArray Nat -> Bytes` | Each `Nat` as 8 bytes, big-endian. Also `fromNats64le`. |
+
+**Arrays over borrowed bytes**
+
+| Builtin | Type | Description |
+| --- | --- | --- |
+| [`MutablePrimitiveArray.Nats.fromPinnedByteArray`](API.md#frompinnedbytearray) | `PinnedByteArray g -> Nat -> Nat -> MutablePrimitiveArray g Nat` | A buffer's bytes as 64-bit `Nat`s, shared. Also `fromPinnedByteArray8`, `16` and `32`. |
+| [`PinnedByteArray.size`](API.md#frompinnedbytearray) | `PinnedByteArray g -> Nat` | The size of a buffer in bytes. |
+| [`IO.mmap.read`](API.md#memory-mapped-files) | `Text ->{IO} PinnedByteArray {IO}` | A file, mapped privately. |
+| [`IO.mmap.write`](API.md#memory-mapped-files) | `Text ->{IO} PinnedByteArray {IO}` | A file, mapped so that writes reach it. |
+| [`IO.mmap.create`](API.md#memory-mapped-files) | `Text -> Nat ->{IO} PinnedByteArray {IO}` | A file of the given size, created if needed, mapped as `write` does. |
+| [`PinnedByteArray.flush`](API.md#memory-mapped-files) | `PinnedByteArray g ->{IO} ()` | Returns once writes to a mapped file have reached it. |
+| [`PinnedByteArray.fromForeignPtr`](API.md#memory-shared-with-c) | `ForeignPtr a -> Nat ->{IO} PinnedByteArray {IO}` | Memory from C as a buffer, shared. |
+| [`MutablePrimitiveArray.contents`](API.md#memory-shared-with-c) | `MutablePrimitiveArray g a -> Ptr Nat8` | The address of the first element, to hand to C. |
+
+## Rules
+
+### Rules for bulk operations
+
+The operations from [`copyTo`](API.md#copyto) on follow the same conventions.
+
+  - **Slices.** Every array argument is followed by an offset, and one length covers them all.
+    The destination comes first. A `Bits` offset counts bits.
+  - **Checks come before writes.** Each slice must lie inside its array. A failed check raises
+    a `Failure` (for example `MutablePrimitiveArray.gather: array index out of bounds`) and
+    leaves the destination untouched.
+  - **Overlap.** A destination is either exactly one of the input ranges (the operation works
+    in place) or disjoint from all of them, unless the operation's section says otherwise
+    (`copyTo` allows any overlap). A partial overlap raises
+    `the destination partly overlaps an input`. The check compares arrays by identity: it does
+    not detect two views of the same bytes (see [Arrays over borrowed bytes](#arrays-over-borrowed-bytes)).
+  - **Indices are `Nat`s relative to a slice.**
+  - **The same bits on every machine,** with two exceptions: the sign and payload of a NaN, and
+    the last bits of `matrixMultiply` when a BLAS library computes it.
+
+``` unison
+> Scope.run do
+    a = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Nats.fromList [3, 1, 2, 0])
+    (try do MutablePrimitiveArray.Nats.sort a 1 a 0 3, elements a)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  No changes found.
+
+    1 | > Scope.run do
+          ⧩
+          ( Left
+              "MutablePrimitiveArray.Nats.sort: the destination partly overlaps an input"
+          , [3, 1, 2, 0]
+          )
+```
+
+### Values
+
+  - **Equality** of two `PrimitiveArray`s compares the storage width, then the elements. Two
+    arrays with the same elements and different widths are not equal.
+  - **Order** compares the elements first, then the widths (the narrower array first).
+  - **Hashing and serialization** use the array's stored bytes: the header (kind, width and
+    length), then the elements as they are in memory. That is little-endian on x86-64 and
+    arm64. A view is serialized as a copy of its elements.
+  - **Printing** gives a term that rebuilds the value: `PrimitiveArray.Nats.fromList [3, 1, 4]`,
+    wrapped in `PrimitiveArray.withElementBits 32 (...)` for narrow storage.
+  - **`MutablePrimitiveArray`s** are equal only when they are the same array.
+
+``` unison
+wide = PrimitiveArray.Nats.fromList [1, 2]
+narrow = noFail do PrimitiveArray.withElementBits 8 wide
+
+> (wide == narrow, PrimitiveArray.toList wide == PrimitiveArray.toList narrow)
+> (Universal.compare narrow wide, Universal.compare wide (PrimitiveArray.Nats.fromList [1, 3]))
+> narrow
+> Scope.run do
+    a = MutablePrimitiveArray.Nats.Scope.new 1
+    b = MutablePrimitiveArray.Nats.Scope.new 1
+    (a == a, a == b)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + narrow : PrimitiveArray Nat
+  + wide   : PrimitiveArray Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    4 | > (wide == narrow, PrimitiveArray.toList wide == PrimitiveArray.toList narrow)
+          ⧩
+          (false, true)
+
+    5 | > (Universal.compare narrow wide, Universal.compare wide (PrimitiveArray.Nats.fromList [1, 3]))
+          ⧩
+          (-1, -1)
+
+    6 | > narrow
+          ⧩
+          withElementBits 8 (Nats.fromList [1, 2])
+
+    7 | > Scope.run do
+          ⧩
+          (true, false)
+```
+
+### `matrixMultiply` and BLAS
+
+[`matrixMultiply`](API.md#floatsmatrixmultiply) uses the machine's BLAS library when it finds
+one (`cblas_dgemm` from Accelerate on macOS; OpenBLAS, MKL or BLIS elsewhere). The runtime
+links none: it loads the library on the first product. The environment variable `UNISON_BLAS`
+names a library to load (a path), or is `off`. Without a library, each output is
+`Float.mulAdd a[i, t] b[t, j] acc` from `0.0` with `t` ascending, which is the same on every
+machine. With a library the order of each sum is the library's, so a program that needs the
+same bits everywhere writes the fold with `Loop` instead.
+
+### Arrays over borrowed bytes
+
+An array can be a *view*: its elements are bytes that another value owns. A write through
+the view changes the owner's bytes, and a write to the owner shows through the view. A view
+keeps its owner alive, so it never outlives its bytes. `freeze`, `thaw` and `toByteArray` of
+a view copy; `unsafeFreeze`, `unsafeThaw` and the `Representation` conversions share.
+
+Borrowed bytes are first read as `Nat`s of a chosen width with
+[`fromPinnedByteArray`](API.md#frompinnedbytearray), then converted without copying. The array
+has the buffer's region `g`, so an array over a `Scope.pinnedByteArray` cannot escape its
+scope. The buffer I/O builtins (`IO.fillBuf.impl.v1`, `IO.getBufSome.impl.v1`,
+`IO.putBuf.impl.v1`, `IO.socketReceiveBuf.impl.v1`, `IO.socketSendBuf.impl.v1`) work on
+`PinnedByteArray`s, so refilling a buffer refills every array over it.
 
 What a user must know:
 
-- **There is no unmap.** A mapping is released when the garbage collector finds that nothing
-  refers to the buffer or to an array over it.
-- **A file that changes underneath changes the arrays,** even one frozen into a
-  `PrimitiveArray`. If another process shrinks the file, reading past the new end crashes the
-  process (`SIGBUS`).
-- **`PinnedByteArray.cast` of a mapped file or of memory from C crashes,** because those
-  bytes are not a heap byte array. Read them through `fromPinnedByteArray`.
-- **An empty file** maps to a buffer of no bytes.
-- **Misaligned data** (64-bit floats starting at byte 3) must be copied to an aligned buffer
-  first.
-- **Big-endian data** has no builtins. Swap the bytes of the `Nat` array with a loop of shifts
-  and masks, then convert with `fromRepresentation`.
+  - **There is no unmap.** A mapping is released when the garbage collector finds that nothing
+    refers to the buffer or to an array over it.
+  - **A file that changes underneath changes the arrays,** even one frozen into a
+    `PrimitiveArray`. If another process shrinks the file, reading past the new end crashes the
+    process (`SIGBUS`).
+  - **`PinnedByteArray.cast` of a mapped file or of memory from C crashes,** because those
+    bytes are not a heap byte array. Read them through `fromPinnedByteArray`.
+  - **An empty file** maps to a buffer of no bytes.
+  - **Misaligned data** (64-bit floats starting at byte 3) must be copied to an aligned buffer
+    first.
+  - **Big-endian data** has no builtins. Swap the bytes of the `Nat` array with a loop of shifts
+    and masks, then convert with `fromRepresentation`.
 
 ## Implementation
 
@@ -294,21 +431,21 @@ What a user must know:
 is one pinned GHC byte array, wrapped in the newtype `MPrimArr` (mutable) or `PrimArr`
 (immutable). `unsafeFreeze` and `unsafeThaw` only change the wrapper.
 
-- **Word 0 is the header:** `length << 4 | width << 2 | kind`. `kind` is 0 `Floats`, 1 `Ints`,
-  2 `Nats`, 3 `Bits`. `width` is 0 for 64 bits, 1 for 32, 2 for 16, 3 for 8.
-- **Elements follow the header,** in the machine's byte order. A `Float` is its IEEE bits.
-- **`Bits` are packed into 64-bit words:** element `i` is bit `i mod 64` of word `i / 64`. The
-  bits of the last word past the length are always zero, so whole words can be counted and
-  compared.
-- **A view** is a byte array of two words: the header with bit 63 set, then the address of the
-  first element. It holds its owner through a weak pointer whose key is the view's byte array.
-- **Every reader finds the elements through one accessor:** `dataPtr` in Haskell, `arr_data`
-  in C ([array.h](../../../../cbits/numeric/array.h)). `getElem` and `putElem` read and write
-  one element at any width; `readWord` and `writeWord` are for arrays known to hold 64-bit
-  elements (`wide`).
-- **Arrays are always pinned,** so an element's address never changes. That is what lets the
-  conversions share bytes and `contents` return an address. An array loaded from serialized
-  code is copied into pinned memory (`fromStored`).
+  - **Word 0 is the header:** `length << 4 | width << 2 | kind`. `kind` is 0 `Floats`, 1 `Ints`,
+    2 `Nats`, 3 `Bits`. `width` is 0 for 64 bits, 1 for 32, 2 for 16, 3 for 8.
+  - **Elements follow the header,** in the machine's byte order. A `Float` is its IEEE bits.
+  - **`Bits` are packed into 64-bit words:** element `i` is bit `i mod 64` of word `i / 64`. The
+    bits of the last word past the length are always zero, so whole words can be counted and
+    compared.
+  - **A view** is a byte array of two words: the header with bit 63 set, then the address of the
+    first element. It holds its owner through a weak pointer whose key is the view's byte array.
+  - **Every reader finds the elements through one accessor:** `dataPtr` in Haskell, `arr_data`
+    in C ([array.h](../../../../cbits/numeric/array.h)). `getElem` and `putElem` read and write
+    one element at any width; `readWord` and `writeWord` are for arrays known to hold 64-bit
+    elements (`wide`).
+  - **Arrays are always pinned,** so an element's address never changes. That is what lets the
+    conversions share bytes and `contents` return an address. An array loaded from serialized
+    code is copied into pinned memory (`fromStored`).
 
 A `PinnedByteArray` is one of two things at run time ([`Unison.Runtime.Borrowed`](../Borrowed.hs)):
 a pinned heap byte array, or a `Borrowed` (an address, a size, and the `ForeignPtr` that
@@ -340,18 +477,18 @@ makes.
 
 ### Adding a builtin
 
-1. Give it a type in the typechecker's
-   [Builtin.hs](../../../../../parser-typechecker/src/Unison/Builtin.hs), beside the other
-   `PrimitiveArray` entries. This file is the authoritative list.
-2. Append a constructor to `ForeignFunc` in [Foreign/Function/Type.hs](../Foreign/Function/Type.hs)
-   and its name to `foreignFuncBuiltinName`. Always append: the `Enum` values are used in
-   serialized code.
-3. Declare it with `declareForeign Untracked <arity> <constructor>` in [Builtin.hs](../Builtin.hs).
-4. Implement it as a case of `foreignCallHelper` in [Foreign/Function.hs](../Foreign/Function.hs).
-   Use `mkForeignExn` for an operation that can raise, and `mkForeignVals` with `Ops.runCheck`
-   for one that takes many slices. Put the checks and the definition in [Ops.hs](Ops.hs).
-5. Add it to a transcript, and to [JIT/builtins.md](../JIT/builtins.md) if the JIT should do
-   more than call the interpreter's function.
+1.  Give it a type in the typechecker's
+    [Builtin.hs](../../../../../parser-typechecker/src/Unison/Builtin.hs), beside the other
+    `PrimitiveArray` entries. This file is the authoritative list.
+2.  Append a constructor to `ForeignFunc` in [Foreign/Function/Type.hs](../Foreign/Function/Type.hs)
+    and its name to `foreignFuncBuiltinName`. Always append: the `Enum` values are used in
+    serialized code.
+3.  Declare it with `declareForeign Untracked <arity> <constructor>` in [Builtin.hs](../Builtin.hs).
+4.  Implement it as a case of `foreignCallHelper` in [Foreign/Function.hs](../Foreign/Function.hs).
+    Use `mkForeignExn` for an operation that can raise, and `mkForeignVals` with `Ops.runCheck`
+    for one that takes many slices. Put the checks and the definition in [Ops.hs](Ops.hs).
+5.  Add it to a transcript, and to [JIT/builtins.md](../JIT/builtins.md) if the JIT should do
+    more than call the interpreter's function.
 
 A builtin with no type in step 1 cannot be named by user code; `Loop.internal.drive` in
 [Builtin/Numeric.hs](../Builtin/Numeric.hs) is such a helper. The `ForeignFunc` constructors
@@ -362,48 +499,48 @@ nowhere and are unused; they stay in the enum because its positions cannot chang
 
 The files are in [cbits/numeric/](../../../../cbits/numeric/).
 
-- **One result everywhere.** [common.h](../../../../cbits/numeric/common.h) turns float
-  contraction off and refuses to build with fast math. The 8-lane vector type `v8` maps onto
-  whatever registers the target has, and each lane is one IEEE operation.
-- **Each elementwise operation is written once,** as an expression in
-  [ops.h](../../../../cbits/numeric/ops.h). The kernels and the scalar functions in
-  [ops.c](../../../../cbits/numeric/ops.c) are both made from those lists.
-- **Per-CPU copies on x86-64.** [kernels.c](../../../../cbits/numeric/kernels.c) includes
-  [vector.inc](../../../../cbits/numeric/vector.inc) once for AVX-512, once for AVX2 with FMA
-  and once for the baseline. Each exported kernel picks the CPU's copy; `UNISON_NUMERIC_ISA`
-  caps the choice. On arm64 there is one copy (NEON).
-- **LLVM IR versions for the JIT.** [jit.c](../../../../cbits/numeric/jit.c) is `vector.inc`
-  as one translation unit. `cbits/gen-helpers.sh` compiles it to `jit.ll` and `ops.c` to
-  `ops.ll`; both are checked in, and `gen-helpers.sh --check` compares their source hashes.
-  Once LLVM is loaded, [JIT.hs](../JIT.hs) compiles `jit.ll` for the host CPU and installs the
-  copies (`unison_numeric_jit_install`), and every exported kernel calls the installed copy
-  first. `ops.ll` is linked into each fused loop so that LLVM can inline the operations.
-- **Scalar semantics a kernel must reproduce.** `Float.truncate` saturates (NaN gives 0);
-  `Float.round` is round half to even, then the saturating conversion; `Float.ceiling` and
-  `Float.floor` are the saturating truncation adjusted by one, wrapping; `Float.min` and
-  `Float.max` are GHC's (`if x <= y then x else y`), not `fmin`; an operation that can fail
-  (a division by zero, a shift of 64 or more) checks its operands first.
-- **After a change to `vector.inc`,** remove the object file of `kernels.c`: the build
-  recompiles `kernels.c` only when its own text changes.
+  - **One result everywhere.** [common.h](../../../../cbits/numeric/common.h) turns float
+    contraction off and refuses to build with fast math. The 8-lane vector type `v8` maps onto
+    whatever registers the target has, and each lane is one IEEE operation.
+  - **Each elementwise operation is written once,** as an expression in
+    [ops.h](../../../../cbits/numeric/ops.h). The kernels and the scalar functions in
+    [ops.c](../../../../cbits/numeric/ops.c) are both made from those lists.
+  - **Per-CPU copies on x86-64.** [kernels.c](../../../../cbits/numeric/kernels.c) includes
+    [vector.inc](../../../../cbits/numeric/vector.inc) once for AVX-512, once for AVX2 with FMA
+    and once for the baseline. Each exported kernel picks the CPU's copy; `UNISON_NUMERIC_ISA`
+    caps the choice. On arm64 there is one copy (NEON).
+  - **LLVM IR versions for the JIT.** [jit.c](../../../../cbits/numeric/jit.c) is `vector.inc`
+    as one translation unit. `cbits/gen-helpers.sh` compiles it to `jit.ll` and `ops.c` to
+    `ops.ll`; both are checked in, and `gen-helpers.sh --check` compares their source hashes.
+    Once LLVM is loaded, [JIT.hs](../JIT.hs) compiles `jit.ll` for the host CPU and installs the
+    copies (`unison_numeric_jit_install`), and every exported kernel calls the installed copy
+    first. `ops.ll` is linked into each fused loop so that LLVM can inline the operations.
+  - **Scalar semantics a kernel must reproduce.** `Float.truncate` saturates (NaN gives 0);
+    `Float.round` is round half to even, then the saturating conversion; `Float.ceiling` and
+    `Float.floor` are the saturating truncation adjusted by one, wrapping; `Float.min` and
+    `Float.max` are GHC's (`if x <= y then x else y`), not `fmin`; an operation that can fail
+    (a division by zero, a shift of 64 or more) checks its operands first.
+  - **After a change to `vector.inc`,** remove the object file of `kernels.c`: the build
+    recompiles `kernels.c` only when its own text changes.
 
 ### Functions given to loops
 
 The modules below serve `Loop`; [../Loop/README.md](../Loop/README.md) describes how a loop is
 planned and compiled. They live here because they work on array bytes.
 
-- **[Kernels.hs](Kernels.hs)** imports every C kernel and recognizes a function from its
-  closure: `recognize` accepts a builtin alone or applied to one unboxed argument
-  (`Float.+`, `Float.* 2.0`).
-- **[Lambda.hs](Lambda.hs)** reads a *plan* from a closure's machine code. A lambda whose
-  body is a straight line of numeric primitives over its arguments, literals and captured
-  numbers becomes a list of steps, each a kernel. Plans are cached by the lambda's code. A
-  step that would fail refuses its block before writing; the caller then finishes on the
-  generic path, which raises where the function would have.
-- **[plan.c](../../../../cbits/numeric/plan.c)** runs a plan in blocks of 1,024 elements, one
-  kernel call per step per block, in a single foreign call.
-- **[Fused.hs](Fused.hs)** is the registry of plans compiled by the JIT into one loop over
-  the elements. A loop is keyed by the plan's shape, with the plan's numbers passed as
-  arguments. Until a loop is ready, the blocks run.
+  - **[Kernels.hs](Kernels.hs)** imports every C kernel and recognizes a function from its
+    closure: `recognize` accepts a builtin alone or applied to one unboxed argument
+    (`Float.+`, `Float.* 2.0`).
+  - **[Lambda.hs](Lambda.hs)** reads a *plan* from a closure's machine code. A lambda whose
+    body is a straight line of numeric primitives over its arguments, literals and captured
+    numbers becomes a list of steps, each a kernel. Plans are cached by the lambda's code. A
+    step that would fail refuses its block before writing; the caller then finishes on the
+    generic path, which raises where the function would have.
+  - **[plan.c](../../../../cbits/numeric/plan.c)** runs a plan in blocks of 1,024 elements, one
+    kernel call per step per block, in a single foreign call.
+  - **[Fused.hs](Fused.hs)** is the registry of plans compiled by the JIT into one loop over
+    the elements. A loop is keyed by the plan's shape, with the plan's numbers passed as
+    arguments. Until a loop is ready, the blocks run.
 
 Each element goes through the same operations in the same order on every path, so which path
 runs shows only in time.
@@ -436,11 +573,11 @@ each `UNISON_NUMERIC_ISA` cap. The output must be identical every time.
 
 ### Speed
 
-On an Apple M-series machine a sort of 64-bit elements costs about 4 to 9 ns an element, and
+On an Apple M6 a sort of 64-bit elements costs about 4 to 9 ns an element, and
 `matrixMultiply` with Accelerate about 0.003 to 0.01 ns a multiply-add (0.05 to 0.08 without a
 library). Benchmark runs are in [../Loop/benchmarks/](../Loop/benchmarks/).
 
-## Where the code is
+### Where the code is
 
 | File | What it holds |
 | --- | --- |
@@ -468,5 +605,5 @@ library). Benchmark runs are in [../Loop/benchmarks/](../Loop/benchmarks/).
 | [cbits/numeric/matmul.c](../../../../cbits/numeric/matmul.c) | The matrix product: BLAS lookup and the fallback loop. |
 | [cbits/mmap.c](../../../../cbits/mmap.c) | Memory-mapped files on POSIX and Windows. |
 | [tests/.../Numeric.hs](../../../../tests/Unison/Test/Runtime/Numeric.hs), [LoopFunctions.hs](../../../../tests/Unison/Test/Runtime/LoopFunctions.hs) | Runtime tests. |
-| [unison-src/transcripts/idempotent/numeric-*.md](../../../../../unison-src/transcripts/idempotent/) | Transcripts. |
+| [unison-src/transcripts/idempotent/numeric-\*.md](../../../../../unison-src/transcripts/idempotent/) | Transcripts. |
 | [scratch.md](scratch.md) | Open ideas and known gaps. |
