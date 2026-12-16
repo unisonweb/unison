@@ -9,6 +9,7 @@ module Unison.Syntax.TermPrinter
     prettyBindingForDiff,
     prettyBindingWithoutTypeSignature,
     prettyBindingExplicit,
+    prettyGivenBindingExplicit,
     prettyDoc2,
     pretty0,
     runPretty,
@@ -1076,7 +1077,17 @@ prettyBinding =
 -- Use this when a binding or one of its dependencies has implicit arrows.
 prettyBindingExplicit ::
   (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
-prettyBindingExplicit ppe name body typ =
+prettyBindingExplicit = prettyBindingExplicitWith False
+
+-- | Canonical source for a marked given, preserving both its public type and
+-- its already chosen dictionaries. The given marker is namespace provenance.
+prettyGivenBindingExplicit ::
+  (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
+prettyGivenBindingExplicit = prettyBindingExplicitWith True
+
+prettyBindingExplicitWith ::
+  (Var v) => Bool -> PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
+prettyBindingExplicitWith isGiven ppe name body typ =
   runPretty (avoidShadowing body ppe) $ do
     let core = printableLocals . typeMap Type.toExplicitArrows $ case body of
           Ann' inner _ -> inner
@@ -1084,7 +1095,13 @@ prettyBindingExplicit ppe name body typ =
         printed = ABT.rebuildUp' mark (ABT.amap (\a -> a {preserveAbilityAnnotations = True}) (printAnnotate ppe core))
         explicit = ABT.annotate ((annotation printed) {explicitDictionaries = True}) printed
         annotated = ann ((annotation explicit) {explicitDictionaries = False}) explicit (void typ)
-    renderPrettyBinding <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
+    if isGiven
+      then do
+        signature <- TypePrinter.prettyRaw Map.empty (-1) (void typ)
+        expression <- pretty0 (ac Basement Block Map.empty MaybeDoc) explicit
+        let binder = parenIfInfix name NonInfix (styleHashQualified'' (fmt (S.HashQualifier name)) name)
+        pure $ PP.group (fmt S.ControlKeyword "given " <> binder <> fmt S.TypeAscriptionColon " :" `PP.hang` signature <> fmt S.BindingEquals " =") `PP.hang` expression
+      else renderPrettyBinding <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
   where
     mark term = case term of
       Var' _ -> tagged
