@@ -1193,7 +1193,7 @@ scalarOf s = case V.toList (vals s) of
   _ -> Nothing
 
 -- | How two loops' slots line up, where two segments under one parent
--- slot have different lengths (Loop/README.md, Combining two loops): the shorter ('Loop.zipWith'), the longer ('Loop.alignWith'),
+-- slot have different lengths (Loop/API.md, Combining loops): the shorter ('Loop.zipWith'), the longer ('Loop.alignWith'),
 -- or neither, leaving a parent gap ('Loop.zipExactWith'). Loops in the same
 -- space line up the same way each time.
 data LineUp = Shorter | Longer | Exact

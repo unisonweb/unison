@@ -168,7 +168,8 @@ buildTests TestConfig {..} testBuilder inputDir outputDir = do
 -- shows. The prefix given on the command line is matched against the document's file name.
 documentationTranscripts :: [(FilePath, [FilePath], FilePath)]
 documentationTranscripts =
-  [ ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "README.md")
+  [ ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "README.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "API.md")
   ]
 
 buildDocumentationTests :: TestConfig -> TestBuilder -> [(FilePath, [FilePath], FilePath)] -> Test ()

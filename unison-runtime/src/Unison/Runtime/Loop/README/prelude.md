@@ -9,6 +9,24 @@ The reference is written against the base library. It is loaded in a branch of i
 after the few names of base that it uses ([`reference-base.u`](../reference-base.u)), with
 the builtin boxed arrays under base's names for them.
 
+It also defines these helpers, which the examples use. None of them is a builtin.
+
+| Helper | What it gives |
+| --- | --- |
+| `noFail` | Runs a computation, treating a failure (an index out of bounds) as a bug. |
+| `Loop.range start stop` | A `Loop` of numbers from `start` up to, but not including, `stop`. |
+| `Loop.fromArray a` | `Loop` of the elements of an array. |
+| `Loop.fromBoxedArray a` | `Loop` of the elements of a boxed array. |
+| `Loop.run` | A scalar loop's value, raising if its slot is a gap. |
+| `Loop.toList` | The values of a `Loop`, in order, without its gaps. |
+| `Loop.optionals` | Every slot as `Some` of its value, or `None` for a gap. (How this works is under [`alignWith`](../API.md#alignwith).) |
+| `Loop.toSlots` | The slots of a root, gaps included. |
+| `Loop.rows` | The segments of a loop of depth 2, each as a list of its values. |
+| `Loop.under v l` | A copy of the root loop `v` under every slot of `l`, as a new level. |
+| `Loop.across v c` | The root loop `v` along every segment of `c`, as far as the shorter of the two. |
+| `Floats.vector` | The elements of a list of floats, in a root. |
+| `Floats.matrix` | A loop of depth 2 from a list of rows of floats. |
+
 ``` ucm :hide
 scratch/reference> builtins.mergeio lib.builtins
 
