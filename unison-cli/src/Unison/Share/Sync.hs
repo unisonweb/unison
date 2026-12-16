@@ -738,7 +738,9 @@ httpUploadEntities ::
               (Servant.defaultMakeClientRequest url request)
                 <&> \r ->
                   r
-                    { Http.Client.responseTimeout = Http.Client.responseTimeoutNone
+                    { -- Advertise decoder support even when implicit syntax is disabled.
+                      Http.Client.requestHeaders = ("Unison-Sync-Features", "implicit-arrows") : Http.Client.requestHeaders r,
+                      Http.Client.responseTimeout = Http.Client.responseTimeoutNone
                     }
           }
           & runReaderT (f req)
