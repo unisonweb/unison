@@ -2,7 +2,7 @@
 
 [Design](README.md) · [Resolution rules](resolution.md) · [Review findings](review.md)
 
-Read top to bottom for dependency order. Each link opens the individual diff and discussion. The table covers the 90 PRs replacing [#6238](https://github.com/unisonweb/unison/pull/6238). The first 89 prepare the feature. **The final writer is a draft.**
+Read top to bottom for dependency order. Each link opens the individual diff and discussion. The table covers the 90 PRs replacing [#6238](https://github.com/unisonweb/unison/pull/6238). The first 89 prepare the feature. **The opt-in writer is a draft.** Its [compatibility dependencies](#compatibility-follow-ups) and [compiler fixes](#compiler-follow-ups) follow the original series.
 
 For a short review, start with [candidate search](https://github.com/unisonweb/unison/pull/6272), [determined goals](https://github.com/unisonweb/unison/pull/6293), [core verification](https://github.com/unisonweb/unison/pull/6302), [checked printing](https://github.com/unisonweb/unison/pull/6382) and [activation](https://github.com/unisonweb/unison/pull/6437).
 
@@ -14,6 +14,8 @@ For a short review, start with [candidate search](https://github.com/unisonweb/u
 - [Repair and merge](#repair-and-merge) · 10 PRs
 - [UCM and editor integration](#ucm-and-editor-integration) · 9 PRs
 - [Activation and compatibility](#activation-and-compatibility) · 7 PRs
+- [Compatibility follow-ups](#compatibility-follow-ups) · UCM and Share
+- [Compiler follow-ups](#compiler-follow-ups) · 7 PRs
 
 ## Resolution and representation
 
@@ -174,6 +176,22 @@ The original 90 changes above end at the opt-in writer. Review these additional 
 
 See the [mixed-version tests](review.md#protecting-older-clients) and [release order](README.md#release-order). The combined dependency is for testing. Repeat with release pins and deploy the server guard before any public writers.
 
+## Compiler follow-ups
+
+These are small dependent changes on top of [UCM #6439](https://github.com/unisonweb/unison/pull/6439). Include all seven before enabling writes. Each row counts additions plus deletions in production Haskell. Tests, transcripts and proof files are excluded.
+
+| Change | Production lines | Review focus |
+| --- | ---: | --- |
+| [UCM #6440](https://github.com/unisonweb/unison/pull/6440) | 10 | Recognize pure dictionary results without dropping required effects. |
+| [UCM #6441](https://github.com/unisonweb/unison/pull/6441) | 8 | Preserve unguarded recursion errors from the independent recheck. |
+| [UCM #6442](https://github.com/unisonweb/unison/pull/6442) | 27 | Rank candidates with ambiguous prerequisites before deciding whether to fall back. |
+| [UCM #6443](https://github.com/unisonweb/unison/pull/6443) | 18 | Skip unrelated type constructors. Keep variable-headed alternatives. |
+| [UCM #6444](https://github.com/unisonweb/unison/pull/6444) | 87 | Bound comparisons, group equivalent heads and separate rigid variables from quantifiers. |
+| [UCM #6445](https://github.com/unisonweb/unison/pull/6445) | 66 | Build one namespace index per file. Preserve local visibility at every site. |
+| [UCM #6446](https://github.com/unisonweb/unison/pull/6446) | 2 | Print source names for unguarded cycles. |
+
+The first six fixes each passed formatting, unit and CLI integration tests and both given transcripts. The seventh passed formatting, unit tests, 22 CLI integration tests, all 411 main transcripts, and the separate round-trip, native JIT, documentation and compiled-code checks. The [reference comparison and benchmark](checks.md) are reproducible on this stack.
+
 ## Reading the evidence
 
-At publication, every prefix passed formatting, unit and CLI integration checks. Forty ran the full transcript suite and fifty ran selected transcripts. The line column counts production Haskell additions plus deletions, excluding tests and documentation. The median was 46 and the largest change was 199. These results describe the submitted trees based on `6aebdecc3`. A rebase or code change needs fresh verification.
+At publication, each of the original 90 prefixes passed formatting, unit and CLI integration checks. Forty ran the full transcript suite and fifty ran selected transcripts. The line column counts production Haskell additions plus deletions, excluding tests and documentation. The median was 46 and the largest change was 199. These results describe the submitted trees based on `6aebdecc3`. A rebase or code change needs fresh verification.

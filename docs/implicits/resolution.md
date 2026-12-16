@@ -2,7 +2,7 @@
 
 [Design and examples](README.md) · [PR map](stack.md) · [Implementation findings](review.md)
 
-This is a proposed contract for the first release. **Must** marks a requirement. The published implementation still has [known differences](review.md). The scope of this contract is a single source site in a fixed namespace snapshot. Different scopes can intentionally select different dictionaries.
+This is a proposed contract for the first release. **Must** marks a requirement. The [review report](review.md) describes the counterexamples that motivated these rules. The scope of this contract is a single source site in a fixed namespace snapshot. Different scopes can intentionally select different dictionaries.
 
 ## 1. Determine the goal
 
@@ -32,14 +32,16 @@ Consider one scope at a time. Within it, compare the original conclusions before
 | Situation | Required outcome |
 | --- | --- |
 | No applicable candidate in this scope | Try the next outer scope. Report the missing goal if none remain. |
-| One maximal applicable candidate | Use its dictionary applied to its resolved prerequisites. |
+| One maximal candidate with fully resolved prerequisites | Use its dictionary applied to those prerequisites. |
 | Several maximal candidates | Report ambiguity with competing identities. Equivalent and incomparable heads both tie. |
-| A prerequisite is ambiguous | **Proposed** — report the ambiguous prerequisite. Do not silently switch dictionaries. |
+| A prerequisite is ambiguous | Keep the candidate in contention unless another prerequisite is missing. If it is the sole maximal candidate, report its first ambiguous prerequisite. A strictly stronger candidate can still win. |
 | Search exceeds a resource limit | Report inconclusive search. Do not select a winner from an incomplete search. |
 
 The ambiguity rule is significant. Suppose an outer `Nat` is 1 and a local `Boolean => Nat` returns 2. With one Boolean given, the local candidate wins. With two Boolean givens, silently falling back would change the answer to 1. Reporting the Boolean conflict lets the caller choose explicitly. A missing Boolean remains an ordinary failed candidate.
 
-Current implementation limits are 50 recursive edges, 10,000 candidate attempts per root goal and 4,096 nodes per generated goal. These are implementation parameters. Candidate order must never decide between two successful answers. Limits must fail closed.
+The namespace index is shared across a file, while local candidates, ancestor paths and budgets belong to the use site. A goal with a named type constructor searches that bucket and the fallback bucket, which includes variable-headed applications. A goal without a named head only searches the fallback bucket. Compare candidates in stable identity order within each scope.
+
+The limits are 50 recursive edges, 4,096 nodes per generated goal and 10,000 units of search work per root. Each candidate attempt and each comparison of two declared heads costs one unit. A comparison tests both directions of matching. Matching rigid heads are already known to be equivalent. The budget bounds search and ranking, excluding construction of the namespace index. Limits must fail closed.
 
 ## 5. Commit only verified choices
 

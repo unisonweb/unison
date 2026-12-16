@@ -2,7 +2,7 @@
 
 [Resolution rules](resolution.md) · [PR map](stack.md) · [Adversarial review and compatibility checks](review.md)
 
-**Proposal under review.** The [original prototype](https://github.com/unisonweb/unison/pull/6238) is superseded by a series of small changes. The [last PR](https://github.com/unisonweb/unison/pull/6437) is a draft. Its codebase setting, `experimental.implicits`, defaults to false. Keep writes gated until the release checks below pass.
+**Proposal under review.** The [original prototype](https://github.com/unisonweb/unison/pull/6238) is superseded by a series of small changes. The [opt-in writer](https://github.com/unisonweb/unison/pull/6437) is a draft. Its codebase setting, `experimental.implicits`, defaults to false. Keep writes gated until the release checks below pass.
 
 ## One example from source to storage
 
@@ -49,7 +49,7 @@ A class produces a record and getters. The getter here needs a `Box Nat`. Checki
 | --- | --- | --- |
 | Parse and identify | Give each expression and binder a stable identity. Record `given`, `give` and class provenance. | Reused spans and repeated names cannot redirect an insertion. |
 | Infer | Check ordinary types, instantiate qualified references, introduce dictionary parameters and record goals. Finish type-directed name resolution. | Only the successful final pass contributes notes. Candidates cannot solve unknown goal variables. |
-| Resolve | Collect completed schemes, visible bindings and namespace marks. Match and rank candidates, then recursively solve their prerequisites. | A search produces one explicit tree per argument slot or a diagnostic. See the [rules](resolution.md). |
+| Resolve | Collect completed schemes, visible bindings and namespace marks. Match candidates, check prerequisites recursively, then rank the remaining candidates. | A search produces one explicit tree per argument slot or a diagnostic. See the [rules](resolution.md). |
 | Elaborate | Insert lambdas at definitions and applications at uses. Freshen locals to avoid capture. | Each decision is consumed once. Generated expressions are never searched again. |
 | Verify | Lower implicit arrows to ordinary arrows for a second whole-file check against the claimed signatures. | Recompute dependency groups after insertion. An invalid body or newly unguarded cycle cannot be stored. |
 | Store and render | Keep qualified public signatures, explicit choices in bodies, and namespace metadata for marks. | Editing checked code must preserve its choices. Formatting unverified source must preserve its inference intent. |
@@ -69,4 +69,4 @@ The second check catches ill-typed rewrites. It cannot tell whether two well-typ
 2. Reconcile [type aliases](https://github.com/unisonweb/unison/pull/6243) with the stack. Check nested aliases in goals, public signatures and disabled-mode editing. The combined test build is separate from the public stack.
 3. Protect local databases before writing the new type encoding. Records use tag 8, implicit arrows use tag 9. These are distinct from schema versions. The tested sequence is schema 27 → 28 for aliases → 29 for implicit writers. Verify the actual versions again after rebasing.
 4. Review [Share #182](https://github.com/unisonweb/share-api/pull/182) for aliases, [#183](https://github.com/unisonweb/share-api/pull/183) for implicit definitions and [#184](https://github.com/unisonweb/share-api/pull/184) for [older client protection](review.md#protecting-older-clients). Deploy the migration and compatible servers before allowing public uploads.
-5. Address the [open findings](review.md), repeat compatibility checks on the actual release revisions, and review the opt-in writer separately. General availability is a further decision.
+5. Include the [compiler fixes](stack.md#compiler-follow-ups) before shipping the writer. Repeat the [compatibility checks](review.md) on the actual release revisions and review activation separately. General availability is a further decision.
