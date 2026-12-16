@@ -159,6 +159,7 @@ import Unison.Syntax.NamePrinter
     prettyReferent,
     prettyShortHash,
   )
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Syntax.TypePrinter qualified as TypePrinter
 import Unison.Term (Term)
@@ -731,6 +732,11 @@ notifyUser dir issueFn = \case
                 <> "to replace the definitions currently in this namespace."
           ]
   DisplayDefinitions code -> pure code
+  SourceFileRenderingFailure failure -> pure . P.warnCallout . P.wrap $ case failure of
+    SourceFilePrinter.MissingClassFields name ->
+      "I couldn't recover the fields of class" <> P.syntaxToColor (prettyName name) <> ". Restore its field names before writing this source."
+    SourceFilePrinter.MissingGivenAnnotation name ->
+      "The rewrite removed the required type annotation on given" <> P.syntaxToColor (prettyName name) <> ". Preserve that annotation in the rewrite rule."
   OutputRewrittenFile dest backup vs -> displayOutputRewrittenFile dest backup vs
   DisplayRendered outputLoc pp ->
     displayRendered outputLoc pp
