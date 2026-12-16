@@ -51,7 +51,7 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
 import Unison.Cli.Share.Projects qualified as Share
-import Unison.Cli.UpdateUtils (hydrateRefs)
+import Unison.Cli.UpdateUtils (hydrateRefs, requiresImplicitSyntax)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -283,6 +283,13 @@ doMerge info = do
             Cli.runTransactionWithRollbackE \rollback -> do
               Sqlite.unsafeIO (respondRegion (Output.Literal "Computing diff..."))
 
+              let checkedHydrate message refs = do
+                    defs <- hydrate message refs
+                    unless implicitSyntax $
+                      whenM (requiresImplicitSyntax env.codebase (Map.elems defs.terms) (Map.elems defs.types)) $
+                        rollback (Output.SourceFileRenderingFailure SourceFilePrinter.ImplicitSyntaxDisabled)
+                    pure defs
+
               diffblob <-
                 Merge.makeDiffblob
                   Merge.DiffblobLog
@@ -294,7 +301,7 @@ doMerge info = do
                       logDiffsFromLCA = Sqlite.unsafeIO . debugFunctions.debugDiffs,
                       logDiff = Sqlite.unsafeIO . debugFunctions.debugCombinedDiff
                     }
-                  (hydrate "Loading definitions...")
+                  (checkedHydrate "Loading definitions...")
                   loadNames
                   defns
                   ( let f = view (Branch.head_ . Branch.libdeps_)
@@ -327,7 +334,7 @@ doMerge info = do
                         then Just (SourceMarks.fromBranch <$> Merge.ThreeWay (maybe Branch.empty0 Branch.head branches.lca) (Branch.head branches.alice) (Branch.head branches.bob))
                         else Nothing
                     )
-                    (hydrate "Loading more definitions...")
+                    (checkedHydrate "Loading more definitions...")
                     Operations.transitiveDependentsWithinScope
                     (pure (Updated.map Branch.toNames libdepsBranches))
                     (Codebase.typeLookupForDependencies env.codebase)

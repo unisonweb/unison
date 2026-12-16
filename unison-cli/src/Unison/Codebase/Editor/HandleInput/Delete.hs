@@ -22,7 +22,7 @@ import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds2)
+import Unison.Cli.UpdateUtils (checkDependentSyntax, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds2)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -202,6 +202,7 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
       implicitSyntax <- Cli.implicitSyntaxEnabled
       let ppe = Branch.toPrettyPrintEnvDecl 10 currentNamespace0
           hydrated = nameHydratedRefIds2 unconflictedView.defns dependentsOfNameless
+      unless (implicitSyntax) (checkDependentSyntax env.codebase hydrated)
       dependents <-
         if implicitSyntax
           then
