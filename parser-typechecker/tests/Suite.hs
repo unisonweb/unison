@@ -37,6 +37,7 @@ import Unison.Test.Typechecker.GivenPlan qualified as GivenPlan
 import Unison.Test.Typechecker.GivenResolver qualified as GivenResolver
 import Unison.Test.Typechecker.GivenSites qualified as GivenSites
 import Unison.Test.Typechecker.GivenTdnr qualified as GivenTdnr
+import Unison.Test.Typechecker.ImplicitTypeSyntax qualified as ImplicitTypeSyntax
 import Unison.Test.Typechecker.TypeError qualified as TypeError
 import Unison.Test.Util.Relation qualified as Relation
 import Unison.Test.Var qualified as Var
@@ -74,6 +75,7 @@ test =
       GivenResolver.test,
       GivenSites.test,
       GivenTdnr.test,
+      ImplicitTypeSyntax.test,
       Name.test,
       CodebaseInit.test,
       Branch.test
