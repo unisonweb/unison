@@ -56,6 +56,7 @@ data TypeF a
   -- bound by outer type signatures, to support scoped type
   -- variables
   | TypeRecord (RecordTail a) (Map Text a)
+  | TypeImplicitArrow a a
   deriving (Foldable, Functor, Traversable)
 
 -- | Types are represented as ABTs over the base functor F, with variables in `v`
@@ -169,3 +170,4 @@ instance Hashable1 TypeF where
                     sortedFields & foldMap \(fieldName, fieldType) ->
                       [Hashable.accumulateToken fieldName, hashed (hash fieldType)]
                in tag 8 : fbh <> fieldHashes
+            TypeImplicitArrow a b -> [tag 9, hashed (hash a), hashed (hash b)]
