@@ -43,6 +43,7 @@ import Unison.Codebase.FileMarks qualified as FileMarks
 import Unison.Codebase.Path (Path)
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath (ProjectPathG (..))
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration (Decl)
 import Unison.DataDeclaration qualified as Decl
 import Unison.DeclCoherencyCheck qualified as DeclCoherencyCheck
@@ -64,8 +65,12 @@ import Unison.Reference qualified as Reference (fromId)
 import Unison.Referent qualified as Referent
 import Unison.Sqlite (Transaction)
 import Unison.Symbol (Symbol)
+import Unison.Syntax.CheckedFilePrinter qualified as CheckedFilePrinter
 import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
+import Unison.Syntax.ImplicitFilePrinter qualified as ImplicitFilePrinter
 import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.UnconflictedLocalDefnsView (UnconflictedLocalDefnsView (..))
 import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UF
@@ -200,19 +205,21 @@ handleUpdate2 = do
             False -> do
               respondRegion (Output.Literal (Pretty.wrap "That's done. Now I'm making sure everything typechecks..."))
 
-              let prettyUnisonFile =
-                    let ppe = makePPE 10 namesIncludingLibdeps (UF.typecheckedToNames tuf) dependents
-                     in makePrettyUnisonFile
-                          (Pretty.prettyUnisonFile ppe (UF.discardTypes tuf))
-                          ( renderDefnsForUnisonFile
-                              declNameLookup
-                              ppe
-                              Set.empty
-                              (over (#terms . mapped) snd hydratedDependents)
-                          )
-
-              parsingEnv <-
-                Cli.makeParsingEnv pp namesIncludingLibdeps
+              parsingEnv <- Cli.makeParsingEnv pp namesIncludingLibdeps
+              let ppe = makePPE 10 namesIncludingLibdeps (UF.typecheckedToNames tuf) dependents
+                  provenance = SourceMarks.fromBranch currentBranch0
+                  renderingFailure name = Cli.returnEarly (Output.SourceFileRenderingFailure (SourceFilePrinter.MissingClassFields name))
+              prettyUnisonFile <-
+                if Parser.allowImplicitSyntax parsingEnv
+                  then do
+                    source <- either renderingFailure pure (CheckedFilePrinter.render provenance ppe tuf)
+                    dependentSource <- either renderingFailure pure (ImplicitFilePrinter.renderMarkedDefns provenance declNameLookup ppe Set.empty hydratedDependents)
+                    pure (makePrettyUnisonFile source dependentSource)
+                  else
+                    pure $
+                      makePrettyUnisonFile
+                        (Pretty.prettyUnisonFile ppe (UF.discardTypes tuf))
+                        (renderDefnsForUnisonFile declNameLookup ppe Set.empty (over (#terms . mapped) snd hydratedDependents))
 
               secondTuf <-
                 parseAndTypecheck prettyUnisonFile parsingEnv & onNothingM do
