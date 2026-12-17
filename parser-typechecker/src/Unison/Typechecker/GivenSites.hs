@@ -8,6 +8,8 @@ module Unison.Typechecker.GivenSites
     binderDepths,
     expressionDepths,
     visibleGivens,
+    markedBinders,
+    explicitSites,
   )
 where
 
@@ -15,7 +17,7 @@ import Control.Monad.State.Strict (evalState, state)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
-import Unison.Parser.Ann (Ann, SiteId (..), atSite, siteId)
+import Unison.Parser.Ann (Ann, SiteId (..), SourceRole (..), atSite, siteId, sourceRole)
 import Unison.Prelude
 import Unison.Term (Term)
 import Unison.Term qualified as Term
@@ -77,6 +79,25 @@ prepare original = PreparedTerm numbered renamings (depths 0 numbered) (expressi
         for locals \(site, v) -> state $ \used ->
           let fresh = Var.freshIn used v
            in ((site, fresh), Set.insert fresh used)
+
+-- | Bind parser marks to identities, never to a set of textual variable names.
+markedBinders :: PreparedTerm v -> Map SiteId (v, Int)
+markedBinders PreparedTerm {preparedTerm, binderRenamings, binderDepths} = go preparedTerm
+  where
+    go node =
+      let entry = case ABT.out node of
+            ABT.Abs v _
+              | sourceRole (ABT.annotation node) == Just GivenBinder ->
+                  Map.fromList [(site, (Map.findWithDefault v site binderRenamings, depth)) | Just site <- [siteId (ABT.annotation node)], Just depth <- [Map.lookup site binderDepths]]
+            _ -> Map.empty
+       in entry <> foldMap go (ABT.out node)
+
+explicitSites :: PreparedTerm v -> Set SiteId
+explicitSites PreparedTerm {preparedTerm} = go preparedTerm
+  where
+    go node =
+      Set.fromList [site | sourceRole (ABT.annotation node) == Just ExplicitDictionaries, Just site <- [siteId (ABT.annotation node)]]
+        <> foldMap go (ABT.out node)
 
 -- | Capture source scope before inference splits recursive blocks into dependency
 -- groups. A forward given remains visible even when its type is inferred later.

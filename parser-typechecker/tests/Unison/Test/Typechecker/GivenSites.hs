@@ -4,7 +4,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import EasyTest
 import Unison.ABT qualified as ABT
-import Unison.Parser.Ann (Ann (..), SiteId (..), atSite, siteId)
+import Unison.Parser.Ann (Ann (..), SiteId (..), SourceRole (..), atSite, siteId, withSourceRole)
 import Unison.Prelude
 import Unison.Symbol (Symbol)
 import Unison.Term qualified as Term
@@ -92,6 +92,19 @@ test =
                   expect (local /= x)
                   expectEqual local localUse
                 _ -> crash "unexpected file",
+            scope "source-mark-identifies-only-the-marked-binder" $ do
+              let p = prepare (Term.lam External (withSourceRole GivenBinder External, x) (Term.lam External (External, x) (v x)))
+              expectEqual (Map.size (markedBinders p)) 1
+              expectEqual (map snd (Map.elems (markedBinders p))) [1]
+              expect (all (/= x) (map fst (Map.elems (markedBinders p)))),
+            scope "top-level-given-keeps-its-public-identity" $ do
+              let p = prepare (Term.letRec' True [(x, withSourceRole GivenBinder External, v y)] (v x))
+              expectEqual (Map.elems (markedBinders p)) [(x, 0)],
+            scope "explicit-dictionary-mark-is-one-expression" $ do
+              let p = prepare (Term.app External (Term.var (withSourceRole ExplicitDictionaries External) x) (v y))
+              case preparedTerm p of
+                Term.App' head _ -> expectEqual (explicitSites p) (Set.fromList (toList (siteId (ABT.annotation head))))
+                _ -> crash "wrong explicit fixture",
             scope "recursive-givens-visible-in-every-rhs" $ do
               let p = prepare (Term.letRec' False [(x, External, v y), (y, External, v x)] (v x))
                   marked = Map.keysSet (binderRenamings p)
