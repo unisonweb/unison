@@ -31,7 +31,7 @@ newtype SiteId = SiteId Word64
   deriving stock (Eq, Ord, Show)
 
 -- | Parser intent belongs to one node, never to its enclosing source range.
-data SourceRole = GivenBinder | ExplicitDictionaries
+data SourceRole = GivenBinder | ExplicitDictionaries | ClassDeclaration
   deriving stock (Eq, Ord, Show)
 
 data Ann = AnnData (Maybe SiteId) (Maybe SourceRole) Location
