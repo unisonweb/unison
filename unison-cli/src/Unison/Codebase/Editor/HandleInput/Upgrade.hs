@@ -29,7 +29,7 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
 import Unison.Cli.ProjectUtils qualified as Cli
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
+import Unison.Cli.UpdateUtils (checkDependentSyntax, getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -208,6 +208,7 @@ handleUpgrade1 namePairs = do
               (PPE.hqNamer 10 (Names.fromRelations currentDeepDefnsSansOlds))
               (PPE.suffixifyByHash (Names.fromRelations currentDeepDefnsSansOlds))
           ]
+  unless (Parser.allowImplicitSyntax parsingEnv) (checkDependentSyntax env.codebase hydratedDependents)
   rendered <-
     if Parser.allowImplicitSyntax parsingEnv
       then
