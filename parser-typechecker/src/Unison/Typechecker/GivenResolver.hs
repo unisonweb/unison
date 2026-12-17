@@ -125,10 +125,39 @@ resolveWith limits pool goal = join (evalStateT (search [] goal) 0)
         Left e@NoGiven {} -> Left e
         _ -> Right result
 
-    select _ goal candidates = pure case candidates of
-      [] -> Left (NoGiven goal)
-      [(_, result)] -> result
-      (g, _) : gs -> Left (Ambiguous goal (givenName g :| map (givenName . fst) gs))
+    select ancestors goal candidates = do
+      -- Every rigid match equals the goal. Otherwise keep just the maximal
+      -- patterns, grouping equivalent ones so a large tie costs linear work.
+      winners <-
+        if all (null . givenTyVars . fst) candidates
+          then pure candidates
+          else do
+            groups <- foldM (flip (insertMaximal ancestors)) [] candidates
+            pure (sortOn (givenName . fst) (concatMap toList groups))
+      pure case winners of
+        [] -> Left (NoGiven goal)
+        [(_, result)] -> result
+        (g, _) : gs -> Left (Ambiguous goal (givenName g :| map (givenName . fst) gs))
+
+    insertMaximal _ candidate [] = pure [candidate :| []]
+    insertMaximal ancestors candidate@(g, _) groups@(group@((h, _) :| _) : rest) = do
+      charge ancestors
+      case (matches g h, matches h g) of
+        (True, True) -> pure ((candidate :| toList group) : rest)
+        (True, False) -> pure groups
+        (False, True) -> insertMaximal ancestors candidate rest
+        (False, False) -> (group :) <$> insertMaximal ancestors candidate rest
+
+-- Compare unspecialized conclusions. A target quantifier must never collide
+-- with a rigid variable in the other pattern, even when their names coincide.
+matches :: (Var v) => Given v loc -> Given v loc -> Bool
+matches candidate target =
+  let patternType = givenConclusion candidate
+      targetType = givenConclusion target
+      used = ABT.freeVars patternType <> ABT.freeVars targetType
+      freshen seen v = let v' = Var.freshIn seen v in (Set.insert v' seen, (v, ABT.var v'))
+      (_, renaming) = mapAccumL freshen used (givenTyVars target)
+   in isJust (matchType (Set.fromList (givenTyVars candidate)) patternType (ABT.substsInheritAnnotation renaming targetType))
 
 -- | Freshen candidate variables away from the goal before substitution.
 -- Every variable needed by a premise must be determined by head matching.
