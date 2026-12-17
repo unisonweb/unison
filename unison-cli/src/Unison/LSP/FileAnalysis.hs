@@ -437,7 +437,8 @@ analyseNotes codebase fileUri ppe src notes = do
                     )
                 Context.PatternMatchedMissingField {} -> shouldHaveBeenHandled e
                 Context.RecordPatternMatchOnNonRecordType {} -> shouldHaveBeenHandled e
-
+                Context.ImplicitGoalFailure loc _ -> singleRange loc
+                Context.ImplicitGivenNeedsAnnotation loc _ -> singleRange loc
             shouldHaveBeenHandled e = do
               Debug.debugM Debug.LSP "This diagnostic should have been handled by a previous case but was not" e
               empty
