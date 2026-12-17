@@ -4,7 +4,7 @@
 
 **Keep the writer in draft.** The independent core check rejected the bad programs tested here. It cannot catch a well-typed choice of the wrong dictionary. The first two findings affect which value a program computes.
 
-The counterexamples below refer to the [original writer](https://github.com/unisonweb/unison/tree/f8e07fceee6fefa1e64aa9f7d5e59eef6475f77f). The [follow-up changes](stack.md#compiler-follow-ups) address findings 1–4. The combined build also includes [aliases](https://github.com/unisonweb/unison/pull/6243) and schema 29. Local results do not establish that a release build or deployed server is compatible.
+The counterexamples below refer to the [original writer](https://github.com/unisonweb/unison/tree/f8e07fceee6fefa1e64aa9f7d5e59eef6475f77f). The [review map](stack.md#review-fixes) links findings 1–4 to the original PRs and the separate diagnostic change on trunk. The combined build also includes [aliases](https://github.com/unisonweb/unison/pull/6243) and schema 29. Local results do not establish that a release build or deployed server is compatible.
 
 ## 1. A pure prerequisite chain can disappear
 
@@ -20,7 +20,7 @@ answer = summon
 
 Expected 2. The original checker reported no `Nat` given. If a namespace already supplies `given outer : Nat = 1`, the overlooked local choice allows 1 to win silently. The in-file scheme can contain a quantified ability variable in positive position. The stored signature can instead contain `Boolean => {} Nat`. Test both forms.
 
-**Addressed in [UCM #6440](https://github.com/unisonweb/unison/pull/6440).** The compiler normalizes pure generalized abilities before decomposing a qualified candidate and recognizes an empty result row after a dictionary argument. Both in-file and stored examples returned 2. The negative regression confirmed that `Boolean => {IO} Nat` cannot supply a pure `Nat` by dropping `IO`. Two prerequisites resolved in order and a polymorphic `a => Box a` produced `Box 42` both in-file and after saving.
+**Addressed in [UCM #6285](https://github.com/unisonweb/unison/pull/6285).** The compiler normalizes pure generalized abilities before decomposing a qualified candidate and recognizes an empty result row after a dictionary argument. Both in-file and stored examples returned 2. The negative regression confirmed that `Boolean => {IO} Nat` cannot supply a pure `Nat` by dropping `IO`. Two prerequisites resolved in order and a polymorphic `a => Box a` produced `Box 42` both in-file and after saving.
 
 ## 2. Ambiguity in a prerequisite can silently change the winner
 
@@ -34,7 +34,7 @@ Isolate this from finding 1 by using the resolver directly. Put a `Nat` candidat
 | One | Local | Local |
 | Two | Outer | Report the competing Booleans |
 
-**Addressed in [UCM #6442](https://github.com/unisonweb/unison/pull/6442).** The resolver now produces the last column for every ordering. UCM reports both competing Boolean names at the call. A missing prerequisite rules out the candidate even if another prerequisite is ambiguous. A strictly more specific alternative can win. Equally ranked maximal candidates report a conflict at the parent goal. A unique maximal candidate propagates its first ambiguous prerequisite. All 720 permutations of the six-candidate cyclic example report the two competing parent candidates.
+**Addressed in [UCM #6272](https://github.com/unisonweb/unison/pull/6272) and [UCM #6273](https://github.com/unisonweb/unison/pull/6273).** The resolver now produces the last column for every ordering. UCM reports both competing Boolean names at the call. A missing prerequisite rules out the candidate even if another prerequisite is ambiguous. A strictly more specific alternative can win. Equally ranked maximal candidates report a conflict at the parent goal. A unique maximal candidate propagates its first ambiguous prerequisite. All 720 permutations of the six-candidate cyclic example report the two competing parent candidates.
 
 ## 3. Unguarded dictionary recursion leaks an internal error
 
@@ -44,7 +44,7 @@ given loop : Nat = summon
 
 The dependency appears only after dictionary insertion. The second check correctly rejects the unguarded cycle. [Error conversion](https://github.com/unisonweb/unison/blob/f8e07fceee6fefa1e64aa9f7d5e59eef6475f77f/parser-typechecker/src/Unison/Typechecker/GivenElaboration.hs#L33-L44) wraps it in `OtherBug` and prints internal terms. A two-binding cycle through `Nat` and `Boolean` failed the same way.
 
-**Addressed in [UCM #6441](https://github.com/unisonweb/unison/pull/6441) and [UCM #6446](https://github.com/unisonweb/unison/pull/6446).** The recheck preserves ordinary cycle errors and their source ranges. The printer shows source names for direct and mutual cycles. Invalid insertion plans remain compiler bugs.
+**Addressed in [UCM #6383](https://github.com/unisonweb/unison/pull/6383) and [UCM #6446](https://github.com/unisonweb/unison/pull/6446).** The recheck preserves ordinary cycle errors and their source ranges. The independent printer change against trunk shows source names for direct and mutual cycles. [UCM #6384](https://github.com/unisonweb/unison/pull/6384) tests the file-level behavior for findings 1–3. Invalid insertion plans remain compiler bugs.
 
 ## 4. The work limit misses expensive comparisons
 
@@ -63,7 +63,7 @@ The original resolver charges candidate attempts, then compares successful candi
 
 The approximate fourfold cost when doubling ties is consistent with quadratic comparison. The 10,001-entry case fails even with a unique answer because unrelated heads consume budget.
 
-**Addressed in [UCM #6443](https://github.com/unisonweb/unison/pull/6443), [UCM #6444](https://github.com/unisonweb/unison/pull/6444) and [UCM #6445](https://github.com/unisonweb/unison/pull/6445).** The compiler indexes named heads, keeps a fallback for flexible heads and shares the namespace index across sites. Matching rigid heads tie directly. The other candidates are compared against representatives of maximal groups. An attempt and a comparison each use one unit of the same root budget. Exhaustion stops the entire search. Target quantifiers are freshened before comparison so that a rigid variable of the same name cannot cause a spurious tie.
+**Addressed in [UCM #6272](https://github.com/unisonweb/unison/pull/6272), [UCM #6273](https://github.com/unisonweb/unison/pull/6273) and [UCM #6298](https://github.com/unisonweb/unison/pull/6298).** The compiler indexes named heads, keeps a fallback for flexible heads and shares the namespace index across sites. Matching rigid heads tie directly. The other candidates are compared against representatives of maximal groups. An attempt and a comparison each use one unit of the same root budget. Exhaustion stops the entire search. Target quantifiers are freshened before comparison so that a rigid variable of the same name cannot cause a spurious tie.
 
 | Updated test, median of five trials | CPU time | Result |
 | --- | ---: | --- |
@@ -88,7 +88,7 @@ The test observed 41 objects, one project, one branch and zero temporary entitie
 
 ### Protecting older clients
 
-[Share #183](https://github.com/unisonweb/share-api/pull/183) reads, indexes and renders the new representation. [Share #184](https://github.com/unisonweb/share-api/pull/184) protects downloads. Both drafts use the same [integration of the two public heads](https://github.com/unisonweb/unison/commit/c34bd8f3e25a9b1065dcf3b472f7864a119d533e). It includes schema 29 and fixes for printing through aliases.
+[Share #183](https://github.com/unisonweb/share-api/pull/183) reads, indexes and renders the new representation. [Share #184](https://github.com/unisonweb/share-api/pull/184) protects downloads. Both drafts use the same [earlier integration of aliases and implicits](https://github.com/unisonweb/unison/commit/c34bd8f3e25a9b1065dcf3b472f7864a119d533e). It includes schema 29 and fixes for printing through aliases.
 
 A client able to decode tag 9 includes the token `implicit-arrows` in the `Unison-Sync-Features` request header, even when the parser setting is off. A missing token means the client needs legacy data. Share tracks the serialized bytes that contain the tag when saving components. A reference to another definition does not itself require the tag. Sharing the same bytes across owners preserves the classification.
 
@@ -123,7 +123,7 @@ type alias Outer a = Choice a
 
 ## UCM, aliases and Share
 
-The latest rerun used [UCM with the seven compiler changes, sync negotiation, aliases and schema 29](https://github.com/unisonweb/unison/commit/bb5ab2181624696667dec8857b2f309738917c41) and [the guarded Share build](https://github.com/unisonweb/share-api/commit/23f37107a1517cb8cdb290b38e7baf3b159b010b). The UCM integration passed the unit suite, 22 CLI integration tests, 17 targeted transcripts, the schema-28 upgrade and older-client check, and 15 standalone UCM examples. Share retained its earlier reader dependency. The combined UCM commit is a compatibility fixture, separate from the standalone stack. Share listened on loopback with a fresh PostgreSQL 15 database, all 103 migration files and an isolated Redis instance. The fixtures used local development identities. No public service was involved.
+The local compatibility run used [UCM with the seven compiler changes, sync negotiation, aliases and schema 29](https://github.com/unisonweb/unison/commit/bb5ab2181624696667dec8857b2f309738917c41) and [the guarded Share build](https://github.com/unisonweb/share-api/commit/23f37107a1517cb8cdb290b38e7baf3b159b010b). The UCM integration passed the unit suite, 22 CLI integration tests, 17 targeted transcripts, the schema-28 upgrade and older-client check, and 15 standalone UCM examples. Share retained its earlier reader dependency. The combined UCM commit is a compatibility fixture, separate from the standalone stack. Share listened on loopback with a fresh PostgreSQL 15 database, all 103 migration files and an isolated Redis instance. The fixtures used local development identities. No public service was involved.
 
 ```unison
 type alias Count = Nat

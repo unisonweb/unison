@@ -2,7 +2,7 @@
 
 [Review results](review.md) · [Resolution rules](resolution.md)
 
-Run these programs from a checkout containing the [shared namespace index](https://github.com/unisonweb/unison/pull/6445) and its dependencies. The guide itself branches from trunk. The programs require the compiler stack. Build with `stack build --fast --test --no-run-tests` first.
+Run these programs from a checkout containing the [shared namespace index](https://github.com/unisonweb/unison/pull/6298) and its dependencies. The guide itself branches from trunk. The programs require the compiler stack. Build with `stack build --fast --test --no-run-tests` first.
 
 ## Ranking reference
 
