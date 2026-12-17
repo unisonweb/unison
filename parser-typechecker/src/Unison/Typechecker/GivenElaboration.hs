@@ -1,5 +1,5 @@
 -- | The provisional checker and resolver have one verified exit point.
-module Unison.Typechecker.GivenElaboration (ElaborationError (..), synthesize) where
+module Unison.Typechecker.GivenElaboration (ElaborationError (..), synthesize, errorNotes) where
 
 import Control.Monad.State (runStateT)
 import Data.Map.Strict qualified as Map
@@ -18,6 +18,7 @@ import Unison.Typechecker qualified as TC
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.GivenCore qualified as Core
 import Unison.Typechecker.GivenFinish qualified as Finish
+import Unison.Typechecker.GivenPlan qualified as Plan
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.GivenSites qualified as Sites
 import Unison.Typechecker.TypeVar qualified as TV
@@ -28,6 +29,25 @@ data ElaborationError v
   | ResolutionChangedSource
   | VerificationFailed (Finish.FinishError v)
   deriving stock (Show)
+
+-- | Keep expected resolution failures in the ordinary located-error channel.
+-- Unexpected core failures and invalid insertion plans indicate compiler bugs.
+errorNotes :: (Var v) => ElaborationError v -> TC.Notes v Ann
+errorNotes = \case
+  CheckingFailed notes -> notes
+  VerificationFailed (Finish.PlanFailure (Plan.GoalFailure loc problem)) ->
+    failure (Context.ImplicitGoalFailure loc problem)
+  VerificationFailed (Finish.PlanFailure (Plan.GivenNeedsAnnotation loc name)) ->
+    failure (Context.ImplicitGivenNeedsAnnotation loc name)
+  -- New dependencies can introduce an unguarded cycle in otherwise valid
+  -- source. Preserve the ordinary cycle diagnostic and its original locations.
+  VerificationFailed (Finish.CoreTypeErrors errors)
+    | not (null errors), all isCycle errors -> TC.Notes mempty (Seq.fromList errors) mempty
+  problem -> TC.Notes (Seq.singleton (Context.OtherBug (show problem))) mempty mempty
+  where
+    isCycle (Context.ErrorNote Context.UnguardedLetRecCycle {} _) = True
+    isCycle _ = False
+    failure cause = TC.Notes mempty (Seq.singleton (Context.ErrorNote cause mempty)) mempty
 
 -- | Keep names and diagnostics in source form until checking succeeds. Neither
 -- provisional terms nor pre-insertion component groups escape this function.
