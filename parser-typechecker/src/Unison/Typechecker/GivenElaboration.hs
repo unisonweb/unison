@@ -31,7 +31,7 @@ data ElaborationError v
   deriving stock (Show)
 
 -- | Keep expected resolution failures in the ordinary located-error channel.
--- A failed core recheck or an invalid insertion plan indicates a compiler bug.
+-- Unexpected core failures and invalid insertion plans indicate compiler bugs.
 errorNotes :: (Var v) => ElaborationError v -> TC.Notes v Ann
 errorNotes = \case
   CheckingFailed notes -> notes
@@ -39,8 +39,14 @@ errorNotes = \case
     failure (Context.ImplicitGoalFailure loc problem)
   VerificationFailed (Finish.PlanFailure (Plan.GivenNeedsAnnotation loc name)) ->
     failure (Context.ImplicitGivenNeedsAnnotation loc name)
+  -- New dependencies can introduce an unguarded cycle in otherwise valid
+  -- source. Preserve the ordinary cycle diagnostic and its original locations.
+  VerificationFailed (Finish.CoreTypeErrors errors)
+    | not (null errors), all isCycle errors -> TC.Notes mempty (Seq.fromList errors) mempty
   problem -> TC.Notes (Seq.singleton (Context.OtherBug (show problem))) mempty mempty
   where
+    isCycle (Context.ErrorNote Context.UnguardedLetRecCycle {} _) = True
+    isCycle _ = False
     failure cause = TC.Notes mempty (Seq.singleton (Context.ErrorNote cause mempty)) mempty
 
 -- | Keep names and diagnostics in source form until checking succeeds. Neither
