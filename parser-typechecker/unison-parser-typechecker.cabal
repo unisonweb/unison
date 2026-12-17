@@ -270,6 +270,7 @@ test-suite parser-typechecker-tests
       Unison.Test.ABT
       Unison.Test.ClassFields
       Unison.Test.ClassHashes
+      Unison.Test.ClassPrinting
       Unison.Test.Codebase.Branch
       Unison.Test.Codebase.Causal
       Unison.Test.Codebase.Classes

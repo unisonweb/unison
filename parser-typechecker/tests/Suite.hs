@@ -11,6 +11,7 @@ import Unison.Core.Test.Name qualified as Name
 import Unison.Test.ABT qualified as ABT
 import Unison.Test.ClassFields qualified as ClassFields
 import Unison.Test.ClassHashes qualified as ClassHashes
+import Unison.Test.ClassPrinting qualified as ClassPrinting
 import Unison.Test.Codebase.Branch qualified as Branch
 import Unison.Test.Codebase.Causal qualified as Causal
 import Unison.Test.Codebase.Classes qualified as Classes
@@ -56,6 +57,7 @@ test =
   tests
     [ ClassFields.test,
       ClassHashes.test,
+      ClassPrinting.test,
       Term.test,
       TermParser.test,
       Type.test,
