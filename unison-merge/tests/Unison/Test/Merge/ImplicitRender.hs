@@ -6,10 +6,13 @@ import Data.Text qualified as Text
 import EasyTest
 import Unison.DeclNameLookup qualified as DeclNames
 import Unison.Hash qualified as Hash
+import Unison.Merge.Diffblob qualified as Diffblob
 import Unison.Merge.ImplicitRender qualified as Render
 import Unison.Merge.ThreeWay (GThreeWay (..), ThreeWay (..))
 import Unison.Merge.TwoWay (TwoWay (..))
 import Unison.Merge.Updated (GUpdated (..))
+import Unison.Merge.Updated qualified as Updated
+import Unison.NameSegment qualified as NameSegment
 import Unison.Parser.Ann (Ann (External))
 import Unison.PartialDeclNameLookup qualified as Partial
 import Unison.Prelude
@@ -18,8 +21,10 @@ import Unison.Referent qualified as Referent
 import Unison.Syntax.Name qualified as Name
 import Unison.Term qualified as Term
 import Unison.Type qualified as Type
+import Unison.UnconflictedLocalDefnsView qualified as View
 import Unison.Util.Defns (Defns (..))
 import Unison.Util.Pretty qualified as Pretty
+import Unison.Var qualified as Var
 
 test :: Test ()
 test =
@@ -39,7 +44,28 @@ test =
       isGiven name text = ("given " <> name) `Text.isInfixOf` text
    in scope "merge.implicit-render" $
         tests
-          [ scope "all-three-way-memberships-reach-the-written-result" $
+          [ scope "arrow-only-diff" do
+              let x = Var.named "x"
+                  body = Term.lam External (External, x) (Term.var External x)
+                  n = Type.nat External
+                  ordinary = Type.arrow External n n
+                  implicit = Type.implicitArrow External n n
+                  view i = View.fromDefns (Defns (Map.singleton dictionary (Referent.Ref (Reference.fromId (ref i)))) mempty)
+                  changed old new = do
+                    let defs = Defns (Map.fromList [(ref 0, (body, old)), (ref 1, (body, new))]) mempty
+                    diff <-
+                      Diffblob.makeFastForwardDiffblob
+                        (const (pure defs))
+                        (const (pure (Updated mempty mempty)))
+                        (Updated (view 0) (view 1))
+                        (Updated mempty mempty :: Updated.Updated (Map.Map NameSegment.NameSegment Int))
+                        (Updated DeclNames.empty DeclNames.empty)
+                    pure (Map.member dictionary diff.diffsFromLCA.bob.terms)
+              expect =<< changed ordinary implicit
+              expect =<< changed implicit ordinary
+              -- Inference alone can change an ordinary signature during propagation.
+              expect . not =<< changed ordinary (Type.arrow External (Type.boolean External) (Type.boolean External)),
+            scope "all-three-way-memberships-reach-the-written-result" $
               for_ [(base, alice, bob) | base <- [False, True], alice <- [False, True], bob <- [False, True]] \(base, alice, bob) ->
                 case render (ThreeWay (marked base) (marked alice) (marked bob)) of
                   Left err -> crash (show err)
