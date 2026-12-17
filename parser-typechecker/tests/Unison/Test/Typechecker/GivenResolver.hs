@@ -199,6 +199,16 @@ test =
         case resolveWith (Limits 5 1000) [grow, ambient "base" (app "C" nat)] (app "C" nat) of
           Left (SearchLimit _) -> ok
           _ -> crash "a search limit cannot establish that base is the unique winner",
+      scope "shared-namespace-keeps-site-specific-prerequisites" do
+        let derived = Given (Global (Reference.Builtin "derived")) [] [text] nat Ambient
+            namespace = indexGivens [derived, ambient "fallback" text]
+            local = Given (Local (Var.named "local")) [] [] text (Lexical 1)
+            check bindings expected = case resolveIn namespace bindings nat of
+              Right result -> expectEqual [expected] (map resolvedGiven (resolvedPremises result))
+              Left _ -> crash "expected the visible prerequisite"
+        check [] (Global (Reference.Builtin "fallback"))
+        check [local] (givenName local)
+        check [] (Global (Reference.Builtin "fallback")),
       scope "unrelated-heads-do-not-spend-the-budget" do
         let irrelevant = [ambient (Text.pack (show i)) (app "C" nat) | i <- [1 .. 10001 :: Int]]
             viaText = Given (Global (Reference.Builtin "viaText")) [] [text] nat Ambient
