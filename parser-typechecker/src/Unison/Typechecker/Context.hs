@@ -1765,6 +1765,9 @@ synthesizeBinding top binding = do
     -- A declared qualified binding retains its dictionary parameters; only an
     -- occurrence of the binding consumes them. Recursive groups do this too.
     (tb, wb) <- case binding of
+      -- annotateRefs supplies this innermost annotation; it is an occurrence,
+      -- not a user-declared qualified signature (which wraps this annotation).
+      Term.Ann' Term.Ref' {} _ -> synthesize binding
       Term.Ann' _ typ | implicit && qualified typ -> synthesizeWanted binding
       _ -> synthesize binding
     if not (null wb)
