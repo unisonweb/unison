@@ -159,7 +159,8 @@ universal' a v = ABT.annotatedVar a (TypeVar.Universal v)
 -- | Source expression depths and names reserved by the elaboration plan.
 data ParameterConfig v = ParameterConfig
   { parameterDepths :: Map SiteId Int,
-    reservedParameterNames :: Set v
+    reservedParameterNames :: Set v,
+    explicitDictionarySites :: Set SiteId
   }
 
 -- The typechecking state
@@ -1380,7 +1381,9 @@ peelImplicits :: (Var v, Ord loc, Semigroup loc) => Term v loc -> Type v loc -> 
 peelImplicits term typ =
   gets implicitSite >>= \case
     Nothing -> pure (typ, [])
-    Just identify -> go identify typ
+    Just identify -> do
+      explicit <- explicitlyPassed term
+      if explicit then pure (explicitType typ, []) else go identify typ
   where
     go identify typ = case typ of
       Type.Forall' _ -> ungeneralize typ >>= go identify
@@ -1406,6 +1409,21 @@ peelImplicits term typ =
         btw (ConstraintGoal site slot (loc term) (apply context premise) (givens <> introduced))
         go identify result
       _ -> pure (typ, [])
+
+-- Explicit dictionary syntax is local to a source site. It exposes core arrow
+-- types, including higher-order qualified parameters, without changing children.
+explicitlyPassed :: Term v loc -> M v loc Bool
+explicitlyPassed term = do
+  identify <- gets implicitSite
+  config <- gets parameterConfig
+  pure $ fromMaybe False do
+    site <- identify >>= (\f -> f (loc term))
+    Set.member site . explicitDictionarySites <$> config
+
+explicitType :: (Ord v) => Type v loc -> Type v loc
+explicitType = ABT.transform \case
+  Type.ImplicitArrow input output -> Type.Arrow input output
+  other -> other
 
 -- | Helper function for turning an ability request's type into the
 -- results used by type checking.
@@ -1759,6 +1777,7 @@ synthesizeBinding ::
 synthesizeBinding top binding = do
   markThenCallWithRetract Var.inferOther \retract -> adjustNotes do
     implicit <- gets (isJust . implicitSite)
+    explicit <- explicitlyPassed binding
     let qualified (Type.ForallNamed' _ body) = qualified body
         qualified Type.ImplicitArrow' {} = True
         qualified _ = False
@@ -1768,7 +1787,7 @@ synthesizeBinding top binding = do
       -- annotateRefs supplies this innermost annotation; it is an occurrence,
       -- not a user-declared qualified signature (which wraps this annotation).
       Term.Ann' Term.Ref' {} _ -> synthesize binding
-      Term.Ann' _ typ | implicit && qualified typ -> synthesizeWanted binding
+      Term.Ann' _ typ | implicit && not explicit && qualified typ -> synthesizeWanted binding
       _ -> synthesize binding
     if not (null wb)
       then fmap (\t -> ((t, wb), id)) (applyM tb)
@@ -3475,8 +3494,15 @@ checkWanted ::
   Term v loc ->
   Type v loc ->
   M v loc (Wanted v loc)
+checkWanted exact want term typ = do
+  explicit <- explicitlyPassed term
+  checkWanted' exact want term (if explicit then explicitType typ else typ)
+
+checkWanted' ::
+  (Var v, Semigroup loc, Ord loc) =>
+  Maybe (Term v loc) -> Wanted v loc -> Term v loc -> Type v loc -> M v loc (Wanted v loc)
 -- ForallI
-checkWanted exact want m (Type.Forall' body) = do
+checkWanted' exact want m (Type.Forall' body) = do
   v <- ABT.freshen body freshenTypeVar
   markThenRetractWanted v $ do
     x <- extendUniversal v
@@ -3485,7 +3511,7 @@ checkWanted exact want m (Type.Forall' body) = do
 -- Introduce dictionary lambdas in the elaboration plan; source lambdas still
 -- consume only explicit arguments. The body may have effects only after the
 -- final dictionary argument is supplied.
-checkWanted exact want body qualified@(Type.ImplicitArrow' premise conclusion) =
+checkWanted' exact want body qualified@(Type.ImplicitArrow' premise conclusion) =
   gets parameterConfig >>= \case
     Nothing -> checkBySynthesis want body qualified
     Just config -> do
@@ -3504,14 +3530,14 @@ checkWanted exact want body qualified@(Type.ImplicitArrow' premise conclusion) =
       pure want
 -- =>I
 -- Lambdas are pure, so they add nothing to the wanted set
-checkWanted exact want (Term.Lam' boundVarAnn body) (Type.Arrow'' i es o) = do
+checkWanted' exact want (Term.Lam' boundVarAnn body) (Type.Arrow'' i es o) = do
   x <- ABT.freshen body freshenVar
   markThenRetract0 x $ do
     extendContext (Ann x boundVarAnn i)
     body <- pure $ ABT.bindInheritAnnotation body (Term.var () x)
     checkWithAbilities exact es body o
   pure want
-checkWanted exact want tm@(Term.Var' _) ty@(Type.Arrow'' i es o) =
+checkWanted' exact want tm@(Term.Var' _) ty@(Type.Arrow'' i es o) =
   synthesize tm >>= \case
     -- special case to detect quadratic abilities
     (ts@(Type.Arrow'' j fs p), wnew) -> do
@@ -3530,7 +3556,7 @@ checkWanted exact want tm@(Term.Var' _) ty@(Type.Arrow'' i es o) =
       ctx <- getContext
       subtype (apply ctx u) (apply ctx ty)
       coalesceWanted wnew want
-checkWanted exact want (Term.Let1Top' top binding boundVarAnn m) t = do
+checkWanted' exact want (Term.Let1Top' top binding boundVarAnn m) t = do
   (tbinding, wbinding) <- synthesizeBinding top binding
   noteGivenBinding boundVarAnn tbinding
   want <- coalesceWanted wbinding want
@@ -3541,14 +3567,14 @@ checkWanted exact want (Term.Let1Top' top binding boundVarAnn m) t = do
       subtype tbinding (DDB.unitType (ABT.annotation binding))
     extendContext (Ann v boundVarAnn tbinding)
     checkWanted exact want (ABT.bindInheritAnnotation m (Term.var () v)) t
-checkWanted exact want (Term.LetRecNamed' [] m) t =
+checkWanted' exact want (Term.LetRecNamed' [] m) t =
   checkWanted exact want m t
 -- letrec can't have effects, so it doesn't extend the wanted set
-checkWanted exact want (Term.LetRecAnnotatedTop' isTop lr) t =
+checkWanted' exact want (Term.LetRecAnnotatedTop' isTop lr) t =
   markThenRetractWanted (Var.named "let-rec-marker") $ do
     e <- annotateLetRecBindings isTop lr
     checkWanted exact want e t
-checkWanted _ want e@(Term.Match' scrut cases) t = do
+checkWanted' _ want e@(Term.Match' scrut cases) t = do
   (scrutType, swant) <- synthesize scrut
   want <- coalesceWanted swant want
   cwant <- checkCases scrutType t cases
@@ -3561,7 +3587,7 @@ checkWanted _ want e@(Term.Match' scrut cases) t = do
     PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled ->
       pure ()
   pure want
-checkWanted exact want (Term.If' cond t f) ty = do
+checkWanted' exact want (Term.If' cond t f) ty = do
   want <-
     scope InIfCond
       . checkWanted exact want cond
@@ -3573,7 +3599,7 @@ checkWanted exact want (Term.If' cond t f) ty = do
   scope (InIfBody $ loc f) $ checkWantedScoped bexact want f ty
   where
     bexact = isJust exact
-checkWanted exact want (Term.List' es) lty
+checkWanted' exact want (Term.List' es) lty
   | Type.App' (Type.Ref' r) te <- lty,
     r == Type.listRef =
       let f want e = checkWantedScoped bexact want e =<< applyM te
@@ -3595,7 +3621,7 @@ checkWanted exact want (Term.List' es) lty
 -- coalesces every field's wanted abilities, and which keeps the errors a
 -- mismatch reports about the whole record (a list's elements of different
 -- record types, say).
-checkWanted exact want e@(Term.Record' fields) (Type.Record' Type.NoExtraFields fieldTypes)
+checkWanted' exact want e@(Term.Record' fields) (Type.Record' Type.NoExtraFields fieldTypes)
   | Map.keysSet fields == Map.keysSet fieldTypes,
     any isForall fieldTypes =
       scope (InRecordLiteral (ABT.annotation e)) $
@@ -3607,7 +3633,7 @@ checkWanted exact want e@(Term.Record' fields) (Type.Record' Type.NoExtraFields 
     isForall = \case
       Type.Forall' _ -> True
       _ -> False
-checkWanted _ want e t = checkBySynthesis want e t
+checkWanted' _ want e t = checkBySynthesis want e t
 
 checkBySynthesis :: (Var v, Ord loc, Semigroup loc) => Wanted v loc -> Term v loc -> Type v loc -> M v loc (Wanted v loc)
 checkBySynthesis want e t = do
