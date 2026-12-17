@@ -348,12 +348,14 @@ data Producer = Producer
     -- running value). Two producers of one origin are slot for slot the
     -- same, rows and all.
     pOrigin :: Maybe [Int],
-    -- | that its stepped form is the better one, where a loop can be
-    -- stepped (two root loops combined): its whole form reads under a check
-    -- at every slot what its runs read with none (an alignWith of two loops
-    -- of different lengths, as a run where both have slots and then one
-    -- where only the longer does)
-    pStepFirst :: Bool
+    -- | the same slots as two runs end to end, each one run whose slots are
+    -- functions of their number: an alignWith of two loops of different
+    -- lengths, as a run where both have slots and then one where only the
+    -- longer does. Its whole form reads under a check at every slot what
+    -- these read with none, and so does its stepped form, which is
+    -- therefore the better one where a loop can be stepped (two root loops
+    -- combined)
+    pSplit :: Maybe (Whole, Whole)
   }
 
 -- | Rows joined, as a loop nest: the rows' producer (whose slots hold the
@@ -391,8 +393,8 @@ pushRows r g n = n {nRows = pmap (\_ o -> (\q -> o {oElem = EProd (g (r + nRowsL
 -- that is carried over.
 smapAt :: Int -> (Int -> B -> Opt -> IO Opt) -> Producer -> Producer
 smapAt r f p = case (pWhole p, pNest p) of
-  (Just w, _) -> p {pWhole = Just w {wBody = \g rb i -> wBody w g rb i >>= f r rb, wPure = False}, pNest = Nothing, pNext = noStep, pStepFirst = False}
-  (_, Just n) -> p {pNest = Just (pushRows r (\r' q -> smapAt r' f q) n), pWhole = Nothing, pNext = noStep, pStepFirst = False}
+  (Just w, _) -> p {pWhole = Just w {wBody = \g rb i -> wBody w g rb i >>= f r rb, wPure = False}, pNest = Nothing, pNext = noStep, pSplit = Nothing}
+  (_, Just n) -> p {pNest = Just (pushRows r (\r' q -> smapAt r' f q) n), pWhole = Nothing, pNext = noStep, pSplit = Nothing}
   _ -> error "Loop.IR.Producer: a function of the slots of a producer that is stepped"
 
 nat :: VShape
@@ -403,7 +405,7 @@ natOpt gate i = Opt gate (EVal (Val' [i] nat))
 
 -- | The numbers below a length.
 rangeP :: Env -> Maybe [Int] -> Atom V -> Producer
-rangeP env origin n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i)) True)) Nothing origin False
+rangeP env origin n = Producer True True [(TWord, Lit 0)] next (Just (Whole n (\gate _ i -> pure (natOpt gate i)) True)) Nothing origin Nothing
   where
     next b st = case st of
       [pos] -> do
@@ -446,9 +448,12 @@ pmap :: (B -> Opt -> IO Opt) -> Producer -> Producer
 pmap f p =
   p
     { pNext = \b st -> (\s -> s {sBody = \m gate rb i -> sBody s m gate rb i >>= f rb}) <$> pNext p b st,
-      pWhole = (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= f rb}) <$> pWhole p,
-      pNest = pushRows 0 (\_ q -> pmap f q) <$> pNest p
+      pWhole = mapW <$> pWhole p,
+      pNest = pushRows 0 (\_ q -> pmap f q) <$> pNest p,
+      pSplit = (\(w1, w2) -> (mapW w1, mapW w2)) <$> pSplit p
     }
+  where
+    mapW w = w {wBody = \gate rb i -> wBody w gate rb i >>= f rb}
 
 -- | A producer under a slot that may be a gap: no slots where it is.
 gateP :: Env -> B -> Atom V -> Producer -> IO Producer
@@ -457,7 +462,9 @@ gateP env b open p
   | otherwise = do
       whole <- forM (pWhole p) \w -> (\n -> w {wLen = n}) <$> sel env b TWord open (wLen w) (Lit 0)
       nest <- forM (pNest p) \n -> (\rows -> n {nRows = rows}) <$> gateP env b open (nRows n)
-      pure p {pNext = \sb st -> pNext p sb st >>= \s -> (\a -> s {sAlive = a}) <$> andB env sb (sAlive s) open, pWhole = whole, pNest = nest, pOrigin = Nothing}
+      let gated w = (\n -> w {wLen = n}) <$> sel env b TWord open (wLen w) (Lit 0)
+      split <- forM (pSplit p) \(w1, w2) -> (,) <$> gated w1 <*> gated w2
+      pure p {pNext = \sb st -> pNext p sb st >>= \s -> (\a -> s {sAlive = a}) <$> andB env sb (sAlive s) open, pWhole = whole, pNest = nest, pOrigin = Nothing, pSplit = split}
 
 -- | A slot of a producer, worked out where nothing is kept: what it holds
 -- is of use only for its shape.
@@ -511,6 +518,28 @@ zipP env b how f pa0 pb0 = do
             | how == Longer && wLen w /= len && (eAligned env || len == Lit endless) = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
             | otherwise = wBody w gate rb i
       pure (Just (Whole len (\gate rb i -> do oa <- side wa gate rb i; ob <- side wb gate rb i; f rb oa ob) (wPure wa && wPure wb)))
+    _ -> pure Nothing
+  -- (the same, as two runs: the first as long as the shorter side, the
+  -- second the rest of the longer one, where each side is read only if it
+  -- is the longer, which doesn't vary in the run)
+  runs <- case (pWhole pa, pWhole pb, whole) of
+    (Just wa, Just wb, Just w) | split -> do
+      mn <- minW env b (wLen wa) (wLen wb)
+      rest <- dropW env b (wLen w) mn
+      longA <- ltW env b mn (wLen wa)
+      longB <- ltW env b mn (wLen wb)
+      let first gate rb i = do
+            oa <- wBody wa gate rb i
+            ob <- wBody wb gate rb i
+            f rb oa ob
+          second gate rb i = do
+            j <- addW env rb mn i
+            ga <- andB env rb gate longA
+            gb <- andB env rb gate longB
+            oa <- wBody wa ga rb j
+            ob <- wBody wb gb rb j
+            f rb oa ob
+      pure (Just (Whole mn first True, Whole rest second True))
     _ -> pure Nothing
   let na = length (pInit pa)
       next sb st = do
@@ -592,7 +621,7 @@ zipP env b how f pa0 pb0 = do
                                   if nestFirst then f rb2 oq ow else f rb2 ow oq,
                                 pNest = Nothing,
                                 pNext = noStep,
-                                pStepFirst = False,
+                                pSplit = Nothing,
                                 pOrigin = Nothing
                               }
                       )
@@ -636,7 +665,7 @@ zipP env b how f pa0 pb0 = do
         pWhole = whole,
         pNest = nest,
         pOrigin = if sameOrigin then pOrigin pa else Nothing,
-        pStepFirst = split
+        pSplit = runs
       }
 
 -- | Two producers' slots end to end, stepped: the first's runs while it
@@ -697,7 +726,7 @@ concatP env pa0 pb0 = do
         pWhole = Nothing,
         pNest = Nothing,
         pOrigin = Nothing,
-        pStepFirst = False
+        pSplit = Nothing
       }
 
 -- | A row of a nest, made something else given where it starts among the
@@ -788,8 +817,21 @@ joinP env p = do
             then Just (Nest p (loopsOf p) (isJust (pWhole q0)) (pSized q0) (loopsOf p + loopsOf q0))
             else Nothing,
         pOrigin = (\ro eo -> ro ++ [-2] ++ eo) <$> pOrigin p <*> pOrigin q0,
-        pStepFirst = False
+        pSplit = Nothing
       }
+
+-- | A producer as a consumer that runs it from scratch, from its own
+-- block, takes it: stepped, where that form is the better one.
+steppedIfBetter :: Producer -> Producer
+steppedIfBetter p
+  | isJust (pSplit p) = p {pWhole = Nothing, pNest = Nothing, pSplit = Nothing}
+  | otherwise = p
+
+-- | How many slots a row has at least (on its longer side) for its
+-- stepped form to be the better one: stepping costs about 35 ns a row,
+-- and saves about 1.2 ns a slot.
+steppedRowMin :: Word64
+steppedRowMin = 32
 
 -- | Whether a producer is one run or a nest.
 nestable :: Producer -> Bool
@@ -806,7 +848,7 @@ cutP env passes p
           pEnds = True,
           -- (the slots after the cut are gaps, where they were)
           pOrigin = pOrigin p,
-          pStepFirst = False,
+          pSplit = Nothing,
           pInit = pInit p ++ [(TBool, LitB False)],
           -- (of rows joined, run as a nest: a count of the passes so far,
           -- carried from row to row, is the slot's own pass only up to the
@@ -868,7 +910,7 @@ cutP env passes p
         { pSized = False,
           pEnds = True,
           pOrigin = Nothing,
-          pStepFirst = False,
+          pSplit = Nothing,
           pInit = pInit p ++ [(TBool, LitB False)],
           pWhole = Nothing,
           pNest = Nothing,
@@ -925,7 +967,7 @@ indexP env p =
     { pSized = pSized p,
       pEnds = pEnds p,
       pOrigin = pOrigin p,
-      pStepFirst = False,
+      pSplit = Nothing,
       pInit = pInit p ++ [(TWord, Lit 0)],
       pWhole = (\w -> w {wBody = \gate rb i -> (\_ -> natOpt gate i) <$> wBody w gate rb i}) <$> pWhole p,
       -- (of rows joined: each row's numbers from its place among them)
@@ -938,7 +980,7 @@ indexP env p =
                       smapAt
                         0
                         ( \r rb o -> offsetRow env r rb o \off _ q w ->
-                            pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep, pStepFirst = False}
+                            pure q {pWhole = Just w {wBody = \g rb2 i -> wBody w g rb2 i >> (natOpt g <$> addW env rb2 off i)}, pNest = Nothing, pNext = noStep, pSplit = Nothing}
                         )
                         (nRows n)
                   }
@@ -979,7 +1021,7 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
     { pSized = pSized p,
       pEnds = pEnds p,
       pOrigin = pOrigin p,
-      pStepFirst = False,
+      pSplit = Nothing,
       -- (ordered: the order's state, for a slot alone, and whether a run
       -- of it has been: the order carried from run to run starts again
       -- where none has, which a producer of rows starts each row with)
@@ -1533,7 +1575,7 @@ loopOf env nd = case eScalar env nd of
       -- other a takeThrough makes; one level down, where rows are taken as
       -- one run each, the whole form stays)
       let stepped o = case oElem o of
-            EProd p | dx == 1, pStepFirst p -> o {oElem = EProd p {pWhole = Nothing, pNest = Nothing, pStepFirst = False}}
+            EProd p | dx == 1, isJust (pSplit p) -> o {oElem = EProd p {pWhole = Nothing, pNest = Nothing, pSplit = Nothing}}
             _ -> o
       pure (dx, \b -> do ox <- tx b; oy <- ty b; stepped <$> zipUnder env how dx f b ox oy)
     -- a segment's total, in its parent's slot
@@ -1547,67 +1589,113 @@ loopOf env nd = case eScalar env nd of
               >>= under
                 (d - 1)
                 ( \b' o -> do
-                    p <- prodOf o
-                    xv <- probe env p >>= valOf
+                    p0 <- prodOf o
+                    xv <- probe env p0 >>= valOf
                     (lams, start, caps, zv) <- combining env nd same z f (vShape xv)
                     let apply rb as = forM lams \lam -> case lamPassthrough lam of
                           Just k | k < length as -> pure (as !! k)
                           _ -> letB env rb TWord (Apply lam (caps ++ as))
-                        whole = isJust (pWhole p)
-                        identities = mapM lamOrderless lams
-                    ws <-
-                      if not same || whole
-                        then
-                          -- a fold, left to right; or a reduce of one loop, which is
-                          -- in reduce's own order
-                          runP env b' (oPresent o) p $ (\body -> Consumer start body Nothing Nothing) \r rb st slot -> do
-                            when (same && r /= 0) (bug "a reduce carried")
-                            v <- valOf slot
-                            vs <- mapM (const (fresh env)) lams
-                            closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
-                            pure (pure (map Var vs))
-                        else case identities of
-                          -- A reduce of more than one run, by a function whose order
-                          -- can't be seen: the runs' totals from the function's
-                          -- identity, a gap as the starting value; and the starting
-                          -- value as often as reduce's order has it, once for each
-                          -- of its eight lanes.
-                          Just es -> do
-                            let ids = map Lit es
-                                -- the slots, a gap as the starting value
-                                filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
-                                totalOf mk' st xs present r rb = do
-                                  vs <- mapM (const (fresh env)) lams
-                                  closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
-                                  pure (pure (map Var vs))
-                                -- (of rows joined: each row reduced from the
-                                -- identity, and the rows' totals folded; a row
-                                -- that is itself rows joined, the same way. A
-                                -- reduce is only ever of one run.)
-                                perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
-                                rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing Nothing
-                            ts <- runP env b' (oPresent o) p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
+                        -- the segment's total, of the producer p where open says it has one
+                        wsOf p open = do
+                          let whole = isJust (pWhole p)
+                              identities = mapM lamOrderless lams
+                          if not same || whole
+                            then
+                              -- a fold, left to right; or a reduce of one loop, which is
+                              -- in reduce's own order
+                              runP env b' open p $ (\body -> Consumer start body Nothing Nothing) \r rb st slot -> do
+                                when (same && r /= 0) (bug "a reduce carried")
+                                v <- valOf slot
+                                vs <- mapM (const (fresh env)) lams
+                                closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
+                                pure (pure (map Var vs))
+                            else case identities of
+                              -- A reduce of more than one run, by a function whose order
+                              -- can't be seen: the runs' totals from the function's
+                              -- identity, a gap as the starting value; and the starting
+                              -- value as often as reduce's order has it, once for each
+                              -- of its eight lanes.
+                              Just es -> do
+                                let ids = map Lit es
+                                    -- the slots, a gap as the starting value
+                                    filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                                    totalOf mk' st xs present r rb = do
+                                      vs <- mapM (const (fresh env)) lams
+                                      closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                                      pure (pure (map Var vs))
+                                    -- (of rows joined: each row reduced from the
+                                    -- identity, and the rows' totals folded; a row
+                                    -- that is itself rows joined, the same way. A
+                                    -- reduce is only ever of one run.)
+                                    perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
+                                    rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing Nothing
+                                ts <- runP env b' open p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
+                                z2 <- apply b' (start ++ start)
+                                z4 <- apply b' (z2 ++ z2)
+                                z8 <- apply b' (z4 ++ z4)
+                                apply b' (z8 ++ ts)
+                              -- In reduce's own order, of rows joined run as a nest:
+                              -- streamed from row to row, and ended by the
+                              -- outermost level. (Stepped: not here.)
+                              Nothing
+                                | isJust (pNest p) || isNothing (pWhole p) ->
+                                    runP env b' open p $
+                                      Consumer
+                                        start
+                                        ( \r rb st slot -> do
+                                            v <- valOf slot
+                                            vs <- mapM (const (fresh env)) lams
+                                            closeB rb (Reduce (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
+                                            pure (pure (map Var vs))
+                                        )
+                                        Nothing
+                                        (Just (lams, caps))
+                                | otherwise -> refuse
+                    -- (A segment of an alignWith of two of different lengths: two
+                    -- runs, as a run where both have slots and one where only the
+                    -- longer does, each read with no check at each slot.)
+                    let closeWith mk' st xs present r rb = do
+                          vs <- mapM (const (fresh env)) lams
+                          closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                          pure (pure (map Var vs))
+                        oneRun w = p0 {pWhole = Just w, pNest = Nothing, pNext = noStep, pInit = [], pOrigin = Nothing, pSplit = Nothing}
+                        overRun st w body = runP env b' (oPresent o) (oneRun w) (Consumer st body Nothing Nothing)
+                    ws <- case (pSplit p0, mapM lamOrderless lams) of
+                      -- A reduce by a function whose order can't be seen: each
+                      -- run's total from the function's identity, a gap as the
+                      -- starting value, and the starting value as often as
+                      -- reduce's order has it (as of more than one run, above).
+                      (Just (w1, w2), Just es)
+                        | same -> do
+                            let body r rb st slot = do
+                                  xs <- valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                                  closeWith Reduce st xs (LitB True) r rb
+                            t1 <- overRun (map Lit es) w1 body
+                            t2 <- overRun (map Lit es) w2 body
+                            ts <- apply b' (t1 ++ t2)
                             z2 <- apply b' (start ++ start)
                             z4 <- apply b' (z2 ++ z2)
                             z8 <- apply b' (z4 ++ z4)
                             apply b' (z8 ++ ts)
-                          -- In reduce's own order, of rows joined run as a nest:
-                          -- streamed from row to row, and ended by the
-                          -- outermost level. (Stepped: not here.)
-                          Nothing
-                            | isJust (pNest p) || isNothing (pWhole p) ->
-                                runP env b' (oPresent o) p $
-                                  Consumer
-                                    start
-                                    ( \r rb st slot -> do
-                                        v <- valOf slot
-                                        vs <- mapM (const (fresh env)) lams
-                                        closeB rb (Reduce (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
-                                        pure (pure (map Var vs))
-                                    )
-                                    Nothing
-                                    (Just (lams, caps))
-                            | otherwise -> refuse
+                      -- A fold, or a reduce in its own order: the second loop would
+                      -- start from the first's result, a starting value for each
+                      -- row, which the C interpreter and the compiled stages don't
+                      -- take (they read a total's starting value once for a batch
+                      -- of segments). A row long enough to repay a stepped row's
+                      -- cost is stepped, a shorter one is one run with each side
+                      -- checked at every slot, picked row by row. (A root loop has
+                      -- one segment: stepped.)
+                      (Just _, _)
+                        | Just w <- pWhole p0,
+                          d > 1 -> do
+                            long <- letB env b' TBool (Lt (Lit (steppedRowMin - 1)) (wLen w))
+                            short <- notB env b' long
+                            gl <- andB env b' (oPresent o) long
+                            gs <- andB env b' (oPresent o) short
+                            wl <- wsOf (steppedIfBetter p0) gl
+                            wt <- wsOf p0 {pSplit = Nothing} gs
+                            forM (zip wl wt) \(x, y) -> sel env b' TWord long x y
+                      _ -> wsOf (steppedIfBetter p0) (oPresent o)
                     pure (Opt (oPresent o) (EVal (Val' ws zv)))
                 )
                 b

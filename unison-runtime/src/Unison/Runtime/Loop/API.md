@@ -619,9 +619,14 @@ big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> x > 3) xs)
            [0, 1, 99, 99, 40, 50]
 ```
 
-An `alignWith` of two arrays of one length, summed, runs at 8.0 billion elements per second. With lengths
-`n` and `n - 1` it runs at 1.1 billion elements per second, because each side is then read one element
-at a time. An `orElse` of two complementary filters runs at 2.8 billion elements per second.
+An `alignWith` of two arrays of one length, summed, runs at 8.0 billion elements per second. Of lengths
+`n` and `n - 1` it runs at about three quarters of the speed of one length, as a run where both sides have
+elements and then one where only the longer does. Rows under a parent, of different lengths, summed, are read the same
+way, as two runs each: at about 90% of the speed of rows of one length for rows of 64 or more, and about
+two thirds for rows of 4 to 32. A `fold` of each row, or a `reduce` by a function whose order can be seen,
+reads a row of 32 or more elements on its longer side as those two runs one after the other, at about a third
+of the speed of rows of one length, and a shorter one with each side checked at every element (a third to a
+fifth). An `orElse` of two complementary filters runs at 2.8 billion elements per second.
 
 ### `zipExactWith`
 

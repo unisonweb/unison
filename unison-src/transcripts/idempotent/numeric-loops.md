@@ -6375,3 +6375,55 @@ bRowsUpTo = cases
            , true
            ]
 ```
+
+## Rows of different lengths, long and short
+
+The `reduce` and `fold` of each row of an `alignWith` of rows of different lengths, against
+the reference. For a `reduce` by a function whose order can't be seen (a sum), a row is two
+loops: one where both sides have slots and one where only the longer does. A `fold`, or a
+`reduce` in its own order (`mix`'s), would start the second loop from the first's result,
+which the loops can't do, so a row of 32 slots or more on its longer side is stepped instead,
+and a shorter one is one loop with each side checked at every slot, picked row by row. The
+rows' lengths are on both sides of 32, each side the longer in some rows, with an empty row
+and rows of one length among them.
+
+``` unison
+use Nat + *
+
+-- a root from a list, both ways
+bLengths : [Nat] -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
+bLengths xs =
+  n = List.size xs
+  Both (builtin.Loop.read (natsI xs) (builtin.Loop.expand (builtin.Loop.scalar n))) (ref.Loop.read (ImmutableArray.fromList xs) (ref.Loop.expand (ref.Loop.scalar n)))
+
+bLongRows : Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) (ref.Nest (ref.Nest ref.One))
+bLongRows = bMap (x -> x * 7 + 3) (bExpand (bLengths [3, 40, 31, 32, 33, 0, 100, 5, 64]))
+
+bOtherRows : Both (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) (ref.Nest (ref.Nest ref.One))
+bOtherRows = bExpand (bLengths [4, 38, 32, 31, 1, 33, 99, 70, 64])
+
+> [ sameSlots (bReduce (bAlign (x -> x) (y -> y * 10) (+) bLongRows bOtherRows)),
+    sameSlots (bReduce (bAlign (x -> x) (y -> y * 10) (+) bOtherRows bLongRows)),
+    sameSlots (bSum (bAlign (x -> x) (y -> y * 10) (+) bLongRows bOtherRows)),
+    sameSlots (bFold (a b -> a * 3 + b) (bAlign (x -> x) (y -> y * 10) (+) bLongRows bOtherRows)),
+    sameSlots (bReduce (bReduce (bAlign (x -> x) (y -> y * 10) (+) bLongRows bOtherRows))) ]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + bLengths   : [Nat]
+                 -> Both (Loop.Nest Loop.One) (ref.Nest ref.One)
+  + bLongRows  : Both
+                   (Loop.Nest (Loop.Nest Loop.One))
+                   (ref.Nest (ref.Nest ref.One))
+  + bOtherRows : Both
+                   (Loop.Nest (Loop.Nest Loop.One))
+                   (ref.Nest (ref.Nest ref.One))
+
+  Run `update` to apply these changes to your codebase.
+
+    15 | > [ sameSlots (bReduce (bAlign (x -> x) (y -> y * 10) (+) bLongRows bOtherRows)),
+           ⧩
+           [true, true, true, true, true]
+```

@@ -10,13 +10,19 @@ are slow, and changes that might be worth making.
 - **Threads.** Every loop runs on one core. A loop's segments are independent, and
   `reduce`'s order is a tree, so both could be split across cores without changing a bit of
   the result.
-- **`alignWith` of rows of different lengths** reads each side one element at a time: over
-  1,000 rows of 100 against rows of 99, summed, 1,460 ps an element, against 265 for rows of
-  the same length (Dec 16, with a 3 s warmup: the different lengths take a second program,
-  which a 300 ms warmup may time before the JIT has compiled it). Two root loops of different
-  lengths are split into a run where both have slots and one where only the longer does
-  (`zipP`'s stepped form); rows under a parent take the whole form, with each side checked at
-  every slot. Stepping each row the same way would fix it.
+- **`alignWith` of rows of different lengths.** A `reduce` of each row by a function whose
+  order can't be seen (a sum) runs each row as two plain loops: one where both sides have
+  slots, one where only the longer does (`pSplit`). Summed, rows of 100 against 99 run at
+  285 ps an element, against 250 for rows of one length; rows of 4 against 3, 1,321 against
+  835 (Dec 16; 1,458 and 2,084 with each side checked at every slot). A `fold`, or a `reduce`
+  in its own order, would start the second loop from the first's result: a starting value for
+  each segment, which the C interpreter and the compiled stages don't take (they read a
+  total's starting value once for a batch of segments). Those step a row of 32 slots or more
+  (`steppedRowMin`; a stepped row costs about 35 ns more and saves about 1.2 ns a slot) and
+  check each side at every slot of a shorter one, picked row by row: 698 ps for rows of 100
+  against 99, 1,786 for 10 against 9 (a sum, measured when it took this path). Starting values per segment, in `plan.c` and the
+  stages, would let those take two loops too. Consumers other than `reduce` and `fold` of
+  each row (a scan, a collect, a flatten) take the checked form.
 - **`Loop.append` of a loop with no last slot** runs on the generic path (correct, slow):
   `concatP` takes only sides with a last slot.
 - **The cost of building a graph.** Each `Loop` builtin is a foreign call, about 35 to 85

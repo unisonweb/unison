@@ -128,7 +128,17 @@ source ([`ucm/Unison/Runtime/IOSource.hs`](../../../../ucm/Unison/Runtime/IOSour
     given, and some places take only whole producers (a nest's rows). A producer offered only
     in stepped form must be one those places never see: `takeThrough`'s, a root loop's
     `append`, and the run-by-run `alignWith` of two root loops of different lengths
-    (`pStepFirst`, applied by `zipped` at depth 1).
+    (`pStepFirst`, applied by `zipped` at depth 1). Under a parent, a row of an `alignWith`
+    of different lengths has a third form: two runs end to end (`pSplit`), each a whole
+    producer, which `map` and gating keep and everything else drops. The `reduce` of each
+    row by a function whose order can't be seen (`total`) runs them as two plain loops. A
+    `fold`, or a `reduce` in its own order, takes the stepped form where the row is long
+    enough to repay a stepped row's cost (`steppedRowMin`) and the whole one elsewhere: both
+    are in the program, and each row picks one as it runs.
+  - **A total's starting value** is read once for a batch of segments by the C interpreter
+    and the compiled stages, though the evaluator takes one for each segment. A total that
+    starts from something computed for each segment (the result of a loop before it) is
+    wrong there, and `UNISON_LOOP_IR=check` shows it.
   - **Reads.** A read whose index is affine in the slot's number becomes a run with one check
     of the whole run, hoisted out of the loop (`runs` in [`IR/Rewrite.hs`](IR/Rewrite.hs)).
     The check covers the reads wherever their slots are used. A side whose reads are not used
