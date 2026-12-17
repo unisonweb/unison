@@ -27,6 +27,7 @@ import Unison.Typechecker.GivenGoal qualified as Goal
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.UnisonFile qualified as UF
+import Unison.Util.Defns (Defns (..))
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Relation qualified as Relation
 import Unison.Var qualified as Var
@@ -54,6 +55,17 @@ test =
         Result.Result notes Nothing -> crash (show notes)
       hashes = Map.map (\(_, ref, _, _, typ) -> (ref, void typ)) . UF.hashTermsId
       bodyOf name file = maybe (crash "missing binding") pure (Map.lookup (Var.named name) (UF.allTerms file))
+      ambientEnv mode aliases file =
+        runIdentity $
+          Files.computeTypecheckingEnvironmentWithGivens
+            mode
+            []
+            (\(Defns refs _) -> pure lookup {TL.typeOfTerms = Map.restrictKeys (TL.typeOfTerms lookup) refs})
+            (Map.singleton dictionary (Set.fromList (Name.unsafeParseText <$> aliases)))
+            file
+      expectPool expected = \case
+        Left missing -> crash (show missing)
+        Right (_, pool) -> expectEqual (Given.givenName <$> pool) expected
    in scope "given-files" $
         tests
           [ scope "pure-qualified-given-supplies-its-result" $
@@ -98,6 +110,29 @@ test =
               success [] "given dictionary : Nat = 42\n> (test.summon : Nat)" \file -> do
                 expectEqual (length (UF.watchComponents file)) 1
                 expectEqual (Map.size (UF.allTerms file)) 1,
+            scope "ambient-references-loaded-for-both-checking-modes" $
+              prepare "result : Nat\nresult = test.summon" \file _ ->
+                for_ [Files.ShouldUseTndr'No, Files.ShouldUseTndr'Yes parsingEnv] \mode ->
+                  case ambientEnv mode ["dictionary"] file of
+                    Left missing -> crash (show missing)
+                    Right (env, pool) -> case Files.synthesizeFileWithGivens env pool file of
+                      Result.Result _ (Just checked) -> do
+                        body <- bodyOf "result" checked
+                        expect (Set.member dictionary (Term.termDependencies body))
+                      Result.Result notes Nothing -> crash (show notes),
+            scope "file-given-shadows-only-matching-aliases" $
+              prepare "given dictionary : Nat = 42" \file _ -> do
+                expectPool [] (ambientEnv Files.ShouldUseTndr'No ["dictionary"] file)
+                expectPool [Given.Global dictionary] (ambientEnv Files.ShouldUseTndr'No ["dictionary", "other"] file),
+            scope "ordinary-and-nested-bindings-do-not-hide-ambient-givens" $
+              for_ ["dictionary = 42", "result = let\n  given dictionary : Nat = 42\n  dictionary"] \source ->
+                prepare source \file _ ->
+                  expectPool [Given.Global dictionary] (ambientEnv Files.ShouldUseTndr'No ["dictionary"] file),
+            scope "missing-ambient-type-is-reported" $
+              prepare "" \file _ ->
+                case runIdentity (Files.computeTypecheckingEnvironmentWithGivens Files.ShouldUseTndr'No [] (const (pure mempty)) (Map.singleton dictionary (Set.singleton (Name.unsafeParseText "dictionary"))) file) of
+                  Left missing -> expectEqual missing (Set.singleton dictionary)
+                  Right _ -> crash "missing marked dictionary was silently dropped",
             scope "nested-qualified-ascriptions-preserve-stored-hashes" $
               success [] "f : Nat => Nat\nf = ((x -> x) : Nat => Nat -> Nat) 42" \checked ->
                 case Map.lookup (Var.named "f") (UF.hashTerms checked) of
