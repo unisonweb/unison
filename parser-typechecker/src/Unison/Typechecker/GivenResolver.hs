@@ -6,6 +6,7 @@ module Unison.Typechecker.GivenResolver
     ResolveError (..),
     ResolutionTree (..),
     Limits (..),
+    givenFromType,
     resolve,
     resolveWith,
   )
@@ -56,6 +57,27 @@ data ResolutionTree v loc = ResolutionTree
   deriving stock (Show)
 
 data Limits = Limits {depthLimit :: Int, workLimit :: Int}
+
+-- | Extract a candidate's quantified variables and dictionary premises.
+-- Freshening preserves the identity of shadowed type variables, including
+-- quantifiers between premises. Free variables remain rigid.
+givenFromType :: (Var v) => GivenName v -> Scope -> Type v loc -> Given v loc
+givenFromType name scope original = go (Set.fromList (ABT.allVars cleaned)) [] [] cleaned
+  where
+    -- An unannotated ability row on a qualified binding can be generalized
+    -- before the final signature is cleaned up. Use the same purity rule.
+    cleaned = case snd (Type.unforall' original) of
+      Type.ImplicitArrow' {} -> Type.removePureEffects True original
+      _ -> original
+    go used vars premises typ = case typ of
+      Type.ForallNamed' v body ->
+        let fresh = Var.freshIn used v
+         in go (Set.insert fresh used) (fresh : vars) premises (ABT.rename v fresh body)
+      -- Inferred qualified definitions carry an empty ability row after
+      -- their last dictionary. Only that pure computation can supply a value.
+      Type.ImplicitArrow' premise (Type.Effect1' (Type.Effects' []) body) -> go used vars (premise : premises) body
+      Type.ImplicitArrow' premise body -> go used vars (premise : premises) body
+      _ -> Given name (reverse vars) (reverse premises) typ scope
 
 -- | Only matching candidates participate in shadowing. Repeated namespace
 -- aliases identify the same dictionary and do not create ambiguity.
