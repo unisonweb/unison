@@ -6,6 +6,7 @@ import EasyTest
 import Unison.ABT qualified as ABT
 import Unison.Parser.Ann (Ann (..), SiteId (..), SourceRole (..), atSite, siteId, withSourceRole)
 import Unison.Prelude
+import Unison.Reference qualified as Reference
 import Unison.Symbol (Symbol)
 import Unison.Term qualified as Term
 import Unison.Typechecker.GivenSites
@@ -139,6 +140,38 @@ test =
                   visible = visibleGivens prepared marked
                   innermost = last (nodes (preparedTerm prepared))
               expectEqual (Map.lookup ((fromMaybe (error "test site missing")) (siteId (ABT.annotation innermost))) visible) (Just marked),
+            scope "name-resolution-retains-prepared-identities" $ do
+              let p = prepare (Term.lam External (External, x) (Term.resolve External External "value"))
+                  replace node@Term.Blank' {} = Just (Term.ref (ABT.annotation node) (Reference.Builtin "value"))
+                  replace _ = Nothing
+                  resolved = ABT.visitPure replace (preparedTerm p)
+              case acceptResolvedTerm p resolved of
+                Just result -> do
+                  expectEqual (preparedTerm result) resolved
+                  expectEqual (binderRenamings result) (binderRenamings p)
+                  expectEqual (expressionDepths result) (expressionDepths p)
+                Nothing -> crash "valid name replacement rejected",
+            scope "name-resolution-cannot-change-binders" $ do
+              let p = prepare nested
+              expect (isNothing (acceptResolvedTerm p (renameLocals p))),
+            scope "name-resolution-cannot-change-source-roles" $ do
+              let p = prepare (v x)
+                  source = preparedTerm p
+                  marked = ABT.annotate (withSourceRole ExplicitDictionaries (ABT.annotation source)) source
+              expect (isNothing (acceptResolvedTerm p marked)),
+            scope "name-resolution-cannot-reorder-expressions" $ do
+              let p = prepare (Term.app External (v x) (v y))
+              case preparedTerm p of
+                node@(Term.App' left right) ->
+                  expect (isNothing (acceptResolvedTerm p (Term.app (ABT.annotation node) right left)))
+                _ -> crash "wrong application fixture",
+            scope "name-resolution-cannot-replace-an-existing-reference" $ do
+              let p = prepare (Term.ref External (Reference.Builtin "before") :: Term.Term Symbol Ann)
+                  replacement = Term.ref (ABT.annotation (preparedTerm p)) (Reference.Builtin "after")
+              expect (isNothing (acceptResolvedTerm p replacement)),
+            scope "name-resolution-cannot-drop-identities" $ do
+              let p = prepare (Term.resolve External External "value" :: Term.Term Symbol Ann)
+              expect (isNothing (acceptResolvedTerm p (Term.ref External (Reference.Builtin "value")))),
             scope "deterministic-and-replaces-old-identities" $ do
               let stale = ABT.amap (atSite (SiteId 99)) nested
               expectEqual (identities (prepare stale)) (identities prepared)
