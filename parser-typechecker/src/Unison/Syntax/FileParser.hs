@@ -433,7 +433,11 @@ stanza = watchExpression <|> unexpectedAction <|> binding
       (kind, guid, ann) <- watched
       _ <- guardEmptyWatch ann
       msum
-        [ TermParser.binding <&> (\trm@(((trmSpanAnn, _), _)) -> WatchBinding kind (ann <> trmSpanAnn) trm),
+        [ do
+            trm@((trmSpanAnn, _), _) <- TermParser.binding
+            when (Ann.sourceRole trmSpanAnn == Just Ann.GivenBinder) $
+              fail "A given declaration cannot be a watch. Define the given separately, then watch its name."
+            pure (WatchBinding kind (ann <> trmSpanAnn) trm),
           TermParser.blockTerm <&> (\trm -> WatchExpression kind guid (ann <> ABT.annotation trm) trm)
         ]
 
