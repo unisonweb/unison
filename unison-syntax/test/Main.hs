@@ -5,12 +5,14 @@ import System.Environment (getArgs)
 import System.IO
 import System.IO.CodePage (withCP65001)
 import Unison.Test.Doc qualified as Doc
+import Unison.Test.Html qualified as Html
 import Unison.Test.Unison qualified as Unison
 
 test :: Test ()
 test =
   tests
     [ Doc.test,
+      Html.test,
       Unison.test
     ]
 

@@ -61,6 +61,8 @@ import Unison.Syntax.Name qualified as Name (isSymboly, nameP, toText, unsafePar
 import Unison.Syntax.NameSegment qualified as NameSegment (ParseErr (..))
 import Unison.Syntax.Parser.Doc qualified as Doc
 import Unison.Syntax.Parser.Doc.Data qualified as Doc
+import Unison.Syntax.Parser.Html qualified as Html
+import Unison.Syntax.Parser.Html.Data qualified as Html
 import Unison.Syntax.ReservedWords (delimiters, typeModifiers, typeOrAbility)
 import Unison.Syntax.ShortHash qualified as ShortHash (shortHashP)
 import Unison.Util.Bytes qualified as Bytes
@@ -135,6 +137,7 @@ data Lexeme
     Hash ShortHash
   | Err Err
   | Doc (Doc.UntitledSection (Doc.Tree (Token (ReferenceType, HQ'.HashQualified Name)) [Token Lexeme]))
+  | Html (Html.Fragment [Token Lexeme])
   deriving stock (Eq, Show, Ord)
 
 type IsVirtual = Bool -- is it a virtual semi or an actual semi?
@@ -353,6 +356,7 @@ displayLexeme = \case
   Hash h -> Text.unpack (SH.toText h)
   Err e -> show e
   Doc _ -> "doc structure"
+  Html _ -> "html structure"
 
 -- | The `Doc` lexer as documented on unison-lang.org
 doc2 :: P [Token Lexeme]
@@ -431,6 +435,42 @@ typeOrAbility' = typeOrAbilityAlt (wordyKw . Text.unpack)
   where
     wordyKw kw = separated wordySep (lit kw)
 
+html2 :: P [Token Lexeme]
+html2 = do
+  P.lookAhead (lit "@html")
+  openStart <- posP
+  env0 <- S.get
+  beforeStartToks <- token' ignore (pure ())
+  void $ lit "@html"
+  openEnd <- posP
+  afterMarkerLine <- (line <$> posP)
+  CP.space
+  bodyStart <- posP
+  let oneLine = line bodyStart == afterMarkerLine
+      containerIndent = top (layout env0)
+      endOfAtHtml =
+        P.eof
+          <|> P.lookAhead (do
+            spaces <- P.takeWhileP Nothing isSpace
+            guard (any (== '\n') spaces)
+            nextPos <- posP
+            guard (column nextPos <= containerIndent)
+            P.notFollowedBy (lit "</")
+          )
+      fragmentEnd = if oneLine then P.eof <|> P.lookAhead (void CP.newline) else endOfAtHtml
+  htmlTok <-
+    local
+      (\env -> env {inLayout = False})
+      do
+        let codeParser end = lexemes' (end <* pure ())
+        body <- Html.fragment codeParser fragmentEnd
+        closeEnd <- posP
+        pure (Token (Html body) openStart closeEnd)
+  endToks <- token' ignore (pure ())
+  pure $ beforeStartToks <> [Token (Open "@html") openStart openEnd, htmlTok, Token Close openStart (end htmlTok)] <> endToks
+  where
+    ignore _ _ _ = []
+
 lexemes' :: P () -> P [Token Lexeme]
 lexemes' eof =
   -- NB: `postLex` requires the token stream to start with an `Open`, otherwise it can’t create a `BlockTree`, so this
@@ -453,7 +493,8 @@ lexemes eof =
   where
     toks :: P [Token Lexeme]
     toks =
-      doc2
+      html2
+        <|> doc2
         <|> token numeric
         <|> token character
         <|> reserved
@@ -1016,6 +1057,7 @@ instance P.VisualStream [Token Lexeme] where
       pretty (Semi True) = "<virtual semicolon>"
       pretty (Semi False) = ";"
       pretty (Doc d) = show d
+      pretty (Html _) = "@html"
       pad (Pos line1 col1) (Pos line2 col2) =
         if line1 == line2
           then replicate (col2 - col1) ' '
