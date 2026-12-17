@@ -38,6 +38,7 @@ import Language.LSP.Protocol.Types
     TextDocumentIdentifier (TextDocumentIdentifier),
     Uri (getUri),
   )
+import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.ABT qualified as ABT
 import Unison.Cli.TypeCheck (computeTypecheckingEnvironment, typecheckFileWithGivens)
 import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
@@ -112,13 +113,13 @@ checkFileContents :: (Lspish m) => Uri -> Text -> FileVersion -> Text -> MaybeT 
 checkFileContents fileUri sourceName fileVersion contents = do
   pp <- lift getCurrentProjectPath
   cb <- asks codebase
-  let allowImplicitSyntax = False
+  allowImplicitSyntax <- liftIO $ Codebase.runTransaction cb Queries.getImplicitSyntaxEnabled
   branch <-
     if allowImplicitSyntax
       then liftIO (maybe Branch.empty0 Branch.head <$> Codebase.getBranchAtProjectPath cb pp)
       else pure Branch.empty0
   parseNames <- if allowImplicitSyntax then pure (Branch.toNames branch) else lift getCurrentNames
-  let lexedSource@(srcText, tokens) = (contents, L.lexer (Text.unpack sourceName) (Text.unpack contents))
+  let lexedSource@(srcText, tokens) = (contents, L.lexerWithClasses allowImplicitSyntax (Text.unpack sourceName) (Text.unpack contents))
   let ambientAbilities = []
   let generateUniqueName = Parser.uniqueBase32Namegen <$> Random.getSystemDRG
   uniqueName <- liftIO generateUniqueName
@@ -240,6 +241,7 @@ checkFileContents fileUri sourceName fileVersion contents = do
             typeSignatureHints,
             fileUri,
             fileVersion,
+            implicitMode = allowImplicitSyntax,
             lexedSource,
             tokenMap,
             parsedFile,
@@ -605,7 +607,13 @@ getFileAnalysis uri = do
   Debug.debugM Debug.LSP "Waiting on file analysis" uri
   r <- atomically (readTMVar tmvar)
   Debug.debugM Debug.LSP "Got file analysis" uri
-  pure r
+  cb <- asks codebase
+  enabled <- liftIO $ Codebase.runTransaction cb Queries.getImplicitSyntaxEnabled
+  -- A command can change the setting while an older analysis is finishing.
+  -- Never return that result to a request running in the new mode.
+  if r.implicitMode == enabled
+    then pure r
+    else MaybeT (checkFileByUri (TextDocumentIdentifier uri))
 
 -- | Build a Names from a file if it's parseable.
 --

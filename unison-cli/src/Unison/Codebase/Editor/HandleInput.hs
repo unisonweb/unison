@@ -253,6 +253,12 @@ mergeBuiltinNames description pp src = do
 loop :: Either Event Input -> Cli ()
 loop e = do
   env <- ask
+  enabled <- Cli.runTransaction Queries.getImplicitSyntaxEnabled
+  previouslyEnabled <- Cli.implicitSyntaxEnabled
+  when (enabled /= previouslyEnabled) do
+    #latestTypecheckedFile .= Nothing
+    #lastRunResult .= Nothing
+    #implicitMode .= enabled
   case e of
     Left (UnisonFileChanged sourceName text) -> Cli.time "UnisonFileChanged" do
       -- We skip this update if it was programmatically generated (UCM wrote the file itself, and the file watcher is about to

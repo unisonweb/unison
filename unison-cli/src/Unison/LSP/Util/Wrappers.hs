@@ -10,6 +10,7 @@ import Language.LSP.Protocol.Message qualified as Msg
 import Language.LSP.Protocol.Types
 import Language.LSP.Protocol.Types qualified as LSP
 import Language.LSP.Server (sendRequest)
+import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Editor.HandleInput.ShowDefinition (guardedPrinters, implicitPrinters, mapPrinters, renderToFileWith)
@@ -38,13 +39,16 @@ editDefinitionByFQN fileURI fqn = do
   nameSearch <- getNameSearch
   lastTouchedFileV <- asks lastTouchedFileVar
   mayLastTouchedFile <- liftIO $ atomically $ readTVar lastTouchedFileV
-  (mayUnisonFile, fileUri, fp) <- case mayLastTouchedFile of
-    Nothing -> pure (Nothing, fileURI, fromMaybe "scratch.u" $ uriToFilePath fileURI)
+  let fileUri = fromMaybe fileURI mayLastTouchedFile
+      fp = fromMaybe "scratch.u" (uriToFilePath fileUri)
+  (mayUnisonFile, allowImplicitSyntax) <- case mayLastTouchedFile of
+    Nothing -> (Nothing,) <$> liftIO (Codebase.runTransaction codebase Queries.getImplicitSyntaxEnabled)
     Just uri -> do
-      mayTypecheckedFile <- runMaybeT do
-        FileAnalysis {parsedFile, typecheckedFile} <- FA.getFileAnalysis uri
-        hoistMaybe (Right <$> typecheckedFile <|> Left <$> parsedFile)
-      pure (mayTypecheckedFile, uri, fromMaybe "scratch.u" $ uriToFilePath uri)
+      analysis <- runMaybeT (FA.getFileAnalysis uri)
+      case analysis of
+        Nothing -> throwError "The file changed. Retry the edit after it has been checked."
+        Just FileAnalysis {parsedFile, typecheckedFile, implicitMode} ->
+          pure (Right <$> typecheckedFile <|> Left <$> parsedFile, implicitMode)
   parsedFQN <- case Names.parseTextEither fqn of
     Left err -> throwError err
     Right parsedFQN -> do
@@ -64,7 +68,6 @@ editDefinitionByFQN fileURI fqn = do
         void $ sendRequest Msg.SMethod_WorkspaceApplyEdit params $ \case
           Left err -> Debug.debugM Debug.LSP "Error applying workspace edit" err
           Right _ -> pure ()
-  let allowImplicitSyntax = False
   printers <-
     if allowImplicitSyntax
       then do
