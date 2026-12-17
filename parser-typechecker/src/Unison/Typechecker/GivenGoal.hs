@@ -4,6 +4,7 @@ module Unison.Typechecker.GivenGoal (GoalError (..), resolve, resolveIn) where
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
 import Unison.Prelude
+import Unison.Reference (TermReference)
 import Unison.Type (Type)
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeVar (TypeVar (..))
@@ -12,6 +13,7 @@ import Unison.Var (Var)
 
 data GoalError v loc
   = AnnotationRequired (Set v)
+  | MissingGivenTypes (Set TermReference)
   | ResolutionFailed (Given.ResolveError v loc)
   deriving stock (Show)
 
