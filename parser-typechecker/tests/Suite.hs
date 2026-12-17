@@ -36,6 +36,7 @@ import Unison.Test.Typechecker.GivenParameters qualified as GivenParameters
 import Unison.Test.Typechecker.GivenPlan qualified as GivenPlan
 import Unison.Test.Typechecker.GivenResolver qualified as GivenResolver
 import Unison.Test.Typechecker.GivenSites qualified as GivenSites
+import Unison.Test.Typechecker.GivenSyntax qualified as GivenSyntax
 import Unison.Test.Typechecker.GivenTdnr qualified as GivenTdnr
 import Unison.Test.Typechecker.ImplicitTypeSyntax qualified as ImplicitTypeSyntax
 import Unison.Test.Typechecker.TypeError qualified as TypeError
@@ -74,6 +75,7 @@ test =
       GivenPlan.test,
       GivenResolver.test,
       GivenSites.test,
+      GivenSyntax.test,
       GivenTdnr.test,
       ImplicitTypeSyntax.test,
       Name.test,
