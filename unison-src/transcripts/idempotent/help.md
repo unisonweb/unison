@@ -677,6 +677,11 @@
   `load <scratch file>`  parses, typechecks, and evaluates the
                          given scratch file.
 
+  mark.given
+  `mark.given foo` tags a term as a given in the current
+  namespace. Its term hash is unchanged; aliases in the same
+  namespace share the mark.
+
   merge
   `merge /branch` merges `branch` into the current branch
 

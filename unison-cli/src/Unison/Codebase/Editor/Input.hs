@@ -120,6 +120,7 @@ type IsGlobal = Bool
 
 data Input
   = AliasManyI [HQ'.HashQualified (Path.Split Path)] Path'
+  | MarkGivenI (HQ'.HashQualified (Path.Split Path'))
   | AliasTermI !Bool (HQ'.HashOrHQ (Path.Split Path')) (Path.Split Path') -- bool = force?
   | AliasTypeI !Bool (HQ'.HashOrHQ (Path.Split Path')) (Path.Split Path') -- bool = force?
   | ApiI
