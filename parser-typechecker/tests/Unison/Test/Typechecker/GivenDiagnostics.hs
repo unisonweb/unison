@@ -48,7 +48,7 @@ test =
    in scope "given-diagnostics" $
         tests
           [ scope "annotation-required-is-a-located-user-error" $
-              inspect (goal (Goal.AnnotationRequired (Set.singleton name))) ["type annotation", "before searching", "summon"],
+              inspect (goal (Goal.AnnotationRequired (Set.singleton name))) ["type annotation", "before searching", "give", "summon"],
             scope "missing-given-shows-the-wanted-type" $
               inspect (goal (Goal.ResolutionFailed (Given.NoGiven nat))) ["couldn't find", "Nat", "summon"],
             scope "ambiguity-names-candidates-and-explicit-escape" $

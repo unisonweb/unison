@@ -1708,7 +1708,7 @@ renderType env f t = renderType0 env f (0 :: Int) (cleanup t)
 renderImplicitGoalError :: (Var v) => Env -> GivenGoal.GoalError v loc -> Pretty ColorText
 renderImplicitGoalError env = \case
   GivenGoal.AnnotationRequired _ ->
-    Pr.wrap "I need a type annotation to determine this implicit argument before searching for a given."
+    Pr.wrap "I need a type annotation to determine this implicit argument before searching for a given. You can also use give to pass the dictionary explicitly."
   GivenGoal.MissingGivenTypes refs ->
     Pr.lines
       [ Pr.wrap "I couldn't load the types of these marked givens:",
