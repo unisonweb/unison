@@ -843,7 +843,9 @@ openNegativeRows vars t =
     go positive t = case t of
       Type.Ann' t' k -> Type.ann (loc t) <$> go positive t' <*> pure k
       Type.Arrow' i o -> Type.arrow (loc t) <$> go (not positive) i <*> go positive o
-      Type.ImplicitArrow' i o -> Type.implicitArrow (loc t) <$> go (not positive) i <*> go positive o
+      -- Constraint types must stay determined; opening a dictionary's record
+      -- row would invent a goal variable that search is forbidden to solve.
+      Type.ImplicitArrow' i o -> Type.implicitArrow (loc t) i <$> go positive o
       Type.Effect1' e o -> Type.effect1 (loc t) <$> go positive e <*> go positive o
       Type.Effects' es -> Type.effects (loc t) <$> traverse (go positive) es
       Type.App' f x ->
@@ -875,7 +877,7 @@ openNegativeRows vars t =
     collectPositive positive t = case t of
       Type.Ann' t' _ -> collectPositive positive t'
       Type.Arrow' i o -> collectPositive (not positive) i <> collectPositive positive o
-      Type.ImplicitArrow' i o -> collectPositive (not positive) i <> collectPositive positive o
+      Type.ImplicitArrow' _ o -> collectPositive positive o
       Type.Effect1' e o -> collectPositive positive e <> collectPositive positive o
       Type.Effects' es -> foldMap (collectPositive positive) es
       Type.App' f x ->
@@ -930,7 +932,7 @@ closeNegativeRows vars t
         | Set.member (TypeVar.underlying v) toStrip -> go positive body
         | otherwise -> Type.forAll (loc ty) v (go positive body)
       Type.Arrow' i o -> Type.arrow (loc ty) (go (not positive) i) (go positive o)
-      Type.ImplicitArrow' i o -> Type.implicitArrow (loc ty) (go (not positive) i) (go positive o)
+      Type.ImplicitArrow' i o -> Type.implicitArrow (loc ty) i (go positive o)
       Type.Effect1' e o -> Type.effect1 (loc ty) (go positive e) (go positive o)
       Type.Effects' es -> Type.effects (loc ty) (fmap (go positive) es)
       Type.App' f x ->
@@ -952,7 +954,7 @@ closeNegativeRows vars t
         goOcc positive ty = case ty of
           Type.Var' v' -> TypeVar.underlying v' /= TypeVar.underlying v
           Type.Arrow' i o -> goOcc (not positive) i && goOcc positive o
-          Type.ImplicitArrow' i o -> goOcc (not positive) i && goOcc positive o
+          Type.ImplicitArrow' i o -> notMemberUnderlying v i && goOcc positive o
           Type.Effect1' e o -> goOcc positive e && goOcc positive o
           Type.Effects' es -> all (goOcc positive) es
           Type.App' f x ->
