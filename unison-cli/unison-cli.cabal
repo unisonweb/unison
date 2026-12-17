@@ -393,6 +393,7 @@ test-suite cli-tests
   main-is: Main.hs
   other-modules:
       Unison.Test.ClearCache
+      Unison.Test.Cli.DefinitionPrinting
       Unison.Test.Cli.Monad
       Unison.Test.Cli.NamespaceMarks
       Unison.Test.LSP
@@ -470,5 +471,6 @@ test-suite cli-tests
     , unison-runtime
     , unison-syntax
     , unison-util-recursion
+    , unison-util-relation
     , unliftio
   default-language: Haskell2010
