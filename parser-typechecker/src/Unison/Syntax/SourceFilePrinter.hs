@@ -26,7 +26,7 @@ import Unison.Util.Pretty qualified as Pretty
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
-data SourcePrintingError = MissingClassFields Name | MissingGivenAnnotation Name
+data SourcePrintingError = MissingClassFields Name | MissingGivenAnnotation Name | MissingTermAnnotation (HQ.HashQualified Name)
   deriving stock (Eq, Show)
 
 render :: (Var v) => PPED.PrettyPrintEnvDecl -> UF.UnisonFile v Ann -> Either SourcePrintingError (Pretty ColorText)
