@@ -10,8 +10,10 @@ are slow, and changes that might be worth making.
 - **Threads.** Every loop runs on one core. A loop's segments are independent, and
   `reduce`'s order is a tree, so both could be split across cores without changing a bit of
   the result.
-- **`alignWith` of rows of different lengths** reads each side one element at a time, at
-  about a quarter of the speed of rows of the same lengths. Two root loops of different
+- **`alignWith` of rows of different lengths** reads each side one element at a time: over
+  1,000 rows of 100 against rows of 99, summed, 1,448 to 6,609 ps an element depending on
+  which side is shorter, against 267 for rows of the same length (Dec 16). The difference
+  between the two orders is worth a look of its own. Two root loops of different
   lengths are split into a run where both have slots and one where only the longer does
   (`zipP`'s stepped form); rows under a parent take the whole form, with each side checked at
   every slot. Stepping each row the same way would fix it.
