@@ -556,4 +556,4 @@ makeParsingEnv path names = do
 
 -- | Reading the feature gate must not allocate names or change parsing state.
 implicitSyntaxEnabled :: Cli Bool
-implicitSyntaxEnabled = pure False
+implicitSyntaxEnabled = use #implicitMode
