@@ -533,6 +533,10 @@
                                                        of
                                                        `srcproject`.
 
+  givens
+  `givens` lists marked definitions and their aliases, including
+  nested namespaces and excluding libraries.
+
   help (or ?)
   `help` shows general help and `help <cmd>` shows help for one command.
 
