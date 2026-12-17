@@ -444,7 +444,8 @@ loop e = do
                    in pure (PPED.makePPED (PPE.hqNamer 10 names') (PPE.suffixifyByHashName names'))
             let formatWidth = 80
             currentPath <- lift $ Cli.getCurrentPath
-            updates <- MaybeT $ Format.formatFile buildPPED formatWidth currentPath pf tf Nothing
+            implicitSyntax <- lift Cli.implicitSyntaxEnabled
+            updates <- MaybeT $ Format.formatFile implicitSyntax buildPPED formatWidth currentPath pf tf Nothing
             source <-
               liftIO (env.loadSource (Text.pack filePath)) >>= \case
                 Cli.InvalidSourceNameError -> lift $ Cli.returnEarly $ Output.InvalidSourceName filePath
