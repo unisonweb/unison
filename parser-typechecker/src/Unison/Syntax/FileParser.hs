@@ -120,7 +120,7 @@ file = do
                     -- order.
                     let resolvedFieldTypes = resolveFieldTypes dataDecl fields
                         generate = if decl.isClass then generateRecordGetters else generateRecordAccessors
-                     in (if decl.isClass then map qualifyGetter else id) $
+                     in (if decl.isClass then zipWith qualifyGetter [0 ..] else id) $
                           generate
                             Var.namespaced
                             Ann.GeneratedFrom
@@ -133,12 +133,12 @@ file = do
           unNamespacedSynDecls
         where
           toTriple (tok, typ) = (tok.payload, ann tok <> ann typ, typ)
-          qualifyGetter (name, location, Term.Ann' body typ) =
+          qualifyGetter index (name, location, Term.Ann' body typ) =
             let qualify (Type.ForallNamed' v inner) = Type.forAll (ann typ) v (qualify inner)
                 qualify (Type.Arrow' input result) = Type.implicitArrow (ann typ) input result
                 qualify _ = error "record getter lacks its dictionary argument"
-             in (name, location, Term.ann location (explicit (ABT.rebuildUp' explicitVariable body)) (qualify typ))
-          qualifyGetter _ = error "record getter lacks its type annotation"
+             in (name, Ann.withSourceRole (Ann.ClassField index) location, Term.ann location (explicit (ABT.rebuildUp' explicitVariable body)) (qualify typ))
+          qualifyGetter _ _ = error "record getter lacks its type annotation"
           explicit node = ABT.annotate (Ann.withSourceRole Ann.ExplicitDictionaries (ann node)) node
           explicitVariable node = case node of
             Term.Var' _ -> explicit node
