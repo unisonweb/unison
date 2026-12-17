@@ -43,6 +43,7 @@ buildPlan visibility ambient notes = do
   completed <- foldM collect Map.empty notes
   foldM (add completed) Map.empty notes >>= Map.traverseWithKey finish
   where
+    namespace = Given.indexGivens ambient
     collect completed = \case
       Context.GivenBinding site _ v scope typ -> do
         when (Map.member site completed) (Left (DuplicateGivenBinding site))
@@ -68,7 +69,7 @@ buildPlan visibility ambient notes = do
         lexical <- for available \(v, scope, typ) -> do
           when (any unresolved (ABT.allVars typ)) (Left (GivenNeedsAnnotation location v))
           pure (Given.givenFromType (Given.Local v) scope (TypeVar.lowerType typ))
-        tree <- first (GoalFailure location) (Goal.resolve (lexical <> ambient) goal)
+        tree <- first (GoalFailure location) (Goal.resolveIn namespace lexical goal)
         pure (Map.insert site (Pending parameters (Map.insert slot (Apply.dictionaryTerm location tree) arguments)) pending)
       _ -> pure pending
     unresolved TypeVar.Existential {} = True
