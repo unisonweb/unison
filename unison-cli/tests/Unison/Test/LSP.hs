@@ -15,6 +15,8 @@ import Language.LSP.Protocol.Lens qualified as LSP
 import Language.LSP.Protocol.Types qualified as LSP
 import Language.LSP.VFS qualified as VFS
 import System.IO.Temp qualified as Temp
+import U.Codebase.Config qualified as Config
+import U.Codebase.Sqlite.Queries qualified as Q
 import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls (unitRef)
 import Unison.Cli.TypeCheck qualified as Typecheck
@@ -58,6 +60,19 @@ import UnliftIO qualified
 
 test :: Test ()
 test = do
+  scope "implicit-mode" do
+    outcomes <- runTestLsp do
+      cb <- asks ULSP.codebase
+      let source = "structural type Unit = Unit\ngiven unit : Unit = Unit.Unit"
+          check = runMaybeT (FileAnalysis.checkFileContents (LSP.Uri "file:///mode.u") "mode.u" 1 source) <&> fmap (\file -> (ULSP.implicitMode file, isJust (ULSP.typecheckedFile file)))
+          setMode value = liftIO (Codebase.runTransaction cb (Q.setConfigValue Config.ExperimentalImplicitsKey value))
+      initial <- check
+      setMode "true"
+      enabled <- check
+      setMode "false"
+      disabled <- check
+      pure [initial, enabled, disabled]
+    expectEqual [Just (False, False), Just (True, True), Just (False, False)] outcomes
   scope "shadowed names" hashQualifyShadowedTest
   scope "annotations" $
     tests
