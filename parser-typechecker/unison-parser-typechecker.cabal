@@ -126,6 +126,7 @@ library
       Unison.PrettyPrintEnvDecl
       Unison.PrintError
       Unison.Result
+      Unison.Syntax.ClassFields
       Unison.Syntax.DeclParser
       Unison.Syntax.DeclPrinter
       Unison.Syntax.FileParser
@@ -267,6 +268,7 @@ test-suite parser-typechecker-tests
   other-modules:
       Unison.Core.Test.Name
       Unison.Test.ABT
+      Unison.Test.ClassFields
       Unison.Test.ClassHashes
       Unison.Test.Codebase.Branch
       Unison.Test.Codebase.Causal
