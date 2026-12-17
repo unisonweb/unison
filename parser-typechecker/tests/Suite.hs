@@ -18,6 +18,7 @@ import Unison.Test.Codebase.Classes qualified as Classes
 import Unison.Test.Codebase.FileMarks qualified as FileMarks
 import Unison.Test.Codebase.Givens qualified as Givens
 import Unison.Test.Codebase.Path qualified as Path
+import Unison.Test.Codebase.SourceMarks qualified as SourceMarks
 import Unison.Test.CodebaseInit qualified as CodebaseInit
 import Unison.Test.DataDeclaration qualified as DataDeclaration
 import Unison.Test.GivenBindingPrinting qualified as GivenBindingPrinting
@@ -60,6 +61,7 @@ test =
     [ ClassFields.test,
       ClassHashes.test,
       ClassPrinting.test,
+      SourceMarks.test,
       Term.test,
       TermParser.test,
       Type.test,
