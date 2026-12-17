@@ -1,6 +1,7 @@
 -- | This module contains various utilities related to the implementation of record types.
 module Unison.DataDeclaration.Records
   ( generateRecordAccessors,
+    generateRecordGetters,
   )
 where
 
@@ -57,7 +58,14 @@ generateRecordAccessors ::
   v ->
   TypeReference ->
   [(v, a, Term v a)]
-generateRecordAccessors namespaced generatedAnn fields tyvars typename typ =
+generateRecordAccessors = generateRecordAccessorsWith True
+
+-- | Generate only the annotated getters, for consumers with immutable records.
+generateRecordGetters :: (Semigroup a, Var v) => (List.NonEmpty v -> v) -> (a -> a) -> [(v, a, Type v a)] -> [v] -> v -> TypeReference -> [(v, a, Term v a)]
+generateRecordGetters = generateRecordAccessorsWith False
+
+generateRecordAccessorsWith :: (Semigroup a, Var v) => Bool -> (List.NonEmpty v -> v) -> (a -> a) -> [(v, a, Type v a)] -> [v] -> v -> TypeReference -> [(v, a, Term v a)]
+generateRecordAccessorsWith includeUpdates namespaced generatedAnn fields tyvars typename typ =
   join [tm t i | (t, i) <- fields `zip` [(0 :: Int) ..]]
   where
     argname = Var.uncapitalize typename
@@ -76,10 +84,14 @@ generateRecordAccessors namespaced generatedAnn fields tyvars typename typ =
       Set.unions (tyvarSet : Set.singleton argname : [Type.freeVars ty | (_, _, ty) <- fields])
     arrow ann i o = Type.arrow ann i o
     tm (fname, fieldAnn, fieldTy) i =
-      [ (namespaced (typename :| [fname]), ann, Term.ann ann get getTy),
-        (namespaced (typename :| [fname, Var.named "set"]), ann, Term.ann ann set setTy),
-        (namespaced (typename :| [fname, Var.named "modify"]), ann, Term.ann ann modify modifyTy)
-      ]
+      (namespaced (typename :| [fname]), ann, Term.ann ann get getTy)
+        : [ accessor
+          | includeUpdates,
+            accessor <-
+              [ (namespaced (typename :| [fname, Var.named "set"]), ann, Term.ann ann set setTy),
+                (namespaced (typename :| [fname, Var.named "modify"]), ann, Term.ann ann modify modifyTy)
+              ]
+          ]
       where
         ann = generatedAnn fieldAnn
         conref = ConstructorReference typ 0
