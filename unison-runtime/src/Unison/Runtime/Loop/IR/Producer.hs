@@ -45,7 +45,7 @@ import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
-import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
+import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV, wordsIn)
 import Unison.Runtime.PrimitiveArray (Kind (..))
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Lambda
@@ -1514,7 +1514,17 @@ combining env nd same z f0 xv = do
   v0 <- maybe refuse pure (valueV z)
   ni <- info env nd
   let w0 = shapeWidth (eraseV v0)
-  start <- maybe refuse pure (relayout v0 zv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+  start0 <- maybe refuse pure (relayout v0 zv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+  -- (a reduce's starting value, word by word, as its function's identity
+  -- where it is that: the shape says so, so the program is for that
+  -- value, and 'Rewrite.leaves' can let its loop leave at a cut)
+  let start = case wordsIn v0 z of
+        Just ws
+          | G.Reduce {} <- nodeOp nd,
+            length ws == length start0,
+            start0 == [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]] ->
+              [if lamOrderless lam == Just w then Lit w else a | (lam, w, a) <- zip3 lams ws start0]
+        _ -> start0
   let caps = case lams of
         lam : _ -> capsOf ni w0 lam
         [] -> []

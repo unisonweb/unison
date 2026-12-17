@@ -219,6 +219,9 @@ surveyIn pcap kcap scalarOf sinks = do
       tag v = case valueV v of
         Just sh -> ks sh
         Nothing -> ki (-2)
+      identities v = case valueV v of
+        Just sh | Just ws <- wordsIn sh v -> forM_ ws \w -> ki (if w == 0 then 0 else if w == 1 then 1 else if w == maxBound then 2 else 3)
+        _ -> ki (-3)
       -- a value: its shape, its words
       value v = case valueV v of
         Just sh | Just ws <- wordsIn sh v -> ks sh >> mapM_ param ws
@@ -308,7 +311,10 @@ surveyIn pcap kcap scalarOf sinks = do
         ScanLeft z f _ -> plain 9 <* (value z >> fn f)
         Broadcast _ _ -> plain 10
         Spread _ _ -> plain 11
-        Reduce z f _ -> plain 12 <* (value z >> fn f)
+        -- (and whether each word of its starting value is 0, 1 or every bit
+        -- set: an identity that 'lamOrderless' can name, which the program
+        -- takes as a constant, so that a loop can leave at a cut)
+        Reduce z f _ -> plain 12 <* (value z >> fn f >> identities z)
         FoldLeft z f _ -> plain 13 <* (value z >> fn f)
         Fold z f _ -> plain 31 <* (value z >> fn f)
         -- (its three functions' numbers in order: left, right, both)
