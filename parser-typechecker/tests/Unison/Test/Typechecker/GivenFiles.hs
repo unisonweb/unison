@@ -47,6 +47,10 @@ test =
           Left err -> crash (show err)
           Right file -> action file (runIdentity (Files.computeTypecheckingEnvironment (Files.ShouldUseTndr'Yes parsingEnv) [] (const (pure lookup)) file))
       check ambient source action = prepare source \file env -> action (Files.synthesizeFileWithGivens env ambient file)
+      expectCycle source = check [] source \case
+        Result.Result notes Nothing ->
+          expect (not (null [() | Result.TypeError (Context.ErrorNote Context.UnguardedLetRecCycle {} _) <- toList notes]))
+        Result.Result _ (Just _) -> crash "unguarded dictionary recursion was stored"
       success ambient source action = check ambient source \case
         Result.Result _ (Just file) -> action file
         Result.Result notes Nothing -> crash (show notes)
@@ -65,11 +69,24 @@ test =
         Right (_, pool) -> expectEqual (Given.givenName <$> pool) expected
    in scope "given-files" $
         tests
-          [ scope "forward-given-is-inserted-before-hashing" $
+          [ scope "pure-qualified-given-supplies-its-result" $
+              success [] "given flag : Boolean = true\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \file -> do
+                body <- bodyOf "answer" file
+                expectEqual (ABT.freeVars body) (Set.fromList [Var.named "inner", Var.named "flag"]),
+            scope "forward-given-is-inserted-before-hashing" $
               success [] "result : Nat\nresult = test.summon\ngiven dictionary : Nat = number\nnumber = 42" \file -> do
                 body <- bodyOf "result" file
                 expect (Set.member (Var.named "dictionary") (ABT.freeVars body))
                 expectEqual (Map.size (UF.hashTermsId file)) 3,
+            scope "self-summon-reports-a-cycle" $
+              expectCycle "given loop : Nat = test.summon",
+            scope "mutual-summon-reports-a-cycle" $
+              expectCycle "given one : Nat = if (test.summon : Boolean) then 1 else 2\nignore : Nat -> Boolean\nignore n = true\ngiven two : Boolean = ignore test.summon",
+            scope "ambiguous-boolean-must-not-select-an-ambient-nat" $
+              check [Given.givenFromType (Given.Global dictionary) Given.Ambient n] "given flag : Boolean = true\ngiven other : Boolean = false\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ (Goal.ResolutionFailed (Given.Ambiguous ty names))) _) <- toList notes, ty == Type.boolean External, length names == 2]))
+                Result.Result _ (Just _) -> crash "silently selected the ambient Nat",
             scope "undetermined-goal-cannot-produce-a-stored-file" $
               check [] "given dictionary : Nat = 42\nresult = test.summon" \case
                 Result.Result notes Nothing ->
