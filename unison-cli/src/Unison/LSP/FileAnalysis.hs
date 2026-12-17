@@ -396,6 +396,7 @@ analyseNotes codebase fileUri ppe src notes = do
               -- still have valid diagnostics.
               TypeError.Other e@(Context.ErrorNote {cause}) -> case cause of
                 Context.PatternArityMismatch loc _typ _numArgs -> singleRange loc
+                Context.AliasRowExpansionLimit loc _ -> singleRange loc
                 Context.HandlerOfUnexpectedType loc _typ -> singleRange loc
                 Context.TypeMismatch {} -> shouldHaveBeenHandled e
                 Context.IllFormedType {} -> shouldHaveBeenHandled e

@@ -19,6 +19,7 @@ import U.Codebase.Sqlite.LocalIds qualified as LocalIds
 import U.Codebase.Sqlite.Patch.Format qualified as PatchFormat
 import U.Codebase.Sqlite.TempEntity (TempEntity)
 import U.Codebase.Sqlite.Term.Format qualified as TermFormat
+import U.Codebase.Sqlite.TypeAlias.Format qualified as TypeAliasFormat
 import Unison.Hash (Hash (..))
 import Unison.Hash32 (Hash32)
 import Unison.Hash32 qualified as Hash32
@@ -30,7 +31,8 @@ genTempEntity = do
       Entity.DC <$> genSyncDeclFormat,
       Entity.P <$> genPatchFormat,
       Entity.N <$> genNamespaceFormat,
-      Entity.C <$> genCausalFormat
+      Entity.C <$> genCausalFormat,
+      Entity.TA <$> (TypeAliasFormat.SyncTypeAlias <$> genLocalIds <*> genBodyBytes)
     ]
 
 genSyncTermFormat :: Gen (TermFormat.SyncTermFormat' Text Hash32)

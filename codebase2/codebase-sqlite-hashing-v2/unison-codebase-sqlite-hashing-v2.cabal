@@ -23,6 +23,7 @@ library
       U.Codebase.Causal.Hashing
       U.Codebase.Decl.Hashing
       U.Codebase.Term.Hashing
+      U.Codebase.TypeAlias.Hashing
       Unison.Hashing.V2.Convert2
   hs-source-dirs:
       src
@@ -68,4 +69,5 @@ library
     , unison-prelude
     , unison-syntax
     , unison-util-term
+    , vector
   default-language: Haskell2010

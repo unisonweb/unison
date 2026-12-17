@@ -247,8 +247,8 @@ instantiate ::
 instantiate fuel nc x c argTyps posConstraint = do
   -- todo: centralize this declVar logic. Currently in 'addLiteral' and here.
   newVars :: [(var, typ)] <- traverse (\t -> (,t) <$> fresh) argTyps
-  let nc' = foldr (\(v, t) b -> declVar v t id b) nc newVars
-      cons = posConstraint x c newVars
+  nc' <- foldM (\b (v, t) -> declVar v t id b) nc (reverse newVars)
+  let cons = posConstraint x c newVars
   mnc <- runMaybeT do
     nc <- MaybeT (addConstraints cons nc')
     -- mark all new fields as dirty as we need to ensure they are
@@ -501,36 +501,33 @@ addLiteral lit0 nabla0 = runMaybeT do
   nc <- MaybeT $ case lit0 of
     F -> pure Nothing
     T -> pure (Just nabla0)
-    PosCon var datacon convars ->
-      let ctx = foldr (\(trm, typ) b -> declVar trm typ id b) nabla0 convars
-          c = C.PosCon var datacon convars
-       in addConstraint c ctx
+    PosCon var datacon convars -> do
+      ctx <- foldM (\b (trm, typ) -> declVar trm typ id b) nabla0 (reverse convars)
+      addConstraint (C.PosCon var datacon convars) ctx
     NegCon var datacon -> addConstraint (C.NegCon var datacon) nabla0
-    PosEffect var datacon convars ->
-      let ctx = foldr (\(trm, typ) b -> declVar trm typ id b) nabla0 convars
-          c = C.PosEffect var datacon convars
-       in addConstraint c ctx
+    PosEffect var datacon convars -> do
+      ctx <- foldM (\b (trm, typ) -> declVar trm typ id b) nabla0 (reverse convars)
+      addConstraint (C.PosEffect var datacon convars) ctx
     NegEffect var datacon -> addConstraint (C.NegEffect var datacon) nabla0
     PosLit var lit -> addConstraint (C.PosLit var lit) nabla0
     NegLit var lit -> addConstraint (C.NegLit var lit) nabla0
     PosListHead listRoot n listElem listElemType -> do
-      let nabla1 = declVar listElem listElemType id nabla0
-          c = C.PosListHead listRoot n listElem
+      nabla1 <- declVar listElem listElemType id nabla0
+      let c = C.PosListHead listRoot n listElem
       addConstraint c nabla1
     PosListTail listRoot n listElem listElemType -> do
-      let nabla1 = declVar listElem listElemType id nabla0
-          c = C.PosListTail listRoot n listElem
+      nabla1 <- declVar listElem listElemType id nabla0
+      let c = C.PosListTail listRoot n listElem
       addConstraint c nabla1
-    PosRecordLiteral recordVar fields ->
+    PosRecordLiteral recordVar fields -> do
       -- The record variable is the scrutinee and is already declared; it's the
       -- field variables that are new. Compare `PosCon`, which declares its
       -- `convars` the same way.
-      let ctx = foldr (\(trm, typ) b -> declVar trm typ id b) nabla0 (Map.elems fields)
-          c = C.PosRecordLiteral recordVar fields
-       in addConstraint c ctx
+      ctx <- foldM (\b (trm, typ) -> declVar trm typ id b) nabla0 (reverse (Map.elems fields))
+      addConstraint (C.PosRecordLiteral recordVar fields) ctx
     NegListInterval listVar iset -> addConstraint (C.NegListInterval listVar iset) nabla0
     Effectful var -> addConstraint (C.Effectful var) nabla0
-    Let var _expr typ -> pure (Just (declVar var typ id nabla0))
+    Let var _expr typ -> Just <$> declVar var typ id nabla0
   MaybeT (ensureInhabited initFuel nc)
 
 insertVarInfo ::
@@ -1127,7 +1124,7 @@ declVarC ::
   C vt v loc m ()
 declVarC v vt vimod = do
   nc0 <- get
-  let nc1 = declVar v vt vimod nc0
+  nc1 <- lift (declVar v vt vimod nc0)
   put nc1
 
 freshC ::

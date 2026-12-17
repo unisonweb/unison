@@ -57,6 +57,7 @@ import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UF
+import Unison.Util.Defns (Defns (..))
 import Unison.Util.Monoid (foldMapM)
 import Unison.Util.Pretty qualified as P
 import Unison.Util.Relation qualified as R
@@ -150,12 +151,14 @@ handleIOTest main = do
   let names = maybe codebaseNames (`UF.addNamesFromTypeCheckedUnisonFile` codebaseNames) file
   let pped = PPED.makePPED (PPE.hqNamer 10 names) (PPE.suffixifyByHash names)
   let suffixifiedPPE = PPED.suffixifiedPPE pped
-  let isIOTest typ = Foldable.any (Typechecker.isSubtype typ) $ Runtime.ioTestTypes runtime
+  Cli.Env {codebase} <- ask
   refs <- resolveHQNames names (Set.singleton main)
   (fails, oks) <-
     Foldable.foldrM
       ( \(ref, typ) (f, o) -> do
-          when (not $ isIOTest typ) do
+          stored <- Cli.runTransaction $ Codebase.typeLookupForDependencies codebase (Defns mempty (Type.dependencies typ <> maybe mempty UF.externalTypeDependencies file))
+          let tl = maybe mempty UF.typecheckedToTypeLookup file <> stored
+          when (not $ Foldable.any (Typechecker.isSubtypeWithTypeLookup tl typ) (Runtime.ioTestTypes runtime)) do
             Cli.returnEarly $
               BadMainFunction
                 "io.test"
@@ -169,7 +172,7 @@ handleIOTest main = do
       refs
   Cli.respondNumbered $ TestResults Output.NewlyComputed suffixifiedPPE True True oks fails
 
-findTermsOfTypes :: Codebase.Codebase m Symbol Ann -> Bool -> Path.Path -> NESet (Type.Type Symbol Ann) -> Cli (Set TermReferenceId)
+findTermsOfTypes :: Codebase.Codebase IO Symbol Ann -> Bool -> Path.Path -> NESet (Type.Type Symbol Ann) -> Cli (Set TermReferenceId)
 findTermsOfTypes codebase includeLib path filterTypes = do
   branch <- Cli.expectBranch0AtPath path
 
@@ -180,8 +183,25 @@ findTermsOfTypes codebase includeLib path filterTypes = do
           & R.dom
           & Set.mapMaybe Referent.toTermReferenceId
   Cli.runTransaction do
-    filterTypes & foldMapM \matchTyp -> do
-      Codebase.filterTermsByReferenceIdHavingType codebase matchTyp possibleTests
+    exact <-
+      filterTypes & foldMapM \matchTyp ->
+        Codebase.filterTermsByReferenceIdHavingType codebase matchTyp possibleTests
+    -- The type index preserves alias references. Only load signatures whose
+    -- type mentions an alias, retaining the indexed path for ordinary tests.
+    candidates <- Set.intersection (possibleTests Set.\\ exact) <$> Codebase.termsWithAliasTypes
+    aliased <-
+      Set.fromList
+        <$> filterM
+          ( \ref ->
+              Codebase.getTypeOfTerm codebase (Reference.DerivedId ref) >>= \case
+                Nothing -> pure False
+                Just typ -> do
+                  tl <- Codebase.typeLookupForDependencies codebase (Defns mempty (Type.dependencies typ))
+                  let equal matchTyp = Typechecker.isSubtypeWithTypeLookup tl typ matchTyp && Typechecker.isSubtypeWithTypeLookup tl matchTyp typ
+                  pure (Foldable.any equal filterTypes)
+          )
+          (Set.toList candidates)
+    pure (exact <> aliased)
 
 handleAllIOTests :: Cli ()
 handleAllIOTests = do

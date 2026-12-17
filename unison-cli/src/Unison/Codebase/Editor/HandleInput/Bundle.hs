@@ -45,6 +45,8 @@ import Unison.Runtime.Bundle (writeBundle)
 import Unison.Runtime.Version (runtimeVersion)
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Name qualified as SyntaxName
+import Unison.Type qualified as Type
+import Unison.Util.Defns (Defns (..))
 import UnliftIO.Exception (tryAny)
 
 -- | Writes the bundle, given how to compile the program to a .uc file
@@ -99,6 +101,7 @@ bundleFromCodebase codebase runtime mainPath output = runExceptT do
     liftIO $
       MainTerm.getMainTerm
         (Codebase.runTransaction codebase . Codebase.getTypeOfTerm codebase)
+        (\ty -> Codebase.runTransaction codebase $ Codebase.typeLookupForDependencies codebase (Defns mempty (Type.dependencies ty)))
         names
         (HQ.NameOnly mainName)
         (Runtime.mainType runtime)

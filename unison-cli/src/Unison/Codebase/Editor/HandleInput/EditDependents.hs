@@ -43,7 +43,7 @@ handleEditDependents outputLoc name = do
               Referent.Ref ref -> Defns.fromTerms (Set.singleton ref)
          in Defns Set.empty refs0.types <> foldMap f refs0.terms
 
-  (ppe, types, terms) <-
+  (ppe, types, terms, aliases) <-
     Cli.withRespondRegion \respondRegion -> do
       respondRegion (Output.Literal "Loading branch...")
 
@@ -80,7 +80,7 @@ handleEditDependents outputLoc name = do
 
       respondRegion (Output.Literal "Loading dependents...")
       env <- ask
-      (types, terms) <-
+      (types, terms, aliases) <-
         Cli.runTransaction
           ( getNamesForEdit
               env.codebase
@@ -98,7 +98,7 @@ handleEditDependents outputLoc name = do
                       & Relation.swap
                 }
           )
-      pure (ppe, types, terms)
+      pure (ppe, types, terms, aliases)
 
   let misses = []
-  showDefinitions outputLoc (const True) ppe terms types misses
+  showDefinitions outputLoc (const True) ppe terms types aliases misses

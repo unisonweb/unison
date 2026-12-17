@@ -164,6 +164,7 @@ test-suite unison-share-api-tests
   main-is: Main.hs
   other-modules:
       Unison.Test.Server.Backend.DefinitionDiff
+      Unison.Test.Sync.Aliases
       Unison.Test.Sync.Gen
       Unison.Test.Sync.Roundtrip
   hs-source-dirs:
@@ -210,10 +211,13 @@ test-suite unison-share-api-tests
     , raw-strings-qq
     , serialise
     , text
+    , unison-codebase
     , unison-codebase-sqlite
+    , unison-core
     , unison-hash
     , unison-prelude
     , unison-pretty-printer
     , unison-share-api
+    , unison-util-serialization
     , vector
   default-language: Haskell2010

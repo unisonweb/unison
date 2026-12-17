@@ -39,6 +39,7 @@ library
       Unison.Merge.TwoOrThreeWay
       Unison.Merge.TwoWay
       Unison.Merge.TwoWayI
+      Unison.Merge.TypeDefinition
       Unison.Merge.Unconflicts
       Unison.Merge.Updated
   hs-source-dirs:

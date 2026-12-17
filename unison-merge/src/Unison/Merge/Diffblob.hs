@@ -16,8 +16,6 @@ import Data.Set qualified as Set
 import Data.Set.Lens (setOf)
 import Data.Text qualified as Text
 import GHC.Base qualified as List.NonEmpty
-import Unison.DataDeclaration (Decl)
-import Unison.DataDeclaration.Dependencies qualified as Decl
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.LabeledDependency (LabeledDependency)
 import Unison.LabeledDependency qualified as LabeledDependency
@@ -34,6 +32,8 @@ import Unison.Merge.ThreeWay (GThreeWay (..), ThreeWay (..))
 import Unison.Merge.ThreeWay qualified as ThreeWay
 import Unison.Merge.TwoWay (TwoWay (..))
 import Unison.Merge.TwoWay qualified as TwoWay
+import Unison.Merge.TypeDefinition (TypeDefinition)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Unconflicts (Unconflicts)
 import Unison.Merge.Updated (GUpdated (..), Updated)
 import Unison.Merge.Updated qualified as Updated
@@ -81,7 +81,7 @@ data Diffblob libdep = Diffblob
     hydratedNarrowedDefns ::
       Defns
         (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann))
-        (Map TypeReferenceId (Decl Symbol Ann)),
+        (Map TypeReferenceId (TypeDefinition Symbol Ann)),
     libdeps :: Updated (Map NameSegment libdep),
     libdepsDiffs :: TwoWay (Map NameSegment (DiffOp libdep)),
     propagatedUpdates :: TwoWay (DefnsF (Map Name) (Updated Referent) (Updated TypeReference)),
@@ -115,7 +115,7 @@ makeDiffblob ::
     m
       ( Defns
           (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann))
-          (Map TypeReferenceId (Decl Symbol Ann))
+          (Map TypeReferenceId (TypeDefinition Symbol Ann))
       )
   ) ->
   (ThreeWay (Set LabeledDependency) -> m (ThreeWay Names)) ->
@@ -230,7 +230,7 @@ makeFastForwardDiffblob ::
     m
       ( Defns
           (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann))
-          (Map TypeReferenceId (Decl Symbol Ann))
+          (Map TypeReferenceId (TypeDefinition Symbol Ann))
       )
   ) ->
   (Updated (Set LabeledDependency) -> m (Updated Names)) ->
@@ -385,7 +385,7 @@ makeSynhashedNarrowedDefns ::
   ThreeWay Names ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
   TwoWay (Updated (DefnsF (Map Name) Referent TypeReference)) ->
-  Defns (Map TermReferenceId term) (Map TypeReferenceId (Decl Symbol Ann)) ->
+  Defns (Map TermReferenceId term) (Map TypeReferenceId (TypeDefinition Symbol Ann)) ->
   TwoWay (GUpdated (DefnsF2 (Map Name) Synhashed Referent TypeReference) (DefnsF2 (Map Name) Synhashed Referent TypeReference))
 makeSynhashedNarrowedDefns toTerm allNames declNameLookups defns hydratedDefns =
   Updated
@@ -426,7 +426,7 @@ makeSynhashedNarrowedDefnsForFastForward ::
   Updated Names ->
   Updated DeclNameLookup ->
   Updated (DefnsF (Map Name) Referent TypeReference) ->
-  Defns (Map TermReferenceId term) (Map TypeReferenceId (Decl Symbol Ann)) ->
+  Defns (Map TermReferenceId term) (Map TypeReferenceId (TypeDefinition Symbol Ann)) ->
   GUpdated (DefnsF2 (Map Name) Synhashed Referent TypeReference) (DefnsF2 (Map Name) Synhashed Referent TypeReference)
 makeSynhashedNarrowedDefnsForFastForward toTerm allNames declNameLookups defns hydratedDefns =
   Updated.zipWith (synhashDefns toTerm ppe hydratedDefns) declNameLookups defns
@@ -447,7 +447,7 @@ makeSynhashedNarrowedDefnsForFastForward toTerm allNames declNameLookups defns h
 
 toLabeledDependencies ::
   (Foldable f) =>
-  DefnsF f (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
+  DefnsF f (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, TypeDefinition Symbol Ann) ->
   Set LabeledDependency
 toLabeledDependencies defns =
   Set.union
@@ -457,7 +457,7 @@ toLabeledDependencies defns =
           (Term.labeledDependencies term <> Type.labeledDependencies typ)
     )
     ( defns.types & foldMap \(ref, decl) ->
-        Decl.labeledDeclDependenciesIncludingSelfAndFieldAccessors (Reference.DerivedId ref) decl
+        TypeDefinition.labeledDependencies (Reference.DerivedId ref) decl
     )
 
 canonicalizeNamesForSynhashing :: Names -> Names
