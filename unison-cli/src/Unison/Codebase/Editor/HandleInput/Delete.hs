@@ -30,6 +30,7 @@ import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.BranchUtil qualified as BranchUtil
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
 import Unison.Codebase.Editor.Input
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Path qualified as Path
@@ -192,7 +193,7 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
           nextNamespace =
             nextNamespaceDefns
               & NamesUtils.byName
-              & Branch.fromUnconflictedDefns
+              & NamespaceMarks.rebuild currentNamespace0
               & Branch.setLibdeps (Branch.getAt0 (Path.singleton NameSegment.libSegment) currentNamespace0)
               & (`Branch.cons` currentNamespace)
 
