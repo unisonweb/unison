@@ -29,6 +29,7 @@ data Pending v = Pending (Map Word64 v) (Map Int (Term v Ann))
 plan :: (Var v) => [Given.Given v Ann] -> [Context.InfoNote v Ann] -> Either (PlanError v) (Map SiteId (Apply.Rewrite v))
 plan ambient notes = foldM add Map.empty notes >>= Map.traverseWithKey finish
   where
+    namespace = Given.indexGivens ambient
     add pending note = case note of
       Context.DictionaryParameter site _ v -> do
         let Pending parameters arguments = Map.findWithDefault (Pending Map.empty Map.empty) site pending
@@ -41,7 +42,7 @@ plan ambient notes = foldM add Map.empty notes >>= Map.traverseWithKey finish
         lexical <- for givens \(v, scope, typ) -> do
           when (any unresolved (ABT.allVars typ)) (Left (GivenNeedsAnnotation location v))
           pure (Given.givenFromType (Given.Local v) scope (TypeVar.lowerType typ))
-        tree <- first (GoalFailure location) (Goal.resolve (lexical <> ambient) goal)
+        tree <- first (GoalFailure location) (Goal.resolveIn namespace lexical goal)
         pure (Map.insert site (Pending parameters (Map.insert slot (Apply.dictionaryTerm location tree) arguments)) pending)
       _ -> pure pending
     unresolved TypeVar.Existential {} = True
