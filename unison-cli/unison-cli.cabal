@@ -395,6 +395,7 @@ test-suite cli-tests
       Unison.Test.ClearCache
       Unison.Test.Cli.Monad
       Unison.Test.LSP
+      Unison.Test.LSP.Givens
       Unison.Test.MCP
       Unison.Test.MCP.Learn
       Unison.Test.MCP.Runner
