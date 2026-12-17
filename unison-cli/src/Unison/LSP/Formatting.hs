@@ -34,7 +34,7 @@ formatDefs fileUri mayRangesToFormat =
     pp <- lift getCurrentProjectPath
     Config {formattingWidth} <- lift getConfig
     MaybeT $
-      Formatting.formatFile (\uf tf -> FileAnalysis.ppedForFileHelper uf tf) formattingWidth (pp ^. PP.absPath_) mayParsedFile mayTypecheckedFile (Set.map lspToURange <$> mayRangesToFormat)
+      Formatting.formatFile False (\uf tf -> FileAnalysis.ppedForFileHelper uf tf) formattingWidth (pp ^. PP.absPath_) mayParsedFile mayTypecheckedFile (Set.map lspToURange <$> mayRangesToFormat)
         <&> (fmap . fmap) uTextReplacementToLSP
   where
     uTextReplacementToLSP :: Formatting.TextReplacement -> TextEdit
