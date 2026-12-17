@@ -1,5 +1,6 @@
-module Unison.Codebase.Editor.HandleInput.Givens (handleMarkGiven, handleUnmarkGiven) where
+module Unison.Codebase.Editor.HandleInput.Givens (handleMarkGiven, handleUnmarkGiven, handleGivens) where
 
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
@@ -45,3 +46,12 @@ setGiven marked hq = do
           update = if marked then Givens.markGivenAt else Givens.unmarkGivenAt
       Cli.stepManyAt project (command <> HQ'.toTextWith Name.toText name) [(parent, update referent segment)]
       Cli.respond (if marked then MarkedGiven name else UnmarkedGiven name)
+
+-- List user definitions; library dictionaries still participate in resolution.
+handleGivens :: Cli ()
+handleGivens = do
+  branch <- Cli.getCurrentBranch0
+  hashLength <- Cli.runTransaction Codebase.hashLength
+  let entries =
+        [(name, Referent.Ref ref) | (ref, names) <- Map.toList (Givens.givenTermNames (Branch.withoutLib branch)), name <- Set.toList names]
+  Cli.respond (ListGivens hashLength (sortOn fst entries))
