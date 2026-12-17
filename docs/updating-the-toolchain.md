@@ -49,7 +49,7 @@ For each of the entries in [settings.yaml](../.vscode/settings.json) and [versio
 
 **NB**: If you updated hpack, `rm **/*.cabal` then restore yaks/easytest/easytest.cabal. Then `stack build` will regenerate all of the Cabal files using the new hpack version.
 
-**NB**: If you updated Ormolu, also update the version mentioned in [scripts/check-formatting](../scripts/check-formatting) and in `.github/workflows/format.yaml` and `.github/workflows/full-verification.yaml`, then run the script to 1. make sure it works and 2. bring the code in sync with the new version.
+**NB**: If you updated Ormolu, also update the version mentioned in [scripts/check-formatting](../scripts/check-formatting) and in `.github/workflows/format.yaml`, then run the script to 1. make sure it works and 2. bring the code in sync with the new version.
 
 **NB**: If you updated Weeder, also update the version mentioned in [scripts/check-weeds](../scripts/check-weeds) then run that script to 1. make sure it works and 2. bring the weed list in sync with the new version (see "Weeding" in `development.md`).
 
