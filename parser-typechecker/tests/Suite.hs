@@ -30,6 +30,7 @@ import Unison.Test.Typechecker.GivenBindings qualified as GivenBindings
 import Unison.Test.Typechecker.GivenCore qualified as GivenCore
 import Unison.Test.Typechecker.GivenDiagnostics qualified as GivenDiagnostics
 import Unison.Test.Typechecker.GivenElaboration qualified as GivenElaboration
+import Unison.Test.Typechecker.GivenFiles qualified as GivenFiles
 import Unison.Test.Typechecker.GivenFinish qualified as GivenFinish
 import Unison.Test.Typechecker.GivenGoal qualified as GivenGoal
 import Unison.Test.Typechecker.GivenGoals qualified as GivenGoals
@@ -72,6 +73,7 @@ test =
       GivenCore.test,
       GivenDiagnostics.test,
       GivenElaboration.test,
+      GivenFiles.test,
       GivenFinish.test,
       GivenGoal.test,
       GivenGoals.test,
