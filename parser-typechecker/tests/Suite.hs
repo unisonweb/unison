@@ -23,6 +23,7 @@ import Unison.Test.CodebaseInit qualified as CodebaseInit
 import Unison.Test.DataDeclaration qualified as DataDeclaration
 import Unison.Test.GivenBindingPrinting qualified as GivenBindingPrinting
 import Unison.Test.ImplicitFilePrinting qualified as ImplicitFilePrinting
+import Unison.Test.ParsedClassPrinting qualified as ParsedClassPrinting
 import Unison.Test.PrintError qualified as PrintError
 import Unison.Test.Referent qualified as Referent
 import Unison.Test.SourceBindingPrinting qualified as SourceBindingPrinting
@@ -71,6 +72,7 @@ test =
       TypePrinter.test,
       FileParser.test,
       DataDeclaration.test,
+      ParsedClassPrinting.test,
       PrintError.test,
       GivenBindingPrinting.test,
       ImplicitFilePrinting.test,
