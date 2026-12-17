@@ -37,6 +37,7 @@ import Unison.Codebase.BranchUtil qualified as BranchUtil
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
 import Unison.Codebase.Editor.HandleInput.DeleteBranch qualified as DeleteBranch
 import Unison.Codebase.Editor.HandleInput.Merge2 qualified as Merge
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.FileMarks qualified as FileMarks
@@ -255,7 +256,7 @@ handleUpdate2 = do
                                 )
                                 (BiMultimap.range >>> (`Map.withoutKeys` namespaceBindings.types))
                               & subtractDependents dependentsRefs
-                              & Branch.fromUnconflictedDefns
+                              & NamespaceMarks.rebuild currentBranch0
                               & Branch.setLibdeps (Branch.getAt0 (Path.singleton NameSegment.libSegment) currentBranch0)
                               & (`Branch.cons` currentBranch)
 
