@@ -5,6 +5,7 @@ module Unison.Codebase.Editor.HandleInput.Load
     evalUnisonFile,
     parseAndTypecheckUnisonFile,
     pulledInDefinitions,
+    pulledInDefinitionsWith,
     pulledInStarts,
     PulledIn (..),
     insertAboveFold,
@@ -40,7 +41,7 @@ import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.RuntimeUtils (EvalMode (..), modeProfSpec)
 import Unison.Codebase.Editor.HandleInput.RuntimeUtils qualified as RuntimeUtils
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (renderToFile)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (DefinitionPrinters, cliDefinitionPrinters, ordinaryPrinters, renderToFileWith)
 import Unison.Codebase.Editor.Input (RelativeToFold (AboveFold))
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Editor.SlurpResult (TermSlurp (..), TypeSlurp (..))
@@ -66,7 +67,7 @@ import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.PrintError qualified as PrintError
-import Unison.Reference (TermReference, TypeReference)
+import Unison.Reference (TermReference, TermReferenceId, TypeReference)
 import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
@@ -388,8 +389,9 @@ pullInDependentsOfRedefinitions ::
   UF.UnisonFile Symbol Ann ->
   -- | The text and the file as typechecked, and what was pulled in
   Cli (Text, UF.UnisonFile Symbol Ann, Maybe PulledIn)
-pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text uf =
-  liftIO (pulledInDefinitions codebase names uf) >>= \case
+pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text uf = do
+  printers <- cliDefinitionPrinters (pulledInPPE names) True
+  pulledInDefinitionsWith (const printers) codebase names uf >>= \case
     Nothing -> pure (text, uf, Nothing)
     Just (pulledNames, redefinedNames, source) -> do
       let (text', firstLine, lastLine) = insertAboveFold text (pulledInHeader redefinedNames <> source)
@@ -480,7 +482,16 @@ typeErrorLine = fmap (\(Range.Range (Pos line _) _) -> line) . PrintError.rangeF
 -- | The definitions of the codebase to make part of a parsed file (see 'pullInDependentsOfRedefinitions'): their names,
 -- and their source, rendered with the given names. The LSP uses this too, on the file as it is being edited.
 pulledInDefinitions :: Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
-pulledInDefinitions codebase names uf = do
+pulledInDefinitions = pulledInDefinitionsWith (\ppe -> ordinaryPrinters ppe True)
+
+pulledInDefinitionsWith ::
+  (MonadIO m) =>
+  (PPED.PrettyPrintEnvDecl -> (TermReferenceId -> Bool) -> DefinitionPrinters m) ->
+  Codebase IO Symbol Ann ->
+  Names ->
+  UF.UnisonFile Symbol Ann ->
+  m (Maybe ([Name], [Name], Text))
+pulledInDefinitionsWith printers codebase names uf = do
   let fileTermNames = Set.map Name.unsafeParseVar (UFN.toTermAndWatchNames uf)
       fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf))
       redefined =
@@ -496,7 +507,7 @@ pulledInDefinitions codebase names uf = do
               (Set.fromList [id | Referent.Ref ref <- Set.toList (Relation.ran names.terms), Just id <- [Reference.toId ref]])
               (Set.fromList (mapMaybe Reference.toId (Set.toList (Relation.ran names.types))))
       (pulledNames, types, terms) <-
-        Codebase.runTransaction codebase do
+        liftIO $ Codebase.runTransaction codebase do
           dependents <- Operations.transitiveDependentsWithinScope scope redefined
           let -- The dependents that the file doesn't define itself (its own version of a dependent is the one to use).
               affected :: Defns (Set TermReference) (Set TypeReference)
@@ -530,14 +541,17 @@ pulledInDefinitions codebase names uf = do
       if null pulledNames
         then pure Nothing
         else do
-          rendered <- newIORef Nothing
-          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
+          rendered <- liftIO (newIORef Nothing)
+          _ <- renderToFileWith (printers ppe) codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
           let redefinedNames =
                 Set.toList (Set.filter (not . Set.null . Names.refTermsNamed names) fileTermNames)
                   <> Set.toList (Set.filter (not . Set.null . Names.typesNamed names) fileTypeNames)
-          fmap (pulledNames,redefinedNames,) <$> readIORef rendered
+          fmap (pulledNames,redefinedNames,) <$> liftIO (readIORef rendered)
   where
-    ppe = PPED.makePPED (PPE.hqNamer 10 names) (PPE.suffixifyByHashName names)
+    ppe = pulledInPPE names
+
+pulledInPPE :: Names -> PPED.PrettyPrintEnvDecl
+pulledInPPE names = PPED.makePPED (PPE.hqNamer 10 names) (PPE.suffixifyByHashName names)
 
 parseAndTypecheckUnisonFile ::
   Names ->
