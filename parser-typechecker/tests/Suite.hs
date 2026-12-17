@@ -9,6 +9,7 @@ import System.IO
 import System.IO.CodePage (withCP65001)
 import Unison.Core.Test.Name qualified as Name
 import Unison.Test.ABT qualified as ABT
+import Unison.Test.CheckedFilePrinting qualified as CheckedFilePrinting
 import Unison.Test.ClassFields qualified as ClassFields
 import Unison.Test.ClassHashes qualified as ClassHashes
 import Unison.Test.ClassPrinting qualified as ClassPrinting
@@ -62,6 +63,7 @@ test :: Test ()
 test =
   tests
     [ SourceFilePrinting.test,
+      CheckedFilePrinting.test,
       ClassFields.test,
       ClassHashes.test,
       ClassPrinting.test,
