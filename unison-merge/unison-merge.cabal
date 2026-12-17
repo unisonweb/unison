@@ -153,10 +153,12 @@ test-suite merge-tests
     , containers
     , easytest
     , text
+    , unison-core
     , unison-core1
     , unison-hash
     , unison-pretty-printer
     , unison-merge
+    , unison-parser-typechecker
     , unison-prelude
     , unison-syntax
   default-language: Haskell2010
