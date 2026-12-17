@@ -16,6 +16,7 @@ where
 
 import Control.Lens
 import Control.Monad.Reader
+import Control.Monad.Trans.Except qualified as Except
 import Crypto.Random qualified as Random
 import Data.Align (alignWith)
 import Data.Align qualified as Align
@@ -38,10 +39,14 @@ import Language.LSP.Protocol.Types
     Uri (getUri),
   )
 import Unison.ABT qualified as ABT
-import Unison.Cli.TypeCheck (computeTypecheckingEnvironment)
+import Unison.Cli.TypeCheck (computeTypecheckingEnvironment, typecheckFileWithGivens)
 import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
 import Unison.Codebase qualified as Codebase
-import Unison.Codebase.Editor.HandleInput.Load (insertAboveFold, pulledInDefinitions, pulledInHeader, pulledInStarts)
+import Unison.Codebase.Branch qualified as Branch
+import Unison.Codebase.Branch.Names qualified as Branch
+import Unison.Codebase.Editor.HandleInput.Load (insertAboveFold, pulledInDefinitions, pulledInDefinitionsWith, pulledInHeader, pulledInStarts)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (implicitPrinters, mapPrinters)
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration qualified as DD
 import Unison.Debug qualified as Debug
 import Unison.FileParsers (ShouldUseTndr (..))
@@ -76,6 +81,7 @@ import Unison.Syntax.Lexer.Unison qualified as L
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Syntax.TypePrinter qualified as TypePrinter
 import Unison.Term qualified as Term
 import Unison.Typechecker qualified as Typechecker
@@ -105,10 +111,15 @@ checkFileByUri doc = runMaybeT do
 checkFileContents :: (Lspish m) => Uri -> Text -> FileVersion -> Text -> MaybeT m FileAnalysis
 checkFileContents fileUri sourceName fileVersion contents = do
   pp <- lift getCurrentProjectPath
-  parseNames <- lift getCurrentNames
+  cb <- asks codebase
+  let allowImplicitSyntax = False
+  branch <-
+    if allowImplicitSyntax
+      then liftIO (maybe Branch.empty0 Branch.head <$> Codebase.getBranchAtProjectPath cb pp)
+      else pure Branch.empty0
+  parseNames <- if allowImplicitSyntax then pure (Branch.toNames branch) else lift getCurrentNames
   let lexedSource@(srcText, tokens) = (contents, L.lexer (Text.unpack sourceName) (Text.unpack contents))
   let ambientAbilities = []
-  cb <- asks codebase
   let generateUniqueName = Parser.uniqueBase32Namegen <$> Random.getSystemDRG
   uniqueName <- liftIO generateUniqueName
   let parsingEnv =
@@ -118,57 +129,70 @@ checkFileContents fileUri sourceName fileVersion contents = do
             names = parseNames,
             maybeNamespace = Nothing,
             localNamespacePrefixedTypesAndConstructors = mempty,
-            allowImplicitSyntax = False
+            allowImplicitSyntax
           }
-  (localBindingInfo, notes, parsedFile, typecheckedFile, pulledIn) <- do
+  (localBindingInfo, notes, parsedFile, typecheckedFile, pulledIn, renderingError) <- do
     liftIO do
       parseResult <- Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText) parsingEnv)
       -- As at `load`: a definition of the codebase that the file uses, and that uses what the file redefines, is
       -- typechecked as part of the file, so that the editor reports what UCM would.
-      (parseResult, pulledIn) <- case Result.fromParsing parseResult of
-        Result.Result _ (Just parsedFile0) ->
-          pulledInDefinitions cb parseNames parsedFile0 >>= \case
+      prepared <- Except.runExceptT $ case Result.fromParsing parseResult of
+        Result.Result _ (Just parsedFile0) -> do
+          pulled <-
+            if allowImplicitSyntax
+              then pulledInDefinitionsWith (\ppe -> mapPrinters Except.except . implicitPrinters (SourceMarks.fromBranch branch) ppe True) cb parseNames parsedFile0
+              else liftIO (pulledInDefinitions cb parseNames parsedFile0)
+          case pulled of
             Nothing -> pure (parseResult, Nothing)
             Just (names, redefined, source) -> do
               let (srcText', firstLine, lastLine) = insertAboveFold srcText (pulledInHeader redefined <> source)
-              Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText') parsingEnv) <&> \case
+              liftIO (Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText') parsingEnv)) <&> \case
+                Left err | allowImplicitSyntax -> (Left err, Just (names, firstLine, lastLine))
                 Left _ -> (parseResult, Nothing)
                 withPulled -> (withPulled, Just (names, firstLine, lastLine))
         _ -> pure (parseResult, Nothing)
-      fmap (\(a, b, c, d) -> (a, b, c, d, pulledIn)) $ Codebase.runTransaction cb do
-        case Result.fromParsing parseResult of
-          Result.Result parsingNotes Nothing -> pure (mempty, parsingNotes, Nothing, Nothing)
-          Result.Result _ (Just parsedFile) -> do
-            typecheckingEnv <- computeTypecheckingEnvironment (ShouldUseTndr'Yes parsingEnv) cb ambientAbilities parsedFile
-            let Result.Result typecheckingNotes maybeTypecheckedFile = FileParsers.synthesizeFile typecheckingEnv parsedFile
+      case prepared of
+        Left err -> pure (mempty, mempty, either (const Nothing) Just parseResult, Nothing, Nothing, Just err)
+        Right (parseResult, pulledIn) ->
+          fmap (\(a, b, c, d) -> (a, b, c, d, pulledIn, Nothing)) $ Codebase.runTransaction cb do
+            case Result.fromParsing parseResult of
+              Result.Result parsingNotes Nothing -> pure (mempty, parsingNotes, Nothing, Nothing)
+              Result.Result _ (Just parsedFile) -> do
+                checked <-
+                  if allowImplicitSyntax
+                    then typecheckFileWithGivens (ShouldUseTndr'Yes parsingEnv) cb ambientAbilities branch parsedFile
+                    else do
+                      typecheckingEnv <- computeTypecheckingEnvironment (ShouldUseTndr'Yes parsingEnv) cb ambientAbilities parsedFile
+                      pure (FileParsers.synthesizeFile typecheckingEnv parsedFile)
+                let Result.Result typecheckingNotes maybeTypecheckedFile = checked
 
-            symbolInfo <-
-              typecheckingNotes
-                & Foldable.toList
-                & reverse -- Type notes that come later in typechecking have more information filled in.
-                & foldMap \case
-                  Result.TypeInfo (Context.VarBinding v loc typ) ->
-                    annToRange loc
-                      & foldMap \definitionSite -> Map.singleton v (typ, definitionSite)
-                  _ -> mempty
-                & pure
-
-            let localBindingInfo :: (IntervalMap Position (Context.Type Symbol Ann, Range)) =
+                symbolInfo <-
                   typecheckingNotes
                     & Foldable.toList
                     & reverse -- Type notes that come later in typechecking have more information filled in.
                     & foldMap \case
-                      Result.TypeInfo (Context.VarBinding _v loc typ) -> do
-                        ( (liftA2 (,) (annToInterval loc) (annToRange loc))
-                            & foldMap \(interval, definitionSite) -> (IM.singleton interval (typ, definitionSite))
-                          )
-                      Result.TypeInfo (Context.VarMention v loc) -> do
-                        case Map.lookup v symbolInfo of
-                          Just (typ, definitionSite) ->
-                            ((annToInterval loc) & foldMap \interval -> (IM.singleton interval (typ, definitionSite)))
-                          _ -> mempty
+                      Result.TypeInfo (Context.VarBinding v loc typ) ->
+                        annToRange loc
+                          & foldMap \definitionSite -> Map.singleton v (typ, definitionSite)
                       _ -> mempty
-            pure (localBindingInfo, typecheckingNotes, Just parsedFile, maybeTypecheckedFile)
+                    & pure
+
+                let localBindingInfo :: (IntervalMap Position (Context.Type Symbol Ann, Range)) =
+                      typecheckingNotes
+                        & Foldable.toList
+                        & reverse -- Type notes that come later in typechecking have more information filled in.
+                        & foldMap \case
+                          Result.TypeInfo (Context.VarBinding _v loc typ) -> do
+                            ( (liftA2 (,) (annToInterval loc) (annToRange loc))
+                                & foldMap \(interval, definitionSite) -> (IM.singleton interval (typ, definitionSite))
+                              )
+                          Result.TypeInfo (Context.VarMention v loc) -> do
+                            case Map.lookup v symbolInfo of
+                              Just (typ, definitionSite) ->
+                                ((annToInterval loc) & foldMap \interval -> (IM.singleton interval (typ, definitionSite)))
+                              _ -> mempty
+                          _ -> mempty
+                pure (localBindingInfo, typecheckingNotes, Just parsedFile, maybeTypecheckedFile)
 
   filePPED <- ppedForFileHelper parsedFile typecheckedFile
   (errDiagnostics0, codeActions) <- analyseFile fileUri srcText filePPED notes
@@ -180,16 +204,18 @@ checkFileContents fileUri sourceName fileVersion contents = do
       relocate d = case pulledIn of
         Just (_, firstLine, lastLine)
           | line >= firstLine,
-            line <= lastLine,
-            Just name <- snd <$> lastMay (takeWhile ((<= line) . fst) pulledStarts) ->
+            line <= lastLine ->
               let anchor = Position (fromIntegral (max 0 (firstLine - 3))) 0
+                  name = maybe "a definition" (Name.toText . snd) (lastMay (takeWhile ((<= line) . fst) pulledStarts))
                in d
                     & range .~ Range anchor anchor
-                    & LSPTypes.message %~ (("In " <> Name.toText name <> ", pulled in from the codebase because it uses what this file redefines: ") <>)
+                    & LSPTypes.message %~ (("In " <> name <> ", pulled in from the codebase because it uses what this file redefines: ") <>)
         _ -> d
         where
           line = fromIntegral (d ^. range . LSPTypes.start . LSPTypes.line) + 1
-      errDiagnostics = relocate <$> errDiagnostics0
+      renderingDiagnostics =
+        [mkDiagnostic fileUri (Range (Position 0 0) (Position 0 0)) DiagnosticSeverity_Error [] (SourceFilePrinter.describeError err) [] | err <- maybeToList renderingError]
+      errDiagnostics = renderingDiagnostics <> (relocate <$> errDiagnostics0)
   let codeActionRanges =
         codeActions
           & foldMap (\(RangedCodeAction {_codeActionRanges, _codeAction}) -> (,_codeAction) <$> _codeActionRanges)
