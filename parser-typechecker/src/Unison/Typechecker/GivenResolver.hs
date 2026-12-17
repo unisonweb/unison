@@ -9,18 +9,21 @@ module Unison.Typechecker.GivenResolver
     givenFromType,
     resolve,
     resolveWith,
+    Index,
+    indexGivens,
+    resolveIn,
   )
 where
 
-import Control.Monad.Except (ExceptT (..), runExceptT)
-import Control.Monad.State.Strict (State, StateT, evalState, execStateT, get, put)
+import Control.Monad.Except (ExceptT (..), runExceptT, throwError)
+import Control.Monad.State.Strict (StateT, evalStateT, execStateT, get, put)
 import Data.List (mapAccumL)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
 import Unison.Prelude
-import Unison.Reference (TermReference)
+import Unison.Reference (TermReference, TypeReference)
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.Var (Var)
@@ -71,67 +74,146 @@ data Limits = Limits {depthLimit :: Int, workLimit :: Int}
 -- Freshening preserves the identity of shadowed type variables, including
 -- quantifiers between premises. Free variables remain rigid.
 givenFromType :: (Var v) => GivenName v -> Scope -> Type v loc -> Given v loc
-givenFromType name scope typ = go (Set.fromList (ABT.allVars typ)) [] [] typ
+givenFromType name scope original = go (Set.fromList (ABT.allVars cleaned)) [] [] cleaned
   where
+    -- An unannotated ability row on a qualified binding can be generalized
+    -- before the final signature is cleaned up. Use the same purity rule.
+    cleaned = case snd (Type.unforall' original) of
+      Type.ImplicitArrow' {} -> Type.removePureEffects True original
+      _ -> original
     go used vars premises typ = case typ of
       Type.ForallNamed' v body ->
         let fresh = Var.freshIn used v
          in go (Set.insert fresh used) (fresh : vars) premises (ABT.rename v fresh body)
+      -- Inferred qualified definitions carry an empty ability row after
+      -- their last dictionary. Only that pure computation can supply a value.
+      Type.ImplicitArrow' premise (Type.Effect1' (Type.Effects' []) body) -> go used vars (premise : premises) body
       Type.ImplicitArrow' premise body -> go used vars (premise : premises) body
       _ -> Given name (reverse vars) (reverse premises) typ scope
 
 -- | Only matching candidates participate in shadowing. Repeated namespace
 -- aliases identify the same dictionary and do not create ambiguity.
 resolve :: (Var v) => [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
-resolve = resolveWith (Limits 50 10000)
+resolve = resolveWith defaultLimits
+
+defaultLimits :: Limits
+defaultLimits = Limits 50 10000
 
 -- | A search limit is inconclusive, so it cannot be treated as a failed
 -- candidate when deciding that another candidate is the unique winner.
-resolveWith :: forall v loc. (Var v) => Limits -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
-resolveWith limits pool goal = evalState (search [] goal) 0
+resolveWith :: (Var v) => Limits -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+resolveWith limits pool = searchIndex limits (indexGivens pool)
+
+newtype Index v loc = Index (Map (Maybe TypeReference) (Map Scope (Map (GivenName v) (Given v loc))))
+
+-- A named head survives every substitution. Variable-headed applications
+-- and other shapes must still be matched structurally at every goal.
+headRef :: Type v loc -> Maybe TypeReference
+headRef (Type.App' f _) = headRef f
+headRef (Type.Ref' r) = Just r
+headRef _ = Nothing
+
+indexGivens :: (Var v) => [Given v loc] -> Index v loc
+indexGivens pool =
+  Index $
+    Map.fromListWith
+      (Map.unionWith Map.union)
+      [ (headRef (givenConclusion g), Map.singleton (givenScope g) (Map.singleton (givenName g) g))
+      | g <- candidates
+      ]
   where
     candidates = Map.elems (Map.fromListWith deeperGiven [(givenName g, g) | g <- pool])
     deeperGiven g h = if givenScope g >= givenScope h then g else h
-    scopes = map (reverse . snd) (Map.toDescList (Map.fromListWith (<>) [(givenScope g, [g]) | g <- candidates]))
-    search :: [Type v loc] -> Type v loc -> State Int (Either (ResolveError v loc) (ResolutionTree v loc))
+
+-- The shared namespace contains only Global references. Source bindings
+-- and parameters are Local, so identities cannot overlap across the indexes.
+resolveIn :: (Var v) => Index v loc -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+resolveIn (Index ambient) lexical =
+  let Index local = indexGivens lexical
+   in searchIndex defaultLimits (Index (Map.unionWith (Map.unionWith Map.union) local ambient))
+
+searchIndex :: forall v loc. (Var v) => Limits -> Index v loc -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+searchIndex limits (Index index) goal = join (evalStateT (search [] goal) 0)
+  where
+    bucket key = Map.findWithDefault Map.empty key index
+    scopes goal = map (Map.elems . snd) . Map.toDescList $ case headRef goal of
+      Nothing -> bucket Nothing
+      key -> Map.unionWith Map.union (bucket key) (bucket Nothing)
+    search :: [Type v loc] -> Type v loc -> StateT Int (Either (ResolveError v loc)) (Either (ResolveError v loc) (ResolutionTree v loc))
     search ancestors goal
-      | not (withinGoalSize 4096 goal) = pure (Left (SearchLimit (reverse ancestors)))
+      | not (withinGoalSize 4096 goal) = throwError (SearchLimit (reverse ancestors))
       | goal `elem` ancestors = pure (Left (NoGiven goal))
-      | length ancestors > depthLimit limits = pure (Left (SearchLimit (reverse (goal : ancestors))))
-      | otherwise = searchScopes ancestors goal scopes
+      | length ancestors > depthLimit limits = throwError (SearchLimit (reverse (goal : ancestors)))
+      | otherwise = searchScopes ancestors goal (scopes goal)
 
     searchScopes _ goal [] = pure (Left (NoGiven goal))
     searchScopes ancestors goal (scope : rest) = do
-      attempts <- traverse (attempt (goal : ancestors) goal) scope
-      case [chain | Left (SearchLimit chain) <- attempts] of
-        chain : _ -> pure (Left (SearchLimit chain))
-        [] -> case [(given, tree) | Right (given, tree) <- attempts] of
-          [] -> searchScopes ancestors goal rest
-          successes -> pure (select goal successes)
+      attempts <- for scope \given -> (given,) <$> attempt (goal : ancestors) goal given
+      case filter viable attempts of
+        [] -> searchScopes ancestors goal rest
+        candidates -> select (goal : ancestors) goal candidates
+
+    viable (_, Left NoGiven {}) = False
+    viable _ = True
+
+    -- Stop the entire search immediately on exhaustion, including while
+    -- ranking overlapping patterns. A partial result cannot prove uniqueness.
+    charge :: [Type v loc] -> StateT Int (Either (ResolveError v loc)) ()
+    charge ancestors = do
+      work <- get
+      when (work >= workLimit limits) (throwError (SearchLimit (reverse ancestors)))
+      put (work + 1)
 
     attempt ancestors goal given = do
-      work <- get
-      put (work + 1)
-      if work >= workLimit limits
-        then pure (Left (SearchLimit (reverse ancestors)))
-        else case instantiate goal given of
-          Nothing -> pure (Left (NoGiven goal))
-          Just premises -> do
-            children <- runExceptT (traverse (ExceptT . search ancestors) premises)
-            pure ((\trees -> (given, ResolutionTree (givenName given) goal trees)) <$> children)
+      charge ancestors
+      case instantiate goal given of
+        Nothing -> pure (Left (NoGiven goal))
+        Just premises -> do
+          children <- runExceptT (traverse (premise ancestors) premises)
+          pure (ResolutionTree (givenName given) goal <$> (children >>= sequence))
 
-    select goal successes = case filter (\(g, _) -> not (any (\(h, _) -> moreSpecific h g) successes)) successes of
-      [] -> Left (NoGiven goal)
-      [(_, tree)] -> Right tree
-      (g, _) : gs -> Left (Ambiguous goal (givenName g :| map (givenName . fst) gs))
+    -- An ambiguous prerequisite keeps the candidate in contention. Continue
+    -- checking its other prerequisites: a missing one rules it out entirely.
+    -- Only a winning candidate can surface its prerequisite's ambiguity.
+    premise ancestors goal = ExceptT do
+      result <- search ancestors goal
+      pure case result of
+        Left e@NoGiven {} -> Left e
+        _ -> Right result
 
--- | Compare declared conclusions, before specializing either to the goal.
--- Equivalent or incomparable patterns remain ambiguous.
-moreSpecific :: (Var v) => Given v loc -> Given v loc -> Bool
-moreSpecific a b = matches b a && not (matches a b)
-  where
-    matches candidate target =
-      isJust (matchType (Set.fromList (givenTyVars candidate)) (givenConclusion candidate) (givenConclusion target))
+    select ancestors goal candidates = do
+      -- Every rigid match equals the goal. Otherwise keep just the maximal
+      -- patterns, grouping equivalent ones so a large tie costs linear work.
+      winners <-
+        if all (null . givenTyVars . fst) candidates
+          then pure candidates
+          else do
+            groups <- foldM (flip (insertMaximal ancestors)) [] candidates
+            pure (sortOn (givenName . fst) (concatMap toList groups))
+      pure case winners of
+        [] -> Left (NoGiven goal)
+        [(_, result)] -> result
+        (g, _) : gs -> Left (Ambiguous goal (givenName g :| map (givenName . fst) gs))
+
+    insertMaximal _ candidate [] = pure [candidate :| []]
+    insertMaximal ancestors candidate@(g, _) groups@(group@((h, _) :| _) : rest) = do
+      charge ancestors
+      case (matches g h, matches h g) of
+        (True, True) -> pure ((candidate :| toList group) : rest)
+        (True, False) -> pure groups
+        (False, True) -> insertMaximal ancestors candidate rest
+        (False, False) -> (group :) <$> insertMaximal ancestors candidate rest
+
+-- Compare unspecialized conclusions. A target quantifier must never collide
+-- with a rigid variable in the other pattern, even when their names coincide.
+matches :: (Var v) => Given v loc -> Given v loc -> Bool
+matches candidate target =
+  let patternType = givenConclusion candidate
+      targetType = givenConclusion target
+      used = ABT.freeVars patternType <> ABT.freeVars targetType
+      freshen seen v = let v' = Var.freshIn seen v in (Set.insert v' seen, (v, ABT.var v'))
+      (_, renaming) = mapAccumL freshen used (givenTyVars target)
+   in isJust (matchType (Set.fromList (givenTyVars candidate)) patternType (ABT.substsInheritAnnotation renaming targetType))
 
 -- | A depth bound alone does not bound goals such as C a -> C (Pair a a).
 -- Stop after a bounded traversal, before matching or reporting the growing goal.
