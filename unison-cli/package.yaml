@@ -133,6 +133,7 @@ tests:
       - text
       - these
       - unison-cli
+      - unison-codebase-sqlite
       - unison-core
       - unison-core1
       - unison-merge
