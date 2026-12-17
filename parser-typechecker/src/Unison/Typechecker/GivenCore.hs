@@ -1,7 +1,6 @@
 -- | Validate explicit dictionary passing before accepting elaborated bindings.
 module Unison.Typechecker.GivenCore (lowerType, verifyBindings) where
 
-import Unison.ABT qualified as ABT
 import Unison.Codebase.BuiltinAnnotation (BuiltinAnnotation)
 import Unison.DataDeclaration qualified as DD
 import Unison.PrettyPrintEnv (PrettyPrintEnv)
@@ -17,9 +16,7 @@ import Unison.Var (Var)
 
 -- | At runtime every dictionary is an ordinary positional argument.
 lowerType :: (Ord v) => Type v loc -> Type v loc
-lowerType = ABT.transform \case
-  Type.ImplicitArrow i o -> Type.Arrow i o
-  f -> f
+lowerType = Type.toExplicitArrows
 
 -- | Check the rewritten bodies against their claimed stored signatures.
 -- Checking the whole file recomputes components after inserted dictionary
