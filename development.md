@@ -88,7 +88,6 @@ Things worth knowing:
 - The migration check needs network access (it downloads the latest release from GitHub and installs `@unison/base` from Share), and its attestation includes the release it was run against, recorded in `.github/workflows/proofs/migration-release.txt`. A new release invalidates it until someone runs it again.
 - If you are sure a change can only affect some transcripts, `./scripts/proofs/transcripts.sh --only PREFIX` runs just the transcripts whose file names start with `PREFIX` (repeatable; `round-trip`, `docs.to-html` and `fix5507` name the manual ones; a prefix that selects `jit-tests.md` also runs it with the JIT on) and records a *partial* attestation, with the transcripts run and their hashes in `.github/workflows/proofs/transcripts/<hash>-partial.txt`. Pull request CI accepts it with a notice; the merge queue runs every transcript regardless of any attestation, full or partial; a later full run replaces it.
 - The [pre-push hook](#git-hooks) checks the attestations of the commits you push and runs any that are missing, amending the proofs files into the commit, so with the hook installed you rarely run the scripts by hand.
-- To have CI do the full run for a pull request and push the attestations to its branch, a maintainer comments `🤖 run full verification` on it. The bot reacts to the comment, runs `./scripts/check.sh --force`, commits the proofs files, pushes, and comments the outcome. It can push to pull requests from forks only when the repository has a `FULL_VERIFICATION_TOKEN` secret.
 
 ## Git hooks
 
