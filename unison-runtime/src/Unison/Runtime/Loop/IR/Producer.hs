@@ -1511,9 +1511,8 @@ loopOf env nd = case eScalar env nd of
     -- abandons the run where one happens, for the generic path.)
     transduceP z f p = do
       xv <- probe env p >>= valOf
-      v0 <- maybe refuse pure (valueV z)
+      z0 <- maybe refuse pure (valueV z)
       fn <- normal f
-      (rsh, lams0) <- maybe refuse pure =<< lambdaTypedR [v0, vShape xv] fn
       -- (an Optional, as the function gives it: its Some's field; a None
       -- it never gives isn't in its shape)
       let none = fromIntegral Ty.noneId
@@ -1524,14 +1523,26 @@ loopOf env nd = case eScalar env nd of
                 all (\(t, fs) -> t == some || (t == none && null fs)) cs ->
                   Just (none, some, fv)
             _ -> Nothing
-      ((noneS, someS, sv), (noneB, someB, bv)) <- case rsh of
-        VTuple [o1, o2] | Just a <- optional o1, Just c <- optional o2 -> pure (a, c)
-        _ -> refuse
+          parts rsh = case rsh of
+            VTuple [o1, o2] | Just a <- optional o1, Just c <- optional o2 -> Just (a, c)
+            _ -> Nothing
+          -- (the state's shape: z's, joined with what the function gives as
+          -- the next state, until it gives no more: a state that starts as
+          -- one constructor of a sum and becomes another)
+          settle n sh = do
+            (rsh, lams0) <- maybe refuse pure =<< lambdaTypedR [sh, vShape xv] fn
+            sv <- case rsh of
+              VTuple [o1, _] | Just (_, _, v) <- optional o1 -> pure v
+              _ -> refuse
+            sh' <- maybe refuse pure (joinV sh sv)
+            if sh' == sh then pure (sh, rsh, lams0) else if n > (0 :: Int) then settle (n - 1) sh' else refuse
+      (v0, rsh, lams0) <- settle 4 z0
+      ((noneS, someS, sv), (noneB, someB, bv)) <- maybe refuse pure (parts rsh)
       lamsW <- mapM lamWord lams0
       let ws = shapeWidth (eraseV sv)
           wb = shapeWidth (eraseV bv)
           wr = 2 + ws + wb
-          w0 = shapeWidth (eraseV v0)
+          w0 = shapeWidth (eraseV z0)
       unless (eraseV sv == eraseV v0 && length lamsW == wr) refuse
       ni <- info env nd
       let constTag = lamConstant
@@ -1551,7 +1562,7 @@ loopOf env nd = case eScalar env nd of
             lams <- forM lamsW \lam -> do
               let nc = length (lamCaps lam)
               lamReindex (\i -> if i < nc then i else if i < nc + ws then i + 1 else i - ws + wr) lam
-            zs <- maybe refuse pure (relayout v0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+            zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
             let start = [Lit someS] ++ zs ++ [Lit noneB] ++ replicate wb (Lit 0)
                 caps = case lams of
                   lam : _ -> capsFor lam
@@ -1827,41 +1838,8 @@ loopOf env nd = case eScalar env nd of
         pure (d - 1, \b -> top b >>= under (d - 1) (\_ o -> pure o {oElem = EVal (Val' [] (VTuple []))}) b)
       G.Reduce z f x -> total True Reduce z f x
       G.FoldLeft z f x -> total False Fold z f x
-      -- the last of each segment's scan: the scan's producer, and a total
-      -- that keeps the last of its running values, at every slot (a gap's
-      -- is the running value with the gap as z, as the generic path's)
-      G.Fold z f x -> do
-        (d, top) <- loopOf env x
-        when (d < 1) (bug "a fold of a scalar")
-        pure
-          ( d - 1,
-            \b ->
-              top b
-                >>= under
-                  (d - 1)
-                  ( \b' o -> do
-                      p <- prodOf o
-                      xv <- probe env p >>= valOf
-                      parts@(_, start, _, zv) <- combining env nd True z f (vShape xv)
-                      let scanned = scanLeftP env parts True False 0 p
-                      lastOf <- lamArgument 1
-                      ws <-
-                        runP env b' (oPresent o) scanned $
-                          Consumer
-                            start
-                            ( \r rb st slot -> do
-                                v <- valOf slot
-                                us <- forM (zip st (vWords v)) \(s0, w) -> do
-                                  u <- fresh env
-                                  u <$ closeB rb (Fold (Total [lastOf] [s0] [w] (LitB True) [] r Nothing Nothing)) [u]
-                                pure (pure (map Var us))
-                            )
-                            Nothing
-                            Nothing
-                      pure (Opt (oPresent o) (EVal (Val' ws zv)))
-                  )
-                  b
-          )
+      -- (associative: left to right is one of its groupings)
+      G.Fold z f x -> total False Fold z f x
       _ -> refuse
 
 kindTy :: Kind -> WTy
