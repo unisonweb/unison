@@ -263,7 +263,10 @@ CHK_OPS(CHK_KERNELS)
 //   Ints:   the sign bit flipped;  Nats: the value
 // Descending sorts complement the keys, so equal elements still keep their
 // index order. Digits are 11 bits, six passes; a pass whose digit is the
-// same in every key is skipped.
+// same in every key is skipped. A sort of the elements themselves moves the
+// keys alone and turns each back into its element (the key is one-to-one,
+// except for a Float NaN: Floats with a NaN are sorted by index, so every
+// NaN keeps its bits).
 
 enum { KIND_FLOATS = 0, KIND_INTS = 1, KIND_NATS = 2 };
 
@@ -280,12 +283,85 @@ static inline uint64_t sort_key(uint64_t w, int64_t kind) {
   }
 }
 
+// 11-bit digits: six passes over a key, each histogram 16 KB (in L1)
+enum { SORT_DIG = 11, SORT_RADIX = 1 << SORT_DIG, SORT_PASSES = (64 + SORT_DIG - 1) / SORT_DIG };
+
+// the element a key (of sort_key, complemented if descending) came from;
+// not for a NaN's key
+static inline uint64_t sort_unkey(uint64_t k, int64_t kind, int64_t desc) {
+  if (desc) k = ~k;
+  switch (kind) {
+  case KIND_FLOATS:
+    return (k >> 63) ? (k ^ (1ull << 63)) : ~k;
+  case KIND_INTS:
+    return k ^ (1ull << 63);
+  default:
+    return k;
+  }
+}
+
+static inline int is_nan_bits(uint64_t w) {
+  return (w & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (w & 0x000fffffffffffffull) != 0;
+}
+
+// The first `count` of x[0 .. n - 1] in order, into o (which may be x), by
+// their keys alone. Returns 0, or -1 if memory ran out.
+static int radix_elements(const uint64_t *x, int64_t n, int64_t kind, int64_t desc, uint64_t *o, int64_t count) {
+  enum { DIG = SORT_DIG, RADIX = SORT_RADIX, PASSES = SORT_PASSES };
+  uint64_t *keys = malloc(sizeof(uint64_t) * (size_t)n);
+  uint64_t *keys2 = malloc(sizeof(uint64_t) * (size_t)n);
+  size_t (*counts)[RADIX] = calloc(PASSES, sizeof *counts);
+  if (!keys || !keys2 || !counts) {
+    free(keys); free(keys2); free(counts);
+    return -1;
+  }
+  // the keys, and the bits where some key differs from the first: a digit
+  // with none of them is the same in every key, and needs no pass
+  uint64_t first = sort_key(x[0], kind) ^ (desc ? ~0ull : 0), differ = 0;
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t k = sort_key(x[i], kind) ^ (desc ? ~0ull : 0);
+    keys[i] = k;
+    differ |= k ^ first;
+  }
+  int passes[PASSES], np = 0;
+  for (int b = 0; b < PASSES; b++)
+    if ((differ >> (DIG * b)) & (RADIX - 1)) passes[np++] = b;
+  // the histograms of those digits, in one read
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t k = keys[i];
+    for (int j = 0; j < np; j++) counts[j][(k >> (DIG * passes[j])) & (RADIX - 1)]++;
+  }
+  // the last pass, when all n are wanted, places the elements themselves in o
+  // (the keys are a copy, so o may be x)
+  int direct = np > 0 && count == n;
+  for (int j = 0; j < np; j++) {
+    int sh = DIG * passes[j];
+    size_t *pos = counts[j], total = 0;
+    for (int v = 0; v < RADIX; v++) { size_t c = pos[v]; pos[v] = total; total += c; }
+    if (direct && j == np - 1) {
+      for (int64_t i = 0; i < n; i++) {
+        uint64_t k = keys[i];
+        o[pos[(k >> sh) & (RADIX - 1)]++] = sort_unkey(k, kind, desc);
+      }
+    } else {
+      for (int64_t i = 0; i < n; i++) {
+        uint64_t k = keys[i];
+        keys2[pos[(k >> sh) & (RADIX - 1)]++] = k;
+      }
+      uint64_t *t = keys; keys = keys2; keys2 = t;
+    }
+  }
+  if (!direct)
+    for (int64_t r = 0; r < count; r++) o[r] = sort_unkey(keys[r], kind, desc);
+  free(keys); free(keys2); free(counts);
+  return 0;
+}
+
 // The order of src[sOff .. sOff + n - 1]: idx[r] is the index (relative to
 // sOff) of the element of rank r. idx has room for n; returns 0, or -1 if
 // memory ran out.
 static int radix_order(const uint64_t *x, int64_t n, int64_t kind, int64_t desc, uint64_t *idx) {
-  // 11-bit digits: six passes over a key, each histogram 16 KB (in L1)
-  enum { DIG = 11, RADIX = 1 << DIG, PASSES = (64 + DIG - 1) / DIG };
+  enum { DIG = SORT_DIG, RADIX = SORT_RADIX, PASSES = SORT_PASSES };
   if (n == 0) return 0;
   uint64_t *keys = malloc(sizeof(uint64_t) * (size_t)n);
   uint64_t *keys2 = malloc(sizeof(uint64_t) * (size_t)n);
@@ -330,6 +406,12 @@ int64_t unison_numeric_sort(uint8_t *darr, int64_t doff, const uint8_t *sarr, in
   const uint64_t *x = u64s(sarr, soff);
   uint64_t *o = u64sw(darr, doff);
   if (n == 0) return 0;
+  if (!indices) {
+    int nan = 0;
+    if (kind == KIND_FLOATS)
+      for (int64_t i = 0; i < n && !nan; i++) nan = is_nan_bits(x[i]);
+    if (!nan) return radix_elements(x, n, kind, desc, o, count);
+  }
   uint64_t *idx = malloc(sizeof(uint64_t) * (size_t)n);
   if (!idx || radix_order(x, n, kind, desc, idx) != 0) { free(idx); return -1; }
   if (indices) {
