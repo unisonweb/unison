@@ -239,12 +239,13 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.map`](API.md#map) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
-| [`Loop.filter`](API.md#filter) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
-| [`Loop.somes`](API.md#somes) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
-| [`Loop.takeThrough`](API.md#takethrough) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
+| [`Loop.transduce`](API.md#transduce) | `s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b` | Each segment left to right from a state: the function gives each slot's output and the next state (`Emit`, `Skip`, `Last`, `Stop`). The general serial operation: `map`, `filter`, `somes`, `takeThrough` and `scanLeft` are made with it. |
+| [`Loop.map`](API.md#map) (library) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
+| [`Loop.filter`](API.md#filter) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
+| [`Loop.somes`](API.md#somes) (library) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
+| [`Loop.takeThrough`](API.md#takethrough) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
 | [`Loop.scan`](API.md#scan) | `a -> (a -> a -> a) -> Loop p d a -> Loop p d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
-| [`Loop.scanLeft`](API.md#scanleft) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
+| [`Loop.scanLeft`](API.md#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](API.md#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](API.md#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
 | [`Loop.zipExactWith`](API.md#zipexactwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Like `zipWith`, but a gap on either side yields a gap, and segments of different lengths give a gap in the parent slot. |
@@ -265,6 +266,7 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | [`Loop.flatMap`](API.md#flatmap) | `(Loop Var One a -> Loop Var (Nest One) b) -> Loop p d a -> Loop p (Nest d) b` | A new level: under each slot, the loop the function gives for the slot's value. |
 | [`Loop.capture`](API.md#flatmap) | `Loop p d a -> Loop Var d a` | A loop from outside a function given to `flatMap`, for use inside it. |
 | [`Loop.flatten`](API.md#flatten) | `Loop p (Nest (Nest d)) a -> Loop p (Nest d) a` | The two deepest levels as one: under each slot, its segments end to end. |
+| [`Loop.unflatten`](API.md#unflatten) | `Loop p (Nest d) Nat -> Loop p (Nest d) a -> Loop p (Nest (Nest d)) a` | Rows of the given lengths, taken in order from the loop's matching segment: a new level. |
 | [`Loop.parents`](API.md#parents) | `Loop p (Nest d) a -> Loop p d ()` | A slot for each segment of the deepest level. |
 | [`Loop.append`](API.md#append) | `Loop p (Nest d) a -> Loop p (Nest d) a -> Loop p (Nest d) a` | The first's slots, then the second's: under each parent slot, the first's segment of the deepest level followed by the second's. |
 
@@ -284,11 +286,14 @@ You can consume a `Loop` using a `Sink`. Here are the functions:
 | [`Loop.Sink.into`](API.md#sinkinto) | `MutablePrimitiveArray g a -> Nat -> Loop () d a -> Sink g Nat` | Writes slot `i` to the array at the offset plus `i`, leaving the element alone at a gap. Its result is the number of slots. |
 | [`Loop.Sink.collect`](API.md#sinkcollect) | `(Nat ->{g} MutablePrimitiveArray g a) -> Loop () d a -> Sink g (MutablePrimitiveArray g a)` | Makes a new array, with the given function, of the loop's values in order. |
 | [`Loop.Sink.scatterWith`](API.md#sinkscatterwith) | `(a -> b -> a) -> MutablePrimitiveArray g a -> Loop () d Nat -> Loop () d b -> Sink g ()` | For each index `i` and value `v`, sets `dst[i]` to `f dst[i] v`. |
+| [`Loop.Sink.partition`](API.md#sinkpartition) | `Nat -> MutablePrimitiveArray g a -> Loop () d (Nat, a) -> Sink g (PrimitiveArray Nat)` | Writes the values grouped by key, keys `0` to `k - 1` in order and each key's values in order. Its result is each key's count. |
 | [`Loop.Sink.valueOptional`](API.md#sinkvalueoptional-and-sinkpure) | `Loop () One r -> Sink g (Optional r)` | Writes nothing. Its result is the scalar's value, or `None`. |
 | [`Loop.Sink.pure`](API.md#sinkvalueoptional-and-sinkpure) | `r -> Sink g r` | Writes nothing. Its result is the given value. |
 | [`Loop.Sink.map`](API.md#sinkmap-and-sinkmap2) | `(a ->{Exception} b) -> Sink g a -> Sink g b` | Applies a function to a sink's result. |
 | [`Loop.Sink.map2`](API.md#sinkmap-and-sinkmap2) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](API.md#sinkrun) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
+
+The functions marked (library) are not builtins: base defines them with `transduce`, and the runtime compiles them as fast as the builtins they were. Here they come from [`library.u`](library.u).
 
 The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `Loop.Var`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 

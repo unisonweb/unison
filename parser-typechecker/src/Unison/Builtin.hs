@@ -982,6 +982,8 @@ builtinsSrc =
       mprimarrayt g a --> nat --> loopt unit d a --> sinkt g nat,
     B "Loop.Sink.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
       (a --> b --> a) --> mprimarrayt g a --> loopt unit d nat --> loopt unit d b --> sinkt g unit,
+    B "Loop.Sink.partition" . forall3 "g" "d" "a" $ \g d a ->
+      nat --> mprimarrayt g a --> loopt unit d (tuple [nat, a]) --> sinkt g (iprimarrayt nat),
     B "Loop.Sink.collect" . forall3 "g" "d" "a" $ \g d a ->
       (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt unit d a --> sinkt g (mprimarrayt g a),
     B "Loop.Sink.valueOptional" . forall2 "g" "r" $ \g r -> loopt unit onet r --> sinkt g (optionalt r),

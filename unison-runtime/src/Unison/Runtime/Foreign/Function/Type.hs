@@ -639,6 +639,7 @@ data ForeignFunc
   | Loop_append
   | Loop_transduce
   | Loop_unflatten
+  | Loop_Sink_partition
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1273,3 +1274,4 @@ foreignFuncBuiltinName = \case
   Loop_append -> "Loop.append"
   Loop_transduce -> "Loop.transduce"
   Loop_unflatten -> "Loop.unflatten"
+  Loop_Sink_partition -> "Loop.Sink.partition"

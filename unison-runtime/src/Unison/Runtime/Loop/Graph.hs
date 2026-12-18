@@ -92,6 +92,9 @@ data Op v
   | -- | the constructor of the new array
     Collect v (Node v)
   | CollectBoxed (Node v)
+  | -- | k, the array, then the loop of key and value pairs: the values
+    -- grouped by key, stable (a sink)
+    Partition v MPrimArr (Node v)
   | -- | the two deepest levels as one: the segments under each slot, end to
     -- end
     Flatten (Node v)
@@ -145,6 +148,7 @@ children = \case
   Scatter _ _ i v -> [i, v]
   Collect _ n -> [n]
   CollectBoxed n -> [n]
+  Partition _ _ n -> [n]
   Flatten n -> [n]
   Parents n -> [n]
   Concat a b -> [a, b]
@@ -185,6 +189,7 @@ withChildren op cs = case (op, cs) of
   (Scatter f a _ _, [i, v]) -> Scatter f a i v
   (Collect new _, [n]) -> Collect new n
   (CollectBoxed _, [n]) -> CollectBoxed n
+  (Partition k a _, [n]) -> Partition k a n
   (Flatten _, [n]) -> Flatten n
   (Parents _, [n]) -> Parents n
   (Concat _ _, [a, b]) -> Concat a b
@@ -216,6 +221,7 @@ depthIn m (Node _ op) = case op of
   Scatter {} -> 0
   Collect {} -> 0
   CollectBoxed _ -> 0
+  Partition {} -> 0
   Broadcast _ c -> d c
   Spread _ t -> d t
   Flatten n -> d n - 1
@@ -259,6 +265,7 @@ opName = \case
   Scatter {} -> "Loop.Sink.scatterWith"
   Collect _ _ -> "Loop.Sink.collect"
   CollectBoxed _ -> "Loop.collectBoxed"
+  Partition {} -> "Loop.Sink.partition"
   Flatten _ -> "Loop.flatten"
   Parents _ -> "Loop.parents"
   Concat _ _ -> "Loop.append"

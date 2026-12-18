@@ -1485,6 +1485,9 @@ foreignCallHelper = \case
   Loop_unflatten -> mkForeignVals \case
     [l, x] -> loopNode =<< (G.Unflatten <$> dv l <*> dv x)
     vs -> loopArity "unflatten" vs
+  Loop_Sink_partition -> mkForeignVals \case
+    [k, a, n] -> loopNode =<< (G.Partition k <$> dv a <*> dv n)
+    vs -> loopArity "Sink.partition" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs

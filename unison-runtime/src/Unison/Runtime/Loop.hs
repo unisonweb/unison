@@ -235,6 +235,7 @@ whole root =
       (_, Values.RScalar (Just v)) -> pure (Just (Done v))
       (Write {}, Values.RWrite count w) -> Just (Done (NatVal count)) <$ w
       (Scatter {}, Values.RWrite _ w) -> Just (Done unitVal) <$ w
+      (Partition {}, Values.RPartition counts w) -> Just (Done (BoxedVal (wrapBuiltin counts))) <$ w
       (Collect new _, Values.RCollect buf count done) -> pure (Just (collected new count (\arr -> once (done (Values.copyInto arr buf count)))))
       (Collect new _, Values.RCollectBits buf count done) -> pure (Just (collected new count (\arr -> once (done (Values.packBits arr buf count)))))
       (_, Values.RBoxed xs) -> pure (Just (Done (BoxedVal (wrapBuiltin (PA.arrayFromList xs :: PA.Array Val)))))
@@ -277,6 +278,7 @@ startGeneralAt slotsCap root = do
         Write _ _ x -> depthOf' x >= 1
         Collect _ x -> depthOf' x >= 1
         CollectBoxed x -> depthOf' x >= 1
+        Partition _ _ x -> depthOf' x >= 1
         Scatter _ _ i x -> depthOf' i >= 1 && depthOf' x == depthOf' i
         _ -> False
   -- a write staged by a walk is not checked against the run's other
@@ -296,6 +298,7 @@ startGeneralAt slotsCap root = do
     written nd = pure case nodeOp nd of
       Write a _ _ -> [a]
       Scatter _ a _ _ -> [a]
+      Partition _ a _ -> [a]
       _ -> []
 
 key :: Node v -> Int
@@ -343,6 +346,7 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       Scatter {} -> False
       Collect {} -> False
       CollectBoxed _ -> False
+      Partition {} -> False
       -- (a level under each slot, as an expand's)
       FlatMap {} -> False
       Under {} -> False
@@ -462,6 +466,7 @@ endlessly run nd = case nodeOp nd of
       FoldLeft {} -> True
       Collect {} -> True
       CollectBoxed _ -> True
+      Partition {} -> True
       Scatter {} -> True
       -- (the slots before its loop's end are a segment of that length:
       -- what an expand puts a space under, and what a write numbers)
@@ -848,6 +853,9 @@ record run nd r = do
     (Scatter _ dst _ _, Values.RWrite _ w) -> do
       addWrite run dst IS.empty (io w)
       pure (scalarSlots (Just unitVal))
+    (Partition _ dst _, Values.RPartition counts w) -> do
+      addWrite run dst IS.empty (io w)
+      pure (scalarSlots (Just (BoxedVal (wrapBuiltin counts))))
     (Collect new _, Values.RCollect buf count done) -> do
       res <- apply new [NatVal (fromIntegral count)]
       arr <- case res of
@@ -1138,6 +1146,27 @@ evalOp run nd = case nodeOp nd of
       cur <- io (primRead dst j)
       io . primWrite dst j =<< apply f [cur, x]
     pure (Slots [] (V.singleton (Just unitVal)))
+  -- the values grouped by key, keys 0 to k - 1 in order, each key's in
+  -- path order; each key's count
+  Partition kv dst n -> do
+    s <- eval run n
+    whole n
+    k <- natOf kv
+    pairs <- forM (catMaybes (V.toList (vals s))) \case
+      BoxedVal (F.Data2 t a (BoxedVal (F.Data2 t' b _))) | t == TT.pairTag, t' == TT.pairTag -> (,b) <$> natOf a
+      _ -> failWith "Loop.Sink.partition: expected a pair"
+    forM_ pairs \(key, _) -> when (key >= k) . io $ outOfBounds "Loop.Sink.partition" key
+    size <- io (P.size dst)
+    when (length pairs > size) . io $ outOfBounds "Loop.Sink.partition" size
+    let counts = IM.fromListWith (+) [(key, 1 :: Int) | (key, _) <- pairs]
+        starts = IM.fromList (zip [0 .. k - 1] (scanl (+) 0 [IM.findWithDefault 0 i counts | i <- [0 .. k - 1]]))
+        place (cur, out) (key, x) = let at = IM.findWithDefault 0 key cur in (IM.insert key (at + 1) cur, (at, x) : out)
+        placed = reverse (snd (foldl place (starts, []) pairs))
+    addWrite run dst (IS.fromList (map fst placed)) $ forM_ placed \(j, x) -> io (primWrite dst j x)
+    arr <- io (P.new P.Nats k)
+    io $ forM_ [0 .. k - 1] \i -> P.writeWord arr i (fromIntegral (IM.findWithDefault 0 i counts))
+    frozen <- io (P.unsafeFreeze arr)
+    pure (Slots [] (V.singleton (Just (BoxedVal (wrapBuiltin frozen)))))
   Collect new n -> do
     s <- eval run n
     whole n

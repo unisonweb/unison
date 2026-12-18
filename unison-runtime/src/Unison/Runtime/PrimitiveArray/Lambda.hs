@@ -93,6 +93,9 @@ import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Sequence (Seq, (|>))
+import Data.Sequence qualified as Seq
+import Data.Foldable qualified as Foldable
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
 import Data.Text (Text)
@@ -711,12 +714,11 @@ planTyped shapes capOps code =
           let lay = sumLayout r cs
               starts = scanl (+) 1 (map (shapeWidth . eraseV) lay)
            in SS r (OArg (head ks)) cs [argOp c (drop st ks) | (c, st) <- zip lay starts]
-   in case bodyS (capOps ++ argOps) [] code >>= booleanResult of
+   in case bodyS (capOps ++ argOps) Seq.empty code >>= booleanResult of
         Just (acc, r)
           | Just v <- soV r ->
-              let steps = reverse acc
-                  os = leaves r
-               in Just (v, [pruned (Plan steps o (tyIn steps o)) | o <- os])
+              let os = leaves r
+               in Just (v, [pruned (Plan (Foldable.toList acc) o (tyIn acc o)) | o <- os])
         _ -> Nothing
 
 -- | The typed shape of what a lambda gives for arguments of these shapes,
@@ -739,15 +741,15 @@ resultShape _ _ = Nothing
 
 -- | A result that is a Boolean built as a constructor (a literal, or a
 -- choice of them) as a Boolean computed: whether its tag isn't false's.
-booleanResult :: ([Step], SO) -> Maybe ([Step], SO)
+booleanResult :: (Seq Step, SO) -> Maybe (Seq Step, SO)
 booleanResult (acc, r) = case r of
   -- a Boolean held as a word, 0 or 1
-  SW o (Just WBool) | tyIn (reverse acc) o == TWord -> do
+  SW o (Just WBool) | tyIn acc o == TWord -> do
     ne <- prim2 NEQN
-    Just (Step ne [o, OConst 0] : acc, SW (OStep (length acc)) (Just WBool))
+    Just (acc |> Step ne [o, OConst 0], SW (OStep (Seq.length acc)) (Just WBool))
   SS rt t _ _ | rt == TT.typeTag TT.trueTag -> do
     ne <- prim2 NEQN
-    Just (Step ne [t, OConst (TT.maskTags TT.falseTag)] : acc, SW (OStep (length acc)) (Just WBool))
+    Just (acc |> Step ne [t, OConst (TT.maskTags TT.falseTag)], SW (OStep (Seq.length acc)) (Just WBool))
   _ -> Just (acc, r)
 
 -- | The plan without the steps its result doesn't need: a function that
@@ -827,9 +829,11 @@ leaves = \case
   SJ -> [OArg (-1)]
   SH -> []
 
-tyIn :: [Step] -> Opnd -> Ty
+-- | The type of an operand: a step's is its operation's. (A step that
+-- isn't there, which no operand made by these steps names, is a word.)
+tyIn :: Seq Step -> Opnd -> Ty
 tyIn steps = \case
-  OStep k | Step op _ <- steps !! k -> opTy op
+  OStep k | Just (Step op _) <- Seq.lookup k steps -> opTy op
   _ -> TWord
 
 -- | Whether generated code may use LLVM's @half@: where the machine has
@@ -849,7 +853,7 @@ maxSteps = 1000
 -- Boolean with two arms that each give a result is a select of the two
 -- (both computed). The steps so far are last first; gives them and the
 -- result.
-bodyS :: [SO] -> [Step] -> GSection (RComb Val) -> Maybe ([Step], SO)
+bodyS :: [SO] -> Seq Step -> GSection (RComb Val) -> Maybe (Seq Step, SO)
 bodyS = bodyD 0 []
 
 -- | The guard is where the code runs: the conditions (Booleans, each
@@ -857,7 +861,7 @@ bodyS = bodyD 0 []
 -- every lane, so a checked step in one has its operand that can fail
 -- replaced, on the lanes outside its guard, by one that can't (a divisor
 -- of 1, a shift of 0): it fails only where the code would.
-bodyD :: Int -> [(Opnd, Bool)] -> [SO] -> [Step] -> GSection (RComb Val) -> Maybe ([Step], SO)
+bodyD :: Int -> [(Opnd, Bool)] -> [SO] -> Seq Step -> GSection (RComb Val) -> Maybe (Seq Step, SO)
 bodyD depth guard stk acc = \case
   Ins (Lit l) k -> lit l >>= \w -> go (SW (OConst w) (litTy l) : stk) acc k
   Ins (Prim1 NOTB i) k -> do
@@ -874,9 +878,9 @@ bodyD depth guard stk acc = \case
         _ -> Nothing
     -- (a Boolean held as a word, 0 or 1: as a bit first)
     (acc1, a) <-
-      if tyIn (reverse accB) a0 == TBits
+      if tyIn accB a0 == TBits
         then Just (accB, a0)
-        else prim2 NEQN <&> \ne -> (Step ne [a0, OConst 0] : accB, OStep (length accB))
+        else prim2 NEQN <&> \ne -> (accB |> Step ne [a0, OConst 0], OStep (Seq.length accB))
     pushAt acc1 WBool (Step OpNot [a]) k
   Ins (Prim1 p i) k -> do
     m <- prim1 p
@@ -931,11 +935,29 @@ bodyD depth guard stk acc = \case
     | t == TT.pairTag || t == TT.unitTag -> do
         fs <- traverse at (argList args)
         go (SP fs : stk) acc k
-    -- any other constructor: a sum, known to be this one
+    -- any other constructor: a sum, known to be this one (a Boolean
+    -- field, a bit or a Boolean constructor: as a word, 0 or 1)
     | otherwise -> do
-        fs <- traverse at (argList args)
-        vs <- if all value fs then traverse soV fs else Nothing
-        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] (placeSlots (TT.typeTag t) (TT.maskTags t) fs) : stk) acc k
+        fs0 <- traverse at (argList args)
+        (acc', fs) <-
+          foldM
+            ( \(ac, out) f ->
+                if bitField ac f
+                  then (\(ac', w) -> (ac', out ++ [w])) <$> boolWord ac f
+                  else Just (ac, out ++ [f])
+            )
+            (acc, [])
+            fs0
+        -- (whether each field is a value a field can hold, with the steps
+        -- that made its words)
+        let valueIn ac = \case
+              SW o _ -> tyIn ac o == TWord
+              SP gs -> all (valueIn ac) gs
+              SS _ _ _ gs -> all (valueIn ac) gs
+              SH -> True
+              _ -> False
+        vs <- if all (valueIn acc') fs then traverse soV fs else Nothing
+        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] (placeSlots (TT.typeTag t) (TT.maskTags t) fs) : stk) acc' k
   DMatch ref i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
@@ -948,7 +970,7 @@ bodyD depth guard stk acc = \case
         (acc0, c) <-
           if ty c0 == TBits
             then Just (acc, c0)
-            else prim2 NEQN <&> \ne -> (Step ne [c0, OConst 0] : acc, OStep (length acc))
+            else prim2 NEQN <&> \ne -> (acc |> Step ne [c0, OConst 0], OStep (Seq.length acc))
         (accT, rT) <- bodyD depth (guard ++ [(c, True)]) stk acc0 yes
         (accF, rF) <- bodyD depth (guard ++ [(c, False)]) stk accT no
         joinSel c rT rF accF
@@ -1013,21 +1035,21 @@ bodyD depth guard stk acc = \case
     -- the guard as one Boolean, a step (or a condition as it is)
     guardBit ac = case guard of
       [(c, True)] -> Just (ac, c)
-      [(c, False)] -> Just (Step OpNot [c] : ac, OStep (length ac))
+      [(c, False)] -> Just (ac |> Step OpNot [c], OStep (Seq.length ac))
       _ -> do
         andN <- prim2 ANDN
         ne <- prim2 NEQN
-        let word ac' (c, pol) = (Step OpSelect [c, OConst (if pol then 1 else 0), OConst (if pol then 0 else 1)] : ac', OStep (length ac'))
+        let word ac' (c, pol) = (ac' |> Step OpSelect [c, OConst (if pol then 1 else 0), OConst (if pol then 0 else 1)], OStep (Seq.length ac'))
             (ac1, ws) = foldl (\(a', os) g -> let (a'', o) = word a' g in (a'', os ++ [o])) (ac, []) guard
         (ac2, w) <- case ws of
-          w0 : rest -> Just (foldl (\(a', x) y -> (Step andN [x, y] : a', OStep (length a'))) (ac1, w0) rest)
+          w0 : rest -> Just (foldl (\(a', x) y -> (a' |> Step andN [x, y], OStep (Seq.length a'))) (ac1, w0) rest)
           [] -> Nothing
-        Just (Step ne [w, OConst 0] : ac2, OStep (length ac2))
+        Just (ac2 |> Step ne [w, OConst 0], OStep (Seq.length ac2))
     -- an operand where the guard holds, a safe one elsewhere
     safeOutside ac o safe = do
       (ac1, g) <- guardBit ac
-      Just (Step OpSelect [g, o, OConst safe] : ac1, OStep (length ac1))
-    pushAt ac t st k = if length ac >= maxSteps then Nothing else go (SW (OStep (length ac)) (Just t) : stk) (st : ac) k
+      Just (ac1 |> Step OpSelect [g, o, OConst safe], OStep (Seq.length ac1))
+    pushAt ac t st k = if Seq.length ac >= maxSteps then Nothing else go (SW (OStep (Seq.length ac)) (Just t) : stk) (ac |> st) k
     atM i = case drop i stk of
       SJ : _ -> Nothing
       o : _ | i >= 0 -> Just o
@@ -1037,7 +1059,7 @@ bodyD depth guard stk acc = \case
       atM i >>= \case
         SW o _ -> Just o
         _ -> Nothing
-    push t st k = if length acc >= maxSteps then Nothing else go (SW (OStep (length acc)) (Just t) : stk) (st : acc) k
+    push t st k = if Seq.length acc >= maxSteps then Nothing else go (SW (OStep (Seq.length acc)) (Just t) : stk) (acc |> st) k
     castTy :: Int -> Maybe WTy
     castTy t = case unboxedTypeTagFromInt t of
       NatTag -> Just WNat
@@ -1052,7 +1074,7 @@ bodyD depth guard stk acc = \case
     -- that isn't positive, minus the word without its sign bit.
     universal p (SW a ta) (SW b tb)
       | all ((== TWord) . ty) [a, b] = case p of
-          EQLU -> prim2 EQLN <&> \eq -> (Step eq [a, b] : acc, OStep (length acc), WBool)
+          EQLU -> prim2 EQLN <&> \eq -> (acc |> Step eq [a, b], OStep (Seq.length acc), WBool)
           _ -> do
             t <- maybe tb Just ta
             (acc1, a', b', lt, le) <- case t of
@@ -1065,17 +1087,17 @@ bodyD depth guard stk acc = \case
                 (ac2,ka,kb,,) <$> prim2 LESI <*> prim2 LEQI
               WBool -> Nothing
             case p of
-              LESU -> Just (Step lt [a', b'] : acc1, OStep (length acc1), WBool)
-              LEQU -> Just (Step le [a', b'] : acc1, OStep (length acc1), WBool)
+              LESU -> Just (acc1 |> Step lt [a', b'], OStep (Seq.length acc1), WBool)
+              LEQU -> Just (acc1 |> Step le [a', b'], OStep (Seq.length acc1), WBool)
               -- compare: -1, 0 or 1
               _ -> do
-                let n = length acc1
+                let n = Seq.length acc1
                 Just
-                  ( Step OpSelect [OStep n, OConst (fromIntegral (-1 :: Int)), OStep (n + 2)]
-                      : Step OpSelect [OStep (n + 1), OConst 0, OConst 1]
-                      : Step le [a', b']
-                      : Step lt [a', b']
-                      : acc1,
+                  ( acc1
+                      |> Step lt [a', b']
+                      |> Step le [a', b']
+                      |> Step OpSelect [OStep (n + 1), OConst 0, OConst 1]
+                      |> Step OpSelect [OStep n, OConst (fromIntegral (-1 :: Int)), OStep (n + 2)],
                     OStep (n + 3),
                     WInt
                   )
@@ -1084,20 +1106,20 @@ bodyD depth guard stk acc = \case
       lt <- prim2 LESI
       andI <- prim2 ANDI
       sub <- prim2 SUBI
-      let n = length ac
+      let n = Seq.length ac
       Just
-        ( Step OpSelect [OStep n, x, OStep (n + 2)]
-            : Step sub [OConst 0, OStep (n + 1)]
-            : Step andI [x, OConst 0x7fffffffffffffff]
-            : Step lt [OConst 0, x]
-            : ac,
+        ( ac
+            |> Step lt [OConst 0, x]
+            |> Step andI [x, OConst 0x7fffffffffffffff]
+            |> Step sub [OConst 0, OStep (n + 1)]
+            |> Step OpSelect [OStep n, x, OStep (n + 2)],
           OStep (n + 3)
         )
     litTy = \case
       MI _ -> Just WInt
       MD _ -> Just WFloat
       _ -> Just WNat
-    ty = tyIn (reverse acc)
+    ty = tyIn acc
     typed t os = if all ((== t) . ty) os then Just () else Nothing
     argList = \case
       ZArgs -> []
@@ -1105,13 +1127,6 @@ bodyD depth guard stk acc = \case
       VArg2 i j -> [i, j]
       VArgN is -> primArrayToList is
       _ -> [-1]
-    -- a value a field can hold
-    value = \case
-      SW o _ -> ty o == TWord
-      SP fs -> all value fs
-      SS _ _ _ fs -> all value fs
-      SH -> True
-      _ -> False
     -- a branch's default, if it has one, and its arms by number
     branchArms = \case
       Test1 u a d -> Just (Just d, [(u, a)])
@@ -1134,7 +1149,7 @@ bodyD depth guard stk acc = \case
               else
                 foldl
                   ( \(ac, cs) (k, _, _) -> case k of
-                      Just u -> (Step eq [t, OConst u] : ac, cs ++ [Just (OStep (length ac))])
+                      Just u -> (ac |> Step eq [t, OConst u], cs ++ [Just (OStep (Seq.length ac))])
                       Nothing -> (ac, cs ++ [Nothing])
                   )
                   (acc, [])
@@ -1153,7 +1168,7 @@ bodyD depth guard stk acc = \case
       (accJ, r) <- case reverse rs of
         [] -> Nothing
         (_, rl) : rest -> foldM (\(ac, r) (c, rk) -> c >>= \o -> joinSel o rk r ac) (accN, rl) rest
-      if length accJ > maxSteps then Nothing else Just (accJ, r)
+      if Seq.length accJ > maxSteps then Nothing else Just (accJ, r)
       where
         -- a known tag takes only its own arm (or the default)
         statically k = case t of
@@ -1177,8 +1192,8 @@ bodyD depth guard stk acc = \case
     joinSel _ a SH acc' = Just (acc', a)
     -- a select of each field of the two results
     joinSel c (SW a ta) (SW b tb) acc'
-      | all ((== TWord) . tyIn (reverse acc')) [a, b] =
-          Just (Step OpSelect [c, a, b] : acc', SW (OStep (length acc')) (joinTy ta tb))
+      | all ((== TWord) . tyIn acc') [a, b] =
+          Just (acc' |> Step OpSelect [c, a, b], SW (OStep (Seq.length acc')) (joinTy ta tb))
     joinSel c (SP as) (SP bs) acc'
       | length as == length bs =
           foldM (\(ac, outs) (a, b) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac) (acc', []) (zip as bs)
@@ -1216,20 +1231,25 @@ bodyD depth guard stk acc = \case
     bothSums _ _ = False
     boolType = TT.typeTag TT.trueTag
     trueC = TT.maskTags TT.trueTag
+    -- (a field that is a bit, or a Boolean constructor: not yet a word)
+    bitField ac = \case
+      SW o _ -> tyIn ac o == TBits
+      f@SS {} -> boolish ac f
+      _ -> False
     boolish ac = \case
-      SW o t -> tyIn (reverse ac) o == TBits || t == Just WBool
+      SW o t -> tyIn ac o == TBits || t == Just WBool
       SS rt _ _ _ -> rt == boolType
       _ -> False
     boolWord ac = \case
       SW o _
-        | tyIn (reverse ac) o == TBits ->
-            Just (Step OpSelect [o, OConst 1, OConst 0] : ac, SW (OStep (length ac)) (Just WBool))
+        | tyIn ac o == TBits ->
+            Just (ac |> Step OpSelect [o, OConst 1, OConst 0], SW (OStep (Seq.length ac)) (Just WBool))
       w@(SW _ (Just WBool)) -> Just (ac, w)
       SS _ (OConst k) _ _ -> Just (ac, SW (OConst (if k == trueC then 1 else 0)) (Just WBool))
       SS _ t _ _ -> do
         eq <- prim2 EQLN
-        let bit = OStep (length ac)
-        Just (Step OpSelect [bit, OConst 1, OConst 0] : Step eq [t, OConst trueC] : ac, SW (OStep (length ac + 1)) (Just WBool))
+        let bit = OStep (Seq.length ac)
+        Just (ac |> Step eq [t, OConst trueC] |> Step OpSelect [bit, OConst 1, OConst 0], SW (OStep (Seq.length ac + 1)) (Just WBool))
       _ -> Nothing
 
 encodeProg :: Plan -> IO (ForeignPtr Int64)

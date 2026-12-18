@@ -39,14 +39,14 @@ import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Producer (Lowered (..), SinkOut (..), lowerProducers)
 import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, readsArrays, rewriteWith, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
-import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, refuseTrace, storeWords)
+import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, partitionWords, refuse, refuseTrace, storeWords)
 import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimitiveArray.Kernels (kernelScatterWith)
 import Unison.Runtime.PrimitiveArray.Lambda (Lam (..), VShape (..), WTy (..), lambdaScatterWith, planScatterWith, planUsesFloat)
 import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
-import Unison.Runtime.Stack (Val)
+import Unison.Runtime.Stack (Val (..))
 
 -- | How programs are run (@UNISON_LOOP_IR@): @eval@, by the evaluator;
 -- @c@, by the interpreter in C; @check@, by both, which must agree.
@@ -223,7 +223,7 @@ walkInlined whole scalarOf sinks =
               try (try (build aligned guarded sv)) >>= \case
                 Right (Right e) -> pure e
                 Right (Left Refused) -> pure Refuses
-                Left (ErrorCall msg) -> Refuses <$ when refuseTrace (hPutStrLn stderr ("loop: refused at an internal check: " ++ msg))
+                Left (ErrorCallWithLocation msg loc) -> Refuses <$ when refuseTrace (hPutStrLn stderr ("loop: refused at an internal check: " ++ msg ++ "\n" ++ loc))
             when (sKeep sv) (atomicModifyIORef' keptHere \m -> (IM.insertWith (++) (sHash sv) [(keyOf sv, e)] m, ()))
             pure e
       case entry of
@@ -268,6 +268,7 @@ walkInlined whole scalarOf sinks =
             Write _ _ x -> depth x >= 1
             Collect _ x -> depth x >= 1
             CollectBoxed x -> depth x >= 1
+            Partition _ _ x -> depth x >= 1
             Scatter _ _ i x -> depth i >= 1 && depth x == depth i
             _ -> False
     -- (a program with a guarded run: abandoned, lowered again without, and
@@ -510,6 +511,17 @@ result out sk = \case
       pure case sh of
         VWord (Just WBool) -> RCollectBits col n done
         _ -> RCollect col n done
+    -- the pairs of key and value, grouped by key after the run (a value
+    -- of one word)
+    Partition kv dst _ -> do
+      let Eval.BufOut cols _ n _ _ = buffer b
+      let k = case kv of Val u _ -> fromIntegral u
+      case (cols, sh) of
+        ([keys, vals], VTuple [_, VWord _]) ->
+          partitionWords k dst keys vals n >>= \case
+            Just (counts, write) -> pure (RPartition counts write)
+            Nothing -> refuse
+        _ -> refuse
     CollectBoxed _ -> do
       let Eval.BufOut cols _ n _ _ = buffer b
       unless (boxable sh) refuse

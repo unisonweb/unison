@@ -31,12 +31,13 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 
 | Function | Type | Description |
 | --- | --- | --- |
-| [`Loop.map`](#map) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
-| [`Loop.filter`](#filter) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
-| [`Loop.somes`](#somes) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
-| [`Loop.takeThrough`](#takethrough) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
+| [`Loop.transduce`](#transduce) | `s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b` | Each segment left to right from a state: the function gives each slot's output and the next state (`Emit`, `Skip`, `Last`, `Stop`). The general serial operation: `map`, `filter`, `somes`, `takeThrough` and `scanLeft` are made with it. |
+| [`Loop.map`](#map) (library) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
+| [`Loop.filter`](#filter) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
+| [`Loop.somes`](#somes) (library) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
+| [`Loop.takeThrough`](#takethrough) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
 | [`Loop.scan`](#scan) | `a -> (a -> a -> a) -> Loop p d a -> Loop p d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
-| [`Loop.scanLeft`](#scanleft) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
+| [`Loop.scanLeft`](#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
 | [`Loop.zipExactWith`](#zipexactwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Like `zipWith`, but a gap on either side yields a gap, and segments of different lengths give a gap in the parent slot. |
@@ -57,6 +58,7 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | [`Loop.flatMap`](#flatmap) | `(Loop Var One a -> Loop Var (Nest One) b) -> Loop p d a -> Loop p (Nest d) b` | A new level: under each slot, the loop the function gives for the slot's value. |
 | [`Loop.capture`](#flatmap) | `Loop p d a -> Loop Var d a` | A loop from outside a function given to `flatMap`, for use inside it. |
 | [`Loop.flatten`](#flatten) | `Loop p (Nest (Nest d)) a -> Loop p (Nest d) a` | The two deepest levels as one: under each slot, its segments end to end. |
+| [`Loop.unflatten`](#unflatten) | `Loop p (Nest d) Nat -> Loop p (Nest d) a -> Loop p (Nest (Nest d)) a` | Rows of the given lengths, taken in order from the loop's matching segment: a new level. |
 | [`Loop.parents`](#parents) | `Loop p (Nest d) a -> Loop p d ()` | A slot for each segment of the deepest level. |
 | [`Loop.append`](#append) | `Loop p (Nest d) a -> Loop p (Nest d) a -> Loop p (Nest d) a` | The first's slots, then the second's: under each parent slot, the first's segment of the deepest level followed by the second's. |
 
@@ -76,11 +78,14 @@ You can consume a `Loop` using a `Sink`. Here are the functions:
 | [`Loop.Sink.into`](#sinkinto) | `MutablePrimitiveArray g a -> Nat -> Loop () d a -> Sink g Nat` | Writes slot `i` to the array at the offset plus `i`, leaving the element alone at a gap. Its result is the number of slots. |
 | [`Loop.Sink.collect`](#sinkcollect) | `(Nat ->{g} MutablePrimitiveArray g a) -> Loop () d a -> Sink g (MutablePrimitiveArray g a)` | Makes a new array, with the given function, of the loop's values in order. |
 | [`Loop.Sink.scatterWith`](#sinkscatterwith) | `(a -> b -> a) -> MutablePrimitiveArray g a -> Loop () d Nat -> Loop () d b -> Sink g ()` | For each index `i` and value `v`, sets `dst[i]` to `f dst[i] v`. |
+| [`Loop.Sink.partition`](#sinkpartition) | `Nat -> MutablePrimitiveArray g a -> Loop () d (Nat, a) -> Sink g (PrimitiveArray Nat)` | Writes the values grouped by key, keys `0` to `k - 1` in order and each key's values in order. Its result is each key's count. |
 | [`Loop.Sink.valueOptional`](#sinkvalueoptional-and-sinkpure) | `Loop () One r -> Sink g (Optional r)` | Writes nothing. Its result is the scalar's value, or `None`. |
 | [`Loop.Sink.pure`](#sinkvalueoptional-and-sinkpure) | `r -> Sink g r` | Writes nothing. Its result is the given value. |
 | [`Loop.Sink.map`](#sinkmap-and-sinkmap2) | `(a ->{Exception} b) -> Sink g a -> Sink g b` | Applies a function to a sink's result. |
 | [`Loop.Sink.map2`](#sinkmap-and-sinkmap2) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](#sinkrun) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
+
+The functions marked (library) are not builtins: base defines them with `transduce` ([`library.u`](library.u) here), and the runtime compiles them as fast as the builtins they were.
 
 The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `Loop.Var`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 
@@ -263,6 +268,45 @@ Reference implementation: [`Loop.nats`](reference.u#:~:text=Loop.nats%20%3A).
 Reading an endless loop whole raises. Once it is cut, it is a segment like any other, as long as the slots up to and including the first match: it can be reduced, expanded, numbered with `Loop.index` and written with `Loop.Sink.into`.
 
 ## Transforming `Loop`s
+
+### `transduce`
+
+``` 
+Loop.transduce : s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b
+
+structural type Loop.Step s b = Emit s b | Skip s | Last b | Stop
+```
+
+`Loop.transduce z f l` runs each segment left to right from the state `z`. For each slot
+that holds a value, `f` gives a `Loop.Step`:
+
+  - `Emit s b`: the slot's output is `b`, and the state goes on as `s`;
+  - `Skip s`: the slot is a gap, and the state goes on as `s`;
+  - `Last b`: the slot's output is `b`, and the segment ends after it;
+  - `Stop`: the segment ends before this slot.
+
+There is one output slot for each input slot, so the output lines up with the input. A gap
+in the input is passed over: `f` isn't called, the output there is a gap, and the state
+passes on. `Last` and `Stop` end the segment as `takeThrough`'s cut does. Each segment starts
+again from `z`. Of the scalar space, the step runs once, from `z`.
+
+It is the general serial operation, and the next five are made with it
+([`library.u`](library.u)):
+
+``` 
+Loop.map f         = Loop.transduce () (_ x -> Emit () (f x))
+Loop.filter p      = Loop.transduce () (_ x -> if p x then Emit () x else Skip ())
+Loop.takeThrough p = Loop.transduce () (_ x -> if p x then Last x else Emit () x)
+Loop.scanLeft z f  = Loop.transduce z (s x -> let s' = f s x in Emit s' s')
+```
+
+The runtime compiles a `transduce` from the constructors its function can give: one whose
+state is `()` (or that never reads its state) is a function of each slot alone, as a
+`map` is; one that never gives `Last` or `Stop` is never cut; one that only gives `Emit`
+or `Last` has no gaps. A `Stop` is compiled by abandoning the run for the slow path where
+one happens.
+
+Reference implementation: [`Loop.transduce`](reference.u#:~:text=Loop.transduce%20%3A).
 
 ### `map`
 
@@ -1207,6 +1251,32 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 
 **Orders.** `reduce`, `scan` and `fold` may combine in [any order their function allows](README.md#orders).
 
+### `unflatten`
+
+``` 
+Loop.unflatten : Loop p (Nest d) Nat -> Loop p (Nest d) a -> Loop p (Nest (Nest d)) a
+```
+
+`Loop.unflatten lengths xs` makes a new level: under each slot of `lengths` holding `n`, a
+row of `n` slots, taken in order from `xs`'s segment under the same parent. Row `r` starts
+where the rows before it end. The rows' shape comes from the lengths alone, and `xs` only
+fills them in:
+
+  - lengths that sum to less than the segment leave the rest of it out;
+  - a row past the end of the segment has gaps there;
+  - `xs` is taken by slot, gaps included (`dense` it first to take only its values);
+  - a gap in `lengths` is a parent gap: no row, and none of `xs` is used.
+
+``` 
+Loop.unflatten [2, 0, 3] [10, 11, 12, 13, 14]  -- rows [10, 11], [], [12, 13, 14]
+Loop.unflatten [2, 4] [1, 2, 3, 4]             -- rows [1, 2], [3, 4, _, _]
+```
+
+It streams, so it reads no element twice: an `xs` read from an array is each row read from
+its start. The slow path takes an `xs` with a length (one with no last slot raises).
+
+Reference implementation: [`Loop.unflatten`](reference.u#:~:text=Loop.unflatten%20%3A).
+
 ### `parents`
 
 ``` 
@@ -1485,6 +1555,25 @@ use Universal < > <= >= ==
 Reference implementation: [`Loop.Sink.scatterWith`](reference.u#:~:text=Loop.Sink.scatterWith%20%3A).
 
 A histogram of 100,000 values into 1,024 counts runs at 930 million elements per second.
+
+### `Sink.partition`
+
+``` 
+Loop.Sink.partition : Nat -> MutablePrimitiveArray g a -> Loop () d (Nat, a) -> Sink g (PrimitiveArray Nat)
+```
+
+`Loop.Sink.partition k dst l` writes the values of `l`'s pairs into `dst` from index 0,
+grouped by key: key 0's first, then key 1's, up to key `k - 1`, each key's in order (a
+stable counting sort). Its result is each key's count. A key of `k` or more, or more values
+than `dst` holds, raises. With the counts, `unflatten` makes the groups rows; one pass of a
+radix sort is a partition by a digit.
+
+``` 
+-- 5, 3, 8, 1, 4 by x mod 3: dst [3, 1, 4, 5, 8], counts [1, 2, 2]
+Loop.Sink.partition 3 dst (Loop.map (x -> (Nat.mod x 3, x)) xs)
+```
+
+Reference implementation: [`Loop.Sink.partition`](reference.u#:~:text=Loop.Sink.partition%20%3A).
 
 ### `Sink.valueOptional` and `Sink.pure`
 

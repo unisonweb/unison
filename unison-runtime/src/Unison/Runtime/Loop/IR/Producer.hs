@@ -1971,6 +1971,7 @@ lowerProducers aligned sv scalarOf sinks = do
   outs' <- forM sinks \sk -> case nodeOp sk of
     Collect _ x -> appended x True
     CollectBoxed x -> appended x False
+    Partition _ _ x -> appended x False
     -- each slot at its place, present or not: the array's element where
     -- it is a value
     Write _ _ x -> do

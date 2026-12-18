@@ -2,8 +2,10 @@
 
 This transcript is run before [`../README.md`](../README.md), in the same codebase. It
 puts the builtin `Loop`, `Nest`, `One` and `Var` at the top of `scratch/main`, and the
-[reference implementation](../reference.u) of loops under `reference.`. So `Loop.map` is
-the builtin, and `reference.Loop.map` is its definition.
+[reference implementation](../reference.u) of loops under `reference.`. So `Loop.scan` is
+the builtin, and `reference.Loop.scan` is its definition. (`Loop.map`, `filter`, `somes`,
+`takeThrough` and `scanLeft` come from [`library.u`](../library.u), which defines them with
+`Loop.transduce`.)
 
 The reference is written against the base library. It is loaded in a branch of its own,
 after the few names of base that it uses ([`reference-base.u`](../reference-base.u)), with

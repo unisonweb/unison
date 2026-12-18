@@ -125,6 +125,7 @@ under p l b
       op@Write {} -> refuseOp op
       op@Collect {} -> refuseOp op
       op@CollectBoxed {} -> refuseOp op
+      op@Partition {} -> refuseOp op
       op@Optionally {} -> refuseOp op
       op@FlatMap {} -> refuseOp op
       op -> withChildren op <$> forM (children op) (go done)

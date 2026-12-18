@@ -258,6 +258,8 @@ surveyIn pcap kcap scalarOf sinks = do
                       (Scatter {}, _) -> 0
                       (Collect {}, _) -> 0
                       (CollectBoxed _, _) -> 0
+                      (Partition {}, _) -> 0
+                      (Unflatten {}, d : _) -> d + 1
                       (Flatten _, d : _) -> d - 1
                       (Parents _, d : _) -> d - 1
                       (FlatMap {}, d : _) -> d + 1
@@ -308,6 +310,7 @@ surveyIn pcap kcap scalarOf sinks = do
         ScanLeft z f _ -> plain 9 <* (value z >> fn f)
         Transduce z f _ -> plain 40 <* (value z >> fn f)
         Unflatten _ _ -> plain 41
+        Partition k _ _ -> plain 42 <* value k
         Broadcast _ _ -> plain 10
         Spread _ _ -> plain 11
         Reduce z f _ -> plain 12 <* (value z >> fn f)
