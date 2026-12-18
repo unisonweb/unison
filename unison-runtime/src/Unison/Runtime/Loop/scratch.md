@@ -25,17 +25,17 @@ are slow, and changes that might be worth making.
   each row (a scan, a collect, a flatten) take the checked form.
 - **`Loop.append` of a loop with no last slot** runs on the generic path (correct, slow):
   `concatP` takes only sides with a last slot.
-- **A stepped loop's program grows with every use of a loop in it.** Each use of a loop
-  re-derives its whole producer, so a loop used twice (`bounds` and `previous bounds`), then
-  packed again (`dense`), is several copies of everything under it, all stepped together: the
-  run-length encoder's lengths (`dense (keepWhere (index bounds > 0) (zipWith drop bounds
-  (previous bounds)))`) are one stepped loop of about 1,000 statements and over 100 carried
-  words, 82 ns an element (fast build, Dec 17). The encoder with loops only takes 85 ns an
-  element; collecting the packed positions into an array first, 2.1 ns. Sharing a producer
-  between its uses in one stepped loop would shrink it. (Since Dec 17 a compiled stepper
-  reads arrays, appends to buffers and runs a loop of lets, appends and running values
-  itself: the encoder went from 3.1 µs an element to 85, an `append` of a `dense`, reduced,
-  from 270 ns to 8.)
+- **A loop used in several places is lowered once for each use** ("IR.Producer"), each
+  copy with its own state. The `share` rewrite (`Rewrite.hs`) merges them again: carried
+  variables that start the same and step the same are one, and statements worked out twice
+  are worked out once. The run-length encoder's lengths stage went from about 1,000
+  statements and 112 carried words to about 110 and 14. The encoder with loops only went from 85 ns an
+  element to 7.2, against 2.2 when the packed positions are first collected into an array
+  (fast build, Dec 17). Lowering each loop once, as a producer that its uses read, would
+  avoid making the copies at all. (Since Dec 17 a compiled stepper also reads arrays,
+  appends to buffers and runs a loop of lets, appends and running values itself: before
+  that, the encoder took 3.1 µs an element, and an `append` of a `dense`, reduced, 270 ns
+  where it now takes 8.)
 - **A scalar made only from a loop's `parents`** (`Loop.run (Loop.map f (Loop.parents xs))`)
   is worked out on the generic path, the whole loop for its shape: about 580 ns an element.
   One that a loop result reads (an `expand` of it, say) is lowered with that loop since Dec 17

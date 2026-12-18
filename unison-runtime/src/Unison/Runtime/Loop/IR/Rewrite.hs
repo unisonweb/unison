@@ -26,7 +26,7 @@ import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
+import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), PlanInfo (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -47,7 +47,7 @@ rewriteWith guarded blk = do
   compiled <- fusedAvailable
   supply <- newIORef (1 :: Word64)
   made <- newIORef False
-  b1 <- runs (Runs supply guarded made) blk
+  b1 <- runs (Runs supply guarded made) (share blk)
   madeGuarded <- readIORef made
   case fold Map.empty b1 of
     Nothing -> pure Nothing
@@ -608,6 +608,12 @@ fold env0 = go env0 Map.empty
       ToWord (LitB a) -> Just (Lit (if a then 1 else 0))
       Truthy (Lit a) -> Just (LitB (a /= 0))
       Select (LitB c) a b -> Just (if c then a else b)
+      -- (of an atom and itself: what sharing leaves of two copies)
+      Select _ a b | a == b -> Just a
+      And a b | a == b -> Just a
+      Or a b | a == b -> Just a
+      Lt a b | a == b -> Just (LitB False)
+      Eq a b | a == b -> Just (LitB True)
       _ -> Nothing
 
 -- | Whether a Boolean of the enclosing blocks holds wherever a loop of
@@ -846,3 +852,201 @@ slices blk = case found of
       Append b -> Just b
       Store b -> Just b
       StoreAt {} -> Nothing
+
+-- * Statements worked out twice
+
+-- | A statement that works out what one before it in its block already
+-- did is removed, and what it defines read as what that one defined; and
+-- variables a block carries that are equal at every slot are one.
+--
+-- A loop used twice is lowered twice ("IR.Producer"), each copy with its
+-- own state: a stepped block reading one loop in two places carries two
+-- positions into it, two running values, and computes all of it twice.
+-- Carried variables are equal where they start from the same atom and
+-- the 'Next' of each is the same, given that they are: so each block's
+-- carried variables are taken to be equal where they start the same, the
+-- block is worked out so, and those whose next values then differ are
+-- told apart, until none do (as a compiler finds two loop variables
+-- equal). Each step only splits a class, so it ends.
+--
+-- What is the same: a statement of the same kind on the same atoms (a
+-- loop, by its body, its own variables numbered in order). An 'Emit' is
+-- never, nor anything with one in it: two are two appends.
+share :: Block -> Block
+share = shareIn Map.empty
+
+shareIn :: Map.Map V (Atom V) -> Block -> Block
+shareIn ren blk = settle (Map.fromList [(v, w) | w <- take 1 carried, v <- carried])
+  where
+    stmts = stmtsOf blk
+    carried = [v | (Carried _ _, vs) <- stmts, v <- vs]
+    order = Map.fromList (zip carried [0 :: Int ..])
+    starts = Map.fromList [(v, show (r, t, atomToks Map.empty (at ren a))) | (Carried r cs, vs) <- stmts, (v, (t, a)) <- zip vs cs]
+    -- (first: told apart by type and start; then by next value, until
+    -- nothing changes)
+    settle classes0 =
+      let classes1 = refine (starts Map.!) classes0
+       in loop classes1
+    loop classes =
+      let (out, nexts) = cseBlock ren classes blk
+          key v = maybe ("?" ++ show (order Map.! v)) show (Map.lookup v nexts)
+          classes' = refine key classes
+       in if Map.size (reps classes') == Map.size (reps classes) then out else loop classes'
+    reps cs = Map.fromList [(r, ()) | r <- Map.elems cs]
+    refine key cs =
+      let groups = Map.fromListWith (++) [((cs Map.! v, key v), [v]) | v <- reverse carried]
+       in Map.fromList [(v, minimumBy' g) | g <- Map.elems groups, v <- g]
+    minimumBy' g = snd (minimum [(order Map.! v, v) | v <- g])
+
+-- | A block with duplicates removed, given which of its carried variables
+-- are taken to be equal (each to the first of its class): and what each
+-- carried variable's next value is.
+cseBlock :: Map.Map V (Atom V) -> Map.Map V V -> Block -> (Block, Map.Map V [Tok])
+cseBlock ren0 classes = go ren0 Map.empty
+  where
+    go ren seen = \case
+      End' e -> (End' (mapEndingAtoms (at ren) e), Map.empty)
+      Then' s0 vs rest -> case s0 of
+        Carried r cs ->
+          let kept = [(v, (t, at ren a)) | (v, (t, a)) <- zip vs cs, Map.findWithDefault v v classes == v]
+              ren' = foldr (\v -> Map.insert v (Var (classes Map.! v))) ren [v | v <- vs, Map.findWithDefault v v classes /= v]
+              (rest', nx) = go ren' seen rest
+           in (Then' (Carried r (map snd kept)) (map fst kept) rest', nx)
+        Next ps ->
+          let ps' = [(at ren v, at ren a) | (v, a) <- ps]
+              mine = Map.fromList [(v, atomToks Map.empty (at ren a)) | (Var v, a) <- ps, Map.member v classes]
+              kept = firstOf ps'
+              (rest', nx) = go ren seen rest
+           in (Then' (Next kept) vs rest', Map.union mine nx)
+        _ ->
+          let s = case s0 of
+                Nested l o body -> Nested (at ren l) (at ren o) (shareIn ren body)
+                _ -> mapAtoms (at ren) s0
+           in case stmtKey s of
+                Just k
+                  | Just ws <- Map.lookup k seen,
+                    length ws == length vs ->
+                      go (foldr (\(v, w) -> Map.insert v (Var w)) ren (zip vs ws)) seen rest
+                  | otherwise -> first' (Then' s vs) (go ren (Map.insert k vs seen) rest)
+                Nothing -> first' (Then' s vs) (go ren seen rest)
+    first' f (a, b) = (f a, b)
+    -- (carried variables made one have one next value each)
+    firstOf ps = reverse (snd (foldl (\(done, acc) (v, a) -> if v `elem` done then (done, acc) else (v : done, (v, a) : acc)) ([], []) ps))
+
+at :: Map.Map V (Atom V) -> Atom V -> Atom V
+at ren = \case
+  Var v -> Map.findWithDefault (Var v) v ren
+  a -> a
+
+-- | What a statement is, as far as which others are the same: Nothing for
+-- one that is never the same as another.
+data Tok = TN Integer | TV V | TL Int
+  deriving (Eq, Ord, Show)
+
+stmtKey :: Stmt V Block -> Maybe [Tok]
+stmtKey s = case s of
+  Emit {} -> Nothing
+  Leave {} -> Nothing
+  Carried {} -> Nothing
+  Next {} -> Nothing
+  Piece {} -> Nothing
+  Note {} -> Nothing
+  Nested _ _ body | emits body -> Nothing
+  _ -> stmtToks Map.empty 0 s
+  where
+    emits = \case
+      Then' (Emit {}) _ _ -> True
+      Then' (Nested _ _ b) _ rest -> emits b || emits rest
+      Then' _ _ rest -> emits rest
+      End' _ -> False
+
+num :: (Integral a) => a -> Tok
+num = TN . fromIntegral
+
+atomToks :: Map.Map V Int -> Atom V -> [Tok]
+atomToks loc = \case
+  Var v -> [TN 0, maybe (TV v) TL (Map.lookup v loc)]
+  Lit w -> [TN 1, num w]
+  LitB b -> [TN 2, TN (if b then 1 else 0)]
+
+listToks :: Map.Map V Int -> [Atom V] -> [Tok]
+listToks loc as = num (length as) : concatMap (atomToks loc) as
+
+varToks :: Map.Map V Int -> V -> Tok
+varToks loc v = maybe (TV v) TL (Map.lookup v loc)
+
+lamToks :: Lam -> [Tok]
+lamToks l = let i = lamInfo l in num (length (piKey i)) : map num (piKey i) ++ num (length (piNums i)) : map num (piNums i)
+
+expToks :: Map.Map V Int -> Exp V -> [Tok]
+expToks loc = \case
+  Apply l as -> [TN 0] ++ lamToks l ++ listToks loc as
+  And a b -> TN 1 : both a b
+  Or a b -> TN 2 : both a b
+  Not a -> TN 3 : a1 a
+  Select c a b -> TN 4 : a1 c ++ a1 a ++ a1 b
+  Eq a b -> TN 5 : both a b
+  Lt a b -> TN 6 : a1 a ++ a1 b
+  ToWord a -> TN 7 : a1 a
+  Truthy a -> TN 8 : a1 a
+  Index -> [TN 9]
+  Size v -> [TN 10, varToks loc v]
+  Load v a -> [TN 11, varToks loc v] ++ a1 a
+  Search v a -> [TN 12, varToks loc v] ++ a1 a
+  LoadRun v a -> [TN 13, varToks loc v] ++ a1 a
+  LoadStep v a b -> [TN 14, varToks loc v] ++ a1 a ++ a1 b
+  Within a b c d -> TN 15 : concatMap a1 [a, b, c, d]
+  Add a b -> TN 16 : both a b
+  where
+    a1 = atomToks loc
+    -- (of an operation whose order doesn't matter)
+    both a b = let (x, y) = (a1 a, a1 b) in if x <= y then x ++ y else y ++ x
+
+totalToks :: Map.Map V Int -> Total V -> [Tok]
+totalToks loc t =
+  [num (length (combine t))]
+    ++ concatMap lamToks (combine t)
+    ++ listToks loc (initial t)
+    ++ listToks loc (inputs t)
+    ++ atomToks loc (present t)
+    ++ listToks loc (captured t)
+    ++ [num (reach t)]
+    ++ maybe [TN 0] ((TN 1 :) . atomToks loc) (whole t)
+    ++ maybe [TN 0] ((TN 1 :) . atomToks loc) (anew t)
+
+-- | A statement's tokens, given the numbers of the variables bound in the
+-- loop bodies it is in (and how many there are).
+stmtToks :: Map.Map V Int -> Int -> Stmt V Block -> Maybe [Tok]
+stmtToks loc n = \case
+  Let t e -> Just ([TN 0, TN (if t == TWord then 0 else 1)] ++ expToks loc e)
+  Check a b -> Just ([TN 1] ++ atomToks loc a ++ atomToks loc b)
+  Nested l o body -> (([TN 2] ++ atomToks loc l ++ atomToks loc o) ++) <$> blockToks loc n body
+  Scan t -> Just (TN 3 : totalToks loc t)
+  ScanLeft t -> Just (TN 4 : totalToks loc t)
+  Emit sink ws p ->
+    Just
+      ( [TN 5]
+          ++ ( case sink of
+                 Store b -> [TN 0, varToks loc b]
+                 Append b -> [TN 1, varToks loc b]
+                 StoreAt b o -> [TN 2, varToks loc b] ++ atomToks loc o
+             )
+          ++ listToks loc ws
+          ++ atomToks loc p
+      )
+  Until a -> Just (TN 6 : atomToks loc a)
+  Leave u h o -> Just ([TN 7] ++ atomToks loc u ++ atomToks loc h ++ [num o])
+  Carried r cs -> Just ([TN 8, num r, num (length cs)] ++ concat [TN (if t == TWord then 0 else 1) : atomToks loc a | (t, a) <- cs])
+  Next ps -> Just ([TN 9, num (length ps)] ++ concat [atomToks loc v ++ atomToks loc a | (v, a) <- ps])
+  Piece {} -> Nothing
+  Note {} -> Nothing
+
+-- | A block's tokens, its variables numbered in the order they are bound.
+blockToks :: Map.Map V Int -> Int -> Block -> Maybe [Tok]
+blockToks loc n = \case
+  End' (Finish cs) -> Just ([TN 0, num (length cs)] ++ concat [(case c of Reduce _ -> TN 0; Fold _ -> TN 1) : totalToks loc (case c of Reduce t -> t; Fold t -> t) | c <- cs])
+  End' (Results as) -> Just (TN 1 : listToks loc as)
+  Then' s vs rest -> do
+    x <- stmtToks loc n s
+    let loc' = foldr (uncurry Map.insert) loc (zip vs [n ..])
+    ((TN 3 : x) ++) <$> blockToks loc' (n + length vs) rest
