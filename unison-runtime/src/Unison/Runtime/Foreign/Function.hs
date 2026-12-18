@@ -1421,9 +1421,8 @@ foreignCallHelper = \case
   Loop_alignWith -> mkForeignVals \case
     [l, r, f, a, b] -> loopNode =<< (G.AlignWith l r f <$> dv a <*> dv b)
     vs -> loopArity "alignWith" vs
-  Loop_zipExactWith -> mkForeignVals \case
-    [f, a, b] -> loopNode =<< (G.ZipExact f <$> dv a <*> dv b)
-    vs -> loopArity "zipExactWith" vs
+  -- (no longer a builtin: its constructor stays, so nothing is renumbered)
+  Loop_zipExactWith -> mkForeignVals \_ -> throwIO (Panic "Loop.zipExactWith: not a builtin" Nothing)
   Loop_flatten -> mkForeignVals \case
     [n] -> loopNode . G.Flatten =<< dv n
     vs -> loopArity "flatten" vs

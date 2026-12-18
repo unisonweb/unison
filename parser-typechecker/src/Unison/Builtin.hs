@@ -943,8 +943,6 @@ builtinsSrc =
       (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.alignWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
       (a --> c) --> (b --> c) --> (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
-    B "Loop.zipExactWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
-      (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.scan" . forall3 "p" "d" "a" $ \p d a ->
       a --> (a --> a --> a) --> loopt p d a --> loopt p d a,
     B "Loop.broadcast" . forall4 "p" "d" "a" "b" $ \p d a b ->

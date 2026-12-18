@@ -1750,7 +1750,6 @@ declareForeigns = do
   declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new32
   declareForeign Tracked 1 MutablePrimitiveArray_IO_thaw
   declareForeign Tracked 1 MutablePrimitiveArray_IO_unsafeThaw
-  declareForeign Untracked 3 Loop_zipExactWith
   declareForeign Untracked 1 Loop_flatten
   declareForeign Untracked 1 Loop_parents
   declareForeign Untracked 1 Loop_capture

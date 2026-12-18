@@ -293,7 +293,7 @@ data Opt = Opt {oPresent :: Atom V, oElem :: Elem}
 
 -- | How two loops are combined: as far as the shorter of two segments, or
 -- the longer.
-data How = Shorter | Longer | Exact
+data How = Shorter | Longer
   deriving (Eq)
 
 -- | How a run's slots are asked for: every slot of the run, in the run's
@@ -520,7 +520,6 @@ zipP env b how f pa0 pb0 = do
               wLen wa <$ emit b (Check (LitB True) same) []
           | otherwise -> letB env b TBool (Lt (wLen wa) (wLen wb)) >>= \lt -> letB env b TWord (Select lt (wLen wb) (wLen wa))
         Shorter -> minW env b (wLen wa) (wLen wb)
-        Exact -> bug "an exact zip of two producers (the parent's slot says where their lengths agree)"
       let side w gate rb i
             | how == Longer && wLen w /= len && (eAligned env || len == Lit endless) = ltW env rb i (wLen w) >>= andB env rb gate >>= \g -> wBody w g rb i
             | otherwise = wBody w gate rb i
@@ -558,7 +557,6 @@ zipP env b how f pa0 pb0 = do
           -- (as far as the shorter: it ends where either does, a cut as
           -- well as a length)
           Shorter -> andB env sb (sAlive a) (sAlive c)
-          Exact -> bug "an exact zip of two producers (the parent's slot says where their lengths agree)"
         open <- (if how == Longer then orB else andB) env sb (sOpen a) (sOpen c)
         -- (a side that has ended doesn't bound the run)
         lenA <- sel env sb TWord (sAlive a) (sLen a) (Lit endless)
@@ -1301,25 +1299,7 @@ zipUnder env how k f = \b oa ob -> case (oElem oa, oElem ob) of
     (pa', pb', present) <- case how of
       Longer -> (,,) <$> gateP env b (oPresent oa) pa <*> gateP env b (oPresent ob) pb <*> orB env b (oPresent oa) (oPresent ob)
       Shorter -> (pa,pb,) <$> andB env b (oPresent oa) (oPresent ob)
-      -- (a segment where both have one of the same length: of two whose
-      -- lengths are known before their loops)
-      -- (of two that always have a last slot: a loop counts the slots of
-      -- one whose length isn't known before its loop)
-      Exact
-        | pSized pa && pSized pb -> do
-            both <- andB env b (oPresent oa) (oPresent ob)
-            la <- lengthOf env b both pa
-            lb <- lengthOf env b both pb
-            same <- if la == lb then pure (LitB True) else letB env b TBool (Eq la lb)
-            present <- andB env b both same
-            (,,present) <$> gateP env b present pa <*> gateP env b present pb
-        -- (of one with no last slot and one with a length: the lengths
-        -- differ, a gap; of two with none, the same: the reference's
-        -- @Seg.sameLength@ compares the lengths a segment has before its
-        -- loop)
-        | pSized pa /= pSized pb -> (,,LitB False) <$> gateP env b (LitB False) pa <*> gateP env b (LitB False) pb
-        | otherwise -> (pa,pb,) <$> andB env b (oPresent oa) (oPresent ob)
-    Opt present . EProd <$> zipP env b (if how == Exact then Shorter else how) (zipUnder env how (k - 1) f) pa' pb'
+    Opt present . EProd <$> zipP env b how (zipUnder env how (k - 1) f) pa' pb'
   _ -> bug "two levels of values above the deepest"
 
 -- | Two loops' slots so many levels down, the deepest level's segments
@@ -1339,29 +1319,6 @@ appendUnder env k b oa ob = case (oElem oa, oElem ob) of
         then concatP env pa' pb'
         else zipP env b Longer (appendUnder env (k - 1)) pa' pb'
   _ -> bug "two levels of values above the deepest"
-
--- | How many slots a producer has (gaps too), under a slot that may be a
--- gap: one run's length, else counted by a loop of its own.
-lengthOf :: Env -> B -> Atom V -> Producer -> IO (Atom V)
-lengthOf env b open p = case pWhole p of
-  Just w -> pure (wLen w)
-  Nothing -> do
-    add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
-    let count r rb st _ = do
-          v <- fresh env
-          closeB rb (Fold (Total [add] st [Lit 1] (LitB True) [] r Nothing Nothing)) [v]
-          pure (pure [Var v])
-        sums r rb st o = do
-          v <- fresh env
-          w <- valOf o
-          closeB rb (Fold (Total [add] st (vWords w) (oPresent o) [] r Nothing Nothing)) [v]
-          pure (pure [Var v])
-        perRow = Consumer [Lit 0] count (Just (perRow, rows)) Nothing
-        rows = Consumer [Lit 0] sums Nothing Nothing
-    ns <- runP env b open p (Consumer [Lit 0] count (Just (perRow, rows)) Nothing)
-    case ns of
-      [n] -> pure n
-      _ -> bug "a count of more than one word"
 
 key :: Node v -> Int
 key = fromIntegral . nodeId
@@ -1843,11 +1800,6 @@ loopOf env nd = case eScalar env nd of
                 p <- andB env b (oPresent o) isSome
                 pure (Opt p (EVal (Val' (take (shapeWidth (eraseV fv)) fields) fv)))
           _ -> refuse
-      ZipExact f x y -> zipped Exact x y \b ox oy -> do
-        vx <- valOf ox
-        vy <- valOf oy
-        (r, _) <- planned env nd 0 f b [vx, vy]
-        (\p -> Opt p (EVal r)) <$> andB env b (oPresent ox) (oPresent oy)
       ZipWith f x y -> zipped Shorter x y \b ox oy -> do
         vx <- valOf ox
         vy <- valOf oy

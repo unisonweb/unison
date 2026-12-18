@@ -208,7 +208,6 @@ rows = do
       small = Loop.filter (x -> x < 500) xs
       big = Loop.map (x -> x * 10) (Loop.filter (x -> x >= 500) xs)
       sumNat (Loop.orElse small big),
-    bench "exact" n do sumFloat (Loop.zipExactWith (Float.*) (Loop.fromArray fs) (Loop.fromArray gs)),
     bench "reduce" n do sumFloat (Loop.fromArray fs),
     bench "reduceRows" n do
       i = Loop.range 0 parents

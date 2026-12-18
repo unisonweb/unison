@@ -213,7 +213,6 @@ def gen(ctx, d, t, fuel):
             add(2, lambda: f"Loop.index ({gen(ctx, d, anyt(), fuel)})")
             add(3, lambda: (lambda a: f"Loop.expand (Loop.map {rowlen(a)} ({gen(ctx, d - 1, a, fuel)}))")(anyt()))
         add(2, lambda: f"Loop.alignWith {fn1(t, t)} {fn1(t, t)} {fn2(t, t, t)} ({gen(ctx, d, t, fuel // 2)}) ({gen(ctx, d, t, fuel // 2)})")
-        add(2, lambda: (lambda a, b: f"Loop.zipExactWith {fn2(a, b, t)} ({gen(ctx, d, a, fuel // 2)}) ({gen(ctx, d, b, fuel // 2)})")(anyt(), anyt()))
         add(2, lambda: f"Loop.append ({gen(ctx, d, t, fuel // 2)}) ({gen(ctx, d, t, fuel // 2)})")
         add(2, lambda: f"Loop.broadcast ({gen(ctx, d - 1, t, fuel // 2)}) ({gen(ctx, d, anyt(), fuel // 2)})")
         add(1, lambda: f"Loop.spread ({gen(ctx, 0, t, fuel // 2)}) ({gen(ctx, d, anyt(), fuel // 2)})")

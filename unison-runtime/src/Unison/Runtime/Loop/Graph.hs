@@ -55,8 +55,6 @@ data Op v
     -- The functions for a value on the left only, on the right only, and
     -- on both
     AlignWith v v v (Node v) (Node v)
-  | -- | as 'ZipWith', with a parent gap where two segments' lengths differ
-    ZipExact v (Node v) (Node v)
   | -- | the scalar's slot as an @Optional@: @None@ for a gap
     Optionally (Node v)
   | -- | a slot holding @Some x@ holds @x@; one holding @None@ is a gap
@@ -130,7 +128,6 @@ children = \case
   Map _ n -> [n]
   ZipWith _ a b -> [a, b]
   AlignWith _ _ _ a b -> [a, b]
-  ZipExact _ a b -> [a, b]
   Optionally n -> [n]
   Somes n -> [n]
   Filter _ n -> [n]
@@ -171,7 +168,6 @@ withChildren op cs = case (op, cs) of
   (Map f _, [n]) -> Map f n
   (ZipWith f _ _, [a, b]) -> ZipWith f a b
   (AlignWith f g h _ _, [a, b]) -> AlignWith f g h a b
-  (ZipExact f _ _, [a, b]) -> ZipExact f a b
   (Optionally _, [n]) -> Optionally n
   (Somes _, [n]) -> Somes n
   (Filter f _, [n]) -> Filter f n
@@ -247,7 +243,6 @@ opName = \case
   Map _ _ -> "Loop.map"
   ZipWith {} -> "Loop.zipWith"
   AlignWith {} -> "Loop.alignWith"
-  ZipExact {} -> "Loop.zipExactWith"
   Optionally _ -> "Loop.Sink.valueOptional"
   Somes _ -> "Loop.somes"
   Filter _ _ -> "Loop.filter"

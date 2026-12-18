@@ -100,7 +100,6 @@ under p l b
       (False, False) -> refuse
     again done = \case
       ZipWith f x y -> pair done (ZipWith f) x y
-      ZipExact f x y -> pair done (ZipExact f) x y
       AlignWith f g h x y -> pair done (AlignWith f g h) x y
       Concat x y -> pair done Concat x y
       Scatter f a i x -> pair done (Scatter f a) i x
