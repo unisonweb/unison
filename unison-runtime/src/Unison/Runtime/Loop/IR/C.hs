@@ -450,7 +450,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                   _ -> False
                 whole = case statementsOf body of
                   (Piece (OfCloses is) m, _) : ss ->
-                    m == length ss && is == [0 .. length closes - 1] && (carried || all ((== 0) . reach . totalOf) closes)
+                    m == length ss && is == [0 .. length closes - 1] && (carried || all (maybe False ((== 0) . reach) . totalOf) closes)
                   _ -> False
             kk <- case take n cs of
               [CStage kk _] | n == 1 && whole && (not carried || isJust (kStateWords kk)) -> Just (Just kk)
@@ -459,8 +459,9 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
             (kk :) <$> walk (drop n cs) more
           _ : more -> walk cs more
     totalOf = \case
-      Reduce t -> t
-      Fold t -> t
+      Reduce t -> Just t
+      Fold t -> Just t
+      Exited _ -> Nothing
     inner outerTys blk = go tys0 blk
       where
         imported = [v | v <- Set.toList (ABTN.freeVars blk), Set.notMember v inputs]
@@ -509,8 +510,8 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                 (ScanLeft t, _) : before -> staged (show KScanLeft) tys' (map item (reverse before)) KScanLeft [t]
                 _ -> error "Loop.IR.C: a running total's piece with no total"
               OfCloses is ->
-                let totals = Seq.fromList [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- closesOf rest]
-                 in case [t | i <- is, Just t <- [Seq.lookup i totals]] of
+                let totals = Seq.fromList [case c of Reduce t -> Just (KReduce, t); Fold t -> Just (KFold, t); Exited _ -> Nothing | c <- closesOf rest]
+                 in case [t | i <- is, Just (Just t) <- [Seq.lookup i totals]] of
                       mine@((k, _) : _) ->
                         staged (if length is == 1 then show k else show k ++ " of " ++ show (length is)) tys' (map item ss) k (map snd mine)
                       [] -> error "Loop.IR.C: a piece of no close"
@@ -547,6 +548,8 @@ block enc num outer outerTys blk = do
   straight <- newIORef Set.empty
   -- each carried variable: its statement's state, and its place there
   carriedAt <- newIORef (Map.empty :: Map.Map V (Int64, Int64))
+  -- each Leave's state, by its first atom
+  leaves <- newIORef (Map.empty :: Map.Map String (Int64, Atom V))
   let slot v = do
         m <- readIORef slots
         case Map.lookup v m of
@@ -636,7 +639,7 @@ block enc num outer outerTys blk = do
           outs <- mapM slot vs
           -- (which close each variable is of)
           states <- Map.findWithDefault [] child <$> readIORef (eCloseStates enc)
-          let sizes = [length (initial (case c of Reduce t -> t; Fold t -> t)) | c <- closesOf body]
+          let sizes = map closeWords (closesOf body)
               heads ns ws = case ns of
                 n : more -> take 1 ws ++ heads more (drop n ws)
                 [] -> []
@@ -686,7 +689,13 @@ block enc num outer outerTys blk = do
         -- with the first slot where the Boolean is true
         -- (and so do as many enclosing loops' segments as the number,
         -- less 1, says)
-        Leave u h o -> (\ws -> sized 27 (ws ++ [1 + fromIntegral o])) <$> atoms [u, h]
+        -- (and its state: whether it ended each segment of the batch, for
+        -- an Exited of the Finish)
+        Leave u h o -> do
+          st <- state
+          -- (of two Leaves alike, the first ends the segment)
+          modifyIORef' leaves (Map.insertWith (\_ old -> old) (show u) (st, h))
+          (\ws -> sized 27 (ws ++ [1 + fromIntegral o, st])) <$> atoms [u, h]
         Piece {} -> error "Loop.IR.C: a piece inside a piece"
         Note NoColumns -> [] <$ modifyIORef' flags (.|. 1)
         Note AnyOrder -> [] <$ modifyIORef' flags (.|. 2)
@@ -812,18 +821,19 @@ block enc num outer outerTys blk = do
               (OfCloses is@(first : _), CStage kk f, _) -> do
                 let cs = Seq.fromList (closesOf rest)
                     totalOf' = \case
-                      Reduce t -> t
-                      Fold t -> t
+                      Reduce t -> [t]
+                      Fold t -> [t]
+                      Exited _ -> []
                     mine = [c' | i <- is, Just c' <- [Seq.lookup i cs]]
-                    sizes = [length (initial (totalOf' c')) | c' <- Foldable.toList cs]
-                    words' = fromIntegral (sum [length (initial (totalOf' c')) | c' <- mine])
+                    sizes = map closeWords (Foldable.toList cs)
+                    words' = fromIntegral (sum (map closeWords mine))
                     reduces = case Seq.lookup first cs of
                       Just (Reduce _) -> True
                       _ -> False
                 st <- state
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
-                seen <- carriedBy (maximum (0 : [reach (totalOf' c') | c' <- mine]))
+                seen <- carriedBy (maximum (0 : [reach t | c' <- mine, t <- totalOf' c']))
                 -- (a reduce carried from segment to segment lays its state
                 -- out itself, as the interpreter does)
                 forM_ (kStateWords kk) \_ -> modifyIORef' (eCompiledEnds enc) (Set.insert (num, st))
@@ -840,7 +850,19 @@ block enc num outer outerTys blk = do
         Then' {} -> error "Loop.IR.C: not an ending"
         End' (Finish cs) -> do
           done <- readIORef closed
-          closes <- forM (zip [0 :: Int ..] cs) \(i, c) -> do
+          closes <- forM (zip [0 :: Int ..] cs) \(i, c) -> case c of
+           -- [6, the Leave's state, 0, 1, its value, 1, its Boolean, then as
+           -- a close that reads nothing]: 1 where the segment ended at
+           -- that Leave
+           Exited u -> do
+            at <- Map.lookup (show u) <$> readIORef leaves
+            case at of
+              Just (st, h) -> do
+                ws <- atoms [u]
+                hs <- atoms [h]
+                pure (st, [6, st, 0, 1] ++ ws ++ [1] ++ hs ++ [2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+              Nothing -> error "Loop.IR.C: an Exited of no Leave of its block"
+           _ -> do
             let (kind, t) = case c of
                   Reduce t' -> (0, t')
                   Fold t' -> (1, t')

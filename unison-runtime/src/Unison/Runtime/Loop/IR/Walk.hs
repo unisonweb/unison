@@ -388,7 +388,7 @@ walkInlined whole scalarOf sinks =
 floatTotals :: Block -> Bool
 floatTotals = \case
   Then' s _ rest -> stmt s || floatTotals rest
-  End' (Finish cs) -> any (\case IR.Reduce t -> floats t; IR.Fold t -> floats t) cs
+  End' (Finish cs) -> any (\case IR.Reduce t -> floats t; IR.Fold t -> floats t; IR.Exited _ -> False) cs
   End' (Results _) -> False
   where
     stmt = \case

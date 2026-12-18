@@ -80,7 +80,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           streams run = \case
             [] -> case ending of
               -- (a close a stage doesn't work out reads every slot of runs)
-              Finish cs -> and [wholeRun run (totalOf c) | (i, c) <- zip [0 :: Int ..] cs, i `notElem` done]
+              Finish cs -> and [maybe False (wholeRun run) (totalOf c) | (i, c) <- zip [0 :: Int ..] cs, i `notElem` done]
               Results _ -> False
             u : more ->
               let next = streams run more
@@ -104,7 +104,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           -- segments in order, a batch a segment's)
           carried =
             or [reach t /= 0 | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
-              || (case ending of Finish cs -> any ((/= 0) . reach . totalOf) cs; Results _ -> False)
+              || (case ending of Finish cs -> any (maybe False ((/= 0) . reach) . totalOf) cs; Results _ -> False)
           found = if carried then [] else [NoColumns | streams Set.empty us] ++ [AnyOrder | anyOrder]
           -- (a variable's note is where the variable is defined: before
           -- each store of it)
@@ -115,8 +115,9 @@ notes (Program ins blk0) = Program ins (outer blk0)
             End' e -> End' e
        in foldr (\x r -> Then' (Note x) [] r) (marked blk) found
     totalOf = \case
-      Reduce t -> t
-      Fold t -> t
+      Reduce t -> Just t
+      Fold t -> Just t
+      Exited _ -> Nothing
     totalReads t = [v | Var v <- initial t ++ inputs t ++ [present t] ++ captured t]
     -- the variables some statements (and totals) read that they don't define
     outside ss ts =
@@ -144,7 +145,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
          in case kind of
               OfLets -> (UKernel ss [v | (_, [v]) <- ss, Set.member v (ABTN.freeVars rest)] : us, e, done)
               OfRunning -> (UStage ss (concat (take 1 (reverse (map snd ss)))) [] : us, e, done)
-              OfCloses is -> (UStage ss [] [totalOf c | (i, c) <- zip [0 :: Int ..] closes, i `elem` is] : us, e, is ++ done)
+              OfCloses is -> (UStage ss [] [t | (i, c) <- zip [0 :: Int ..] closes, i `elem` is, Just t <- [totalOf c]] : us, e, is ++ done)
               OfStore -> (UStage ss [] [] : us, e, done)
       Then' s vs rest -> let (us, e, done) = units rest in (UOne (s, vs) : us, e, done)
       End' e -> ([], e, [])

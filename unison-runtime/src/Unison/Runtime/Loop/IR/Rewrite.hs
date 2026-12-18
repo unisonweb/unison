@@ -463,6 +463,8 @@ unroll compiled supply = go Map.empty Set.empty
     ok k = \case
       Fold t -> reach t == 0
       Reduce t -> reach t == 0 && k < 8
+      -- (a loop that knows how it ended stays a loop)
+      Exited _ -> False
     -- the combining function on an accumulator and an element
     apply t acc xs = do
       rs <- mapM one (combine t)
@@ -488,12 +490,8 @@ unroll compiled supply = go Map.empty Set.empty
       loop 0 (map snd starts) (concatMap fst starts)
     start = \case
       Fold t -> pure ([], initial t)
-      -- the lanes' tree of the start: all eight lanes hold it
-      Reduce t -> do
-        (s1, t1) <- apply t (initial t) (initial t)
-        (s2, t2) <- apply t t1 t1
-        (s3, t3) <- apply t t2 t2
-        pure (s1 ++ s2 ++ s3, t3)
+      Reduce t -> pure ([], initial t)
+      Exited _ -> pure ([], [Lit 0])
     step at c acc = case c of
       Fold t -> do
         (ss, new) <- apply t acc (map at (inputs t))
@@ -513,6 +511,7 @@ unroll compiled supply = go Map.empty Set.empty
             pure (map fst sel, map snd sel)
         (ss, new) <- apply t acc xs
         pure (ps ++ ss, new)
+      Exited _ -> pure ([], acc)
     -- the body's statements for slot j: each variable renamed, the
     -- slot's number a constant
     instantiate defs local j lets = do
@@ -697,7 +696,7 @@ abandons = go False
       End' _ -> False
     inside = \case
       Then' s _ rest -> stmt s || inside rest
-      End' (Finish cs) -> any (\c -> checked (case c of Reduce t -> t; Fold t -> t)) cs
+      End' (Finish cs) -> or [checked t | c <- cs, Just t <- [case c of Reduce t -> Just t; Fold t -> Just t; Exited _ -> Nothing]]
       End' (Results _) -> False
     stmt = \case
       Let _ (Apply lam _) -> planFails (lamPlan lam)
@@ -1047,7 +1046,7 @@ stmtToks loc n = \case
 -- | A block's tokens, its variables numbered in the order they are bound.
 blockToks :: Map.Map V Int -> Int -> Block -> Maybe [Tok]
 blockToks loc n = \case
-  End' (Finish cs) -> Just ([TN 0, num (length cs)] ++ concat [(case c of Reduce _ -> TN 0; Fold _ -> TN 1) : totalToks loc (case c of Reduce t -> t; Fold t -> t) | c <- cs])
+  End' (Finish cs) -> Just ([TN 0, num (length cs)] ++ concat [case c of Reduce t -> TN 0 : totalToks loc t; Fold t -> TN 1 : totalToks loc t; Exited u -> TN 2 : atomToks loc u | c <- cs])
   End' (Results as) -> Just (TN 1 : listToks loc as)
   Then' s vs rest -> do
     x <- stmtToks loc n s

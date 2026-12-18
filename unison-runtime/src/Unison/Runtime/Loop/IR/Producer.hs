@@ -849,7 +849,15 @@ nestable p = isJust (pWhole p) || isJust (pNest p)
 -- passes in ends where it did. It is stepped only: its length is the
 -- run's to find.
 cutP :: Env -> (B -> Opt -> IO (Atom V)) -> Producer -> Producer
-cutP env passes p =
+cutP env passes = cutExceptP env passes Nothing
+
+-- | As 'cutP', where the slot that passes may be left out too: where the
+-- second function is true of it, the segment ends before it (a
+-- transduce's Stop). In a loop, a 'Leave' whose Boolean is false there;
+-- of a slot worked out alone, which can't be taken back, a check abandons
+-- the run where one is left out, for the generic path.
+cutExceptP :: Env -> (B -> Opt -> IO (Atom V)) -> Maybe (B -> Opt -> IO (Atom V)) -> Producer -> Producer
+cutExceptP env passes drops p =
       Producer
         { -- (it has a last slot if what it cuts has: the slot that
           -- passes, or that one's last slot)
@@ -871,13 +879,27 @@ cutP env passes p =
                   sBody = \m gate rb i -> do
                     o <- sBody s m gate rb i
                     passed <- passes rb o
+                    dropped <- forM drops \d -> d rb o
                     case m of
                       Batch -> do
                         u <- untilB rb passed
-                        -- (the run ends with the slot that passes)
-                        emit rb (Leave u passed 0) []
-                        writeIORef hit . HitCount =<< anyOf rb passed
-                      Single -> writeIORef hit (HitBool passed)
+                        -- (the run ends with the slot that passes, or, left
+                        -- out, before it)
+                        case dropped of
+                          -- (it may leave before the slot, which no total
+                          -- of the loop sees: the loop says where it ended)
+                          Just dr -> do
+                            u' <- notB env rb dr >>= andB env rb u
+                            emit rb (Leave u' passed 0) []
+                            e <- fresh env
+                            closeB rb (Exited u') [e]
+                            writeIORef hit (HitCount (Var e))
+                          Nothing -> do
+                            emit rb (Leave u passed 0) []
+                            writeIORef hit . HitCount =<< anyOf rb passed
+                      Single -> do
+                        mapM_ (\dr -> notB env rb dr >>= \ok -> emit rb (Check (LitB True) ok) []) dropped
+                        writeIORef hit (HitBool passed)
                     pure o,
                   sAfter = \ran -> do
                     st' <- sAfter s ran
@@ -1107,6 +1129,7 @@ fuse env b open p w body = case pOrigin p of
     closeAtoms = \case
       Reduce t -> totalAtoms t
       Fold t -> totalAtoms t
+      Exited u -> [u]
     totalAtoms t = initial t ++ inputs t ++ [present t] ++ captured t ++ maybe [] pure (whole t) ++ maybe [] pure (anew t)
 
 -- | How many slots a run ran: its length, or, of one that may stop before
@@ -1485,9 +1508,8 @@ loopOf env nd = case eScalar env nd of
     -- that is the step's result (a Loop.Step: its tag, its state's slot,
     -- its value's slot), its function applied to the result's state; the
     -- segment cut where the result has no state (Last, Stop); the output the
-    -- result's value (Emit, Last). (A Stop ends the segment before its slot,
-    -- which a cut can't: a check abandons the run where one happens, for the
-    -- generic path.)
+    -- result's value (Emit, Last). (A Stop ends the segment before its slot:
+    -- the cut leaves that slot out.)
     transduceP z f p = do
       xv <- probe env p >>= valOf
       (z0, sv, bv, rsh, lamsW, tags, ni) <- stepPlan z f xv
@@ -1650,8 +1672,11 @@ loopOf env nd = case eScalar env nd of
           ended rb o = do
             w <- wordsAt o
             l <- isTag rb w lastC
-            e <- isTag rb w stopC >>= orB env rb l
+            e <- if stopC `elem` tags then isTag rb w stopC >>= orB env rb l else pure l
             andB env rb (oPresent o) e
+          stopped rb o = do
+            w <- wordsAt o
+            isTag rb w stopC >>= andB env rb (oPresent o)
           out rb o = do
             w <- wordsAt o
             present <-
@@ -1660,13 +1685,10 @@ loopOf env nd = case eScalar env nd of
                 else do
                   e <- isTag rb w emitC
                   has <- isTag rb w lastC >>= orB env rb e
-                  when (stopC `elem` tags) do
-                    stop <- isTag rb w stopC
-                    ok <- notB env rb stop
-                    emit rb (Check (oPresent o) ok) []
                   andB env rb (oPresent o) has
             pure (Opt present (EVal (Val' (take wb (drop (1 + ws) w)) bv)))
-      pure (pmap out (if cuts then cutP env ended base else base))
+      let stops = if stopC `elem` tags then Just stopped else Nothing
+      pure (pmap out (if cuts then cutExceptP env ended stops base else base))
     segments x f = do
       (d, top) <- loopOf env x
       when (d < 1) (bug "a loop of no level")

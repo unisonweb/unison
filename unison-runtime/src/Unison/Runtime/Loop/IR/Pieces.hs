@@ -132,19 +132,21 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
           -- 64 bits: the store and what it reads are one stage
           End' (Finish []) | Just l <- storing tys pend -> (l, Finish [])
           End' (Finish cs) ->
-            let totals = [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- cs]
-                others i = Set.fromList (concat [readsOf t | (j, (_, t)) <- zip [0 :: Int ..] totals, j /= i])
-                ts1 = map snd totals
+            let -- (by their places in the Finish; an Exited is the
+                -- interpreter's)
+                totals = [(i, kt) | (i, c) <- zip [0 :: Int ..] cs, Just kt <- [case c of Reduce t -> Just (KReduce, t); Fold t -> Just (KFold, t); Exited _ -> Nothing]]
+                others i = Set.fromList (concat [readsOf t | (j, (_, t)) <- totals, j /= i])
+                ts1 = map (snd . snd) totals
                 -- (totals of one kind are one stage, if that compiles)
                 inlAll = inlined pend (concatMap readsOf ts1) Set.empty True
-                merged = case nubOrd (map fst totals) of
-                  [kind] | length cs > 1, all ((== 0) . reach) ts1, viable tys (map snd inlAll) kind ts1 -> Just inlAll
+                merged = case nubOrd (map (fst . snd) totals) of
+                  [kind] | length cs > 1, length totals == length cs, all ((== 0) . reach) ts1, viable tys (map snd inlAll) kind ts1 -> Just inlAll
                   _ -> Nothing
                 singles = case merged of
                   Just _ -> []
                   Nothing ->
                     [ (i, inl)
-                    | (i, (kind, t)) <- zip [0 :: Int ..] totals,
+                    | (i, (kind, t)) <- totals,
                       let inl = inlined pend (readsOf t) (others i) (length cs == 1),
                       -- (a fold or a reduce carried from segment to segment)
                       reach t == 0 || (reach t > 0 && anew t == Nothing),
@@ -277,8 +279,9 @@ recomputed blk = do
       (Nothing, ss) -> ss
     readsOf (Total _ zs xs p cs _ w a) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
     totalOf = \case
-      Reduce t -> t
-      Fold t -> t
+      Reduce t -> Just t
+      Fold t -> Just t
+      Exited _ -> Nothing
     reads (s, _) = [v | Var v <- stmtAtoms s] ++ (case s of Nested _ _ body -> Set.toList (ABTN.freeVars body); _ -> [])
     -- (counted: the block's variables so far that are the slot's number)
     forward counted gs e = case gs of
@@ -297,7 +300,7 @@ recomputed blk = do
             closes = case e of
               Finish cs -> cs
               Results _ -> []
-            wanted = nubOrd (concatMap reads ss ++ concat [readsOf (totalOf c) | i <- mine, Just c <- [Seq.lookup i (Seq.fromList closes)]])
+            wanted = nubOrd (concatMap reads ss ++ concat [readsOf t | i <- mine, Just c <- [Seq.lookup i (Seq.fromList closes)], Just t <- [totalOf c]])
             need = [v | v <- wanted, Map.member v counted]
         copies <- forM need \v -> state (\n -> ((v, Symbol n (Var.User (T.pack "i"))), n + 1))
         let sub = Map.fromList copies

@@ -72,6 +72,7 @@ module Unison.Runtime.Loop.IR
     endless,
     Sink (..),
     Close (..),
+    closeWords,
     Ending (..),
     BlockF (..),
     Block,
@@ -332,7 +333,19 @@ data Close v
     Reduce (Total v)
   | -- | left to right, skipping slots that aren't present
     Fold (Total v)
+  | -- | 1 if the segment ended at the 'Leave' whose first atom this is
+    -- (the loop left there, with the slot or before it), else 0: how a
+    -- cut knows that it, and not another of the same loop, ended it. One
+    -- word.
+    Exited (Atom v)
   deriving (Functor, Foldable, Traversable)
+
+-- | How many words a close gives.
+closeWords :: Close v -> Int
+closeWords = \case
+  Reduce t -> length (initial t)
+  Fold t -> length (initial t)
+  Exited _ -> 1
 
 data Ending v
   = -- | of a 'Nested' loop's body
@@ -419,11 +432,8 @@ defines = \case
   where
     closesOf = \case
       Then' _ _ rest -> closesOf rest
-      End' (Finish cs) -> sum [length (initial (totalOf c)) | c <- cs]
+      End' (Finish cs) -> sum (map closeWords cs)
       End' (Results _) -> 0
-    totalOf = \case
-      Reduce t -> t
-      Fold t -> t
 
 -- | Whether a block is run a slot at a time: it has a 'Carried'.
 sequential :: Block -> Bool
@@ -514,7 +524,7 @@ total f (Total fs zs xs p cs r w a) = Total fs (map f zs) (map f xs) (f p) (map 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
 mapEndingAtoms f = \case
-  Finish cs -> Finish [case c of Reduce t -> Reduce (total f t); Fold t -> Fold (total f t) | c <- cs]
+  Finish cs -> Finish [case c of Reduce t -> Reduce (total f t); Fold t -> Fold (total f t); Exited u -> Exited (f u) | c <- cs]
   Results as -> Results (map f as)
 
 -- | What a run supplies for an input.
@@ -602,6 +612,7 @@ pretty (Program ins blk) =
     close = \case
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
+      Exited u -> "exited at the leave where not " ++ atom u
     total (Total fs zs xs p _ r w a) =
       "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\x -> " of " ++ atom x ++ " slots") w ++ maybe "" (\x -> " anew where " ++ atom x) a
     atom = \case

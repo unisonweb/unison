@@ -303,8 +303,8 @@ Loop.scanLeft z f  = Loop.transduce z (s x -> let s' = f s x in Emit s' s')
 The runtime compiles a `transduce` from the constructors its function can give: one whose
 state is `()` (or that never reads its state) is a function of each slot alone, as a
 `map` is; one that never gives `Last` or `Stop` is never cut; one that only gives `Emit`
-or `Last` has no gaps. A `Stop` is compiled by abandoning the run for the slow path where
-one happens.
+or `Last` has no gaps. A `Stop` ends the segment before its slot, as a `Last` ends it with
+its slot.
 
 Reference implementation: [`Loop.transduce`](reference.u#:~:text=Loop.transduce%20%3A).
 

@@ -18,6 +18,7 @@ module Unison.Runtime.Loop.IR.Eval
 where
 
 import Control.Monad (forM, forM_, unless, when)
+import Control.Applicative ((<|>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
@@ -164,6 +165,8 @@ slots ev env0 n blk = do
   modifyIORef' (evCarried ev) (\m -> foldr Map.delete m (inner blk))
   columns <- newIORef (Map.empty :: Map.Map V [Either Word64 Bool])
   outward <- newIORef (0 :: Int)
+  -- (the Leave the segment ended at, by its first atom)
+  exitedAt <- newIORef (Nothing :: Maybe (Atom V))
   -- (each Until's: whether a slot before had its Boolean true)
   passed <- newIORef (Map.empty :: Map.Map V Bool)
   -- (the variables carried over enclosing loops)
@@ -215,7 +218,7 @@ slots ev env0 n blk = do
               Then' (Leave u h o) _ rest -> do
                 live <- boolAt (atom env u) 0
                 done <- boolAt (atom env h) 0
-                when (not live || done) (modifyIORef' outward (max o))
+                when (not live || done) (modifyIORef' outward (max o) >> modifyIORef' exitedAt (<|> Just u))
                 if not live
                   then writeIORef gone True
                   else when done (writeIORef left True) >> go env rest
@@ -273,7 +276,11 @@ slots ev env0 n blk = do
         Then' _ _ rest -> ending rest
         End' e -> e
   rs <- case ending blk of
-    Finish cs -> concat <$> mapM (\(i, c) -> close ev env ran i c) (zip [0 :: Int ..] cs)
+    Finish cs -> do
+      at <- readIORef exitedAt
+      concat <$> forM (zip [0 :: Int ..] cs) \case
+        (_, Exited u) -> pure [if at == Just u then 1 else 0]
+        (i, c) -> close ev env ran i c
     Results _ -> error "Loop.IR.Eval: the program's block, run a slot at a time"
   rs <$ (readIORef outward >>= writeIORef (evOut ev))
 
@@ -352,14 +359,21 @@ carriedIn = go 1
       Then' (ScanLeft t) vs rest | reach t == d -> carriedStmt vs : go d rest
       Then' (Nested _ _ body) _ rest -> go (d + 1) body ++ go d rest
       Then' _ _ rest -> go d rest
-      End' (Finish cs) -> [carriedClose i t | (i, c) <- zip [0 ..] cs, let t = case c of Fold t' -> t'; Reduce t' -> t', reach t == d]
+      End' (Finish cs) -> [carriedClose i t | (i, c) <- zip [0 ..] cs, t <- totalsOf c, reach t == d]
       End' (Results _) -> []
 
-closesIn :: Block -> [(Int, Total V)]
+closesIn :: Block -> [(Int, Close V)]
 closesIn = \case
   Then' _ _ rest -> closesIn rest
-  End' (Finish cs) -> [(i, case c of Fold t -> t; Reduce t -> t) | (i, c) <- zip [0 ..] cs]
+  End' (Finish cs) -> zip [0 ..] cs
   End' (Results _) -> []
+
+-- | A close's total, if it has one.
+totalsOf :: Close V -> [Total V]
+totalsOf = \case
+  Fold t -> [t]
+  Reduce t -> [t]
+  Exited _ -> []
 
 -- | Where a total starts from: its starting value, or, carried, where it
 -- had got to.
@@ -416,12 +430,12 @@ stmtIn bySlotNow ev env n defined = \case
     -- (which close each variable is of)
     let closes = closesIn body
         heads cs ws = case cs of
-          (i, t) : more -> (take 1 ws, carriedClose i t) : heads more (drop (length (initial t)) ws)
+          (i, c) : more -> [(take 1 ws, carriedClose i t) | t <- totalsOf c] ++ heads more (drop (closeWords c) ws)
           [] -> []
     modifyIORef' (evCloseOf ev) (\m -> foldr (\(ws, name) mm -> foldr (\w -> Map.insert w name) mm ws) m (heads closes defined))
     -- (a close that passes a carried reduction on: what it reads)
     let passes cs ws = case cs of
-          (_, t) : more -> [(w, v) | reach t == -2, w <- take 1 ws, Var v <- take 1 (inputs t)] ++ passes more (drop (length (initial t)) ws)
+          (_, c) : more -> [(w, v) | t <- totalsOf c, reach t == -2, w <- take 1 ws, Var v <- take 1 (inputs t)] ++ passes more (drop (closeWords c) ws)
           [] -> []
     modifyIORef' (evPassed ev) (\m -> foldr (uncurry Map.insert) m (passes closes defined))
     forM_ [0 .. n - 1] \j -> do
@@ -613,6 +627,8 @@ stmtIn bySlotNow ev env n defined = \case
 -- | A segment's value.
 close :: Ev -> Map.Map V Col -> Int -> Int -> Close V -> IO [Word64]
 close ev env n place = \case
+  -- (a loop run as a whole, not a slot at a time, has no Leave to end at)
+  Exited _ -> pure [0]
   -- the end of a reduction a loop of this block carried from segment to
   -- segment: where it had got to
   -- (it passes a carried reduction on: nothing of its own)

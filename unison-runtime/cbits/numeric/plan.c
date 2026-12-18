@@ -2049,14 +2049,18 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   }
   case IR_LEAVE: {
     // [op, len, an Until's value, its Boolean, whether the rest of a
-    // segment can be left]: nothing after the first slot where the
-    // Boolean is true is stored or totalled. The batch that has that slot
-    // ends with it, and so does the segment: for what follows in the
-    // block, its totals give their values now, and a reduce, whose order
-    // is by the segment's length, is of the segment's slots and no others
-    if (!st[6] || b->nseg != 1 || T == 0) return 1;
+    // segment can be left, state]: nothing after the first slot where the
+    // Boolean is true, or where the value is false, is stored or totalled.
+    // The batch that has that slot ends with it (with the slot if the
+    // value is true there, else before it), and so does the segment: for
+    // what follows in the block, its totals give their values now. The
+    // state: of a batch of one segment, whether it ended here (an Exited
+    // of the Finish reads it; of more segments, it reads the Booleans)
     irw u = ir_atom(b, st + 2), h = ir_atom(b, st + 4);
-    if (!BAT(u, T - 1) || BAT(h, T - 1)) {
+    uint64_t *E = ir_state(b, (int)st[7], 1);
+    E[0] = b->nseg == 1 && T > 0 && (!BAT(u, T - 1) || BAT(h, T - 1));
+    if (!st[6] || b->nseg != 1 || T == 0) return 1;
+    if (E[0]) {
       // (the value is true at the slots before the end, and false after)
       int64_t lo = 0, hi = T;
       while (lo < hi) {
@@ -2282,7 +2286,8 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     return 1;
   }
   case IR_FINISH: {
-    // [op, len, n, then each close: kind (0 reduce, 1 fold), state, fn, k,
+    // [op, len, n, then each close: kind (0 reduce, 1 fold, 6 an Exited;
+    //  2 to 5 below), state, fn, k,
     //  zs[k atoms], nx, xs[nx atoms], present]; its values go to the
     // enclosing block's slots that the Nested statement names, in order
     irblock *pb = b->parent;
@@ -2298,6 +2303,31 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
       int64_t reach = present[3 + 2 * present[2]];
       if (fold == 2) {
         // (done by compiled code: 'IR_NATIVE')
+        outs += k;
+        c = present + 10 + 2 * present[2];
+        continue;
+      }
+      if (fold == 6) {
+        // (an Exited: whether each segment ended at a Leave of this block:
+        // of a batch of one segment, as that Leave's state says (the slot
+        // it left before is past the batch); else a slot of the segment
+        // where its value is false or its Boolean true. zs: the value; xs:
+        // the Boolean)
+        uint64_t *o0 = ir_data(pb, (int)outs[0]);
+        pb->isk[outs[0]] = 0;
+        if (b->nseg == 1) {
+          if (b->segstart[0] + b->segcount[0] == b->seglen[0]) o0[b->segq[0]] = ir_state(b, sidx, 1)[0];
+        } else {
+          irw u = ir_atom(b, zs), h = ir_atom(b, xs);
+          int64_t t = 0;
+          for (int s = 0; s < b->nseg; s++) {
+            int64_t n = b->segcount[s];
+            int ended = 0;
+            for (int64_t i = t; i < t + n && !ended; i++) ended = !BAT(u, i) || BAT(h, i);
+            if (b->segstart[s] + n == b->seglen[s]) o0[b->segq[s]] = (uint64_t)ended;
+            t += n;
+          }
+        }
         outs += k;
         c = present + 10 + 2 * present[2];
         continue;

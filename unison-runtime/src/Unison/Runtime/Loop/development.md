@@ -84,8 +84,9 @@ Use it for any run you aren't sure ends.
     its own, and run it each way.
   - To tell a new bug from an old one, run the same transcript on a build from before the
     change (the optimized build in `.stack-work-opt` is often one).
-  - A result that disagrees: work it out by hand from `reference.u`. The orders of `reduce`,
-    `scan` and `fold` are in the README's Rules, and they decide the bits.
+  - A result that disagrees: work it out by hand from `reference.u`. `reduce`, `scan` and
+    `fold` may group their elements any way, so of floats only a result within rounding
+    counts as agreeing (`check` mode skips runs with float totals).
 
 ## Adding an operation
 
