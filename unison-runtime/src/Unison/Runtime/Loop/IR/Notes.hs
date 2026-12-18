@@ -103,7 +103,7 @@ notes (Program ins blk0) = Program ins (outer blk0)
           -- (a total that carries on from a segment to the next: the
           -- segments in order, a batch a segment's)
           carried =
-            or [reach t /= 0 || whole t /= Nothing | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
+            or [reach t /= 0 | (s, _) <- every, Just t <- [case s of Scan t -> Just t; ScanLeft t -> Just t; _ -> Nothing]]
               || (case ending of Finish cs -> any ((/= 0) . reach . totalOf) cs; Results _ -> False)
           found = if carried then [] else [NoColumns | streams Set.empty us] ++ [AnyOrder | anyOrder]
           -- (a variable's note is where the variable is defined: before

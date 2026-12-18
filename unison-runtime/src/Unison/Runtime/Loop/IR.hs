@@ -185,21 +185,14 @@ data Total v = Total
     -- that it carries on from one segment to the next (a running total
     -- or a fold along a flattened loop); 2 or more, that many loops out (a
     -- loop flattened more than once). Of a 'Reduce' in a 'Finish': the
-    -- reduction is carried too, its elements kept in reduce's order; -1 is
+    -- reduction is carried too, where it has got to kept; -1 is
     -- the close of the enclosing block that ends it, and -2 one of a
     -- block between that passes it on (its one input is the variable of
     -- the close it passes on or ends).
     reach :: Int,
-    -- | of a 'Scan' whose segment isn't its block's loop's: how many
-    -- slots the segment has (a value of the block, the same at every
-    -- slot of the segment). Scan's order is by a slot's place in its
-    -- segment and by the segment's length (its last 0 to 7 slots are
-    -- combined one at a time), so a scan lowered in a loop that is
-    -- shorter than its segment (two loops combined), or that is one of
-    -- the loops its segment is made of (a flattened loop: a 'reach' of 1
-    -- or more), is told the length. Nothing: the loop's own length. (Of a
-    -- 'Fold' in a 'Finish', a true Boolean says that it counts the slots
-    -- its loop runs, so a loop that leaves early may: "IR.Rewrite".)
+    -- | of a 'Fold' in a 'Finish': a true Boolean says that it counts the
+    -- slots its loop runs, so a loop that leaves early may
+    -- ("IR.Rewrite"). Nothing for any other total.
     whole :: Maybe (Atom v),
     -- | of a total that carries on from one segment to the next (a
     -- 'reach' of 1 or more): a Boolean of the enclosing block's slot, true
@@ -234,8 +227,8 @@ data Stmt v e
     -- (a segment). The body ends in 'Finish'; this defines the variables
     -- its closes give, in order.
     Nested (Atom v) (Atom v) e
-  | -- | The running value at each slot, in scan's order (the Loop README), with
-    -- the starting value where a slot isn't present. Defines as many
+  | -- | The running value at each slot (grouped any way: the function is
+    -- associative), with the starting value where a slot isn't present. Defines as many
     -- variables as the starting value has words.
     Scan (Total v)
   | -- | The running value at each slot, left to right, skipping slots that
@@ -334,8 +327,8 @@ data Piece
 
 -- | One value for each segment, in the enclosing block.
 data Close v
-  = -- | in reduce's order (the Loop README), the starting value where a slot
-    -- isn't present
+  = -- | in any order (the function is associative and commutative), the
+    -- starting value where a slot isn't present
     Reduce (Total v)
   | -- | left to right, skipping slots that aren't present
     Fold (Total v)

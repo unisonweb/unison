@@ -97,7 +97,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 running = case s of
                   -- (one that carries on from a segment to the next is
                   -- the interpreter's)
-                  Scan t | reach t == 0, Nothing <- whole t -> Just (KScan, t)
+                  Scan t | reach t == 0 -> Just (KScan, t)
                   -- (a scanLeft carried along a flattened loop is a
                   -- stage's too: it goes on from the segment before)
                   -- (one that starts again where a Boolean of the segment

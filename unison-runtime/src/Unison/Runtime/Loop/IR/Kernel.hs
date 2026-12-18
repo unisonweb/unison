@@ -68,7 +68,7 @@ data Kernel = Kernel
     kArrays :: [V],
     -- | how many words its state has, where it lays its state out itself
     -- (a reduce carried from segment to segment: the interpreter's layout,
-    -- 'irjWords', and after it what its end reads)
+    -- 'irjWords')
     kStateWords :: Maybe Int,
     -- | the buffers it appends to itself, in the order it is given them (a
     -- stepper's)
@@ -82,27 +82,16 @@ data Kernel = Kernel
 
 -- | Its state, as the interpreter lays it out (@plan.c@'s @IRJ_*@), for
 -- values of k words: the eight accumulators (lane by lane, a value's
--- words together); the elements not yet in them (fewer than 128), a
--- column of 128 for each word; how many; the number of the enclosing
--- segment it is of; whether it is still to be ended; how many are ended
--- (below); whether a round of 128 has been done; the starting value's
--- lanes' tree and whether that is worked out (the interpreter's own); the
--- reductions ended, each the enclosing segment's number and its words.
--- After that, what a stage keeps for the close that ends the reduction:
--- its end ('irjFn', a function of the state and where the result goes),
--- the numbers of its functions, and the batch's values it reads.
-irjBuf, irjCount, irjSeen, irjLive, irjDone, irjRounds, irjEnded, irjWords, irjFn, irjK, irjRun :: Int -> Int
-irjBuf k = 8 * k
-irjCount k = irjBuf k + 128 * k
-irjSeen k = irjCount k + 1
-irjLive k = irjCount k + 2
-irjDone k = irjCount k + 3
-irjRounds k = irjCount k + 4
-irjEnded k = irjCount k + 5 + k + 1
+-- words together); the number of the enclosing segment it is of; whether
+-- it is still to be ended; how many are ended (below); the reductions
+-- ended, each the enclosing segment's number and its words. The close
+-- that ends it combines the lanes.
+irjSeen, irjLive, irjDone, irjEnded, irjWords :: Int -> Int
+irjSeen k = 8 * k
+irjLive k = irjSeen k + 1
+irjDone k = irjSeen k + 2
+irjEnded k = irjSeen k + 3
 irjWords k = irjEnded k + irjSegments * (1 + k)
-irjFn = irjWords
-irjK k = irjFn k + 1
-irjRun k = irjK k + 1
 
 -- | How many reductions a batch can end (@plan.c@'s @IRSEG@).
 irjSegments :: Int
@@ -696,7 +685,7 @@ type G = State (Int, [String], [String])
 -- function, in one loop.
 stage :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
 stage tyOf imports loadTagOf items kind totals
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] letOuts key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays (if carriedReduce then Just (irjRun k + length runVars) else Nothing) [] [])
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] letOuts key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays (if carriedReduce then Just (irjWords k) else Nothing) [] [])
   | otherwise = Nothing
   where
     -- (a stage of Lets: the variables it gives, each with its type)
@@ -928,96 +917,8 @@ stage tyOf imports loadTagOf items kind totals
           ++ reverse allocas
           ++ reverse body
           ++ ["  ret i64 0", "fail:", "  ret i64 1", "}"]
-          ++ ( if carriedReduce
-                 then ["define i64 @" ++ sym ++ "_end(ptr %st, ptr %res) {", "entry:"] ++ reverse allocasE ++ reverse bodyE ++ ["  ret i64 0", "fail:", "  ret i64 1", "}"]
-                 else []
-             )
       where
         ((), (_, allocas, body)) = runState (gen sym) (0, [], [])
-        ((), (_, allocasE, bodyE)) = runState (genEnd sym) (0, [], [])
-
-    -- The end of a reduce carried from segment to segment, from its
-    -- state: as a segment's end (what is kept in trees of 8, 4, 2 and 1
-    -- eights, the lanes in their tree, the last elements one by one), or,
-    -- of fewer than eight elements in all, from the starting value's
-    -- lanes' tree. @i64 sym_end(ptr st, ptr res)@: 1 if a step failed.
-    genEnd :: String -> G ()
-    genEnd sym = do
-      ln ("  %kpp = getelementptr i64, ptr %st, i64 " ++ show (irjK k))
-      ln "  %k = load ptr, ptr %kpp"
-      forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr %k, i64 " ++ show at)
-      runc <- forM (zip [0 :: Int ..] runVars) \(i, v) -> do
-        w <- wordAt "%st" (show (irjRun k + i)) >>= load "i64"
-        wv <- splat "i64" w
-        pure (v, (w, wv))
-      let runS = Map.fromList [(v, w) | (v, (w, _)) <- runc]
-          runV = Map.fromList [(v, w) | (v, (_, w)) <- runc]
-          comb' vec a b = do
-            (r, f) <- combWith sym runS runV vec a b
-            failIf f
-            pure r
-          zS = map (atomN False runS) zs
-          sw o = wordAt "%st" (show o)
-          bufAt g i = def ("add i64 " ++ i ++ ", " ++ show (irjBuf k + 128 * g)) >>= wordAt "%st"
-          treeOf fetch h = do
-            let push st v = case st of
-                  (m, top) : more | m == fst v -> comb' True top (snd v) >>= \r -> push more (2 * m, r)
-                  _ -> pure (v : st)
-            st <- foldM (\st u -> fetch u >>= \x -> push st (1 :: Int, x)) [] [0 .. h - 1 :: Int]
-            case st of
-              [(_, r)] -> pure r
-              _ -> pure (replicate k "poison")
-      res <- forM [1 .. k] \_ -> alloca "i64"
-      have <- sw (irjCount k) >>= load "i64"
-      rounds <- sw (irjRounds k) >>= load "i64"
-      none <- def ("icmp eq i64 " ++ rounds ++ ", 0")
-      few <- def ("icmp ult i64 " ++ have ++ ", 8")
-      short <- def ("and i1 " ++ none ++ ", " ++ few)
-      lShort <- label
-      lLong <- label
-      lOut <- label
-      -- (where the elements left one by one start: all of them, from the
-      -- starting value's tree, or those after the last whole eight)
-      fromP <- alloca "i64"
-      cbr short lShort lLong
-      start lShort
-      za <- comb' False zS zS
-      zb <- comb' False za za
-      zc <- comb' False zb zb
-      forM_ (zip zc res) \(w, p) -> store "i64" w p
-      store "i64" "0" fromP
-      br lOut
-      start lLong
-      acc <- forM [0 .. k - 1] \g -> do
-        p <- alloca v8
-        v <- foldM (\vec l -> sw (l * k + g) >>= load "i64" >>= \w -> def ("insertelement " ++ v8 ++ " " ++ vec ++ ", i64 " ++ w ++ ", i64 " ++ show l)) "poison" [0 .. 7]
-        store v8 v p
-        pure p
-      nv <- def ("lshr i64 " ++ have ++ ", 3")
-      posv <- alloca "i64"
-      store "i64" "0" posv
-      forM_ [8, 4, 2, 1 :: Int] \h -> do
-        bit <- def ("and i64 " ++ nv ++ ", " ++ show h)
-        c <- def ("icmp ne i64 " ++ bit ++ ", 0")
-        whenG c do
-          base <- load "i64" posv
-          tr <- treeOf (\u -> def ("add i64 " ++ base ++ ", " ++ show (8 * u)) >>= \i -> forM [0 .. k - 1] \g -> bufAt g i >>= load v8) h
-          cur <- mapM (load v8) acc
-          r <- comb' True cur tr
-          forM_ (zip r acc) \(w, p) -> store v8 w p
-          def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx -> store "i64" nx posv
-      r <- laneTree (comb' False) \l -> forM acc \p -> load v8 p >>= \v -> def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ show l)
-      forM_ (zip r res) \(w, p) -> store "i64" w p
-      def ("shl i64 " ++ nv ++ ", 3") >>= \d -> store "i64" d fromP
-      br lOut
-      start lOut
-      done <- load "i64" fromP
-      loopG done have \i -> do
-        e <- forM [0 .. k - 1] \g -> bufAt g i >>= load "i64"
-        cur <- mapM (load "i64") res
-        rr <- comb' False cur e
-        forM_ (zip rr res) \(w, p) -> store "i64" w p
-      forM_ (zip [0 :: Int ..] res) \(g, p) -> load "i64" p >>= \v -> wordAt "%res" (show g) >>= store "i64" v
 
     -- an array's element so many from a place of it; an element there as
     -- a word, and the eight from there as words
@@ -1101,25 +1002,6 @@ stage tyOf imports loadTagOf items kind totals
             (r, f) <- comb vec a b
             failIf f
             pure r
-      -- a reduce's starting value through the lanes' tree (what a segment
-      -- shorter than eight starts from), and whether that failed
-      zt <-
-        if kind /= KReduce
-          then pure Nothing
-          else do
-            (a, fa) <- comb False zS zS
-            (b, fb) <- comb False a a
-            (c, fc) <- comb False b b
-            f1 <- def ("or i1 " ++ fa ++ ", " ++ fb)
-            f2 <- def ("or i1 " ++ f1 ++ ", " ++ fc)
-            pure (Just (c, f2))
-      -- (a carried reduce: what its end reads, for the close that ends it)
-      when carriedReduce do
-        fp <- def ("ptrtoint ptr @" ++ sym ++ "_end to i64")
-        wordAt "%st" (show (irjFn k)) >>= store "i64" fp
-        kp <- def "ptrtoint ptr %k to i64"
-        wordAt "%st" (show (irjK k)) >>= store "i64" kp
-        forM_ (zip [0 :: Int ..] runVars) \(i, v) -> wordAt "%st" (show (irjRun k + i)) >>= store "i64" (Map.findWithDefault "0" v runS)
       tv <- alloca "i64"
       store "i64" "0" tv
       -- (how many more segments than one a turn of the loop has done)
@@ -1550,9 +1432,9 @@ stage tyOf imports loadTagOf items kind totals
                 h <- fresh
                 mapM_ ln (storeV True v8 w d (h ++ "_"))
               reduceX cls = do
-                -- reduce's order for each segment: its eight accumulators
-                -- one at a time (the slots 8c + j for accumulator j), each
-                -- of them a lane for each segment
+                -- each segment's reduce: eight accumulators (the slots
+                -- 8c + j into accumulator j), each of them a lane for each
+                -- segment; the slots after the last eight one at a time
                 resV <- forM [1 .. k] \_ -> alloca v8
                 let serialX fromI = loopG fromI n \i -> do
                       (x, _) <- elemsX cls i
@@ -1565,9 +1447,7 @@ stage tyOf imports loadTagOf items kind totals
                 shortG <- def ("icmp ult i64 " ++ n ++ ", 8")
                 cbr shortG lShortG lLongG
                 start lShortG
-                forM_ zt \(zw, zf) -> do
-                  failIf zf
-                  forM_ (zip zw resV) \(w, a) -> splat "i64" w >>= \sv -> store v8 sv a
+                forM_ (zip zS resV) \(w, a) -> splat "i64" w >>= \sv -> store v8 sv a
                 serialX "0"
                 br lOutG
                 start lLongG
@@ -1592,6 +1472,7 @@ stage tyOf imports loadTagOf items kind totals
                   loopG "0" nrG \r -> do
                     base <- def ("shl i64 " ++ r ++ ", 7")
                     treeBy (fetchAt base) 16 >>= intoJ
+                  -- (the eights left, in trees of 8, 4, 2 and 1)
                   def ("shl i64 " ++ nrG ++ ", 7") >>= \p0 -> store "i64" p0 posG
                   forM_ [8, 4, 2, 1 :: Int] \h -> do
                     bit <- def ("and i64 " ++ nvG ++ ", " ++ show h)
@@ -1739,16 +1620,14 @@ stage tyOf imports loadTagOf items kind totals
             while (load "i64" posv >>= \pos -> def ("icmp ult i64 " ++ pos ++ ", " ++ endP)) single
           KReduce | carriedReduce -> do
             -- A reduce carried from segment to segment (of a flattened
-            -- loop), in reduce's order over the whole: rounds of 128 slots
-            -- into the eight accumulators, a round's slots in a tree; a
-            -- round that a segment ends in the middle of is finished from
-            -- the elements kept in the state ('irjBuf'), with the next
-            -- segment's. The close of the enclosing block ends it (the
-            -- end: '@sym_end'); one that a new segment out there starts
+            -- loop): its eight accumulators go on from a segment to the
+            -- next in the state ('irjWords'): sixteen eights at a time in
+            -- a tree, then the eights left in trees of 8, 4, 2 and 1, then
+            -- the slots left into the first lane. The close of the enclosing block ends it (the
+            -- lanes combined); one that a new segment out there starts
             -- before that close has run is ended here, as the interpreter
             -- does.
             let sw o = wordAt "%st" (show o)
-                bufAt g i = def ("add i64 " ++ i ++ ", " ++ show (irjBuf k + 128 * g)) >>= wordAt "%st"
                 -- (a gap is the starting value)
                 filled vec (ws, p)
                   | pres == LitB True = pure ws
@@ -1764,13 +1643,10 @@ stage tyOf imports loadTagOf items kind totals
               whenG c do
                 e0 <- def ("mul i64 " ++ done ++ ", " ++ show (1 + k)) >>= \o -> def ("add i64 " ++ o ++ ", " ++ show (irjEnded k))
                 wordAt "%st" e0 >>= store "i64" was
-                e1 <- def ("add i64 " ++ e0 ++ ", 1") >>= wordAt "%st"
-                fl <- def ("call i64 @" ++ sym ++ "_end(ptr %st, ptr " ++ e1 ++ ")")
-                def ("icmp ne i64 " ++ fl ++ ", 0") >>= failIf
+                r <- laneTree (comb' False) \l -> forM [0 .. k - 1] \g -> sw (l * k + g) >>= load "i64"
+                forM_ (zip [1 :: Int ..] r) \(i, w) -> def ("add i64 " ++ e0 ++ ", " ++ show i) >>= wordAt "%st" >>= store "i64" w
                 def ("add i64 " ++ done ++ ", 1") >>= \d -> sw (irjDone k) >>= store "i64" d
               forM_ [0 .. 7] \l -> forM_ (zip [0 ..] zS) \(g, z) -> sw (l * k + g) >>= store "i64" z
-              sw (irjCount k) >>= store "i64" "0"
-              sw (irjRounds k) >>= store "i64" "0"
               sw (irjLive k) >>= store "i64" "1"
             -- the accumulators as eights: a word's eight lanes
             acc <- forM [0 .. k - 1] \g -> do
@@ -1782,63 +1658,31 @@ stage tyOf imports loadTagOf items kind totals
                   cur <- mapM (load v8) acc
                   rr <- comb' True cur tr
                   forM_ (zip rr acc) \(w, p) -> store v8 w p
-                -- the slot so many into the piece, kept at a place of the state's
-                keepAt j d = do
-                  pos <- at j
-                  ws <- elems False pos >>= filled False
-                  forM_ (zip [0 ..] ws) \(g, w) -> bufAt g d >>= store "i64" w
-                -- so many slots from the one j0 into the piece, kept from
-                -- the state's place d0: eight at a time, then one by one
-                keepRange j0 d0 cnt = do
-                  n8 <- def ("lshr i64 " ++ cnt ++ ", 3")
-                  loopG "0" n8 \c -> do
-                    c8 <- def ("shl i64 " ++ c ++ ", 3")
-                    j <- def ("add i64 " ++ j0 ++ ", " ++ c8)
-                    d <- def ("add i64 " ++ d0 ++ ", " ++ c8)
-                    ws <- at j >>= elems True >>= filled True
-                    forM_ (zip [0 ..] ws) \(g, w) -> bufAt g d >>= store v8 w
-                  done8 <- def ("shl i64 " ++ n8 ++ ", 3")
-                  loopG done8 cnt \i -> do
-                    j <- def ("add i64 " ++ j0 ++ ", " ++ i)
-                    def ("add i64 " ++ d0 ++ ", " ++ i) >>= keepAt j
                 fromSlots base u = def ("add i64 " ++ base ++ ", " ++ show (8 * u)) >>= elems True >>= filled True
-                fromKept u = forM [0 .. k - 1] \g -> bufAt g (show (8 * u)) >>= load v8
-            have0 <- sw (irjCount k) >>= load "i64"
-            haveP <- alloca "i64"
-            store "i64" have0 haveP
-            posP <- alloca "i64"
-            store "i64" "0" posP
-            -- the kept elements made a round first
-            some <- def ("icmp ne i64 " ++ have0 ++ ", 0")
-            whenG some do
-              room <- def ("sub i64 128, " ++ have0)
-              lt <- def ("icmp ult i64 " ++ n ++ ", " ++ room)
-              m <- def ("select i1 " ++ lt ++ ", i64 " ++ n ++ ", i64 " ++ room)
-              keepRange "0" have0 m
-              h1 <- def ("add i64 " ++ have0 ++ ", " ++ m)
-              store "i64" h1 haveP
-              store "i64" m posP
-              full <- def ("icmp eq i64 " ++ h1 ++ ", 128")
-              whenG full do
-                treeBy fromKept 16 >>= into
-                store "i64" "0" haveP
-                sw (irjRounds k) >>= store "i64" "1"
-            -- whole rounds from the slots
-            p0 <- load "i64" posP
-            rest <- def ("sub i64 " ++ n ++ ", " ++ p0)
-            nr <- def ("lshr i64 " ++ rest ++ ", 7")
+            nr <- def ("lshr i64 " ++ n ++ ", 7")
             loopG "0" nr \rr -> do
-              r7 <- def ("shl i64 " ++ rr ++ ", 7")
-              base <- def ("add i64 " ++ p0 ++ ", " ++ r7) >>= at
+              base <- def ("shl i64 " ++ rr ++ ", 7") >>= at
               treeBy (fromSlots base) 16 >>= into
-            anyR <- def ("icmp ne i64 " ++ nr ++ ", 0")
-            whenG anyR (sw (irjRounds k) >>= store "i64" "1")
-            -- the rest kept
-            lo <- def ("shl i64 " ++ nr ++ ", 7") >>= \x -> def ("add i64 " ++ p0 ++ ", " ++ x)
-            left <- def ("sub i64 " ++ n ++ ", " ++ lo)
-            h <- load "i64" haveP
-            keepRange lo h left
-            def ("add i64 " ++ h ++ ", " ++ left) >>= \h2 -> sw (irjCount k) >>= store "i64" h2
+            -- (the eights left, in trees of 8, 4, 2 and 1)
+            nv <- def ("lshr i64 " ++ n ++ ", 3")
+            posv <- alloca "i64"
+            def ("shl i64 " ++ nr ++ ", 7") >>= at >>= \p0 -> store "i64" p0 posv
+            forM_ [8, 4, 2, 1 :: Int] \h -> do
+              bit <- def ("and i64 " ++ nv ++ ", " ++ show h)
+              c <- def ("icmp ne i64 " ++ bit ++ ", 0")
+              whenG c do
+                base <- load "i64" posv
+                treeBy (fromSlots base) h >>= into
+                def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx -> store "i64" nx posv
+            -- (the slots left, into the first lane)
+            d8 <- def ("shl i64 " ++ nv ++ ", 3")
+            loopG d8 n \i -> do
+              ws <- at i >>= elems False >>= filled False
+              cur <- forM acc \p -> load v8 p >>= \v -> def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 0")
+              rr <- comb' False cur ws
+              forM_ (zip rr acc) \(w, p) -> do
+                v <- load v8 p
+                def ("insertelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ w ++ ", i64 0") >>= \v' -> store v8 v' p
             forM_ (zip [0 ..] acc) \(g, p) -> do
               v <- load v8 p
               forM_ [0 .. 7] \l -> do
@@ -1893,7 +1737,7 @@ stage tyOf imports loadTagOf items kind totals
               c8 <- def ("shl i64 " ++ c ++ ", 3")
               pos <- at c8
               (p0, _) <- elems True pos
-              -- the Loop README's order: three steps within the eight, then
+              -- a prefix within the eight in three steps, then
               -- each with the running value
               -- (the lanes a step leaves alone combine what the step does
               -- elsewhere, so that nothing fails that wouldn't; or, if the
@@ -1932,47 +1776,22 @@ stage tyOf imports loadTagOf items kind totals
               w <- def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 0")
               store "i64" w cp
             done <- def ("shl i64 " ++ nv ++ ", 3")
-            -- the last elements, fewer than 8: the same tree as far as it
-            -- goes (the interpreter's scan_one), each with the running value
-            left <- def ("sub i64 " ++ n ++ ", " ++ done)
-            let held = mapM (const (alloca "i64")) carry
-                put ps ws = forM_ (zip ps ws) \(q, w) -> store "i64" w q
-                get = mapM (load "i64")
-            prev <- held
-            p1 <- held
-            p3 <- held
-            p5 <- held
-            lastOut <- held
-            forM_ [0 .. 6 :: Int] \j -> do
-              has <- def ("icmp ugt i64 " ++ left ++ ", " ++ show j)
-              whenG has do
-                i <- def ("add i64 " ++ done ++ ", " ++ show j)
-                pos <- at i
-                (e, _) <- elems False pos
-                let with a c = get a >>= \av -> comb' False av c
-                v <- case j of
-                  0 -> e <$ put prev e
-                  1 -> do v <- with prev e; v <$ put p1 v
-                  2 -> do v <- with p1 e; v <$ put prev e
-                  3 -> do t <- with prev e; v <- with p1 t; v <$ put p3 v
-                  4 -> do v <- with p3 e; v <$ put prev e
-                  5 -> do t <- with prev e; put p5 t; with p3 t
-                  _ -> do t <- with p5 e; with p3 t
-                r <- with carry v
-                put lastOut r
-                forM_ (zip [0 :: Int ..] r) \(g, w) -> do
-                  d <- wordAt ("%out" ++ show g) pos
-                  store "i64" w d
-            some <- def ("icmp ne i64 " ++ left ++ ", 0")
-            whenG some (get lastOut >>= put carry)
+            -- the last elements, fewer than 8, each with the running value
+            loopG done n \i -> do
+              pos <- at i
+              (e, _) <- elems False pos
+              r <- mapM (load "i64") carry >>= \c -> comb' False c e
+              forM_ (zip carry r) \(cp, w) -> store "i64" w cp
+              forM_ (zip [0 :: Int ..] r) \(g, w) -> wordAt ("%out" ++ show g) pos >>= store "i64" w
             notLast <- def ("xor i1 " ++ lastP ++ ", true")
             whenG notLast (keep "i64" carry stWord)
           _ -> do
-            -- reduce (the Loop README): rounds of sixteen eights in a tree, into
-            -- the eight accumulators; at the segment's end what is left in
-            -- trees of 8, 4, 2 and 1 eights, the lanes in their tree, and
-            -- the last slots one by one. A whole segment shorter than
-            -- eight: one by one from the starting value's tree
+            -- reduce: rounds of sixteen eights in a tree, into the eight
+            -- accumulators; at the segment's end the eights left in trees
+            -- of 8, 4, 2 and 1, the lanes combined, and the last slots one
+            -- by one. A whole
+            -- segment shorter than eight: one by one from the starting
+            -- value. (Reduce may group its elements any way: this is one.)
             res <- forM [1 .. k] \_ -> alloca "i64"
             let tree h base = treeBy (\u -> def ("add i64 " ++ base ++ ", " ++ show (8 * u)) >>= fmap fst . elems True) h
                 serially fromI = loopG fromI n \i -> do
@@ -1991,9 +1810,7 @@ stage tyOf imports loadTagOf items kind totals
             lNext <- label
             cbr short lShort lLong
             start lShort
-            forM_ zt \(zw, zf) -> do
-              failIf zf
-              forM_ (zip zw res) \(w, p) -> store "i64" w p
+            forM_ (zip zS res) \(w, p) -> store "i64" w p
             serially "0"
             br lWrite
             start lLong
@@ -2014,10 +1831,12 @@ stage tyOf imports loadTagOf items kind totals
             keep v8 acc stVec
             br lNext
             start lFin
+            -- (the eights left, fewer than 16: in trees of 8, 4, 2 and 1
+            -- eights, which run side by side where one at a time would wait
+            -- on each other)
             posv <- alloca "i64"
             nr7 <- def ("shl i64 " ++ nr ++ ", 7")
-            p0 <- at nr7
-            store "i64" p0 posv
+            at nr7 >>= \p0 -> store "i64" p0 posv
             nv <- def ("lshr i64 " ++ n ++ ", 3")
             forM_ [8, 4, 2, 1 :: Int] \h -> do
               bit <- def ("and i64 " ++ nv ++ ", " ++ show h)
@@ -2025,8 +1844,7 @@ stage tyOf imports loadTagOf items kind totals
               whenG c do
                 base <- load "i64" posv
                 tree h base >>= into
-                next <- def ("add i64 " ++ base ++ ", " ++ show (8 * h))
-                store "i64" next posv
+                def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx -> store "i64" nx posv
             r <- laneTree (comb' False) \l -> forM acc \p -> do
               v <- load v8 p
               def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ show l)

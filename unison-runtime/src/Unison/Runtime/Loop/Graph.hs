@@ -81,7 +81,7 @@ data Op v
   | -- | the scalar, then the loop it spreads over
     Spread (Node v) (Node v)
   | Reduce v v (Node v)
-  | -- | each segment combined in scan's order (the last of its scan)
+  | -- | each segment combined, grouped any way (the function is associative)
     Fold v v (Node v)
   | -- | each segment folded left to right
     FoldLeft v v (Node v)

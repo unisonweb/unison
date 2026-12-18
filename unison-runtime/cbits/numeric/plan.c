@@ -534,8 +534,9 @@ int64_t unison_numeric_scatter_plan(const int64_t *plan, void *sc, const uint64_
 
 // ---------------------------------------------------------------------------
 // What the interpreter of the loops' IR (below) uses that is not a plan
-// over a batch: reductions and scans in the Loop README's orders for any
-// planned function, and the serial folds.
+// over a batch: reductions and scans for any planned function, and the
+// serial folds. (Reduce and scan may group their elements any way; these
+// group them for vectors.)
 
 // A lambda's plan, its scratch, and the values it captured: the plan's
 // first arguments (at most one, for a function of two arguments), before
@@ -587,7 +588,7 @@ static int apply1(const lam *L, uint64_t x, uint64_t y, uint64_t *r) {
 #define TREE_WORDS 8192
 
 // Groups of g consecutive vectors of 8 (g a power of two) from src, each
-// combined by the Loop README's tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
+// combined in a tree, tree(2k, i) = tree(k, i) f tree(k, i + 8k):
 // out gets nvec / g vectors. Each level pairs neighbouring vectors, so the
 // even and odd vectors are copied apart and combined in one plan run.
 static int trees(const lam *L, const uint8_t *src, int64_t soff, int64_t nvec, int64_t g,
@@ -658,8 +659,8 @@ typedef uint64_t u64x8 __attribute__((vector_size(64)));
 SUM_ROUNDS(add_f64, double, f64x8)
 SUM_ROUNDS(add_u64, uint64_t, u64x8)
 
-// The end of a sum: the step down, the lanes in their fixed tree, the rest
-// in order (as unison_numeric_loop_reduce_finish).
+// The end of a sum: the step down, the lanes combined, the rest in order
+// (as unison_numeric_loop_reduce_finish).
 #define SUM_FINISH(name, T, V) \
   static void tree_##name(const T *p, int64_t k, V *out) { \
     if (k == 1) { *out = ld_##name(p); return; } \
@@ -703,7 +704,7 @@ int64_t unison_numeric_loop_reduce_rounds(const int64_t *plan, void *sc, const u
 }
 
 // The end of reduce, over the last n elements (fewer than 128): the step
-// down, the lanes in their fixed tree, then the rest in order. The result
+// down, the lanes combined, then the rest in order. The result
 // in *res; 1, or 0 if a step refused.
 int64_t unison_numeric_loop_reduce_finish(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *acc, const uint8_t *src,
                                           int64_t soff, int64_t n, uint64_t *res) {
@@ -887,11 +888,12 @@ void unison_numeric_scan_add_u64(uint8_t *darr, int64_t doff, const uint8_t *sar
 // Folds whose elements are tuples: the element's fields come from up
 // to two arrays, after the accumulator, after the captured values.
 
-// scan by a plan, in the Loop README's order: each block of 8 by a three-step
-// tree (the odd lanes with the ones before them; lanes 2, 3 with 1 and 6,
-// 7 with 5; lanes 4 to 7 with 3), then each lane with the running value;
-// the last elements, fewer than 8, the same tree as far as it goes. From *carry, which it leaves as the last
-// output. 1, or 0 if a step refused.
+// scan by a plan: each block of 8 by a three-step prefix (the odd lanes
+// with the ones before them; lanes 2, 3 with 1 and 6, 7 with 5; lanes 4 to
+// 7 with 3), then each lane with the running value; the last elements,
+// fewer than 8, one at a time. (Scan may group its elements any way: this
+// is one.) From *carry, which it leaves as the last output. 1, or 0 if a
+// step refused.
 int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint64_t *caps, int64_t ncaps, uint8_t *dst,
                                       int64_t doff, const uint8_t *src, int64_t soff, int64_t n, uint64_t *carry) {
   lam L0 = {plan, sc, caps, (int)ncaps}, *L = &L0;
@@ -919,23 +921,12 @@ int64_t unison_numeric_loop_scan_plan(const int64_t *plan, void *sc, const uint6
     memcpy(o + i, r + 1, 64);
     c = r[8];
   }
-  // (the last block, as 'scan_one')
-  uint64_t prev = 0, p1 = 0, p3 = 0, p5 = 0, v = 0, t = 0, out = c;
-  for (int64_t j = 0; i + j < n; j++) {
-    uint64_t e = x[i + j];
-    switch (j) {
-    case 0: v = e; prev = e; break;
-    case 1: if (!apply1(L, prev, e, &v)) return 0; p1 = v; break;
-    case 2: if (!apply1(L, p1, e, &v)) return 0; prev = e; break;
-    case 3: if (!(apply1(L, prev, e, &t) && apply1(L, p1, t, &v))) return 0; p3 = v; break;
-    case 4: if (!apply1(L, p3, e, &v)) return 0; prev = e; break;
-    case 5: if (!(apply1(L, prev, e, &t) && apply1(L, p3, t, &v))) return 0; p5 = t; break;
-    default: if (!(apply1(L, p5, e, &t) && apply1(L, p3, t, &v))) return 0; break;
-    }
-    if (!apply1(L, c, v, &out)) return 0;
-    o[i + j] = out;
+  // (the last elements, one at a time)
+  for (; i < n; i++) {
+    if (!apply1(L, c, x[i], &c)) return 0;
+    o[i] = c;
   }
-  *carry = out;
+  *carry = c;
   return 1;
 }
 
@@ -972,14 +963,9 @@ int64_t unison_numeric_loop_fold_tuple(const int64_t *const *plans, void *const 
   return 1;
 }
 
-// reduce over values that are tuples of k words (each word from its own
-// array, from its offset), from z (k words), in the Loop README's order: eight
-// lanes, each sixteen vectors combined in a tree and then into the lanes,
-// the vectors left over in trees of eight, four, two and one, the lanes in
-// their fixed tree, and the last elements in order. The function is k
-// plans of (the first value's words, the second's), after the captured
-// values; plan g gives the result's word g, or is one of its arguments
-// (pass[g] >= 0). The result's words in res. 1, or 0 if a step refused.
+// A function of two values of k words: k plans of (the first value's
+// words, the second's), after the captured values; plan g gives the
+// result's word g, or is one of its arguments (pass[g] >= 0).
 typedef struct {
   const int64_t *const *plans;
   void *const *scs;
@@ -1000,101 +986,23 @@ static int tcombine(const tlam *T, const uint64_t *a, const uint64_t *b, uint64_
   return 1;
 }
 
-int64_t unison_numeric_loop_reduce_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
-                                         const uint64_t *caps, int64_t ncaps, const uint64_t *z,
-                                         StgArrBytes **srcs, const int64_t *offs, int64_t n, uint64_t *res) {
-  if (k < 1) return 0;
-  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps}, *T = &T0;
-  const uint64_t *x[k];
-  for (int g = 0; g < k; g++) x[g] = (const uint64_t *)arr_bytes((uint8_t *)srcs[g]->payload) + offs[g];
-  uint64_t acc[8][k], v[8][k], stack[5][8][k];
-  for (int l = 0; l < 8; l++)
-    for (int g = 0; g < k; g++) acc[l][g] = z[g];
-  int64_t nv = n / 8;
-  int sp = 0;
-  for (int64_t c = 0; c < nv; c++) {
-    for (int l = 0; l < 8; l++)
-      for (int g = 0; g < k; g++) v[l][g] = x[g][c * 8 + l];
-    int64_t cnt = (c & 15) + 1;
-    while ((cnt & 1) == 0) {
-      sp--;
-      for (int l = 0; l < 8; l++)
-        if (!tcombine(T, stack[sp][l], v[l], v[l])) return 0;
-      cnt >>= 1;
-    }
-    if ((c & 15) == 15) {
-      for (int l = 0; l < 8; l++)
-        if (!tcombine(T, acc[l], v[l], acc[l])) return 0;
-    } else {
-      memcpy(stack[sp++], v, sizeof v);
-    }
-  }
-  for (int d = 0; d < sp; d++)
-    for (int l = 0; l < 8; l++)
-      if (!tcombine(T, acc[l], stack[d][l], acc[l])) return 0;
-  uint64_t p04[k], p26[k], p15[k], p37[k], p0[k], p1[k], sres[k];
-  if (!(tcombine(T, acc[0], acc[4], p04) && tcombine(T, acc[2], acc[6], p26) && tcombine(T, acc[1], acc[5], p15) &&
-        tcombine(T, acc[3], acc[7], p37) && tcombine(T, p04, p26, p0) && tcombine(T, p15, p37, p1) &&
-        tcombine(T, p0, p1, sres)))
-    return 0;
-  for (int64_t i = nv * 8; i < n; i++) {
-    uint64_t e[k];
-    for (int g = 0; g < k; g++) e[g] = x[g][i];
-    if (!tcombine(T, sres, e, sres)) return 0;
-  }
-  for (int g = 0; g < k; g++) res[g] = sres[g];
-  return 1;
-}
-
-// One element of a scan in the Loop README's order: e, the element at place
-// pos of its segment, from the running value c before the element's block
-// of 8 (which is updated at a block's last element) and what the element's
-// block has left so far (keep, 4 values of k words: the last element at an
-// even place, and lanes 1, 3 and 5 as the steps leave them). The output is
-// written to out. 1, or 0 if a step refused. (The order doesn't depend on
-// how many elements follow: a last block of fewer than 8 is the tree as far
-// as it goes.)
-static int scan_one(const tlam *T, uint64_t *c, uint64_t *keep, int64_t pos, const uint64_t *e, uint64_t *out) {
-  int k = T->k;
-  uint64_t *prev = keep, *p1 = keep + k, *p3 = keep + 2 * k, *p5 = keep + 3 * k;
-  uint64_t v[k], t[k];
-  switch (pos & 7) {
-  case 0: memcpy(v, e, sizeof v); memcpy(prev, e, sizeof v); break;
-  case 1: if (!tcombine(T, prev, e, v)) return 0; memcpy(p1, v, sizeof v); break;
-  case 2: if (!tcombine(T, p1, e, v)) return 0; memcpy(prev, e, sizeof v); break;
-  case 3: if (!(tcombine(T, prev, e, t) && tcombine(T, p1, t, v))) return 0; memcpy(p3, v, sizeof v); break;
-  case 4: if (!tcombine(T, p3, e, v)) return 0; memcpy(prev, e, sizeof v); break;
-  case 5: if (!(tcombine(T, prev, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(p5, t, sizeof v); break;
-  case 6: if (!(tcombine(T, p5, e, t) && tcombine(T, p3, t, v))) return 0; memcpy(prev, e, sizeof v); break;
-  default: if (!(tcombine(T, prev, e, t) && tcombine(T, p5, t, t) && tcombine(T, p3, t, v))) return 0; break;
-  }
-  if (!tcombine(T, c, v, out)) return 0;
-  if ((pos & 7) == 7) memcpy(c, out, (size_t)k * 8);
-  return 1;
-}
-
-// The last elements of a scan, fewer than 8, from the start of a block: n
-// elements of x (k words each) into o, from carry, which is left as the
-// last output.
+// The last elements of a scan, fewer than 8: n elements of x (k words
+// each) into o, one at a time from carry, which is left as the last output.
 static int scan_tail(const tlam *T, uint64_t *carry, const uint64_t *const *x, uint64_t *const *o, int64_t at,
                      int64_t n) {
   int k = T->k;
-  uint64_t keep[4 * k], e[k], out[k];
+  uint64_t e[k];
   for (int64_t j = 0; j < n; j++) {
     for (int g = 0; g < k; g++) e[g] = x[g][at + j];
-    if (!scan_one(T, carry, keep, j, e, out)) return 0;
-    for (int g = 0; g < k; g++) o[g][at + j] = out[g];
+    if (!tcombine(T, carry, e, carry)) return 0;
+    for (int g = 0; g < k; g++) o[g][at + j] = carry[g];
   }
-  if (n > 0) memcpy(carry, out, (size_t)k * 8);
   return 1;
 }
 
-// scan over values that are tuples of k words, in the Loop README's order (as
-// unison_numeric_loop_scan_plan), from *carry (k words), which it leaves
-// as the last output: n elements of the sources into the destinations
-// (which may be the sources). 1, or 0 if a step refused.
-// n elements of x (k words each) scanned from carry into o, in
-// the Loop README's order; the carry left as the last output.
+// n elements of x (k words each) scanned from carry into o, as
+// unison_numeric_loop_scan_plan does them; the carry left as the last
+// output. 1, or 0 if a step refused.
 static int scan_tuple_run(const tlam *T, uint64_t *carry, const uint64_t *const *x, uint64_t *const *o, int64_t n) {
   int k = T->k;
   uint64_t c[k], p[8][k];
@@ -1121,27 +1029,12 @@ static int scan_tuple_run(const tlam *T, uint64_t *carry, const uint64_t *const 
   return 1;
 }
 
-int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const *scs, const int64_t *pass, int64_t k,
-                                       const uint64_t *caps, int64_t ncaps, uint64_t *carry, StgArrBytes **srcs,
-                                       const int64_t *soffs, StgArrBytes **dsts, const int64_t *doffs, int64_t n) {
-  if (k < 1) return 0;
-  tlam T0 = {plans, scs, pass, (int)k, caps, (int)ncaps};
-  const uint64_t *x[k];
-  uint64_t *o[k];
-  for (int g = 0; g < k; g++) {
-    x[g] = (const uint64_t *)arr_bytes((uint8_t *)srcs[g]->payload) + soffs[g];
-    o[g] = (uint64_t *)arr_bytes((uint8_t *)dsts[g]->payload) + doffs[g];
-  }
-  return scan_tuple_run(&T0, carry, x, o, n);
-}
-
 // ---------------------------------------------------------------------------
 // The interpreter of the one IR of loops (Unison.Runtime.Loop.IR). A program comes from Haskell as words
 // (Unison.Runtime.Loop.IR.C has the layout). A block runs over a
 // batch: up to IRB consecutive slots, the segments of some of the enclosing
 // batch's slots (or pieces of them: a segment longer than a batch is split,
-// at a multiple of 128 slots, which reduce's and scan's orders can be
-// stopped at). Each variable of a block is an array over the batch, or one
+// at a multiple of 128 slots). Each variable of a block is an array over the batch, or one
 // value for all of it.
 //
 // One rule for each construct, stated for a block and the block inside it,
@@ -1348,9 +1241,9 @@ static tlam ir_fn(irrun *R, irblock *b, int64_t f, const int64_t *capAtoms, cons
   return (tlam){plans, scs, pass, k, caps, ncaps};
 }
 
-// reduce's order (the Loop README) over a piece of a segment, the accumulators
-// (8 lanes of k words) kept between pieces: every piece but a segment's
-// last is a multiple of 128 slots, which leaves no tree unfinished.
+// Reduce's eights over a piece of a segment into the accumulators (8 lanes
+// of k words, kept between pieces): sixteen eights at a time in a tree,
+// into the lanes. (Reduce may group its elements any way: this is one.)
 static int ir_red_run(const tlam *T, uint64_t *acc, const uint64_t *const *x, int64_t n) {
   int k = T->k;
   uint64_t v[8][k], stack[5][8][k];
@@ -1379,7 +1272,7 @@ static int ir_red_run(const tlam *T, uint64_t *acc, const uint64_t *const *x, in
   return 1;
 }
 
-// The lanes in their fixed tree.
+// The lanes combined.
 static int ir_red_lanes(const tlam *T, const uint64_t *acc, uint64_t *res) {
   int k = T->k;
   uint64_t p04[k], p26[k], p15[k], p37[k], p0[k], p1[k];
@@ -1388,29 +1281,17 @@ static int ir_red_lanes(const tlam *T, const uint64_t *acc, uint64_t *res) {
          tcombine(T, p04, p26, p0) && tcombine(T, p15, p37, p1) && tcombine(T, p0, p1, res);
 }
 
-// The lanes' tree of a starting value (what a segment shorter than a
-// vector starts from): kept from run to run, for the value and the
-// captured numbers it was worked out with.
-static int ir_ztree(irblock *b, int sidx, const tlam *T, const uint64_t *z, uint64_t *zt) {
-  int k = T->k, nc = T->ncaps;
-  uint64_t zs8[8 * k];
-  if (nc <= 4) {
-    uint64_t *m = b->kept[sidx];
-    if (!m) m = b->kept[sidx] = calloc((size_t)(5 + 2 * k), 8);
-    if (m[0] && memcmp(m + 1, z, (size_t)k * 8) == 0 && memcmp(m + 1 + k, T->caps, (size_t)nc * 8) == 0) {
-      memcpy(zt, m + 5 + k, (size_t)k * 8);
-      return 1;
-    }
-    for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, (size_t)k * 8);
-    if (!ir_red_lanes(T, zs8, zt)) return 0;
-    m[0] = 1;
-    memcpy(m + 1, z, (size_t)k * 8);
-    memcpy(m + 1 + k, T->caps, (size_t)nc * 8);
-    memcpy(m + 5 + k, zt, (size_t)k * 8);
-    return 1;
+// A piece of any length into the accumulators: its eights as
+// 'ir_red_run' takes them, the rest into the first lane.
+static int ir_red_piece(const tlam *T, uint64_t *acc, const uint64_t *const *x, int64_t n) {
+  int k = T->k;
+  if (!ir_red_run(T, acc, x, n)) return 0;
+  for (int64_t i = (n / 8) * 8; i < n; i++) {
+    uint64_t e[k];
+    for (int g = 0; g < k; g++) e[g] = x[g][i];
+    if (!tcombine(T, acc, e, acc)) return 0;
   }
-  for (int l = 0; l < 8; l++) memcpy(zs8 + l * k, z, (size_t)k * 8);
-  return ir_red_lanes(T, zs8, zt);
+  return 1;
 }
 
 static int ir_block(irrun *R, irblock *b);
@@ -1722,22 +1603,20 @@ static void ir_fill_bits(uint64_t *d, int64_t from, int64_t n, int v) {
   }
 }
 
-// A statement over the block's batch. 1, or -1 if the run is abandoned.
-// The state of a reduction carried from segment to segment: after the
-// header and the 8 accumulators, the elements not yet in them (fewer than
-// 128), how many, and the number of the enclosing segment it is of.
-#define IR_JOIN_BUF 9
-#define IR_JOIN_COUNT (IR_JOIN_BUF + 128)
-#define IR_JOIN_SEEN (IR_JOIN_COUNT + 1)
-// whether that segment's reduction is still to be ended; then the
-// reductions ended here, each the number of the enclosing segment it was
-// of and its value: those of the enclosing batch's segments before the
-// one being run, which the enclosing block's close reads when its batch
-// is done
-#define IR_JOIN_LIVE (IR_JOIN_SEEN + 1)
-#define IR_JOIN_DONE (IR_JOIN_LIVE + 1)
-#define IR_JOIN_ENDED (IR_JOIN_DONE + 1)
-#define IR_JOIN_WORDS (IR_JOIN_ENDED + 2 * IRSEG)
+// The state of a reduction carried from segment to segment (a reduce of
+// a flattened loop), of values of k words: the 8 accumulators (lane by
+// lane, a value's words together); the number of the enclosing segment it
+// is of; whether it is still to be ended; how many are ended here; then
+// the reductions ended here, each the number of the enclosing segment it
+// was of and its words: those of the enclosing batch's segments before the
+// one being run, which the enclosing block's close reads when its batch is
+// done. Compiled code lays it out the same
+// (Unison.Runtime.Loop.IR.Kernel's 'irjWords').
+#define IRJ_SEEN(k) (8 * (int64_t)(k))
+#define IRJ_LIVE(k) (IRJ_SEEN(k) + 1)
+#define IRJ_DONE(k) (IRJ_SEEN(k) + 2)
+#define IRJ_ENDED(k) (IRJ_SEEN(k) + 3)
+#define IRJ_WORDS(k) (IRJ_ENDED(k) + IRSEG * (1 + (int64_t)(k)))
 
 // Whether a total starts again with a piece of the batch: at the start of
 // a segment, and, for one that carries on from a segment to the next
@@ -1759,54 +1638,7 @@ static inline int ir_begins(irblock *b, int s, int64_t reach, const int64_t *an,
   return 1;
 }
 
-// The state of a reduction of values of k words (or by a function that
-// passes a word through) carried from segment to segment: the 8
-// accumulators; the elements not yet in them (fewer than 128), a column
-// for each word; how many; the enclosing segment it is of; whether it is
-// still to be ended; how many are ended here (below); whether a round of
-// 128 has been done; the lanes' tree of the starting value, and whether
-// that is worked out; then the reductions ended here, each the enclosing
-// segment's number and the k words.
-#define IRJ_BUF(k) (8 * (int64_t)(k))
-#define IRJ_COUNT(k) (IRJ_BUF(k) + 128 * (int64_t)(k))
-#define IRJ_SEEN(k) (IRJ_COUNT(k) + 1)
-#define IRJ_LIVE(k) (IRJ_COUNT(k) + 2)
-#define IRJ_DONE(k) (IRJ_COUNT(k) + 3)
-#define IRJ_ROUNDS(k) (IRJ_COUNT(k) + 4)
-#define IRJ_Z(k) (IRJ_COUNT(k) + 5)
-#define IRJ_ZSET(k) (IRJ_Z(k) + (int64_t)(k))
-#define IRJ_ENDED(k) (IRJ_ZSET(k) + 1)
-#define IRJ_WORDS(k) (IRJ_ENDED(k) + IRSEG * (1 + (int64_t)(k)))
-// (compiled code that keeps such a reduction: its end, a function of the
-// state and where the result goes, giving 1 if a step failed; then what
-// that reads, Unison.Runtime.Loop.IR.Kernel's 'irjFn')
-#define IRJ_FN(k) IRJ_WORDS(k)
-
-// The end of such a reduction, from its state: as the end of a segment's
-// reduce is (a segment shorter than a vector starts from the lanes' tree
-// of the starting value).
-static int ir_join_end(const tlam *T, const uint64_t *a, uint64_t *res) {
-  int k = T->k;
-  int64_t have = (int64_t)a[IRJ_COUNT(k)];
-  const uint64_t *bp[k];
-  for (int g = 0; g < k; g++) bp[g] = a + IRJ_BUF(k) + (int64_t)g * 128;
-  int64_t from = 0;
-  if (!a[IRJ_ROUNDS(k)] && have < 8) {
-    memcpy(res, a + IRJ_Z(k), (size_t)k * 8);
-  } else {
-    uint64_t acc[8 * k];
-    memcpy(acc, a, sizeof acc);
-    if (!ir_red_run(T, acc, bp, have) || !ir_red_lanes(T, acc, res)) return 0;
-    from = (have / 8) * 8;
-  }
-  for (int64_t i = from; i < have; i++) {
-    uint64_t e[k];
-    for (int g = 0; g < k; g++) e[g] = bp[g][i];
-    if (!tcombine(T, res, e, res)) return 0;
-  }
-  return 1;
-}
-
+// A statement over the block's batch. 1, or -1 if the run is abandoned.
 static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
   int64_t T = b->T;
   switch (st[0]) {
@@ -2314,57 +2146,37 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     // (in a block run a slot at a time, a batch is one slot: the segment's
     // length is the loop's)
     if (st[0] == IR_SCAN) {
-      // A scan told its segment's length (the loop is shorter than the
-      // segment, or one of the loops the segment is made of): the
-      // elements a batch has, at their places in the segment. Whole
-      // blocks of 8 that a piece holds are done as any scan's; the others
-      // an element at a time. The state: the running value, the enclosing
-      // segment it last started in, the next element's place, and what
-      // its block has left so far ('scan_one').
-      uint64_t *S = ir_state(b, (int)st[2], k + 2 + 4 * k), *keep = S + k + 2;
+      // A scan: each piece from the running value, which goes on to the
+      // segment's next piece. The state: the running value, and the
+      // enclosing segment it last started in.
+      uint64_t *S = ir_state(b, (int)st[2], k + 1);
       const uint64_t *x[k];
       ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, (int)st[2], k), x);
       int sp = k == 1 && pass[0] < 0 ? sum_plan(plans[0], L.ncaps) : 0;
       int64_t t = 0;
       for (int s = 0; s < b->nseg; s++) {
         int64_t n = b->segcount[s];
-        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &S[k])) { memcpy(S, z, sizeof z); S[k + 1] = 0; }
+        if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &S[k])) memcpy(S, z, sizeof z);
         if (n > 0) {
-          int64_t pos = (int64_t)S[k + 1], i = 0;
-          while (i < n) {
-            if ((pos & 7) == 0 && n - i >= 8) {
-              int64_t m = (n - i) & ~(int64_t)7;
-              if (k == 1 && pass[0] < 0) {
-                uint64_t xfake[2], ofake[2];
-                uint8_t *xa = as_arr(xfake, x[0]), *oa = as_arr(ofake, o[0]);
-                if (sp == 1) {
-                  double zc;
-                  memcpy(&zc, S, 8);
-                  unison_numeric_scan_add_f64(oa, t + i, xa, t + i, m, zc);
-                  S[0] = o[0][t + i + m - 1];
-                } else if (sp == 2) {
-                  unison_numeric_scan_add_u64(oa, t + i, xa, t + i, m, S[0]);
-                  S[0] = o[0][t + i + m - 1];
-                } else if (!unison_numeric_loop_scan_plan(plans[0], scs[0], L.caps, L.ncaps, oa, t + i, xa, t + i, m, S))
-                  return -1;
-              } else {
-                const uint64_t *xp[k];
-                uint64_t *op[k];
-                for (int g = 0; g < k; g++) { xp[g] = x[g] + t + i; op[g] = o[g] + t + i; }
-                if (!scan_tuple_run(&L, S, xp, op, m)) return -1;
-              }
-              pos += m;
-              i += m;
-              continue;
-            }
-            uint64_t e[k], out[k];
-            for (int g = 0; g < k; g++) e[g] = x[g][t + i];
-            if (!scan_one(&L, S, keep, pos, e, out)) return -1;
-            for (int g = 0; g < k; g++) o[g][t + i] = out[g];
-            pos++;
-            i++;
+          if (k == 1 && pass[0] < 0) {
+            uint64_t xfake[2], ofake[2];
+            uint8_t *xa = as_arr(xfake, x[0]), *oa = as_arr(ofake, o[0]);
+            if (sp == 1) {
+              double zc;
+              memcpy(&zc, S, 8);
+              unison_numeric_scan_add_f64(oa, t, xa, t, n, zc);
+              S[0] = o[0][t + n - 1];
+            } else if (sp == 2) {
+              unison_numeric_scan_add_u64(oa, t, xa, t, n, S[0]);
+              S[0] = o[0][t + n - 1];
+            } else if (!unison_numeric_loop_scan_plan(plans[0], scs[0], L.caps, L.ncaps, oa, t, xa, t, n, S))
+              return -1;
+          } else {
+            const uint64_t *xp[k];
+            uint64_t *op[k];
+            for (int g = 0; g < k; g++) { xp[g] = x[g] + t; op[g] = o[g] + t; }
+            if (!scan_tuple_run(&L, S, xp, op, n)) return -1;
           }
-          S[k + 1] = (uint64_t)pos;
         }
         t += n;
       }
@@ -2510,253 +2322,109 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
         c = present + 10 + 2 * present[2];
         continue;
       }
-      if (fold == 5 || (fold == 3 && !(k == 1 && pass[0] < 0))) {
-        // (of values of k words: the state is laid out as 'IRJ_BUF' and
-        // the rest say. 5: compiled code keeps it, of any k, and its end
-        // is the code's too, after the state: 'IRJ_FN')
+      if (fold == 3 || fold == 5) {
+        // The end of a reduction that a loop of this block carried from
+        // segment to segment (a reduce of a flattened loop: below): that
+        // close's state (xs: its block and its state, as numbers) has its
+        // accumulators, combined here. A segment under which that close
+        // ran nothing is a reduction of no elements. (5: compiled code
+        // keeps the state, laid out the same.)
         const irblock *inner = &R->blocks[xs[1]];
         uint64_t *in = inner->state ? inner->state[xs[3]] : NULL;
         int64_t ended = 0;
-        uint64_t *zt = ir_state(b, sidx, k + 1);
-        if (!zt[k]) {
-          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
-          zt[k] = 1;
-        }
         for (int s = 0; s < b->nseg; s++) {
           if (b->segstart[s] + b->segcount[s] != b->seglen[s]) continue;
           uint64_t res[k], ser = (uint64_t)b->segser[s];
-          memcpy(res, zt, sizeof res);
+          memcpy(res, z, sizeof res);
+          // (the ones ended already are in the order of the segments)
           const uint64_t *e = in ? in + IRJ_ENDED(k) + ended * (1 + (int64_t)k) : NULL;
           if (in && ended < (int64_t)in[IRJ_DONE(k)] && e[0] == ser) {
             memcpy(res, e + 1, sizeof res);
             ended++;
           } else if (in && in[IRJ_LIVE(k)] && in[IRJ_SEEN(k)] == ser) {
-            if (fold == 5) {
-              int64_t (*end)(uint64_t *, uint64_t *) = (int64_t (*)(uint64_t *, uint64_t *))(intptr_t)in[IRJ_FN(k)];
-              if (end(in, res)) return -1;
-            } else if (!ir_join_end(&L, in, res)) return -1;
+            if (!ir_red_lanes(&L, in, res)) return -1;
             in[IRJ_LIVE(k)] = 0;
           }
           for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
         }
         if (in) in[IRJ_DONE(k)] = 0;
-      } else if (fold == 3) {
-        // The end of a reduction that a loop of this block carried from
-        // segment to segment (a reduce of a flattened loop: below): the
-        // accumulators and the elements not yet in them are that close's
-        // state (xs: its block and its state, as numbers); what is left is
-        // done as at the end of one segment. A segment under which that
-        // close ran nothing is a reduction of no elements.
-        const irblock *inner = &R->blocks[xs[1]];
-        uint64_t *in = inner->state ? inner->state[xs[3]] : NULL;
-        int64_t ended = 0;
-        uint64_t *a = ir_state(b, sidx, 11), *zt = a + 9;
-        if (!a[10]) {
-          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
-          a[10] = 1;
-        }
-        for (int s = 0; s < b->nseg; s++) {
-          if (b->segstart[s] + b->segcount[s] != b->seglen[s]) continue;
-          uint64_t res = *zt, ser = (uint64_t)b->segser[s];
-          // (the ones ended already are in the order of the segments)
-          if (in && ended < (int64_t)in[IR_JOIN_DONE] && in[IR_JOIN_ENDED + 2 * ended] == ser) {
-            res = in[IR_JOIN_ENDED + 2 * ended + 1];
-            ended++;
-          } else if (in && in[IR_JOIN_LIVE] && in[IR_JOIN_SEEN] == ser) {
-            uint64_t acc[9], bfake[2];
-            memcpy(acc, in, sizeof acc);
-            if (!unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)acc,
-                                                   as_arr(bfake, in + IR_JOIN_BUF), 0, (int64_t)in[IR_JOIN_COUNT], &res))
-              return -1;
-            in[IR_JOIN_LIVE] = 0;
-          }
-          o[0][b->segq[s]] = res;
-        }
-        if (in) in[IR_JOIN_DONE] = 0;
       } else if (!fold && reach > 0) {
         // A reduction carried from segment to segment (a reduce of a
-        // flattened loop), one word: reduce's order is by an element's
-        // place in the whole, so the accumulators go on from a segment to
-        // the next, with the elements that don't yet make a round of 128
-        // kept until the next segment's make one. The state: a word of
-        // header and the 8 accumulators; those elements and how many; the
-        // number of the enclosing segment it is of. This block's slot gets
-        // nothing of use: the enclosing block's close above finishes it.
-        if (k != 1 || pass[0] >= 0) {
-          // values of k words: the same, a round of 128 at a time from
-          // the kept elements ('IRJ_BUF' and the rest lay the state out)
-          uint64_t *a = ir_state(b, sidx, (int)IRJ_WORDS(k));
-          if (!a[IRJ_ZSET(k)]) {
-            if (!ir_ztree(b, sidx, &L, z, a + IRJ_Z(k))) return -1;
-            a[IRJ_ZSET(k)] = 1;
-          }
-          const uint64_t *x[k], *bp[k];
-          ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, sidx, k), x);
-          for (int g = 0; g < k; g++) bp[g] = a + IRJ_BUF(k) + (int64_t)g * 128;
-          int64_t t = 0;
-          for (int s = 0; s < b->nseg; s++) {
-            int64_t n = b->segcount[s], at = t;
-            uint64_t was = a[IRJ_SEEN(k)];
-            if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &a[IRJ_SEEN(k)])) {
-              if (a[IRJ_LIVE(k)] && a[IRJ_DONE(k)] < IRSEG) {
-                uint64_t *e = a + IRJ_ENDED(k) + (int64_t)a[IRJ_DONE(k)] * (1 + (int64_t)k);
-                if (!ir_join_end(&L, a, e + 1)) return -1;
-                e[0] = was;
-                a[IRJ_DONE(k)]++;
-              }
-              for (int l = 0; l < 8; l++) memcpy(a + l * k, z, sizeof z);
-              a[IRJ_COUNT(k)] = 0;
-              a[IRJ_ROUNDS(k)] = 0;
-              a[IRJ_LIVE(k)] = 1;
-            }
-            int64_t have = (int64_t)a[IRJ_COUNT(k)];
-            while (n > 0) {
-              int64_t m = 128 - have < n ? 128 - have : n;
-              for (int g = 0; g < k; g++) memcpy(a + IRJ_BUF(k) + (int64_t)g * 128 + have, x[g] + at, (size_t)m * 8);
-              have += m;
-              at += m;
-              n -= m;
-              if (have == 128) {
-                if (!ir_red_run(&L, a, bp, 128)) return -1;
-                have = 0;
-                a[IRJ_ROUNDS(k)] = 1;
-              }
-            }
-            a[IRJ_COUNT(k)] = (uint64_t)have;
-            if (b->segstart[s] + b->segcount[s] == b->seglen[s])
-              for (int g = 0; g < k; g++) o[g][b->segq[s]] = 0;
-            t += b->segcount[s];
-          }
-          outs += k;
-          c = present + 10 + 2 * present[2];
-          continue;
-        }
-        uint64_t *a = ir_state(b, sidx, IR_JOIN_WORDS), *buf = a + IR_JOIN_BUF;
-        const uint64_t *x[1];
-        ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);
-        uint64_t xfake[2], bfake[2];
-        uint8_t *xa = as_arr(xfake, x[0]), *ba = as_arr(bfake, buf);
+        // flattened loop): its accumulators go on from a segment to the
+        // next, and the enclosing block's close above ends it. One that a
+        // new segment out there starts before that close has run is ended
+        // here. This block's slot gets nothing of use.
+        uint64_t *a = ir_state(b, sidx, (int)IRJ_WORDS(k));
+        const uint64_t *x[k];
+        ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, sidx, k), x);
         int64_t t = 0;
         for (int s = 0; s < b->nseg; s++) {
-          int64_t n = b->segcount[s], at = t;
-          uint64_t was = a[IR_JOIN_SEEN];
-          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &a[IR_JOIN_SEEN])) {
-            // (the reduction of the enclosing segment before this one,
-            // which the enclosing block's close hasn't ended: ended here)
-            if (a[IR_JOIN_LIVE] && a[IR_JOIN_DONE] < IRSEG) {
-              uint64_t acc[9], res = 0;
-              memcpy(acc, a, sizeof acc);
-              if (!unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)acc, ba, 0,
-                                                     (int64_t)a[IR_JOIN_COUNT], &res))
-                return -1;
-              a[IR_JOIN_ENDED + 2 * a[IR_JOIN_DONE]] = was;
-              a[IR_JOIN_ENDED + 2 * a[IR_JOIN_DONE] + 1] = res;
-              a[IR_JOIN_DONE]++;
+          uint64_t was = a[IRJ_SEEN(k)];
+          if (ir_begins(b, s, reach, present + 7 + 2 * present[2], &a[IRJ_SEEN(k)])) {
+            if (a[IRJ_LIVE(k)] && a[IRJ_DONE(k)] < IRSEG) {
+              uint64_t *e = a + IRJ_ENDED(k) + (int64_t)a[IRJ_DONE(k)] * (1 + (int64_t)k);
+              if (!ir_red_lanes(&L, a, e + 1)) return -1;
+              e[0] = was;
+              a[IRJ_DONE(k)]++;
             }
-            for (int l = 0; l < 8; l++) a[1 + l] = z[0];
-            a[IR_JOIN_COUNT] = 0;
-            a[IR_JOIN_LIVE] = 1;
+            for (int l = 0; l < 8; l++) memcpy(a + l * k, z, sizeof z);
+            a[IRJ_LIVE(k)] = 1;
           }
-          int64_t have = (int64_t)a[IR_JOIN_COUNT];
-          if (have > 0) {
-            int64_t m = 128 - have < n ? 128 - have : n;
-            memcpy(buf + have, x[0] + at, (size_t)m * 8);
-            have += m;
-            at += m;
-            n -= m;
-            if (have == 128) {
-              if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, ba, 0, 128)) return -1;
-              have = 0;
-            }
-          }
-          int64_t full = (n / 128) * 128;
-          if (full && !unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, at, full))
-            return -1;
-          if (n > full) {
-            memcpy(buf + have, x[0] + at + full, (size_t)(n - full) * 8);
-            have += n - full;
-          }
-          a[IR_JOIN_COUNT] = (uint64_t)have;
-          if (b->segstart[s] + b->segcount[s] == b->seglen[s]) o[0][b->segq[s]] = 0;
+          const uint64_t *xp[k];
+          for (int g = 0; g < k; g++) xp[g] = x[g] + t;
+          if (!ir_red_piece(&L, a, xp, b->segcount[s])) return -1;
+          if (b->segstart[s] + b->segcount[s] == b->seglen[s])
+            for (int g = 0; g < k; g++) o[g][b->segq[s]] = 0;
           t += b->segcount[s];
         }
       } else if (!fold && k == 1 && pass[0] < 0) {
-        // one word: the rounds by the plan on whole arrays (a sum's by its
-        // own loop). The state: a word of header and the 8 accumulators (an
-        // array, as the rounds take it), the lanes' tree of the starting
-        // value, whether that is worked out
-        uint64_t *a = ir_state(b, sidx, 11), *zt = a + 9;
-        if (!a[10]) {
-          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
-          a[10] = 1;
-        }
+        // one word: the rounds of 128 by the plan on whole arrays (a sum's
+        // by its own loop), the rest one by one. The state: a word of
+        // header and the 8 accumulators (an array, as the rounds take it)
+        uint64_t *a = ir_state(b, sidx, 9);
         const uint64_t *x[1];
         ir_inputs(b, xs, 1, present, z, 1, ir_tmp(b, sidx, 1), x);
         uint64_t xfake[2];
         uint8_t *xa = as_arr(xfake, x[0]);
         int64_t t = 0;
         for (int s = 0; s < b->nseg; s++) {
-          int64_t n = b->segcount[s];
+          int64_t n = b->segcount[s], full = (n / 128) * 128;
           int first = b->segstart[s] == 0, last = b->segstart[s] + n == b->seglen[s];
-          uint64_t res = 0;
-          if (first && last && n < 8) {
-            res = *zt;
-            for (int64_t i = 0; i < n; i++)
-              if (!tcombine(&L, &res, &x[0][t + i], &res)) return -1;
-          } else {
-            if (first)
-              for (int l = 0; l < 8; l++) a[1 + l] = z[0];
-            int64_t full = (n / 128) * 128;
-            if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
-              return -1;
-            if (last &&
-                !unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t + full,
+          if (first)
+            for (int l = 0; l < 8; l++) a[1 + l] = z[0];
+          if (!unison_numeric_loop_reduce_rounds(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t, full))
+            return -1;
+          if (last) {
+            // (the rest, the lanes and all: a sum's by its own loop)
+            uint64_t res;
+            if (!unison_numeric_loop_reduce_finish(plans[0], scs[0], L.caps, L.ncaps, (uint8_t *)a, xa, t + full,
                                                    n - full, &res))
               return -1;
+            o[0][b->segq[s]] = res;
+          } else {
+            const uint64_t *rest[1] = {x[0] + t + full};
+            if (!ir_red_piece(&L, a + 1, rest, n - full)) return -1;
           }
-          if (last) o[0][b->segq[s]] = res;
           t += n;
         }
       } else if (!fold) {
-        // the accumulators, then the lanes' tree of the starting value
-        // (what a segment shorter than a vector starts from), then whether
-        // that is worked out
-        uint64_t *acc = ir_state(b, sidx, 9 * k + 1), *zt = acc + 8 * k;
-        if (!acc[9 * k]) {
-          if (!ir_ztree(b, sidx, &L, z, zt)) return -1;
-          acc[9 * k] = 1;
-        }
+        // the accumulators (8 lanes of k words)
+        uint64_t *acc = ir_state(b, sidx, 8 * k);
         const uint64_t *x[k];
         ir_inputs(b, xs, k, present, z, 1, ir_tmp(b, sidx, k), x);
         int64_t t = 0;
         for (int s = 0; s < b->nseg; s++) {
           int64_t n = b->segcount[s];
-          int first = b->segstart[s] == 0, last = b->segstart[s] + n == b->seglen[s];
-          uint64_t res[k];
-          if (first && last && n < 8) {
-            memcpy(res, zt, sizeof res);
-            for (int64_t i = 0; i < n; i++) {
-              uint64_t e[k];
-              for (int g = 0; g < k; g++) e[g] = x[g][t + i];
-              if (!tcombine(&L, res, e, res)) return -1;
-            }
-          } else {
-            if (first)
-              for (int l = 0; l < 8; l++) memcpy(acc + l * k, z, sizeof z);
-            const uint64_t *xp[k];
-            for (int g = 0; g < k; g++) xp[g] = x[g] + t;
-            if (!ir_red_run(&L, acc, xp, n)) return -1;
-            if (last) {
-              if (!ir_red_lanes(&L, acc, res)) return -1;
-              for (int64_t i = (n / 8) * 8; i < n; i++) {
-                uint64_t e[k];
-                for (int g = 0; g < k; g++) e[g] = xp[g][i];
-                if (!tcombine(&L, res, e, res)) return -1;
-              }
-            }
-          }
-          if (last)
+          if (b->segstart[s] == 0)
+            for (int l = 0; l < 8; l++) memcpy(acc + l * k, z, sizeof z);
+          const uint64_t *xp[k];
+          for (int g = 0; g < k; g++) xp[g] = x[g] + t;
+          if (!ir_red_piece(&L, acc, xp, n)) return -1;
+          if (b->segstart[s] + n == b->seglen[s]) {
+            uint64_t res[k];
+            if (!ir_red_lanes(&L, acc, res)) return -1;
             for (int g = 0; g < k; g++) o[g][b->segq[s]] = res[g];
+          }
           t += n;
         }
       } else if (k == 1 && nx == 1 && pass[0] < 0 && sum_plan(plans[0], L.ncaps)) {
@@ -2929,7 +2597,7 @@ static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64
   if (nacc > nout || nins > b->nimports) return -1;
   // the block's Finish: its folds' words are the code's (in its state), and
   // the end of a reduce a loop's stage carries over the segments is done
-  // here from that stage's state ('IRJ_FN'), as a close of code 5 is
+  // here from that stage's state, as a close of code 5 is
   const int64_t *fin = b->stmts;
   while (fin[0] != IR_FINISH) fin += fin[1];
   // each loop's stage: its function, numbers, state, and arrays
@@ -2997,21 +2665,18 @@ static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64
         const int64_t *present = xs + 2 * zs[2 * k];
         uint64_t r[k];
         if (fold == 5) {
+          // (its lanes combined; no slot in the segment: the starting value)
           const irblock *ib = &R->blocks[xs[1]];
           uint64_t *in = ib->state ? ib->state[xs[3]] : NULL;
+          const int64_t *plans[k];
+          void *scs[k];
+          int64_t pass[k];
+          uint64_t caps[present[2] > 0 ? present[2] : 1];
+          tlam Lf = ir_fn(R, b, c[2], present + 2, plans, scs, pass, caps);
+          for (int g = 0; g < k; g++) r[g] = ir_atom(b, zs + 2 * g).w;
           if (in && in[IRJ_LIVE(k)] && (int64_t)in[IRJ_SEEN(k)] == era) {
-            int64_t (*end)(uint64_t *, uint64_t *) = (int64_t (*)(uint64_t *, uint64_t *))(intptr_t)in[IRJ_FN(k)];
-            if (end(in, r)) return -1;
+            if (!ir_red_lanes(&Lf, in, r)) return -1;
             in[IRJ_LIVE(k)] = 0;
-          } else {
-            // (no slot in the segment: the starting value's lanes' tree)
-            const int64_t *plans[k];
-            void *scs[k];
-            int64_t pass[k];
-            uint64_t caps[present[2] > 0 ? present[2] : 1], z[k];
-            tlam Lf = ir_fn(R, b, c[2], present + 2, plans, scs, pass, caps);
-            for (int g = 0; g < k; g++) z[g] = ir_atom(b, zs + 2 * g).w;
-            if (!ir_ztree(b, (int)c[1], &Lf, z, r)) return -1;
           }
         } else {
           for (int g = 0; g < k; g++) r[g] = S[accAt + a + g];

@@ -5,8 +5,9 @@
 -- ("Unison.Runtime.Loop.IR"): an evaluator written to be
 -- plainly right, not fast. A block is run over one segment at a time, each
 -- variable an array of the segment's slots; a 'Nested' statement runs its
--- body once for each slot's segment; the totals are the C routines that
--- define the orders of reduce and scan (plan.c), given a whole segment.
+-- body once for each slot's segment; every total (a reduce, a scan, a
+-- fold) is a left fold. Reduce and scan may be grouped any way, so a backend
+-- that groups them otherwise gives the same answer for a lawful function.
 --
 -- Backends and rewrites are tested against this.
 module Unison.Runtime.Loop.IR.Eval
@@ -16,7 +17,6 @@ module Unison.Runtime.Loop.IR.Eval
   )
 where
 
-import Data.List (transpose)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.Int (Int64)
@@ -24,7 +24,6 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Set qualified as Set
-import Data.Vector qualified as V
 import Data.Word (Word64)
 import Foreign.Marshal.Array (allocaArray, peekArray, pokeArray, withArray)
 import Foreign.Ptr (Ptr)
@@ -90,8 +89,8 @@ data Ev = Ev
     evCarried :: IORef (Map.Map String [Word64]),
     -- | for the first variable a carried reduction defines in the
     -- enclosing block: its name there. (A reduction carried from segment
-    -- to segment keeps its elements so far, and the close that ends it
-    -- reduces them: reduce's order is by an element's place in the whole.)
+    -- to segment keeps where it has got to, which the close that ends it
+    -- gives.)
     evCloseOf :: IORef (Map.Map V String),
     -- | for the variable of a close that passes a carried reduction on
     -- (a reach of -2): the variable it reads
@@ -455,76 +454,17 @@ stmtIn bySlotNow ev env n defined = \case
     -- start)
     unless skip (writeIORef (evOut ev) 0)
     pure (map CW outs)
-  -- a scan carried from one of its segment's loops to the next: each
-  -- slot's value by its place in the segment. What is kept from one of the segment's loops to the next:
-  -- the place of the block of 8 being filled, the running value before
-  -- it, and the block's elements so far.
-  Scan t | reach t > 0 || bySlotNow -> do
-    let k = length (initial t)
-        name = carriedStmt defined
-    zs <- mapM (\a -> wordAt (at a) 0) (initial t)
-    srcs <- inputsWithZ zs t
-    new <- forM [0 .. n - 1] \i -> mapM (\src -> P.readWord src i) srcs
-    renew ev env name t
-    st0 <- if reach t > 0 || bySlotNow then Map.lookup name <$> readIORef (evCarried ev) else pure Nothing
-    let chunks = \case
-          [] -> []
-          ws -> take k ws : chunks (drop k ws)
-        (pos0, c0, pending) = case st0 of
-          Just (p : rest) -> (fromIntegral p :: Int, take k rest, chunks (drop k rest))
-          _ -> (0, zs, [])
-        allE = pending ++ new
-        full = (length allE `div` 8) * 8
-        rest = drop full allE
-        -- some elements scanned from a running value: each one's output,
-        -- and the last (the scan's own order: blocks of 8, and a last
-        -- block of fewer the tree as far as it goes)
-        scanRun c es
-          | null es = pure ([], c)
-          | otherwise = do
-              let m = length es
-              -- (each word of the elements, a column)
-              ss' <- forM (take k (transpose es ++ repeat [])) \col -> do
-                arr <- P.newUninit Nats m
-                arr <$ forM_ (zip [0 ..] col) \(i, w) -> P.writeWord arr i w
-              ds' <- mapM (const (P.newUninit Nats m)) [1 .. k]
-              withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
-                withArray c \carry ->
-                  withArray (replicate k 0) \soffs ->
-                    withArray (replicate k 0) \doffs -> do
-                      P.ArrList ss <- P.arrList (head' ss') ss'
-                      P.ArrList ds <- P.arrList (head' ds') ds'
-                      ok <- c_scan_tuple plans scs pass kk caps ncaps carry ss soffs ds doffs (fromIntegral m)
-                      when (ok == 0) refuse
-              os <- forM [0 .. m - 1] \i -> mapM (\d -> P.readWord d i) ds'
-              pure (os, last os)
-    (o1, c1) <- scanRun c0 (take full allE)
-    (o2, _) <- scanRun c1 rest
-    let outs = drop (length pending) (o1 ++ o2)
-        (pos', c', pending') = (pos0 + full, c1, rest)
-    dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
-    forM_ (zip [0 ..] outs) \(i, o) -> forM_ (zip dsts o) \(d, w) -> P.writeWord d i w
-    when (n > 0) (keep ev name t (fromIntegral pos' : c' ++ concat pending'))
-    pure (map CW dsts)
+  -- a scan: each slot's running value, left to right from where it
+  -- starts (a slot not present combines the starting value, the identity)
   Scan t -> do
-    let k = length (initial t)
-        name = carriedStmt defined
+    let name = carriedStmt defined
     zs <- mapM (\a -> wordAt (at a) 0) (initial t)
     renew ev env name t
     from <- startOf ev name t zs
     srcs <- inputsWithZ zs t
-    dsts <- mapM (const (P.newUninit Nats (max 1 n))) [1 .. k]
-    when (n > 0) $
-      withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
-        withArray from \carry ->
-          withArray (replicate k 0) \soffs ->
-            withArray (replicate k 0) \doffs -> do
-              P.ArrList ss <- P.arrList (head' srcs) srcs
-              P.ArrList ds <- P.arrList (head' dsts) dsts
-              ok <- c_scan_tuple plans scs pass kk caps ncaps carry ss soffs ds doffs (fromIntegral n)
-              when (ok == 0) refuse
-              -- (the running value at the last slot)
-              keep ev name t =<< mapM (\d -> P.readWord d (n - 1)) dsts
+    every <- bitsOf n (KB True)
+    dsts <- mapM (const (P.newUninit Nats (max 1 n))) (initial t)
+    when (n > 0) $ foldTuple env t from srcs every n (Just dsts) >>= keep ev name t
     pure (map CW dsts)
   ScanLeft t -> do
     let k = length (initial t)
@@ -674,60 +614,35 @@ stmtIn bySlotNow ev env n defined = \case
 close :: Ev -> Map.Map V Col -> Int -> Int -> Close V -> IO [Word64]
 close ev env n place = \case
   -- the end of a reduction a loop of this block carried from segment to
-  -- segment: every element it has kept, reduced
+  -- segment: where it had got to
   -- (it passes a carried reduction on: nothing of its own)
   Reduce t | reach t == -2 -> pure (map (const 0) (initial t))
   Reduce t | reach t < 0 -> do
     passed <- readIORef (evPassed ev)
     let source v = maybe v source (Map.lookup v passed)
-    -- (no loop between ran: a reduction of no elements)
     name <- case inputs t of
       Var v : _ -> Map.lookup (source v) <$> readIORef (evCloseOf ev)
       _ -> refuse
-    xs <- maybe [] (fromMaybe []) . (\m -> (`Map.lookup` m) <$> name) <$> readIORef (evCarried ev)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
-    -- (the elements kept, each of as many words as the value)
-    let k = length zs
-        m = length xs `div` max 1 k
-        xv = V.fromList xs
-    srcs <- forM [0 .. k - 1] \g -> do
-      src <- P.newUninit Nats (max 1 m)
-      src <$ forM_ [0 .. m - 1] \i -> P.writeWord src i (xv V.! (i * k + g))
-    withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
-      withArray zs \zp ->
-        withArray (replicate k 0) \offs ->
-          allocaArray k \res -> do
-            P.ArrList ss <- P.arrList (head' srcs) srcs
-            ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral m) res
-            when (ok == 0) refuse
-            peekArray k res
-  -- a reduction carried from segment to segment (one word): its elements,
-  -- kept for the close that ends it
+    -- (no loop between ran: a reduction of no elements)
+    fromMaybe zs . (\m -> (`Map.lookup` m) =<< name) <$> readIORef (evCarried ev)
+  -- a reduction carried from segment to segment: its present elements
+  -- combined into where it had got to, left to right (reduce may take
+  -- them in any order)
   Reduce t | reach t > 0 -> do
     let name = carriedClose place t
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
-    ws <- forM [0 .. n - 1] \i -> do
-      here <- boolAt (atom env (present t)) i
-      if here then mapM (\a -> wordAt (atom env a) i) (inputs t) else pure zs
-    modifyIORef' (evCarried ev) (Map.insertWith (flip (++)) name (concat ws))
+    from <- fromMaybe zs . Map.lookup name <$> readIORef (evCarried ev)
+    xs <- mapM (wordsOf n . atom env) (inputs t)
+    mask <- bitsOf n (atom env (present t))
+    r <- foldTuple env t from xs mask n Nothing
+    modifyIORef' (evCarried ev) (Map.insert name r)
     pure (map (const 0) zs)
   Reduce t -> do
-    let k = length (initial t)
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
-    srcs <- forM (zip zs (inputs t)) \(z, x) -> do
-      arr <- P.newUninit Nats (max 1 n)
-      forM_ [0 .. n - 1] \i -> do
-        here <- boolAt (atom env (present t)) i
-        P.writeWord arr i =<< if here then wordAt (atom env x) i else pure z
-      pure arr
-    withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
-      withArray zs \zp ->
-        withArray (replicate k 0) \offs ->
-          allocaArray k \res -> do
-            P.ArrList ss <- P.arrList (head' srcs) srcs
-            ok <- c_reduce_tuple plans scs pass kk caps ncaps zp ss offs (fromIntegral n) res
-            when (ok == 0) refuse
-            peekArray k res
+    xs <- mapM (wordsOf n . atom env) (inputs t)
+    mask <- bitsOf n (atom env (present t))
+    foldTuple env t zs xs mask n Nothing
   Fold t -> do
     let name = carriedClose place t
     zs <- mapM (\a -> wordAt (atom env a) 0) (initial t)
@@ -787,23 +702,12 @@ push b row here = do
   when (length row /= bWidth b) (error "Loop.IR.Eval: a slot of the wrong width")
   writeIORef (bCount b) (n + 1)
 
-head' :: [MPrimArr] -> MPrimArr
-head' = \case
-  a : _ -> a
-  [] -> error "Loop.IR.Eval: no arrays"
-
 arrOf :: MPrimArr -> MutableByteArray# RealWorld
 arrOf (MPrimArr (MutableByteArray a)) = a
 
 type Arr = MutableByteArray# RealWorld
 
 type Arrs = MutableArray# RealWorld (MutableByteArray# RealWorld)
-
-foreign import ccall unsafe "unison_numeric_loop_reduce_tuple"
-  c_reduce_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Ptr Word64 -> IO Int64
-
-foreign import ccall unsafe "unison_numeric_loop_scan_tuple"
-  c_scan_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Arrs -> Ptr Int64 -> Int64 -> IO Int64
 
 foreign import ccall unsafe "unison_numeric_loop_fold_tuple"
   c_fold_tuple :: Ptr (Ptr Int64) -> Ptr (Ptr ()) -> Ptr Int64 -> Int64 -> Ptr Word64 -> Int64 -> Ptr Word64 -> Arrs -> Ptr Int64 -> Int64 -> Arr -> Int64 -> Int64 -> Arrs -> IO Int64

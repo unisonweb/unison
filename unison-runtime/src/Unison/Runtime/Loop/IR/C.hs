@@ -306,8 +306,8 @@ data Enc = Enc
     -- most that a total of it, or of a block in it, is carried over
     eEras :: IORef (Map.Map Int Int),
     -- | the closes (by block and state) of reductions carried from segment
-    -- to segment that compiled code keeps: their state has their end
-    -- ('Unison.Runtime.Loop.IR.Kernel.irjFn')
+    -- to segment that compiled code keeps (laid out as the interpreter's:
+    -- 'Unison.Runtime.Loop.IR.Kernel.irjWords')
     eCompiledEnds :: IORef (Set.Set (Int, Int64))
   }
 
@@ -825,7 +825,7 @@ block enc num outer outerTys blk = do
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
                 seen <- carriedBy (maximum (0 : [reach (totalOf' c') | c' <- mine]))
                 -- (a reduce carried from segment to segment lays its state
-                -- out itself, with its end for the close that ends it)
+                -- out itself, as the interpreter does)
                 forM_ (kStateWords kk) \_ -> modifyIORef' (eCompiledEnds enc) (Set.insert (num, st))
                 native kk f st (maybe ((if reduces then 8 * words' else words') + untils + seen) fromIntegral (kStateWords kk)) 1 (fromIntegral (sum (take first sizes))) [words']
               -- (it gives nothing: its store is its own)
@@ -867,7 +867,7 @@ block enc num outer outerTys blk = do
                 total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
                   f : k' : rest -> do
                     when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
-                    -- (5: the end is the compiled code's, in its state)
+                    -- (5: compiled code keeps its state)
                     compiledEnd <- Set.member (inner, ist) <$> readIORef (eCompiledEnds enc)
                     pure (st, [if passes then 4 else if compiledEnd then 5 else 3, st, f, k'] ++ rest)
                   _ -> error "Loop.IR.C: a total"
