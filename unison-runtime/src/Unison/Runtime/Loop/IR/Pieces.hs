@@ -122,10 +122,8 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                   _
                     | Just (kind, t) <- running ->
                         let inl = inlined pend (readsOf t) (ABTN.freeVars rest) True
-                         in if viable tys (map snd inl) kind [t]
-                              then
-                                let (before, behind) = splitAfter (map snd inl) (without pend inl)
-                                 in after (flushIn tys before ++ [(Piece OfRunning (length inl + 1), [])] ++ map (plain . snd) inl ++ [(s, vs)] ++ flushIn tys behind)
+                         in if viable tys (map snd inl) kind [t] && null (readersOf (map snd inl) (without pend inl))
+                              then after (flushIn tys (without pend inl) ++ [(Piece OfRunning (length inl + 1), [])] ++ map (plain . snd) inl ++ [(s, vs)])
                               else after (flushIn tys pend ++ [(s, vs)])
                     | waits -> let (ss, e) = go tys here [] blk' in (flushIn tys pend ++ ss, e)
                     | otherwise -> let (ss, e) = go tys' here' pend rest in ((within tys s, vs) : ss, e)
@@ -156,19 +154,19 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 stages = case merged of
                   Just l -> staged [0 .. length cs - 1] l
                   Nothing -> concat [staged [i] l | (i, l) <- singles]
-                (before, behind) = splitAfter (map snd inl) (without pend inl)
-             in (flushIn tys before ++ stages ++ flushIn tys behind, Finish cs)
+             in -- (a statement left that reads what the stage would take, which
+                -- the stage works out in its own loop: no stage, the statements
+                -- as they are)
+                if null (readersOf (map snd inl) (without pend inl))
+                  then (flushIn tys (without pend inl) ++ stages, Finish cs)
+                  else (flushIn tys pend, Finish cs)
           End' e -> (flushIn tys pend, e)
 
-        -- Of the statements left when a stage takes some: those that read
-        -- what it took (directly, or through another left) come after it.
-        splitAfter taken left =
-          let go' blocked out held = \case
-                [] -> (out, held)
-                it : more
-                  | any (`Set.member` blocked) (itemReads it) -> go' (foldr Set.insert blocked (itemVars [it])) out (held ++ [it]) more
-                  | otherwise -> go' blocked (out ++ [it]) held more
-           in go' (Set.fromList (itemVars taken)) [] [] left
+        -- Of the statements left when a stage takes some, those that read
+        -- what it took.
+        readersOf taken left =
+          let vs = Set.fromList (itemVars taken)
+           in [it | it <- left, any (`Set.member` vs) (itemReads it)]
         storing tys pend = case reverse pend of
           IEmit (StoreAt a _) [_] (LitB True) : before
             | all (\case IEmit {} -> False; _ -> True) before,
