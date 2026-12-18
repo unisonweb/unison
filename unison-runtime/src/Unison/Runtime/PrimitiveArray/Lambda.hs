@@ -55,6 +55,9 @@ module Unison.Runtime.PrimitiveArray.Lambda
     resultShape,
     shapeWidth,
     lamPassthrough,
+    lamReindex,
+    lamReads,
+    lamConstant,
     lamWord,
     capturedCount,
     lamConst,
@@ -1318,6 +1321,37 @@ lamArgument j = do
   let p = Plan [] (OArg j) TWord
   prog <- encodeProg p
   pure (Lam p prog [] (planInfo p))
+
+-- | A lambda that reads its arguments from other places: where the given
+-- one reads argument i (its captured numbers first, then its arguments'
+-- words), this one reads argument (at i). For a function applied to some
+-- of the words of a larger value.
+lamReindex :: (Int -> Int) -> Lam -> IO Lam
+lamReindex at (Lam (Plan ss r t) _ caps _) = do
+  let o = \case
+        OArg i -> OArg (at i)
+        x -> x
+      p = Plan [Step op (map o os) | Step op os <- ss] (o r) t
+  prog <- encodeProg p
+  pure (Lam p prog caps (planInfo p))
+
+-- | The number a lambda always gives, whatever its arguments, as far as
+-- its plan shows: a constant, or a select of two that are the same.
+lamConstant :: Lam -> Maybe Word64
+lamConstant (Lam (Plan ss r _) _ _ _) = value r
+  where
+    value = \case
+      OConst c -> Just c
+      OStep j | j < length ss, Step OpSelect [_, a, b] <- ss !! j -> do
+        x <- value a
+        y <- value b
+        if x == y then Just x else Nothing
+      _ -> Nothing
+
+-- | The arguments a lambda's plan reads (its captured numbers first, then
+-- its arguments' words).
+lamReads :: Lam -> [Int]
+lamReads (Lam (Plan ss r _) _ _ _) = [i | OArg i <- r : concat [os | Step _ os <- ss]]
 
 -- | How many numbers a lambda in the planner's form ('normal') captured:
 -- the arguments its plans take first.
