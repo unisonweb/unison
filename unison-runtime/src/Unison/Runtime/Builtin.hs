@@ -1395,15 +1395,10 @@ declareForeigns = do
   declareForeign Untracked 1 Loop_expand
   declareForeign Untracked 1 Loop_index
   declareForeign Untracked 2 Loop_read
-  declareForeign Untracked 2 Loop_map
   declareForeign Untracked 3 Loop_zipWith
   declareForeign Untracked 5 Loop_alignWith
-  declareForeign Untracked 1 Loop_somes
-  declareForeign Untracked 2 Loop_filter
-  declareForeign Untracked 2 Loop_takeThrough
   declareForeignWrap Untracked direct Loop_nats
   declareForeign Untracked 3 Loop_scan
-  declareForeign Untracked 3 Loop_scanLeft
   declareForeign Untracked 2 Loop_broadcast
   declareForeign Untracked 2 Loop_spread
   declareForeign Untracked 3 Loop_reduce
@@ -1762,7 +1757,7 @@ declareForeigns = do
   declareForeign Untracked 2 Loop_readBoxed
   declareForeign Untracked 3 Loop_fold
   declareForeign Untracked 2 Loop_append
-  declareForeign Untracked 3 Loop_transduceOptions
+  declareForeign Untracked 3 Loop_transduce
   declareForeign Untracked 2 Loop_unflatten
 
 foreignDeclResults ::

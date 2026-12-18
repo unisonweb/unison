@@ -10,6 +10,10 @@ This transcript uses only builtins, so it runs in an empty codebase.
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 A few definitions the base library would normally provide, under the names the reference
@@ -4324,13 +4328,13 @@ broadcasts combine any two nodes of a depth, so their spaces often differ, and e
 type Both d e = Both (builtin.Loop () d Nat) (ref.Loop () e Nat)
 
 bMap : (Nat -> Nat) -> Both d e -> Both d e
-bMap f = cases Both l r -> Both (builtin.Loop.map f l) (ref.Loop.map f r)
+bMap f = cases Both l r -> Both (Loop.map f l) (ref.Loop.map f r)
 
 bFilter : (Nat -> Boolean) -> Both d e -> Both d e
-bFilter p = cases Both l r -> Both (builtin.Loop.filter p l) (ref.Loop.filter p r)
+bFilter p = cases Both l r -> Both (Loop.filter p l) (ref.Loop.filter p r)
 
 bThrough : (Nat -> Boolean) -> Both d e -> Both d e
-bThrough p = cases Both l r -> Both (builtin.Loop.takeThrough p l) (ref.Loop.takeThrough p r)
+bThrough p = cases Both l r -> Both (Loop.takeThrough p l) (ref.Loop.takeThrough p r)
 
 bZip : (Nat -> Nat -> Nat) -> Both d e -> Both d e -> Both d e
 bZip f a b = match (a, b) with
@@ -4360,7 +4364,7 @@ bBranches p f x = bOrElse (bFilter p x) (bMap f (bFilter (y -> Boolean.not (p y)
 bSomes : (Nat -> Boolean) -> (Nat -> Nat) -> Both d e -> Both d e
 bSomes p f =
   opt y = if p y then Some (f y) else None
-  cases Both l r -> Both (builtin.Loop.somes (builtin.Loop.map opt l)) (ref.Loop.somes (ref.Loop.map opt r))
+  cases Both l r -> Both (Loop.somes (Loop.map opt l)) (ref.Loop.somes (ref.Loop.map opt r))
 
 bIndex : Both d e -> Both d e
 bIndex = cases Both l r -> Both (builtin.Loop.index l) (ref.Loop.index r)
@@ -4372,7 +4376,7 @@ bScanMix : Both d e -> Both d e
 bScanMix = cases Both l r -> Both (builtin.Loop.scan mixZ mixA l) (ref.Loop.scan mixZ mixA r)
 
 bScanLeft : (Nat -> Nat -> Nat) -> Both d e -> Both d e
-bScanLeft f = cases Both l r -> Both (builtin.Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
+bScanLeft f = cases Both l r -> Both (Loop.scanLeft 1 f l) (ref.Loop.scanLeft 1 f r)
 
 bGather : Nat -> PrimitiveArray Nat -> ImmutableArray Nat -> Both d e -> Both d e
 bGather k arr rarr b = match bMap (i -> Nat.mod i k) b with
@@ -4432,7 +4436,7 @@ sameResults k root child = match (root, child) with
         (builtin.Loop.Sink.map2 Tuple.pair (builtin.Loop.Sink.into d1 0 l) (builtin.Loop.Sink.into e1 0 m))
         (builtin.Loop.Sink.map2 Tuple.pair
           (builtin.Loop.Sink.map2 Tuple.pair (Loop.Sink.value (builtin.Loop.reduce 0 mixC l)) (Loop.Sink.value (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.foldLeft 1 mix m))))
-          (builtin.Loop.Sink.scatterWith (Nat.+) h1 (builtin.Loop.map (i -> Nat.mod i k) m) m)))
+          (builtin.Loop.Sink.scatterWith (Nat.+) h1 (Loop.map (i -> Nat.mod i k) m) m)))
     d2 = ref.arrayOf 5 (fives (size r))
     e2 = ref.arrayOf 5 (fives (size s))
     h2 = ref.arrayOf 0 zeros
@@ -4574,7 +4578,7 @@ unfoldOf s0 step =
   ended = cases
     (_, None) -> true
     _ -> false
-  builtin.Loop.somes (builtin.Loop.map at1 (builtin.Loop.takeThrough ended (builtin.Loop.scanLeft (None, Some s0) next builtin.Loop.nats)))
+  Loop.somes (Loop.map at1 (Loop.takeThrough ended (Loop.scanLeft (None, Some s0) next builtin.Loop.nats)))
 
 endlessAgree : Nat -> Boolean
 endlessAgree k = (try do
@@ -4586,23 +4590,23 @@ endlessAgree k = (try do
   unfolded = Universal.eq (mine (unfoldOf 0 squares)) (refs (ref.Loop.unfold 0 squares))
   sums =
     Universal.eq
-      (mine (builtin.Loop.takeThrough (after (k * 3)) (builtin.Loop.scanLeft 0 (Nat.+) builtin.Loop.nats)))
+      (mine (Loop.takeThrough (after (k * 3)) (Loop.scanLeft 0 (Nat.+) builtin.Loop.nats)))
       (refs (ref.Loop.takeThrough (after (k * 3)) (ref.Loop.scanLeft 0 (Nat.+) ref.Loop.nats)))
   scanned =
     Universal.eq
-      (mine (builtin.Loop.scan 0 (Nat.+) (builtin.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (builtin.Loop.takeThrough (after k) builtin.Loop.nats))))
+      (mine (builtin.Loop.scan 0 (Nat.+) (Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (Loop.takeThrough (after k) builtin.Loop.nats))))
       (refs (ref.Loop.scan 0 (Nat.+) (ref.Loop.filter (i -> Nat.neq (Nat.mod i 3) 1) (ref.Loop.takeThrough (after k) ref.Loop.nats))))
   zipped =
     Universal.eq
-      (mine (builtin.Loop.zipWith (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats) (builtin.Loop.takeThrough (after 9) (builtin.Loop.map (i -> i * 2) builtin.Loop.nats))))
+      (mine (builtin.Loop.zipWith (Nat.+) (Loop.takeThrough (after k) builtin.Loop.nats) (Loop.takeThrough (after 9) (Loop.map (i -> i * 2) builtin.Loop.nats))))
       (refs (ref.Loop.zipWith (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats) (ref.Loop.takeThrough (after 9) (ref.Loop.map (i -> i * 2) ref.Loop.nats))))
   merged =
     Universal.eq
-      (mine (Loop.orElse (builtin.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)) (builtin.Loop.takeThrough (after 5) (builtin.Loop.map (i -> i + 100) builtin.Loop.nats))))
+      (mine (Loop.orElse (Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (Loop.takeThrough (after k) builtin.Loop.nats)) (Loop.takeThrough (after 5) (Loop.map (i -> i + 100) builtin.Loop.nats))))
       (refs (ref.Loop.orElse (ref.Loop.filter (i -> Nat.eq (Nat.mod i 2) 0) (ref.Loop.takeThrough (after k) ref.Loop.nats)) (ref.Loop.takeThrough (after 5) (ref.Loop.map (i -> i + 100) ref.Loop.nats))))
   reduced =
     Universal.eq
-      (Loop.run (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.takeThrough (after k) builtin.Loop.nats)))
+      (Loop.run (builtin.Loop.reduce 0 (Nat.+) (Loop.takeThrough (after k) builtin.Loop.nats)))
       (ref.Loop.run (ref.Loop.reduce 0 (Nat.+) (ref.Loop.takeThrough (after k) ref.Loop.nats)))
   unfolded && sums && scanned && zipped && merged && reduced) Universal.== Right true
 
@@ -4648,14 +4652,14 @@ bRanges : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bRanges = cases
   Both l r ->
     Both
-      (builtin.Loop.flatMap (x -> builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 5) x)) l)
+      (builtin.Loop.flatMap (x -> builtin.Loop.expand (Loop.map (v -> Nat.mod v 5) x)) l)
       (ref.Loop.flatMap (x -> ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 5) x)) r)
 
 -- under each slot, a root from outside (with a gap of its own)
 bUnder : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bUnder = cases
   Both l r ->
-    v = builtin.Loop.filter (x -> Nat.neq x 10) (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.scalar 3)))
+    v = Loop.filter (x -> Nat.neq x 10) (Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.scalar 3)))
     w = ref.Loop.filter (x -> Nat.neq x 10) (ref.Loop.map (x -> x * 10) (ref.Loop.expand (ref.Loop.scalar 3)))
     Both (builtin.Loop.flatMap (_ -> builtin.Loop.capture v) l) (ref.Loop.flatMap (_ -> ref.Loop.capture w) r)
 
@@ -4671,7 +4675,7 @@ bPairs = cases
     one = builtin.Loop.expand (builtin.Loop.scalar 1)
     uno = ref.Loop.expand (ref.Loop.scalar 1)
     Both
-      (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.spread (builtin.Loop.zipWith (a b -> a * 10 + b) x y) one) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 4) x)))) l)
+      (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.spread (builtin.Loop.zipWith (a b -> a * 10 + b) x y) one) (builtin.Loop.expand (Loop.map (v -> Nat.mod v 4) x)))) l)
       (ref.Loop.flatMap (x -> ref.Loop.flatten (ref.Loop.flatMap (y -> ref.Loop.spread (ref.Loop.zipWith (a b -> a * 10 + b) x y) uno) (ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 4) x)))) r)
 
 -- a function whose loop reads a total of its own
@@ -4679,7 +4683,7 @@ bTotals : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bTotals = cases
   Both l r ->
     Both
-      (builtin.Loop.flatMap (x -> builtin.Loop.spread (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 5) x))) (builtin.Loop.expand (builtin.Loop.scalar 2))) l)
+      (builtin.Loop.flatMap (x -> builtin.Loop.spread (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.expand (Loop.map (v -> Nat.mod v 5) x))) (builtin.Loop.expand (builtin.Loop.scalar 2))) l)
       (ref.Loop.flatMap (x -> ref.Loop.spread (ref.Loop.reduce 0 (Nat.+) (ref.Loop.expand (ref.Loop.map (v -> Nat.mod v 5) x))) (ref.Loop.expand (ref.Loop.scalar 2))) r)
 
 -- under each slot, rows with no last slot: the numbers from 0, ended by a takeThrough at
@@ -4688,7 +4692,7 @@ bCut : Both d e -> Both (builtin.Loop.Nest d) (ref.Nest e)
 bCut = cases
   Both l r ->
     Both
-      (builtin.Loop.flatMap (x -> builtin.Loop.map (v -> Nat.mod v 1000) (builtin.Loop.takeThrough (v -> Nat.mod v 1000 Universal.>= Nat.mod (v Nat./ 1000) 4) (builtin.Loop.zipWith (j y -> j + y * 1000) builtin.Loop.nats (builtin.Loop.spread x builtin.Loop.nats)))) l)
+      (builtin.Loop.flatMap (x -> Loop.map (v -> Nat.mod v 1000) (Loop.takeThrough (v -> Nat.mod v 1000 Universal.>= Nat.mod (v Nat./ 1000) 4) (builtin.Loop.zipWith (j y -> j + y * 1000) builtin.Loop.nats (builtin.Loop.spread x builtin.Loop.nats)))) l)
       (ref.Loop.flatMap (x -> ref.Loop.map (v -> Nat.mod v 1000) (ref.Loop.takeThrough (v -> Nat.mod v 1000 Universal.>= Nat.mod (v Nat./ 1000) 4) (ref.Loop.zipWith (j y -> j + y * 1000) ref.Loop.nats (ref.Loop.spread x ref.Loop.nats)))) r)
 
 -- under each slot, the numbers from 0, never ended
@@ -4700,7 +4704,7 @@ bFlatten : Both (builtin.Loop.Nest (builtin.Loop.Nest d)) (ref.Nest (ref.Nest e)
 bFlatten = cases Both l r -> Both (builtin.Loop.flatten l) (ref.Loop.flatten r)
 
 bParents : Both (builtin.Loop.Nest d) (ref.Nest e) -> Both d e
-bParents = cases Both l r -> Both (builtin.Loop.map (_ -> 1) (builtin.Loop.parents l)) (ref.Loop.map (_ -> 1) (ref.Loop.parents r))
+bParents = cases Both l r -> Both (Loop.map (_ -> 1) (builtin.Loop.parents l)) (ref.Loop.map (_ -> 1) (ref.Loop.parents r))
 
 -- the names of what differs, for a root of n slots with gaps by k
 levelsAgree : Nat -> Nat -> [Text]
@@ -4801,9 +4805,9 @@ carryMix a x = Nat.mod (a * 31 + x + 7) 1000003
 -- rows of lengths (i * step) mod m
 carryRows : Nat -> Nat -> Nat -> builtin.Loop p (builtin.Loop.Nest (builtin.Loop.Nest builtin.Loop.One)) Nat
 carryRows n step m =
-  outer = builtin.Loop.filter (i -> Boolean.not (Nat.eq (Nat.mod i 7) 3)) (builtin.Loop.expand (builtin.Loop.scalar n))
-  lengths i = builtin.Loop.expand (builtin.Loop.map (i -> Nat.mod (i * step) m) i)
-  builtin.Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 11) 5))
+  outer = Loop.filter (i -> Boolean.not (Nat.eq (Nat.mod i 7) 3)) (builtin.Loop.expand (builtin.Loop.scalar n))
+  lengths i = builtin.Loop.expand (Loop.map (i -> Nat.mod (i * step) m) i)
+  Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 11) 5))
     (builtin.Loop.flatMap (i -> builtin.Loop.zipWith (a j -> a * 3 + j) (builtin.Loop.spread i (lengths i)) (lengths i)) outer)
 
 carried : Nat -> Nat -> Nat -> [Optional Nat]
@@ -4818,12 +4822,12 @@ carried n step m =
   [ sumOf f,
     sumOf (builtin.Loop.index f),
     sumOf (builtin.Loop.scan 0 (+) f),
-    sumOf (builtin.Loop.scanLeft 1 carryMix f),
+    sumOf (Loop.scanLeft 1 carryMix f),
     valueOf (builtin.Loop.foldLeft 1 carryMix f),
-    sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) f),
-    sumOf (builtin.Loop.map (v -> Nat.mod v 5) (builtin.Loop.takeThrough (v -> Nat.gt v 100000000) (builtin.Loop.scan 0 (+) f))),
-    sumOf (builtin.Loop.scanLeft 0 carryMix (builtin.Loop.filter (v -> Nat.eq (Nat.mod v 2) 0) (builtin.Loop.scan 0 (+) f))),
-    valueOf (builtin.Loop.foldLeft 0 (a v -> if Nat.gt v a then v else a) (builtin.Loop.scanLeft 1 carryMix f))
+    sumOf (Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) f),
+    sumOf (Loop.map (v -> Nat.mod v 5) (Loop.takeThrough (v -> Nat.gt v 100000000) (builtin.Loop.scan 0 (+) f))),
+    sumOf (Loop.scanLeft 0 carryMix (Loop.filter (v -> Nat.eq (Nat.mod v 2) 0) (builtin.Loop.scan 0 (+) f))),
+    valueOf (builtin.Loop.foldLeft 0 (a v -> if Nat.gt v a then v else a) (Loop.scanLeft 1 carryMix f))
   ]
 
 > carried 30 5 13
@@ -4902,8 +4906,8 @@ use Nat + *
 
 besideGappy : Nat -> builtin.Loop p (Loop.Nest Loop.One) Nat
 besideGappy n =
-  builtin.Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 5) 2))
-    (builtin.Loop.map (v -> v * 7 + 1) (builtin.Loop.expand (builtin.Loop.scalar n)))
+  Loop.filter (v -> Boolean.not (Nat.eq (Nat.mod v 5) 2))
+    (Loop.map (v -> v * 7 + 1) (builtin.Loop.expand (builtin.Loop.scalar n)))
 
 beside : Nat -> Nat -> Nat -> Nat -> [Optional Nat]
 beside n step m k =
@@ -4921,15 +4925,15 @@ beside n step m k =
     sumOf (builtin.Loop.zipWith (+) t f),
     sumOf (builtin.Loop.index z),
     sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.scan 0 (+) t)),
-    sumOf (builtin.Loop.zipWith (+) (builtin.Loop.scanLeft 1 carryMix f) (builtin.Loop.scanLeft 2 carryMix t)),
+    sumOf (builtin.Loop.zipWith (+) (Loop.scanLeft 1 carryMix f) (Loop.scanLeft 2 carryMix t)),
     valueOf (builtin.Loop.foldLeft 1 carryMix z),
     sumOf (builtin.Loop.scan 0 (+) z),
-    sumOf (builtin.Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) z),
-    sumOf (builtin.Loop.zipWith (+) z (builtin.Loop.map (v -> v * 3) (upTo (k + 5)))),
+    sumOf (Loop.takeThrough (v -> Nat.eq (Nat.mod v 4099) 4098) z),
+    sumOf (builtin.Loop.zipWith (+) z (Loop.map (v -> v * 3) (upTo (k + 5)))),
     sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.index t)),
-    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.read (PrimitiveArray.Nats.fromList [3, 1, 4, 1, 5, 9, 2, 6]) (builtin.Loop.map (i -> Nat.mod i 8) (upTo k)))),
+    sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.read (PrimitiveArray.Nats.fromList [3, 1, 4, 1, 5, 9, 2, 6]) (Loop.map (i -> Nat.mod i 8) (upTo k)))),
     sumOf (builtin.Loop.zipWith (+) f (builtin.Loop.zipWith (+) t (upTo (k + 3)))),
-    sumOf (builtin.Loop.reduce 0 (+) (builtin.Loop.expand (builtin.Loop.map (v -> Nat.mod v 3) z)))
+    sumOf (builtin.Loop.reduce 0 (+) (builtin.Loop.expand (Loop.map (v -> Nat.mod v 3) z)))
   ]
 
 > beside 30 5 13 20
@@ -5068,8 +5072,8 @@ use Nat + *
 reducedFlat : Nat -> Nat -> Nat -> [Text]
 reducedFlat n step m =
   f = builtin.Loop.flatten (carryRows n step m)
-  g = builtin.Loop.map (v -> Nat.toFloat v Float./ 7.0) f
-  t = builtin.Loop.map (v -> Nat.toFloat v Float./ 3.0) (builtin.Loop.expand (builtin.Loop.scalar (n * 3)))
+  g = Loop.map (v -> Nat.toFloat v Float./ 7.0) f
+  t = Loop.map (v -> Nat.toFloat v Float./ 3.0) (builtin.Loop.expand (builtin.Loop.scalar (n * 3)))
   fl l = match try do builtin.Loop.runOptional l with
     Right (Some x) -> Float.toText x
     _ -> "none"
@@ -5080,10 +5084,10 @@ reducedFlat n step m =
     fl (builtin.Loop.reduce -1.0e300 Float.max g),
     nt (builtin.Loop.reduce 0 mixC f),
     fl (builtin.Loop.reduce 0.0 (Float.+) (builtin.Loop.zipWith (Float.*) g t)),
-    fl (builtin.Loop.reduce 0.0 (Float.+) (builtin.Loop.filter (x -> Float.gt x 5.0) g)),
-    fl (builtin.Loop.reduce -0.0 (Float.+) (builtin.Loop.map (x -> x Float.* x) g)),
+    fl (builtin.Loop.reduce 0.0 (Float.+) (Loop.filter (x -> Float.gt x 5.0) g)),
+    fl (builtin.Loop.reduce -0.0 (Float.+) (Loop.map (x -> x Float.* x) g)),
     nt (builtin.Loop.reduce 0 (+) f),
-    nt (builtin.Loop.reduce 1 (*) (builtin.Loop.map (v -> v + 1) f))
+    nt (builtin.Loop.reduce 1 (*) (Loop.map (v -> v + 1) f))
   ]
 
 > reducedFlat 30 5 13
@@ -5191,9 +5195,9 @@ use Nat + *
 foundByRandom : Nat -> [Text]
 foundByRandom n =
   m x = Nat.mod (x * 5 + 2) 4
-  lens k = builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.scalar k))
-  deep = builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (lens n)))
-  floats l = builtin.Loop.map (x -> Nat.toFloat x Float./ 3.0) l
+  lens k = Loop.map m (builtin.Loop.expand (builtin.Loop.scalar k))
+  deep = builtin.Loop.expand (Loop.map m (builtin.Loop.expand (lens n)))
+  floats l = Loop.map (x -> Nat.toFloat x Float./ 3.0) l
   texts shown l = match try do toSlots l with
     Right xs -> List.map (cases
       Some x -> shown x
@@ -5213,7 +5217,7 @@ foundByRandom n =
     joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.alignWith (x -> Nat.mod x 4) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.expand (builtin.Loop.scalar (n + 9))) (builtin.Loop.expand (builtin.Loop.scalar 2))) (builtin.Loop.flatten (builtin.Loop.expand (lens n))))),
     -- a loop with a length and one with none that a takeThrough ends, as far as the longer,
     -- with a loop in each slot: it leaves where both have ended
-    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.foldLeft 3 (+) (builtin.Loop.expand (lens n))) (builtin.Loop.broadcast (builtin.Loop.scalar 7) (builtin.Loop.takeThrough (x -> x Universal.>= 2) builtin.Loop.nats))))
+    joined (texts Nat.toText (builtin.Loop.alignWith (x -> Nat.mod (x * 7 + 3) 5) (x -> Nat.mod x 4) (x y -> Nat.mod (x + y) 5) (builtin.Loop.foldLeft 3 (+) (builtin.Loop.expand (lens n))) (builtin.Loop.broadcast (builtin.Loop.scalar 7) (Loop.takeThrough (x -> x Universal.>= 2) builtin.Loop.nats))))
   ]
 
 > foundByRandom 7
@@ -5286,9 +5290,9 @@ piecesOf n k =
   m x = Nat.mod (x * 5 + 2) 4
   w x = Nat.mod (x * 3 + 1) 5
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  a = builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.map m (count n)))
-  b = builtin.Loop.flatten (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.map w (count k))))
-  c = builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.scanLeft 1 (+) (count 4)))
+  a = builtin.Loop.flatten (builtin.Loop.expand (Loop.map m (count n)))
+  b = builtin.Loop.flatten (Loop.map (x -> x * 10) (builtin.Loop.expand (Loop.map w (count k))))
+  c = builtin.Loop.flatten (builtin.Loop.expand (Loop.scanLeft 1 (+) (count 4)))
   z = builtin.Loop.zipWith (x y -> x * 100 + y) a b
   nats l = match try do toSlots l with
     Right xs -> List.foldLeft (t x -> t Text.++ " " Text.++ (match x with
@@ -5307,13 +5311,13 @@ piecesOf n k =
     one (builtin.Loop.foldLeft 3 (x y -> x * 7 + y) z),
     one (builtin.Loop.reduce 0 (+) z),
     nats (builtin.Loop.index z),
-    nats (builtin.Loop.zipWith (+) (builtin.Loop.scanLeft 0 (+) a) (builtin.Loop.scan mixZ mixA b)),
-    nats (builtin.Loop.takeThrough (x -> x Universal.>= 200) z),
-    nats (builtin.Loop.zipWith (+) (builtin.Loop.takeThrough (x -> x Universal.>= 2) a) (builtin.Loop.index b)),
+    nats (builtin.Loop.zipWith (+) (Loop.scanLeft 0 (+) a) (builtin.Loop.scan mixZ mixA b)),
+    nats (Loop.takeThrough (x -> x Universal.>= 200) z),
+    nats (builtin.Loop.zipWith (+) (Loop.takeThrough (x -> x Universal.>= 2) a) (builtin.Loop.index b)),
     nats (builtin.Loop.zipWith (+) z (count 8)),
     nats (builtin.Loop.zipWith (+) a c),
     nats (builtin.Loop.zipWith (+) z c),
-    one (builtin.Loop.map (t -> if t then 1 else 0) (builtin.Loop.reduce false (x y -> x || y) (builtin.Loop.map (x -> x Universal.>= 230) z)))
+    one (Loop.map (t -> if t then 1 else 0) (builtin.Loop.reduce false (x y -> x || y) (Loop.map (x -> x Universal.>= 230) z)))
   ]
 
 > piecesOf 9 6
@@ -5434,16 +5438,16 @@ endlessRows n =
   one l = match try do builtin.Loop.runOptional l with
     Right (Some v) -> Nat.toText v
     _ -> "none"
-  [ values (builtin.Loop.takeThrough (x -> x Universal.>= n) flat),
-    values (builtin.Loop.takeThrough (x -> x Universal.>= n) builtin.Loop.nats),
-    one (builtin.Loop.foldLeft 0 (a b -> a * 3 + b) (builtin.Loop.takeThrough (x -> x Universal.>= n) flat)),
-    one (builtin.Loop.reduce 0 mixC (builtin.Loop.takeThrough (x -> x Universal.>= n * 300) flat)),
-    values (builtin.Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) (count 1)))),
-    values (builtin.Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) builtin.Loop.nats))),
-    values (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count n))),
-    values (builtin.Loop.takeThrough (x -> x Universal.>= 403) (builtin.Loop.zipWith (+) flat (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.map (j -> j * 100) builtin.Loop.nats) (count 3))))),
-    values (builtin.Loop.zipWith (x y -> x * 10 + y) (builtin.Loop.takeThrough (x -> x Universal.>= n) flat) (builtin.Loop.flatten (builtin.Loop.expand (count 5)))),
-    values (builtin.Loop.alignWith (x -> x) (x -> x + 50) (x y -> x * 100 + y) (count 4) (builtin.Loop.takeThrough (x -> x Universal.>= n) builtin.Loop.nats))
+  [ values (Loop.takeThrough (x -> x Universal.>= n) flat),
+    values (Loop.takeThrough (x -> x Universal.>= n) builtin.Loop.nats),
+    one (builtin.Loop.foldLeft 0 (a b -> a * 3 + b) (Loop.takeThrough (x -> x Universal.>= n) flat)),
+    one (builtin.Loop.reduce 0 mixC (Loop.takeThrough (x -> x Universal.>= n * 300) flat)),
+    values (Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) (count 1)))),
+    values (Loop.takeThrough (x -> x Universal.>= n) (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.nats) builtin.Loop.nats))),
+    values (builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count n))),
+    values (Loop.takeThrough (x -> x Universal.>= 403) (builtin.Loop.zipWith (+) flat (builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.map (j -> j * 100) builtin.Loop.nats) (count 3))))),
+    values (builtin.Loop.zipWith (x y -> x * 10 + y) (Loop.takeThrough (x -> x Universal.>= n) flat) (builtin.Loop.flatten (builtin.Loop.expand (count 5)))),
+    values (builtin.Loop.alignWith (x -> x) (x -> x + 50) (x y -> x * 100 + y) (count 4) (Loop.takeThrough (x -> x Universal.>= n) builtin.Loop.nats))
   ]
 
 > endlessRows 7
@@ -5515,10 +5519,10 @@ flattenedTwice : Nat -> [Text]
 flattenedTwice n =
   m x = Nat.mod (x * 5 + 2) 4
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  deep = builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.map m (count n))))
+  deep = builtin.Loop.expand (Loop.map m (builtin.Loop.expand (Loop.map m (count n))))
   f2 = builtin.Loop.flatten (builtin.Loop.flatten deep)
-  ff = builtin.Loop.map (x -> Nat.toFloat x Float./ 3.0) f2
-  deeper = builtin.Loop.expand (builtin.Loop.map m deep)
+  ff = Loop.map (x -> Nat.toFloat x Float./ 3.0) f2
+  deeper = builtin.Loop.expand (Loop.map m deep)
   f3 = builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten deeper))
   nats l = match try do toSlots l with
     Right xs -> List.foldLeft (t x -> t Text.++ " " Text.++ (match x with
@@ -5531,14 +5535,14 @@ flattenedTwice n =
   [ nats (builtin.Loop.index f2),
     nats (builtin.Loop.scan mixZ mixA f2),
     one Float.toText (builtin.Loop.foldLeft 0.0 (a b -> b) (builtin.Loop.scan -1.0e300 Float.max ff)),
-    nats (builtin.Loop.scanLeft 1 (a b -> a * 3 + b) f2),
+    nats (Loop.scanLeft 1 (a b -> a * 3 + b) f2),
     one Nat.toText (builtin.Loop.foldLeft 3 (a b -> a * 7 + b) f2),
     one Float.toText (builtin.Loop.reduce -1.0e300 Float.max ff),
     one Nat.toText (builtin.Loop.reduce 0 (+) f2),
-    nats (builtin.Loop.takeThrough (x -> x Universal.>= 2) f2),
+    nats (Loop.takeThrough (x -> x Universal.>= 2) f2),
     one Nat.toText (builtin.Loop.foldLeft 3 (a b -> a * 7 + b) f3),
     nats (builtin.Loop.index f3),
-    one Float.toText (builtin.Loop.reduce -0.0 (Float.+) (builtin.Loop.map (x -> Nat.toFloat x Float./ 3.0) f3)),
+    one Float.toText (builtin.Loop.reduce -0.0 (Float.+) (Loop.map (x -> Nat.toFloat x Float./ 3.0) f3)),
     nats (builtin.Loop.foldLeft 0 (a b -> a * 7 + b + 1) (builtin.Loop.flatten (builtin.Loop.flatten deeper)))
   ]
 
@@ -5634,11 +5638,11 @@ capturedAndTuples : Nat -> [Text]
 capturedAndTuples n =
   m x = Nat.mod (x * 5 + 2) 7
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  deep = builtin.Loop.expand (builtin.Loop.map m (count 5))
+  deep = builtin.Loop.expand (Loop.map m (count 5))
   flat = builtin.Loop.flatten deep
-  rows = builtin.Loop.expand (builtin.Loop.map m (count n))
+  rows = builtin.Loop.expand (Loop.map m (count n))
   f = builtin.Loop.flatten rows
-  pairs = builtin.Loop.map (x -> (x, Nat.toFloat x Float./ 3.0)) f
+  pairs = Loop.map (x -> (x, Nat.toFloat x Float./ 3.0)) f
   comb a b = match a with
     (i, s) -> match b with
       (k, t) -> (mixC i k, Float.max s t)
@@ -5656,12 +5660,12 @@ capturedAndTuples n =
     nats (builtin.Loop.flatMap (x -> builtin.Loop.zipWith (a b -> a * 10 + b) (builtin.Loop.capture flat) (builtin.Loop.spread x (builtin.Loop.capture flat))) (count 3)),
     nats (builtin.Loop.flatMap (x -> builtin.Loop.reduce 0 (+) (builtin.Loop.capture deep)) (count 3)),
     nats (builtin.Loop.scan mixZ mixA (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.capture flat) (count 3)))),
-    nats (builtin.Loop.flatMap (x -> builtin.Loop.flatMap (y -> builtin.Loop.expand y) (builtin.Loop.map (v -> Nat.mod v 3) x)) (count n)),
-    nats (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 3)),
+    nats (builtin.Loop.flatMap (x -> builtin.Loop.flatMap (y -> builtin.Loop.expand y) (Loop.map (v -> Nat.mod v 3) x)) (count n)),
+    nats (builtin.Loop.flatMap (x -> Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 3)),
     one pair (builtin.Loop.reduce (0, -1.0e300) comb pairs),
-    one pair (builtin.Loop.reduce (0, -1.0e300) comb (builtin.Loop.filter (p -> match p with (i, s) -> i Universal.>= 2) pairs)),
-    one pair (builtin.Loop.reduce (0, -1.0e300) comb (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.map (x -> (x, 1.5)) (builtin.Loop.expand (builtin.Loop.map m rows)))))),
-    one (b -> if b then "true" else "false") (builtin.Loop.reduce false (a b -> a || b) (builtin.Loop.map (x -> x Universal.>= 5) f))
+    one pair (builtin.Loop.reduce (0, -1.0e300) comb (Loop.filter (p -> match p with (i, s) -> i Universal.>= 2) pairs)),
+    one pair (builtin.Loop.reduce (0, -1.0e300) comb (builtin.Loop.flatten (builtin.Loop.flatten (Loop.map (x -> (x, 1.5)) (builtin.Loop.expand (Loop.map m rows)))))),
+    one (b -> if b then "true" else "false") (builtin.Loop.reduce false (a b -> a || b) (Loop.map (x -> x Universal.>= 5) f))
   ]
 
 > capturedAndTuples 9
@@ -5750,13 +5754,13 @@ sidesOfAnyShape n k =
   m x = Nat.mod (x * 5 + 2) 4
   w x = Nat.mod (x * 3 + 1) 5
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  rows = builtin.Loop.expand (builtin.Loop.map m (count n))
-  deep = builtin.Loop.expand (builtin.Loop.map m rows)
+  rows = builtin.Loop.expand (Loop.map m (count n))
+  deep = builtin.Loop.expand (Loop.map m rows)
   f2 = builtin.Loop.flatten (builtin.Loop.flatten deep)
   a = builtin.Loop.flatten rows
-  b = builtin.Loop.flatten (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.map w (count k))))
+  b = builtin.Loop.flatten (Loop.map (x -> x * 10) (builtin.Loop.expand (Loop.map w (count k))))
   pair x y = x * 100 + y
-  gappy = builtin.Loop.filter (x -> Boolean.not (Nat.eq (Nat.mod (x * 7 + k) 3) 0)) (count n)
+  gappy = Loop.filter (x -> Boolean.not (Nat.eq (Nat.mod (x * 7 + k) 3) 0)) (count n)
   nats l = match try do toSlots l with
     Right xs -> List.foldLeft (t x -> t Text.++ " " Text.++ (match x with
       Some v -> Nat.toText v
@@ -5772,13 +5776,13 @@ sidesOfAnyShape n k =
     nats (builtin.Loop.alignWith (x -> x) (x -> x + 1000) (+) (builtin.Loop.zipWith pair a b) f2),
     nats (builtin.Loop.zipExactWith (+) (builtin.Loop.zipWith pair a b) (builtin.Loop.alignWith (x -> x) (x -> x) (+) b a)),
     nats (builtin.Loop.scan mixZ mixA (builtin.Loop.zipWith pair f2 b)),
-    one (builtin.Loop.reduce 0 mixC (builtin.Loop.zipWith pair (builtin.Loop.scanLeft 1 (x y -> x * 3 + y) f2) (builtin.Loop.takeThrough (x -> x Universal.>= 30) b))),
-    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.scanLeft 0 (+) deep))) b),
-    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.scanLeft 0 (+) rows) deep))) b),
-    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.takeThrough (x -> x Universal.>= 2) rows) deep))) b),
+    one (builtin.Loop.reduce 0 mixC (builtin.Loop.zipWith pair (Loop.scanLeft 1 (x y -> x * 3 + y) f2) (Loop.takeThrough (x -> x Universal.>= 30) b))),
+    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (Loop.scanLeft 0 (+) deep))) b),
+    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (Loop.scanLeft 0 (+) rows) deep))) b),
+    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (Loop.takeThrough (x -> x Universal.>= 2) rows) deep))) b),
     -- two sides flattened from one loop's rows: each is at a row of its own
-    nats (builtin.Loop.zipWith pair a (builtin.Loop.flatten (builtin.Loop.map (j -> j + 50) (builtin.Loop.expand (builtin.Loop.map w (count n)))))),
-    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.map m gappy))) (builtin.Loop.flatten (builtin.Loop.map (j -> j + 50) (builtin.Loop.expand (builtin.Loop.map w gappy)))))
+    nats (builtin.Loop.zipWith pair a (builtin.Loop.flatten (Loop.map (j -> j + 50) (builtin.Loop.expand (Loop.map w (count n)))))),
+    nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.expand (Loop.map m gappy))) (builtin.Loop.flatten (Loop.map (j -> j + 50) (builtin.Loop.expand (Loop.map w gappy)))))
   ]
 
 > sidesOfAnyShape 9 6
@@ -5884,51 +5888,51 @@ scansAlongRows n k =
   m x = Nat.mod (x * 5 + 2) 4
   w x = Nat.mod (x * 3 + 1) 5
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  rows = builtin.Loop.expand (builtin.Loop.map m (count n))
-  deep = builtin.Loop.expand (builtin.Loop.map m rows)
-  b = builtin.Loop.flatten (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.map w (count k))))
+  rows = builtin.Loop.expand (Loop.map m (count n))
+  deep = builtin.Loop.expand (Loop.map m rows)
+  b = builtin.Loop.flatten (Loop.map (x -> x * 10) (builtin.Loop.expand (Loop.map w (count k))))
   ord a c = a * 1000003 + c
   pair x y = x * 7 + y
-  cutBy = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.map (e -> Nat.mod e 1000) (builtin.Loop.takeThrough (e -> Nat.mod e 1000 Universal.>= m (e Nat./ 1000)) (builtin.Loop.zipWith (j v -> j + v * 1000) builtin.Loop.nats (builtin.Loop.spread x builtin.Loop.nats)))) (count n))
-  cutSized = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 1) (builtin.Loop.expand (builtin.Loop.map m x))) (count n))
+  cutBy = builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.map (e -> Nat.mod e 1000) (Loop.takeThrough (e -> Nat.mod e 1000 Universal.>= m (e Nat./ 1000)) (builtin.Loop.zipWith (j v -> j + v * 1000) builtin.Loop.nats (builtin.Loop.spread x builtin.Loop.nats)))) (count n))
+  cutSized = builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.takeThrough (j -> j Universal.>= 1) (builtin.Loop.expand (Loop.map m x))) (count n))
   hundreds x y = x * 100 + y
-  aligned p q = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (builtin.Loop.takeThrough (j -> j Universal.>= p) builtin.Loop.nats) (builtin.Loop.takeThrough (j -> j Universal.>= q) builtin.Loop.nats)) (count n))
-  cutTwice = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (builtin.Loop.expand (builtin.Loop.map m x)))) (count n))
-  cutThrice = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.flatten (builtin.Loop.flatMap (z -> builtin.Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (count 3))) (count 2))) (count n))
-  cutRows = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count n))
+  aligned p q = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (Loop.takeThrough (j -> j Universal.>= p) builtin.Loop.nats) (Loop.takeThrough (j -> j Universal.>= q) builtin.Loop.nats)) (count n))
+  cutTwice = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (builtin.Loop.expand (Loop.map m x)))) (count n))
+  cutThrice = builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.flatten (builtin.Loop.flatMap (z -> Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (count 3))) (count 2))) (count n))
+  cutRows = builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count n))
   nats l = match try do toSlots l with
     Right xs -> List.foldLeft (t x -> t Text.++ " " Text.++ (match x with
       Some v -> Nat.toText v
       None -> "_")) "" xs
     _ -> "raised"
-  [ nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.scan mixZ mixA (builtin.Loop.map m (count n))) rows)) b),
+  [ nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.scan mixZ mixA (Loop.map m (count n))) rows)) b),
     nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.scan mixZ mixA rows) deep))) b),
     nats (builtin.Loop.zipWith pair (builtin.Loop.flatten (builtin.Loop.scan mixZ mixA rows)) b),
     nats (builtin.Loop.zipWith pair (builtin.Loop.zipWith (+) (builtin.Loop.scan mixZ mixA (count n)) (count 11)) b),
     nats (builtin.Loop.index cutRows),
-    nats (builtin.Loop.zipWith (x y -> x * 100 + y) cutRows (builtin.Loop.takeThrough (j -> j Universal.>= 7) builtin.Loop.nats)),
+    nats (builtin.Loop.zipWith (x y -> x * 100 + y) cutRows (Loop.takeThrough (j -> j Universal.>= 7) builtin.Loop.nats)),
     nats (builtin.Loop.zipWith hundreds cutRows b),
     nats (builtin.Loop.zipWith hundreds cutSized b),
     nats (builtin.Loop.zipWith hundreds cutRows cutBy),
     nats (builtin.Loop.alignWith (x -> x) (x -> x + 7) hundreds cutRows b),
-    nats (builtin.Loop.scanLeft 1 (a c -> a * 3 + c) (builtin.Loop.zipWith hundreds cutBy b)),
-    nats (builtin.Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.zipWith hundreds cutBy b))),
+    nats (Loop.scanLeft 1 (a c -> a * 3 + c) (builtin.Loop.zipWith hundreds cutBy b)),
+    nats (Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.zipWith hundreds cutBy b))),
     nats (builtin.Loop.index (builtin.Loop.zipWith hundreds cutBy cutSized)),
     nats (builtin.Loop.zipWith hundreds b cutBy),
     -- a row that ends where the last of two cut loops does
-    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (builtin.Loop.takeThrough (j -> j Universal.>= 4) builtin.Loop.nats)) (count n))) b),
+    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (Loop.takeThrough (j -> j Universal.>= 4) builtin.Loop.nats)) (count n))) b),
     nats (builtin.Loop.zipWith hundreds (aligned 4 2) b),
     nats (builtin.Loop.zipWith hundreds (aligned 3 3) b),
     nats (builtin.Loop.index (builtin.Loop.zipWith hundreds (aligned 0 1) b)),
     -- one that ends where the first of two does, and one cut twice
-    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.zipWith hundreds (builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (builtin.Loop.takeThrough (j -> j Universal.>= 4) builtin.Loop.nats)) (count n))) b),
-    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (j -> j Universal.>= 3) (builtin.Loop.takeThrough (j -> j Universal.>= 5) builtin.Loop.nats)) (count n))) b),
+    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.zipWith hundreds (Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (Loop.takeThrough (j -> j Universal.>= 4) builtin.Loop.nats)) (count n))) b),
+    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.takeThrough (j -> j Universal.>= 3) (Loop.takeThrough (j -> j Universal.>= 5) builtin.Loop.nats)) (count n))) b),
     -- a takeThrough of the two aligned: it ends the row before the last of them does
-    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.takeThrough (v -> v Universal.>= 303) (builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (builtin.Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (builtin.Loop.takeThrough (j -> j Universal.>= 6) builtin.Loop.nats))) (count n))) b),
+    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> Loop.takeThrough (v -> v Universal.>= 303) (builtin.Loop.alignWith (v -> v) (v -> v + 50) hundreds (Loop.takeThrough (j -> j Universal.>= 1) builtin.Loop.nats) (Loop.takeThrough (j -> j Universal.>= 6) builtin.Loop.nats))) (count n))) b),
     -- rows of rows that end at a cut
-    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 2))) (count n))) b),
+    nats (builtin.Loop.zipWith hundreds (builtin.Loop.flatten (builtin.Loop.flatMap (x -> builtin.Loop.flatten (builtin.Loop.flatMap (y -> Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 2))) (count n))) b),
     -- seven levels joined: a running value carried over six loops
-    Nat.toText (List.size (Optional.getOrElse [] (match try do toSlots (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.expand (builtin.Loop.map m rows)))))))))))))))) with
+    Nat.toText (List.size (Optional.getOrElse [] (match try do toSlots (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.expand (Loop.map m (builtin.Loop.expand (Loop.map m (builtin.Loop.expand (Loop.map m (builtin.Loop.expand (Loop.map m (builtin.Loop.expand (Loop.map m rows)))))))))))))))) with
       Right xs -> Some xs
       _ -> None))),
     -- rows of rows with no last slot: each slot's number is carried through every level
@@ -5943,10 +5947,10 @@ scansAlongRows n k =
     -- a scan's order doesn't depend on how many slots follow: of rows that end at a cut, and
     -- of a loop that does, it is the scan of the slots that ran
     nats (builtin.Loop.scan mixZ mixA cutRows),
-    nats (builtin.Loop.scan mixZ mixA (builtin.Loop.takeThrough (j -> j Universal.>= n + 3) builtin.Loop.nats)),
+    nats (builtin.Loop.scan mixZ mixA (Loop.takeThrough (j -> j Universal.>= n + 3) builtin.Loop.nats)),
     nats (builtin.Loop.scan mixZ mixA (count (n + 4))),
-    nats (builtin.Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.scan mixZ mixA (builtin.Loop.takeThrough (j -> j Universal.>= n + 3) builtin.Loop.nats)))),
-    nats (builtin.Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.scan mixZ mixA (count (n + 4)))))
+    nats (Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.scan mixZ mixA (Loop.takeThrough (j -> j Universal.>= n + 3) builtin.Loop.nats)))),
+    nats (Loop.map (x -> x) (builtin.Loop.reduce 0 (a c -> a * 31 + c) (builtin.Loop.scan mixZ mixA (count (n + 4)))))
   ]
 
 > scansAlongRows 9 6
@@ -6134,15 +6138,15 @@ rowsOfCombined n k =
   m x = Nat.mod (x * 5 + 2) 4
   w x = Nat.mod (x * 3 + 1) 5
   count j = builtin.Loop.expand (builtin.Loop.scalar j)
-  rows = builtin.Loop.expand (builtin.Loop.map m (count n))
-  deep = builtin.Loop.expand (builtin.Loop.map m rows)
+  rows = builtin.Loop.expand (Loop.map m (count n))
+  deep = builtin.Loop.expand (Loop.map m rows)
   a = builtin.Loop.flatten rows
-  b = builtin.Loop.flatten (builtin.Loop.map (x -> x * 10) (builtin.Loop.expand (builtin.Loop.map w (count k))))
+  b = builtin.Loop.flatten (Loop.map (x -> x * 10) (builtin.Loop.expand (Loop.map w (count k))))
   pair x y = x * 100 + y
   ord p q = p * 1000003 + q
-  x = builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.zipWith pair a b)))
-  beside = builtin.Loop.flatten (builtin.Loop.expand (builtin.Loop.map m (builtin.Loop.zipWith pair a (count 20))))
-  cut = builtin.Loop.flatten (builtin.Loop.flatMap (r -> builtin.Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 5))
+  x = builtin.Loop.flatten (builtin.Loop.expand (Loop.map m (builtin.Loop.zipWith pair a b)))
+  beside = builtin.Loop.flatten (builtin.Loop.expand (Loop.map m (builtin.Loop.zipWith pair a (count 20))))
+  cut = builtin.Loop.flatten (builtin.Loop.flatMap (r -> Loop.takeThrough (j -> j Universal.>= 2) builtin.Loop.nats) (count 5))
   nats l = match try do toSlots l with
     Right xs -> List.foldLeft (t v -> t Text.++ " " Text.++ (match v with
       Some u -> Nat.toText u
@@ -6159,13 +6163,13 @@ rowsOfCombined n k =
     nats (builtin.Loop.zipWith pair x cut),
     nats (builtin.Loop.zipWith pair x (builtin.Loop.flatten (builtin.Loop.flatten deep))),
     -- what is carried along the other loop's rows goes on from slot to slot
-    nats (builtin.Loop.zipWith pair x (builtin.Loop.flatten (builtin.Loop.scan mixZ mixA (builtin.Loop.expand (builtin.Loop.map w (count 9)))))),
+    nats (builtin.Loop.zipWith pair x (builtin.Loop.flatten (builtin.Loop.scan mixZ mixA (builtin.Loop.expand (Loop.map w (count 9)))))),
     nats (builtin.Loop.zipWith pair x (builtin.Loop.flatten (builtin.Loop.flatten (builtin.Loop.broadcast (builtin.Loop.scan mixZ mixA rows) deep)))),
     -- and so does what is carried along the combined loop
     nats (builtin.Loop.index (builtin.Loop.zipWith pair x b)),
     nats (builtin.Loop.scan mixZ mixA (builtin.Loop.zipWith pair x b)),
-    nats (builtin.Loop.scanLeft 1 (p q -> p * 3 + q) (builtin.Loop.zipWith pair x b)),
-    nats (builtin.Loop.takeThrough (v -> v Universal.>= 230) (builtin.Loop.zipWith pair x b)),
+    nats (Loop.scanLeft 1 (p q -> p * 3 + q) (builtin.Loop.zipWith pair x b)),
+    nats (Loop.takeThrough (v -> v Universal.>= 230) (builtin.Loop.zipWith pair x b)),
     one (builtin.Loop.reduce 0 (p q -> p * 31 + q) (builtin.Loop.zipWith pair x b)),
     one (builtin.Loop.reduce 0 (Nat.+) (builtin.Loop.zipWith pair x b)),
     -- combined again, and a third loop
@@ -6318,7 +6322,7 @@ bList xs =
   Both (builtin.Loop.read (natsI xs) (builtin.Loop.expand (builtin.Loop.scalar n))) (ref.Loop.read (ImmutableArray.fromList xs) (ref.Loop.expand (ref.Loop.scalar n)))
 
 bNatsCut : Nat -> Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
-bNatsCut k = Both (builtin.Loop.takeThrough (x -> x Universal.>= k) builtin.Loop.nats) (ref.Loop.takeThrough (x -> x Universal.>= k) ref.Loop.nats)
+bNatsCut k = Both (Loop.takeThrough (x -> x Universal.>= k) builtin.Loop.nats) (ref.Loop.takeThrough (x -> x Universal.>= k) ref.Loop.nats)
 
 bNats : Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One)
 bNats = Both builtin.Loop.nats ref.Loop.nats
@@ -6328,7 +6332,7 @@ bRowsUpTo : Both (builtin.Loop.Nest builtin.Loop.One) (ref.Nest ref.One) -> Both
 bRowsUpTo = cases
   Both l r ->
     Both
-      (builtin.Loop.flatMap (v -> builtin.Loop.map at2 (builtin.Loop.takeThrough (p -> at2 p Universal.>= at1 p) (builtin.Loop.zipWith (a b -> (a, b)) (builtin.Loop.spread v builtin.Loop.nats) builtin.Loop.nats))) l)
+      (builtin.Loop.flatMap (v -> Loop.map at2 (Loop.takeThrough (p -> at2 p Universal.>= at1 p) (builtin.Loop.zipWith (a b -> (a, b)) (builtin.Loop.spread v builtin.Loop.nats) builtin.Loop.nats))) l)
       (ref.Loop.flatMap (v -> ref.Loop.map at2 (ref.Loop.takeThrough (p -> at2 p Universal.>= at1 p) (ref.Loop.zipWith (a b -> (a, b)) (ref.Loop.spread v ref.Loop.nats) ref.Loop.nats))) r)
 
 > [ sameSlots (bAppend (bNatsCut 2) (bList [10, 11])),

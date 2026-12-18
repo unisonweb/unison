@@ -68,6 +68,10 @@ scratch/main> alias.type Loop.One One
 
 scratch/main> alias.type Loop.Var Var
 
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
+
 scratch/main> fork /reference: reference
 ```
 

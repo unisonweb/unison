@@ -637,7 +637,7 @@ data ForeignFunc
   | Loop_readBoxed
   | Loop_fold
   | Loop_append
-  | Loop_transduceOptions
+  | Loop_transduce
   | Loop_unflatten
   deriving (Show, Eq, Ord, Enum, Bounded)
 
@@ -1271,5 +1271,5 @@ foreignFuncBuiltinName = \case
   Loop_readBoxed -> "Loop.readBoxed"
   Loop_fold -> "Loop.fold"
   Loop_append -> "Loop.append"
-  Loop_transduceOptions -> "Loop.transduceOptions"
+  Loop_transduce -> "Loop.transduce"
   Loop_unflatten -> "Loop.unflatten"

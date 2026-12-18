@@ -53,6 +53,15 @@ module Unison.Runtime.TypeTags
     jsonTextTag,
     jsonArrTag,
     jsonParseErrorTag,
+    loopStepTypeNumber,
+    loopStepLastId,
+    loopStepEmitId,
+    loopStepSkipId,
+    loopStepStopId,
+    loopStepEmitTag,
+    loopStepSkipTag,
+    loopStepLastTag,
+    loopStepStopTag,
   )
 where
 
@@ -365,3 +374,25 @@ mkTags msg r cs
     tt <- toEnum $ fromIntegral n =
       packTags tt . toEnum . fromIntegral <$> cs
   | otherwise = internalBug [] $ "missing tag: " ++ msg
+
+-- | The number of the type of what @Loop.transduce@'s function gives, and
+-- its constructor that has a value and no state (laid out by slot:
+-- "Unison.Runtime.PrimitiveArray.Lambda".fieldSlots).
+loopStepTypeNumber :: Word64
+loopStepTypeNumber = builtinTypeNumber Ty.loopStepRef
+
+loopStepLastId, loopStepEmitId, loopStepSkipId, loopStepStopId :: Word64
+loopStepLastId = fromIntegral Ty.loopStepLastId
+loopStepEmitId = fromIntegral Ty.loopStepEmitId
+loopStepSkipId = fromIntegral Ty.loopStepSkipId
+loopStepStopId = fromIntegral Ty.loopStepStopId
+
+loopStepEmitTag, loopStepSkipTag, loopStepLastTag, loopStepStopTag :: PackedTag
+(loopStepEmitTag, loopStepSkipTag, loopStepLastTag, loopStepStopTag)
+  | [e, s, l, t] <-
+      mkTags
+        "Loop.Step tags"
+        Ty.loopStepRef
+        [Ty.loopStepEmitId, Ty.loopStepSkipId, Ty.loopStepLastId, Ty.loopStepStopId] =
+      (e, s, l, t)
+  | otherwise = internalBug [] "missing Loop.Step tags"

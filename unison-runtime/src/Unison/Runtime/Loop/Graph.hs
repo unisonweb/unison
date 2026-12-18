@@ -68,9 +68,9 @@ data Op v
   | Scan v v (Node v)
   | ScanLeft v v (Node v)
   | -- | each segment run left to right from a state over its present
-    -- slots: the function gives the next state and the slot's value, each
-    -- @Optional@ (no state: the segment ends; a state and no value: a gap;
-    -- no state and a value: the segment ends after this slot). One output
+    -- slots: the function gives a @Loop.Step@ (@Emit@: a value and the next
+    -- state; @Skip@: a gap and the next state; @Last@: a value, and the
+    -- segment ends after it; @Stop@: the segment ends before it). One output
     -- slot for each input slot.
     Transduce v v (Node v)
   | -- | rows of the first's lengths, taken in order from the second's
@@ -248,7 +248,7 @@ opName = \case
   TakeThrough _ _ -> "Loop.takeThrough"
   Scan {} -> "Loop.scan"
   ScanLeft {} -> "Loop.scanLeft"
-  Transduce {} -> "Loop.transduceOptions"
+  Transduce {} -> "Loop.transduce"
   Unflatten {} -> "Loop.unflatten"
   Broadcast _ _ -> "Loop.broadcast"
   Spread _ _ -> "Loop.spread"

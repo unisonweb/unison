@@ -939,24 +939,14 @@ builtinsSrc =
       iarrayt a --> loopt p d nat --> loopt p d a,
     B "Loop.searchSorted" . forall3 "p" "d" "a" $ \p d a ->
       iprimarrayt a --> loopt p d a --> loopt p d nat,
-    B "Loop.map" . forall4 "p" "d" "a" "b" $ \p d a b ->
-      (a --> b) --> loopt p d a --> loopt p d b,
     B "Loop.zipWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
       (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.alignWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
       (a --> c) --> (b --> c) --> (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.zipExactWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
       (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
-    B "Loop.somes" . forall3 "p" "d" "a" $ \p d a ->
-      loopt p d (optionalt a) --> loopt p d a,
-    B "Loop.filter" . forall3 "p" "d" "a" $ \p d a ->
-      (a --> boolean) --> loopt p d a --> loopt p d a,
-    B "Loop.takeThrough" . forall3 "p" "d" "a" $ \p d a ->
-      (a --> boolean) --> loopt p d a --> loopt p d a,
     B "Loop.scan" . forall3 "p" "d" "a" $ \p d a ->
       a --> (a --> a --> a) --> loopt p d a --> loopt p d a,
-    B "Loop.scanLeft" . forall4 "p" "d" "a" "b" $ \p d a b ->
-      b --> (b --> a --> b) --> loopt p d a --> loopt p d b,
     B "Loop.broadcast" . forall4 "p" "d" "a" "b" $ \p d a b ->
       loopt p d a --> loopt p (nestt d) b --> loopt p (nestt d) a,
     B "Loop.spread" . forall4 "p" "d" "a" "b" $ \p d a b ->
@@ -979,8 +969,8 @@ builtinsSrc =
       loopt p (nestt d) a --> loopt p d unit,
     B "Loop.append" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
-    B "Loop.transduceOptions" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
-      s --> (s --> a --> tuple [optionalt s, optionalt b]) --> loopt p d a --> loopt p d b,
+    B "Loop.transduce" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
+      s --> (s --> a --> loopStept s b) --> loopt p d a --> loopt p d b,
     B "Loop.unflatten" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) nat --> loopt p (nestt d) a --> loopt p (nestt (nestt d)) a,
     B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
@@ -1608,6 +1598,9 @@ list arg = Type.list () `app` arg
 
 optionalt :: Type -> Type
 optionalt arg = DD.optionalType () `app` arg
+
+loopStept :: Type -> Type -> Type
+loopStept s b = Type.ref () DD.loopStepRef `app` s `app` b
 
 tuple :: [Type] -> Type
 tuple [t] = t

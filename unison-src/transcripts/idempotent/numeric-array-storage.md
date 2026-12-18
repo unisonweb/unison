@@ -10,6 +10,10 @@ This transcript uses only builtins, so it runs in an empty codebase.
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison :hide

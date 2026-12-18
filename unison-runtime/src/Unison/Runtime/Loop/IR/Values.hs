@@ -57,6 +57,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     resultShape,
     shapeWidth,
     sumLayout,
+    fieldSlots,
     unifyV,
   )
 import Unison.Runtime.Stack
@@ -151,12 +152,12 @@ boxV v ws = case (v, ws) of
     (b, ws'') <- boxV (VTuple cs) ws'
     Just (BoxedVal (Data2 TT.pairTag a b), ws'')
   (VSum r cs, tag : rest) -> do
-    let lay = sumLayout' cs
+    let lay = sumLayout r cs
         widths = map (shapeWidth . eraseV) lay
         (here, after) = splitAt (sum widths) rest
         starts = scanl (+) 0 widths
     fs <- lookup tag cs
-    vals <- sequence [fst <$> boxV f (drop st here) | (f, st) <- zip fs starts]
+    vals <- sequence [fst <$> boxV f (drop (starts !! sl) here) | (f, sl) <- zip fs (fieldSlots r tag (length fs))]
     let t = TT.packTags (toEnum (fromIntegral r)) (toEnum (fromIntegral tag))
     c <- case vals of
       [] -> Just (Enum t)
@@ -173,7 +174,6 @@ boxV v ws = case (v, ws) of
     wordVal t w = case t of
       WBool -> BoolVal (w /= 0)
       _ -> maybe (BoxedVal unitClosure) (Val (fromIntegral w)) (tyTag t)
-    sumLayout' = sumLayout
 
 -- | Whether every value of a shape can be built from its words.
 boxable :: VShape -> Bool
@@ -264,11 +264,12 @@ wordsIn sh v = case sh of
   VTuple (c : cs) -> case v of
     BoxedVal (Data2 _ a rest) -> (++) <$> wordsIn c a <*> wordsIn (VTuple cs) rest
     _ -> Nothing
-  VSum _ cs -> case v of
+  VSum r cs -> case v of
     Val u (UnboxedTypeTag (WitnessTag 0)) -> wordsIn sh (BoxedVal (Enum (TT.PackedTag (fromIntegral u))))
     BoxedVal c | Just (t, fs) <- dataOf c -> do
-      let lay = sumLayout cs
-      parts <- sequence [if j < length fs then wordsIn l (fs !! j) else Just (replicate (shapeWidth (eraseV l)) 0) | (j, l) <- zip [0 ..] lay]
+      let lay = sumLayout r cs
+          at = zip (fieldSlots r (TT.maskTags t) (length fs)) fs
+      parts <- sequence [maybe (Just (replicate (shapeWidth (eraseV l)) 0)) (wordsIn l) (lookup k at) | (k, l) <- zip [0 ..] lay]
       Just (TT.maskTags t : concat parts)
     _ -> Nothing
 
@@ -375,7 +376,7 @@ writer sh col at = case sh of
           BoxedVal (Data2 t a r) | t == TT.pairTag -> first a i `andThen` rest r i
           _ -> pure False
   VSum r cs ->
-    let lay = sumLayout cs
+    let lay = sumLayout r cs
         starts = scanl (+) (at + 1) (map (shapeWidth . eraseV) lay)
         -- (each constructor's fields: written as the layout's positions
         -- have them, whatever their words' types, as 'wordsIn' does, and
@@ -383,7 +384,7 @@ writer sh col at = case sh of
         field l st own =
           let wr = writer (untypedWords l) col st
            in \x i -> if conforms own x then wr x i else pure False
-        byCon = [(ct, fieldsWriter [field l st own | (l, st, own) <- zip3 lay starts fs]) | (ct, fs) <- cs]
+        byCon = [(ct, fieldsWriter [field (lay !! sl) (starts !! sl) own | (own, sl) <- zip fs (fieldSlots r ct (length fs))]) | (ct, fs) <- cs]
         go v i = case v of
           Val u (UnboxedTypeTag (WitnessTag 0)) -> go (BoxedVal (Enum (TT.PackedTag (fromIntegral u)))) i
           BoxedVal c

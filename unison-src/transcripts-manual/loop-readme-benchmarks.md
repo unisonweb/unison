@@ -21,6 +21,10 @@ background, and the row is to time the compiled loop. Record a run in
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison :hide

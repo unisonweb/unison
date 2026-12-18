@@ -192,20 +192,21 @@ def gen(ctx, d, t, fuel):
             if t == "N":
                 z, f = rnd.choice([
                     # a running sum, out before it, Last once it passes k
-                    ("0", f"(s x -> if s + x Universal.> {k} then (None, Some (s + x)) else (Some (s + x), Some s))"),
+                    ("0", f"(s x -> if s + x Universal.> {k} then Loop.Step.Last (s + x) else Loop.Step.Emit (s + x) s)"),
                     # a gap at an even slot
-                    ("0", "(s x -> if Nat.mod x 2 Universal.== 0 then (Some (s + 1), None) else (Some (s + 1), Some (x + s)))"),
+                    ("0", "(s x -> if Nat.mod x 2 Universal.== 0 then Loop.Step.Skip (s + 1) else Loop.Step.Emit (s + 1) (x + s))"),
                     # Stop at a slot of k or more
-                    ("1", f"(s x -> if x Universal.>= {k} then (None, None) else (Some (s * 3 + x), Some (s + x)))"),
+                    ("1", f"(s x -> if x Universal.>= {k} then Loop.Step.Stop else Loop.Step.Emit (s * 3 + x) (s + x))"),
                     # no state: a map and a filter
-                    ("()", "(_ x -> if Nat.mod x 3 Universal.== 1 then (Some (), None) else (Some (), Some (x * 2)))"),
-                    # a pair of state
-                    ("(0, 1)", "(cases (a, b), x -> (Some (b, a + x), Some (a * 5 + b)))")])
+                    ("()", "(_ x -> if Nat.mod x 3 Universal.== 1 then Loop.Step.Skip () else Loop.Step.Emit () (x * 2))"),
+                    # a pair of state, and an Optional one, each a different width from the value
+                    ("(0, 1)", "(cases (a, b), x -> Loop.Step.Emit (b, a + x) (a * 5 + b))"),
+                    ("None", "prevStep")])
             else:
                 z, f = rnd.choice([
-                    ("0.0", "(s x -> (Some (s Float.+ x), Some s))"),
-                    ("0.0", f"(s x -> if Float.gt s {k}.0 then (None, Some x) else (Some (s Float.+ 1.0), Some (x Float.* s)))")])
-            return f"Loop.transduceOptions {z} {f} ({gen(ctx, d, t, fuel)})"
+                    ("0.0", "(s x -> Loop.Step.Emit (s Float.+ x) s)"),
+                    ("0.0", f"(s x -> if Float.gt s {k}.0 then Loop.Step.Last x else Loop.Step.Emit (s Float.+ 1.0) (x Float.* s))")])
+            return f"Loop.transduce {z} {f} ({gen(ctx, d, t, fuel)})"
 
         add(2, transduce)
         if t == "N":
@@ -257,10 +258,21 @@ def gen(ctx, d, t, fuel):
 
 PRELUDE = r"""``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison
 use Nat + *
+
+-- a transduce's step whose state (an Optional) is a different width from its value: the
+-- slot before, ending after the first that is greater than the one after it
+prevStep : Optional Nat -> Nat -> Loop.Step (Optional Nat) Nat
+prevStep = cases
+  None, x -> Loop.Step.Skip (Some x)
+  Some p, x -> if p Universal.> x then Loop.Step.Last p else Loop.Step.Emit (Some x) p
 
 range : Nat -> Nat -> Loop p (Loop.Nest Loop.One) Nat
 range start stop = Loop.map (i -> i + start) (Loop.expand (Loop.scalar (Nat.drop stop start)))

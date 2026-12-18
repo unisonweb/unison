@@ -1,0 +1,34 @@
+-- The Loop operations that Loop.transduce defines, as base will define them. They were
+-- builtins; the runtime compiles each as fast as it did (a transduce that keeps no state is
+-- a function of each slot alone, one that never ends is never cut). Transcripts that use
+-- them load this file after the builtins:
+--
+--   load unison-runtime/src/Unison/Runtime/Loop/library.u
+--   update
+
+-- f of each slot's value; a gap stays a gap.
+Loop.map : (a -> b) -> Loop p d a -> Loop p d b
+Loop.map f = Loop.transduce () (_ x -> Loop.Step.Emit () (f x))
+
+-- The slots that pass, the others gaps: the loop stays in its space.
+Loop.filter : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.filter keep = Loop.transduce () (_ x -> if keep x then Loop.Step.Emit () x else Loop.Step.Skip ())
+
+-- A slot holding Some x holds x; one holding None is a gap.
+Loop.somes : Loop p d (Optional a) -> Loop p d a
+Loop.somes =
+  step = cases
+    _, Some x -> Loop.Step.Emit () x
+    _, None -> Loop.Step.Skip ()
+  Loop.transduce () step
+
+-- Each segment up to its first slot that passes, and that slot: the segment ends there.
+Loop.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.takeThrough p = Loop.transduce () (_ x -> if p x then Loop.Step.Last x else Loop.Step.Emit () x)
+
+-- Each segment's running fold, left to right from z, one result per slot; a gap gives a gap
+-- and passes the accumulator on.
+Loop.scanLeft : b -> (b -> a -> b) -> Loop p d a -> Loop p d b
+Loop.scanLeft z f =
+  both s = Loop.Step.Emit s s
+  Loop.transduce z (s x -> both (f s x))

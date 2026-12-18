@@ -45,7 +45,6 @@ import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
-import Unison.Runtime.Builtin.Decls qualified as Ty
 import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.PrimitiveArray (Kind (..))
 import Unison.Runtime.PrimitiveArray qualified as P
@@ -58,7 +57,6 @@ import Unison.Runtime.PrimitiveArray.Lambda
     joinV,
     lamArgument,
     lamConstPart,
-    lamConstant,
     lamNatAdd,
     lamNatDrop,
     lamPassthrough,
@@ -70,6 +68,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     planBits,
     shapeWidth,
     sumLayout,
+    fieldSlots,
   )
 import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT
@@ -119,14 +118,16 @@ relayout from to as = case (from, to) of
   (VTuple fs, VTuple ts)
     | length fs == length ts ->
         concat <$> sequence [relayout f t (take (width f) (drop o as)) | (f, t, o) <- zip3 fs ts (scanl (+) 0 (map width fs))]
-  (VSum r [(_, fs)], VSum r' cs)
+  (VSum r [(c, fs)], VSum r' cs)
     | r == r',
       tag : fields <- as ->
-        let lay = sumLayout cs
+        let lay = sumLayout r cs
             offs = scanl (+) 0 (map width fs)
-            place j l
-              | j < length fs = relayout (fs !! j) l (take (width (fs !! j)) (drop (offs !! j) fields))
-              | otherwise = Just (replicate (width l) (Lit 0))
+            -- (the constructor's field at each slot of the layout, if any)
+            at = zip (fieldSlots r c (length fs)) [0 ..]
+            place k l = case lookup k at of
+              Just j -> relayout (fs !! j) l (take (width (fs !! j)) (drop (offs !! j) fields))
+              Nothing -> Just (replicate (width l) (Lit 0))
          in (tag :) . concat <$> sequence (zipWith place [0 ..] lay)
   _ -> Nothing
   where
@@ -1504,55 +1505,100 @@ loopOf env nd = case eScalar env nd of
       pure (d, \b -> top b >>= under d once b)
     -- a function of a node's deepest producers
     -- A transduce: a running value, left to right over the present slots,
-    -- that is the step's result, (Optional s, Optional b), its function
-    -- applied to the result's state; the segment cut where the result has
-    -- no state; the output the result's value. (No state and no value, a
-    -- Stop, ends the segment before its slot, which a cut can't: a check
-    -- abandons the run where one happens, for the generic path.)
+    -- that is the step's result (a Loop.Step: its tag, its state's slot,
+    -- its value's slot), its function applied to the result's state; the
+    -- segment cut where the result has no state (Last, Stop); the output the
+    -- result's value (Emit, Last). (A Stop ends the segment before its slot,
+    -- which a cut can't: a check abandons the run where one happens, for the
+    -- generic path.)
     transduceP z f p = do
       xv <- probe env p >>= valOf
+      (z0, sv, bv, rsh, lamsW, tags, ni) <- stepPlan z f xv
+      let emitC = TT.loopStepEmitId
+          skipC = TT.loopStepSkipId
+          lastC = TT.loopStepLastId
+          stopC = TT.loopStepStopId
+          ws = shapeWidth (eraseV sv)
+          wb = shapeWidth (eraseV bv)
+          wr = 1 + ws + wb
+          w0 = shapeWidth (eraseV z0)
+      transduceRest z0 sv bv rsh lamsW tags ni emitC skipC lastC stopC ws wb wr w0 p
+    -- the step's plans, its result's shape, its state's and its value's, and
+    -- the tags it can give
+    stepPlan z f xv = do
       z0 <- maybe refuse pure (valueV z)
       fn <- normal f
-      -- (an Optional, as the function gives it: its Some's field; a None
-      -- it never gives isn't in its shape)
-      let none = fromIntegral Ty.noneId
-          some = fromIntegral Ty.someId
-          optional = \case
-            VSum _ cs
-              | Just [fv] <- lookup some cs,
-                all (\(t, fs) -> t == some || (t == none && null fs)) cs ->
-                  Just (none, some, fv)
+      let emitC = TT.loopStepEmitId
+          skipC = TT.loopStepSkipId
+          lastC = TT.loopStepLastId
+          -- (a Step's slots, as the function gives it: its state's, if any
+          -- constructor it gives has one, and its value's)
+          slots = \case
+            VSum r cs | r == TT.loopStepTypeNumber -> Just (cs, sumLayout r cs)
             _ -> Nothing
-          parts rsh = case rsh of
-            VTuple [o1, o2] | Just a <- optional o1, Just c <- optional o2 -> Just (a, c)
+          stateOf rsh = case slots rsh of
+            Just (cs, sv : _) | any ((`elem` [emitC, skipC]) . fst) cs -> Just sv
             _ -> Nothing
           -- (the state's shape: z's, joined with what the function gives as
           -- the next state, until it gives no more: a state that starts as
           -- one constructor of a sum and becomes another)
           settle n sh = do
             (rsh, lams0) <- maybe refuse pure =<< lambdaTypedR [sh, vShape xv] fn
-            sv <- case rsh of
-              VTuple [o1, _] | Just (_, _, v) <- optional o1 -> pure v
-              _ -> refuse
+            sv <- maybe refuse pure (stateOf rsh)
             sh' <- maybe refuse pure (joinV sh sv)
             if sh' == sh then pure (sh, rsh, lams0) else if n > (0 :: Int) then settle (n - 1) sh' else refuse
       (v0, rsh, lams0) <- settle 4 z0
-      ((noneS, someS, sv), (noneB, someB, bv)) <- maybe refuse pure (parts rsh)
+      (cs, sv, bv) <- case slots rsh of
+        Just (cs, [sv, bv]) | any ((`elem` [emitC, lastC]) . fst) cs -> pure (cs, sv, bv)
+        _ -> refuse
       lamsW <- mapM lamWord lams0
       let ws = shapeWidth (eraseV sv)
           wb = shapeWidth (eraseV bv)
-          wr = 2 + ws + wb
-          w0 = shapeWidth (eraseV z0)
+          wr = 1 + ws + wb
+          tags = map fst cs
       unless (eraseV sv == eraseV v0 && length lamsW == wr) refuse
       ni <- info env nd
-      let constTag = lamConstant
-          -- (a function that always has a next state never ends the segment;
-          -- one that always has a value has no gaps and no Stop)
-          cuts = constTag (head lamsW) /= Just someS
-          always = constTag (lamsW !! (1 + ws)) == Just someB
+      pure (z0, sv, bv, rsh, lamsW, tags, ni)
+    -- the step's result, from the scalar's slot: once, from z
+    transduceScalar z f b o = do
+      xv <- valOf o
+      (z0, sv, bv, _, lamsW, tags, ni) <- stepPlan z f xv
+      let ws = shapeWidth (eraseV sv)
+          wb = shapeWidth (eraseV bv)
+          w0 = shapeWidth (eraseV z0)
+      zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+      let args = zs ++ vWords xv
+      rw <- forM lamsW \lam -> case (lamPassthrough lam, lamConstPart lam) of
+        (Just j, _) | j < length args -> pure (args !! j)
+        (_, Just (Right c)) -> pure (Lit c)
+        (_, Just (Left i)) | i < length (capsOf ni w0 lam) -> pure (capsOf ni w0 lam !! i)
+        _ -> letB env b TWord (Apply lam (capsOf ni w0 lam ++ args))
+      present <-
+        if all (`elem` [TT.loopStepEmitId, TT.loopStepLastId]) tags
+          then pure (oPresent o)
+          else do
+            e <- letB env b TBool (Eq (head rw) (Lit TT.loopStepEmitId))
+            l <- letB env b TBool (Eq (head rw) (Lit TT.loopStepLastId))
+            orB env b e l >>= andB env b (oPresent o)
+      pure (Opt present (EVal (Val' (take wb (drop (1 + ws) rw)) bv)))
+    transduceRest z0 sv _bv rsh lamsW tags ni emitC skipC lastC stopC ws wb wr w0 p = do
+      let bv = _bv
+      let -- (the tags it can give: of a function that always has a next state,
+          -- never a cut; of one that always has a value, no gaps and no Stop)
+          cuts = any (`elem` [lastC, stopC]) tags
+          always = all (`elem` [emitC, lastC]) tags
           -- (whether it reads its state: if not, a function of the slot alone)
           readsState = or [any (\i -> i >= nc && i < nc + ws) (lamReads lam) | lam <- lamsW, let nc = length (lamCaps lam)]
           capsFor lam = capsOf ni w0 lam
+      let stateless rb o = do
+            xw <- vWords <$> valOf o
+            let args = replicate ws (Lit 0) ++ xw
+            rw <- forM lamsW \lam -> case (lamPassthrough lam, lamConstPart lam) of
+              (Just j, _) | j < length args -> pure (args !! j)
+              (_, Just (Right c)) -> pure (Lit c)
+              (_, Just (Left i)) | i < length (capsFor lam) -> pure (capsFor lam !! i)
+              _ -> letB env rb TWord (Apply lam (capsFor lam ++ args))
+            pure (Opt (oPresent o) (EVal (Val' rw rsh)))
       base <-
         if readsState
           then do
@@ -1563,26 +1609,30 @@ loopOf env nd = case eScalar env nd of
               let nc = length (lamCaps lam)
               lamReindex (\i -> if i < nc then i else if i < nc + ws then i + 1 else i - ws + wr) lam
             zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
-            let start = [Lit someS] ++ zs ++ [Lit noneB] ++ replicate wb (Lit 0)
+            let start = [Lit skipC] ++ zs ++ replicate wb (Lit 0)
                 caps = case lams of
                   lam : _ -> capsFor lam
                   [] -> []
             pure (scanLeftP env (lams, start, caps, rsh) False False 0 p)
           else
-            -- each slot's result from the slot alone
+            -- each slot's result from the slot alone (once for a slot of a
+            -- block, as a map's: a node read twice in one loop)
             pure $ flip pmap p \rb o -> do
-              xw <- vWords <$> valOf o
-              let args = replicate ws (Lit 0) ++ xw
-              rw <- forM lamsW \lam -> case (lamPassthrough lam, lamConstPart lam) of
-                (Just j, _) | j < length args -> pure (args !! j)
-                (_, Just (Right c)) -> pure (Lit c)
-                (_, Just (Left i)) | i < length (capsFor lam) -> pure (capsFor lam !! i)
-                _ -> letB env rb TWord (Apply lam (capsFor lam ++ args))
-              pure (Opt (oPresent o) (EVal (Val' rw rsh)))
+              let atoms = case oElem o of
+                    EVal v -> vWords v
+                    EProd _ -> []
+                  key' = (bId rb, key nd, show (oPresent o : atoms))
+              Map.lookup key' <$> readIORef (eSlots env) >>= \case
+                Just r -> pure r
+                Nothing -> do
+                  r <- stateless rb o
+                  r <$ modifyIORef' (eSlots env) (Map.insert key' r)
       let wordsAt o = vWords <$> valOf o
+          isTag rb w c = letB env rb TBool (Eq (head w) (Lit c))
           ended rb o = do
             w <- wordsAt o
-            e <- letB env rb TBool (Eq (head w) (Lit noneS))
+            l <- isTag rb w lastC
+            e <- isTag rb w stopC >>= orB env rb l
             andB env rb (oPresent o) e
           out rb o = do
             w <- wordsAt o
@@ -1590,14 +1640,14 @@ loopOf env nd = case eScalar env nd of
               if always
                 then pure (oPresent o)
                 else do
-                  has <- letB env rb TBool (Eq (w !! (1 + ws)) (Lit someB))
-                  when cuts do
-                    noState <- letB env rb TBool (Eq (head w) (Lit noneS))
-                    stop <- notB env rb has >>= andB env rb noState
+                  e <- isTag rb w emitC
+                  has <- isTag rb w lastC >>= orB env rb e
+                  when (stopC `elem` tags) do
+                    stop <- isTag rb w stopC
                     ok <- notB env rb stop
                     emit rb (Check (oPresent o) ok) []
                   andB env rb (oPresent o) has
-            pure (Opt present (EVal (Val' (take wb (drop (2 + ws) w)) bv)))
+            pure (Opt present (EVal (Val' (take wb (drop (1 + ws) w)) bv)))
       pure (pmap out (if cuts then cutP env ended base else base))
     segments x f = do
       (d, top) <- loopOf env x
@@ -1761,7 +1811,7 @@ loopOf env nd = case eScalar env nd of
           (VSum ty cs, tag : fields)
             | ty == TT.typeTag TT.someTag,
               Just [fv] <- lookup someC cs,
-              f0 : _ <- sumLayout cs -> do
+              f0 : _ <- sumLayout ty cs -> do
                 unless (eraseV f0 == eraseV fv) refuse
                 isSome <- letB env b TBool (Eq tag (Lit someC))
                 p <- andB env b (oPresent o) isSome
@@ -1795,7 +1845,11 @@ loopOf env nd = case eScalar env nd of
           sel env b TWord (oPresent ox) inner v
         (\p -> Opt p (EVal (Val' ws sh))) <$> orB env b (oPresent ox) (oPresent oy)
       TakeThrough f x -> segments x \_ p -> pure (cutP env (\rb o -> do v <- valOf o; t <- tested env nd f rb v; andB env rb (oPresent o) t) p)
-      Transduce z f x -> segments x \_ p -> transduceP z f p
+      Transduce z f x -> do
+        (d, _) <- loopOf env x
+        if d == 0
+          then slots x \b o -> transduceScalar z f b o
+          else segments x \_ p -> transduceP z f p
       -- rows of the lengths' values: row r of xs's slots from the lengths
       -- before it (a running sum of them), as far as xs has slots (gaps
       -- past its end); a gap in the lengths is a parent gap, and adds

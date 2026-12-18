@@ -36,6 +36,10 @@ its three variables in one tuple (fewer pairs, another register allocation).
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 A few definitions the base library would normally provide, under the names the reference

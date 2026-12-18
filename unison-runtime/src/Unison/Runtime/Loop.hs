@@ -591,7 +591,7 @@ slot over bounded given j seen carrying nd =
         -- (it has ended: its loop isn't read again)
         Just Passed -> pure (Nothing, True, Nothing)
         c ->
-          at "Loop.transduceOptions" x >>= \case
+          at "Loop.transduce" x >>= \case
             (Nothing, e) -> pure (Nothing, e, Nothing)
             (Just a, e) -> do
               let st = case c of
@@ -984,6 +984,15 @@ evalOp run nd = case nodeOp nd of
       (Nothing, _) -> pure []
     let rs = concat rows
     pure (Slots (shape l ++ [V.fromList (map (fmap V.length) rs)]) (V.concat (catMaybes rs)))
+  -- (of the scalar's slot: the step once, from z)
+  Transduce z f n | depths run IM.! key n == 0 -> do
+    s <- eval run n
+    r <- case V.toList (vals s) of
+      [Just x] ->
+        apply f [z, x] >>= stepOf <&> \case
+          (_, b) -> b
+      _ -> pure Nothing
+    pure s {vals = V.singleton r}
   Transduce z f n -> do
     s <- eval run n
     o <- openOf run n
@@ -1530,13 +1539,16 @@ optionalOf = \case
   BoxedVal (F.Data1 t v) | t == TT.someTag -> pure (Just v)
   _ -> failWith "Loop.somes: expected an Optional"
 
--- | What transduceOptions's function gave: the next state, and the slot's
--- value, each an Optional (a pair of them).
+-- | What transduce's function gave (a @Loop.Step@): the next state, if
+-- any, and the slot's value, if any.
 stepOf :: Val -> M (Maybe Val, Maybe Val)
 stepOf = \case
-  BoxedVal (F.Data2 t a (BoxedVal (F.Data2 t' b _)))
-    | t == TT.pairTag, t' == TT.pairTag -> (,) <$> optionalOf a <*> optionalOf b
-  _ -> failWith "Loop.transduceOptions: expected a pair of Optionals"
+  BoxedVal (F.Data2 t s b) | t == TT.loopStepEmitTag -> pure (Just s, Just b)
+  BoxedVal (F.Data1 t s) | t == TT.loopStepSkipTag -> pure (Just s, Nothing)
+  BoxedVal (F.Data1 t b) | t == TT.loopStepLastTag -> pure (Nothing, Just b)
+  BoxedVal (F.Enum t) | t == TT.loopStepStopTag -> pure (Nothing, Nothing)
+  Val u (F.UnboxedTypeTag (F.WitnessTag 0)) | TT.PackedTag (fromIntegral u) == TT.loopStepStopTag -> pure (Nothing, Nothing)
+  _ -> failWith "Loop.transduce: expected a Loop.Step"
 
 boolOf :: Val -> M Bool
 boolOf = \case

@@ -46,6 +46,7 @@ module Unison.Runtime.PrimitiveArray.Lambda
     joinV,
     unifyV,
     sumLayout,
+    fieldSlots,
     lambdaTypedR,
     normal,
     normalizer,
@@ -484,12 +485,29 @@ eraseV :: VShape -> ArgShape
 eraseV = \case
   VWord _ -> AWord
   VTuple vs -> ATuple (map eraseV vs)
-  VSum _ cs -> ASum (map eraseV (sumLayout cs))
+  VSum r cs -> ASum (map eraseV (sumLayout r cs))
 
 -- | The fields of a sum by position: for each, the first constructor's
 -- that has it.
-sumLayout :: [(Word64, [VShape])] -> [VShape]
-sumLayout cs = [v | j <- [0 .. maximum (0 : map (length . snd) cs) - 1], v : _ <- [[fs !! j | (_, fs) <- cs, length fs > j]]]
+sumLayout :: Word64 -> [(Word64, [VShape])] -> [VShape]
+sumLayout r cs = [fromMaybe (VTuple []) (lookup k placed) | k <- [0 .. maximum (-1 : map fst placed)]]
+  where
+    placed = [(slot, v) | (c, fs) <- cs, (slot, v) <- zip (fieldSlots r c (length fs)) fs]
+
+-- | Where each of a constructor's fields goes among its sum's fields (its
+-- slots): by position, for every type but @Loop.Step@, whose state is
+-- slot 0 and value slot 1, whichever constructor has them, so that a
+-- @Last@'s value lines up with an @Emit@'s and not with its state.
+fieldSlots :: Word64 -> Word64 -> Int -> [Int]
+fieldSlots r c n
+  | r == TT.loopStepTypeNumber, c == TT.loopStepLastId = [1]
+  | otherwise = [0 .. n - 1]
+
+-- | A constructor's fields at their slots: a hole where it has none.
+placeSlots :: Word64 -> Word64 -> [SO] -> [SO]
+placeSlots r c fs =
+  let m = zip (fieldSlots r c (length fs)) fs
+   in [fromMaybe SH (lookup k m) | k <- [0 .. maximum (-1 : map fst m)]]
 
 -- | Of two types a word can have, as two branches give it: the one, or
 -- not known.
@@ -690,7 +708,7 @@ planTyped shapes capOps code =
           let starts = scanl (+) 0 (map (shapeWidth . eraseV) cs)
            in foldr (\(c, st) t -> SP [argOp c (drop st ks), t]) (SP []) (zip cs starts)
         VSum r cs ->
-          let lay = sumLayout cs
+          let lay = sumLayout r cs
               starts = scanl (+) 1 (map (shapeWidth . eraseV) lay)
            in SS r (OArg (head ks)) cs [argOp c (drop st ks) | (c, st) <- zip lay starts]
    in case bodyS (capOps ++ argOps) [] code >>= booleanResult of
@@ -789,6 +807,7 @@ soName = \case
   SP fs -> "(" ++ unwords (map soName fs) ++ ")"
   SS _ _ cs fs -> "<" ++ show (map fst cs) ++ " " ++ unwords (map soName fs) ++ ">"
   SJ -> "_"
+  SH -> "-"
 
 -- | An operand during planning: a word, a tuple (its fields) or a sum.
 --
@@ -797,7 +816,8 @@ soName = \case
 -- field j of every constructor shares the value at j (overlapped). Where
 -- one constructor has a field that another doesn't, the value there means
 -- nothing on the other's lanes, which only that constructor's arm reads.
-data SO = SW Opnd (Maybe WTy) | SP [SO] | SS !Word64 Opnd [(Word64, [VShape])] [SO] | SJ
+-- (SH: a slot of a sum that the constructor it is has no field in)
+data SO = SW Opnd (Maybe WTy) | SP [SO] | SS !Word64 Opnd [(Word64, [VShape])] [SO] | SJ | SH
 
 leaves :: SO -> [Opnd]
 leaves = \case
@@ -805,6 +825,7 @@ leaves = \case
   SP fs -> concatMap leaves fs
   SS _ t _ fs -> t : concatMap leaves fs
   SJ -> [OArg (-1)]
+  SH -> []
 
 tyIn :: [Step] -> Opnd -> Ty
 tyIn steps = \case
@@ -914,7 +935,7 @@ bodyD depth guard stk acc = \case
     | otherwise -> do
         fs <- traverse at (argList args)
         vs <- if all value fs then traverse soV fs else Nothing
-        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] fs : stk) acc k
+        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] (placeSlots (TT.typeTag t) (TT.maskTags t) fs) : stk) acc k
   DMatch ref i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
@@ -933,18 +954,18 @@ bodyD depth guard stk acc = \case
         joinSel c rT rF accF
     -- a match of a sum: the arm of each constructor it can be, chosen
     -- by its tag
-    | Just (SS _ t cs fs) <- atM i,
+    | Just (SS r t cs fs) <- atM i,
       Just (def, arms) <- branchArms br -> do
         let ctags = map fst cs
             armOf c = [(n, code) | (u, Arm n code) <- arms, u == c]
             covered = [c | c <- ctags, not (null (armOf c))]
             -- an arm's fields, with its constructor's types
-            fieldsOf u n = zipWith retype (fromMaybe [] (lookup u cs)) (take n fs)
+            fieldsOf u n = zipWith retype (fromMaybe [] (lookup u cs)) [fs !! j | j <- fieldSlots r u n]
             alts =
               [(Just u, fieldsOf u n, code) | (u, Arm n code) <- arms, u `elem` ctags]
                 ++ [(Nothing, [], d) | Just d <- [def], length covered < length ctags]
         -- each arm binds the fields of its constructor, which it has
-        if and [n <= length fs && Just n == (length <$> lookup u cs) | (u, Arm n _) <- arms, u `elem` ctags]
+        if and [all (< length fs) (fieldSlots r u n) && Just n == (length <$> lookup u cs) | (u, Arm n _) <- arms, u `elem` ctags]
           then choose t alts
           else Nothing
   -- a match of a number: each arm where it is that number, the default
@@ -1089,6 +1110,7 @@ bodyD depth guard stk acc = \case
       SW o _ -> ty o == TWord
       SP fs -> all value fs
       SS _ _ _ fs -> all value fs
+      SH -> True
       _ -> False
     -- a branch's default, if it has one, and its arms by number
     branchArms = \case
@@ -1150,6 +1172,9 @@ bodyD depth guard stk acc = \case
       Test1 0 (Arm n arm) _ -> Just (n, arm)
       TestW _ m | [(0, Arm n arm)] <- mapToList m -> Just (n, arm)
       _ -> Nothing
+    -- (a slot one side's constructor has no field in: the other's)
+    joinSel _ SH b acc' = Just (acc', b)
+    joinSel _ a SH acc' = Just (acc', a)
     -- a select of each field of the two results
     joinSel c (SW a ta) (SW b tb) acc'
       | all ((== TWord) . tyIn (reverse acc')) [a, b] =

@@ -22,6 +22,10 @@ last digits). Every input is a `Float` of 64 bits: `x_i = (i * 7919 mod 1000003)
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison :hide

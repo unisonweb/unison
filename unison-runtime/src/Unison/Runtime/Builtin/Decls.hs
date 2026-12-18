@@ -34,6 +34,9 @@ optionalRef = derived "nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9b
 eitherRef :: Reference
 eitherRef = derived "0o7mf021foma9acqdaibmlh1jidlijq08uf7f5se9tssttqs546pfunjpk6s31mqoq8s2o1natede8hkk6he45l95fibglidikt44v8" 0
 
+loopStepRef :: Reference
+loopStepRef = derived "5nosca84vlke8pslp5mkeeb41imu7o96ss1nh5r9a70lm4imhd8t7ckv6q8j2ku4b2sl44g3d1hvk0tpcgdmbm6h8mpq6r95sfk0r3o" 0
+
 testResultRef :: Reference
 testResultRef = derived "aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0" 0
 
@@ -135,6 +138,18 @@ eitherRightId = 0
 
 eitherLeftId :: ConstructorId
 eitherLeftId = 1
+
+loopStepEmitId :: ConstructorId
+loopStepEmitId = 3
+
+loopStepSkipId :: ConstructorId
+loopStepSkipId = 0
+
+loopStepLastId :: ConstructorId
+loopStepLastId = 2
+
+loopStepStopId :: ConstructorId
+loopStepStopId = 1
 
 bufferModeNoBufferingId :: ConstructorId
 bufferModeNoBufferingId = 0
@@ -306,6 +321,7 @@ builtinDataDeclRefs =
     derived "q6snodsh7i7u6k7gtqj73tt7nv6htjofs5f37vg2v3dsfk6hau71fs5mcv0hq3lqg111fsvoi92mngm08850aftfgh65uka9mhqvft0" 0,
     derived "j0uel16uheg3tdbj87msfh1isek2ml1262o562sjqpup6uh4gncgpg588u3nmdclbv8tu0c7e0943t0paud4f28dr4a9scfq2v12fpo" 0,
     derived "7ndh8qr2jn3b0b4ps8pa85hm0ts3kmuvrmhne87ka0q61i4u3pvafjoetjel4s66s2sji1hp81jnbih5812hbfe3if6fc4ndnouitl8" 0,
+    derived "5nosca84vlke8pslp5mkeeb41imu7o96ss1nh5r9a70lm4imhd8t7ckv6q8j2ku4b2sl44g3d1hvk0tpcgdmbm6h8mpq6r95sfk0r3o" 0,
     derived "nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg" 0,
     derived "nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg" 0,
     derived "bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0" 0,
@@ -352,6 +368,7 @@ builtinConstructorNames =
     (derived "q6snodsh7i7u6k7gtqj73tt7nv6htjofs5f37vg2v3dsfk6hau71fs5mcv0hq3lqg111fsvoi92mngm08850aftfgh65uka9mhqvft0" 0, ["IsTest.IsTest"]),
     (derived "j0uel16uheg3tdbj87msfh1isek2ml1262o562sjqpup6uh4gncgpg588u3nmdclbv8tu0c7e0943t0paud4f28dr4a9scfq2v12fpo" 0, ["Json.Null", "Json.Boolean", "Json.Object", "Json.Number.Unparsed", "Json.Text", "Json.Array"]),
     (derived "7ndh8qr2jn3b0b4ps8pa85hm0ts3kmuvrmhne87ka0q61i4u3pvafjoetjel4s66s2sji1hp81jnbih5812hbfe3if6fc4ndnouitl8" 0, ["Json.ParseError.ParseError"]),
+    (derived "5nosca84vlke8pslp5mkeeb41imu7o96ss1nh5r9a70lm4imhd8t7ckv6q8j2ku4b2sl44g3d1hvk0tpcgdmbm6h8mpq6r95sfk0r3o" 0, ["Loop.Step.Skip", "Loop.Step.Stop", "Loop.Step.Last", "Loop.Step.Emit"]),
     (derived "nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg" 0, ["Map.Bin", "Map.Tip"]),
     (derived "nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg" 0, ["Optional.Some", "Optional.None"]),
     (derived "bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0" 0, ["RewriteCase.RewriteCase"]),

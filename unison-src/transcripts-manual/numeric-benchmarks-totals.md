@@ -11,6 +11,10 @@ with `UNISON_LOOP_IR=c` for the one IR of loops ("Unison.Runtime.Loop.IR").
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison :hide
