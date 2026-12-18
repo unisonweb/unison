@@ -555,23 +555,9 @@ zipP env b how f pa0 pb0 = do
         c <- pNext pb sb stB
         alive <- case how of
           Longer -> orB env sb (sAlive a) (sAlive c)
-          -- (As far as the shorter. Of two with a last slot it ends where
-          -- either does, and so of two with none. Of one with and one
-          -- without, it is as long as the one with: the other's slots are
-          -- gaps once it has ended.)
-          Shorter
-            | sOpen a == LitB False && sOpen c == LitB False -> andB env sb (sAlive a) (sAlive c)
-          Shorter -> do
-            endA <- notB env sb (sAlive a)
-            endC <- notB env sb (sAlive c)
-            closedA <- notB env sb (sOpen a) >>= andB env sb endA
-            closedC <- notB env sb (sOpen c) >>= andB env sb endC
-            both <- andB env sb (sOpen a) (sOpen c)
-            either' <- orB env sb endA endC
-            bothOpen <- andB env sb both either'
-            bothEnd <- andB env sb endA endC
-            stop <- orB env sb closedA closedC >>= orB env sb bothOpen >>= orB env sb bothEnd
-            notB env sb stop
+          -- (as far as the shorter: it ends where either does, a cut as
+          -- well as a length)
+          Shorter -> andB env sb (sAlive a) (sAlive c)
           Exact -> bug "an exact zip of two producers (the parent's slot says where their lengths agree)"
         open <- (if how == Longer then orB else andB) env sb (sOpen a) (sOpen c)
         -- (a side that has ended doesn't bound the run)
@@ -588,7 +574,7 @@ zipP env b how f pa0 pb0 = do
                 -- vary in the loop. Of a zip that stops where either side
                 -- does, a run has slots only where both have: the gate is
                 -- the run's own.)
-                let both = how == Shorter && sOpen a == LitB False && sOpen c == LitB False
+                let both = how == Shorter
                 ga <- if both then pure gate else andB env sb gate (sAlive a)
                 gc <- if both then pure gate else andB env sb gate (sAlive c)
                 oa <- sBody a m ga rb i
@@ -599,7 +585,7 @@ zipP env b how f pa0 pb0 = do
                 xc <- sAfter c ran
                 -- (a side that has ended keeps where it is, where the zip
                 -- goes on without it: not where it stops with either)
-                let stops = how == Shorter && sOpen a == LitB False && sOpen c == LitB False
+                let stops = how == Shorter
                 xa' <- if stops then pure xa else forM (zip3 (pInit pa) xa stA) \((t, _), new, old) -> sel env sb t (sAlive a) new old
                 xc' <- if stops then pure xc else forM (zip3 (pInit pb) xc stB) \((t, _), new, old) -> sel env sb t (sAlive c) new old
                 pure (xa' ++ xc'),

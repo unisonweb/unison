@@ -160,13 +160,13 @@ setOpen run nd o =
   io . modifyIORef' (opens run) $
     if all IS.null o then IM.delete (key nd) else IM.insert (key nd) o
 
+-- | (A segment a cut ended is as long as its slots, as any other: nothing
+-- is recorded. What reads these goes with zipExactWith's lining up.)
 endOf :: Run -> Node Val -> M [IS.IntSet]
-endOf run n = io (fromMaybe [] . IM.lookup (key n) <$> readIORef (ends run))
+endOf _ _ = pure []
 
 setEnd :: Run -> Node Val -> [IS.IntSet] -> M ()
-setEnd run nd o =
-  io . modifyIORef' (ends run) $
-    if all IS.null o then IM.delete (key nd) else IM.insert (key nd) o
+setEnd _ _ _ = pure ()
 
 -- | The open segments of the deepest level, and of the levels above it.
 deepestOpen :: [IS.IntSet] -> IS.IntSet
@@ -647,24 +647,17 @@ slot over bounded given j seen carrying nd =
         (v, e) <- at "Loop.spread" t
         pure (join (IM.lookup (key s) given) <* v, e, Nothing)
       op -> failWith (Util.Text.pack (opName op) <> ": not of the slots of a loop with no last slot")
-    -- (a loop with a length and one with none: the result has the length,
-    -- so it ends where the one with a length does, and holds gaps past
-    -- the other's end. Two with none: it ends where either does.)
+    -- (it ends where either does: a cut ends a segment, as a length does)
     zipSlot name f a b = do
-      let sized x = IS.notMember (key x) over
       (va, ea) <- at name a
-      if ea && (sized a || not (sized b))
+      if ea
         then pure (Nothing, True, Nothing)
         else do
           (vb, eb) <- at name b
-          let ended = case (sized a, sized b) of
-                (True, False) -> ea
-                (False, True) -> eb
-                _ -> ea || eb
           r <- case (va, vb) of
-            (Just x, Just y) | not (ea || eb) -> Just <$> apply f [x, y]
+            (Just x, Just y) | not eb -> Just <$> apply f [x, y]
             _ -> pure Nothing
-          pure (r, ended, Nothing)
+          pure (r, eb, Nothing)
 
 -- | Continues a run: from the start, or with the result of the function
 -- it was waiting for. Gives the next phase, or the failure it raised.

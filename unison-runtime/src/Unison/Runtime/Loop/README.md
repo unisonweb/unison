@@ -71,17 +71,20 @@ type Loop p d a where
   One  : Optional a -> Loop p d a
   Nest : Loop p d (Seg a) -> Loop p (Nest d) a
 
-type Seg a = 
-  Seg { sizeIfBounded : Optional Nat,
-        endedBy : Nat -> Boolean,
-        at : Nat -> Optional a }
+type Step a s = Emit a s | Skip s | Last a | Stop
+
+type Seg a where
+  Unfold : s -> (s -> Step a s) -> Seg a
 ```
 
-A `Seg` has three fields:
+A `Seg` is a stream: a state, and a step function that gives the next slot and the state after it. Each step is one of:
 
-  - `sizeIfBounded` is the number of slots, or `None` for an unbounded segment with no last slot. Currently, only `Loop.nats` makes one of those.
-  - `at i` is the value at slot `i`, or `None` for a gap.
-  - `endedBy i` is `true` when the segment has no value at slot `i` or at any slot after it. For a segment of `n` slots that is `i >= n`. It matters for a segment with no size: `takeThrough` ends such a segment by making `endedBy` true for every slot after the one that matched, and that is how whatever reads the segment knows where to stop. (A segment with a size that `takeThrough` cuts is one of the smaller size.)
+  - `Emit a s`: a slot holding `a`, then the segment goes on from `s`.
+  - `Skip s`: a gap, then the segment goes on from `s`.
+  - `Last a`: a slot holding `a`, and the segment ends after it.
+  - `Stop`: the segment ends, with no slot.
+
+The state's type is the segment's own, so nothing can read a segment except by stepping through it in order. A segment can be endless (`Loop.nats` is), and `takeThrough` or `transduce` can end any segment early. This is the same `Step` that [`transduce`](API.md#transduce) takes, so a transduce of a segment is one stepping machine driving another.
 
 Notice that with this representation, a gap can exist at the leaves, or at any parent node. We'll see later that operations like `filter` create gaps, without renumbering slots after the gap, so loops created from the same source will stay lined up after a filter.
 
