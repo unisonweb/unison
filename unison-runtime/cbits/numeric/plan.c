@@ -3443,3 +3443,40 @@ void unison_loop_ir_free(void *h) {
   free(R->blocks); free(R->bufs); free(R->results); free(R->prog);
   free(R);
 }
+
+// A stable counting sort, in two parts (Loop.Sink.partition). The count:
+// each key's number of the n keys into counts (k words, zeroed here); 1 if
+// a key is k or more (counts then mean nothing), else 0.
+int64_t unison_numeric_loop_partition_count(uint8_t *counts, const uint8_t *keys, int64_t k, int64_t n) {
+  uint64_t *c = (uint64_t *)arr_bytes(counts);
+  const uint64_t *ks = (const uint64_t *)arr_bytes(keys);
+  memset(c, 0, (size_t)k * 8);
+  for (int64_t i = 0; i < n; i++) {
+    if (ks[i] >= (uint64_t)k) return 1;
+    c[ks[i]]++;
+  }
+  return 0;
+}
+
+// The placement: the n values (words) into dst from index 0, key 0's first,
+// each key's in order, as the counts say. Element by element where dst
+// isn't of words (array.h's arr_put); 1 if there is no memory, else 0.
+int64_t unison_numeric_loop_partition_place(uint8_t *dst, const uint8_t *counts, const uint8_t *keys,
+                                            const uint8_t *vals, int64_t k, int64_t n) {
+  const uint64_t *c = (const uint64_t *)arr_bytes(counts);
+  const uint64_t *ks = (const uint64_t *)arr_bytes(keys);
+  const uint64_t *vs = (const uint64_t *)arr_bytes(vals);
+  uint64_t *cur = malloc((size_t)(k > 0 ? k : 1) * 8);
+  if (!cur) return 1;
+  uint64_t at = 0;
+  for (int64_t j = 0; j < k; j++) { cur[j] = at; at += c[j]; }
+  uint64_t *a = (uint64_t *)dst;
+  if (PARR_WORDS(a[0])) {
+    uint64_t *d = arr_data(a);
+    for (int64_t i = 0; i < n; i++) d[cur[ks[i]]++] = vs[i];
+  } else {
+    for (int64_t i = 0; i < n; i++) arr_put(a, cur[ks[i]]++, vs[i]);
+  }
+  free(cur);
+  return 0;
+}

@@ -547,43 +547,27 @@ foreign import ccall unsafe "unison_numeric_loop_words_to_bits"
 
 type Arr = MutableByteArray# RealWorld
 
--- | A counting sort: the values of n pairs (a key word, a value word)
--- grouped by key into dst, keys 0 to k - 1 in order, each key's in the
--- pairs' order. Each key's count, and the writes. Nothing for a key of k
--- or more, or more values than dst holds (the generic path raises).
+-- | A counting sort (in C): the values of n pairs (a key word, a value
+-- word) grouped by key into dst, keys 0 to k - 1 in order, each key's in
+-- the pairs' order. Each key's count, and the writes. Nothing for a key of
+-- k or more, or more values than dst holds (the generic path raises).
 partitionWords :: Int -> MPrimArr -> MPrimArr -> MPrimArr -> Int -> IO (Maybe (P.PrimArr, IO ()))
 partitionWords k dst keys vals n = do
   size <- P.size dst
   counts <- P.new P.Nats k
-  let count j
-        | j >= n = pure True
-        | otherwise = do
-            key <- fromIntegral <$> P.readWord keys j
-            if key >= k
-              then pure False
-              else do
-                c <- P.readWord counts key
-                P.writeWord counts key (c + 1)
-                count (j + 1)
-  ok <- count 0
-  if not ok || n > size
+  bad <- c_partition_count (arrOf counts) (arrOf keys) (i64 k) (i64 n)
+  if bad /= 0 || n > size
     then pure Nothing
     else do
-      cursors <- P.new P.Nats k
-      let starts i at
-            | i >= k = pure ()
-            | otherwise = do
-                P.writeWord cursors i at
-                c <- P.readWord counts i
-                starts (i + 1) (at + c)
-          place j
-            | j >= n = pure ()
-            | otherwise = do
-                key <- fromIntegral <$> P.readWord keys j
-                at <- P.readWord cursors key
-                P.writeWord cursors key (at + 1)
-                P.readWord vals j >>= P.putElem dst (fromIntegral at)
-                place (j + 1)
       frozen <- P.unsafeFreeze counts
-      pure (Just (frozen, starts 0 0 >> place 0))
+      let place = do
+            failed <- c_partition_place (arrOf dst) (arrOf counts) (arrOf keys) (arrOf vals) (i64 k) (i64 n)
+            when (failed /= 0) (throwIO (userError "Loop.Sink.partition: out of memory"))
+      pure (Just (frozen, place))
+
+foreign import ccall unsafe "unison_numeric_loop_partition_count"
+  c_partition_count :: Arr -> Arr -> Int64 -> Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_numeric_loop_partition_place"
+  c_partition_place :: Arr -> Arr -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
 

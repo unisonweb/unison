@@ -50,6 +50,7 @@ import Unison.Runtime.PrimitiveArray (Kind (..))
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Lambda
   ( Lam (..),
+    PlanInfo (..),
     VShape (..),
     WTy (..),
     capturedCount,
@@ -57,6 +58,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     joinV,
     lamArgument,
     lamConstPart,
+    lamConstant,
     lamNatAdd,
     lamNatDrop,
     lamPassthrough,
@@ -1406,6 +1408,18 @@ prodOf o = case oElem o of
   EProd p -> pure p
   EVal _ -> bug "a value where a producer is"
 
+-- | One word of a step's result: a constant, an argument passed through,
+-- a captured number, or the plan applied (to the captured numbers, then
+-- the arguments).
+stepWord :: Env -> B -> NodeInfo -> Int -> [Atom V] -> Lam -> IO (Atom V)
+stepWord env b ni skip args lam
+  | Just c <- lamConstant lam = pure (Lit c)
+  | Just j <- lamPassthrough lam, a : _ <- drop j args = pure a
+  | Just (Left i) <- lamConstPart lam, a : _ <- drop i caps = pure a
+  | otherwise = letB env b TWord (Apply lam (caps ++ args))
+  where
+    caps = capsOf ni skip lam
+
 -- | A function of values: an atom for each word of its result.
 planned :: Env -> Node Val -> Int -> Val -> B -> [Val'] -> IO (Val', Int)
 planned env nd skip f0 b vs = do
@@ -1567,20 +1581,22 @@ loopOf env nd = case eScalar env nd of
           wb = shapeWidth (eraseV bv)
           w0 = shapeWidth (eraseV z0)
       zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+      (tagLam, valLams) <- case lamsW of
+        t : rest -> pure (t, drop ws rest)
+        [] -> refuse
       let args = zs ++ vWords xv
-      rw <- forM lamsW \lam -> case (lamPassthrough lam, lamConstPart lam) of
-        (Just j, _) | j < length args -> pure (args !! j)
-        (_, Just (Right c)) -> pure (Lit c)
-        (_, Just (Left i)) | i < length (capsOf ni w0 lam) -> pure (capsOf ni w0 lam !! i)
-        _ -> letB env b TWord (Apply lam (capsOf ni w0 lam ++ args))
+          word = stepWord env b ni w0 args
+      -- (the value's words; the tag only where the value may be absent)
+      vw <- mapM word valLams
       present <-
         if all (`elem` [TT.loopStepEmitId, TT.loopStepLastId]) tags
           then pure (oPresent o)
           else do
-            e <- letB env b TBool (Eq (head rw) (Lit TT.loopStepEmitId))
-            l <- letB env b TBool (Eq (head rw) (Lit TT.loopStepLastId))
+            tw <- word tagLam
+            e <- letB env b TBool (Eq tw (Lit TT.loopStepEmitId))
+            l <- letB env b TBool (Eq tw (Lit TT.loopStepLastId))
             orB env b e l >>= andB env b (oPresent o)
-      pure (Opt present (EVal (Val' (take wb (drop (1 + ws) rw)) bv)))
+      pure (Opt present (EVal (Val' (take wb vw) bv)))
     transduceRest z0 sv _bv rsh lamsW tags ni emitC skipC lastC stopC ws wb wr w0 p = do
       let bv = _bv
       let -- (the tags it can give: of a function that always has a next state,
@@ -1590,17 +1606,56 @@ loopOf env nd = case eScalar env nd of
           -- (whether it reads its state: if not, a function of the slot alone)
           readsState = or [any (\i -> i >= nc && i < nc + ws) (lamReads lam) | lam <- lamsW, let nc = length (lamCaps lam)]
           capsFor lam = capsOf ni w0 lam
+      -- (a function of the slot alone: its value's words, and its tag only
+      -- where something reads it, a cut or a gap; no state words, which
+      -- nothing reads)
       let stateless rb o = do
             xw <- vWords <$> valOf o
-            let args = replicate ws (Lit 0) ++ xw
-            rw <- forM lamsW \lam -> case (lamPassthrough lam, lamConstPart lam) of
-              (Just j, _) | j < length args -> pure (args !! j)
-              (_, Just (Right c)) -> pure (Lit c)
-              (_, Just (Left i)) | i < length (capsFor lam) -> pure (capsFor lam !! i)
-              _ -> letB env rb TWord (Apply lam (capsFor lam ++ args))
-            pure (Opt (oPresent o) (EVal (Val' rw rsh)))
+            (tagLam, valLams) <- case lamsW of
+              t : rest -> pure (t, drop ws rest)
+              [] -> refuse
+            let word = stepWord env rb ni w0 (replicate ws (Lit 0) ++ xw)
+            tw <- if cuts || not always then word tagLam else pure (Lit emitC)
+            vw <- mapM word valLams
+            pure (Opt (oPresent o) (EVal (Val' ([tw] ++ replicate ws (Lit 0) ++ vw) rsh)))
       base <-
-        if readsState
+        if readsState && tags == [emitC]
+          then do
+            -- (a function that only Emits: the running value is its state
+            -- alone, no tag; each word of the value is the state's word of
+            -- the same plan, where there is one, else a running word of its
+            -- own)
+            rest <- case lamsW of
+              _ : r -> pure r
+              [] -> refuse
+            let stLams = take ws rest
+                valLams = drop ws rest
+                samePlan a b = piKey (lamInfo a) == piKey (lamInfo b) && piNums (lamInfo a) == piNums (lamInfo b)
+                findState l = lookup True (zip (map (samePlan l) stLams) [0 :: Int ..])
+                picks = [maybe (Right l) Left (findState l) | l <- valLams]
+                extras = [l | Right l <- picks]
+                ne = length extras
+            lams <- forM (stLams ++ extras) \lam -> do
+              let nc = length (lamCaps lam)
+              lamReindex (\i -> if i < nc + ws then i else i + ne) lam
+            zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+            let caps = case lams of
+                  lam : _ -> capsFor lam
+                  [] -> []
+                accShape = VTuple (replicate (ws + ne) (VWord Nothing))
+                scanned = scanLeftP env (lams, zs ++ replicate ne (Lit 0), caps, accShape) False False 0 p
+                -- the value's words, from the running value's
+                value o = do
+                  acc <- vWords <$> valOf o
+                  let at j = case drop j acc of
+                        a : _ -> pure a
+                        [] -> refuse
+                  vw <- forM (zip picks [0 :: Int ..]) \case
+                    (Left j, _) -> at j
+                    (Right _, k) -> at (ws + length [() | Right _ <- take k picks])
+                  pure (Opt (oPresent o) (EVal (Val' ([Lit emitC] ++ replicate ws (Lit 0) ++ vw) rsh)))
+            pure (pmap (\_ o -> value o) scanned)
+        else if readsState
           then do
             -- (f's plans read its captured numbers, the state's words, then
             -- the slot's: in the running value, the state's words follow its
