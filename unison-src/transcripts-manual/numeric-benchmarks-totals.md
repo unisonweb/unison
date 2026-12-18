@@ -161,7 +161,7 @@ rowFolds a w n =
 
 rows : Nat ->{IO, Exception} [(Text, Nat, Nat)]
 rows n =
-  use Loop reduce fold map zipWith scan filter scanLeft
+  use Loop reduce fold foldLeft map zipWith scan filter scanLeft
   use Loop.Sink into scatterWith
   view = MutablePrimitiveArray.unsafeFreeze
   am = floats n
@@ -172,9 +172,9 @@ rows n =
   nd = MutablePrimitiveArray.Nats.IO.new n
   c = 3.0
   m = if n == 1000 then 31 else 316
-  [ bench "fold (acc x -> acc * 0.5 + x)" n do sink (Loop.run (fold 0.0 (acc x -> acc Float.* 0.5 Float.+ x) (fromArray a n))),
-    bench "fold count and sum" n do sink (Loop.run (fold (0, 0.0) (cases (k, s), x -> (k Nat.+ 1, s Float.+ x)) (fromArray a n))),
-    bench "fold count of x < c" n do sink (Loop.run (fold 0 (k x -> if Float.lt x c then k Nat.+ 1 else k) (fromArray a n))),
+  [ bench "foldLeft (acc x -> acc * 0.5 + x)" n do sink (Loop.run (foldLeft 0.0 (acc x -> acc Float.* 0.5 Float.+ x) (fromArray a n))),
+    bench "foldLeft count and sum" n do sink (Loop.run (foldLeft (0, 0.0) (cases (k, s), x -> (k Nat.+ 1, s Float.+ x)) (fromArray a n))),
+    bench "foldLeft count of x < c" n do sink (Loop.run (foldLeft 0 (k x -> if Float.lt x c then k Nat.+ 1 else k) (fromArray a n))),
     bench "reduce max by a lambda" n do sink (Loop.run (reduce 0.0 (x y -> if Float.gt x y then x else y) (fromArray a n))),
     bench "reduce min and max" n do sink (Loop.run (reduce (1000.0, 0.0) (cases (p, q), (r, s) -> (if Float.lt p r then p else r, if Float.gt q s then q else s)) (map (x -> (x, x)) (fromArray a n)))),
     bench "reduce sum and sum of squares" n do sink (Loop.run (reduce (0.0, 0.0) (cases (p, q), (r, s) -> (p Float.+ r, q Float.+ s)) (map (x -> (x, x Float.* x)) (fromArray a n)))),
@@ -188,11 +188,11 @@ rows n =
       sink (Loop.Sink.run (into d2 0 (map (x -> x Float.- c) l))),
     bench "sum and count: two results, one run" n do
       l = fromArray a n
-      sink (Loop.run (zipWith (t k -> t Float./ Nat.toFloat k) (reduce -0.0 (Float.+) l) (fold 0 (k _ -> k Nat.+ 1) l))),
+      sink (Loop.run (zipWith (t k -> t Float./ Nat.toFloat k) (reduce -0.0 (Float.+) l) (foldLeft 0 (k _ -> k Nat.+ 1) l))),
     bench "sum and count: two runs" n do
       l = fromArray a n
       sink (Loop.run (reduce -0.0 (Float.+) l))
-      sink (Loop.run (fold 0 (k _ -> k Nat.+ 1) l)),
+      sink (Loop.run (foldLeft 0 (k _ -> k Nat.+ 1) l)),
     bench "min and max of a map: two results, one run" n do
       l = map (x -> x Float.* 2.0 Float.+ c) (fromArray a n)
       sink (Loop.Sink.run (Loop.Sink.map2 (p q -> (p, q)) (Loop.Sink.value (reduce 1000.0 (x y -> if Float.lt x y then x else y) l)) (Loop.Sink.value (reduce 0.0 (x y -> if Float.gt x y then x else y) l)))),
