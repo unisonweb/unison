@@ -1155,7 +1155,7 @@ int64_t unison_numeric_loop_scan_tuple(const int64_t *const *plans, void *const 
 enum {
   IR_APPLY = 1, IR_AND, IR_OR, IR_NOT, IR_SELECT, IR_EQ, IR_LT, IR_TOWORD, IR_TRUTHY, IR_INDEX, IR_SIZE, IR_LOAD,
   IR_CHECK, IR_NESTED, IR_SCAN, IR_SCANLEFT, IR_EMIT, IR_FINISH, IR_RESULTS, IR_LOADRUN, IR_ADD, IR_STOREAT,
-  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_CUT, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT, IR_STEPS
+  IR_KERNEL, IR_NATIVE, IR_LOADSTEP, IR_WITHIN, IR_LEAVE, IR_SEARCH, IR_UNTIL, IR_CARRIED, IR_NEXT, IR_STEPS
 };
 
 // how many enclosing loops a total can be carried over, at most (what
@@ -2215,7 +2215,7 @@ static int ir_stmt(irrun *R, irblock *b, const int64_t *st) {
     }
     return 1;
   }
-  case IR_CUT: {
+  case IR_LEAVE: {
     // [op, len, an Until's value, its Boolean, whether the rest of a
     // segment can be left]: nothing after the first slot where the
     // Boolean is true is stored or totalled. The batch that has that slot
@@ -2876,14 +2876,54 @@ static int64_t ir_period(irblock *pb, irblock *b) {
 // A block's steps as one compiled function ('IR_STEPS': [op, len, the
 // function, its numbers, its state, the state's words, where the folds'
 // words start there and how many there are, how many variables the block
-// imports]; Unison.Runtime.Loop.IR.Kernel's stepper): for each slot of
+// imports, then the arrays it reads itself: their number, and each one's;
+// the buffers it appends to itself, likewise; and for each of its loops
+// whether it runs the loop itself: their number, then 1 or 0 each];
+// Unison.Runtime.Loop.IR.Kernel's stepper): for each slot of
 // the enclosing batch from where the Nested's state says, the segment's
 // slots in order, a call doing as many as it can. As 'ir_nested'.
+// What a stepper appends to a buffer through: its columns, how many it
+// has, how many it has room for, this function (which makes room for more,
+// or gives 1 where it can't: a buffer that is the run's arrays), and the
+// buffer. The count is the buffer's again once the stepper returns.
+enum { IRSINK_COLS, IRSINK_COUNT, IRSINK_CAP, IRSINK_GROW, IRSINK_BUF, IRSINK_WORDS };
+
+static int64_t ir_sink_grow(uint64_t *d) {
+  irbuf *u = (irbuf *)(intptr_t)d[IRSINK_BUF];
+  if (u->ext >= 0) return 1;
+  int64_t need = (int64_t)d[IRSINK_COUNT] + 1;
+  int64_t cap = u->cap * 2 > need ? u->cap * 2 : need;
+  if (cap < 64) cap = 64;
+  for (int j = 0; j < u->width; j++) u->cols[j] = u->ocols[j] = realloc(u->ocols[j], (size_t)cap * 8);
+  u->flags = u->oflags = realloc(u->oflags, (size_t)cap * 8);
+  u->cap = u->ocap = cap;
+  d[IRSINK_COLS] = (uint64_t)(intptr_t)u->cols;
+  d[IRSINK_CAP] = (uint64_t)cap;
+  return 0;
+}
+
 static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64_t *it, irw len, irw open,
                     int64_t *budget) {
   const int64_t *sp = b->steps;
-  int64_t (*f)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t) =
-      (int64_t (*)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t))(intptr_t)sp[2];
+  int64_t (*f)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t,
+               const uint64_t **, uint64_t *) =
+      (int64_t (*)(const void **, const uint64_t *, uint64_t *, void **, int64_t, int64_t, int64_t, int64_t *, int64_t,
+                   const uint64_t **, uint64_t *))(intptr_t)sp[2];
+  // the arrays the steps read themselves, and the buffers they append to
+  int nown = (int)sp[9];
+  const uint64_t *own[nown > 0 ? nown : 1];
+  for (int i = 0; i < nown; i++) own[i] = (const uint64_t *)R->arrs[sp[10 + i]]->payload;
+  const int64_t *sb = sp + 10 + nown;
+  int nsink = (int)sb[0];
+  uint64_t sinks[IRSINK_WORDS * (nsink > 0 ? nsink : 1)];
+  for (int i = 0; i < nsink; i++) {
+    irbuf *u = &R->bufs[sb[1 + i]];
+    uint64_t *d = sinks + IRSINK_WORDS * i;
+    d[IRSINK_COLS] = (uint64_t)(intptr_t)u->cols;
+    d[IRSINK_CAP] = (uint64_t)u->cap;
+    d[IRSINK_GROW] = (uint64_t)(intptr_t)ir_sink_grow;
+    d[IRSINK_BUF] = (uint64_t)(intptr_t)u;
+  }
   uint64_t *S = ir_state(b, (int)sp[4], (int)sp[5]);
   int accAt = (int)sp[6], nacc = (int)sp[7], nins = (int)sp[8], nout = (int)st[8];
   if (nacc > nout || nins > b->nimports) return -1;
@@ -2935,7 +2975,18 @@ static int ir_steps(irrun *R, irblock *pb, irblock *b, const int64_t *st, uint64
     // the segments starts again at)
     if (start == 0) it[8]++;
     int64_t era = (int64_t)it[8];
-    if (f(ins, (const uint64_t *)(intptr_t)sp[3], S, inner, start, L, (int64_t)1 << 20, res, era)) return -1;
+    for (int i = 0; i < nsink; i++) sinks[IRSINK_WORDS * i + IRSINK_COUNT] = (uint64_t)R->bufs[sb[1 + i]].count;
+    int64_t failed = f(ins, (const uint64_t *)(intptr_t)sp[3], S, inner, start, L, (int64_t)1 << 20, res, era, own, sinks);
+    // (what was appended: the buffers' counts, and their slots present
+    // where a buffer keeps whether they are)
+    for (int i = 0; i < nsink; i++) {
+      irbuf *u = &R->bufs[sb[1 + i]];
+      int64_t c = (int64_t)sinks[IRSINK_WORDS * i + IRSINK_COUNT];
+      if (u->gaps)
+        for (int64_t t = u->count; t < c; t++) u->flags[t] = 1;
+      u->count = c;
+    }
+    if (failed) return -1;
     start += res[0];
     if (res[1] || start >= L) {
       const int64_t *c = fin + 3;
@@ -3230,11 +3281,16 @@ void *unison_loop_ir_new(const int64_t *prog, int64_t nwords) {
     for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
       if (st[0] == IR_NESTED) n++;
     b->steploops = calloc((size_t)n + 1, sizeof(int));
+    // (which loops the steps' function runs itself: 'IR_STEPS')
+    const int64_t *sp = b->stmts, *sb = sp + 10 + sp[9], *inl = sb + 1 + sb[0];
+    if (inl[0] != n) ok = 0;
+    int nl = 0;
     n = 0;
     for (const int64_t *st = b->stmts; st[0] != IR_FINISH && st[0] != IR_RESULTS; st += st[1])
       if (st[0] == IR_NESTED) {
         int c = (int)st[7];
         const int64_t *ns = R->blocks[c].stmts;
+        if (ok && inl[1 + nl++]) continue;
         if (ns[0] != IR_NATIVE || ns[6] != 1 || (ns + ns[1])[0] != IR_FINISH) ok = 0;
         b->steploops[n++] = c;
       }

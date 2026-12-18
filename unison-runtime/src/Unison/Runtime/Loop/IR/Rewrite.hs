@@ -8,8 +8,8 @@
 -- on them is a check the rewritten program makes when it runs.
 module Unison.Runtime.Loop.IR.Rewrite
   ( rewrite,
+    rewriteWith,
     abandons,
-    leaves,
     directStore,
     readsArrays,
     storeLoops,
@@ -17,7 +17,7 @@ module Unison.Runtime.Loop.IR.Rewrite
   )
 where
 
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import Data.IORef
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -26,7 +26,7 @@ import Data.Word (Word64)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
-import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamOrderless, lamPassthrough, lamSum2Parts, planFails)
+import Unison.Runtime.PrimitiveArray.Lambda (Affine (..), Lam (..), lamAddConstParts, lamAffine, lamPassthrough, lamSum2Parts, planFails)
 import Unison.Symbol (Symbol (..))
 import Unison.Var qualified as Var
 
@@ -35,10 +35,20 @@ import Unison.Var qualified as Var
 -- unrolled, constants folded, statements nothing reads removed. Nothing if
 -- a check can only fail (the run would be abandoned).
 rewrite :: Block -> IO (Maybe Block)
-rewrite blk = do
+rewrite blk = fmap fst <$> rewriteWith True blk
+
+-- | 'rewrite', and whether it made a guarded run (a read whose index
+-- takes a @Nat.drop@: one whose check fails where the drop stops at 0,
+-- abandoning the program). Given False, it makes none: such a read stays
+-- a read of each slot, with its own check, which a program abandoned for
+-- a guard is lowered again with ("IR.Walk").
+rewriteWith :: Bool -> Block -> IO (Maybe (Block, Bool))
+rewriteWith guarded blk = do
   compiled <- fusedAvailable
   supply <- newIORef (1 :: Word64)
-  b1 <- runs supply blk
+  made <- newIORef False
+  b1 <- runs (Runs supply guarded made) blk
+  madeGuarded <- readIORef made
   case fold Map.empty b1 of
     Nothing -> pure Nothing
     Just b2 -> do
@@ -49,7 +59,7 @@ rewrite blk = do
           b5 <- unroll compiled supply =<< selects supply b4
           case fold Map.empty b5 of
             Nothing -> pure Nothing
-            Just b6 -> fmap dce . fold Map.empty <$> invariants supply b6
+            Just b6 -> fmap ((,madeGuarded) . dce) . fold Map.empty <$> invariants supply b6
 
 type S = (Stmt V Block, [V])
 
@@ -107,11 +117,16 @@ affine defs local = \case
 -- one check, in the enclosing block, that the whole run is in bounds. (A
 -- check of the slots where something that doesn't vary in the loop holds:
 -- the whole run's, where it holds.)
-runs :: IORef Word64 -> Block -> IO Block
-runs supply = \case
+-- | What 'runs' is given: the variables' supply, whether a read whose
+-- index takes a @Nat.drop@ may become a run (its guards: a check that
+-- fails where the drop stops at 0), and where it says it made one.
+data Runs = Runs (IORef Word64) Bool (IORef Bool)
+
+runs :: Runs -> Block -> IO Block
+runs ctx@(Runs supply guardedOk made) = \case
   Then' (Nested len open body) vs rest -> do
     (body', hoists) <- loop body
-    rest' <- runs supply rest
+    rest' <- runs ctx rest
     checks <- concat <$> mapM hoisted hoists
     pure (prepend checks (Then' (Nested len open body') vs rest'))
     where
@@ -145,7 +160,7 @@ runs supply = \case
             (s1, sz) <- letS supply TWord (Size arr)
             (s2, ok) <- letS supply TBool (Within b step len sz)
             pure (sOpen ++ sumS ++ named ++ within ++ [s1, s2, (Check checked ok, [])])
-  Then' s vs rest -> Then' s vs <$> runs supply rest
+  Then' s vs rest -> Then' s vs <$> runs ctx rest
   End' e -> pure (End' e)
   where
     -- a loop's body: its runs found and rewritten, and what to check
@@ -161,11 +176,13 @@ runs supply = \case
                     Nothing -> Then' s [] <$> go defs local rest
                     Just prOut ->
                       baseOf defs local ix >>= \case
-                        Just (base, extra, step, guards) -> do
-                          bv <- fresh supply
-                          modifyIORef' found (++ [(arr, ix, base, bv, extra, step, guards, prOut)])
-                          go defs local rest
-                        Nothing -> Then' s [] <$> go defs local rest
+                        Just (base, extra, step, guards)
+                          | guardedOk || null guards -> do
+                              unless (null guards) (writeIORef made True)
+                              bv <- fresh supply
+                              modifyIORef' found (++ [(arr, ix, base, bv, extra, step, guards, prOut)])
+                              go defs local rest
+                        _ -> Then' s [] <$> go defs local rest
             Then' (Let TWord (Load arr ix)) [v] rest -> do
               fs <- readIORef found
               case [(base, bv, step) | (a, i, base, bv, _, step, _, _) <- fs, a == arr, i == ix] of
@@ -180,7 +197,7 @@ runs supply = \case
             Then' (Nested l o inner) ws rest -> do
               -- (a loop inside this one: the same, with this block the
               -- enclosing one; what it hoists is this block's)
-              blk' <- runs supply (Then' (Nested l o inner) ws (End' (Results [])))
+              blk' <- runs ctx (Then' (Nested l o inner) ws (End' (Results [])))
               rest' <- go defs (foldr Set.insert local (concatMap snd (stmtsOf blk'))) rest
               pure (prepend (stmtsOf blk') rest')
             Then' s ws rest -> Then' s ws <$> go defs (foldr Set.insert local ws) rest
@@ -657,131 +674,6 @@ dce = \case
       Apply lam _ -> not (planFails (lamPlan lam))
       _ -> True
 
--- * Loops that can end early
-
--- | A 'Cut' of a loop whose every store, inner loop and total is only of
--- slots the cut keeps becomes a 'Leave': the loop may leave the rest of a
--- segment after the cut's slot. Any other 'Cut' is removed. A
--- slot is kept where the cut's second atom, or something that is true
--- only where it is (an 'And' with it), is true. A fold passes over the
--- slots that aren't kept. A reduce has its starting value there (a
--- 'Select' by what is kept), and its order is by the segment's length:
--- the loop leaves only where the segment has no last slot, whose length
--- is then the slots up to the cut (a backend ends the segment at that
--- slot exactly), or where the order can't be seen (a wrapping sum of
--- words, say: 'lamOrderless') and it starts from its function's identity.
--- A segment with a length keeps it
--- otherwise, and its reduce runs over every slot.
---
--- A loop of the program's own block has one segment, and a backend ends
--- its batch at the slot where it leaves: every slot that the statements
--- after the 'Leave' see is one the cut keeps. There the cut's value is
--- true, and they are written so (a total is then of every slot it sees,
--- with nothing to select by).
---
--- What only a removed cut read is removed with it.
-leaves :: Block -> Block
-leaves = dce . leavesIn (0 :: Int) False 0
-
--- | (The depth of the block; whether its loop's segments have no last
--- slot; and how many loops, from its own outwards, can end a segment
--- where a loop inside them leaves: 'passesOn'.)
-leavesIn :: Int -> Bool -> Int -> Block -> Block
-leavesIn depth open out blk = go blk
-  where
-    here = if passesOn blk then out + 1 else 0
-    go = \case
-      Then' (Nested l o body) vs rest -> Then' (Nested l o (leavesIn (depth + 1) (l == Lit endless) here body)) vs (go rest)
-      Then' (Cut u h k r) vs rest
-        -- (a cut carried from segment to segment: the enclosing loops
-        -- that can end with it, as far as it is carried)
-        | only k -> Then' (Leave u h (min r out)) vs (go (case u of Var uv | depth == 1, r == 0 -> kept (Map.singleton uv (LitB True)) rest; _ -> rest))
-        | otherwise -> go rest
-      Then' s vs rest -> Then' s vs (go rest)
-      End' e -> End' e
-    -- the statements with some variables as what they are known to be
-    kept known = \case
-      Then' s vs rest ->
-        let s' = mapAtoms (\case Var v | Just a <- Map.lookup v known -> a; a -> a) s
-            -- (a variable that a loop inside reads keeps its statement)
-            free v = Set.notMember v (inside rest)
-         in case (s', vs) of
-              (Let _ (Select (LitB True) a _), [v]) | free v -> kept (Map.insert v a known) rest
-              (Let _ (And (LitB True) a), [v]) | free v -> kept (Map.insert v a known) rest
-              (Let _ (And a (LitB True)), [v]) | free v -> kept (Map.insert v a known) rest
-              _ -> Then' s' vs (kept known rest)
-      End' e -> End' (mapEndingAtoms (\case Var v | Just a <- Map.lookup v known -> a; a -> a) e)
-    inside = \case
-      Then' (Nested _ _ body) _ rest -> Set.union (ABTN.freeVars body) (inside rest)
-      Then' _ _ rest -> inside rest
-      End' _ -> Set.empty
-    within t = \case
-      Var v -> Set.member v t
-      _ -> False
-    -- t: true only where a slot is kept; z: a value only where one is
-    walk t z = \case
-      Then' s vs rest ->
-        let t' = case (s, vs) of
-              (Let _ (And a b), [v]) | within t a || within t b -> Set.insert v t
-              _ -> t
-            z' = case (s, vs) of
-              (Let _ (Select c _ _), [v]) | within t c -> Set.insert v z
-              _ -> z
-            fine = case s of
-              Emit _ _ p -> within t p
-              Nested _ o _ -> within t o
-              _ -> True
-         in fine && walk t' z' rest
-      End' (Finish cs) ->
-        all
-          ( \case
-              -- (or it counts the slots the loop runs, however many)
-              Fold tt -> within t (present tt) || whole tt == Just (LitB True)
-              Reduce tt -> (open || orderless tt) && (within t (present tt) || all (within z) (inputs tt))
-          )
-          cs
-      End' (Results _) -> False
-    only = \case
-      Var kv -> walk (implying kv) Set.empty blk
-      _ -> False
-    -- (a reduce whose order can't be seen, from its function's identity:
-    -- the slots after the cut, each its starting value, then add nothing.
-    -- From any other value they add one each, so the loop runs them)
-    orderless tt =
-      length (combine tt) == length (initial tt)
-        && and (zipWith (\lam z0 -> case (lamOrderless lam, z0) of (Just e, Lit w) -> e == w; _ -> False) (combine tt) (initial tt))
-    -- what is true only where a variable is: itself, and, of one that is
-    -- an 'Or' (a loop as far as the longer of two is alive where either
-    -- is), what it is the 'Or' of
-    implying v = Set.insert v (Set.unions [implying u | Just (a, b) <- [Map.lookup v ors], Var u <- [a, b]])
-    ors = Map.fromList [(v, (a, b)) | (Let _ (Or a b), [v]) <- stmtsOf blk]
-
--- | Whether a block's segment can end at the slot where its one loop
--- leaves for good (a cut carried from segment to segment): the slots after
--- it are then of no use to anything. So it is for a block that stores
--- nothing, has one loop, and whose closes only pass that loop's totals on
--- (a fold of them, or the end of a reduction the loop carried).
-passesOn :: Block -> Bool
-passesOn blk = case [(body, vs) | (Nested _ _ body, vs) <- stmtsOf blk] of
-  [(_, outs)] -> not (any stores (stmtsOf blk)) && closes (Set.fromList outs)
-  _ -> False
-  where
-    stores = \case
-      (Emit {}, _) -> True
-      _ -> False
-    ending = \case
-      Then' _ _ rest -> ending rest
-      End' e -> e
-    closes outs = case ending blk of
-      Finish cs ->
-        all
-          ( \case
-              Fold t -> all (\a -> case a of Var v -> Set.member v outs; _ -> False) (inputs t)
-              Reduce t -> reach t < 0
-          )
-          cs
-      Results _ -> False
-
 -- | Whether a run of the program's block can be abandoned once it has
 -- started a loop: there is a check, or a plan with a step that can fail,
 -- in a loop or after one. (Checks before the first loop abandon a run
@@ -809,7 +701,6 @@ abandons = go False
       Until {} -> False
       Carried {} -> False
       Next {} -> False
-      Cut {} -> False
       Leave {} -> False
       Piece {} -> False
       Note {} -> False

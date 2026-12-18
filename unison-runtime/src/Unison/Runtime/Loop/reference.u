@@ -257,13 +257,14 @@ Loop.takeThrough p =
         go 0
       -- a segment with no last slot has ended once a slot has passed
       Seg None (i -> ended i || passed i) (i -> if passed i then None else f i)
+    -- a segment with a length ends with the slot that passes, as one with none does
     s ->
       step = cases
-        (true, out), _ -> (true, out :+ None)
+        (true, out), _ -> (true, out)
         (_, out), Some x -> (p x, out :+ Some x)
         (_, out), None -> (false, out :+ None)
       (_, kept) = List.foldLeft step (false, []) (Seg.toList s)
-      Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j kept))
+      Seg.sized (List.size kept) (j -> Optional.flatten (List.at j kept))
   Loop.mapSegments cutSeg
 
 -- Two loops, slot by slot, where both have them: a gap where either has one, and at each

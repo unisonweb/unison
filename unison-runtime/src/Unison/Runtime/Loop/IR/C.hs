@@ -433,7 +433,8 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
     -- in order), where the loop's body is that one stage, of all its
     -- closes, none carried over an enclosing loop, or one reduce carried
     -- over the block's segments that the stage keeps itself (whose end
-    -- the block's Finish has); else none at all.
+    -- the block's Finish has); Nothing for a loop of no closes (which the
+    -- stepper may run itself); else none at all.
     innerStages codes blk = maybe [] id (walk codes (statementsOf blk))
       where
         walk cs = \case
@@ -450,7 +451,8 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                     m == length ss && is == [0 .. length closes - 1] && (carried || all ((== 0) . reach . totalOf) closes)
                   _ -> False
             kk <- case take n cs of
-              [CStage kk _] | n == 1 && whole && (not carried || isJust (kStateWords kk)) -> Just kk
+              [CStage kk _] | n == 1 && whole && (not carried || isJust (kStateWords kk)) -> Just (Just kk)
+              _ | null closes -> Just Nothing
               _ -> Nothing
             (kk :) <$> walk (drop n cs) more
           _ : more -> walk cs more
@@ -472,7 +474,7 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
             before <- length <$> readIORef (eCodes enc)
             rest <- go tys more
             codes <- drop before <$> readIORef (eCodes enc)
-            made <- case stepper (tyIn tys) imported (innerStages codes rest) rest of
+            made <- case stepper (tyIn tys) imported (`Map.lookup` eLoadable enc) (innerStages codes rest) rest of
               Nothing -> pure Nothing
               Just kk -> fmap (CSteps kk) <$> request enc ("the steps of " ++ show (length (statementsOf rest)) ++ " statements") kk
             case made of
@@ -678,8 +680,6 @@ block enc num outer outerTys blk = do
               pure ([st, i, if Map.lookup u ts == Just TBool then 1 else 0] ++ a')
             _ -> error "Loop.IR.C: a Next of no Carried of its block"
           pure (sized 31 (fromIntegral (length ps) : concat parts))
-        -- (a hint to the rewrites: "IR.Rewrite"'s leaves)
-        Cut {} -> pure []
         -- [op, len, the Until's value, its Boolean, 1]: the segment ends
         -- with the first slot where the Boolean is true
         -- (and so do as many enclosing loops' segments as the number,
@@ -746,7 +746,11 @@ block enc num outer outerTys blk = do
       go = \case
         -- [op, len, the function, its numbers, its state, the state's
         -- words, where the folds' words start there and how many there
-        -- are, how many variables the block imports]: the block's steps,
+        -- are, how many variables the block imports, then the arrays it
+        -- reads itself (their number, and each one's), the buffers it
+        -- appends to itself (likewise), and for each of its loops whether
+        -- it runs the loop itself (their number, then 1 or 0 each)]: the
+        -- block's steps,
         -- each segment's in one call. The statements after it are the
         -- block's, as they are (what the interpreter runs without it).
         Then' (Piece OfSteps _) _ more ->
@@ -761,7 +765,15 @@ block enc num outer outerTys blk = do
                   nc = sum [length as | (Carried _ as, _) <- ss]
                   nu = length [() | (Until _, _) <- ss]
                   nacc = sum [length (initial t) | Fold t <- closesOf more]
-                  ws = sized 32 [f, consts, st, fromIntegral (nc + nu + nacc), fromIntegral (nc + nu), fromIntegral nacc, fromIntegral (length imported)]
+                  -- (and after the folds', the running values of the loops
+                  -- it runs itself)
+                  nscan = sum [length (initial t) | ((Nested _ _ body, _), True) <- zip [x | x@(Nested {}, _) <- ss] (kInline kk), (ScanLeft t, _) <- flat body]
+                  ws =
+                    sized 32 $
+                      [f, consts, st, fromIntegral (nc + nu + nacc + nscan), fromIntegral (nc + nu), fromIntegral nacc, fromIntegral (length imported)]
+                        ++ (fromIntegral (length (kArrays kk)) : map array (kArrays kk))
+                        ++ (fromIntegral (length (kBufs kk)) : map buffer (kBufs kk))
+                        ++ (fromIntegral (length (kInline kk)) : map (\b -> if b then 1 else 0) (kInline kk))
               (ws ++) <$> go more
             _ -> error "Loop.IR.C: the steps' piece and its code don't match"
         Then' (Piece kind n) _ more -> do

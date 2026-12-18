@@ -373,12 +373,15 @@ This pipeline, summed, runs at 760 million elements per second.
 Loop.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
 ```
 
-`Loop.takeThrough p l` keeps each segment up to and including its first slot that passes `p`, and makes the slots after it gaps. It is how a loop ends early, and the only way to end `Loop.nats`.
+`Loop.takeThrough p l` keeps each segment up to and including its first slot that passes `p`, and ends the segment there: whatever reads it next (a `zipWith`, an `append`, a `flatten`) sees a segment that long. A segment where no slot passes keeps its length. It is how a loop ends early, and the only way to end `Loop.nats`.
 
 ``` unison
 use Universal < > <= >= ==
 
 > Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 0 6))
+
+-- what follows an append starts at the cut
+> Loop.toList (Loop.append (Loop.takeThrough (x -> x >= 1) (Loop.range 0 4)) (Loop.range 10 12))
 
 -- the first power of two above 1000: nothing after it is computed
 > Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
@@ -391,9 +394,13 @@ use Universal < > <= >= ==
 
     3 | > Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 0 6))
           ⧩
-          [Some 0, Some 1, Some 2, Some 3, None, None]
+          [Some 0, Some 1, Some 2, Some 3]
 
-    6 | > Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
+    6 | > Loop.toList (Loop.append (Loop.takeThrough (x -> x >= 1) (Loop.range 0 4)) (Loop.range 10 12))
+          ⧩
+          [0, 1, 10, 11]
+
+    9 | > Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
           ⧩
           [1024]
 ```
@@ -1265,7 +1272,7 @@ use Nat *
 
 Two root loops appended run as one loop over the first's slots, then the second's, each read with no check per element: the run steps from one to the other. A sum of an array of 100,000 elements appended to one of 7 takes 140 ps an element with the JIT on, against 97 for the 100,007 elements in one array.
 
-Of a first segment with no last slot, the second is never reached, unless a `takeThrough` inside the first ends it: then the second follows from there. A second segment with no last slot makes the result one with no last slot.
+A `takeThrough` inside the first ends it at its cut, with a last slot or without, and the second follows from there. Of a first segment with no last slot that nothing ends, the second is never reached. A second segment with no last slot makes the result one with no last slot.
 
 Reference implementation: [`Loop.append`](reference.u#:~:text=Loop.append%20%3A), [`Seg.append`](reference.u#:~:text=Seg.append%20%3A).
 

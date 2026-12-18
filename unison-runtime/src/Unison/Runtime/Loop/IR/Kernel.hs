@@ -28,13 +28,13 @@ module Unison.Runtime.Loop.IR.Kernel
   )
 where
 
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, foldM_, forM, forM_, when)
 import Control.Monad.State.Strict (State, modify', runState, state)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Int (Int64)
 import Data.List (elemIndex, intercalate)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -68,7 +68,13 @@ data Kernel = Kernel
     -- | how many words its state has, where it lays its state out itself
     -- (a reduce carried from segment to segment: the interpreter's layout,
     -- 'irjWords', and after it what its end reads)
-    kStateWords :: Maybe Int
+    kStateWords :: Maybe Int,
+    -- | the buffers it appends to itself, in the order it is given them (a
+    -- stepper's)
+    kBufs :: [V],
+    -- | for each loop of a stepper's steps, in order: whether the stepper
+    -- runs it itself (else it calls the loop's stage)
+    kInline :: [Bool]
   }
 
 -- * A reduce carried from segment to segment
@@ -128,7 +134,7 @@ kernelable = \case
 -- that are one value for every slot (not a column: the loop reads them
 -- once).
 kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Kernel
-kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) [] Nothing
+kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) [] Nothing [] []
   where
     one i = fst (ins !! i) `elem` single
     defined = [v | (_, _, v) <- lets]
@@ -572,6 +578,56 @@ atomN vec env = \case
   Lit w -> if vec then "splat (i64 " ++ lit w ++ ")" else lit w
   LitB b -> let s = if b then "true" else "false" in if vec then "splat (i1 " ++ s ++ ")" else s
 
+-- * The arrays a function reads itself ('kArrays')
+
+-- | How an array's elements are stored, from what its 'loadTag' says (a
+-- Nat array of words where it says nothing): so many bits each, of a kind
+-- (0 Floats, 1 Ints, 2 Nats), and the type that is in the code.
+elemBitsOf :: Maybe Int -> Int
+elemBitsOf tag = 64 `div` (2 ^ maybe 0 (`div` 4) tag)
+
+elemKindOf :: Maybe Int -> Int
+elemKindOf = maybe 2 (`mod` 4)
+
+elemTyOf :: Maybe Int -> String
+elemTyOf tag
+  | elemBitsOf tag == 64 = "i64"
+  | elemKindOf tag == 0 = if elemBitsOf tag == 16 then "half" else "float"
+  | otherwise = "i" ++ show (elemBitsOf tag)
+
+-- | The lines that find the array at place i of the table at @arrs@: its
+-- length, @%asz<i>@, and where its first element is, @%ab<i>@.
+arrayLines :: String -> Int -> [String]
+arrayLines arrs i =
+  [ "  %arrp" ++ si ++ " = getelementptr ptr, ptr " ++ arrs ++ ", i64 " ++ si,
+    "  %arr" ++ si ++ " = load ptr, ptr %arrp" ++ si,
+    "  %ahd" ++ si ++ " = load i64, ptr %arr" ++ si,
+    -- (the length: the header without its view bit, array.h)
+    "  %ahs" ++ si ++ " = shl i64 %ahd" ++ si ++ ", 1",
+    "  %asz" ++ si ++ " = lshr i64 %ahs" ++ si ++ ", 5",
+    -- (its first element: after the header, or where a view says)
+    "  %aown" ++ si ++ " = getelementptr i64, ptr %arr" ++ si ++ ", i64 1",
+    "  %aisv" ++ si ++ " = icmp slt i64 %ahd" ++ si ++ ", 0",
+    -- (a load of the header's word when it isn't a view: always there)
+    "  %avp" ++ si ++ " = select i1 %aisv" ++ si ++ ", ptr %aown" ++ si ++ ", ptr %arr" ++ si,
+    "  %avw" ++ si ++ " = load ptr, ptr %avp" ++ si,
+    "  %ab" ++ si ++ " = select i1 %aisv" ++ si ++ ", ptr %avw" ++ si ++ ", ptr %aown" ++ si
+  ]
+  where
+    si = show i
+
+-- | An element as it is stored (of one slot, or eight) as a word (or
+-- eight): with zeros for a Nat, the sign for an Int, exactly for a Float
+-- in fewer bits. @wt@ and @ft@: the word's type and the Float's.
+widenG :: Maybe Int -> String -> String -> String -> G String
+widenG tag wt ft x
+  | elemBitsOf tag == 64 = pure x
+  | elemKindOf tag == 0 = def ("fpext " ++ from ++ " " ++ x ++ " to " ++ ft) >>= \d -> def ("bitcast " ++ ft ++ " " ++ d ++ " to " ++ wt)
+  | elemKindOf tag == 1 = def ("sext " ++ from ++ " " ++ x ++ " to " ++ wt)
+  | otherwise = def ("zext " ++ from ++ " " ++ x ++ " to " ++ wt)
+  where
+    from = if wt == "i64" then elemTyOf tag else "<8 x " ++ elemTyOf tag ++ ">"
+
 -- a 'Let'
 expG :: String -> Bool -> Map.Map V String -> Int -> Ty -> Exp V -> G String
 expG sym vec env j t e =
@@ -638,7 +694,7 @@ type G = State (Int, [String], [String])
 -- function, in one loop.
 stage :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Item] -> TotalKind -> [Total V] -> Maybe Kernel
 stage tyOf imports loadTagOf items kind totals
-  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] letOuts key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays (if carriedReduce then Just (irjRun k + length runVars) else Nothing))
+  | supported = Just (Kernel [(v, t) | (v, t, _) <- ins] letOuts key text consts [case m of { MSlot -> 0; MRun -> 1; MSeg -> 2 } | (_, _, m) <- ins] arrays (if carriedReduce then Just (irjRun k + length runVars) else Nothing) [] [])
   | otherwise = Nothing
   where
     -- (a stage of Lets: the variables it gives, each with its type)
@@ -664,14 +720,10 @@ stage tyOf imports loadTagOf items kind totals
     arrays = nubOrd ([a | ILet _ (Load a _) _ <- items] ++ [a | ILet _ (LoadRun a _) _ <- items] ++ [a | ILet _ (LoadStep a _ _) _ <- items] ++ [a | IEmit (StoreAt a _) _ _ <- items])
     arrIx a = maybe "0" show (elemIndex a arrays)
     loads a = isJust (loadTagOf a)
-    -- how an array's elements are stored: so many bits each, of a kind (0
-    -- Floats, 1 Ints, 2 Nats)
-    elemBits a = 64 `div` (2 ^ (maybe 0 (`div` 4) (loadTagOf a))) :: Int
-    elemKind a = maybe 2 (`mod` 4) (loadTagOf a)
-    elemTy a
-      | elemBits a == 64 = "i64"
-      | elemKind a == 0 = if elemBits a == 16 then "half" else "float"
-      | otherwise = "i" ++ show (elemBits a)
+    -- how an array's elements are stored
+    elemBits a = elemBitsOf (loadTagOf a)
+    elemKind a = elemKindOf (loadTagOf a)
+    elemTy a = elemTyOf (loadTagOf a)
     -- the array of the run (or the run by steps) that an item is
     arrOfItem j = case drop j items of
       ILet _ (LoadRun a _) _ : _ -> a
@@ -758,8 +810,10 @@ stage tyOf imports loadTagOf items kind totals
         && not (null totals)
         && all (\t -> present t == pres) totals
         -- (carried from segment to segment: one total, whose steps are in
-        -- order, with no slot of its own to start again at)
-        && all (\t -> reach t >= 0 && anew t == Nothing) totals
+        -- order; a scanLeft may also start again where a Boolean of the
+        -- segment out there says, 'anew')
+        && all (\t -> reach t >= 0 && (anew t == Nothing || (kind == KScanLeft && reach t > 0))) totals
+        && all (\v -> v `elem` imports && tyOf v == TBool) anews
         && (carriedOver == 0 || ((serial || kind == KReduce) && length totals == 1))
         && (not carriedReduce || null untils)
         && (serial || ((pres == LitB True || carriedReduce) && all (\(_, _, kp, _, nxp) -> kp == nxp) parts))
@@ -767,10 +821,14 @@ stage tyOf imports loadTagOf items kind totals
         && all (\v -> tyOf v == TWord) runVars
     defined = concatMap (\case ILet _ _ v -> [v]; IUntil _ v -> [v]; _ -> []) items
     runVars = nubOrd [v | Var v <- zs ++ caps]
+    -- (where a carried scanLeft starts again all the same: of the segment
+    -- out there, so the stage reads it as the segment's)
+    anewAtoms = [a | t <- totals, Just a <- [anew t]]
+    anews = [v | Var v <- anewAtoms]
     ins =
       [(v, TWord, MRun) | v <- runVars]
         ++ [ (v, tyOf v, if v `elem` imports then MSeg else MSlot)
-           | v <- nubOrd ([v | it <- items, Var v <- itemAtoms it] ++ [v | Var v <- xs ++ [pres]]),
+           | v <- nubOrd ([v | it <- items, Var v <- itemAtoms it] ++ [v | Var v <- xs ++ [pres]] ++ anews),
              v `notElem` defined,
              v `notElem` runVars
            ]
@@ -790,6 +848,7 @@ stage tyOf imports loadTagOf items kind totals
         ++ [fromIntegral k]
         -- (how many loops the total is carried over: other code)
         ++ [fromIntegral carriedOver]
+        ++ (fromIntegral (length anewAtoms) : concatMap atomKey anewAtoms)
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
         ++ [fromIntegral nx]
@@ -971,13 +1030,7 @@ stage tyOf imports loadTagOf items kind totals
     loadElem a p = def ("load " ++ elemTy a ++ ", ptr " ++ p ++ ", align " ++ elemAlign a) >>= widenTo "i64" "double" a
     loadElems a p =
       def ("load <8 x " ++ elemTy a ++ ">, ptr " ++ p ++ ", align " ++ elemAlign a) >>= widenTo v8 "<8 x double>" a
-    widenTo wt ft a x
-      | elemBits a == 64 = pure x
-      | elemKind a == 0 = def ("fpext " ++ from ++ " " ++ x ++ " to " ++ ft) >>= \d -> def ("bitcast " ++ ft ++ " " ++ d ++ " to " ++ wt)
-      | elemKind a == 1 = def ("sext " ++ from ++ " " ++ x ++ " to " ++ wt)
-      | otherwise = def ("zext " ++ from ++ " " ++ x ++ " to " ++ wt)
-      where
-        from = if wt == "i64" then elemTy a else "<8 x " ++ elemTy a ++ ">"
+    widenTo wt ft a x = widenG (loadTagOf a) wt ft x
     -- a word as what the array stores for it: its low bits, or the
     -- nearest Float of 32 bits (one rounding)
     narrowTo a x
@@ -1025,21 +1078,7 @@ stage tyOf imports loadTagOf items kind totals
         ln ("  %loutp" ++ so ++ " = getelementptr ptr, ptr %outs, i64 " ++ so)
         ln ("  %lout" ++ so ++ " = load ptr, ptr %loutp" ++ so)
       forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr " ++ (if baked then "@" ++ sym ++ "_k" else "%k") ++ ", i64 " ++ show at)
-      forM_ (zip [0 :: Int ..] arrays) \(i, _) -> do
-        let si = show i
-        ln ("  %arrp" ++ si ++ " = getelementptr ptr, ptr %arrs, i64 " ++ si)
-        ln ("  %arr" ++ si ++ " = load ptr, ptr %arrp" ++ si)
-        ln ("  %ahd" ++ si ++ " = load i64, ptr %arr" ++ si)
-        -- (the length: the header without its view bit, array.h)
-        ln ("  %ahs" ++ si ++ " = shl i64 %ahd" ++ si ++ ", 1")
-        ln ("  %asz" ++ si ++ " = lshr i64 %ahs" ++ si ++ ", 5")
-        -- (its first element: after the header, or where a view says)
-        ln ("  %aown" ++ si ++ " = getelementptr i64, ptr %arr" ++ si ++ ", i64 1")
-        ln ("  %aisv" ++ si ++ " = icmp slt i64 %ahd" ++ si ++ ", 0")
-        -- (a load of the header's word when it isn't a view: always there)
-        ln ("  %avp" ++ si ++ " = select i1 %aisv" ++ si ++ ", ptr %aown" ++ si ++ ", ptr %arr" ++ si)
-        ln ("  %avw" ++ si ++ " = load ptr, ptr %avp" ++ si)
-        ln ("  %ab" ++ si ++ " = select i1 %aisv" ++ si ++ ", ptr %avw" ++ si ++ ", ptr %aown" ++ si)
+      forM_ (zip [0 :: Int ..] arrays) \(i, _) -> mapM_ ln (arrayLines "%arrs" i)
       -- (what a read out of bounds reads: 0)
       zero <- alloca "i64"
       store "i64" "0" zero
@@ -1099,8 +1138,15 @@ stage tyOf imports loadTagOf items kind totals
         end <- def ("add i64 " ++ from ++ ", " ++ n)
         lastP <- def ("icmp eq i64 " ++ end ++ ", " ++ len)
         firstP <- def ("icmp eq i64 " ++ from ++ ", 0")
+        -- the enclosing block's values for this segment
+        segc <- forM [(i, v, ty) | (i, (v, ty, MSeg)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
+          off <- def ("mul i64 " ++ q ++ ", %st" ++ show i)
+          w <- loadIn False i ty off
+          wv <- splat (if ty == TBool then "i1" else "i64") w
+          pure (v, (w, wv))
         -- (where the running value starts again: at a segment's start,
-        -- or, carried, at the first under a new segment out there)
+        -- or, carried, at the first under a new segment out there, or
+        -- where that segment's 'anew' says to)
         -- (and the number of the segment out there it went on from)
         (startP, was) <-
           if carriedOver == 0
@@ -1109,15 +1155,14 @@ stage tyOf imports loadTagOf items kind totals
               era <- wordAt "%era" s >>= load "i64"
               seenP <- wordAt "%st" (show seenWord)
               seen <- load "i64" seenP
-              new <- def ("icmp ne i64 " ++ era ++ ", " ++ seen)
+              new0 <- def ("icmp ne i64 " ++ era ++ ", " ++ seen)
+              new <-
+                foldM
+                  (\acc v -> maybe (pure acc) (\(w, _) -> def ("or i1 " ++ acc ++ ", " ++ w)) (lookup v segc))
+                  new0
+                  anews
               whenG firstP (store "i64" era seenP)
               (,seen) <$> def ("and i1 " ++ firstP ++ ", " ++ new)
-        -- the enclosing block's values for this segment
-        segc <- forM [(i, v, ty) | (i, (v, ty, MSeg)) <- zip [0 :: Int ..] ins] \(i, v, ty) -> do
-          off <- def ("mul i64 " ++ q ++ ", %st" ++ show i)
-          w <- loadIn False i ty off
-          wv <- splat (if ty == TBool then "i1" else "i64") w
-          pure (v, (w, wv))
         -- whether each Until's segment has had its slot: no at the
         -- segment's start, and else what the piece before this one kept
         passedAt <- fmap Map.fromList . forM untils $ \(j, w) -> do
@@ -2031,14 +2076,16 @@ stage tyOf imports loadTagOf items kind totals
 -- slot, as it would).
 --
 -- What it can be: the 'Carried' first (carried over no enclosing loop),
--- then 'Let's a kernel can take or the slot's number, 'Until's, 'Leave's
+-- then 'Let's a kernel can take, the slot's number or a read of an array
+-- whose elements it knows ('loadTag', as a stage's), 'Until's, 'Leave's
 -- (of the segment only), 'Check's, 'Nested's, a 'Next', and a 'Finish' of
 -- folds of no enclosing loop either, and of the ends of reduces that a
 -- loop's stage carries over the block's segments (which the interpreter
 -- does, from that stage's state, when the segment is done).
 --
 -- The function: @i64 sym(ptr ins, ptr k, ptr st, ptr inner, i64 from,
--- i64 len, i64 max, ptr res, i64 era)@. @era@: the segment's number, which
+-- i64 len, i64 max, ptr res, i64 era, ptr arrs)@. @arrs@: where each of
+-- 'kArrays' is, as a stage's. @era@: the segment's number, which
 -- a loop's stage that carries a total over the block's segments is told
 -- (it starts again where the number is new). @ins@: where each of the block's imported
 -- variables is (a word; a Boolean is 0 or 1). @st@: the carried
@@ -2050,9 +2097,9 @@ stage tyOf imports loadTagOf items kind totals
 -- slot a 'Leave' ends the segment with, and writes how many it did and
 -- whether a 'Leave' ended it into @res@. It gives 1 if a plan's step, a
 -- check or a stage failed.
-stepper :: (V -> Ty) -> [V] -> [Kernel] -> Block -> Maybe Kernel
-stepper tyOf imports inners blk
-  | supported = Just (Kernel [(v, tyOf v) | v <- imports] [] key text consts (map (const 1) imports) [] Nothing)
+stepper :: (V -> Ty) -> [V] -> (V -> Maybe Int) -> [Maybe Kernel] -> Block -> Maybe Kernel
+stepper tyOf imports loadTagOf inners blk
+  | supported = Just (Kernel [(v, tyOf v) | v <- imports] [] key text consts (map (const 1) imports) arrays Nothing bufs (map isNothing inners))
   | otherwise = Nothing
   where
     flat = \case
@@ -2064,7 +2111,6 @@ stepper tyOf imports inners blk
     meant = \case
       Piece {} -> False
       Note {} -> False
-      Cut {} -> False
       _ -> True
     folds = case ending of
       Finish cs -> [t | Fold t <- cs]
@@ -2080,7 +2126,16 @@ stepper tyOf imports inners blk
       (Carried 0 as, vs) : _ -> zip vs as
       _ -> []
     untilVars = [v | (Until _, [v]) <- stmts]
-    nesteds = [(l, o, vs) | (Nested l o _, vs) <- stmts]
+    nesteds = [(l, o, vs, body) | (Nested l o body, vs) <- stmts]
+    -- (the statements of each loop the stepper runs itself, in order)
+    inlineBodies = [[(s, vs) | (s, vs) <- flat body, meant s] | ((_, _, _, body), Nothing) <- zip nesteds inners]
+    -- (every statement it runs, numbered: the steps', then each loop's
+    -- it runs itself)
+    allStmts = stmts ++ concat inlineBodies
+    bodyStarts = scanl (+) (length stmts) (map length inlineBodies)
+    -- (the arrays its statements read, the buffers they append to)
+    arrays = nubOrd [a | (Let _ (Load a _), _) <- allStmts]
+    bufs = nubOrd [u | (Emit (Append u) _ _, _) <- allStmts]
     supported =
       not (null carriedAs)
         && length [() | (Carried {}, _) <- stmts] == 1
@@ -2088,18 +2143,37 @@ stepper tyOf imports inners blk
         && nFinish == length folds + length ends
         && all okFold folds
         && length nesteds == length inners
-        && and [length vs == length (kOuts kk) || null (kOuts kk) | ((_, _, vs), kk) <- zip nesteds inners]
-        && and [m /= 0 && Map.member v envVars | kk <- inners, ((v, _), m) <- zip (kIns kk) (kModes kk)]
+        && and [length vs == length (kOuts kk) || null (kOuts kk) | ((_, _, vs, _), Just kk) <- zip nesteds inners]
+        && and [m /= 0 && Map.member v envVars | Just kk <- inners, ((v, _), m) <- zip (kIns kk) (kModes kk)]
+        && and [null vs && maybe False null (closesOf body) && all okInline (flat body) | ((_, _, vs, body), Nothing) <- zip nesteds inners]
     okStmt = \case
       (Carried 0 _, _) -> True
-      (Let _ Index, [_]) -> True
-      (Let _ e, [_]) -> kernelable e
       (Until _, [_]) -> True
       (Leave _ _ 0, _) -> True
-      (Check _ _, _) -> True
       (Nested {}, _) -> True
       (Next _, _) -> True
+      (ScanLeft {}, _) -> False
+      st -> okSimple st
+    -- (what a step and a loop it runs itself can both have)
+    okSimple = \case
+      -- (carried from one of the loop's segments to the next, starting
+      -- from what the steps import, and again where the steps say)
+      (ScanLeft t, vs) ->
+        okFold t {reach = 0, anew = Nothing}
+          && reach t == 1
+          && length vs == length (initial t)
+          && all (\case Var v -> v `elem` imports; _ -> True) (initial t)
+          && all (\case Var v -> v `notElem` concatMap (concatMap snd) inlineBodies; _ -> True) (anew t)
+      (Let _ Index, [_]) -> True
+      (Let _ (Load a _), [_]) -> isJust (loadTagOf a)
+      (Let _ e, [_]) -> kernelable e
+      (Check _ _, _) -> True
+      (Emit (Append _) _ _, _) -> True
       _ -> False
+    okInline st = not (meant (fst st)) || okSimple st
+    closesOf b = case let go = \case Then' _ _ rest -> go rest; End' e -> e in go b of
+      Finish cs -> Just cs
+      Results _ -> Nothing
     okFold t =
       reach t == 0
         && whole t == Nothing
@@ -2107,7 +2181,7 @@ stepper tyOf imports inners blk
         && length (combine t) == length (initial t)
         && all (\l -> isJust (lamPassthrough l) || (piFusable (lamInfo l) && not (planBits (lamPlan l)))) (combine t)
     -- every variable a step can read (a loop's stage reads them too)
-    envVars = Map.fromList ([(v, tyOf v) | v <- imports] ++ concat [defined s vs | (s, vs) <- stmts])
+    envVars = Map.fromList ([(v, tyOf v) | v <- imports] ++ concat [defined s vs | (s, vs) <- allStmts])
     defined s vs = case s of
       Carried _ as -> zip vs (map fst as)
       Let t _ -> [(v, t) | v <- vs]
@@ -2116,15 +2190,18 @@ stepper tyOf imports inners blk
     isBool v = Map.lookup v envVars == Just TBool
     -- the plans: each Let's (by its place among the statements), then
     -- each word of each fold's
-    letInfos = [(j, lamInfo lam) | (j, (Let _ (Apply lam _), _)) <- zip [0 :: Int ..] stmts]
-    foldLams = concatMap combine folds
+    letInfos = [(j, lamInfo lam) | (j, (Let _ (Apply lam _), _)) <- zip [0 :: Int ..] allStmts]
+    -- (the running values of the loops it runs itself, each carried from
+    -- one of the loop's segments to the next: by the statement's number)
+    scans = [(j, t) | (j, (ScanLeft t, _)) <- zip [0 :: Int ..] allStmts]
+    foldLams = concatMap combine folds ++ concatMap (combine . snd) scans
     lamInfos = [(g, lamInfo lam) | (g, lam) <- zip [0 :: Int ..] foldLams, Nothing <- [lamPassthrough lam]]
     allInfos = [("p" ++ show j, i) | (j, i) <- letInfos] ++ [("t" ++ show g, i) | (g, i) <- lamInfos]
     constStarts = zip (map fst allInfos) (scanl (+) 0 [length (piNums i) | (_, i) <- allInfos])
     consts = concat [piNums i | (_, i) <- allInfos]
 
     -- the code's key: everything it is written from but the numbers
-    order = imports ++ concat [vs | (_, vs) <- stmts]
+    order = imports ++ concat [vs | (_, vs) <- allStmts]
     ix v = maybe (-1) fromIntegral (elemIndex v order)
     tyKey t = if t == TBool then 1 else 0
     atomKey = \case
@@ -2143,6 +2220,7 @@ stepper tyOf imports inners blk
       Truthy a -> 9 : atomKey a
       Index -> [10]
       Add a b -> 21 : concatMap atomKey [a, b]
+      Load a i -> 12 : maybe 0 fromIntegral (elemIndex a arrays) : atomKey i
       _ -> [0]
     stmtKey (s, vs) = case s of
       Carried _ as -> [1, fromIntegral (length as)] ++ concat [tyKey t : atomKey a | (t, a) <- as]
@@ -2152,6 +2230,8 @@ stepper tyOf imports inners blk
       Check p ok -> 5 : concatMap atomKey [p, ok]
       Nested l o _ -> [6] ++ concatMap atomKey [l, o] ++ [fromIntegral (length vs)]
       Next ps -> 7 : fromIntegral (length ps) : concat [atomKey v ++ atomKey a | (v, a) <- ps]
+      Emit (Append u) ws p -> [11, maybe 0 fromIntegral (elemIndex u bufs), fromIntegral (length ws)] ++ concatMap atomKey (ws ++ [p])
+      ScanLeft t -> [13, fromIntegral (length vs)] ++ foldKey t ++ maybe [0] (\a -> 1 : atomKey a) (anew t)
       _ -> [0]
     innerKey kk = [fromIntegral (length (kIns kk))] ++ concat [atomKey (Var v) ++ [fromIntegral m, tyKey t] | ((v, t), m) <- zip (kIns kk) (kModes kk)]
     foldKey t =
@@ -2162,16 +2242,22 @@ stepper tyOf imports inners blk
       [41, fromIntegral (length imports)]
         ++ map (tyKey . tyOf) imports
         ++ concatMap stmtKey stmts
-        ++ concatMap innerKey inners
+        ++ concatMap (maybe [-1] innerKey) inners
+        -- (the loops it runs itself)
+        ++ concat [fromIntegral (length b) : concatMap stmtKey b | b <- inlineBodies]
+        ++ [12, fromIntegral (length bufs)]
         ++ [8, fromIntegral (length folds)]
         ++ concatMap foldKey folds
         ++ [9, fromIntegral (length ends)]
+        -- (what each array's elements are: the loads are for it)
+        ++ [10, fromIntegral (length arrays)]
+        ++ [maybe 0 fromIntegral (loadTagOf a) | a <- arrays]
 
     text sym =
       T.pack . unlines $
         foldr (\d acc -> if d `elem` acc then acc else d : acc) [] (concat ([fst (planIR (piPlan i) "x") | (_, i) <- allInfos] ++ [["declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)"]]))
           ++ concat [snd (planIR (piPlan i) (sym ++ "_" ++ n)) | (n, i) <- allInfos]
-          ++ ["define i64 @" ++ sym ++ "(ptr %ins, ptr noalias readonly %k, ptr %S, ptr %inner, i64 %from, i64 %len, i64 %max, ptr %res, i64 %era) {", "entry:"]
+          ++ ["define i64 @" ++ sym ++ "(ptr %ins, ptr noalias readonly %k, ptr %S, ptr %inner, i64 %from, i64 %len, i64 %max, ptr %res, i64 %era, ptr %arrs, ptr %sinks) {", "entry:"]
           ++ reverse allocas
           ++ reverse body
           ++ ["fail:", "  ret i64 1", "}"]
@@ -2195,15 +2281,28 @@ stepper tyOf imports inners blk
           x <- if tyOf v == TBool then def ("trunc i64 " ++ w ++ " to i1") else pure w
           pure (v, x)
       forM_ constStarts \(n, at) -> ln ("  %k" ++ n ++ " = getelementptr i64, ptr %k, i64 " ++ show at)
+      -- the arrays, and what a read out of bounds reads (0: a check
+      -- before the read fails there, so the value is never used)
+      forM_ (zip [0 :: Int ..] arrays) \(x, _) -> mapM_ ln (arrayLines "%arrs" x)
+      zero <- alloca "i64"
+      store "i64" "0" zero
       -- the state: carried words, Untils' words, folds' words
       let nc = length carriedAs
           nu = length untilVars
           foldWords = [length (initial t) | t <- folds]
-          nState = nc + nu + sum foldWords
+          scanWords = [length (initial t) | (_, t) <- scans]
+          nState = nc + nu + sum foldWords + sum scanWords
       cells <- forM [1 .. nState] \_ -> alloca "i64"
       let (carriedC, rest1) = splitAt nc cells
           (untilC, foldC0) = splitAt nu rest1
-          foldC = splitPlaces foldWords foldC0
+          (foldC1, scanC0) = splitAt (sum foldWords) foldC0
+          foldC = splitPlaces foldWords foldC1
+          scanC = splitPlaces scanWords scanC0
+          -- (where a running value's words are, and its function's
+          -- first plan's number)
+          scanAt j = case [(cs, g) | ((j', _), cs, g) <- zip3 scans scanC (scanl (+) (length (concatMap combine folds)) [length (combine t) | (_, t) <- scans]), j' == j] of
+            x : _ -> x
+            [] -> ([], 0)
       begin <- label
       resume <- label
       top <- label
@@ -2215,6 +2314,7 @@ stepper tyOf imports inners blk
       forM_ (zip carriedC carriedAs) \(c, (_, (_, a))) -> asWord env0 a >>= \w -> store "i64" w c
       forM_ untilC \c -> store "i64" "0" c
       forM_ (zip foldC folds) \(cs, t) -> forM_ (zip cs (initial t)) \(c, a) -> asWord env0 a >>= \w -> store "i64" w c
+      forM_ (zip scanC scans) \(cs, (_, t)) -> forM_ (zip cs (initial t)) \(c, a) -> asWord env0 a >>= \w -> store "i64" w c
       br top
       start resume
       forM_ (zip [0 :: Int ..] cells) \(i, c) -> do
@@ -2257,10 +2357,8 @@ stepper tyOf imports inners blk
                   x <- if t == TBool then def ("trunc i64 " ++ w ++ " to i1") else pure w
                   pure (v, x)
                 step (foldr (uncurry Map.insert) env xs) pending us ns more
-              (Let _ Index, [v], _) -> step (Map.insert v i env) pending us ns more
-              (Let t ex, [v], _) -> do
-                x <- expG sym False env j t ex
-                step (Map.insert v x env) pending us ns more
+              (Let {}, _, _) -> simple i env (j, (s, vs)) >>= \env' -> step env' pending us ns more
+              (Emit {}, _, _) -> simple i env (j, (s, vs)) >>= \env' -> step env' pending us ns more
               -- (true up to and including the segment's first slot where
               -- the atom is)
               (Until a, [v], u : us') -> do
@@ -2279,11 +2377,96 @@ stepper tyOf imports inners blk
                 store "i64" l1 leftv
                 step env pending us ns more
               (Check p ok, _, _) -> checkStep env p ok >> step env pending us ns more
-              (Nested l o _, _, _) -> do
-                (env', ns') <- nestedStep env l o vs ns
-                step env' pending us ns' more
+              (Nested l o _, _, _) -> case ns of
+                -- (a loop the stepper runs itself: its body at each of its
+                -- slots, which defines nothing outside it)
+                Left b : ns' -> do
+                  whenG (atomN False env o) do
+                    -- (its running values start again where told to, at
+                    -- its segment's start)
+                    forM_ [(j', t) | (j', (ScanLeft t, _)) <- zip [bodyStarts !! b ..] (inlineBodies !! b)] \(j', t) ->
+                      forM_ (anew t) \a -> whenG (atomN False env a) $
+                        forM_ (zip (fst (scanAt j')) (initial t)) \(c, z) -> asWord env z >>= \w -> store "i64" w c
+                    loopG "0" (atomN False env l) \k ->
+                      foldM_ (simple k) env (zip [bodyStarts !! b ..] (inlineBodies !! b))
+                  step env pending us ns' more
+                Right jk : ns' -> do
+                  (env', _) <- nestedStep env l o vs [jk]
+                  step env' pending us ns' more
+                [] -> error "Loop.IR.Kernel: a loop with no stage"
               (Next ps, _, _) -> step env (pending ++ ps) us ns more
               _ -> error "Loop.IR.Kernel: a statement a step doesn't have"
+          -- a statement of a step or of a loop the stepper runs itself,
+          -- given the slot's number
+          simple at env (j, (s, vs)) = case (s, vs) of
+            (Let _ Index, [v]) -> pure (Map.insert v at env)
+            (Let _ (Load a ix), [v]) -> do
+              let ai = maybe "0" show (elemIndex a arrays)
+                  tag = loadTagOf a
+                  x = atomN False env ix
+              inside <- def ("icmp ult i64 " ++ x ++ ", %asz" ++ ai)
+              q <- def ("getelementptr " ++ elemTyOf tag ++ ", ptr %ab" ++ ai ++ ", i64 " ++ x)
+              p <- def ("select i1 " ++ inside ++ ", ptr " ++ q ++ ", ptr " ++ zero)
+              r <- def ("load " ++ elemTyOf tag ++ ", ptr " ++ p ++ ", align " ++ show (elemBitsOf tag `div` 8)) >>= widenG tag "i64" "double"
+              pure (Map.insert v r env)
+            (Let t ex, [v]) -> do
+              r <- expG sym False env j t ex
+              pure (Map.insert v r env)
+            (Check p ok, _) -> env <$ checkStep env p ok
+            -- (the running value: the slot combined into it where present,
+            -- what it is now either way)
+            (ScanLeft t, _) -> do
+              let (cs, g) = scanAt j
+              combineInto env g cs t
+              ws <- mapM (load "i64") cs
+              pure (foldr (uncurry Map.insert) env (zip vs ws))
+            -- (after a buffer's last, where present: its words at its
+            -- count, the buffer made longer by the run's own function
+            -- first where it is full)
+            (Emit (Append u) ws p, _) -> do
+              whenG (atomN False env p) do
+                let ui = maybe 0 id (elemIndex u bufs)
+                d <- def ("getelementptr i64, ptr %sinks, i64 " ++ show (5 * ui))
+                countP <- def ("getelementptr i64, ptr " ++ d ++ ", i64 1")
+                capP <- def ("getelementptr i64, ptr " ++ d ++ ", i64 2")
+                count <- load "i64" countP
+                cap <- load "i64" capP
+                full <- def ("icmp uge i64 " ++ count ++ ", " ++ cap)
+                whenG full do
+                  growP <- def ("getelementptr i64, ptr " ++ d ++ ", i64 3")
+                  grow <- load "ptr" growP
+                  r <- def ("call i64 " ++ grow ++ "(ptr " ++ d ++ ")")
+                  bad <- def ("icmp ne i64 " ++ r ++ ", 0")
+                  failIf bad
+                cols <- load "ptr" d
+                forM_ (zip [0 :: Int ..] ws) \(c, w) -> do
+                  x <- asWord env w
+                  colP <- def ("getelementptr ptr, ptr " ++ cols ++ ", i64 " ++ show c)
+                  col <- load "ptr" colP
+                  at' <- def ("getelementptr i64, ptr " ++ col ++ ", i64 " ++ count)
+                  store "i64" x at'
+                count1 <- def ("add i64 " ++ count ++ ", 1")
+                store "i64" count1 countP
+              pure env
+            _ -> pure env
+          -- a total's next value where the slot is present, into its
+          -- cells (its function's plans numbered from g)
+          combineInto env g cs t =
+            whenG (atomN False env (present t)) do
+              accs <- mapM (load "i64") cs
+              xs <- mapM (asWord env) (inputs t)
+              caps <- mapM (asWord env) (captured t)
+              rs <- forM (zip [g ..] (combine t)) \(g', lam) -> case lamPassthrough lam of
+                Just p -> pure ((accs ++ xs) !! p)
+                Nothing -> do
+                  let np = piPlan (lamInfo lam)
+                      args = planFit np "0" (caps ++ accs ++ xs)
+                      rt = "{ i64, i1 }"
+                  r <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g' ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- args] ++ ", ptr %kt" ++ show g' ++ ")")
+                  f <- def ("extractvalue " ++ rt ++ " " ++ r ++ ", 1")
+                  failIf f
+                  def ("extractvalue " ++ rt ++ " " ++ r ++ ", 0")
+              forM_ (zip rs cs) \(r, cell) -> store "i64" r cell
           checkStep env p ok = do
             nok <- def ("xor i1 " ++ atomN False env ok ++ ", true")
             f <- def ("and i1 " ++ atomN False env p ++ ", " ++ nok)
@@ -2340,28 +2523,19 @@ stepper tyOf imports inners blk
               xs <- forM (zip vs outsC) \(v, cell) -> (v,) <$> load "i64" cell
               pure (foldr (uncurry Map.insert) env xs, ns')
             [] -> error "Loop.IR.Kernel: a loop with no stage"
-      (env, pending) <- step env0 [] untilC (zip [0 :: Int ..] inners) (zip [0 :: Int ..] stmts)
+      -- (each loop: the body the stepper runs itself, or its stage and
+      -- its place among the stages)
+      let loopsOf' js bs = \case
+            Nothing : more -> Left bs : loopsOf' js (bs + 1) more
+            Just kk : more -> Right (js, kk) : loopsOf' (js + 1) bs more
+            [] -> []
+      (env, pending) <- step env0 [] untilC (loopsOf' (0 :: Int) (0 :: Int) inners) (zip [0 :: Int ..] stmts)
       -- the folds, where present
       _ <-
         foldM
           ( \g (cs, t) -> do
-              let nl = length (combine t)
-              whenG (atomN False env (present t)) do
-                accs <- mapM (load "i64") cs
-                xs <- mapM (asWord env) (inputs t)
-                caps <- mapM (asWord env) (captured t)
-                rs <- forM (zip [g ..] (combine t)) \(g', lam) -> case lamPassthrough lam of
-                  Just p -> pure ((accs ++ xs) !! p)
-                  Nothing -> do
-                    let np = piPlan (lamInfo lam)
-                        args = planFit np "0" (caps ++ accs ++ xs)
-                        rt = "{ i64, i1 }"
-                    r <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g' ++ "_body(" ++ intercalate ", " ["i64 " ++ x | x <- args] ++ ", ptr %kt" ++ show g' ++ ")")
-                    f <- def ("extractvalue " ++ rt ++ " " ++ r ++ ", 1")
-                    failIf f
-                    def ("extractvalue " ++ rt ++ " " ++ r ++ ", 0")
-                forM_ (zip rs cs) \(r, cell) -> store "i64" r cell
-              pure (g + nl)
+              combineInto env g cs t
+              pure (g + length (combine t))
           )
           0
           (zip foldC folds)

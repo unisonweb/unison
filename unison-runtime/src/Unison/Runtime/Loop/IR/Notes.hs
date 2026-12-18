@@ -96,7 +96,6 @@ notes (Program ins blk0) = Program ins (outer blk0)
                     UOne (Scan t, [v]) -> wholeRun run t && direct v && next
                     UOne (ScanLeft t, [v]) -> wholeRun run t && direct v && next
                     -- (these are nothing to a backend)
-                    UOne (Cut {}, _) -> next
                     UOne (Note {}, _) -> next
                     _ -> False
           every = concat [case u of UKernel ss _ -> ss; UStage ss _ _ -> ss; UOne s -> [s] | u <- us]

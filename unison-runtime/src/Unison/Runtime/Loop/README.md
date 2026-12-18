@@ -81,7 +81,7 @@ A `Seg` has three fields:
 
   - `sizeIfBounded` is the number of slots, or `None` for an unbounded segment with no last slot. Currently, only `Loop.nats` makes one of those.
   - `at i` is the value at slot `i`, or `None` for a gap.
-  - `endedBy i` is `true` when the segment has no value at slot `i` or at any slot after it. For a segment of `n` slots that is `i >= n`. It matters for a segment with no size: `takeThrough` ends such a segment by making `endedBy` true for every slot after the one that matched, and that is how whatever reads the segment knows where to stop.
+  - `endedBy i` is `true` when the segment has no value at slot `i` or at any slot after it. For a segment of `n` slots that is `i >= n`. It matters for a segment with no size: `takeThrough` ends such a segment by making `endedBy` true for every slot after the one that matched, and that is how whatever reads the segment knows where to stop. (A segment with a size that `takeThrough` cuts is one of the smaller size.)
 
 Notice that with this representation, a gap can exist at the leaves, or at any parent node. We'll see later that operations like `filter` create gaps, without renumbering slots after the gap, so loops created from the same source will stay lined up after a filter.
 

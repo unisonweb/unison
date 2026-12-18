@@ -45,7 +45,7 @@ import Unison.Runtime.Loop.Graph hiding (Op (Fold, Index, Reduce, Scan, ScanLeft
 import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.Loop.IR
 import Unison.Runtime.Loop.IR.Survey (NodeInfo (..), Survey (..), nParams)
-import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV, wordsIn)
+import Unison.Runtime.Loop.IR.Values (Acc (..), accOf, refuse, valueV)
 import Unison.Runtime.PrimitiveArray (Kind (..))
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Lambda
@@ -837,77 +837,16 @@ steppedRowMin = 32
 nestable :: Producer -> Bool
 nestable p = isJust (pWhole p) || isJust (pNest p)
 
--- | Up to the first slot that passes, and that one: @takeThrough@. A
--- producer with a last slot keeps its length, the slots after the cut
--- gaps; one with none ends there.
+-- | Up to the first slot that passes, and that one: @takeThrough@. Each
+-- segment ends there, one with a last slot as one without; one that none
+-- passes in ends where it did. It is stepped only: its length is the
+-- run's to find.
 cutP :: Env -> (B -> Opt -> IO (Atom V)) -> Producer -> Producer
-cutP env passes p
-  | pSized p =
+cutP env passes p =
       Producer
-        { pSized = True,
-          pEnds = True,
-          -- (the slots after the cut are gaps, where they were)
-          pOrigin = pOrigin p,
-          pSplit = Nothing,
-          pInit = pInit p ++ [(TBool, LitB False)],
-          -- (of rows joined, run as a nest: a count of the passes so far,
-          -- carried from row to row, is the slot's own pass only up to the
-          -- first; a cut says so, which a loop may leave at)
-          pNest =
-            if isJust (pNest p)
-              then pNest $ flip (smapAt 0) p \r rb o -> do
-                passed <- passes rb o
-                w <- letB env rb TWord (ToWord passed)
-                add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
-                c <- fresh env
-                emit rb (ScanLeft (Total [add] [Lit 0] [w] (LitB True) [] r Nothing Nothing)) [c]
-                first <- letB env rb TBool (Eq (Var c) w)
-                kept <- andB env rb (oPresent o) first
-                emit rb (Cut first passed kept r) []
-                pure o {oPresent = kept}
-              else Nothing,
-          pWhole =
-            pWhole p <&&> \w ->
-              w
-                { wBody = \gate rb i -> do
-                    o <- wBody w gate rb i
-                    passed <- passes rb o
-                    u <- untilB rb passed
-                    kept <- andB env rb (oPresent o) u
-                    -- (what is kept is false after the cut: a loop of
-                    -- only what it keeps can leave there, "IR.Rewrite"'s
-                    -- 'leaves')
-                    emit rb (Cut u passed kept 0) []
-                    pure o {oPresent = kept},
-                  wPure = False
-                },
-          pNext = \sb st -> do
-            let (st0, cut) = (init st, last st)
-            s <- pNext p sb st0
-            hit <- newIORef (HitBool (LitB False))
-            pure
-              s
-                { sBody = \m gate rb i -> do
-                    o <- sBody s m gate rb i
-                    passed <- passes rb o
-                    before <- notB env rb cut
-                    case m of
-                      Batch -> do
-                        u <- untilB rb passed
-                        writeIORef hit . HitCount =<< anyOf rb passed
-                        (\pr -> o {oPresent = pr}) <$> (andB env rb (oPresent o) u >>= andB env rb before)
-                      Single -> do
-                        writeIORef hit (HitBool passed)
-                        (\pr -> o {oPresent = pr}) <$> andB env rb (oPresent o) before,
-                  sAfter = \ran -> do
-                    st' <- sAfter s ran
-                    h <- readIORef hit >>= hitIn sb
-                    (\c -> st' ++ [c]) <$> orB env sb cut h
-                }
-        }
-  | otherwise =
-      Producer
-        { pSized = False,
+        { -- (it has a last slot if what it cuts has: the slot that
+          -- passes, or that one's last slot)
+          pSized = pSized p,
           pEnds = True,
           pOrigin = Nothing,
           pSplit = Nothing,
@@ -941,7 +880,6 @@ cutP env passes p
                 }
         }
   where
-    m <&&> g = fmap g m
     untilB rb passed = do
       u <- fresh env
       Var u <$ emit rb (Until passed) [u]
@@ -951,7 +889,7 @@ cutP env passes p
       w <- letB env rb TWord (ToWord passed)
       add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
       v <- fresh env
-      Var v <$ closeB rb (Fold (Total [add] [Lit 0] [w] (LitB True) [] 0 (Just (LitB True)) Nothing)) [v]
+      Var v <$ closeB rb (Reduce (Total [add] [Lit 0] [w] (LitB True) [] 0 Nothing Nothing)) [v]
     hitIn sb = \case
       HitBool a -> pure a
       HitCount a -> letB env sb TBool (Eq a (Lit 0)) >>= notB env sb
@@ -1025,9 +963,9 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
       -- (ordered: the order's state, for a slot alone, and whether a run
       -- of it has been: the order carried from run to run starts again
       -- where none has, which a producer of rows starts each row with)
-      pInit = pInit p ++ (if ordered then concat (replicate 5 [(TWord, z) | z <- zs]) ++ [(TWord, Lit 0), (TBool, LitB False)] else [(TWord, z) | z <- zs]),
+      pInit = pInit p ++ (if ordered then concat (replicate 5 [(TWord, z) | z <- zs]) ++ [(TWord, Lit 0), (TBool, LitB False)] else [(TWord, z) | z <- zs] ++ [(TBool, LitB False)]),
       pWhole =
-        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= \o -> fst <$> batch False rb zs o, wPure = False}) <$> pWhole p,
+        (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= batch rb zs, wPure = False}) <$> pWhole p,
       pNest = pushRows reach (scanLeftP env parts gaps ordered) <$> pNest p,
       pNext = \sb st -> do
         let (st0, acc) = splitAt (length (pInit p)) st
@@ -1045,9 +983,14 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
                         fresh <- notB env sb (last acc)
                         writeIORef after (init acc ++ [LitB True])
                         fst <$> batchCarried fresh rb o
+                    -- (and in any order: carried by the backends too,
+                    -- rather than worked out again for the next run. The
+                    -- stepping loop may go over pieces of several
+                    -- segments, so it starts again where no run has been)
                     | otherwise -> do
-                        (o', final) <- batch True rb acc o
-                        o' <$ writeIORef after final
+                        fresh <- notB env sb (last acc)
+                        writeIORef after (init acc ++ [LitB True])
+                        fst <$> batchCarried fresh rb o
                   Single | ordered -> do
                     (e, _) <- filled rb o
                     let k = length zs
@@ -1080,9 +1023,9 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
                     pure (shown o out)
                   Single -> do
                     (xs, there) <- filled rb o
-                    new <- ap rb acc xs
-                    kept <- forM (zip new acc) \(n, a) -> sel env rb TWord there n a
-                    writeIORef after kept
+                    new <- ap rb (init acc) xs
+                    kept <- forM (zip new (init acc)) \(n, a) -> sel env rb TWord there n a
+                    writeIORef after (kept ++ [last acc])
                     pure (shown o kept),
               sAfter = \ran -> do
                 st' <- sAfter s ran
@@ -1104,27 +1047,22 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
       if gaps
         then (,LitB True) <$> forM (zip xs zs) (\(x, z) -> sel env rb TWord (oPresent o) x z)
         else pure (xs, oPresent o)
-    -- the run's slots, from a starting value: each slot's, and (where
-    -- something comes after the run) the last. A scan is one by a function
-    -- whose order can't be seen, so its own order (which the backends do
-    -- eight lanes at a time) is the same.
+    -- a run's slots, the running value from a starting value (of one run,
+    -- or of rows joined, carried by the backends 'reach' loops out). A scan
+    -- is one by a function whose order can't be seen, so its own order
+    -- (which the backends do eight lanes at a time) is the same.
+    batch rb from o = do
+      (xs, there) <- filled rb o
+      vs <- mapM (const (fresh env)) lams
+      emit rb ((if gaps then Scan else ScanLeft) (Total lams from xs there caps reach Nothing Nothing)) vs
+      pure (shown o (map Var vs))
+    -- a stepped producer's run: the running value carried by the backends
+    -- from run to run, starting again where no run has been
     batchCarried again rb o = do
       (xs, there) <- filled rb o
       vs <- mapM (const (fresh env)) lams
-      emit rb (Scan (Total lams zs xs there caps 1 Nothing (Just again))) vs
+      emit rb ((if gaps then Scan else ScanLeft) (Total lams zs xs there caps 1 Nothing (Just again))) vs
       pure (shown o (map Var vs), [])
-    batch carried rb from o = do
-      (xs, there) <- filled rb o
-      let t = Total lams from xs there caps (if carried then 0 else reach) Nothing Nothing
-      vs <- mapM (const (fresh env)) lams
-      emit rb ((if gaps then Scan else ScanLeft) t) vs
-      fs <-
-        if carried
-          then do
-            fs <- mapM (const (fresh env)) lams
-            fs <$ closeB rb (Fold t) fs
-          else pure []
-      pure (shown o (map Var vs), map Var fs)
 
 -- * Running a producer
 
@@ -1514,17 +1452,7 @@ combining env nd same z f0 xv = do
   v0 <- maybe refuse pure (valueV z)
   ni <- info env nd
   let w0 = shapeWidth (eraseV v0)
-  start0 <- maybe refuse pure (relayout v0 zv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
-  -- (a reduce's starting value, word by word, as its function's identity
-  -- where it is that: the shape says so, so the program is for that
-  -- value, and 'Rewrite.leaves' can let its loop leave at a cut)
-  let start = case wordsIn v0 z of
-        Just ws
-          | G.Reduce {} <- nodeOp nd,
-            length ws == length start0,
-            start0 == [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]] ->
-              [if lamOrderless lam == Just w then Lit w else a | (lam, w, a) <- zip3 lams ws start0]
-        _ -> start0
+  start <- maybe refuse pure (relayout v0 zv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
   let caps = case lams of
         lam : _ -> capsOf ni w0 lam
         [] -> []

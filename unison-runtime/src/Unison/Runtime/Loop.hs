@@ -756,8 +756,20 @@ scalarInputs run sink = go IS.empty (children (nodeOp sink))
       | IS.member (key nd) seen = go seen rest
       -- (a scalar of a function's argument is one for each slot of its
       -- flatMap's loop: the walk works it out, with the function's loop)
-      | depthOf nd == 0 && IS.notMember (key nd) (bounds run) = nd : go (IS.insert (key nd) seen) rest
+      -- (a scalar made from a loop's parents is lowered with the loop:
+      -- worked out here, it would be the whole loop worked out on the
+      -- generic path, for its shape)
+      | depthOf nd == 0 && IS.notMember (key nd) (bounds run) && not (ofParents nd) = nd : go (IS.insert (key nd) seen) rest
       | otherwise = go (IS.insert (key nd) seen) (children (nodeOp nd) ++ rest)
+    -- (through the scalar space only: a result is computed on its own)
+    ofParents nd = case nodeOp nd of
+      Parents _ -> True
+      Reduce {} -> False
+      Fold {} -> False
+      FoldLeft {} -> False
+      Collect {} -> False
+      CollectBoxed _ -> False
+      op -> any (\c -> depthOf c == 0 && ofParents c) (children op)
 
 -- | Computes the result by a walk, with the others over the same space
 -- that are ready; False if the walk refused it.
@@ -935,33 +947,22 @@ evalOp run nd = case nodeOp nd of
     s <- eval run n
     o <- openOf run n
     e <- endOf run n
-    let go _ [] = pure []
-        go True (_ : rest) = (Nothing :) <$> go True rest
-        go False (Nothing : rest) = (Nothing :) <$> go False rest
-        go False (Just x : rest) = do
-          hit <- apply p [x] >>= boolOf
-          (Just x :) <$> go hit rest
-        -- an open segment: up to the slot that passes, and closed by it
-        cut acc [] = pure (reverse acc, False)
+    -- each segment up to the slot that passes, and ended by it (one with a
+    -- length as well as one without); an open one that none passes in
+    -- stays open
+    let cut acc [] = pure (reverse acc, False)
         cut acc (Nothing : rest) = cut (Nothing : acc) rest
         cut acc (Just x : rest) = do
           hit <- apply p [x] >>= boolOf
           if hit then pure (reverse (Just x : acc), True) else cut (Just x : acc) rest
-    if IS.null (deepestOpen o) && IS.null (deepestOpen e)
-      then do
-        segs <- forM (segments s) $ traverse \seg -> V.fromList <$> go False (V.toList seg)
-        pure (withSegments s segs)
-      else do
-        -- (a segment with no length of its own, open or ended by a cut:
-        -- it ends with the slot that passes)
-        segs <- forM (zip [0 ..] (segments s)) \(i, mseg) -> forM mseg \seg ->
-          if IS.member i (deepestOpen o) || IS.member i (deepestOpen e)
-            then (\(xs, closed) -> (V.fromList xs, IS.member i (deepestOpen o) && not closed)) <$> cut [] (V.toList seg)
-            else (,False) . V.fromList <$> go False (V.toList seg)
-        let stillOpen = IS.fromList [i | (i, Just (_, True)) <- zip [0 ..] segs]
-        setOpen run nd (aboveOpen (levelsOpen (depth s) o) ++ [stillOpen])
-        setEnd run nd (aboveOpen (levelsOpen (depth s) e) ++ [IS.difference (IS.union (deepestOpen o) (deepestOpen e)) stillOpen])
-        pure (Slots (init (shape s) ++ [V.fromList (map (fmap (V.length . fst)) segs)]) (V.concat [v | Just (v, _) <- segs]))
+    segs <- forM (zip [0 ..] (segments s)) \(i, mseg) -> forM mseg \seg ->
+      (\(xs, closed) -> (V.fromList xs, IS.member i (deepestOpen o) && not closed)) <$> cut [] (V.toList seg)
+    unless (IS.null (deepestOpen o) && IS.null (deepestOpen e)) do
+      -- (a segment with no length of its own, open or ended by a cut)
+      let stillOpen = IS.fromList [i | (i, Just (_, True)) <- zip [0 ..] segs]
+      setOpen run nd (aboveOpen (levelsOpen (depth s) o) ++ [stillOpen])
+      setEnd run nd (aboveOpen (levelsOpen (depth s) e) ++ [IS.difference (IS.union (deepestOpen o) (deepestOpen e)) stillOpen])
+    pure (Slots (init (shape s) ++ [V.fromList (map (fmap (V.length . fst)) segs)]) (V.concat [v | Just (v, _) <- segs]))
   Scan z f n -> do
     s <- eval run n
     segs <- forM (segments s) $ traverse \seg -> do

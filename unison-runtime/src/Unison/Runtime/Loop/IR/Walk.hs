@@ -36,7 +36,7 @@ import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
 import Unison.Runtime.Loop.IR.Pieces (pieces)
 import Unison.Runtime.Loop.IR.Producer (Lowered (..), SinkOut (..), lowerProducers)
-import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, leaves, readsArrays, rewrite, slices, storeLoops)
+import Unison.Runtime.Loop.IR.Rewrite (abandons, directStore, readsArrays, rewriteWith, slices, storeLoops)
 import Unison.Runtime.Loop.IR.Survey (Key, NodeInfo (..), Survey (..), Words (..), keyIs, keyOf, survey)
 import Unison.Runtime.Loop.IR.Values (Refused (..), Result (..), boxV, boxable, copyWords, enabled, refuse, refuseTrace, storeWords)
 import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
@@ -76,10 +76,12 @@ trace = unsafePerformIO (maybe False (const True) <$> lookupEnv "UNISON_LOOP_IR_
 
 -- | What is kept for a shape: that it doesn't lower, or its program (and
 -- the one with its store into the array itself, if it has one: with the
--- loop's length), and where each result is.
+-- loop's length), and where each result is; and whether it has a guarded
+-- run ('rewriteWith'), so that, abandoned, it is lowered again without
+-- (and whether it has been: the next run goes there at once).
 data Entry
   = Refuses
-  | Entry C.Compiled Program (Maybe (C.Compiled, [Len])) [SinkOut] [(V, [(Int, Int)], Int)]
+  | Entry C.Compiled Program (Maybe (C.Compiled, [Len])) [SinkOut] [(V, [(Int, Int)], Int)] (Maybe (IORef Bool))
 
 -- | A program's own block's variables that are one 'Let' each.
 topDefs :: Block -> Map.Map V (Exp V)
@@ -140,12 +142,17 @@ lenIn (Words pa at _) = go
       LSelect c t f -> if go c /= 0 then go t else go f
       LAdd a b -> go a + go b
 
-kept, keptAligned :: IORef (IM.IntMap [(Key, Entry)])
+kept, keptAligned, keptUnguarded, keptAlignedUnguarded :: IORef (IM.IntMap [(Key, Entry)])
 kept = unsafePerformIO (newIORef IM.empty)
 {-# NOINLINE kept #-}
 -- (the programs whose alignWiths take loops of different shapes: 'lower')
 keptAligned = unsafePerformIO (newIORef IM.empty)
 {-# NOINLINE keptAligned #-}
+-- (the programs lowered again without guarded runs: 'rewriteWith')
+keptUnguarded = unsafePerformIO (newIORef IM.empty)
+{-# NOINLINE keptUnguarded #-}
+keptAlignedUnguarded = unsafePerformIO (newIORef IM.empty)
+{-# NOINLINE keptAlignedUnguarded #-}
 
 -- | The results (nodes of the scalar space), given the scalars the run
 -- has; Nothing if the graph under them doesn't lower or the program was
@@ -178,11 +185,11 @@ walkWith whole scalarOf sinks0 =
 
 walkInlined :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
 walkInlined whole scalarOf sinks =
-  try (go False) >>= \case
+  try (go False True) >>= \case
     Right rs -> pure (Just rs)
     -- an alignWith of loops of different shapes: the program that takes
     -- them (the first, abandoned, has left no trace)
-    Left Refused | aligns -> either (\Refused -> refused) (pure . Just) =<< try (go True)
+    Left Refused | aligns -> either (\Refused -> refused) (pure . Just) =<< try (go True True)
     Left Refused -> refused
   where
     refused = do
@@ -196,9 +203,13 @@ walkInlined whole scalarOf sinks =
       nd : rest
         | IM.member (fromIntegral (nodeId nd)) seen -> reach seen rest
         | otherwise -> reach (IM.insert (fromIntegral (nodeId nd)) nd seen) (children (nodeOp nd) ++ rest)
-    go aligned = do
-      let keptHere = if aligned then keptAligned else kept
-      sv <- survey scalarOf sinks
+    go aligned guarded = survey scalarOf sinks >>= \sv -> goIn sv aligned guarded
+    goIn sv aligned guarded = do
+      let keptHere = case (aligned, guarded) of
+            (False, True) -> kept
+            (True, True) -> keptAligned
+            (False, False) -> keptUnguarded
+            (True, False) -> keptAlignedUnguarded
       when (whole && not (sWhole sv && all (isResult sv) sinks)) refuse
       entry <-
         (filter (keyIs sv . fst) . IM.findWithDefault [] (sHash sv) <$> readIORef keptHere) >>= \case
@@ -208,7 +219,7 @@ walkInlined whole scalarOf sinks =
             -- case it doesn't take, as a refusal is, so the generic path
             -- gives the result)
             e <-
-              try (try (build aligned sv)) >>= \case
+              try (try (build aligned guarded sv)) >>= \case
                 Right (Right e) -> pure e
                 Right (Left Refused) -> pure Refuses
                 Left (ErrorCall msg) -> Refuses <$ when refuseTrace (hPutStrLn stderr ("loop: refused at an internal check: " ++ msg))
@@ -216,7 +227,9 @@ walkInlined whole scalarOf sinks =
             pure e
       case entry of
         Refuses -> refuse
-        Entry staged prog direct outs' sliced -> do
+        -- (abandoned for a guard of a run, likely: lowered again without
+        -- guarded runs, each read of a slot checked on its own)
+        Entry staged prog direct outs' sliced g -> guardedBy sv aligned guarded g do
           let params = sParams sv
               arrays = sArrays sv
               stagedRun = do
@@ -256,9 +269,17 @@ walkInlined whole scalarOf sinks =
             CollectBoxed x -> depth x >= 1
             Scatter _ _ i x -> depth i >= 1 && depth x == depth i
             _ -> False
-    build aligned sv = do
+    -- (a program with a guarded run: abandoned, lowered again without, and
+    -- once it has been, that one from then on)
+    guardedBy sv aligned guarded g act = case g of
+      Just failed | guarded ->
+        readIORef failed >>= \case
+          True -> goIn sv aligned False
+          False -> try act >>= either (\Refused -> writeIORef failed True >> goIn sv aligned False) pure
+      _ -> act
+    build aligned guarded sv = do
       Lowered prog0 _ _ outs' sts <- lowerProducers aligned sv scalarOf sinks
-      blk1 <- if rewriting then maybe refuse pure =<< rewrite (top prog0) else pure (top prog0)
+      (blk1, madeGuarded) <- if rewriting then maybe refuse pure =<< rewriteWith guarded (top prog0) else pure (top prog0, False)
       let prog1 = prog0 {top = blk1}
       when trace (hPutStrLn stderr (pretty prog1))
       -- every result a write, into arrays of numbers (of any width): each
@@ -307,15 +328,13 @@ walkInlined whole scalarOf sinks =
               pure (prog', ps)
         _ -> pure (prog1, [])
       staged <- C.compile =<< final "staged" prog2
-      -- (the evaluator's program: with the loops that leave, which is how
-      -- a loop with no last slot ends)
-      pure (Entry staged prog2 {top = leaves (top prog2)} direct outs' sliced)
-    -- the last rewrites, of the program a backend is given: the loops
-    -- that can leave a segment early, and (where there is compiled code)
-    -- which statements it takes together
+      failed <- if madeGuarded then Just <$> newIORef False else pure Nothing
+      pure (Entry staged prog2 direct outs' sliced failed)
+    -- the last rewrite, of the program a backend is given: (where there
+    -- is compiled code) which statements it takes together
     final what prog = do
       compiled <- fusedAvailable
-      let left = prog {top = leaves (top prog)}
+      let left = prog
           prog' = if compiled then pieces left else left
       -- (a loop with no last slot that nothing lets end: the generic
       -- path's, which says so)

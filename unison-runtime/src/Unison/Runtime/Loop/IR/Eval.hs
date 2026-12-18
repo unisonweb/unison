@@ -547,7 +547,6 @@ stmtIn bySlotNow ev env n defined = \case
   Carried {} -> error "Loop.IR.Eval: a Carried of a block not run a slot at a time"
   Next _ -> pure []
   -- (a hint for a loop: nothing to work out)
-  Cut {} -> pure []
   Leave {} -> pure []
   Piece _ _ -> pure []
   Note _ -> pure []

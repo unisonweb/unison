@@ -128,7 +128,10 @@ source ([`ucm/Unison/Runtime/IOSource.hs`](../../../../ucm/Unison/Runtime/IOSour
     given, and some places take only whole producers (a nest's rows). A producer offered only
     in stepped form must be one those places never see: `takeThrough`'s, a root loop's
     `append`, and the run-by-run `alignWith` of two root loops of different lengths
-    (`pStepFirst`, applied by `zipped` at depth 1). Under a parent, a row of an `alignWith`
+    (`pStepFirst`, applied by `zipped` at depth 1). A stepped `scan` or `scanLeft` carries
+    its running value from run to run through the backends (a reach of 1), starting again
+    where no run of it has been (`anew`): the stepping loop can go over pieces of several
+    segments. Under a parent, a row of an `alignWith`
     of different lengths has a third form: two runs end to end (`pSplit`), each a whole
     producer, which `map` and gating keep and everything else drops. The `reduce` of each
     row by a function whose order can't be seen (`total`) runs them as two plain loops. A
@@ -144,11 +147,15 @@ source ([`ucm/Unison/Runtime/IOSource.hs`](../../../../ucm/Unison/Runtime/IOSour
     The check covers the reads wherever their slots are used. A side whose reads are not used
     (a side of an `alignWith` or `append` that has ended) may read past its array: the C
     interpreter and the evaluator read zeros there, and so does compiled code, from a block of
-    zeros of its own, rather than abandoning the run.
-  - **Leaving early.** A loop may leave at a `takeThrough`'s cut only where nothing after the
-    cut can change a result ([`IR/Rewrite.hs`](IR/Rewrite.hs), `leaves`). A `reduce` adds its
-    starting value for every gap, so it may leave a segment with a length only when that value
-    is its function's identity and its order can't be seen.
+    zeros of its own, rather than abandoning the run. An index with a `Nat.drop` in it is a
+    run only where the drop never stops at 0 (its guards, checked with the run's); a program
+    abandoned for that is lowered again with those reads one slot at a time, each checked on
+    its own (`rewriteWith` in [`IR/Rewrite.hs`](IR/Rewrite.hs), the `Entry`'s flag in
+    [`IR/Walk.hs`](IR/Walk.hs)), and the next run of that shape goes there at once.
+  - **Leaving early.** A `takeThrough`'s cut ends its segment, so its producer is stepped only
+    (`cutP`): a whole one's length would be the segment's before the cut. Each run's loop
+    leaves at the slot after the cut (`Leave`), and the stepping loop stops on a count of the
+    slots that passed.
   - **The enum of foreign functions** is append-only once released, since serialized code
     names a function by its position. Constructors that only this branch has can still be
     removed or reordered.
