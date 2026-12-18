@@ -17,6 +17,7 @@ module Unison.Runtime.Loop.IR.Rewrite
   )
 where
 
+import Data.Sequence qualified as Seq
 import Control.Monad (forM, unless)
 import Data.IORef
 import Data.Map.Strict qualified as Map
@@ -258,8 +259,10 @@ runs ctx@(Runs supply guardedOk made) = \case
               Just (Add j x) | isIndex defs j, outer local x -> pure (Just ([x], [], Lit 1, []))
               Just (Apply lam as) ->
                 let (caps, args) = splitAt (length (lamCaps lam)) as
-                    cap js = map (caps !!) js
-                 in if not (all (outer local) caps)
+                    capsQ = Seq.fromList caps
+                    -- (the captured numbers of these places, if they are there)
+                    cap js = maybe [] id (traverse (`Seq.lookup` capsQ) js)
+                 in if not (all (outer local) caps) || any (\j -> j < 0 || j >= length caps) (concat [js | Just (_, js) <- [lamAddConstParts lam, lamSum2Parts lam]])
                       then pure Nothing
                       else case args of
                         [j] | Just from <- shifted j, Just (c, js) <- lamAddConstParts lam -> pure (Just (Lit c : cap js ++ from, [], Lit 1, []))
@@ -467,7 +470,7 @@ unroll compiled supply = go Map.empty Set.empty
       where
         args = acc ++ xs
         one lam = case lamPassthrough lam of
-          Just j | j < length args -> pure ([], args !! j)
+          Just j | a : _ <- drop j args -> pure ([], a)
           _ -> (\(s, a) -> ([s], a)) <$> letS supply TWord (Apply lam (captured t ++ args))
     expand defs local k lets sends closes = do
       -- where each total starts

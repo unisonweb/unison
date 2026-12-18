@@ -18,6 +18,7 @@ module Unison.Runtime.Loop.IR.Walk
   )
 where
 
+import Data.Sequence qualified as Seq
 import Control.Exception (ErrorCall (..), try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.IORef
@@ -237,9 +238,11 @@ walkInlined whole scalarOf sinks =
                 out <- runBy staged prog arrays params
                 -- a buffer that is arrays' slices: each array, its base;
                 -- the length
-                let word at = fromIntegral (Eval.results out !! at) :: Int
+                let results = Seq.fromList (Eval.results out)
+                    arraysQ = Seq.fromList arrays
+                    word at = fromIntegral <$> Seq.lookup at results :: Maybe Int
                     slicesOf b = case [(cols, len) | (b', cols, len) <- sliced, b' == b] of
-                      (cols, len) : _ -> Just ([(arrays !! ai, word bp) | (ai, bp) <- cols], word len)
+                      (cols, len) : _ -> (,) <$> traverse (\(ai, bp) -> (,) <$> Seq.lookup ai arraysQ <*> word bp) cols <*> word len
                       [] -> Nothing
                 forM (zip sinks outs') \(sk, so) -> case so of
                   OutAppend b _ | Just sl <- slicesOf b -> fromSlices out sk so b sl

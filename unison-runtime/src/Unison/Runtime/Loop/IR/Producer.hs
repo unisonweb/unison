@@ -30,7 +30,7 @@ module Unison.Runtime.Loop.IR.Producer
   )
 where
 
-import Control.Monad (foldM, forM, unless, when)
+import Control.Monad (forM, unless, when)
 import Data.Function ((&))
 import Data.List (mapAccumL)
 import Data.IORef
@@ -951,29 +951,22 @@ indexP env p =
 --
 -- The number: how many enclosing loops the running value is carried over,
 -- from the producer's own block (0: it starts again with each segment).
--- Of rows joined, run as a nest, it is carried from row to row.
---
--- A scan whose order can be seen: of one run, or of rows joined run as a
--- nest, or of a stepped producer's runs, its order's state is carried by
--- the backends (from row to row, from run to run). Of a slot alone (a
--- producer of rows, stepped a row at a time), the state is written out:
--- the running value before the slot's block of 8, the last slot at an
--- even place, lanes 1, 3 and 5 as the order's steps leave them, and the
--- slot's place in its block.
-scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Bool -> Int -> Producer -> Producer
-scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
+-- Of rows joined, run as a nest, it is carried from row to row. (A scan
+-- may group in any way, so left to right is one of its orders.)
+scanLeftP :: Env -> ([Lam], [Atom V], [Atom V], VShape) -> Bool -> Int -> Producer -> Producer
+scanLeftP env parts@(lams, zs, caps, zv) gaps reach p =
   Producer
     { pSized = pSized p,
       pEnds = pEnds p,
       pOrigin = pOrigin p,
       pSplit = Nothing,
-      -- (ordered: the order's state, for a slot alone, and whether a run
-      -- of it has been: the order carried from run to run starts again
-      -- where none has, which a producer of rows starts each row with)
-      pInit = pInit p ++ (if ordered then concat (replicate 5 [(TWord, z) | z <- zs]) ++ [(TWord, Lit 0), (TBool, LitB False)] else [(TWord, z) | z <- zs] ++ [(TBool, LitB False)]),
+      -- (the running value, and whether a run of it has been: carried from
+      -- run to run, it starts again where none has, which a producer of
+      -- rows starts each row with)
+      pInit = pInit p ++ [(TWord, z) | z <- zs] ++ [(TBool, LitB False)],
       pWhole =
         (\w -> w {wBody = \gate rb i -> wBody w gate rb i >>= batch rb zs, wPure = False}) <$> pWhole p,
-      pNest = pushRows reach (scanLeftP env parts gaps ordered) <$> pNest p,
+      pNest = pushRows reach (scanLeftP env parts gaps) <$> pNest p,
       pNext = \sb st -> do
         let (st0, acc) = splitAt (length (pInit p)) st
         s <- pNext p sb st0
@@ -983,56 +976,19 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
             { sBody = \m gate rb i -> do
                 o <- sBody s m gate rb i
                 case m of
-                  -- (in scan's own order: carried from run to run by the
-                  -- backends, the run's loop being in the stepping loop)
-                  Batch
-                    | ordered -> do
-                        fresh <- notB env sb (last acc)
-                        writeIORef after (init acc ++ [LitB True])
-                        fst <$> batchCarried fresh rb o
-                    -- (and in any order: carried by the backends too,
-                    -- rather than worked out again for the next run. The
-                    -- stepping loop may go over pieces of several
-                    -- segments, so it starts again where no run has been)
-                    | otherwise -> do
-                        fresh <- notB env sb (last acc)
-                        writeIORef after (init acc ++ [LitB True])
-                        fst <$> batchCarried fresh rb o
-                  Single | ordered -> do
-                    (e, _) <- filled rb o
-                    let k = length zs
-                        part n = take k (drop (n * k) acc)
-                        (c, prev, p1, p3, p5) = (part 0, part 1, part 2, part 3, part 4)
-                        place = acc !! (5 * k)
-                        pick b xs ys = forM (zip xs ys) \(x, y) -> sel env rb TWord b x y
-                        eqL w = if place == Lit 0 && w == 0 then pure (LitB True) else letB env rb TBool (Eq place (Lit w))
-                    a <- ap rb prev e
-                    b1 <- ap rb p1 e
-                    b2 <- ap rb p1 a
-                    c1 <- ap rb p3 e
-                    c2 <- ap rb p3 a
-                    d1 <- ap rb p5 e >>= ap rb p3
-                    d2 <- ap rb p5 a >>= ap rb p3
-                    js <- mapM eqL [0 .. 7]
-                    v <- foldM (\acc' (is, x) -> pick is x acc') e (drop 1 (zip js [e, a, b1, b2, c1, c2, d1, d2]))
-                    out <- ap rb c v
-                    let lastLane = js !! 7
-                    odd' <- foldM (orB env rb) (LitB False) [js !! 1, js !! 3, js !! 5, lastLane]
-                    even' <- notB env rb odd'
-                    c' <- pick lastLane out c
-                    prev' <- pick even' e prev
-                    p1' <- pick (js !! 1) a p1
-                    p3' <- pick (js !! 3) b2 p3
-                    p5' <- pick (js !! 5) a p5
-                    place1 <- addW env rb place (Lit 1)
-                    place' <- sel env rb TWord lastLane (Lit 0) place1
-                    writeIORef after (c' ++ prev' ++ p1' ++ p3' ++ p5' ++ [place', last acc])
-                    pure (shown o out)
+                  -- (carried from run to run by the backends, rather than
+                  -- worked out again for the next run. The stepping loop may
+                  -- go over pieces of several segments, so it starts again
+                  -- where no run has been)
+                  Batch -> do
+                    fresh <- notB env sb (lastOf acc)
+                    writeIORef after (initOf acc ++ [LitB True])
+                    fst <$> batchCarried fresh rb o
                   Single -> do
                     (xs, there) <- filled rb o
-                    new <- ap rb (init acc) xs
-                    kept <- forM (zip new (init acc)) \(n, a) -> sel env rb TWord there n a
-                    writeIORef after (kept ++ [last acc])
+                    new <- ap rb (initOf acc) xs
+                    kept <- forM (zip new (initOf acc)) \(n, a) -> sel env rb TWord there n a
+                    writeIORef after (kept ++ [lastOf acc])
                     pure (shown o kept),
               sAfter = \ran -> do
                 st' <- sAfter s ran
@@ -1040,9 +996,14 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps ordered reach p =
             }
     }
   where
+    -- (the running value's words, and whether a run has been)
+    initOf = take (length zs)
+    lastOf acc = case drop (length zs) acc of
+      w : _ -> w
+      [] -> LitB False
     -- the function, of two values' words
     ap rb as bs = forM lams \lam -> case lamPassthrough lam of
-      Just j | j < length (as ++ bs) -> pure ((as ++ bs) !! j)
+      Just j | a : _ <- drop j (as ++ bs) -> pure a
       _ -> letB env rb TWord (Apply lam (caps ++ as ++ bs))
     wordsOf o = case oElem o of
       EVal v -> pure (vWords v)
@@ -1432,10 +1393,10 @@ planned env nd skip f0 b vs = do
   ws <- forM lams \lam -> do
     let caps = capsOf ni skip lam
     case lamPassthrough lam of
-      Just j | j < length args -> pure (args !! j)
+      Just j | a : _ <- drop j args -> pure a
       _ | Just c <- niBaked ni, Just _ <- lamConstPart lam -> pure (Lit c)
       _ | Just (Right c) <- lamConstPart lam -> pure (Lit c)
-      _ | Just (Left i) <- lamConstPart lam, i < length caps -> pure (caps !! i)
+      _ | Just (Left i) <- lamConstPart lam, c : _ <- drop i caps -> pure c
       _
         | planBits (lamPlan lam) -> letB env b TBool (Apply lam (caps ++ args)) >>= \bit -> letB env b TWord (ToWord bit)
         | otherwise -> letB env b TWord (Apply lam (caps ++ args))
@@ -1449,7 +1410,8 @@ tested :: Env -> Node Val -> Val -> B -> Val' -> IO (Atom V)
 tested env nd f0 b v =
   (normal f0 >>= lambdaTypedR [vShape v]) >>= \case
     Just (_, [lam]) -> case lamPassthrough lam of
-      Just j -> letB env b TBool (Truthy (vWords v !! j))
+      Just j | w : _ <- drop j (vWords v) -> letB env b TBool (Truthy w)
+      Just _ -> refuse
       Nothing
         | planBits (lamPlan lam) -> do
             ni <- info env nd
@@ -1644,7 +1606,7 @@ loopOf env nd = case eScalar env nd of
                   lam : _ -> capsFor lam
                   [] -> []
                 accShape = VTuple (replicate (ws + ne) (VWord Nothing))
-                scanned = scanLeftP env (lams, zs ++ replicate ne (Lit 0), caps, accShape) False False 0 p
+                scanned = scanLeftP env (lams, zs ++ replicate ne (Lit 0), caps, accShape) False 0 p
                 -- the value's words, from the running value's
                 value o = do
                   acc <- vWords <$> valOf o
@@ -1669,7 +1631,7 @@ loopOf env nd = case eScalar env nd of
                 caps = case lams of
                   lam : _ -> capsFor lam
                   [] -> []
-            pure (scanLeftP env (lams, start, caps, rsh) False False 0 p)
+            pure (scanLeftP env (lams, start, caps, rsh) False 0 p)
           else
             -- each slot's result from the slot alone (once for a slot of a
             -- block, as a map's: a node read twice in one loop)
@@ -1736,7 +1698,7 @@ loopOf env nd = case eScalar env nd of
                     xv <- probe env p0 >>= valOf
                     (lams, start, caps, zv) <- combining env nd same z f (vShape xv)
                     let apply rb as = forM lams \lam -> case lamPassthrough lam of
-                          Just k | k < length as -> pure (as !! k)
+                          Just k | a : _ <- drop k as -> pure a
                           _ -> letB env rb TWord (Apply lam (caps ++ as))
                         -- the segment's total, of the producer p where open says it has one
                         wsOf p open = do
@@ -1942,11 +1904,11 @@ loopOf env nd = case eScalar env nd of
       G.ScanLeft z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
         parts <- combining env nd False z f (vShape xv)
-        pure (scanLeftP env parts False False 0 p)
+        pure (scanLeftP env parts False 0 p)
       G.Scan z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
         parts <- combining env nd True z f (vShape xv)
-        pure (scanLeftP env parts True False 0 p)
+        pure (scanLeftP env parts True 0 p)
       Broadcast p c -> do
         (dp, tp) <- loopOf env p
         (dc, tc) <- loopOf env c

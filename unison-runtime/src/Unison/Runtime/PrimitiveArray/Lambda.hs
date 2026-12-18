@@ -241,8 +241,9 @@ body stk acc = \case
       _ -> Nothing
     push s = body (OStep (length acc) : stk) (s : acc)
     steps = reverse acc
+    stepsQ = Seq.fromList steps
     tyOf = \case
-      OStep k | Step op _ <- steps !! k -> opTy op
+      OStep k | Just (Step op _) <- Seq.lookup k stepsQ -> opTy op
       _ -> TWord
     typed t os = if all ((== t) . tyOf) os then Just () else Nothing
     done r = Just (Plan steps r (tyOf r))
@@ -1338,7 +1339,7 @@ lamPassthrough (Lam p _ ws _) = case p of
 lamConst :: Lam -> Maybe Word64
 lamConst (Lam p _ ws _) = case p of
   Plan [] (OConst c) TWord -> Just c
-  Plan [] (OArg i) TWord | i < length ws -> Just (ws !! i)
+  Plan [] (OArg i) TWord | w : _ <- drop i ws -> Just w
   _ -> Nothing
 
 -- | If the lambda gives the same number whatever its arguments: a number
@@ -1362,14 +1363,14 @@ lamSum2Parts (Lam (Plan ss r TWord) _ ws _) = do
           | i == k + 1 -> Just (0, 1, (0, []))
           | i < k -> Just (0, 0, (0, [i]))
         OConst c -> Just (0 :: Int, 0 :: Int, (c, []))
-        OStep j | j < length done -> Just (done !! j)
+        OStep j -> Seq.lookup j done
         _ -> Nothing
       step done (Step (Op2 _ z _) [a, b]) | z == add = do
         (a1, a2, (ac, aj)) <- value done a
         (b1, b2, (bc, bj)) <- value done b
-        Just (done ++ [(a1 + b1, a2 + b2, (ac + bc, aj ++ bj))])
+        Just (done |> (a1 + b1, a2 + b2, (ac + bc, aj ++ bj)))
       step _ _ = Nothing
-  done <- foldM step [] ss
+  done <- foldM step Seq.empty ss
   (1, 1, c) <- value done r
   Just c
 lamSum2Parts _ = Nothing
@@ -1378,7 +1379,7 @@ lamSum2Parts _ = Nothing
 -- operation says: one on Floats.
 planGivesFloat :: Plan -> Bool
 planGivesFloat (Plan ss r _) = case r of
-  OStep j | j < length ss, Step op _ <- ss !! j -> let name = fst (stepOp op) in name == "fma" || drop (length name - 4) name == "_f64"
+  OStep j | Step op _ : _ <- drop j ss -> let name = fst (stepOp op) in name == "fma" || drop (length name - 4) name == "_f64"
   _ -> False
 
 -- | Whether any step of a plan works on Floats.
@@ -1433,9 +1434,10 @@ lamReindex at (Lam (Plan ss r t) _ caps _) = do
 lamConstant :: Lam -> Maybe Word64
 lamConstant (Lam (Plan ss r _) _ _ _) = value r
   where
+    steps = Seq.fromList ss
     value = \case
       OConst c -> Just c
-      OStep j | j < length ss, Step OpSelect [_, a, b] <- ss !! j -> do
+      OStep j | Just (Step OpSelect [_, a, b]) <- Seq.lookup j steps -> do
         x <- value a
         y <- value b
         if x == y then Just x else Nothing
@@ -1490,7 +1492,7 @@ data Affine = Affine {affStep :: Fixed, affBase :: Fixed, affGuards :: [(Fixed, 
 -- arguments by sums, differences, and products with something that
 -- doesn't read it. Nothing if it isn't, or what is left can fail.
 lamAffine :: Int -> Lam -> IO (Maybe Affine)
-lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
+lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go Seq.empty Seq.empty [] ss of
   Just (new, syms, guards) | Just (A k r) <- sym new syms res -> do
     fk <- fixed new k
     fr <- fixed new r
@@ -1507,8 +1509,7 @@ lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
         | i == nc + at -> Just (A (OConst 1) (OConst 0))
         | otherwise -> Just (F (OArg (re i)))
       OConst c -> Just (F (OConst c))
-      OStep j | j < length syms -> Just (syms !! j)
-      _ -> Nothing
+      OStep j -> Seq.lookup j syms
     opOf' name = (\b -> Op2 (binForm b) (binZipP b) (binKMapP b)) <$> binary name
     -- an operation on fixed things: worked out if they are numbers, else a
     -- step
@@ -1525,31 +1526,31 @@ lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
       (Times, _, OConst 0) -> Just (new, OConst 0)
       _ -> do
         op <- opOf' (case name of Plus -> "Nat.+"; Minus -> "Nat.sub"; Times -> "Nat.*")
-        Just (new ++ [Step op [x, y]], OStep (length new))
+        Just (new |> Step op [x, y], OStep (Seq.length new))
     go new syms guards = \case
       [] -> Just (new, syms, guards)
       Step op os : rest -> do
         vs <- traverse (sym new syms) os
         case vs of
-          _ | all isF vs -> go (new ++ [Step op [o | F o <- vs]]) (syms ++ [F (OStep (length new))]) guards rest
+          _ | all isF vs -> go (new |> Step op [o | F o <- vs]) (syms |> F (OStep (Seq.length new))) guards rest
           [x, y] -> case fst (stepOp op) of
             "add_u64" -> do
               (n1, k) <- emit new Plus (kOf x) (kOf y)
               (n2, r) <- emit n1 Plus (rOf x) (rOf y)
-              go n2 (syms ++ [A k r]) guards rest
+              go n2 (syms |> A k r) guards rest
             "sub_u64" -> do
               (n1, k) <- emit new Minus (kOf x) (kOf y)
               (n2, r) <- emit n1 Minus (rOf x) (rOf y)
-              go n2 (syms ++ [A k r]) guards rest
+              go n2 (syms |> A k r) guards rest
             "drop_u64" -> do
               (n1, k) <- emit new Minus (kOf x) (kOf y)
               (n2, r) <- emit n1 Minus (rOf x) (rOf y)
-              go n2 (syms ++ [A k r]) (guards ++ [(kOf x, rOf x), (kOf y, rOf y), (k, r)]) rest
+              go n2 (syms |> A k r) (guards ++ [(kOf x, rOf x), (kOf y, rOf y), (k, r)]) rest
             "mul_u64" | isF x || isF y -> do
               let (f, a) = if isF x then (rOf x, y) else (rOf y, x)
               (n1, k) <- emit new Times (kOf a) f
               (n2, r) <- emit n1 Times (rOf a) f
-              go n2 (syms ++ [A k r]) guards rest
+              go n2 (syms |> A k r) guards rest
             _ -> Nothing
           _ -> Nothing
     isF = \case
@@ -1567,13 +1568,13 @@ lamAffine at (Lam (Plan ss res TWord) _ ws _) = case go [] [] [] ss of
       o -> do
         let need = reach o
             reach = \case
-              OStep j -> j : concat [reach x | let Step _ xs = new !! j, x <- xs]
+              OStep j -> j : concat [reach x | Just (Step _ xs) <- [Seq.lookup j new], x <- xs]
               _ -> []
-            kept = [j | j <- [0 .. length new - 1], j `elem` need]
+            kept = [j | j <- [0 .. Seq.length new - 1], j `elem` need]
             ren = \case
               OStep j -> OStep (length (takeWhile (/= j) kept))
               x -> x
-            p = Plan [Step op (map ren xs) | j <- kept, let { Step op xs = new !! j }] (ren o) TWord
+            p = Plan [Step op (map ren xs) | j <- kept, Just (Step op xs) <- [Seq.lookup j new]] (ren o) TWord
         if planFails p
           then pure Nothing
           else do
@@ -1882,9 +1883,11 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
           t n = "%t" ++ sk ++ "_" ++ show (n :: Int)
           out = "%s" ++ sk
           xs = map vopnd os
-          x = xs !! 0
-          y = xs !! 1
-          z = xs !! 2
+          -- (an operation's operands: one, two or three of them; an operand
+          -- an operation doesn't have isn't read)
+          (x, y, z) = case xs ++ repeat "poison" of
+            a : b : c : _ -> (a, b, c)
+            _ -> ("poison", "poison", "poison")
           asD n r = "  " ++ t n ++ " = bitcast " ++ v8 ++ " " ++ r ++ " to " ++ d8
           fromD r = "  " ++ out ++ " = bitcast " ++ d8 ++ " " ++ r ++ " to " ++ v8
           fbin instr = [asD 0 x, asD 1 y, "  " ++ t 2 ++ " = " ++ instr ++ " " ++ d8 ++ " " ++ t 0 ++ ", " ++ t 1, fromD (t 2)]
@@ -1908,7 +1911,7 @@ loopParts (Plan ss res rty) sym = (declarations, body ++ vbody, main)
                  ]
           -- lane by lane through the scalar functions
           lanes =
-            let ext l = ["  " ++ t (100 + 10 * l + j) ++ " = extractelement " ++ v8 ++ " " ++ (xs !! j) ++ ", i64 " ++ show l | j <- [0 .. length xs - 1]]
+            let ext l = ["  " ++ t (100 + 10 * l + j) ++ " = extractelement " ++ v8 ++ " " ++ xj ++ ", i64 " ++ show l | (j, xj) <- zip [0 ..] xs]
                 largs l = intercalate ", " ["i64 " ++ t (100 + 10 * l + j) | j <- [0 .. length xs - 1]]
                 badl l = ["  " ++ t (300 + l) ++ " = call i64 @unison_bad_" ++ nm ++ "(" ++ largs l ++ ")"]
                 orl l = ["  " ++ t (400 + l) ++ " = or i64 " ++ (if l == 0 then "0" else t (400 + l - 1)) ++ ", " ++ t (300 + l)]

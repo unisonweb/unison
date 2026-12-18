@@ -16,6 +16,7 @@ module Unison.Runtime.Loop.IR.Eval
   )
 where
 
+import Data.List (transpose)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.Int (Int64)
@@ -482,9 +483,10 @@ stmtIn bySlotNow ev env n defined = \case
           | null es = pure ([], c)
           | otherwise = do
               let m = length es
-              ss' <- forM [0 .. k - 1] \g -> do
+              -- (each word of the elements, a column)
+              ss' <- forM (take k (transpose es ++ repeat [])) \col -> do
                 arr <- P.newUninit Nats m
-                arr <$ forM_ (zip [0 ..] es) \(i, e) -> P.writeWord arr i (e !! g)
+                arr <$ forM_ (zip [0 ..] col) \(i, w) -> P.writeWord arr i w
               ds' <- mapM (const (P.newUninit Nats m)) [1 .. k]
               withFn env (combine t) (captured t) \plans scs pass kk caps ncaps ->
                 withArray c \carry ->

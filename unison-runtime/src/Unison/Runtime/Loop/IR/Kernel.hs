@@ -28,6 +28,7 @@ module Unison.Runtime.Loop.IR.Kernel
   )
 where
 
+import Data.Sequence qualified as Seq
 import Control.Monad (foldM, foldM_, forM, forM_, when)
 import Control.Monad.State.Strict (State, modify', runState, state)
 import Data.Containers.ListUtils (nubOrd)
@@ -136,7 +137,7 @@ kernelable = \case
 kernel :: (V -> Ty) -> [(Ty, Exp V, V)] -> [V] -> [V] -> Kernel
 kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` outs] key text consts (map (const 0) ins) [] Nothing [] []
   where
-    one i = fst (ins !! i) `elem` single
+    one i = maybe False ((`elem` single) . fst) (Seq.lookup i (Seq.fromList ins))
     defined = [v | (_, _, v) <- lets]
     ins =
       foldl
@@ -144,6 +145,7 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
         []
         [v | (_, e, _) <- lets, Var v <- expAtoms e]
     outIxs = [j | (j, (_, _, v)) <- zip [0 :: Int ..] lets, v `elem` outs]
+    letsQ = Seq.fromList lets
     infos = [(j, lamInfo lam) | (j, (_, Apply lam _, _)) <- zip [0 :: Int ..] lets]
     -- where each plan's numbers start among the kernel's
     starts = zip (map fst infos) (scanl (+) 0 [length (piNums i) | (_, i) <- infos])
@@ -242,8 +244,8 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
                   ["  %wp" ++ so ++ " = getelementptr " ++ v8 ++ ", ptr %out" ++ so ++ ", i64 %i"]
                     ++ storeV True v8 ("%v" ++ show j) ("%wp" ++ so) ("%wh" ++ so ++ "_")
             | (o, j) <- zip [0 :: Int ..] outIxs,
-              let so = show o
-                  (t, _, _) = lets !! j
+              let so = show o,
+              Just (t, _, _) <- [Seq.lookup j letsQ]
             ]
           ++ [ "  br label %vlatch",
                "vlatch:",
@@ -300,8 +302,8 @@ kernel tyOf lets outs single = Kernel ins [(v, t) | (t, _, v) <- lets, v `elem` 
                     "  store i64 %s" ++ show j ++ ", ptr %up" ++ so
                   ]
             | (o, j) <- zip [0 :: Int ..] outIxs,
-              let so = show o
-                  (t, _, _) = lets !! j
+              let so = show o,
+              Just (t, _, _) <- [Seq.lookup j letsQ]
             ]
           ++ [ "  br label %tlatch",
                "tlatch:",
@@ -779,6 +781,7 @@ stage tyOf imports loadTagOf items kind totals
     seenWord = if carriedReduce then irjSeen k else untilBase + length untils
     -- (the accumulator's words that are Floats' as far as the code says)
     floats = [null (lamPassthrough lam) && planGivesFloat (lamPlan lam) | lam <- lams]
+    floatsQ = Seq.fromList floats
     -- whether eight whole segments of one length are done together, a
     -- slot of each at a time (a lane for each segment): a fold always (its
     -- eight chains of steps then run side by side), a reduce if it reads
@@ -902,8 +905,8 @@ stage tyOf imports loadTagOf items kind totals
         let (t, ao, kp, xo, nxp) = partOf g
             own = take kp (drop ao a) ++ (if serial then take nxp (drop xo b) else take kp (drop ao b))
         case lamPassthrough lam of
-          Just p -> pure (own !! p, Nothing)
-          Nothing -> do
+          Just p | o : _ <- drop p own -> pure (o, Nothing)
+          _ -> do
             let np = piPlan (lamInfo lam)
                 args = planFit np (if vec then "zeroinitializer" else "0") (capsOf vec t ++ own)
             c <- def ("call " ++ rt ++ " @" ++ sym ++ "_t" ++ show g ++ (if vec then "_vbody(" else "_body(") ++ intercalate ", " [wt ++ " " ++ x | x <- args] ++ ", ptr %kt" ++ show g ++ ")")
@@ -1003,14 +1006,7 @@ stage tyOf imports loadTagOf items kind totals
           r <- comb' True cur tr
           forM_ (zip r acc) \(w, p) -> store v8 w p
           def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx -> store "i64" nx posv
-      lanes <- forM [0 .. 7 :: Int] \l -> forM acc \p -> load v8 p >>= \v -> def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ show l)
-      p04 <- comb' False (lanes !! 0) (lanes !! 4)
-      p26 <- comb' False (lanes !! 2) (lanes !! 6)
-      p15 <- comb' False (lanes !! 1) (lanes !! 5)
-      p37 <- comb' False (lanes !! 3) (lanes !! 7)
-      pa <- comb' False p04 p26
-      pb <- comb' False p15 p37
-      r <- comb' False pa pb
+      r <- laneTree (comb' False) \l -> forM acc \p -> load v8 p >>= \v -> def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ show l)
       forM_ (zip r res) \(w, p) -> store "i64" w p
       def ("shl i64 " ++ nv ++ ", 3") >>= \d -> store "i64" d fromP
       br lOut
@@ -1604,14 +1600,7 @@ stage tyOf imports loadTagOf items kind totals
                       base <- load "i64" posG
                       treeBy (fetchAt base) h >>= intoJ
                       def ("add i64 " ++ base ++ ", " ++ show (8 * h)) >>= \nx' -> store "i64" nx' posG
-                lanes <- forM [0 .. 7 :: Int] \l -> mapM (\m -> accAt m (show l) >>= load v8) accm
-                p04 <- comb' True (lanes !! 0) (lanes !! 4)
-                p26 <- comb' True (lanes !! 2) (lanes !! 6)
-                p15 <- comb' True (lanes !! 1) (lanes !! 5)
-                p37 <- comb' True (lanes !! 3) (lanes !! 7)
-                pa <- comb' True p04 p26
-                pb <- comb' True p15 p37
-                r <- comb' True pa pb
+                r <- laneTree (comb' True) \l -> mapM (\m -> accAt m (show l) >>= load v8) accm
                 forM_ (zip r resV) \(w, a) -> store v8 w a
                 def ("shl i64 " ++ nvG ++ ", 3") >>= serialX
                 br lOutG
@@ -1862,9 +1851,10 @@ stage tyOf imports loadTagOf items kind totals
             -- (an accumulator's word that a Float operation gives is kept
             -- as a Float: as a word, a select between the old and the new
             -- takes a sum out of its register and back at every slot)
-            let tyAt g = if floats !! g then "double" else "i64"
-                asWord g v = if floats !! g then def ("bitcast double " ++ v ++ " to i64") else pure v
-                asAcc g v = if floats !! g then def ("bitcast i64 " ++ v ++ " to double") else pure v
+            let isFloat g = Seq.lookup g floatsQ == Just True
+                tyAt g = if isFloat g then "double" else "i64"
+                asWord g v = if isFloat g then def ("bitcast double " ++ v ++ " to i64") else pure v
+                asAcc g v = if isFloat g then def ("bitcast i64 " ++ v ++ " to double") else pure v
                 each = zip [0 :: Int ..]
             acc <- forM (each zS) \(g, z) -> asAcc g z >>= \zt -> head <$> places (tyAt g) [zt] (\_ -> stWord g)
             loopG "0" n \i -> do
@@ -2037,16 +2027,9 @@ stage tyOf imports loadTagOf items kind totals
                 tree h base >>= into
                 next <- def ("add i64 " ++ base ++ ", " ++ show (8 * h))
                 store "i64" next posv
-            lanes <- forM [0 .. 7 :: Int] \l -> forM acc \p -> do
+            r <- laneTree (comb' False) \l -> forM acc \p -> do
               v <- load v8 p
               def ("extractelement " ++ v8 ++ " " ++ v ++ ", i64 " ++ show l)
-            p04 <- comb' False (lanes !! 0) (lanes !! 4)
-            p26 <- comb' False (lanes !! 2) (lanes !! 6)
-            p15 <- comb' False (lanes !! 1) (lanes !! 5)
-            p37 <- comb' False (lanes !! 3) (lanes !! 7)
-            pa <- comb' False p04 p26
-            pb <- comb' False p15 p37
-            r <- comb' False pa pb
             forM_ (zip r res) \(w, p) -> store "i64" w p
             done <- def ("shl i64 " ++ nv ++ ", 3")
             serially done
@@ -2133,6 +2116,10 @@ stepper tyOf imports loadTagOf inners blk
     -- it runs itself)
     allStmts = stmts ++ concat inlineBodies
     bodyStarts = scanl (+) (length stmts) (map length inlineBodies)
+    -- (an inlined loop's statements, each with its number among all of them)
+    inlineBody b = case drop b (zip bodyStarts inlineBodies) of
+      (start, body) : _ -> zip [start ..] body
+      [] -> []
     -- (the arrays its statements read, the buffers they append to)
     arrays = nubOrd [a | (Let _ (Load a _), _) <- allStmts]
     bufs = nubOrd [u | (Emit (Append u) _ _, _) <- allStmts]
@@ -2384,11 +2371,11 @@ stepper tyOf imports loadTagOf inners blk
                   whenG (atomN False env o) do
                     -- (its running values start again where told to, at
                     -- its segment's start)
-                    forM_ [(j', t) | (j', (ScanLeft t, _)) <- zip [bodyStarts !! b ..] (inlineBodies !! b)] \(j', t) ->
+                    forM_ [(j', t) | (j', (ScanLeft t, _)) <- inlineBody b] \(j', t) ->
                       forM_ (anew t) \a -> whenG (atomN False env a) $
                         forM_ (zip (fst (scanAt j')) (initial t)) \(c, z) -> asWord env z >>= \w -> store "i64" w c
                     loopG "0" (atomN False env l) \k ->
-                      foldM_ (simple k) env (zip [bodyStarts !! b ..] (inlineBodies !! b))
+                      foldM_ (simple k) env (inlineBody b)
                   step env pending us ns' more
                 Right jk : ns' -> do
                   (env', _) <- nestedStep env l o vs [jk]
@@ -2457,8 +2444,8 @@ stepper tyOf imports loadTagOf inners blk
               xs <- mapM (asWord env) (inputs t)
               caps <- mapM (asWord env) (captured t)
               rs <- forM (zip [g ..] (combine t)) \(g', lam) -> case lamPassthrough lam of
-                Just p -> pure ((accs ++ xs) !! p)
-                Nothing -> do
+                Just p | a : _ <- drop p (accs ++ xs) -> pure a
+                _ -> do
                   let np = piPlan (lamInfo lam)
                       args = planFit np "0" (caps ++ accs ++ xs)
                       rt = "{ i64, i1 }"
@@ -2566,3 +2553,20 @@ splitPlaces :: [Int] -> [a] -> [[a]]
 splitPlaces ns xs = case ns of
   [] -> []
   n : more -> let (a, b) = splitAt n xs in a : splitPlaces more b
+
+-- | Eight lanes combined as a tree: 0 with 4, 2 with 6, 1 with 5, 3 with
+-- 7, then those pairs, then the two. Each lane as the tree needs it.
+laneTree :: (Monad m) => (a -> a -> m a) -> (Int -> m a) -> m a
+laneTree f lane = do
+  p04 <- pair 0 4
+  p26 <- pair 2 6
+  p15 <- pair 1 5
+  p37 <- pair 3 7
+  pa <- f p04 p26
+  pb <- f p15 p37
+  f pa pb
+  where
+    pair a b = do
+      x <- lane a
+      y <- lane b
+      f x y

@@ -27,6 +27,7 @@ module Unison.Runtime.Loop.IR.Pieces
   )
 where
 
+import Data.Sequence qualified as Seq
 import Control.Monad (forM)
 import Control.Monad.State.Strict (State, evalState, state)
 import Data.Containers.ListUtils (nubOrd)
@@ -296,7 +297,7 @@ recomputed blk = do
             closes = case e of
               Finish cs -> cs
               Results _ -> []
-            wanted = nubOrd (concatMap reads ss ++ concat [readsOf (totalOf (closes !! i)) | i <- mine])
+            wanted = nubOrd (concatMap reads ss ++ concat [readsOf (totalOf c) | i <- mine, Just c <- [Seq.lookup i (Seq.fromList closes)]])
             need = [v | v <- wanted, Map.member v counted]
         copies <- forM need \v -> state (\n -> ((v, Symbol n (Var.User (T.pack "i"))), n + 1))
         let sub = Map.fromList copies

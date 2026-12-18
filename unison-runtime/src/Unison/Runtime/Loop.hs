@@ -26,7 +26,7 @@ module Unison.Runtime.Loop
 where
 
 import Control.Exception (Exception, throwIO, try)
-import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM, zipWithM_)
+import Control.Monad (foldM, forM, forM_, join, unless, when, zipWithM_)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Cont (ContT (..))
 import Data.Functor ((<&>))
@@ -511,9 +511,6 @@ data Carried
     Passed
   | -- | a @scanLeft@'s running value
     Running Val
-  | -- | a @scan@: the running value before the slot's block of 8, and the
-    -- slots of the block so far
-    Block Val [Val]
 
 -- | A node's value at a slot of a segment with no last slot, and whether
 -- the node has ended by the slot: worked out when first asked for, with
@@ -631,16 +628,18 @@ slot over bounded given j seen carrying nd =
           Just a -> do
             acc' <- apply f [acc, a]
             pure (Just acc', e, Just (Running acc'))
-      -- in scan's order: the slot's block of 8 as far as the slot
+      -- (left to right: one of the groupings an associative function
+      -- allows; a gap adds z, its identity: nothing)
       Scan z f x -> do
         (v, e) <- at "Loop.scan" x
-        let (before, block) = case IM.lookup k carried of
-              Just (Block c b) -> (c, b)
-              _ -> (z, [])
-            block' = block ++ [fromMaybe z v]
-        outs <- scanOrder before f block'
-        let out = last outs
-        pure (out <$ v, e, Just (if length block' == 8 then Block out [] else Block before block'))
+        let acc = case IM.lookup k carried of
+              Just (Running a) -> a
+              _ -> z
+        case v of
+          Nothing -> pure (Nothing, e, Nothing)
+          Just a -> do
+            acc' <- apply f [acc, a]
+            pure (Just acc', e, Just (Running acc'))
       Broadcast p c -> do
         (v, e) <- at "Loop.broadcast" c
         pure (join (IM.lookup (key p) given) <* v, e, Nothing)
@@ -1044,7 +1043,7 @@ evalOp run nd = case nodeOp nd of
   Scan z f n -> do
     s <- eval run n
     segs <- forM (segments s) $ traverse \seg -> do
-      sums <- scanOrder z f (map (fromMaybe z) (V.toList seg))
+      sums <- runningValues z f (map (fromMaybe z) (V.toList seg))
       pure (V.zipWith (\h x -> x <$ h) seg (V.fromList sums))
     pure (withSegments s segs)
   ScanLeft z f n -> do
@@ -1091,16 +1090,14 @@ evalOp run nd = case nodeOp nd of
     s <- eval run n
     closed n
     rs <- forM (segments s) $ traverse \seg ->
-      reduceOrder z f (map (fromMaybe z) (V.toList seg))
+      foldM (\acc x -> apply f [acc, x]) z (catMaybes (V.toList seg))
     pure (up s rs)
-  -- the last of the segment's scan, in scan's order (z for an empty
-  -- segment)
+  -- (left to right, in the elements' order: z for an empty segment)
   Fold z f n -> do
     s <- eval run n
     closed n
-    rs <- forM (segments s) $ traverse \seg -> do
-      sums <- scanOrder z f (map (fromMaybe z) (V.toList seg))
-      pure (if null sums then z else last sums)
+    rs <- forM (segments s) $ traverse \seg ->
+      foldM (\acc x -> apply f [acc, x]) z (catMaybes (V.toList seg))
     pure (up s rs)
   FoldLeft z f n -> do
     s <- eval run n
@@ -1584,79 +1581,15 @@ boolOf = \case
   BoolVal b -> pure b
   _ -> failWith "Loop.filter: expected a Boolean"
 
--- | the Loop README's order of reduce: rounds of trees of 16 vectors of 8 lanes
--- into 8 accumulators, then the step down, then the lanes, then the rest
--- one at a time.
-reduceOrder :: Val -> Val -> [Val] -> M Val
-reduceOrder z f xs = do
-  (a, i) <- rounds (replicate 8 z) 0 >>= \r -> foldM stepDown r [8, 4, 2, 1]
-  let at = pure . (a !!)
-  s <-
-    join2
-      (join2 (join2 (at 0) (at 4)) (join2 (at 2) (at 6)))
-      (join2 (join2 (at 1) (at 5)) (join2 (at 3) (at 7)))
-  foldM (\acc x -> apply f [acc, x]) s (V.toList (V.drop i arr))
+-- | The running values of a segment, left to right (one of the groupings
+-- that scan's associative function allows).
+runningValues :: Val -> Val -> [Val] -> M [Val]
+runningValues z f = go z
   where
-    arr = V.fromList xs
-    n = V.length arr
-    f2 x y = apply f [x, y]
-    join2 :: M Val -> M Val -> M Val
-    join2 mx my = do
-      x <- mx
-      y <- my
-      f2 x y
-    lanes = zipWithM f2
-    tree :: Int -> Int -> M [Val]
-    tree k i
-      | k == 1 = pure (V.toList (V.slice i 8 arr))
-      | otherwise = do
-          l <- tree (k `div` 2) i
-          r <- tree (k `div` 2) (i + 8 * (k `div` 2))
-          lanes l r
-    rounds a i
-      | i + 128 <= n = do
-          t <- tree 16 i
-          a' <- lanes a t
-          rounds a' (i + 128)
-      | otherwise = pure (a, i)
-    stepDown (a, i) k
-      | i + 8 * k <= n = do
-          t <- tree k i
-          a' <- lanes a t
-          pure (a', i + 8 * k)
-      | otherwise = pure (a, i)
-
--- | the Loop README's order of scan: a tree within each block of 8, a running
--- value across blocks. (A last block of fewer than 8 is the tree as far as
--- it goes: each lane is of the lanes up to it, so the order doesn't depend
--- on how many elements follow.)
-scanOrder :: Val -> Val -> [Val] -> M [Val]
-scanOrder z f xs = go z 0 []
-  where
-    arr = V.fromList xs
-    n = V.length arr
-    f2 x y = apply f [x, y]
-    block :: [Val] -> M [Val]
-    block p0 = do
-      let lanes = [0 .. length p0 - 1]
-      p1 <- forM lanes \j ->
-        if odd j then f2 (p0 !! (j - 1)) (p0 !! j) else pure (p0 !! j)
-      p2 <- forM lanes \j ->
-        if j == 2 || j == 3
-          then f2 (p1 !! 1) (p1 !! j)
-          else
-            if j == 6 || j == 7
-              then f2 (p1 !! 5) (p1 !! j)
-              else pure (p1 !! j)
-      forM lanes \j -> if j >= 4 then f2 (p2 !! 3) (p2 !! j) else pure (p2 !! j)
-    go :: Val -> Int -> [[Val]] -> M [Val]
-    go c i out
-      | i < n = do
-          let m = min 8 (n - i)
-          b <- block (V.toList (V.slice i m arr))
-          outs <- mapM (f2 c) b
-          go (last outs) (i + m) (outs : out)
-      | otherwise = pure (concat (reverse out))
+    go _ [] = pure []
+    go acc (x : xs) = do
+      a <- apply f [acc, x]
+      (a :) <$> go a xs
 
 -- | A value's place in a sorted array: the binary search of
 -- @search.indices@ (PrimitiveArray/API.md) over

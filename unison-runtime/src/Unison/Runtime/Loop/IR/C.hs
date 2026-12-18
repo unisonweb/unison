@@ -24,6 +24,8 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
+import Data.Foldable qualified as Foldable
+import Data.Sequence qualified as Seq
 import Control.Monad (forM, forM_, when)
 import Data.Bits (shiftL, (.|.))
 import Data.Functor ((<&>))
@@ -507,8 +509,8 @@ resolve enc (Program ins blk0) = Program ins <$> outer Map.empty blk0
                 (ScanLeft t, _) : before -> staged (show KScanLeft) tys' (map item (reverse before)) KScanLeft [t]
                 _ -> error "Loop.IR.C: a running total's piece with no total"
               OfCloses is ->
-                let totals = [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- closesOf rest]
-                 in case [totals !! i | i <- is] of
+                let totals = Seq.fromList [case c of Reduce t -> (KReduce, t); Fold t -> (KFold, t) | c <- closesOf rest]
+                 in case [t | i <- is, Just t <- [Seq.lookup i totals]] of
                       mine@((k, _) : _) ->
                         staged (if length is == 1 then show k else show k ++ " of " ++ show (length is)) tys' (map item ss) k (map snd mine)
                       [] -> error "Loop.IR.C: a piece of no close"
@@ -808,16 +810,20 @@ block enc num outer outerTys blk = do
                 seen <- carriedBy (case s0 of ScanLeft t -> reach t; Scan t -> reach t; _ -> 0)
                 native kk f st (fromIntegral (length vs) + untils + seen) 0 0 (fromIntegral (length outs) : outs)
               (OfCloses is@(first : _), CStage kk f, _) -> do
-                let cs = closesOf rest
-                    sizes = [length (initial (case c' of Reduce t -> t; Fold t -> t)) | c' <- cs]
-                    words' = fromIntegral (sum [sizes !! i | i <- is])
-                    reduces = case cs !! first of
-                      Reduce _ -> True
-                      Fold _ -> False
+                let cs = Seq.fromList (closesOf rest)
+                    totalOf' = \case
+                      Reduce t -> t
+                      Fold t -> t
+                    mine = [c' | i <- is, Just c' <- [Seq.lookup i cs]]
+                    sizes = [length (initial (totalOf' c')) | c' <- Foldable.toList cs]
+                    words' = fromIntegral (sum [length (initial (totalOf' c')) | c' <- mine])
+                    reduces = case Seq.lookup first cs of
+                      Just (Reduce _) -> True
+                      _ -> False
                 st <- state
                 -- (one close: its state is the stage's)
                 modifyIORef' closed \m -> foldr (\i -> Map.insert i (if length is == 1 then Just st else Nothing)) m is
-                seen <- carriedBy (maximum (0 : [reach (case cs !! i of Reduce t -> t; Fold t -> t) | i <- is]))
+                seen <- carriedBy (maximum (0 : [reach (totalOf' c') | c' <- mine]))
                 -- (a reduce carried from segment to segment lays its state
                 -- out itself, with its end for the close that ends it)
                 forM_ (kStateWords kk) \_ -> modifyIORef' (eCompiledEnds enc) (Set.insert (num, st))
