@@ -30,7 +30,8 @@ import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR (Atom (..), Block, Exp (..), InputTy (..), Program (..), Stmt (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR qualified as IR
+import Unison.Runtime.Loop.IR (Atom (..), Block, Ending (..), Exp (..), InputTy (..), Program (..), Stmt (..), Total (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
@@ -43,7 +44,7 @@ import Unison.Runtime.PrimitiveArray (Kind (..), MPrimArr)
 import Unison.Runtime.PrimitiveArray qualified as P
 import Unison.Runtime.PrimitiveArray.Fused (fusedAvailable)
 import Unison.Runtime.PrimitiveArray.Kernels (kernelScatterWith)
-import Unison.Runtime.PrimitiveArray.Lambda (VShape (..), WTy (..), lambdaScatterWith, planScatterWith)
+import Unison.Runtime.PrimitiveArray.Lambda (Lam (..), VShape (..), WTy (..), lambdaScatterWith, planScatterWith, planUsesFloat)
 import Unison.Runtime.PrimitiveArray.Ops qualified as Ops
 import Unison.Runtime.Stack (Val)
 
@@ -368,13 +369,29 @@ walkInlined whole scalarOf sinks =
               b <- try (C.exec c arrays params)
               case (a, b) of
                 (Right x, Right y) -> do
-                  same <- sameOutput x y
+                  -- (a total by a function on Floats may be grouped differently
+                  -- by each, and its result differ in its last bits: not compared)
+                  same <- if floatTotals (top prog) then pure True else sameOutput x y
                   unless same (fail ("Loop.IR: the evaluator and the C backend disagree on\n" ++ pretty prog))
                   pure y
                 (Left Refused, Left Refused) -> refuse
                 (Left Refused, Right _) -> fail ("Loop.IR: only the evaluator abandoned\n" ++ pretty prog)
                 (Right _, Left Refused) -> fail ("Loop.IR: only the C backend abandoned\n" ++ pretty prog)
             _ -> byEval
+
+-- | Whether a block has a total that may be grouped in any order (a
+-- 'Scan', a 'Reduce', a 'Fold') by a function on Floats.
+floatTotals :: Block -> Bool
+floatTotals = \case
+  Then' s _ rest -> stmt s || floatTotals rest
+  End' (Finish cs) -> any (\case IR.Reduce t -> floats t; IR.Fold t -> floats t) cs
+  End' (Results _) -> False
+  where
+    stmt = \case
+      IR.Scan t -> floats t
+      Nested _ _ body -> floatTotals body
+      _ -> False
+    floats t = any (planUsesFloat . lamPlan) (combine t)
 
 -- | Whether two runs gave the same words.
 sameOutput :: Eval.Output -> Eval.Output -> IO Bool

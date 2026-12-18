@@ -392,23 +392,21 @@ Loop.append a b =
     (None, None)     -> None
   Loop.Nest (Loop.alignSlots segs (Loop.parent a) (Loop.parent b))
 
--- Each segment combined into the parent's slot: in reduce's order with z in the gaps,
--- z for an empty segment, a gap for a parent gap.
+-- Each segment combined into the parent's slot, z for an empty segment, a gap for a parent
+-- gap. f must be associative and commutative, with z its identity: the elements may be
+-- combined in any order and grouping (the runtime picks one; for floats, the result may
+-- differ in its last bits from one run to another). Here, left to right.
 Loop.reduce : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
 Loop.reduce z f l =
-  group seg = reduceList z f (List.map (Optional.getOrElse z) (Seg.toList seg))
+  group seg = List.foldLeft f z (List.somes (Seg.toList seg))
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 
--- Each segment combined into the parent's slot in scan's order: the last of the
--- segment's scan (z for an empty segment); a parent gap gives a gap. f must be
--- associative, with z its identity: the order is scan's, a tree within each block of
--- 8 and the blocks left to right, so it keeps the elements' order (f needn't be
--- commutative).
+-- Each segment combined into the parent's slot, in the elements' order: z for an empty
+-- segment, a gap for a parent gap. f must be associative, with z its identity: the
+-- elements may be grouped in any way (f needn't be commutative). Here, left to right.
 Loop.fold : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
 Loop.fold z f l =
-  group seg = match scanList z f (List.map (Optional.getOrElse z) (Seg.toList seg)) with
-    [] -> z
-    sums -> List.unsafeAt (List.size sums Nat.- 1) sums
+  group seg = List.foldLeft f z (List.somes (Seg.toList seg))
   Loop.mapSlots (Optional.map group) (Loop.parent l)
 
 -- Each segment folded left, in path order, from z, skipping gaps; a parent gap gives a
@@ -428,25 +426,13 @@ Loop.index = Loop.mapSegments (cases
   -- (every slot before the end holds its number, so the segment ends where it did)
   Seg None ended _ -> Seg None ended (i -> if ended i then None else Some i))
 
--- Within each segment, in scan's order.
+-- Within each segment, each slot's running value: the elements up to it combined, in
+-- their order; a gap gives a gap. f must be associative, with z its identity: the elements
+-- may be grouped in any way. Here, left to right.
 Loop.scan : a -> (a -> a -> a) -> Loop p d a -> Loop p d a
 Loop.scan z f =
-  scanSeg : Seg a -> Seg a
-  scanSeg = cases
-    Seg None ended h ->
-      -- each slot from the slots up to it, in scan's order over whole blocks of 8 (the
-      -- slots after it in its block as z, which the order doesn't combine into it)
-      at j =
-        use Nat + * / <=
-        xs = List.map (i -> if i <= j then Optional.getOrElse z (h i) else z) (List.range 0 ((j / 8 + 1) * 8))
-        List.unsafeAt j (scanList z f xs)
-      Seg None ended (j -> Optional.map (_ -> at j) (h j))
-    s0 ->
-      -- the segment is read for the sums and again for its gaps
-      s = Seg.materialize s0
-      sums = scanList z f (List.map (Optional.getOrElse z) (Seg.toList s))
-      match s with
-        Seg k ended h -> Seg k ended (j -> Optional.map (_ -> List.unsafeAt j sums) (h j))
+  upTo h j = List.foldLeft f z (List.somes (List.map h (List.range 0 (Nat.increment j))))
+  scanSeg = cases Seg n ended h -> Seg n ended (j -> Optional.map (_ -> upTo h j) (h j))
   Loop.mapSegments scanSeg
 
 -- Each segment's running fold, left to right from z, one result per slot; a gap gives a
@@ -896,51 +882,6 @@ Loop.minIndex l =
   pairs = Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)
   Loop.map (Optional.map at2) (Loop.reduce None pick pairs)
 
--- The order of reduce: vectors of 8, trees of them, then the lanes, then the
--- last elements one at a time.
-reduceList : a -> (a -> a -> a) -> [a] -> a
-reduceList z f xs =
-  use Nat * + / <= ==
-  n = List.size xs
-  lanes a b = List.zipWith f a b
-  tree k i =
-    if k == 1 then List.slice i (i + 8) xs
-    else lanes (tree (k / 2) i) (tree (k / 2) (i + 8 * (k / 2)))
-  rounds a i = if i + 128 <= n then rounds (lanes a (tree 16 i)) (i + 128) else (a, i)
-  stepDown = cases
-    (a, i), k -> if i + 8 * k <= n then (lanes a (tree k i), i + 8 * k) else (a, i)
-  (a, i) = List.foldLeft stepDown (rounds (List.replicate 8 '(z)) 0) [8, 4, 2, 1]
-  at j = List.unsafeAt j a
-  s = f (f (f (at 0) (at 4)) (f (at 2) (at 6))) (f (f (at 1) (at 5)) (f (at 3) (at 7)))
-  List.foldLeft f s (List.drop i xs)
-
--- The order of scan: a tree within each block of 8, a running value across
--- blocks. A last block of fewer than 8 is the tree as far as it goes (each
--- lane is of the lanes up to it), so the order doesn't depend on how many
--- elements follow.
-scanList : a -> (a -> a -> a) -> [a] -> [a]
-scanList z f xs =
-  use Nat + - <= == >= mod
-  n = List.size xs
-  block p0 =
-    at p j = List.unsafeAt j p
-    lanes = List.range 0 (List.size p0)
-    p1 = List.map (j -> if mod j 2 == 1 then f (at p0 (j - 1)) (at p0 j) else at p0 j) lanes
-    p2 =
-      List.map
-        (j ->
-          if (j == 2) || (j == 3) then f (at p1 1) (at p1 j)
-          else if (j == 6) || (j == 7) then f (at p1 5) (at p1 j)
-          else at p1 j)
-        lanes
-    List.map (j -> if j >= 4 then f (at p2 3) (at p2 j) else at p2 j) lanes
-  go c i out =
-    if i >= n then out
-    else
-      outs = List.map (f c) (block (List.slice i (i + 8) xs))
-      go (List.unsafeAt (List.size outs - 1) outs) (i + 8) (out ++ outs)
-  go z 0 []
-
 -- Examples
 
 -- the slots of a loop, in path order
@@ -1196,9 +1137,6 @@ test.viaTransduce =
   folds : Loop () (Nest d) Nat -> Boolean
   folds l = same (Loop.foldLeft 0 step l) (viaTransduce.foldLeft 0 step l)
   List.all each roots && List.all each rows && List.all folds roots && List.all folds rows
-test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
-test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
-test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
 
 > test.expand
   -- [Some 0, Some 0, Some 1, Some 2, Some 3, Some 0, Some 1]
@@ -1320,12 +1258,6 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- [Some 0, None, Some 2, Some 0, Some 1]
 > test.appendCut
   -- [Some 0, Some 1, Some 2, Some 0, Some 1]
-> test.reduceOrder
-  -- true
-> test.scanOrder
-  -- true
-> test.reduceTree
-  -- "084122106141951331171516171819"
 > test.transduce
   -- [Some 1, None, Some 4, None, Some 13]
 > test.transduceStop

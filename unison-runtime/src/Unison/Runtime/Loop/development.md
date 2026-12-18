@@ -22,7 +22,8 @@ assumes it.
   - **The compiled path**, [`IR/`](IR/), is the fast one. It may refuse any graph (`refuse`),
     and the generic path then computes the run; it may abandon a program at run time (a
     failed `Check`), with the same result. Where it does run, it must give the same bits as
-    the generic path, including the order of `reduce`, `scan` and `fold`. An `error` in the
+    the generic path, except that `reduce`, `scan` and `fold` may group differently (their
+    functions promise it can't be seen, but a float's last bits can show it). An `error` in the
     lowering (a `bug`) is caught where the walk builds a program and treated as a refusal,
     so a case the lowering doesn't expect costs speed, not correctness; it is still a bug,
     and the fuzzer reports where it happened.

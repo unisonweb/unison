@@ -317,47 +317,25 @@ at the end of [reference.u](reference.u), with examples.
 
 ### Orders
 
-`reduce`, `scan` and `fold` combine elements in a fixed order that is not left to right. The
-order is part of their meaning, so a sum of floats is the same bits whether it ran in the
-interpreter, in C or in compiled vector code, on any machine. `fold`'s order is `scan`'s: it is
-the last of the segment's scan. `foldLeft` and `scanLeft` go left to right.
+`reduce`, `scan` and `fold` say what their function promises, and the runtime may combine
+the elements in any order that promise allows:
 
-**The order of `reduce`.** A vector is 8 consecutive elements; `f` on vectors applies `f`
-lane by lane. `tree(1, i)` is the vector at index `i`, and
-`tree(2k, i) = f(tree(k, i), tree(k, i + 8k))`.
+| | Order of elements | Grouping | The function |
+| --- | --- | --- | --- |
+| `foldLeft`, `scanLeft` | left to right | left to right | anything |
+| `fold`, `scan` | kept | any | associative, `z` its identity |
+| `reduce` | any | any | associative and commutative, `z` its identity |
 
-1.  An accumulator vector `a` starts with `z` in every lane.
-2.  While at least 128 elements remain: `a = f(a, tree(16, i))`, and `i` advances by 128.
-3.  For `k` = 8, 4, 2, 1 in that order: if at least `8k` elements remain, `a = f(a, tree(k, i))`,
-    and `i` advances by `8k`.
-4.  `s = f(f(f(a0, a4), f(a2, a6)), f(f(a1, a5), f(a3, a7)))`.
-5.  The remaining 0 to 7 elements are combined in order: `s = f(s, x[i])`.
+With a function that keeps its promise, the grouping can't be seen, except in the last bits
+of floating point results: a sum of floats may differ in its last bits from one runner, or
+one run, to another. The runtime uses the freedom to run eight elements at a time, and to
+choose how to split a segment. With a function that doesn't keep the promise, the result is
+one of the groupings', unspecified. The reference implementation combines left to right.
 
-Lane `j` holds only elements whose index is `j` mod 8, so this reorders elements as well as
-regrouping them: it equals a left fold only for an `f` that is associative and commutative.
-`z` enters once per lane.
-
-**The order of `scan`** (inclusive). `f(l, r)` always has the earlier run on the left, so for
-an associative `f` it equals the left scan.
-
-1.  Within each block `p` of 8 elements, three steps, each on the values the previous step
-    left: lanes 1, 3, 5, 7 become `f(p[j - 1], p[j])`; lanes 2, 3 become `f(p[1], p[j])` and
-    lanes 6, 7 become `f(p[5], p[j])`; lanes 4 to 7 become `f(p[3], p[j])`.
-2.  A running value `c` starts at `z`. The block's output lane `j` is `f(c, p[j])`; then `c`
-    becomes output lane 7.
-3.  A last block of fewer than 8 elements is the same tree as far as it goes: each lane is
-    made of the lanes up to it only. So an element's output doesn't depend on how many
-    elements follow it, and a `scan` of a loop that ends at a `takeThrough` is the scan of the
-    slots it ran.
-
-The reference implementation has both orders as functions over lists: [`reduceList`](reference.u#:~:text=reduceList%20%3A) and
-[`scanList`](reference.u#:~:text=scanList%20%3A).
-
-With an associative and commutative function and its identity, `reduce`'s order can't be
-seen. With anything else it can:
+Text concatenation is associative, with `""` its identity, but not commutative: `fold` keeps
+the elements' order, so it gives them in order.
 
 ``` unison
-> noFail do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
 > noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
 ```
 
@@ -366,11 +344,7 @@ seen. With anything else it can:
 
   No changes found.
 
-    1 | > noFail do Loop.run (Loop.reduce "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
-          ⧩
-          "084122106141951331171516171819"
-
-    2 | > noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
+    1 | > noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
           ⧩
           "012345678910111213141516171819"
 ```

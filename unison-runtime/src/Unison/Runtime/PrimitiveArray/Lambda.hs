@@ -67,6 +67,7 @@ module Unison.Runtime.PrimitiveArray.Lambda
     lamArgument,
     lamOrderless,
     planGivesFloat,
+    planUsesFloat,
     Affine (..),
     lamAddConstParts,
     encodeLam,
@@ -1283,6 +1284,10 @@ planGivesFloat :: Plan -> Bool
 planGivesFloat (Plan ss r _) = case r of
   OStep j | j < length ss, Step op _ <- ss !! j -> let name = fst (stepOp op) in name == "fma" || drop (length name - 4) name == "_f64"
   _ -> False
+
+-- | Whether any step of a plan works on Floats.
+planUsesFloat :: Plan -> Bool
+planUsesFloat (Plan ss _ _) = or [name == "fma" || drop (length name - 4) name == "_f64" | Step op _ <- ss, let name = fst (stepOp op)]
 
 -- | The sum of two words, and the first less the second (0 if the second
 -- is the greater), as lambdas: for a count the loops' IR keeps of its own

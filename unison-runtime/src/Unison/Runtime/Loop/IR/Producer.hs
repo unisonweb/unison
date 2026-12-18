@@ -35,7 +35,7 @@ import Data.Function ((&))
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -59,7 +59,6 @@ import Unison.Runtime.PrimitiveArray.Lambda
     lamConstPart,
     lamNatAdd,
     lamNatDrop,
-    lamOrderless,
     lamPassthrough,
     lamWord,
     lambdaTypedR,
@@ -1536,7 +1535,6 @@ loopOf env nd = case eScalar env nd of
                         -- the segment's total, of the producer p where open says it has one
                         wsOf p open = do
                           let whole = isJust (pWhole p)
-                              identities = mapM lamOrderless lams
                           if not same || whole
                             then
                               -- a fold, left to right; or a reduce of one loop, which is
@@ -1547,14 +1545,12 @@ loopOf env nd = case eScalar env nd of
                                 vs <- mapM (const (fresh env)) lams
                                 closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
                                 pure (pure (map Var vs))
-                            else case identities of
-                              -- A reduce of more than one run, by a function whose order
-                              -- can't be seen: the runs' totals from the function's
-                              -- identity, a gap as the starting value; and the starting
-                              -- value as often as reduce's order has it, once for each
-                              -- of its eight lanes.
-                              Just es -> do
-                                let ids = map Lit es
+                            else do
+                                -- A reduce of more than one run: the runs' totals from
+                                -- the starting value (the function's identity, which a
+                                -- reduce promises), a gap as the starting value. (Any
+                                -- order and grouping is reduce's.)
+                                let ids = start
                                     -- the slots, a gap as the starting value
                                     filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
                                     totalOf mk' st xs present r rb = do
@@ -1567,28 +1563,7 @@ loopOf env nd = case eScalar env nd of
                                     -- reduce is only ever of one run.)
                                     perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
                                     rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing Nothing
-                                ts <- runP env b' open p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
-                                z2 <- apply b' (start ++ start)
-                                z4 <- apply b' (z2 ++ z2)
-                                z8 <- apply b' (z4 ++ z4)
-                                apply b' (z8 ++ ts)
-                              -- In reduce's own order, of rows joined run as a nest:
-                              -- streamed from row to row, and ended by the
-                              -- outermost level. (Stepped: not here.)
-                              Nothing
-                                | isJust (pNest p) || isNothing (pWhole p) ->
-                                    runP env b' open p $
-                                      Consumer
-                                        start
-                                        ( \r rb st slot -> do
-                                            v <- valOf slot
-                                            vs <- mapM (const (fresh env)) lams
-                                            closeB rb (Reduce (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
-                                            pure (pure (map Var vs))
-                                        )
-                                        Nothing
-                                        (Just (lams, caps))
-                                | otherwise -> refuse
+                                runP env b' open p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
                     -- (A segment of an alignWith of two of different lengths: two
                     -- runs, as a run where both have slots and one where only the
                     -- longer does, each read with no check at each slot.)
@@ -1598,32 +1573,24 @@ loopOf env nd = case eScalar env nd of
                           pure (pure (map Var vs))
                         oneRun w = p0 {pWhole = Just w, pNest = Nothing, pNext = noStep, pInit = [], pOrigin = Nothing, pSplit = Nothing}
                         overRun st w body = runP env b' (oPresent o) (oneRun w) (Consumer st body Nothing Nothing)
-                    ws <- case (pSplit p0, mapM lamOrderless lams) of
-                      -- A reduce by a function whose order can't be seen: each
-                      -- run's total from the function's identity, a gap as the
-                      -- starting value, and the starting value as often as
-                      -- reduce's order has it (as of more than one run, above).
-                      (Just (w1, w2), Just es)
-                        | same -> do
-                            let body r rb st slot = do
-                                  xs <- valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
-                                  closeWith Reduce st xs (LitB True) r rb
-                            t1 <- overRun (map Lit es) w1 body
-                            t2 <- overRun (map Lit es) w2 body
-                            ts <- apply b' (t1 ++ t2)
-                            z2 <- apply b' (start ++ start)
-                            z4 <- apply b' (z2 ++ z2)
-                            z8 <- apply b' (z4 ++ z4)
-                            apply b' (z8 ++ ts)
-                      -- A fold, or a reduce in its own order: the second loop would
-                      -- start from the first's result, a starting value for each
-                      -- row, which the C interpreter and the compiled stages don't
-                      -- take (they read a total's starting value once for a batch
-                      -- of segments). A row long enough to repay a stepped row's
-                      -- cost is stepped, a shorter one is one run with each side
-                      -- checked at every slot, picked row by row. (A root loop has
-                      -- one segment: stepped.)
-                      (Just _, _)
+                    ws <- case pSplit p0 of
+                      -- A reduce: each run's total from the starting value (an
+                      -- identity, which a reduce promises), a gap as the starting
+                      -- value, then the first run's total with the second's. (A
+                      -- foldLeft's function isn't associative: it can't start the
+                      -- second run from anything but the first's total.)
+                      Just (w1, w2) | same -> do
+                        let body r rb st slot = do
+                              xs <- valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                              closeWith Reduce st xs (LitB True) r rb
+                        t1 <- overRun start w1 body
+                        t2 <- overRun start w2 body
+                        apply b' (t1 ++ t2)
+                      -- A foldLeft: a row long enough to repay a stepped row's cost
+                      -- is stepped, a shorter one is one run with each side checked
+                      -- at every slot, picked row by row. (A root loop has one
+                      -- segment: stepped.)
+                      Just _
                         | Just w <- pWhole p0,
                           d > 1 -> do
                             long <- letB env b' TBool (Lt (Lit (steppedRowMin - 1)) (wLen w))
@@ -1734,8 +1701,8 @@ loopOf env nd = case eScalar env nd of
         pure (scanLeftP env parts False False 0 p)
       G.Scan z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
-        parts@(lams, _, _, _) <- combining env nd True z f (vShape xv)
-        pure (scanLeftP env parts True (not (all (isJust . lamOrderless) lams)) 0 p)
+        parts <- combining env nd True z f (vShape xv)
+        pure (scanLeftP env parts True False 0 p)
       Broadcast p c -> do
         (dp, tp) <- loopOf env p
         (dc, tc) <- loopOf env c
@@ -1785,8 +1752,8 @@ loopOf env nd = case eScalar env nd of
                   ( \b' o -> do
                       p <- prodOf o
                       xv <- probe env p >>= valOf
-                      parts@(lams, start, _, zv) <- combining env nd True z f (vShape xv)
-                      let scanned = scanLeftP env parts True (not (all (isJust . lamOrderless) lams)) 0 p
+                      parts@(_, start, _, zv) <- combining env nd True z f (vShape xv)
+                      let scanned = scanLeftP env parts True False 0 p
                       lastOf <- lamArgument 1
                       ws <-
                         runP env b' (oPresent o) scanned $
