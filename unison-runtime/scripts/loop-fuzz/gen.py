@@ -75,9 +75,23 @@ def pred(t):
 
 
 def monoid(t):
+    """A start and a step for scanLeft: any function, any start."""
     if t == "N":
         return lit("N"), rnd.choice(["(Nat.+)", "(Nat.*)", "(a b -> a * 1000003 + b)", "(a b -> Nat.mod (a + b * 3) 1000)"])
     return lit("F"), rnd.choice(["(Float.+)", "(a b -> a Float.* 0.999 Float.+ b)", "(Float.*)"])
+
+
+def lawful(t, commutative):
+    """An identity and an associative function, for scan, fold and reduce, which may group
+    in any order (reduce: commutative too, any order of elements). Exact under any grouping:
+    no float addition or multiplication, which round differently in different groupings."""
+    if t == "N":
+        ms = [("0", "(Nat.+)"), ("1", "(Nat.*)"), ("0", "(a b -> if a Universal.> b then a else b)"), ("0", "Nat.xor")]
+        if not commutative:
+            # the later nonzero: associative, 0 its identity on both sides, not commutative
+            ms.append(("0", "(a b -> if b Universal.== 0 then a else b)"))
+        return rnd.choice(ms)
+    return rnd.choice([("-1.0e300", "(a b -> if Float.gt a b then a else b)"), ("1.0e300", "(a b -> if Float.lt a b then a else b)")])
 
 
 def other(t):
@@ -167,7 +181,7 @@ def gen(ctx, d, t, fuel):
         add(2, lambda: f"Loop.takeThrough {pred(t)} ({gen(ctx, d, t, fuel)})")
 
         def scan(kind):
-            z, f = monoid(t)
+            z, f = lawful(t, False) if kind == "scan" else monoid(t)
             return f"Loop.{kind} {z} {f} ({gen(ctx, d, t, fuel)})"
 
         add(2, lambda: scan("scan"))
@@ -189,7 +203,7 @@ def gen(ctx, d, t, fuel):
             add(4, lambda: f"Loop.flatten ({gen(ctx, d + 1, t, fuel)})")
 
         def close(kind):
-            z, f = monoid(t)
+            z, f = lawful(t, kind == "reduce")
             return f"Loop.{kind} {z} {f} ({gen(ctx, d + 1, t, fuel)})"
 
         add(3, lambda: close("reduce"))
