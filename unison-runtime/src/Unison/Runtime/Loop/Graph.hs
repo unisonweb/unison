@@ -67,6 +67,12 @@ data Op v
     TakeThrough v (Node v)
   | Scan v v (Node v)
   | ScanLeft v v (Node v)
+  | -- | each segment run left to right from a state over its present
+    -- slots: the function gives the next state and the slot's value, each
+    -- @Optional@ (no state: the segment ends; a state and no value: a gap;
+    -- no state and a value: the segment ends after this slot). One output
+    -- slot for each input slot.
+    Transduce v v (Node v)
   | -- | the parent, then the child
     Broadcast (Node v) (Node v)
   | -- | the scalar, then the loop it spreads over
@@ -125,6 +131,7 @@ children = \case
   TakeThrough _ n -> [n]
   Scan _ _ n -> [n]
   ScanLeft _ _ n -> [n]
+  Transduce _ _ n -> [n]
   Broadcast p c -> [p, c]
   Spread s t -> [s, t]
   Reduce _ _ n -> [n]
@@ -163,6 +170,7 @@ withChildren op cs = case (op, cs) of
   (TakeThrough f _, [n]) -> TakeThrough f n
   (Scan z f _, [n]) -> Scan z f n
   (ScanLeft z f _, [n]) -> ScanLeft z f n
+  (Transduce z f _, [n]) -> Transduce z f n
   (Broadcast _ _, [p, c]) -> Broadcast p c
   (Spread _ _, [s, t]) -> Spread s t
   (Reduce z f _, [n]) -> Reduce z f n
@@ -234,6 +242,7 @@ opName = \case
   TakeThrough _ _ -> "Loop.takeThrough"
   Scan {} -> "Loop.scan"
   ScanLeft {} -> "Loop.scanLeft"
+  Transduce {} -> "Loop.transduceOptions"
   Broadcast _ _ -> "Loop.broadcast"
   Spread _ _ -> "Loop.spread"
   Reduce {} -> "Loop.reduce"

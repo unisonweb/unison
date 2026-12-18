@@ -458,19 +458,17 @@ Loop.scanLeft z f =
       Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j outs))
   Loop.mapSegments scanSeg
 
--- What transduce's function gives for a slot: a value and the next state (Emit); a gap and
--- the next state (Skip); a value, ending the segment after this slot (Last); or the end of
--- the segment before this slot (Stop).
-type Loop.Step s b = Emit s b | Skip s | Last b | Stop
-
--- Each segment run left to right from s0 over its present slots: f gives each slot's output
--- and the state for the next. One output slot for each input slot, so the output lines up
--- with the input: Skip leaves a gap there. Last and Stop end the segment, as takeThrough's
--- cut does (after the slot, or before it). A gap in the input is passed over: f isn't
--- called, the output there is a gap, and the state passes on. Serial within a segment,
--- parallel across segments.
-Loop.transduce : s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b
-Loop.transduce s0 f =
+-- Each segment run left to right from s0 over its present slots: f gives each slot's next
+-- state and output. One output slot for each input slot, so the output lines up with the
+-- input. A next state and a value: the value, and the state goes on; a next state and no
+-- value: a gap. No next state ends the segment: after this slot, with the value, if there is
+-- one, and before it if there is none (as takeThrough's cut does). A gap in the input is
+-- passed over: f isn't called, the output there is a gap, and the state passes on. Serial
+-- within a segment, parallel across segments. (The builtin: Step's constructors as two
+-- Optionals, so that it needs no type of its own. Loop.transduce, below, is the same with
+-- Step.)
+Loop.transduceOptions : s -> (s -> a -> (Optional s, Optional b)) -> Loop p d a -> Loop p d b
+Loop.transduceOptions s0 f =
   -- the output at slot j: None if the segment has ended by j, else the slot (Some of a gap
   -- or a value). Slots before j that have ended (a cut of a segment with no last slot) end it.
   stepTo : (Nat -> Boolean) -> (Nat -> Optional a) -> Nat -> Optional (Optional b)
@@ -479,14 +477,12 @@ Loop.transduce s0 f =
       if ended i then None
       else
         here = Nat.eq i j
-        next s' = if here then None else go (Nat.increment i) s'
         match h i with
           None -> if here then Some None else go (Nat.increment i) s
           Some x -> match f s x with
-            Loop.Step.Emit s' b -> if here then Some (Some b) else next s'
-            Loop.Step.Skip s' -> if here then Some None else next s'
-            Loop.Step.Last b -> if here then Some (Some b) else None
-            Loop.Step.Stop -> None
+            (Some s', out) -> if here then Some out else go (Nat.increment i) s'
+            (None, Some b) -> if here then Some (Some b) else None
+            (None, None) -> None
     go 0 s0
   stepSeg : Seg a -> Seg b
   stepSeg = cases
@@ -496,18 +492,32 @@ Loop.transduce s0 f =
         Some _ -> false
       Seg None endedAt (i -> Optional.flatten (stepTo ended h i))
     s ->
-      -- (the segment's slots, run once: a cut makes it shorter)
+      -- (the segment's slots, run once: an end makes it shorter)
       step = cases
         (Some st, out), Some x -> match f st x with
-          Loop.Step.Emit s' b -> (Some s', out :+ Some b)
-          Loop.Step.Skip s' -> (Some s', out :+ None)
-          Loop.Step.Last b -> (None, out :+ Some b)
-          Loop.Step.Stop -> (None, out)
+          (Some s', o) -> (Some s', out :+ o)
+          (None, Some b) -> (None, out :+ Some b)
+          (None, None) -> (None, out)
         (Some st, out), None -> (Some st, out :+ None)
         (None, out), _ -> (None, out)
       (_, outs) = List.foldLeft step (Some s0, []) (Seg.toList s)
       Seg.sized (List.size outs) (j -> Optional.flatten (List.at j outs))
   Loop.mapSegments stepSeg
+
+-- What transduce's function gives for a slot: a value and the next state (Emit); a gap and
+-- the next state (Skip); a value, ending the segment after this slot (Last); or the end of
+-- the segment before this slot (Stop).
+type Loop.Step s b = Emit s b | Skip s | Last b | Stop
+
+-- transduceOptions with Step: the library's definition.
+Loop.transduce : s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b
+Loop.transduce s0 f =
+  options = cases
+    Loop.Step.Emit s b -> (Some s, Some b)
+    Loop.Step.Skip s -> (Some s, None)
+    Loop.Step.Last b -> (None, Some b)
+    Loop.Step.Stop -> (None, None)
+  Loop.transduceOptions s0 (s x -> options (f s x))
 
 -- Rows of the given lengths, taken in order from the matching segment of xs: under each
 -- slot of lengths holding n, a row of n slots. Row r starts where the rows before it end

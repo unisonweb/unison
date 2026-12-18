@@ -475,6 +475,7 @@ endlessly run nd = case nodeOp nd of
       -- (a loop with a length)
       _ | not (over n) -> True
       TakeThrough {} -> True
+      Transduce {} -> True
       Naturals -> False
       Index x -> ends x
       ZipWith _ a b -> ends a || ends b
@@ -584,6 +585,20 @@ slot over bounded given j seen carrying nd =
             (Just a, e) -> do
               hit <- apply p [a] >>= boolOf
               pure (Just a, e, if hit then Just Passed else Nothing)
+      Transduce z f x -> case IM.lookup k carried of
+        -- (it has ended: its loop isn't read again)
+        Just Passed -> pure (Nothing, True, Nothing)
+        c ->
+          at "Loop.transduceOptions" x >>= \case
+            (Nothing, e) -> pure (Nothing, e, Nothing)
+            (Just a, e) -> do
+              let st = case c of
+                    Just (Running v) -> v
+                    _ -> z
+              apply f [st, a] >>= stepOf >>= \case
+                (Just st', b) -> pure (b, e, Just (Running st'))
+                (Nothing, Just b) -> pure (Just b, e, Just Passed)
+                (Nothing, Nothing) -> pure (Nothing, True, Just Passed)
       ZipWith f a b -> zipSlot "Loop.zipWith" f a b
       -- (both with no last slot: the lengths aren't compared)
       ZipExact f a b -> zipSlot "Loop.zipExactWith" f a b
@@ -943,6 +958,26 @@ evalOp run nd = case nodeOp nd of
         b <- apply p [x] >>= boolOf
         pure (if b then Just x else Nothing)
     pure s {vals = vs}
+  Transduce z f n -> do
+    s <- eval run n
+    o <- openOf run n
+    e <- endOf run n
+    -- each segment from z over its present slots: a gap passes the state on;
+    -- no state ends the segment, after the slot where there is a value
+    let go _ acc [] = pure (reverse acc, False)
+        go st acc (Nothing : rest) = go st (Nothing : acc) rest
+        go st acc (Just x : rest) =
+          apply f [st, x] >>= stepOf >>= \case
+            (Just st', b) -> go st' (b : acc) rest
+            (Nothing, Just b) -> pure (reverse (Just b : acc), True)
+            (Nothing, Nothing) -> pure (reverse acc, True)
+    segs <- forM (zip [0 ..] (segments s)) \(i, mseg) -> forM mseg \seg ->
+      (\(xs, closed) -> (V.fromList xs, IS.member i (deepestOpen o) && not closed)) <$> go z [] (V.toList seg)
+    unless (IS.null (deepestOpen o) && IS.null (deepestOpen e)) do
+      let stillOpen = IS.fromList [i | (i, Just (_, True)) <- zip [0 ..] segs]
+      setOpen run nd (aboveOpen (levelsOpen (depth s) o) ++ [stillOpen])
+      setEnd run nd (aboveOpen (levelsOpen (depth s) e) ++ [IS.difference (IS.union (deepestOpen o) (deepestOpen e)) stillOpen])
+    pure (Slots (init (shape s) ++ [V.fromList (map (fmap (V.length . fst)) segs)]) (V.concat [v | Just (v, _) <- segs]))
   TakeThrough p n -> do
     s <- eval run n
     o <- openOf run n
@@ -1468,6 +1503,14 @@ optionalOf = \case
   Val u (F.UnboxedTypeTag (F.WitnessTag 0)) | TT.PackedTag (fromIntegral u) == TT.noneTag -> pure Nothing
   BoxedVal (F.Data1 t v) | t == TT.someTag -> pure (Just v)
   _ -> failWith "Loop.somes: expected an Optional"
+
+-- | What transduceOptions's function gave: the next state, and the slot's
+-- value, each an Optional (a pair of them).
+stepOf :: Val -> M (Maybe Val, Maybe Val)
+stepOf = \case
+  BoxedVal (F.Data2 t a (BoxedVal (F.Data2 t' b _)))
+    | t == TT.pairTag, t' == TT.pairTag -> (,) <$> optionalOf a <*> optionalOf b
+  _ -> failWith "Loop.transduceOptions: expected a pair of Optionals"
 
 boolOf :: Val -> M Bool
 boolOf = \case

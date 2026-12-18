@@ -979,6 +979,8 @@ builtinsSrc =
       loopt p (nestt d) a --> loopt p d unit,
     B "Loop.append" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
+    B "Loop.transduceOptions" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
+      s --> (s --> a --> tuple [optionalt s, optionalt b]) --> loopt p d a --> loopt p d b,
     B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
       loopt p d a --> loopt p onet (iarrayt a),
     -- (what runs a loop takes the marker (): not Loop.Var's)
@@ -1574,6 +1576,27 @@ forall4 na nb nc nd body = Type.foralls () [a, b, c, d] (body ta tb tc td)
     tb = Type.var () b
     tc = Type.var () c
     td = Type.var () d
+
+forall5 ::
+  Text ->
+  Text ->
+  Text ->
+  Text ->
+  Text ->
+  (Type -> Type -> Type -> Type -> Type -> Type) ->
+  Type
+forall5 na nb nc nd ne body = Type.foralls () [a, b, c, d, e] (body ta tb tc td te)
+  where
+    a = Var.named na
+    b = Var.named nb
+    c = Var.named nc
+    d = Var.named nd
+    e = Var.named ne
+    ta = Type.var () a
+    tb = Type.var () b
+    tc = Type.var () c
+    td = Type.var () d
+    te = Type.var () e
 
 app :: Type -> Type -> Type
 app = Type.app ()

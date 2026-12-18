@@ -1479,6 +1479,9 @@ foreignCallHelper = \case
   Loop_append -> mkForeignVals \case
     [a, b] -> loopNode =<< (G.Concat <$> dv a <*> dv b)
     vs -> loopArity "append" vs
+  Loop_transduceOptions -> mkForeignVals \case
+    [z, f, n] -> loopNode . G.Transduce z f =<< dv n
+    vs -> loopArity "transduceOptions" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs

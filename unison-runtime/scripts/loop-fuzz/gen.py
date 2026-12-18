@@ -186,6 +186,28 @@ def gen(ctx, d, t, fuel):
 
         add(2, lambda: scan("scan"))
         add(2, lambda: scan("scanLeft"))
+
+        def transduce():
+            k = rnd.choice([0, 3, 7, 40])
+            if t == "N":
+                z, f = rnd.choice([
+                    # a running sum, out before it, Last once it passes k
+                    ("0", f"(s x -> if s + x Universal.> {k} then (None, Some (s + x)) else (Some (s + x), Some s))"),
+                    # a gap at an even slot
+                    ("0", "(s x -> if Nat.mod x 2 Universal.== 0 then (Some (s + 1), None) else (Some (s + 1), Some (x + s)))"),
+                    # Stop at a slot of k or more
+                    ("1", f"(s x -> if x Universal.>= {k} then (None, None) else (Some (s * 3 + x), Some (s + x)))"),
+                    # no state: a map and a filter
+                    ("()", "(_ x -> if Nat.mod x 3 Universal.== 1 then (Some (), None) else (Some (), Some (x * 2)))"),
+                    # a pair of state
+                    ("(0, 1)", "(cases (a, b), x -> (Some (b, a + x), Some (a * 5 + b)))")])
+            else:
+                z, f = rnd.choice([
+                    ("0.0", "(s x -> (Some (s Float.+ x), Some s))"),
+                    ("0.0", f"(s x -> if Float.gt s {k}.0 then (None, Some x) else (Some (s Float.+ 1.0), Some (x Float.* s)))")])
+            return f"Loop.transduceOptions {z} {f} ({gen(ctx, d, t, fuel)})"
+
+        add(2, transduce)
         if t == "N":
             add(2, lambda: f"Loop.index ({gen(ctx, d, anyt(), fuel)})")
             add(3, lambda: (lambda a: f"Loop.expand (Loop.map {rowlen(a)} ({gen(ctx, d - 1, a, fuel)}))")(anyt()))
