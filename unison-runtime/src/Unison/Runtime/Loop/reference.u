@@ -472,6 +472,83 @@ Loop.scanLeft z f =
       Seg.sized (Seg.size s) (j -> Optional.flatten (List.at j outs))
   Loop.mapSegments scanSeg
 
+-- What transduce's function gives for a slot: a value and the next state (Emit); a gap and
+-- the next state (Skip); a value, ending the segment after this slot (Last); or the end of
+-- the segment before this slot (Stop).
+type Loop.Step s b = Emit s b | Skip s | Last b | Stop
+
+-- Each segment run left to right from s0 over its present slots: f gives each slot's output
+-- and the state for the next. One output slot for each input slot, so the output lines up
+-- with the input: Skip leaves a gap there. Last and Stop end the segment, as takeThrough's
+-- cut does (after the slot, or before it). A gap in the input is passed over: f isn't
+-- called, the output there is a gap, and the state passes on. Serial within a segment,
+-- parallel across segments.
+Loop.transduce : s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b
+Loop.transduce s0 f =
+  -- the output at slot j: None if the segment has ended by j, else the slot (Some of a gap
+  -- or a value). Slots before j that have ended (a cut of a segment with no last slot) end it.
+  stepTo : (Nat -> Boolean) -> (Nat -> Optional a) -> Nat -> Optional (Optional b)
+  stepTo ended h j =
+    go i s =
+      if ended i then None
+      else
+        here = Nat.eq i j
+        next s' = if here then None else go (Nat.increment i) s'
+        match h i with
+          None -> if here then Some None else go (Nat.increment i) s
+          Some x -> match f s x with
+            Loop.Step.Emit s' b -> if here then Some (Some b) else next s'
+            Loop.Step.Skip s' -> if here then Some None else next s'
+            Loop.Step.Last b -> if here then Some (Some b) else None
+            Loop.Step.Stop -> None
+    go 0 s0
+  stepSeg : Seg a -> Seg b
+  stepSeg = cases
+    Seg None ended h ->
+      endedAt i = match stepTo ended h i with
+        None -> true
+        Some _ -> false
+      Seg None endedAt (i -> Optional.flatten (stepTo ended h i))
+    s ->
+      -- (the segment's slots, run once: a cut makes it shorter)
+      step = cases
+        (Some st, out), Some x -> match f st x with
+          Loop.Step.Emit s' b -> (Some s', out :+ Some b)
+          Loop.Step.Skip s' -> (Some s', out :+ None)
+          Loop.Step.Last b -> (None, out :+ Some b)
+          Loop.Step.Stop -> (None, out)
+        (Some st, out), None -> (Some st, out :+ None)
+        (None, out), _ -> (None, out)
+      (_, outs) = List.foldLeft step (Some s0, []) (Seg.toList s)
+      Seg.sized (List.size outs) (j -> Optional.flatten (List.at j outs))
+  Loop.mapSegments stepSeg
+
+-- Rows of the given lengths, taken in order from the matching segment of xs: under each
+-- slot of lengths holding n, a row of n slots. Row r starts where the rows before it end
+-- (the exclusive sum of the lengths before it), so the rows' shape comes from the lengths
+-- alone and xs only fills them in:
+--
+-- * lengths that sum to less than xs's segment leave the rest of it out;
+-- * a row past the end of xs's segment has gaps there;
+-- * xs is taken by slot, gaps included (Loop.dense it first to take only values);
+-- * a gap in lengths is a parent gap: no row, and no slots of xs are used;
+-- * a parent gap of xs is a segment of no slots: every row under it is gaps.
+Loop.unflatten : Loop p (Nest d) Nat -> Loop p (Nest d) a -> Loop p (Nest (Nest d)) a
+Loop.unflatten lengths xs =
+  rows : Seg Nat -> Seg a -> Seg (Seg a)
+  rows ls x =
+    -- the start of row r: the lengths before it, a gap as 0
+    start r = List.foldLeft (n i -> n Nat.+ Optional.getOrElse 0 (Seg.at ls i)) 0 (List.range 0 r)
+    slotOf off i = if Seg.endedBy x (off Nat.+ i) then None else Seg.at x (off Nat.+ i)
+    row r = Optional.map (n -> Seg.sized n (slotOf (start r))) (Seg.at ls r)
+    match ls with
+      Seg size ended _ -> Seg size ended row
+  pair = cases
+    Some ls, Some x -> Some (rows ls x)
+    Some ls, None -> Some (rows ls (Seg.sized 0 (_ -> None)))
+    None, _ -> None
+  Loop.Nest (Loop.Nest (Loop.alignSlots pair (Loop.parent lengths) (Loop.parent xs)))
+
 Loop.collectBoxed : Loop p d a -> Loop p One (data.Array a)
 Loop.collectBoxed l = Loop.One (Some (data.Array.fromList (List.somes (Loop.slots l))))
 
@@ -567,6 +644,29 @@ Loop.Sink.collect new l =
     go 0 xs
     arr
 
+-- The occupied slots' values grouped by key into dst from index 0: key 0's first, then key
+-- 1's, and so on to key k - 1, each key's in path order (stable). Gives each key's count. A
+-- key of k or more, or more values than dst holds, is a bug.
+Loop.Sink.partition : Nat -> mutable.Array g a -> Loop () d (Nat, a) -> Loop.Sink g (data.Array Nat)
+Loop.Sink.partition k dst l =
+  Loop.Sink.Sink do
+    pairs = List.somes (Loop.slots l)
+    keyOf = cases (key, _) -> if Nat.lt key k then key else bug "Sink.partition: a key of k or more"
+    countOf key ps = List.foldLeft (n p -> if Nat.eq (keyOf p) key then Nat.increment n else n) 0 ps
+    counts = List.map (key -> countOf key pairs) (List.range 0 k)
+    -- where each key's values start: the counts of the keys before it
+    starts = List.map (key -> List.foldLeft (Nat.+) 0 (List.take key counts)) (List.range 0 k)
+    go t = cases
+      [] -> ()
+      p +: rest ->
+        key = keyOf p
+        -- after the values of the keys before it, and this key's values before it
+        at = List.unsafeAt key starts Nat.+ countOf key (List.take t pairs)
+        orBug do mutable.Array.write dst at (at2 p)
+        go (Nat.increment t) rest
+    go 0 pairs
+    data.Array.fromList counts
+
 Loop.Sink.run : Loop.Sink g r ->{g} r
 Loop.Sink.run = cases Loop.Sink.Sink s -> s()
 
@@ -598,6 +698,60 @@ Loop.unfold s0 step =
 -- its parent's path, with index 0 in its segment.
 Loop.compact : Loop p d a -> Loop p (Nest d) a
 Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- The occupied slots of each segment, renumbered from 0 with no gaps.
+Loop.dense : Loop p (Nest d) a -> Loop p (Nest d) a
+Loop.dense l = Loop.flatten (Loop.compact l)
+
+-- Each slot's predecessor: the occupied slot before it in its segment, a gap at the first.
+-- (The runtime reads the slot before; nothing is carried.)
+Loop.previous : Loop p d a -> Loop p d a
+Loop.previous = Loop.transduce None cases
+  None, x -> Loop.Step.Skip (Some x)
+  Some p, x -> Loop.Step.Emit (Some x) p
+
+-- The occupied slots after the first, renumbered from 0: slot j holds the occupied slot
+-- after j's. One shorter; a sentinel at the end is Loop.append (Loop.next l) (a single slot).
+Loop.next : Loop p (Nest d) a -> Loop p (Nest d) a
+Loop.next l =
+  Loop.dense (Loop.transduce true (first x -> if first then Loop.Step.Skip false else Loop.Step.Emit false x) l)
+
+-- The last occupied slot of each segment: None if it has none, a gap for a parent gap. A
+-- fold in a monoid whose identity, None, is one on both sides.
+Loop.last : Loop p (Nest d) a -> Loop p d (Optional a)
+Loop.last l =
+  later a = cases
+    None -> a
+    b -> b
+  Loop.fold None later (Loop.map Some l)
+
+-- Each slot's running value of the slots before it: z at the first.
+Loop.scanExclusive : a -> (a -> a -> a) -> Loop p d a -> Loop p d a
+Loop.scanExclusive z f l = Loop.alignWith (p -> p) (_ -> z) (p _ -> p) (Loop.previous (Loop.scan z f l)) l
+
+-- The builtins that transduce and fold define, as they define them. Each is the builtin of
+-- its name: the tests at the end compare them.
+viaTransduce.map : (a -> b) -> Loop p d a -> Loop p d b
+viaTransduce.map f = Loop.transduce () (_ x -> Loop.Step.Emit () (f x))
+
+viaTransduce.filter : (a -> Boolean) -> Loop p d a -> Loop p d a
+viaTransduce.filter keep = Loop.transduce () (_ x -> if keep x then Loop.Step.Emit () x else Loop.Step.Skip ())
+
+viaTransduce.somes : Loop p d (Optional a) -> Loop p d a
+viaTransduce.somes = Loop.transduce () cases
+  _, Some x -> Loop.Step.Emit () x
+  _, None -> Loop.Step.Skip ()
+
+viaTransduce.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
+viaTransduce.takeThrough p = Loop.transduce () (_ x -> if p x then Loop.Step.Last x else Loop.Step.Emit () x)
+
+viaTransduce.scanLeft : b -> (b -> a -> b) -> Loop p d a -> Loop p d b
+viaTransduce.scanLeft z f =
+  both s = Loop.Step.Emit s s
+  Loop.transduce z (s x -> both (f s x))
+
+viaTransduce.foldLeft : b -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
+viaTransduce.foldLeft z f l = viaTransduce.map (Optional.getOrElse z) (Loop.last (viaTransduce.scanLeft z f l))
 
 -- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap: index
 -- holds a value at every slot of every segment.
@@ -964,6 +1118,84 @@ test.appendRows =
   toSlots (Loop.append (Loop.expand (fromList [2, 0, 1])) (Loop.map (y -> y Nat.* 10) (Loop.expand (fromList [1, 2]))))
 test.appendGaps = toSlots (Loop.append (Loop.filter (x -> Nat.neq x 1) (Loop.range 3)) (Loop.range 2))
 test.appendCut = toSlots (Loop.append (Loop.takeThrough (x -> Nat.gteq x 2) Loop.nats) (Loop.range 2))
+-- transduce: a running sum, a gap where the slot is even, ended after the sum passes 8; a
+-- gap in the input passes the state on
+test.transduce =
+  step s x =
+    s' = s Nat.+ x
+    if Nat.gt s' 8 then Loop.Step.Last s'
+    else if Nat.eq (Nat.mod x 2) 0 then Loop.Step.Skip s' else Loop.Step.Emit s' s'
+  toSlots (Loop.transduce 0 step (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3, 4, 5, 6])))
+-- Stop ends the segment before its slot
+test.transduceStop =
+  toSlots (Loop.transduce () (_ x -> if Nat.eq x 3 then Loop.Step.Stop else Loop.Step.Emit () x) (fromList [1, 2, 3, 4]))
+-- a segment with no last slot, ended by Last
+test.transduceNats =
+  step s x = if Nat.gteq x 3 then Loop.Step.Last s else Loop.Step.Emit (s Nat.+ x) (s Nat.+ x)
+  toSlots (Loop.transduce 0 step Loop.nats)
+-- each segment from the start again
+test.transduceRows =
+  toSlots (Loop.transduce 0 (s _ -> Loop.Step.Emit (Nat.increment s) (Nat.increment s)) (Loop.expand (fromList [2, 3])))
+-- unflatten: rows of 2, 0 and 3; their sums
+test.unflatten =
+  rows = Loop.unflatten (fromList [2, 0, 3]) (fromList [10, 11, 12, 13, 14])
+  (toSlots rows, toSlots (Loop.reduce 0 (Nat.+) rows))
+-- lengths past the end of xs: gaps; short of it: the rest left out
+test.unflattenLong = toSlots (Loop.unflatten (fromList [2, 4]) (fromList [1, 2, 3, 4]))
+test.unflattenShort = toSlots (Loop.unflatten (fromList [1, 1]) (fromList [1, 2, 3]))
+-- a gap in the lengths: no row, and no slots of xs used
+test.unflattenGapLength =
+  rows = Loop.unflatten (Loop.filter (n -> Nat.neq n 9) (fromList [2, 9, 1])) (fromList [1, 2, 3, 4])
+  (toSlots rows, toSlots (Loop.reduce 0 (Nat.+) rows))
+-- xs taken by slot, gaps included; xs with no last slot
+test.unflattenGaps = toSlots (Loop.unflatten (fromList [2, 1]) (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3])))
+test.unflattenNats = toSlots (Loop.unflatten (fromList [2, 1]) Loop.nats)
+-- two parents, each its own lengths and xs
+test.unflattenParents =
+  lengths = Loop.map Nat.increment (Loop.expand (fromList [2, 1]))
+  rows = Loop.unflatten lengths (Loop.expand (fromList [3, 1]))
+  (toSlots rows, toSlots (Loop.reduce 0 (Nat.+) rows))
+-- partition by x mod 3, a gap left out; then the groups as rows
+test.partition = Scope.run do
+  xs = Loop.filter (x -> Nat.neq x 7) (fromList [5, 3, 7, 8, 1, 4])
+  dst = Scope.arrayOf 0 5
+  counts = Loop.Sink.run (Loop.Sink.partition 3 dst (Loop.map (x -> (Nat.mod x 3, x)) xs))
+  out = mutable.Array.freeze dst
+  groups = Loop.reduce 0 (Nat.+) (Loop.unflatten (fromList (data.Array.toList counts)) (fromList (data.Array.toList out)))
+  (data.Array.toList out, data.Array.toList counts, toSlots groups)
+test.previous = toSlots (Loop.previous (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3, 4])))
+test.next = toSlots (Loop.next (fromList [1, 2, 3]))
+-- rows of 2, none, and 3, and a parent gap
+test.last = toSlots (Loop.last (Loop.expand (Loop.filter (n -> Nat.neq n 9) (fromList [2, 0, 9, 3]))))
+test.scanExclusive = toSlots (Loop.scanExclusive 0 (Nat.+) (Loop.filter (x -> Nat.neq x 2) (fromList [1, 2, 3, 4])))
+-- the builtins transduce and fold define agree with them: loops of one level and of two,
+-- with gaps, parent gaps, an empty one and a cut one with no last slot
+test.viaTransduce =
+  roots : [Loop () (Nest One) Nat]
+  roots =
+    xs = fromList [3, 1, 4, 1, 5, 9, 2, 6]
+    [xs, Loop.filter (x -> Nat.neq (Nat.mod x 3) 0) xs, Loop.range 0,
+     Loop.takeThrough (x -> Nat.gteq x 5) Loop.nats,
+     Loop.filter (x -> Nat.neq x 2) (Loop.takeThrough (x -> Nat.gteq x 5) Loop.nats)]
+  rows : [Loop () (Nest (Nest One)) Nat]
+  rows =
+    js = Loop.map (j -> j Nat.* 7 Nat.+ 1) (Loop.expand (fromList [2, 0, 3]))
+    [js, Loop.filter (x -> Nat.neq (Nat.mod x 2) 0) js,
+     Loop.expand (Loop.filter (n -> Nat.neq n 0) (fromList [2, 0, 3, 1]))]
+  same : Loop () d Nat -> Loop () d Nat -> Boolean
+  same a b = Universal.eq (toSlots a, Loop.shape a) (toSlots b, Loop.shape b)
+  half x = if Nat.eq (Nat.mod x 2) 0 then Some x else None
+  step s x = s Nat.* 3 Nat.+ x
+  each : Loop () d Nat -> Boolean
+  each l =
+    same (Loop.map (x -> x Nat.* 2 Nat.+ 1) l) (viaTransduce.map (x -> x Nat.* 2 Nat.+ 1) l)
+      && same (Loop.filter (x -> Nat.eq (Nat.mod x 2) 0) l) (viaTransduce.filter (x -> Nat.eq (Nat.mod x 2) 0) l)
+      && same (Loop.somes (Loop.map half l)) (viaTransduce.somes (Loop.map half l))
+      && same (Loop.takeThrough (x -> Nat.gt x 4) l) (viaTransduce.takeThrough (x -> Nat.gt x 4) l)
+      && same (Loop.scanLeft 0 step l) (viaTransduce.scanLeft 0 step l)
+  folds : Loop () (Nest d) Nat -> Boolean
+  folds l = same (Loop.foldLeft 0 step l) (viaTransduce.foldLeft 0 step l)
+  List.all each roots && List.all each rows && List.all folds roots && List.all folds rows
 test.reduceOrder = List.all (n -> Nat.eq (reduceList 0 (Nat.+) (List.range 0 n)) (List.foldLeft (Nat.+) 0 (List.range 0 n))) (List.range 0 300)
 test.scanOrder = List.all (n -> Universal.eq (scanList 0 (Nat.+) (List.range 0 n)) (Nonempty.tail (List.scanLeft (Nat.+) 0 (List.range 0 n)))) (List.range 0 60)
 test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20))
@@ -1094,3 +1326,37 @@ test.reduceTree = reduceList "" (Text.++) (List.map Nat.toText (List.range 0 20)
   -- true
 > test.reduceTree
   -- "084122106141951331171516171819"
+> test.transduce
+  -- [Some 1, None, Some 4, None, Some 13]
+> test.transduceStop
+  -- [Some 1, Some 2]
+> test.transduceNats
+  -- [Some 0, Some 1, Some 3, Some 3]
+> test.transduceRows
+  -- [Some 1, Some 2, Some 1, Some 2, Some 3]
+> test.unflatten
+  -- ([Some 10, Some 11, Some 12, Some 13, Some 14], [Some 21, Some 0, Some 39])
+> test.unflattenLong
+  -- [Some 1, Some 2, Some 3, Some 4, None, None]
+> test.unflattenShort
+  -- [Some 1, Some 2]
+> test.unflattenGapLength
+  -- ([Some 1, Some 2, Some 3], [Some 3, None, Some 3])
+> test.unflattenGaps
+  -- [Some 1, None, Some 3]
+> test.unflattenNats
+  -- [Some 0, Some 1, Some 2]
+> test.unflattenParents
+  -- ([Some 0, Some 1, Some 2, Some 0], [Some 0, Some 3, Some 0])
+> test.partition
+  -- ([3, 1, 4, 5, 8], [1, 2, 2], [Some 3, Some 5, Some 13])
+> test.previous
+  -- [None, None, Some 1, Some 3]
+> test.next
+  -- [Some 2, Some 3]
+> test.last
+  -- [Some (Some 1), Some None, None, Some (Some 2)]
+> test.scanExclusive
+  -- [Some 0, None, Some 1, Some 4]
+> test.viaTransduce
+  -- true
