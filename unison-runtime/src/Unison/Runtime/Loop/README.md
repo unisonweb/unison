@@ -95,7 +95,11 @@ Here's the dot product of two `Float` arrays:
 ``` unison
 dot : Loop p (Nest One) Float -> Loop p (Nest One) Float -> Loop p One Float
 dot x y =
-  Loop.zipExactWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
+  sum = Loop.zipWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
+  -- the vectors' lengths, compared: a gap where they differ
+  count l = Loop.map (_ -> 1) l |> Loop.reduce 0 (+)
+  same = Loop.zipWith Nat.eq (count x) (count y) |> Loop.filter (b -> b)
+  Loop.zipWith (s _ -> s) sum same
 
 -- Floats.vector is a helper for creating a 1D Float Loop
 xs : Loop p (Nest One) Float
@@ -123,16 +127,16 @@ zs = Floats.vector [4.0, 5.0]
 
   Run `update` to apply these changes to your codebase.
 
-    15 | > noFail do dot xs ys |> Loop.runOptional
+    19 | > noFail do dot xs ys |> Loop.runOptional
            ⧩
            Some 32.0
 
-    16 | > noFail do dot xs zs |> Loop.runOptional
+    20 | > noFail do dot xs zs |> Loop.runOptional
            ⧩
            None
 ```
 
-`Loop.zipExactWith` pairs two loops, producing a gap if the lengths differ. ([`zipWith`](API.md#zipwith) ends at the shorter side instead, and [`alignWith`](API.md#alignwith) ends at the longer side.)
+[`Loop.zipWith`](API.md#zipwith) pairs two loops slot by slot and ends at the shorter side ([`alignWith`](API.md#alignwith) ends at the longer). Where the lengths must match, `dot` compares the two sides' counts at the parent: the counts are reductions of the same run, and a `filter` turns a mismatch into a gap, so `dot` of vectors of different lengths is `None`.
 
 Here's another example, multiplying a matrix by a vector. The matrix is a 2-level loop, and the vector is a 1-level loop, reflected in the types:
 
@@ -251,7 +255,6 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | [`Loop.scanLeft`](API.md#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](API.md#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](API.md#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
-| [`Loop.zipExactWith`](API.md#zipexactwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Like `zipWith`, but a gap on either side yields a gap, and segments of different lengths give a gap in the parent slot. |
 | [`Loop.index`](API.md#index) | `Loop p d a -> Loop p d Nat` | Each slot's index in its segment, at gaps too. |
 
 **Reducing a level**

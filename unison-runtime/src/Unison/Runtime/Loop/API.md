@@ -40,7 +40,6 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | [`Loop.scanLeft`](#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
-| [`Loop.zipExactWith`](#zipexactwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Like `zipWith`, but a gap on either side yields a gap, and segments of different lengths give a gap in the parent slot. |
 | [`Loop.index`](#index) | `Loop p d a -> Loop p d Nat` | Each slot's index in its segment, at gaps too. |
 
 **Reducing a level**
@@ -533,7 +532,6 @@ A `scanLeft` that carries a pair of numbers, as here, runs at 3.4 billion elemen
 | --- | --- | --- |
 | `zipWith` | the shorter segment | either side has a gap |
 | `alignWith` | the longer segment | both sides have a gap |
-| `zipExactWith` | no segment: a gap in the parent slot | either side has a gap |
 
 ### `zipWith`
 
@@ -678,73 +676,6 @@ two thirds for rows of 4 to 32. Any `reduce` of each row takes those two runs. A
 reads a row of 32 or more elements on its longer side as those two runs one after the other, at about a third
 of the speed of rows of one length, and a shorter one with each side checked at every element (a third to a
 fifth). An `orElse` of two complementary filters runs at 2.8 billion elements per second.
-
-### `zipExactWith`
-
-``` 
-Loop.zipExactWith : (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c
-```
-
-`Loop.zipExactWith f a b` combines two loops slot by slot where their segments are the same length; where two segments under one parent slot differ in length, that parent slot becomes a gap. It is how a program says that two shapes must match, and finds out where they don't from the gaps: nothing raises.
-
-In a nested space only the rows that differ are dropped. A `reduce` gives a gap for each
-dropped row, and `alignWith` can fill it:
-
-``` unison
-exact = Loop.zipExactWith (+) left right
-sums = Loop.reduce 0 (+) exact
-
-> Loop.rows exact
-> Loop.toSlots sums
-> Loop.toList (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 0 3))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + exact : Loop p (Nest (Nest One)) Nat
-  + sums  : Loop p (Nest One) Nat
-
-  Run `update` to apply these changes to your codebase.
-
-    4 | > Loop.rows exact
-          ⧩
-          [[0, 2], [0, 2, 4]]
-
-    5 | > Loop.toSlots sums
-          ⧩
-          [Some 2, None, Some 6]
-
-    6 | > Loop.toList (Loop.alignWith (s -> s) (_ -> 999) (s _ -> s) sums (Loop.range 0 3))
-          ⧩
-          [2, 999, 6]
-```
-
-Reference implementation: [`Loop.zipExactWith`](reference.u#:~:text=Loop.zipExactWith%20%3A), [`Loop.exactSlots`](reference.u#:~:text=Loop.exactSlots%20%3A).
-
-At a root the one parent is the scalar slot, so a difference in length leaves no slots at
-all, and a `reduce` of it is a gap: `Loop.runOptional` gives `None`.
-
-``` unison
-> noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 0 3) (Loop.range 0 3)))
-> noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 0 3) (Loop.range 0 4)))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  No changes found.
-
-    1 | > noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 0 3) (Loop.range 0 3)))
-          ⧩
-          Some 6
-
-    2 | > noFail do Loop.runOptional (Loop.reduce 0 (+) (Loop.zipExactWith (+) (Loop.range 0 3) (Loop.range 0 4)))
-          ⧩
-          None
-```
-
-A `zipExactWith` of two arrays of one length, summed, runs at 7.9 billion elements per second.
 
 ## Collapsing levels
 
@@ -1133,7 +1064,7 @@ rowsOfThree = Loop.flatMap (x -> Loop.expand x) (Loop.range 0 4)
 cutRows = Loop.flatten (Loop.flatMap (_ -> Loop.takeThrough (j -> j >= 2) Loop.nats) (Loop.range 0 3))
 > Loop.toList cutRows
 
--- with no last slot, they are as long as a loop they are combined with as far as the shorter
+-- each row ends at its cut, so they are as long as their rows: 9 slots, the shorter here
 > Loop.toSlots (Loop.zipWith (+) cutRows (Loop.range 0 12))
 
 -- and a takeThrough ends them, as it ends Loop.nats
@@ -1191,9 +1122,6 @@ cutRows = Loop.flatten (Loop.flatMap (_ -> Loop.takeThrough (j -> j >= 2) Loop.n
            , Some 6
            , Some 8
            , Some 10
-           , None
-           , None
-           , None
            ]
 
     28 | > Loop.toList (Loop.takeThrough (x -> x >= 5) (Loop.flatten (Loop.flatMap (_ -> Loop.nats) (Loop.range 0 3))))
@@ -1203,11 +1131,10 @@ cutRows = Loop.flatten (Loop.flatMap (_ -> Loop.takeThrough (j -> j >= 2) Loop.n
 
 Reference implementation: [`Loop.flatten`](reference.u#:~:text=Loop.flatten%20%3A), [`Seg.join`](reference.u#:~:text=Seg.join%20%3A).
 
-The joined segment has a last slot if there are so many rows and each has one. A row with
-none (a `takeThrough` of `Loop.nats`) is as long as the slots up to its cut, and the next
-row follows; but the rows joined have no last slot either, so what they are combined with
-decides where they end, as with `Loop.nats` itself. That is what lets a `takeThrough` end
-`flatMap (_ -> Loop.nats) l`, which never gets past its first row.
+The joined segment ends where its last row does. A row with no last slot of its own (a
+`takeThrough` of `Loop.nats`) is as long as the slots up to its cut, and the next row
+follows. A row that nothing ends is never got past, so the rows after it are never reached:
+a `takeThrough` can still end `flatMap (_ -> Loop.nats) l`, inside its first row.
 
 ``` ucm :hide
 scratch/main> update
