@@ -32,6 +32,7 @@ where
 
 import Control.Monad (foldM, forM, unless, when)
 import Data.Function ((&))
+import Data.List (mapAccumL)
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
@@ -70,7 +71,8 @@ import Unison.Runtime.PrimitiveArray.Lambda
     planBits,
     shapeWidth,
     sumLayout,
-    fieldSlots,
+    fieldKeys,
+    sumKeys,
   )
 import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT
@@ -124,13 +126,12 @@ relayout from to as = case (from, to) of
     | r == r',
       tag : fields <- as ->
         let lay = sumLayout r cs
-            offs = scanl (+) 0 (map width fs)
-            -- (the constructor's field at each slot of the layout, if any)
-            at = zip (fieldSlots r c (length fs)) [0 ..]
-            place k l = case lookup k at of
-              Just j -> relayout (fs !! j) l (take (width (fs !! j)) (drop (offs !! j) fields))
+            -- (the constructor's fields, each with its words, by its slot's key)
+            own = Map.fromList (zip (fieldKeys r c fs) (zip fs (snd (mapAccumL (\o f -> (o + width f, take (width f) (drop o fields))) 0 fs))))
+            place k l = case Map.lookup k own of
+              Just (f, ws) -> relayout f l ws
               Nothing -> Just (replicate (width l) (Lit 0))
-         in (tag :) . concat <$> sequence (zipWith place [0 ..] lay)
+         in (tag :) . concat <$> sequence (zipWith place (sumKeys r cs) lay)
   _ -> Nothing
   where
     width = shapeWidth . eraseV

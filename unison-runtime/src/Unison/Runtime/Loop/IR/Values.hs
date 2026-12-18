@@ -161,7 +161,7 @@ boxV v ws = case (v, ws) of
         (here, after) = splitAt (sum widths) rest
         starts = scanl (+) 0 widths
     fs <- lookup tag cs
-    vals <- sequence [fst <$> boxV f (drop (starts !! sl) here) | (f, sl) <- zip fs (fieldSlots r tag (length fs))]
+    vals <- sequence [fst <$> boxV f (drop st here) | (f, sl) <- zip fs (fieldSlots r cs tag), st : _ <- [drop sl starts]]
     let t = TT.packTags (toEnum (fromIntegral r)) (toEnum (fromIntegral tag))
     c <- case vals of
       [] -> Just (Enum t)
@@ -272,7 +272,9 @@ wordsIn sh v = case sh of
     Val u (UnboxedTypeTag (WitnessTag 0)) -> wordsIn sh (BoxedVal (Enum (TT.PackedTag (fromIntegral u))))
     BoxedVal c | Just (t, fs) <- dataOf c -> do
       let lay = sumLayout r cs
-          at = zip (fieldSlots r (TT.maskTags t) (length fs)) fs
+          at = zip (fieldSlots r cs (TT.maskTags t)) fs
+      -- (a constructor the shape doesn't have: its fields have no slots)
+      when (length at /= length fs) Nothing
       parts <- sequence [maybe (Just (replicate (shapeWidth (eraseV l)) 0)) (wordsIn l) (lookup k at) | (k, l) <- zip [0 ..] lay]
       Just (TT.maskTags t : concat parts)
     _ -> Nothing
@@ -388,7 +390,7 @@ writer sh col at = case sh of
         field l st own =
           let wr = writer (untypedWords l) col st
            in \x i -> if conforms own x then wr x i else pure False
-        byCon = [(ct, fieldsWriter [field (lay !! sl) (starts !! sl) own | (own, sl) <- zip fs (fieldSlots r ct (length fs))]) | (ct, fs) <- cs]
+        byCon = [(ct, fieldsWriter [field l st own | (own, sl) <- zip fs (fieldSlots r cs ct), (l, st) : _ <- [drop sl (zip lay starts)]]) | (ct, fs) <- cs]
         go v i = case v of
           Val u (UnboxedTypeTag (WitnessTag 0)) -> go (BoxedVal (Enum (TT.PackedTag (fromIntegral u)))) i
           BoxedVal c

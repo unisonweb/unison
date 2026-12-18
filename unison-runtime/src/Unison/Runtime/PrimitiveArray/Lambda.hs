@@ -47,6 +47,8 @@ module Unison.Runtime.PrimitiveArray.Lambda
     unifyV,
     sumLayout,
     fieldSlots,
+    fieldKeys,
+    sumKeys,
     lambdaTypedR,
     normal,
     normalizer,
@@ -92,6 +94,7 @@ import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, mapAccumL)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
 import Data.Sequence (Seq, (|>))
 import Data.Sequence qualified as Seq
@@ -493,24 +496,73 @@ eraseV = \case
 -- | The fields of a sum by position: for each, the first constructor's
 -- that has it.
 sumLayout :: Word64 -> [(Word64, [VShape])] -> [VShape]
-sumLayout r cs = [fromMaybe (VTuple []) (lookup k placed) | k <- [0 .. maximum (-1 : map fst placed)]]
+sumLayout r cs = [slotShape k | k <- sumKeys r cs]
   where
-    placed = [(slot, v) | (c, fs) <- cs, (slot, v) <- zip (fieldSlots r c (length fs)) fs]
+    slotShape k = case [f | (c, fs) <- cs, (k', f) <- zip (fieldKeys r c fs) fs, k' == k] of
+      [] -> VTuple []
+      f : more -> foldl (\x y -> fromMaybe x (joinV x y)) f more
 
--- | Where each of a constructor's fields goes among its sum's fields (its
--- slots): by position, for every type but @Loop.Step@, whose state is
--- slot 0 and value slot 1, whichever constructor has them, so that a
+-- | What a field is, as far as where it goes among a sum's fields: a word,
+-- a tuple of these, or a sum of a type (whichever of its constructors).
+data FieldKind = KWord | KTuple [FieldKind] | KSum !Word64
+  deriving (Eq, Ord, Show)
+
+kindOf :: VShape -> FieldKind
+kindOf = \case
+  VWord _ -> KWord
+  VTuple vs -> KTuple (map kindOf vs)
+  VSum r _ -> KSum r
+
+-- | Where a field goes among its sum's fields (its slot): fields of one
+-- kind share a slot from one constructor to the next, the first of a
+-- constructor's fields of a kind with the first of another's, and so on;
+-- fields of different kinds never do (a word with a tuple, as @Left Nat@
+-- and @Right (Nat, Nat)@ would by position). @Loop.Step@'s: its state's
+-- slot and its value's, whichever constructor has them, so that a
 -- @Last@'s value lines up with an @Emit@'s and not with its state.
-fieldSlots :: Word64 -> Word64 -> Int -> [Int]
-fieldSlots r c n
-  | r == TT.loopStepTypeNumber, c == TT.loopStepLastId = [1]
-  | otherwise = [0 .. n - 1]
+data SlotKey = SlotKey !Int FieldKind !Int
+  deriving (Eq, Ord, Show)
 
--- | A constructor's fields at their slots: a hole where it has none.
-placeSlots :: Word64 -> Word64 -> [SO] -> [SO]
-placeSlots r c fs =
-  let m = zip (fieldSlots r c (length fs)) fs
-   in [fromMaybe SH (lookup k m) | k <- [0 .. maximum (-1 : map fst m)]]
+fieldKeys :: Word64 -> Word64 -> [VShape] -> [SlotKey]
+fieldKeys r c fs
+  | r == TT.loopStepTypeNumber = [SlotKey role KWord 0 | (role, _) <- zip (if c == TT.loopStepLastId then [2] else [1, 2]) fs]
+  | otherwise = snd (mapAccumL key Map.empty fs)
+  where
+    key seen f =
+      let k = kindOf f
+          n = Map.findWithDefault 0 k seen
+       in (Map.insert k (n + 1) seen, SlotKey 0 k n)
+
+-- | A sum's slots, in order: its constructors' keys (both of
+-- @Loop.Step@'s, whichever constructors it has).
+sumKeys :: Word64 -> [(Word64, [VShape])] -> [SlotKey]
+sumKeys r cs
+  | r == TT.loopStepTypeNumber = [SlotKey 1 KWord 0, SlotKey 2 KWord 0]
+  | otherwise = Set.toAscList (Set.fromList (concat [fieldKeys r c fs | (c, fs) <- cs]))
+
+-- | Where each of a constructor's fields goes among its sum's fields: its
+-- slots' places in the sum's layout.
+fieldSlots :: Word64 -> [(Word64, [VShape])] -> Word64 -> [Int]
+fieldSlots r cs c = case lookup c cs of
+  Just fs ->
+    let places = Map.fromList (zip (sumKeys r cs) [0 ..])
+     in [Map.findWithDefault 0 k places | k <- fieldKeys r c fs]
+  Nothing -> []
+
+-- | A constructor's fields (and their shapes) at their slots: a hole where
+-- it has none.
+placeSlots :: Word64 -> Word64 -> [VShape] -> [SO] -> [SO]
+placeSlots r c vs fs =
+  let m = Map.fromList (zip (fieldKeys r c vs) fs)
+   in [Map.findWithDefault SH k m | k <- sumKeys r [(c, vs)]]
+
+-- | A sum's fields, laid out for one set of constructors, laid out for
+-- another (with more of them): each by its slot's key, a hole where there
+-- is none.
+reslot :: Word64 -> [(Word64, [VShape])] -> [(Word64, [VShape])] -> [SO] -> [SO]
+reslot r from to fs =
+  let m = Map.fromList (zip (sumKeys r from) fs)
+   in [Map.findWithDefault SH k m | k <- sumKeys r to]
 
 -- | Of two types a word can have, as two branches give it: the one, or
 -- not known.
@@ -793,7 +845,7 @@ retype :: VShape -> SO -> SO
 retype v o = case (v, o) of
   (VWord t, SW x _) -> SW x t
   (VTuple (h : vs), SP [a, b]) -> SP [retype h a, retype (VTuple vs) b]
-  (VSum _ cs, SS r t _ fs) -> SS r t cs fs
+  (VSum _ cs, SS r t cs0 fs) -> SS r t cs (reslot r cs0 cs fs)
   _ -> o
 
 -- | With UNISON_PLAN_TRACE set, each code a lambda's plan stops at is
@@ -957,7 +1009,7 @@ bodyD depth guard stk acc = \case
               SH -> True
               _ -> False
         vs <- if all (valueIn acc') fs then traverse soV fs else Nothing
-        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] (placeSlots (TT.typeTag t) (TT.maskTags t) fs) : stk) acc' k
+        go (SS (TT.typeTag t) (OConst (TT.maskTags t)) [(TT.maskTags t, vs)] (placeSlots (TT.typeTag t) (TT.maskTags t) vs fs) : stk) acc' k
   DMatch ref i br
     | Just (n, arm) <- oneArm br,
       Just (SP fs) <- atM i,
@@ -982,12 +1034,12 @@ bodyD depth guard stk acc = \case
             armOf c = [(n, code) | (u, Arm n code) <- arms, u == c]
             covered = [c | c <- ctags, not (null (armOf c))]
             -- an arm's fields, with its constructor's types
-            fieldsOf u n = zipWith retype (fromMaybe [] (lookup u cs)) [fs !! j | j <- fieldSlots r u n]
+            fieldsOf u _ = zipWith retype (fromMaybe [] (lookup u cs)) [f | j <- fieldSlots r cs u, f : _ <- [drop j fs]]
             alts =
               [(Just u, fieldsOf u n, code) | (u, Arm n code) <- arms, u `elem` ctags]
                 ++ [(Nothing, [], d) | Just d <- [def], length covered < length ctags]
         -- each arm binds the fields of its constructor, which it has
-        if and [all (< length fs) (fieldSlots r u n) && Just n == (length <$> lookup u cs) | (u, Arm n _) <- arms, u `elem` ctags]
+        if and [all (< length fs) (fieldSlots r cs u) && Just n == (length <$> lookup u cs) | (u, Arm n _) <- arms, u `elem` ctags]
           then choose t alts
           else Nothing
   -- a match of a number: each arm where it is that number, the default
@@ -1203,17 +1255,13 @@ bodyD depth guard stk acc = \case
           (ac1, t) <- case (ta, tb) of
             (OConst a, OConst b) | a == b -> Just (acc', SW ta (Just WNat))
             _ -> joinSel c (SW ta (Just WNat)) (SW tb (Just WNat)) acc'
+          cons <- joinCons cs cs'
+          -- (each side's fields at the slots of both's constructors)
           (ac2, fs) <-
             foldM
-              ( \(ac, outs) j -> case (drop j fa, drop j fb) of
-                  (a : _, b : _) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac
-                  (a : _, []) -> Just (ac, outs ++ [a])
-                  ([], b : _) -> Just (ac, outs ++ [b])
-                  _ -> Nothing
-              )
+              (\(ac, outs) (a, b) -> (\(ac', o) -> (ac', outs ++ [o])) <$> joinSel c a b ac)
               (ac1, [])
-              [0 .. max (length fa) (length fb) - 1]
-          cons <- joinCons cs cs'
+              (zip (reslot r cs cons fa) (reslot r cs' cons fb))
           case t of
             SW t' _ -> Just (ac2, SS r t' cons fs)
             _ -> Nothing

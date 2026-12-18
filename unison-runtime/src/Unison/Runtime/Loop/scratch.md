@@ -72,8 +72,9 @@ are slow, and changes that might be worth making.
   at its boundaries, and might still be worth it.
 - **Functions that are not compiled:** one with `bug` or `todo` in a branch that isn't
   always taken; one of more than 1,000 steps; one that captured something other than
-  numbers and constructors of numbers; a sum type that passes between two functions and
-  has a tuple in one constructor where another has a number at the same position.
+  numbers and constructors of numbers. (A sum type whose constructors have fields of
+  different shapes, a tuple in one where another has a number, compiles: fields share a
+  word of the layout only where their kinds agree, `Lambda.fieldKeys`.)
 - **A loop with no length under each slot of another** (an unfold for each row) has a
   meaning in the reference implementation. The runtime raises a failure for it.
 - **`flatMap` with any inner loop.** An inner loop that is a range of a computed length is
