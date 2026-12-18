@@ -229,6 +229,20 @@ def gen(ctx, d, t, fuel):
             return f"Loop.{kind} {z} {f} ({gen(ctx, d + 1, t, fuel)})"
 
         add(3, lambda: close("reduce"))
+        # rows of lengths made from a loop's own values, taken from that loop
+        if d >= 1:
+            def unflatten():
+                x = fresh("u")
+                ctx.lets.append(f"{x} = {gen(ctx, d, t, fuel)}")
+                a = "N" if t == "N" else "F"
+                return f"Loop.unflatten (Loop.map {rowlen(a)} {x}) {x}"
+            def unflattened():
+                u = unflatten()
+                if rnd.random() < 0.5:
+                    return f"Loop.flatten ({u})"
+                z, f = lawful(t, True)
+                return f"Loop.reduce {z} {f} ({u})"
+            add(2, unflattened)
         add(2, lambda: close("fold"))
         add(1, lambda: f"Loop.map (_ -> {lit(t)}) (Loop.parents ({gen(ctx, d + 1, anyt(), fuel)}))")
     e = pick(opts)()

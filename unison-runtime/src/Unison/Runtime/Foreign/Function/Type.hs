@@ -638,6 +638,7 @@ data ForeignFunc
   | Loop_fold
   | Loop_append
   | Loop_transduceOptions
+  | Loop_unflatten
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -1271,3 +1272,4 @@ foreignFuncBuiltinName = \case
   Loop_fold -> "Loop.fold"
   Loop_append -> "Loop.append"
   Loop_transduceOptions -> "Loop.transduceOptions"
+  Loop_unflatten -> "Loop.unflatten"

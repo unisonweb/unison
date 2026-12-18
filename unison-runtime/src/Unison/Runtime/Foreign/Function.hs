@@ -1482,6 +1482,9 @@ foreignCallHelper = \case
   Loop_transduceOptions -> mkForeignVals \case
     [z, f, n] -> loopNode . G.Transduce z f =<< dv n
     vs -> loopArity "transduceOptions" vs
+  Loop_unflatten -> mkForeignVals \case
+    [l, x] -> loopNode =<< (G.Unflatten <$> dv l <*> dv x)
+    vs -> loopArity "unflatten" vs
   Loop_collectBoxed -> mkForeignVals \case
     [n] -> loopNode . G.CollectBoxed =<< dv n
     vs -> loopArity "collectBoxed" vs

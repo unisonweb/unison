@@ -1763,6 +1763,7 @@ declareForeigns = do
   declareForeign Untracked 3 Loop_fold
   declareForeign Untracked 2 Loop_append
   declareForeign Untracked 3 Loop_transduceOptions
+  declareForeign Untracked 2 Loop_unflatten
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

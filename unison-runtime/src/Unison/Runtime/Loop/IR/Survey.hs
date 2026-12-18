@@ -307,6 +307,7 @@ surveyIn pcap kcap scalarOf sinks = do
         Scan z f _ -> plain 8 <* (value z >> fn f)
         ScanLeft z f _ -> plain 9 <* (value z >> fn f)
         Transduce z f _ -> plain 40 <* (value z >> fn f)
+        Unflatten _ _ -> plain 41
         Broadcast _ _ -> plain 10
         Spread _ _ -> plain 11
         Reduce z f _ -> plain 12 <* (value z >> fn f)

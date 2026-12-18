@@ -1796,6 +1796,39 @@ loopOf env nd = case eScalar env nd of
         (\p -> Opt p (EVal (Val' ws sh))) <$> orB env b (oPresent ox) (oPresent oy)
       TakeThrough f x -> segments x \_ p -> pure (cutP env (\rb o -> do v <- valOf o; t <- tested env nd f rb v; andB env rb (oPresent o) t) p)
       Transduce z f x -> segments x \_ p -> transduceP z f p
+      -- rows of the lengths' values: row r of xs's slots from the lengths
+      -- before it (a running sum of them), as far as xs has slots (gaps
+      -- past its end); a gap in the lengths is a parent gap, and adds
+      -- nothing. Of an xs whose slots are functions of their number: read at
+      -- the row's place. (Otherwise: the generic path.)
+      Unflatten ls xs -> do
+        (dl, tl) <- loopOf env ls
+        (dx, tx) <- loopOf env xs
+        when (dl /= dx || dl < 1) (bug "an unflatten of loops of different depths")
+        let rowsOf rb oa ob = do
+              pl <- prodOf oa
+              px <- prodOf ob
+              wx <- maybe refuse pure (pWhole px)
+              unless (wPure wx && (isJust (pWhole pl) || isJust (pNest pl))) refuse
+              xlen <- sel env rb TWord (oPresent ob) (wLen wx) (Lit 0)
+              add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
+              let row r rb' o = do
+                    v <- valOf o
+                    n0 <- case vWords v of
+                      [w] -> pure w
+                      _ -> refuse
+                    n <- sel env rb' TWord (oPresent o) n0 (Lit 0)
+                    run <- fresh env
+                    emit rb' (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing)) [run]
+                    off <- dropW env rb' (Var run) n
+                    let body gate rb2 i = do
+                          j <- addW env rb2 off i
+                          inb <- ltW env rb2 j xlen
+                          g <- andB env rb2 gate inb
+                          wBody wx g rb2 j
+                    pure o {oElem = EProd (Producer True True [(TWord, Lit 0)] (positional env (Whole n body True)) (Just (Whole n body True)) Nothing Nothing Nothing)}
+              pure (Opt (oPresent oa) (EProd (smapAt 0 row pl)))
+        pure (dl + 1, \b -> do ol <- tl b; ox <- tx b; zipUnder env Longer (dl - 1) rowsOf b ol ox)
       G.ScanLeft z f x -> segments x \_ p -> do
         xv <- probe env p >>= valOf
         parts <- combining env nd False z f (vShape xv)

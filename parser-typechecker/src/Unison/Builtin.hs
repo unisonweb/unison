@@ -981,6 +981,8 @@ builtinsSrc =
       loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
     B "Loop.transduceOptions" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
       s --> (s --> a --> tuple [optionalt s, optionalt b]) --> loopt p d a --> loopt p d b,
+    B "Loop.unflatten" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt d) nat --> loopt p (nestt d) a --> loopt p (nestt (nestt d)) a,
     B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
       loopt p d a --> loopt p onet (iarrayt a),
     -- (what runs a loop takes the marker (): not Loop.Var's)

@@ -347,6 +347,7 @@ endlessOf = foldl (\m nd -> if over m nd then IS.insert (key nd) m else m) IS.em
       FlatMap {} -> False
       Under {} -> False
       Flatten _ -> False
+      Unflatten {} -> False
       Parents _ -> False
       -- (worked out whole, with its open segments, as flatten is)
       Concat {} -> False
@@ -476,6 +477,7 @@ endlessly run nd = case nodeOp nd of
       _ | not (over n) -> True
       TakeThrough {} -> True
       Transduce {} -> True
+      Unflatten l _ -> ends l
       Naturals -> False
       Index x -> ends x
       ZipWith _ a b -> ends a || ends b
@@ -958,6 +960,30 @@ evalOp run nd = case nodeOp nd of
         b <- apply p [x] >>= boolOf
         pure (if b then Just x else Nothing)
     pure s {vals = vs}
+  -- rows of the lengths' values, from each parent's segment of xs in order:
+  -- a row past the end of it has gaps there, and the rest of it is left out;
+  -- a gap in the lengths is no row (a parent gap), and uses none of it
+  Unflatten ls xs -> do
+    l <- eval run ls
+    x <- eval run xs
+    ox <- openOf run xs
+    ex <- endOf run xs
+    unless (IS.null (deepestOpen ox) && IS.null (deepestOpen ex)) $
+      failWith "Loop.unflatten: rows of a loop with no last slot"
+    when (depth l /= depth x || length (segments l) /= length (segments x)) $
+      failWith "Loop.unflatten: the lengths and the loop are of different spaces"
+    let rowsOf off xv = \case
+          [] -> pure []
+          Nothing : rest -> (Nothing :) <$> rowsOf off xv rest
+          Just v : rest -> do
+            n <- natOf v
+            let row = V.generate n \i -> join (xv V.!? (off + i))
+            (Just row :) <$> rowsOf (off + n) xv rest
+    rows <- forM (zip (segments l) (segments x)) \case
+      (Just lseg, xseg) -> rowsOf 0 (fromMaybe V.empty xseg) (V.toList lseg)
+      (Nothing, _) -> pure []
+    let rs = concat rows
+    pure (Slots (shape l ++ [V.fromList (map (fmap V.length) rs)]) (V.concat (catMaybes rs)))
   Transduce z f n -> do
     s <- eval run n
     o <- openOf run n
