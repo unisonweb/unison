@@ -18,6 +18,12 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#if defined(_WIN32)
+// (before Rts.h, which includes windows.h: GetCurrentThreadStackLimits is
+// Windows 8's, and mingw's headers set an older version when none is set)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
 #include "Rts.h"
 #include "jit_rt.h"
 #define UNISON_JIT_TABLES_HERE
@@ -27,8 +33,6 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#undef _WIN32_WINNT  // mingw's headers set 0x601 first
-#define _WIN32_WINNT 0x0602  // GetCurrentThreadStackLimits is Windows 8
 #include <windows.h>
 #else
 #include <pthread.h>

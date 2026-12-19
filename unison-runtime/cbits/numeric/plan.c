@@ -23,11 +23,11 @@
 //   then each step, STEP_WORDS words: op, vector kernel, scalar-first
 //   kernel, 1 if it gives Bits, number of operands, then (class, value) for
 //   each of three operands.
-// An operand class: ARG (value: the argument's number), CONST (value: the
+// An operand class: ARG (value: the argument's number), CONSTANT (value: the
 // word), STEP (value: the step's number).
 #define HDR_WORDS 4
 #define STEP_WORDS 11
-enum { ARG = 0, CONST = 1, STEP = 2 };
+enum { ARG = 0, CONSTANT = 1, STEP = 2 };
 enum { MAP1 = 1, BINF = 2, BINU = 3, BINC = 4, CMPF = 5, CMPU = 6, FMA = 7, NOT = 8, SELECT = 9 };
 
 typedef void (*map1_t)(uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
@@ -283,7 +283,7 @@ static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t d
     for (int i = 0; i < nops; i++) {
       int64_t c = st[5 + 2 * i], v = st[6 + 2 * i];
       if (c == ARG) all &= !argArr[v], ops[i] = (val){0, NULL, 0, argW[v]};
-      else if (c == CONST) ops[i] = (val){0, NULL, 0, (uint64_t)v};
+      else if (c == CONSTANT) ops[i] = (val){0, NULL, 0, (uint64_t)v};
       else all &= scalar[v], ops[i] = stepv[v];
     }
     scalar[k] = all;
@@ -306,7 +306,7 @@ static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t d
         if (c == ARG) {
           if (argArr[v]) ops[j] = (val){1, argArr[v], argOff[v] + i, 0};
           else ops[j] = (val){0, NULL, 0, argW[v]};
-        } else if (c == CONST) ops[j] = (val){0, NULL, 0, (uint64_t)v};
+        } else if (c == CONSTANT) ops[j] = (val){0, NULL, 0, (uint64_t)v};
         else ops[j] = stepv[v];
       }
       uint8_t *out;
@@ -321,7 +321,7 @@ static int64_t run_plan_n(const int64_t *plan, void *sc, uint8_t *dst, int64_t d
     if (rcls == ARG) {
       if (argArr[rval]) r = (val){1, argArr[rval], argOff[rval] + i, 0};
       else r = (val){0, NULL, 0, argW[rval]};
-    } else if (rcls == CONST) r = (val){0, NULL, 0, (uint64_t)rval};
+    } else if (rcls == CONSTANT) r = (val){0, NULL, 0, (uint64_t)rval};
     else r = stepv[rval];
     if (r.vec) {
       if (!(r.arr == dst && r.off == doff + i)) {
@@ -445,7 +445,7 @@ static int scalar_ready(const int64_t *plan, scratch *s) {
   if (!s->sv) return 0;
   int zero = ar, consts = ar + 1, steps = ar + 2 + 3 * n;
   s->sv[zero] = 0;
-#define SAT(c, x) ((c) == ARG ? (int)(x) : (c) == CONST ? (s->sv[consts + nc] = (uint64_t)(x), consts + nc++) : steps + (int)(x))
+#define SAT(c, x) ((c) == ARG ? (int)(x) : (c) == CONSTANT ? (s->sv[consts + nc] = (uint64_t)(x), consts + nc++) : steps + (int)(x))
   for (int k = 0; k < n; k++) {
     const int64_t *st = plan + HDR_WORDS + k * STEP_WORDS;
     int nops = (int)st[4];
@@ -1382,7 +1382,7 @@ typedef struct {
 // can't be laid out.
 static int fp_operand(int64_t cls, int64_t v, const uint64_t *caps, int ncaps, int k, int nx, uint8_t *src,
                       uint64_t *kv) {
-  if (cls == CONST) { *src = FP_K; *kv = (uint64_t)v; return 1; }
+  if (cls == CONSTANT) { *src = FP_K; *kv = (uint64_t)v; return 1; }
   if (cls == STEP) { *src = (uint8_t)(FP_T + v); return v < FP_STEPS; }
   if (v < ncaps) { *src = FP_K; *kv = caps[v]; return 1; }
   v -= ncaps;
