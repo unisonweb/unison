@@ -17,10 +17,10 @@ module Unison.Runtime.Loop.IR.Rewrite
   )
 where
 
-import Data.Sequence qualified as Seq
 import Control.Monad (forM, unless)
 import Data.IORef
 import Data.Map.Strict qualified as Map
+import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)

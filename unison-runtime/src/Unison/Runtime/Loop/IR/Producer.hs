@@ -32,9 +32,9 @@ where
 
 import Control.Monad (forM, unless, when)
 import Data.Function ((&))
-import Data.List (mapAccumL)
 import Data.IORef
 import Data.IntMap.Strict qualified as IM
+import Data.List (mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
@@ -56,6 +56,7 @@ import Unison.Runtime.PrimitiveArray.Lambda
     WTy (..),
     capturedCount,
     eraseV,
+    fieldKeys,
     joinV,
     lamArgument,
     lamConstPart,
@@ -70,9 +71,8 @@ import Unison.Runtime.PrimitiveArray.Lambda
     normal,
     planBits,
     shapeWidth,
-    sumLayout,
-    fieldKeys,
     sumKeys,
+    sumLayout,
   )
 import Unison.Runtime.Stack (Val)
 import Unison.Runtime.TypeTags qualified as TT
@@ -842,56 +842,56 @@ cutP env passes = cutExceptP env passes Nothing
 -- the run where one is left out, for the generic path.
 cutExceptP :: Env -> (B -> Opt -> IO (Atom V)) -> Maybe (B -> Opt -> IO (Atom V)) -> Producer -> Producer
 cutExceptP env passes drops p =
-      Producer
-        { -- (it has a last slot if what it cuts has: the slot that
-          -- passes, or that one's last slot)
-          pSized = pSized p,
-          pEnds = True,
-          pOrigin = Nothing,
-          pSplit = Nothing,
-          pInit = pInit p ++ [(TBool, LitB False)],
-          pWhole = Nothing,
-          pNest = Nothing,
-          pNext = \sb st -> do
-            let (st0, ended) = (init st, last st)
-            s <- pNext p sb st0
-            hit <- newIORef (HitBool (LitB False))
-            alive <- notB env sb ended >>= andB env sb (sAlive s)
-            pure
-              s
-                { sAlive = alive,
-                  sBody = \m gate rb i -> do
-                    o <- sBody s m gate rb i
-                    passed <- passes rb o
-                    dropped <- forM drops \d -> d rb o
-                    case m of
-                      Batch -> do
-                        u <- untilB rb passed
-                        -- (the run ends with the slot that passes, or, left
-                        -- out, before it)
-                        case dropped of
-                          -- (it may leave before the slot, which no total
-                          -- of the loop sees: the loop says where it ended)
-                          Just dr -> do
-                            u' <- notB env rb dr >>= andB env rb u
-                            emit rb (Leave u' passed 0) []
-                            e <- fresh env
-                            closeB rb (Exited u') [e]
-                            writeIORef hit (HitCount (Var e))
-                          Nothing -> do
-                            emit rb (Leave u passed 0) []
-                            writeIORef hit . HitCount =<< anyOf rb passed
-                      Single -> do
-                        mapM_ (\dr -> notB env rb dr >>= \ok -> emit rb (Check (LitB True) ok) []) dropped
-                        writeIORef hit (HitBool passed)
-                    pure o,
-                  sAfter = \ran -> do
-                    st' <- sAfter s ran
-                    h <- readIORef hit >>= hitIn sb
-                    (\e -> st' ++ [e]) <$> orB env sb ended h,
-                  sStops = True
-                }
-        }
+  Producer
+    { -- (it has a last slot if what it cuts has: the slot that
+      -- passes, or that one's last slot)
+      pSized = pSized p,
+      pEnds = True,
+      pOrigin = Nothing,
+      pSplit = Nothing,
+      pInit = pInit p ++ [(TBool, LitB False)],
+      pWhole = Nothing,
+      pNest = Nothing,
+      pNext = \sb st -> do
+        let (st0, ended) = (init st, last st)
+        s <- pNext p sb st0
+        hit <- newIORef (HitBool (LitB False))
+        alive <- notB env sb ended >>= andB env sb (sAlive s)
+        pure
+          s
+            { sAlive = alive,
+              sBody = \m gate rb i -> do
+                o <- sBody s m gate rb i
+                passed <- passes rb o
+                dropped <- forM drops \d -> d rb o
+                case m of
+                  Batch -> do
+                    u <- untilB rb passed
+                    -- (the run ends with the slot that passes, or, left
+                    -- out, before it)
+                    case dropped of
+                      -- (it may leave before the slot, which no total
+                      -- of the loop sees: the loop says where it ended)
+                      Just dr -> do
+                        u' <- notB env rb dr >>= andB env rb u
+                        emit rb (Leave u' passed 0) []
+                        e <- fresh env
+                        closeB rb (Exited u') [e]
+                        writeIORef hit (HitCount (Var e))
+                      Nothing -> do
+                        emit rb (Leave u passed 0) []
+                        writeIORef hit . HitCount =<< anyOf rb passed
+                  Single -> do
+                    mapM_ (\dr -> notB env rb dr >>= \ok -> emit rb (Check (LitB True) ok) []) dropped
+                    writeIORef hit (HitBool passed)
+                pure o,
+              sAfter = \ran -> do
+                st' <- sAfter s ran
+                h <- readIORef hit >>= hitIn sb
+                (\e -> st' ++ [e]) <$> orB env sb ended h,
+              sStops = True
+            }
+    }
   where
     untilB rb passed = do
       u <- fresh env
@@ -1583,33 +1583,34 @@ loopOf env nd = case eScalar env nd of
                     (Right _, k) -> at (ws + length [() | Right _ <- take k picks])
                   pure (Opt (oPresent o) (EVal (Val' ([Lit emitC] ++ replicate ws (Lit 0) ++ vw) rsh)))
             pure (pmap (\_ o -> value o) scanned)
-        else if readsState
-          then do
-            -- (f's plans read its captured numbers, the state's words, then
-            -- the slot's: in the running value, the state's words follow its
-            -- tag)
-            lams <- forM lamsW \lam -> do
-              let nc = length (lamCaps lam)
-              lamReindex (\i -> if i < nc then i else if i < nc + ws then i + 1 else i - ws + wr) lam
-            zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
-            let start = [Lit skipC] ++ zs ++ replicate wb (Lit 0)
-                caps = case lams of
-                  lam : _ -> capsFor lam
-                  [] -> []
-            pure (scanLeftP env (lams, start, caps, rsh) False 0 p)
           else
-            -- each slot's result from the slot alone (once for a slot of a
-            -- block, as a map's: a node read twice in one loop)
-            pure $ flip pmap p \rb o -> do
-              let atoms = case oElem o of
-                    EVal v -> vWords v
-                    EProd _ -> []
-                  key' = (bId rb, key nd, show (oPresent o : atoms))
-              Map.lookup key' <$> readIORef (eSlots env) >>= \case
-                Just r -> pure r
-                Nothing -> do
-                  r <- stateless rb o
-                  r <$ modifyIORef' (eSlots env) (Map.insert key' r)
+            if readsState
+              then do
+                -- (f's plans read its captured numbers, the state's words, then
+                -- the slot's: in the running value, the state's words follow its
+                -- tag)
+                lams <- forM lamsW \lam -> do
+                  let nc = length (lamCaps lam)
+                  lamReindex (\i -> if i < nc then i else if i < nc + ws then i + 1 else i - ws + wr) lam
+                zs <- maybe refuse pure (relayout z0 sv [Var (pvar (niParams ni + i)) | i <- [0 .. w0 - 1]])
+                let start = [Lit skipC] ++ zs ++ replicate wb (Lit 0)
+                    caps = case lams of
+                      lam : _ -> capsFor lam
+                      [] -> []
+                pure (scanLeftP env (lams, start, caps, rsh) False 0 p)
+              else
+                -- each slot's result from the slot alone (once for a slot of a
+                -- block, as a map's: a node read twice in one loop)
+                pure $ flip pmap p \rb o -> do
+                  let atoms = case oElem o of
+                        EVal v -> vWords v
+                        EProd _ -> []
+                      key' = (bId rb, key nd, show (oPresent o : atoms))
+                  Map.lookup key' <$> readIORef (eSlots env) >>= \case
+                    Just r -> pure r
+                    Nothing -> do
+                      r <- stateless rb o
+                      r <$ modifyIORef' (eSlots env) (Map.insert key' r)
       let wordsAt o = vWords <$> valOf o
           isTag rb w c = letB env rb TBool (Eq (head w) (Lit c))
           ended rb o = do
@@ -1679,24 +1680,24 @@ loopOf env nd = case eScalar env nd of
                                 closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
                                 pure (pure (map Var vs))
                             else do
-                                -- A reduce of more than one run: the runs' totals from
-                                -- the starting value (the function's identity, which a
-                                -- reduce promises), a gap as the starting value. (Any
-                                -- order and grouping is reduce's.)
-                                let ids = start
-                                    -- the slots, a gap as the starting value
-                                    filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
-                                    totalOf mk' st xs present r rb = do
-                                      vs <- mapM (const (fresh env)) lams
-                                      closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
-                                      pure (pure (map Var vs))
-                                    -- (of rows joined: each row reduced from the
-                                    -- identity, and the rows' totals folded; a row
-                                    -- that is itself rows joined, the same way. A
-                                    -- reduce is only ever of one run.)
-                                    perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
-                                    rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing Nothing
-                                runP env b' open p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
+                              -- A reduce of more than one run: the runs' totals from
+                              -- the starting value (the function's identity, which a
+                              -- reduce promises), a gap as the starting value. (Any
+                              -- order and grouping is reduce's.)
+                              let ids = start
+                                  -- the slots, a gap as the starting value
+                                  filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
+                                  totalOf mk' st xs present r rb = do
+                                    vs <- mapM (const (fresh env)) lams
+                                    closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                                    pure (pure (map Var vs))
+                                  -- (of rows joined: each row reduced from the
+                                  -- identity, and the rows' totals folded; a row
+                                  -- that is itself rows joined, the same way. A
+                                  -- reduce is only ever of one run.)
+                                  perRow = Consumer ids (\r rb st slot -> when (r /= 0) (bug "a reduce carried") >> filled rb slot >>= \xs -> totalOf Reduce st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
+                                  rows = Consumer ids (\r rb st slot -> valOf slot >>= \v -> totalOf Fold st (vWords v) (oPresent slot) r rb) Nothing Nothing
+                              runP env b' open p $ Consumer ids (\r rb st slot -> filled rb slot >>= \xs -> totalOf Fold st xs (LitB True) r rb) (Just (perRow, rows)) Nothing
                     -- (A segment of an alignWith of two of different lengths: two
                     -- runs, as a run where both have slots and one where only the
                     -- longer does, each read with no check at each slot.)

@@ -27,12 +27,12 @@ module Unison.Runtime.Loop.IR.Pieces
   )
 where
 
-import Data.Sequence qualified as Seq
 import Control.Monad (forM)
 import Control.Monad.State.Strict (State, evalState, state)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
+import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)

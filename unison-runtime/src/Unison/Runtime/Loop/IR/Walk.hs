@@ -18,7 +18,6 @@ module Unison.Runtime.Loop.IR.Walk
   )
 where
 
-import Data.Sequence qualified as Seq
 import Control.Exception (ErrorCall (..), try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.IORef
@@ -26,13 +25,14 @@ import Data.IntMap.Strict qualified as IM
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Primitive.ByteArray (indexByteArray)
+import Data.Sequence qualified as Seq
 import Data.Word (Word64)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
-import Unison.Runtime.Loop.IR qualified as IR
 import Unison.Runtime.Loop.IR (Atom (..), Block, Ending (..), Exp (..), InputTy (..), Program (..), Stmt (..), Total (..), V, endless, pretty, storesInto, wordsInput, pattern End', pattern Then')
+import Unison.Runtime.Loop.IR qualified as IR
 import Unison.Runtime.Loop.IR.C qualified as C
 import Unison.Runtime.Loop.IR.Eval qualified as Eval
 import Unison.Runtime.Loop.IR.Inline (inline)
@@ -277,10 +277,11 @@ walkInlined whole scalarOf sinks =
     -- (a program with a guarded run: abandoned, lowered again without, and
     -- once it has been, that one from then on)
     guardedBy sv aligned guarded g act = case g of
-      Just failed | guarded ->
-        readIORef failed >>= \case
-          True -> goIn sv aligned False
-          False -> try act >>= either (\Refused -> writeIORef failed True >> goIn sv aligned False) pure
+      Just failed
+        | guarded ->
+            readIORef failed >>= \case
+              True -> goIn sv aligned False
+              False -> try act >>= either (\Refused -> writeIORef failed True >> goIn sv aligned False) pure
       _ -> act
     build aligned guarded sv = do
       Lowered prog0 _ _ outs' sts <- lowerProducers aligned sv scalarOf sinks

@@ -17,8 +17,8 @@ module Unison.Runtime.Loop.IR.Eval
   )
 where
 
-import Control.Monad (forM, forM_, unless, when)
 import Control.Applicative ((<|>))
+import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map

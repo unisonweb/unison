@@ -24,16 +24,16 @@ module Unison.Runtime.Loop.IR.C
   )
 where
 
-import Data.Foldable qualified as Foldable
-import Data.Sequence qualified as Seq
 import Control.Monad (forM, forM_, when)
 import Data.Bits (shiftL, (.|.))
+import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..))
+import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
@@ -851,53 +851,53 @@ block enc num outer outerTys blk = do
         End' (Finish cs) -> do
           done <- readIORef closed
           closes <- forM (zip [0 :: Int ..] cs) \(i, c) -> case c of
-           -- [6, the Leave's state, 0, 1, its value, 1, its Boolean, then as
-           -- a close that reads nothing]: 1 where the segment ended at
-           -- that Leave
-           Exited u -> do
-            at <- Map.lookup (show u) <$> readIORef leaves
-            case at of
-              Just (st, h) -> do
-                ws <- atoms [u]
-                hs <- atoms [h]
-                pure (st, [6, st, 0, 1] ++ ws ++ [1] ++ hs ++ [2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
-              Nothing -> error "Loop.IR.C: an Exited of no Leave of its block"
-           _ -> do
-            let (kind, t) = case c of
-                  Reduce t' -> (0, t')
-                  Fold t' -> (1, t')
-                k = length (initial t)
-            case Map.lookup i done of
-              -- (the close is done by a stage: the Finish only passes over
-              -- its words, which say nothing but how many it gives)
-              Just st' -> do
-                st <- maybe state pure st'
-                pure (st, [2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
-              -- the end of a reduction a loop of this block carried from
-              -- segment to segment (a reach of -1): in place of what it
-              -- reads, that close's block and state
-              Nothing | reach t < 0 -> do
-                st <- state
-                -- (a reach of -2: it only passes the reduction on, to the
-                -- close of an enclosing block that ends it)
-                let passes = reach t < -1
-                let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
-                (inner, ist) <- case xs0 of
-                  -- (the close's variables: the first names it)
-                  Var v : _ -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
-                  _ -> error "Loop.IR.C: the end of a carried reduction reads its close's variables"
-                total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
-                  f : k' : rest -> do
-                    when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
-                    -- (5: compiled code keeps its state)
-                    compiledEnd <- Set.member (inner, ist) <$> readIORef (eCompiledEnds enc)
-                    pure (st, [if passes then 4 else if compiledEnd then 5 else 3, st, f, k'] ++ rest)
-                  _ -> error "Loop.IR.C: a total"
-              Nothing -> do
-                st <- state
-                total t >>= \case
-                  f : k' : rest -> pure (st, [kind, st, f, k'] ++ rest)
-                  _ -> error "Loop.IR.C: a total"
+            -- [6, the Leave's state, 0, 1, its value, 1, its Boolean, then as
+            -- a close that reads nothing]: 1 where the segment ended at
+            -- that Leave
+            Exited u -> do
+              at <- Map.lookup (show u) <$> readIORef leaves
+              case at of
+                Just (st, h) -> do
+                  ws <- atoms [u]
+                  hs <- atoms [h]
+                  pure (st, [6, st, 0, 1] ++ ws ++ [1] ++ hs ++ [2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+                Nothing -> error "Loop.IR.C: an Exited of no Leave of its block"
+            _ -> do
+              let (kind, t) = case c of
+                    Reduce t' -> (0, t')
+                    Fold t' -> (1, t')
+                  k = length (initial t)
+              case Map.lookup i done of
+                -- (the close is done by a stage: the Finish only passes over
+                -- its words, which say nothing but how many it gives)
+                Just st' -> do
+                  st <- maybe state pure st'
+                  pure (st, [2, st, 0, fromIntegral k] ++ concat (replicate k [1, 0]) ++ [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+                -- the end of a reduction a loop of this block carried from
+                -- segment to segment (a reach of -1): in place of what it
+                -- reads, that close's block and state
+                Nothing | reach t < 0 -> do
+                  st <- state
+                  -- (a reach of -2: it only passes the reduction on, to the
+                  -- close of an enclosing block that ends it)
+                  let passes = reach t < -1
+                  let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
+                  (inner, ist) <- case xs0 of
+                    -- (the close's variables: the first names it)
+                    Var v : _ -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
+                    _ -> error "Loop.IR.C: the end of a carried reduction reads its close's variables"
+                  total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
+                    f : k' : rest -> do
+                      when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
+                      -- (5: compiled code keeps its state)
+                      compiledEnd <- Set.member (inner, ist) <$> readIORef (eCompiledEnds enc)
+                      pure (st, [if passes then 4 else if compiledEnd then 5 else 3, st, f, k'] ++ rest)
+                    _ -> error "Loop.IR.C: a total"
+                Nothing -> do
+                  st <- state
+                  total t >>= \case
+                    f : k' : rest -> pure (st, [kind, st, f, k'] ++ rest)
+                    _ -> error "Loop.IR.C: a total"
           modifyIORef' (eCloseStates enc) (Map.insert num (map fst closes))
           pure (sized 18 (fromIntegral (length cs) : concat (map snd closes)))
         End' (Results as) -> sized 19 . (fromIntegral (length as) :) <$> atoms as

@@ -127,6 +127,7 @@ loopStepEmitId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Emit"
 loopStepSkipId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Skip"
 loopStepLastId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Last"
 loopStepStopId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Stop"
+
 someId = Maybe.fromJust $ constructorId optionalRef "Optional.Some"
 
 mapTip, mapBin :: ConstructorId

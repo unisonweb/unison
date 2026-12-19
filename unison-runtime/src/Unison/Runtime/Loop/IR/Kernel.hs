@@ -28,7 +28,6 @@ module Unison.Runtime.Loop.IR.Kernel
   )
 where
 
-import Data.Sequence qualified as Seq
 import Control.Monad (foldM, foldM_, forM, forM_, when)
 import Control.Monad.State.Strict (State, modify', runState, state)
 import Data.Containers.ListUtils (nubOrd)
@@ -36,6 +35,7 @@ import Data.Int (Int64)
 import Data.List (elemIndex, intercalate)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
+import Data.Sequence qualified as Seq
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)

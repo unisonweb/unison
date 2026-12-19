@@ -88,19 +88,19 @@ module Unison.Runtime.PrimitiveArray.Lambda
 where
 
 import Control.Monad (foldM, zipWithM)
+import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IM
 import Data.List (intercalate, mapAccumL)
 import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
-import Data.Sequence (Seq, (|>))
-import Data.Sequence qualified as Seq
-import Data.Foldable qualified as Foldable
 import Data.Primitive.ByteArray (MutableByteArray (..))
 import Data.Primitive.PrimArray (primArrayToList)
+import Data.Sequence (Seq, (|>))
+import Data.Sequence qualified as Seq
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)

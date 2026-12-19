@@ -53,12 +53,12 @@ import Unison.Runtime.PrimitiveArray.Lambda
     VShape (..),
     WTy (..),
     eraseV,
+    fieldSlots,
     joinV,
     kernelsOn,
     resultShape,
     shapeWidth,
     sumLayout,
-    fieldSlots,
     unifyV,
   )
 import Unison.Runtime.Stack
@@ -572,4 +572,3 @@ foreign import ccall unsafe "unison_numeric_loop_partition_count"
 
 foreign import ccall unsafe "unison_numeric_loop_partition_place"
   c_partition_place :: Arr -> Arr -> Arr -> Arr -> Int64 -> Int64 -> IO Int64
-
