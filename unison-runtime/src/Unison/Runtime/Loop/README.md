@@ -31,7 +31,7 @@ scratch/main> run example
   9.999995e12
 ```
 
-The `Loop.run` runs the pipeline as one loop with no intermediate arrays. It processes 3.6 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip). See
+The `Loop.run` runs the pipeline as one loop with no intermediate arrays. It processes 3.5 billion elements per second with the JIT on, and 290 million elements per second with it off (measured on an Apple M6 chip). See
 [`loop-readme-benchmarks.md`](../../../../../unison-src/transcripts-manual/loop-readme-benchmarks.md),
 and runs in [benchmarks](benchmarks/README.md).
 
@@ -291,12 +291,12 @@ The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `L
 each written with those operations and run as one loop, or as a loop nest:
 
   - `mean`, the mean of each segment: two reductions of one pass. Of an array, it runs at
-    11 billion elements per second.
+    10 billion elements per second.
   - `slidingMean`, the mean of each window of `w` consecutive elements: a segment of `w` taps
     under each start. Of windows of 8, it runs at 2.8 billion elements per second, counting
     each tap as an element.
   - `csrTimes`, a sparse matrix in compressed sparse row form times a vector. With 8 nonzeros
-    in each row, it runs at 340 million elements per second, counting nonzeros.
+    in each row, it runs at 380 million elements per second, counting nonzeros.
   - `minIndex`, the index of the first smallest value of each segment.
 
 ``` ucm :hide

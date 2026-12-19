@@ -62,6 +62,8 @@ module Unison.Runtime.PrimitiveArray.Lambda
     lamReads,
     lamConstant,
     lamWord,
+    lamGives,
+    lamBranchWhere,
     capturedCount,
     lamConst,
     lamConstPart,
@@ -1464,6 +1466,80 @@ lamWord lam@(Lam (Plan steps out t) _ caps _)
       prog <- encodeProg p
       pure (Lam p prog caps (planInfo p))
   | otherwise = pure lam
+
+-- | Whether a lambda of words gives the given word, as a lambda of the same
+-- arguments that gives that Boolean: of one whose result is an @if@
+-- between two numbers (a tag of a sum, as a 'Loop.transduce' step's), its
+-- condition, or that negated. Nothing for any other lambda.
+lamGives :: Word64 -> Lam -> IO (Maybe Lam)
+lamGives w (Lam (Plan steps out TWord) _ caps _)
+  | OStep j <- out,
+    j == length steps - 1,
+    Step OpSelect [c@(OStep _), OConst a, OConst b] : _ <- drop j steps,
+    (a == w) /= (b == w) = do
+      let kept = take j steps
+          p =
+            if a == w
+              then Plan kept c TBits
+              else Plan (kept ++ [Step OpNot [c]]) (OStep j) TBits
+      prog <- encodeProg p
+      pure (Just (Lam p prog caps (planInfo p)))
+lamGives _ _ = pure Nothing
+
+-- | Of a lambda whose result is an @if@ on the same condition as another's
+-- (of the same arguments), whose @if@ chooses between two numbers, one of
+-- them the given word: the branch it takes where that one gives the word.
+-- (A transduce's value where its tag is Emit: the lambda of the value,
+-- read only there.) Nothing if the two conditions aren't worked out alike.
+lamBranchWhere :: Lam -> Word64 -> Lam -> IO (Maybe Lam)
+lamBranchWhere (Lam (Plan tsteps tout TWord) _ tcaps _) w (Lam (Plan vsteps vout TWord) _ caps _)
+  | tcaps == caps,
+    OStep jt <- tout,
+    Step OpSelect [ct, OConst a, OConst b] : _ <- drop jt tsteps,
+    (a == w) /= (b == w),
+    OStep jv <- vout,
+    jv == length vsteps - 1,
+    Step OpSelect [cv, x, y] : _ <- drop jv vsteps,
+    alike (20 :: Int) ct cv = do
+      let pick = if a == w then x else y
+          p = case pick of
+            OStep _ -> Plan (take jv vsteps) pick TWord
+            _ -> Plan [] pick TWord
+      prog <- encodeProg p
+      pure (Just (Lam p prog caps (planInfo p)))
+  where
+    tseq = Seq.fromList tsteps
+    vseq = Seq.fromList vsteps
+    -- (an operand of each worked out by the same steps)
+    alike n o1 o2 = case (o1, o2) of
+      (OArg i, OArg j) -> i == j
+      (OConst c, OConst d) -> c == d
+      (OStep i, OStep j)
+        | n > 0,
+          Just (Step op1 os1) <- Seq.lookup i tseq,
+          Just (Step op2 os2) <- Seq.lookup j vseq ->
+            sameOp op1 op2 && length os1 == length os2 && and (zipWith (alike (n - 1)) os1 os2)
+      _ -> False
+    sameOp o1 o2 = case (o1, o2) of
+      (Op1 f, Op1 g) -> f == g
+      (Op2 fa f1 f2, Op2 fb g1 g2) -> fa == fb && f1 == g1 && f2 == g2
+      (OpShift f1 f2, OpShift g1 g2) -> f1 == g1 && f2 == g2
+      (OpFma, OpFma) -> True
+      (OpCmp a1 f1 f2, OpCmp b1 g1 g2) -> a1 == b1 && f1 == g1 && f2 == g2
+      (OpNot, OpNot) -> True
+      (OpSelect, OpSelect) -> True
+      _ -> False
+-- (a value that is an argument or a number, after steps that can't fail
+-- and that nothing reads: the argument or number alone)
+lamBranchWhere _ _ (Lam p@(Plan (_ : _) out TWord) _ caps _)
+  | not (isStep out),
+    not (planFails p) = do
+      let p' = Plan [] out TWord
+      prog <- encodeProg p'
+      pure (Just (Lam p' prog caps (planInfo p')))
+  where
+    isStep = \case OStep _ -> True; _ -> False
+lamBranchWhere _ _ _ = pure Nothing
 
 lamBinary :: Text -> IO (Maybe Lam)
 lamBinary name = case binary name of

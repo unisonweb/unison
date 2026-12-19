@@ -574,7 +574,7 @@ block enc num outer outerTys blk = do
                 : concat [[ptr (encProg e), ptr (encScratch e), maybe (-1) fromIntegral (lamPassthrough l)] | (l, e) <- zip ls es]
         atomicModifyIORef' (eFns enc) \fs -> (ws : fs, fromIntegral (length fs))
       -- [fn, k, zs, nx, xs, present, ncaps, caps]
-      total (Total ls zs xs p cs r w an) = do
+      total (Total ls zs xs p cs r w an _) = do
         w' <- case w of
           Just a -> (1 :) <$> atom a
           Nothing -> pure [0, 0, 0]
@@ -881,12 +881,12 @@ block enc num outer outerTys blk = do
                   -- (a reach of -2: it only passes the reduction on, to the
                   -- close of an enclosing block that ends it)
                   let passes = reach t < -1
-                  let Total fs zs xs0 p0 cs0 r0 w0 a0 = t
+                  let Total fs zs xs0 p0 cs0 r0 w0 a0 g0 = t
                   (inner, ist) <- case xs0 of
                     -- (the close's variables: the first names it)
                     Var v : _ -> maybe (error "Loop.IR.C: the end of no carried reduction") pure . Map.lookup v =<< readIORef (eCloseOf enc)
                     _ -> error "Loop.IR.C: the end of a carried reduction reads its close's variables"
-                  total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0) >>= \case
+                  total (Total fs zs [Lit (fromIntegral inner), Lit (fromIntegral ist)] p0 cs0 r0 w0 a0 g0) >>= \case
                     f : k' : rest -> do
                       when passes (modifyIORef' (ePassed enc) (Map.insert (num, i) (inner, ist)))
                       -- (5: compiled code keeps its state)

@@ -538,7 +538,7 @@ Reference implementation: [`Loop.fold`](reference.u#:~:text=Loop.fold%20%3A).
 
 The elements keep their order but may be grouped in any way ([Order and associativity](README.md#order-and-associativity)), which is why `f` needn't be commutative, and what lets the runtime combine a block of elements as a tree, so the result depends on the previous block's only once per block, where `foldLeft`'s depends on the previous element's. `Loop.fold z f l` is the last slot of `Loop.scan z f l`, or `z` for an empty segment. A gap contributes nothing, and a parent gap gives a gap.
 
-A sum of an array of floats by `fold` runs at 5.6 billion elements per second, where `reduce`'s runs at 11 billion and `foldLeft`'s at 2.2 billion. Over 10 million elements, the moving average above takes 3.1 ms as a `fold` of affine maps, and 11.4 ms as a `foldLeft` of `s -> 0.99 s + 0.01 x`.
+A sum of an array of floats by `fold` runs at 12 billion elements per second, where `reduce`'s runs at 15 billion and `foldLeft`'s at 2.0 billion. Over 10 million elements, the moving average above takes 1.8 ms as a `fold` of affine maps, and 11.4 ms as a `foldLeft` of `s -> 0.99 s + 0.01 x`.
 
 ### `foldLeft`
 

@@ -576,6 +576,13 @@ fold env0 = go env0 Map.empty
         let s = mapAtoms (sub env) s0
          in case s of
               Let _ e | [v] <- vs, Just a <- value e -> go (Map.insert v a env) defs rest
+              -- (a word chosen between two numbers, compared with one: the
+              -- condition, where only the first is that number)
+              Let _ (Eq (Var t) (Lit k))
+                | [v] <- vs,
+                  Just (Select c (Lit a) (Lit b)) <- Map.lookup t defs,
+                  Just r <- picked c a b k ->
+                    go (Map.insert v r env) defs rest
               Let _ e | [v] <- vs -> Then' s vs <$> go env (Map.insert v e defs) rest
               Check (LitB False) _ -> go env defs rest
               Check _ (LitB True) -> go env defs rest
@@ -590,6 +597,11 @@ fold env0 = go env0 Map.empty
     sub env = \case
       Var v -> Map.findWithDefault (Var v) v env
       a -> a
+    picked c a b k
+      | a == k && b /= k = Just c
+      | a == k = Just (LitB True)
+      | b /= k = Just (LitB False)
+      | otherwise = Nothing
     value = \case
       Add (Lit a) (Lit b) -> Just (Lit (a + b))
       Add a (Lit 0) -> Just a
@@ -1014,6 +1026,7 @@ totalToks loc t =
     ++ listToks loc (captured t)
     ++ [num (reach t)]
     ++ maybe [TN 0] ((TN 1 :) . atomToks loc) (whole t)
+    ++ [num (fromEnum (grouped t))]
     ++ maybe [TN 0] ((TN 1 :) . atomToks loc) (anew t)
 
 -- | A statement's tokens, given the numbers of the variables bound in the

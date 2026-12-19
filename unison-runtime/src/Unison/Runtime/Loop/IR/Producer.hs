@@ -36,7 +36,7 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.List (mapAccumL)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -59,8 +59,10 @@ import Unison.Runtime.PrimitiveArray.Lambda
     fieldKeys,
     joinV,
     lamArgument,
+    lamBranchWhere,
     lamConstPart,
     lamConstant,
+    lamGives,
     lamNatAdd,
     lamNatDrop,
     lamPassthrough,
@@ -730,7 +732,7 @@ offsetRow env r rb o g = do
   n <- sel env rb TWord (oPresent o) (wLen w) (Lit 0)
   add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
   run <- fresh env
-  emit rb (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing)) [run]
+  emit rb (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing False)) [run]
   off <- dropW env rb (Var run) n
   q' <- g off rb q w
   pure o {oElem = EProd q'}
@@ -902,7 +904,7 @@ cutExceptP env passes drops p =
       w <- letB env rb TWord (ToWord passed)
       add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
       v <- fresh env
-      Var v <$ closeB rb (Reduce (Total [add] [Lit 0] [w] (LitB True) [] 0 Nothing Nothing)) [v]
+      Var v <$ closeB rb (Reduce (Total [add] [Lit 0] [w] (LitB True) [] 0 Nothing Nothing False)) [v]
     hitIn sb = \case
       HitBool a -> pure a
       HitCount a -> letB env sb TBool (Eq a (Lit 0)) >>= notB env sb
@@ -1028,14 +1030,14 @@ scanLeftP env parts@(lams, zs, caps, zv) gaps reach p =
     batch rb from o = do
       (xs, there) <- filled rb o
       vs <- mapM (const (fresh env)) lams
-      emit rb ((if gaps then Scan else ScanLeft) (Total lams from xs there caps reach Nothing Nothing)) vs
+      emit rb ((if gaps then Scan else ScanLeft) (Total lams from xs there caps reach Nothing Nothing False)) vs
       pure (shown o (map Var vs))
     -- a stepped producer's run: the running value carried by the backends
     -- from run to run, starting again where no run has been
     batchCarried again rb o = do
       (xs, there) <- filled rb o
       vs <- mapM (const (fresh env)) lams
-      emit rb ((if gaps then Scan else ScanLeft) (Total lams zs xs there caps 1 Nothing (Just again))) vs
+      emit rb ((if gaps then Scan else ScanLeft) (Total lams zs xs there caps 1 Nothing (Just again) False)) vs
       pure (shown o (map Var vs), [])
 
 -- * Running a producer
@@ -1123,7 +1125,7 @@ ranOf env rb s
   | sStops s = do
       add <- maybe (bug "no plan for Nat.+") pure =<< lamNatAdd
       v <- fresh env
-      Var v <$ closeB rb (Fold (Total [add] [Lit 0] [Lit 1] (LitB True) [] 0 (Just (LitB True)) Nothing)) [v]
+      Var v <$ closeB rb (Fold (Total [add] [Lit 0] [Lit 1] (LitB True) [] 0 (Just (LitB True)) Nothing False)) [v]
   | otherwise = pure (sLen s)
 
 runAtWith :: Env -> Int -> B -> Atom V -> Producer -> Consumer -> IO [Atom V]
@@ -1154,13 +1156,13 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
                 -- (passed on, or, at the outermost level, ended)
                 Just (lams, caps) -> do
                   vs <- mapM (const (fresh env)) lams
-                  closeB rb (Reduce (Total lams st inner (LitB True) caps (if r == 0 then -1 else -2) Nothing Nothing)) vs
+                  closeB rb (Reduce (Total lams st inner (LitB True) caps (if r == 0 then -1 else -2) Nothing Nothing False)) vs
                   pure (pure (map Var vs))
                 Nothing -> do
                   lastOf <- lamArgument 1
                   vs <- forM (zip inner st) \(v, s0) -> do
                     u <- fresh env
-                    u <$ closeB rb (Fold (Total [lastOf] [s0] [v] (oPresent o) [] r Nothing Nothing)) [u]
+                    u <$ closeB rb (Fold (Total [lastOf] [s0] [v] (oPresent o) [] r Nothing Nothing False)) [u]
                   pure (pure (map Var vs))
           )
           Nothing
@@ -1237,7 +1239,7 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
     inner <- after
     emit sb (Next (zip (map Var vars) pNew')) []
     outs <- mapM (const (fresh env)) lams
-    closeB sb (Reduce (Total lams (cInit c) inner (LitB True) caps (-1) Nothing Nothing)) outs
+    closeB sb (Reduce (Total lams (cInit c) inner (LitB True) caps (-1) Nothing Nothing False)) outs
     (blk', vs') <- finish sb
     emit b (Nested (Lit endless) open blk') vs'
     forM (zip outs (cInit c)) \(v, old) -> sel env b TWord open (Var v) old
@@ -1270,7 +1272,7 @@ runAtWith env reach b open p c = (unless (pEnds p) refuse >>) $ case (pWhole p, 
     lastOf <- lamArgument 1
     outs <- forM (zip cNew' (cInit c)) \(new, start) -> do
       v <- fresh env
-      v <$ closeB sb (Fold (Total [lastOf] [start] [new] (sAlive s) [] 0 Nothing Nothing)) [v]
+      v <$ closeB sb (Fold (Total [lastOf] [start] [new] (sAlive s) [] 0 Nothing Nothing False)) [v]
     (blk', vs') <- finish sb
     emit b (Nested (Lit endless) open blk') vs'
     forM (zip outs (cInit c)) \(v, old) -> sel env b TWord open (Var v) old
@@ -1522,8 +1524,11 @@ loopOf env nd = case eScalar env nd of
           else do
             tw <- word tagLam
             e <- letB env b TBool (Eq tw (Lit TT.loopStepEmitId))
-            l <- letB env b TBool (Eq tw (Lit TT.loopStepLastId))
-            orB env b e l >>= andB env b (oPresent o)
+            has <-
+              if TT.loopStepLastId `elem` tags
+                then letB env b TBool (Eq tw (Lit TT.loopStepLastId)) >>= orB env b e
+                else pure e
+            andB env b (oPresent o) has
       pure (Opt present (EVal (Val' (take wb vw) bv)))
     transduceRest z0 sv _bv rsh lamsW tags ni emitC skipC lastC stopC ws wb wr w0 p = do
       let bv = _bv
@@ -1542,10 +1547,36 @@ loopOf env nd = case eScalar env nd of
             (tagLam, valLams) <- case lamsW of
               t : rest -> pure (t, drop ws rest)
               [] -> refuse
-            let word = stepWord env rb ni w0 (replicate ws (Lit 0) ++ xw)
-            tw <- if cuts || not always then word tagLam else pure (Lit emitC)
-            vw <- mapM word valLams
-            pure (Opt (oPresent o) (EVal (Val' ([tw] ++ replicate ws (Lit 0) ++ vw) rsh)))
+            let args = replicate ws (Lit 0) ++ xw
+                word = stepWord env rb ni w0 args
+            -- (a function that Emits or Skips by a condition, as a filter's:
+            -- the slot is there where the condition holds, a Boolean the
+            -- plan gives itself, in place of its tag compared)
+            emits <- if not cuts && not always then lamGives emitC tagLam else pure Nothing
+            -- (one that Emits, or gives its Last, by a condition, as a
+            -- takeThrough's: the tag a select by that Boolean, so that
+            -- where it is compared with Last the rewrite reads the
+            -- Boolean itself)
+            lasts <- if cuts && always && emitC `elem` tags then lamGives lastC tagLam else pure Nothing
+            (tw, there) <- case (emits, lasts) of
+              (Just lam, _) -> do
+                c <- letB env rb TBool (Apply lam (capsOf ni w0 lam ++ args))
+                there <- andB env rb (oPresent o) c
+                pure (Lit emitC, there)
+              (_, Just lam) -> do
+                c <- letB env rb TBool (Apply lam (capsOf ni w0 lam ++ args))
+                tw <- letB env rb TWord (Select c (Lit lastC) (Lit emitC))
+                pure (tw, oPresent o)
+              _ -> do
+                tw <- if cuts || not always then word tagLam else pure (Lit emitC)
+                pure (tw, oPresent o)
+            -- (the value is read only where the slot is there: where it
+            -- Emits, its value's branch of the same condition)
+            valLams' <- case emits of
+              Just _ -> forM valLams \l -> fromMaybe l <$> lamBranchWhere tagLam emitC l
+              Nothing -> pure valLams
+            vw <- mapM word valLams'
+            pure (Opt there (EVal (Val' ([tw] ++ replicate ws (Lit 0) ++ vw) rsh)))
       base <-
         if readsState && tags == [emitC]
           then do
@@ -1627,8 +1658,9 @@ loopOf env nd = case eScalar env nd of
               if always
                 then pure (oPresent o)
                 else do
+                  -- (a value where it Emits, or gives its Last if it can)
                   e <- isTag rb w emitC
-                  has <- isTag rb w lastC >>= orB env rb e
+                  has <- if lastC `elem` tags then isTag rb w lastC >>= orB env rb e else pure e
                   andB env rb (oPresent o) has
             pure (Opt present (EVal (Val' (take wb (drop (1 + ws) w)) bv)))
       let stops = if stopC `elem` tags then Just stopped else Nothing
@@ -1677,7 +1709,7 @@ loopOf env nd = case eScalar env nd of
                                 when (same && r /= 0) (bug "a reduce carried")
                                 v <- valOf slot
                                 vs <- mapM (const (fresh env)) lams
-                                closeB rb ((if same then mk else Fold) (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing)) vs
+                                closeB rb (mk (Total lams st (vWords v) (oPresent slot) caps r Nothing Nothing False)) vs
                                 pure (pure (map Var vs))
                             else do
                               -- A reduce of more than one run: the runs' totals from
@@ -1689,7 +1721,7 @@ loopOf env nd = case eScalar env nd of
                                   filled rb slot = valOf slot >>= \v -> forM (zip (vWords v) start) \(x, z0) -> sel env rb TWord (oPresent slot) x z0
                                   totalOf mk' st xs present r rb = do
                                     vs <- mapM (const (fresh env)) lams
-                                    closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                                    closeB rb (mk' (Total lams st xs present caps r Nothing Nothing False)) vs
                                     pure (pure (map Var vs))
                                   -- (of rows joined: each row reduced from the
                                   -- identity, and the rows' totals folded; a row
@@ -1703,7 +1735,7 @@ loopOf env nd = case eScalar env nd of
                     -- longer does, each read with no check at each slot.)
                     let closeWith mk' st xs present r rb = do
                           vs <- mapM (const (fresh env)) lams
-                          closeB rb (mk' (Total lams st xs present caps r Nothing Nothing)) vs
+                          closeB rb (mk' (Total lams st xs present caps r Nothing Nothing False)) vs
                           pure (pure (map Var vs))
                         oneRun w = p0 {pWhole = Just w, pNest = Nothing, pNext = noStep, pInit = [], pOrigin = Nothing, pSplit = Nothing}
                         overRun st w body = runP env b' (oPresent o) (oneRun w) (Consumer st body Nothing Nothing)
@@ -1852,7 +1884,7 @@ loopOf env nd = case eScalar env nd of
                       _ -> refuse
                     n <- sel env rb' TWord (oPresent o) n0 (Lit 0)
                     run <- fresh env
-                    emit rb' (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing)) [run]
+                    emit rb' (Scan (Total [add] [Lit 0] [n] (LitB True) [] r Nothing Nothing False)) [run]
                     off <- dropW env rb' (Var run) n
                     let body gate rb2 i = do
                           j <- addW env rb2 off i
@@ -1904,8 +1936,9 @@ loopOf env nd = case eScalar env nd of
         pure (d - 1, \b -> top b >>= under (d - 1) (\_ o -> pure o {oElem = EVal (Val' [] (VTuple []))}) b)
       G.Reduce z f x -> total True Reduce z f x
       G.FoldLeft z f x -> total False Fold z f x
-      -- (associative: left to right is one of its groupings)
-      G.Fold z f x -> total False Fold z f x
+      -- (associative: any grouping of the elements in their order; the
+      -- backends may group them, as a scan's)
+      G.Fold z f x -> total False (\t -> Fold t {grouped = True}) z f x
       _ -> refuse
 
 kindTy :: Kind -> WTy

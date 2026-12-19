@@ -757,6 +757,9 @@ stage tyOf imports loadTagOf items kind totals
     k = length zs
     nx = length xs
     serial = kind == KFold || kind == KScanLeft
+    -- (a fold whose function is associative, of one segment at a time: its
+    -- eights grouped as a tree each)
+    groupedFold = kind == KFold && all grouped totals && carriedOver == 0
     -- How many enclosing loops the total is carried over (a fold or a
     -- scanLeft along a flattened loop): it starts again only where the
     -- segment of the loop that many out is a new one, and else goes on
@@ -839,7 +842,7 @@ stage tyOf imports loadTagOf items kind totals
         ++ (fromIntegral (length letOuts) : [maybe 0 fromIntegral (elemIndex v defined) | (v, _) <- letOuts])
         ++ [fromIntegral k]
         -- (how many loops the total is carried over: other code)
-        ++ [fromIntegral carriedOver]
+        ++ [fromIntegral carriedOver, fromIntegral (fromEnum groupedFold)]
         ++ (fromIntegral (length anewAtoms) : concatMap atomKey anewAtoms)
         ++ concat [maybe (0 : piKey (lamInfo l)) (\p -> [1, fromIntegral p]) (lamPassthrough l) | l <- lams]
         ++ concatMap atomKey zs
@@ -1691,6 +1694,49 @@ stage tyOf imports loadTagOf items kind totals
             -- (this block's slot gets nothing of use: the close out there
             -- ends the reduction)
             whenG lastP (forM_ [0 .. k - 1] \g -> wordAt ("%out" ++ show g) q >>= store "i64" "0")
+          KFold | groupedFold -> do
+            -- (Loop.fold: its function is associative, so its elements may
+            -- be grouped any way in their order: each eight in a tree of
+            -- three steps, side by side in the vector, then into the
+            -- running value; a step of that chain for every eight elements,
+            -- in place of one for each. A gap is the starting value, the
+            -- function's identity.)
+            acc <- places "i64" zS stWord
+            zV <- mapM (splat "i64") zS
+            let filled8 (ws, p)
+                  | pres == LitB True = pure ws
+                  | otherwise = forM (zip ws zV) \(w, z) -> def ("select <8 x i1> " ++ p ++ ", " ++ v8 ++ " " ++ w ++ ", " ++ v8 ++ " " ++ z)
+                -- (neighbours combined: lane j of the result is lanes 2j
+                -- and 2j + 1, j < 4; the lanes above repeat those, so that
+                -- every lane combines elements of the segment)
+                halve ws = do
+                  a <- mapM (\w -> shuf w "poison" [0, 2, 4, 6, 0, 2, 4, 6]) ws
+                  b <- mapM (\w -> shuf w "poison" [1, 3, 5, 7, 1, 3, 5, 7]) ws
+                  comb' True a b
+            nv <- def ("lshr i64 " ++ n ++ ", 3")
+            loopG "0" nv \c -> do
+              pos <- def ("shl i64 " ++ c ++ ", 3") >>= at
+              e8 <- elems True pos >>= filled8
+              tr <- halve e8 >>= halve >>= halve
+              ws <- forM tr \w -> def ("extractelement " ++ v8 ++ " " ++ w ++ ", i64 0")
+              cur <- mapM (load "i64") acc
+              r <- comb' False cur ws
+              forM_ (zip r acc) \(w, a) -> store "i64" w a
+            -- (the elements left, fewer than eight, one at a time)
+            done <- def ("shl i64 " ++ nv ++ ", 3")
+            loopG done n \i -> do
+              (x, p) <- at i >>= elems False
+              cur <- mapM (load "i64") acc
+              r <- comb' False cur x
+              forM_ (zip3 r cur acc) \(new, old, a) -> do
+                v <- if pres == LitB True then pure new else def ("select i1 " ++ p ++ ", i64 " ++ new ++ ", i64 " ++ old)
+                store "i64" v a
+            notLast <- def ("xor i1 " ++ lastP ++ ", true")
+            whenG notLast (keep "i64" acc stWord)
+            whenG lastP $ forM_ (zip [0 :: Int ..] acc) \(g, a) -> do
+              v <- load "i64" a
+              d <- wordAt ("%out" ++ show g) q
+              store "i64" v d
           _ | serial -> do
             -- (an accumulator's word that a Float operation gives is kept
             -- as a Float: as a word, a select between the old and the new

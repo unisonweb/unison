@@ -200,7 +200,11 @@ data Total v = Total
     -- where it starts again all the same. (A loop over the pieces of
     -- segments: a total along one of those segments carries on from a
     -- piece to the next, and starts again with the segment.)
-    anew :: Maybe (Atom v)
+    anew :: Maybe (Atom v),
+    -- | of a 'Fold': its function is associative (@Loop.fold@'s), so the
+    -- elements may be grouped any way, in their order. False for any other
+    -- total.
+    grouped :: Bool
   }
   deriving (Functor, Foldable, Traversable)
 
@@ -519,7 +523,7 @@ mapAtoms f = \case
       Add a b -> Add (f a) (f b)
 
 total :: (Atom v -> Atom v) -> Total v -> Total v
-total f (Total fs zs xs p cs r w a) = Total fs (map f zs) (map f xs) (f p) (map f cs) r (fmap f w) (fmap f a)
+total f (Total fs zs xs p cs r w a g) = Total fs (map f zs) (map f xs) (f p) (map f cs) r (fmap f w) (fmap f a) g
 
 -- | An ending with each atom replaced.
 mapEndingAtoms :: (Atom v -> Atom v) -> Ending v -> Ending v
@@ -613,8 +617,8 @@ pretty (Program ins blk) =
       Reduce t -> "reduce " ++ total t
       Fold t -> "fold " ++ total t
       Exited u -> "exited at the leave where not " ++ atom u
-    total (Total fs zs xs p _ r w a) =
-      "<" ++ show (length fs) ++ " plans> from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\x -> " of " ++ atom x ++ " slots") w ++ maybe "" (\x -> " anew where " ++ atom x) a
+    total (Total fs zs xs p _ r w a g) =
+      "<" ++ show (length fs) ++ " plans>" ++ (if g then " grouped" else "") ++ " from " ++ unwords (map atom zs) ++ " over " ++ unwords (map atom xs) ++ " where " ++ atom p ++ (if r > 0 then " carried " ++ show r else "") ++ maybe "" (\x -> " of " ++ atom x ++ " slots") w ++ maybe "" (\x -> " anew where " ++ atom x) a
     atom = \case
       Var v -> name v
       Lit w -> show w

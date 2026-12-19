@@ -178,7 +178,7 @@ pieces (Program ins blk0) = Program ins (again (outer Map.empty blk0))
                 Just ((Piece OfStore (length pend), []) : map plain pend)
           _ -> Nothing
         narrow a = maybe False (>= 4) (Map.lookup a loadable)
-    readsOf (Total _ zs xs p cs _ w a) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
+    readsOf (Total _ zs xs p cs _ w a _) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
     expAtoms e = stmtAtoms (Let TWord e :: Stmt V ())
     itemReads = \case
       ILet _ e _ -> [u | Var u <- expAtoms e]
@@ -277,7 +277,7 @@ recomputed blk = do
     ungroup = \case
       (Just kind, ss) -> (Piece kind (length ss), []) : ss
       (Nothing, ss) -> ss
-    readsOf (Total _ zs xs p cs _ w a) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
+    readsOf (Total _ zs xs p cs _ w a _) = [v | Var v <- zs ++ xs ++ [p] ++ cs ++ maybe [] pure w ++ maybe [] pure a]
     totalOf = \case
       Reduce t -> Just t
       Fold t -> Just t
