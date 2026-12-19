@@ -1955,27 +1955,36 @@ conversions =
 
 > conversions
 
--- reduce and scan at the lengths that cross every step
+-- reduce and scan at the lengths that cross every step, each from its function's identity:
+-- the builtin operation against a lambda doing the same, which may be grouped another way
+-- (so the floats agree to within rounding)
 foldsAndScans : [Nat]
 foldsAndScans =
   lens = range 0 140 ++ [255, 256, 1000, 1027]
   xs = randFloats 77 1100 ++ hardFloats
   ns = rand 78 1100
-  sumF n f = ok (Scope.run do try do Float.toRepresentation (reduce 0.25 f (floatsOf xs) 3 n))
-  sumN n f = ok (Scope.run do try do reduce 9 f (natsOf ns) 2 n)
+  close a b =
+    (isNaN a && isNaN b) || Float.eq a b
+      || Float.lteq (Float.abs (a Float.- b)) (0.000000001 Float.* (1.0 Float.+ Float.abs a))
+  closeAll as bs = match (as, bs) with
+    ([], []) -> true
+    (a +: as', b +: bs') -> close a b && closeAll as' bs'
+    _ -> false
+  sumF n f = ok (Scope.run do try do reduce -0.0 f (floatsOf xs) 3 n)
+  sumN n z f = ok (Scope.run do try do reduce z f (natsOf ns) 2 n)
   scanF n f = ok (Scope.run do try do
     d = Floats.Scope.new n
     scan -0.0 f d 0 (floatsOf xs) 5 n
-    fbits (toList d))
+    toList d)
   scanN n f = ok (Scope.run do try do
     d = Nats.Scope.new n
-    scan 3 f d 0 (natsOf ns) 1 n
+    scan 0 f d 0 (natsOf ns) 1 n
     toList d)
   bad n =
-    ok1 = sumF n (Float.+) == sumF n (x y -> x Float.+ y)
-    ok2 = sumN n (Nat.+) == sumN n (x y -> x Nat.+ y)
-    ok3 = sumN n (Nat.*) == sumN n (x y -> x Nat.* y)
-    ok4 = scanF n (Float.+) === scanF n (x y -> x Float.+ y)
+    ok1 = close (sumF n (Float.+)) (sumF n (x y -> x Float.+ y))
+    ok2 = sumN n 0 (Nat.+) == sumN n 0 (x y -> x Nat.+ y)
+    ok3 = sumN n 1 (Nat.*) == sumN n 1 (x y -> x Nat.* y)
+    ok4 = closeAll (scanF n (Float.+)) (scanF n (x y -> x Float.+ y))
     ok5 = scanN n (Nat.+) === scanN n (x y -> x Nat.+ y)
     Boolean.not (ok1 && ok2 && ok3 && ok4 && ok5)
   lfilter bad lens
@@ -2022,7 +2031,7 @@ foldsAndScans =
             ⧩
             []
 
-    193 | > foldsAndScans
+    202 | > foldsAndScans
             ⧩
             []
 ```
