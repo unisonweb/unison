@@ -1,0 +1,148 @@
+-- The few names of @unison/base that reference.u uses, for loading it into a codebase that
+-- has only the builtins. The transcripts load this file and then reference.u, after
+-- aliasing the builtin arrays to base's names:
+--
+--   alias.type lib.builtins.MutableArray mutable.Array
+--   alias.type lib.builtins.ImmutableArray data.Array
+--
+-- and their read, write, size and fromList likewise, and Nat.drop moved to base's name for it:
+--
+--   move lib.builtins.Nat.drop lib.builtins.Nat.-
+
+(Nat.==) : Nat -> Nat -> Boolean
+(Nat.==) a b = Nat.eq a b
+
+(Nat.<=) : Nat -> Nat -> Boolean
+(Nat.<=) a b = Nat.lteq a b
+
+(Nat.>=) : Nat -> Nat -> Boolean
+(Nat.>=) a b = Nat.gteq a b
+
+Nat.min : Nat -> Nat -> Nat
+Nat.min a b = if Nat.lt a b then a else b
+
+Nat.neq : Nat -> Nat -> Boolean
+Nat.neq a b = not (Nat.eq a b)
+
+Text.neq : Text -> Text -> Boolean
+Text.neq a b = not (Text.eq a b)
+
+Universal.eq : a -> a -> Boolean
+Universal.eq a b = a Universal.== b
+
+Tuple.pair : a -> b -> (a, b)
+Tuple.pair a b = (a, b)
+
+at1 : (a, b) -> a
+at1 = cases (a, _) -> a
+
+at2 : (a, b) -> b
+at2 = cases (_, b) -> b
+
+Optional.map : (a ->{g} b) -> Optional a ->{g} Optional b
+Optional.map f = cases
+  Some a -> Some (f a)
+  None -> None
+
+Optional.map2 : (a ->{g} b ->{g} c) -> Optional a -> Optional b ->{g} Optional c
+Optional.map2 f a b = match (a, b) with
+  (Some x, Some y) -> Some (f x y)
+  _ -> None
+
+Optional.filter : (a ->{g} Boolean) -> Optional a ->{g} Optional a
+Optional.filter p = cases
+  Some x | p x -> Some x
+  _ -> None
+
+Optional.flatten : Optional (Optional a) -> Optional a
+Optional.flatten = cases
+  Some o -> o
+  None -> None
+
+Optional.orElse : Optional a -> Optional a -> Optional a
+Optional.orElse a b = match a with
+  None -> b
+  _ -> a
+
+Optional.getOrElse : a -> Optional a -> a
+Optional.getOrElse z = cases
+  Some x -> x
+  None -> z
+
+List.foldLeft : (b -> a ->{g} b) -> b -> [a] ->{g} b
+List.foldLeft f z xs =
+  go acc i = match List.at i xs with
+    Some x -> go (f acc x) (Nat.increment i)
+    None -> acc
+  go z 0
+
+List.range : Nat -> Nat -> [Nat]
+List.range lo hi =
+  go acc i = if Nat.lt i hi then go (acc :+ i) (Nat.increment i) else acc
+  go [] lo
+
+List.map : (a ->{g} b) -> [a] ->{g} [b]
+List.map f xs = List.foldLeft (acc x -> acc :+ f x) [] xs
+
+List.flatMap : (a ->{g} [b]) -> [a] ->{g} [b]
+List.flatMap f xs = List.foldLeft (acc x -> acc ++ f x) [] xs
+
+List.all : (a ->{g} Boolean) -> [a] ->{g} Boolean
+List.all p = cases
+  [] -> true
+  x +: rest -> if p x then List.all p rest else false
+
+List.any : (a ->{g} Boolean) -> [a] ->{g} Boolean
+List.any p = cases
+  [] -> false
+  x +: rest -> if p x then true else List.any p rest
+
+List.somes : [Optional a] -> [a]
+List.somes = List.foldLeft (acc -> cases
+  Some x -> acc :+ x
+  None -> acc) []
+
+List.head : [a] -> Optional a
+List.head = List.at 0
+
+List.unsafeAt : Nat -> [a] -> a
+List.unsafeAt i xs = match List.at i xs with
+  Some x -> x
+  None -> bug "List.unsafeAt: out of bounds"
+
+List.slice : Nat -> Nat -> [a] -> [a]
+List.slice lo hi xs = List.take (hi Nat.- lo) (List.drop lo xs)
+
+List.replicate : Nat -> '{g} a ->{g} [a]
+List.replicate n x = List.map (_ -> x()) (List.range 0 n)
+
+List.zipWith : (a -> b ->{g} c) -> [a] -> [b] ->{g} [c]
+List.zipWith f xs ys =
+  go acc i = match (List.at i xs, List.at i ys) with
+    (Some x, Some y) -> go (acc :+ f x y) (Nat.increment i)
+    _ -> acc
+  go [] 0
+
+type Nonempty a = Nonempty a [a]
+
+Nonempty.tail : Nonempty a -> [a]
+Nonempty.tail = cases Nonempty _ t -> t
+
+List.scanLeft : (b -> a ->{g} b) -> b -> [a] ->{g} Nonempty b
+List.scanLeft f z xs =
+  go acc out = cases
+    [] -> out
+    x +: rest ->
+      acc' = f acc x
+      go acc' (out :+ acc') rest
+  Nonempty z (go z [] xs)
+
+mutable.Array.freeze : mutable.Array g a ->{g} data.Array a
+mutable.Array.freeze a = MutableArray.freeze a 0 (MutableArray.size a)
+
+data.Array.toList : data.Array a -> [a]
+data.Array.toList a =
+  at i = handle ImmutableArray.read a i with cases
+    { x } -> x
+    { Exception.raise e -> _ } -> bug e
+  List.map at (List.range 0 (ImmutableArray.size a))

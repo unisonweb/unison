@@ -37,6 +37,7 @@ import Unison.Reference
 import Unison.Runtime.ANF as ANF
 import Unison.Runtime.ANF.Optimize as ANF
 import Unison.Runtime.Builtin.Decls qualified as Ty
+import Unison.Runtime.Builtin.Numeric (numericBuiltins)
 import Unison.Runtime.Builtin.Types
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (..), foreignFuncBuiltinName)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), unboxedTypeTagToInt)
@@ -959,6 +960,7 @@ builtinLookup =
         ("FFI.newCallback", (Tracked, mk'callback))
       ]
       ++ foreignWrappers
+      ++ [(name, (Untracked, code)) | (name, code) <- numericBuiltins]
 
 type FDecl v = State (Map ForeignFunc (Sandbox, SuperNormal Reference v))
 
@@ -1358,6 +1360,99 @@ declareForeigns = do
   declareForeign Untracked 1 Bytes_encodeNat16be
   declareForeign Untracked 1 Bytes_encodeNat16le
 
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Bits_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_size
+  declareForeign Untracked 2 MutablePrimitiveArray_read
+  declareForeign Untracked 3 MutablePrimitiveArray_write
+  declareForeign Untracked 5 MutablePrimitiveArray_copyTo
+  declareForeign Untracked 4 MutablePrimitiveArray_fill
+  declareForeign Untracked 1 MutablePrimitiveArray_freeze
+  declareForeign Untracked 1 MutablePrimitiveArray_Scope_thaw
+  declareForeign Untracked 1 MutablePrimitiveArray_unsafeFreeze
+  declareForeign Untracked 1 MutablePrimitiveArray_Scope_unsafeThaw
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_count
+  declareForeign Untracked 3 Float_mulAdd
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromList
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Bits_fromList
+  declareForeign Untracked 1 PrimitiveArray_toList
+  declareForeign Untracked 1 PrimitiveArray_size
+  declareForeign Untracked 1 PrimitiveArray_Floats_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64be
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64le
+  declareForeign Untracked 1 Bytes_fromNats64be
+  declareForeign Untracked 1 Bytes_fromNats64le
+  declareForeign Untracked 2 PrimitiveArray_read
+  declareForeign Untracked 7 MutablePrimitiveArray_compress
+  declareForeign Untracked 1 Loop_scalar
+  declareForeign Untracked 1 Loop_expand
+  declareForeign Untracked 1 Loop_index
+  declareForeign Untracked 2 Loop_read
+  declareForeign Untracked 3 Loop_zipWith
+  declareForeign Untracked 5 Loop_alignWith
+  declareForeignWrap Untracked direct Loop_nats
+  declareForeign Untracked 3 Loop_scan
+  declareForeign Untracked 2 Loop_broadcast
+  declareForeign Untracked 2 Loop_spread
+  declareForeign Untracked 3 Loop_reduce
+  declareForeign Untracked 3 Loop_foldLeft
+  declareForeign Untracked 1 Loop_collectBoxed
+  declareForeign Untracked 3 Loop_Sink_into
+  declareForeign Untracked 4 Loop_Sink_scatterWith
+  declareForeign Untracked 2 Loop_Sink_collect
+  declareForeign Untracked 1 Loop_Sink_valueOptional
+  declareForeign Untracked 1 Loop_Sink_pure
+  declareForeign Untracked 2 Loop_Sink_map
+  declareForeign Untracked 3 Loop_Sink_map2
+  declareForeign Untracked 8 MutablePrimitiveArray_gather
+  declareForeign Untracked 9 MutablePrimitiveArray_gatherOr
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_range
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort
+  declareForeign Untracked 9 MutablePrimitiveArray_Floats_matrixMultiply
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Floats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Ints_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Nats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Bits_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_largest_indices
+
   declareForeign Untracked 5 MutableArray_copyTo_force
 
   declareForeign Untracked 5 MutableByteArray_copyTo_force
@@ -1610,6 +1705,60 @@ declareForeigns = do
   declareForeign Tracked 1 FFI_ForeignPtr_Nat_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float32_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float_allocate
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_elementBits
+  declareForeign Untracked 1 PrimitiveArray_elementBits
+  declareForeign Untracked 2 PrimitiveArray_withElementBits
+  declareForeign Untracked 2 PrimitiveArray_Nats_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Ints_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Floats_fromByteArray
+  declareForeign Untracked 1 PrimitiveArray_toByteArray
+  declareForeign Untracked 2 Loop_searchSorted
+  declareForeign Untracked 1 Float_round32
+  declareForeign Untracked 1 Float_round16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray8
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray32
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_fromRepresentation
+  declareForeign Tracked 1 MutablePrimitiveArray_contents
+  declareForeign Tracked 1 IO_mmap_read
+  declareForeign Tracked 1 IO_mmap_write
+  declareForeign Tracked 2 IO_mmap_create
+  declareForeign Tracked 1 PinnedByteArray_flush
+  declareForeign Untracked 1 PinnedByteArray_size
+  declareForeign Tracked 2 PinnedByteArray_fromForeignPtr
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Bits_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new8
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new8
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_IO_thaw
+  declareForeign Tracked 1 MutablePrimitiveArray_IO_unsafeThaw
+  declareForeign Untracked 1 Loop_flatten
+  declareForeign Untracked 1 Loop_parents
+  declareForeign Untracked 1 Loop_capture
+  declareForeign Untracked 2 Loop_readBoxed
+  declareForeign Untracked 3 Loop_fold
+  declareForeign Untracked 2 Loop_append
+  declareForeign Untracked 3 Loop_transduce
+  declareForeign Untracked 2 Loop_unflatten
+  declareForeign Untracked 3 Loop_Sink_partition
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))

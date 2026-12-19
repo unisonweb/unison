@@ -27,6 +27,14 @@ extra-source-files:
     cbits/jit_helpers.ll
     cbits/jit_exit.ll
     unisonrt/bundle-section
+    cbits/numeric/vector.inc
+    cbits/numeric/common.h
+    cbits/numeric/array.h
+    cbits/numeric/jit.c
+    cbits/numeric/jit.ll
+    cbits/numeric/ops.h
+    cbits/numeric/ops.c
+    cbits/numeric/ops.ll
 
 source-repository head
   type: git
@@ -152,8 +160,10 @@ library core
       Unison.Runtime.ANF.Serialize.ValueV5
       Unison.Runtime.ANF.Specialize
       Unison.Runtime.Array
+      Unison.Runtime.Borrowed
       Unison.Runtime.Builtin
       Unison.Runtime.Builtin.Decls
+      Unison.Runtime.Builtin.Numeric
       Unison.Runtime.Builtin.Types
       Unison.Runtime.Bundle
       Unison.Runtime.Bundle.MachO
@@ -180,6 +190,20 @@ library core
       Unison.Runtime.JIT.Native.Probes
       Unison.Runtime.JIT.Pool
       Unison.Runtime.JIT.Strict
+      Unison.Runtime.Loop
+      Unison.Runtime.Loop.Graph
+      Unison.Runtime.Loop.IR
+      Unison.Runtime.Loop.IR.C
+      Unison.Runtime.Loop.IR.Eval
+      Unison.Runtime.Loop.IR.Inline
+      Unison.Runtime.Loop.IR.Kernel
+      Unison.Runtime.Loop.IR.Notes
+      Unison.Runtime.Loop.IR.Pieces
+      Unison.Runtime.Loop.IR.Producer
+      Unison.Runtime.Loop.IR.Rewrite
+      Unison.Runtime.Loop.IR.Survey
+      Unison.Runtime.Loop.IR.Values
+      Unison.Runtime.Loop.IR.Walk
       Unison.Runtime.Machine
       Unison.Runtime.Machine.Primops
       Unison.Runtime.Machine.Types
@@ -189,6 +213,11 @@ library core
       Unison.Runtime.MCode.Serialize
       Unison.Runtime.MCode.Wide
       Unison.Runtime.Optimizations
+      Unison.Runtime.PrimitiveArray
+      Unison.Runtime.PrimitiveArray.Fused
+      Unison.Runtime.PrimitiveArray.Kernels
+      Unison.Runtime.PrimitiveArray.Lambda
+      Unison.Runtime.PrimitiveArray.Ops
       Unison.Runtime.Profiling
       Unison.Runtime.Referenced
       Unison.Runtime.Render
@@ -245,6 +274,10 @@ library core
       cbits/jit_llvm.c
       cbits/jit_rt.c
       cbits/bundle.c
+      cbits/mmap.c
+      cbits/numeric/kernels.c
+      cbits/numeric/plan.c
+      cbits/numeric/matmul.c
   build-depends:
       asn1-encoding
     , asn1-types
@@ -397,9 +430,11 @@ test-suite runtime-tests
       Unison.Test.Runtime.Crypto.Rsa
       Unison.Test.Runtime.Foreign.Arrays
       Unison.Test.Runtime.Foreign.Dynamic
+      Unison.Test.Runtime.LoopFunctions
       Unison.Test.Runtime.MCode
       Unison.Test.Runtime.MCode.Serialization
       Unison.Test.Runtime.MCode.Wide
+      Unison.Test.Runtime.Numeric
       Unison.Test.Runtime.Process
       Unison.Test.Runtime.Signal
       Unison.Test.Runtime.Specialize

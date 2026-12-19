@@ -255,6 +255,13 @@ builtinTypesSrc =
     B' "ListenSocket" CT.Data,
     B' "ClientSockAddr" CT.Data,
     B' "PinnedByteArray" CT.Data,
+    B' "PrimitiveArray" CT.Data,
+    B' "MutablePrimitiveArray" CT.Data,
+    B' "Loop" CT.Data,
+    B' "Loop.One" CT.Data,
+    B' "Loop.Var" CT.Data,
+    B' "Loop.Nest" CT.Data,
+    B' "Loop.Sink" CT.Data,
     B' "Integer" CT.Data,
     B' "Natural" CT.Data,
     B' "FFI.Type" CT.Data,
@@ -485,6 +492,31 @@ builtinsSrc =
     -- Power Functions
     B "Float.pow" $ float --> float --> float,
     B "Float.sqrt" $ float --> float,
+    B "Float.mulAdd" $ float --> float --> float --> float,
+    -- the Float nearest the argument that 32 or 16 bits hold
+    B "Float.round32" $ float --> float,
+    B "Float.round16" $ float --> float,
+    -- Arrays over borrowed bytes (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray8" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray16" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray32" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Nats.fromPinnedByteArray" . forall1 "g" $ \g ->
+      pinnedByteArrayt g --> nat --> nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g nat),
+    B "MutablePrimitiveArray.Ints.fromRepresentation" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> mprimarrayt g int,
+    B "MutablePrimitiveArray.Floats.fromRepresentation" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> Type.effect () [DD.exceptionType ()] (mprimarrayt g float),
+    B "MutablePrimitiveArray.contents" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> ptr nat8,
+    B "IO.mmap.read" $ text --> ioexn (pinnedByteArrayt iot),
+    B "IO.mmap.write" $ text --> ioexn (pinnedByteArrayt iot),
+    B "IO.mmap.create" $ text --> nat --> ioexn (pinnedByteArrayt iot),
+    B "PinnedByteArray.flush" . forall1 "g" $ \g -> pinnedByteArrayt g --> ioexn unit,
+    B "PinnedByteArray.size" . forall1 "g" $ \g -> pinnedByteArrayt g --> nat,
+    B "PinnedByteArray.fromForeignPtr" . forall1 "a" $ \a -> foreignptr a --> nat --> io (pinnedByteArrayt iot),
     -- Rounding and Remainder Functions
     B "Float.ceiling" $ float --> int,
     B "Float.floor" $ float --> int,
@@ -746,6 +778,221 @@ builtinsSrc =
     B "ImmutableByteArray.fromBytes" $
       bytes --> ibytearrayt,
     B "PinnedByteArray.cast" $ forall1 "g" $ \g -> pinnedByteArrayt g --> mbytearrayt g,
+    -- Packed numeric arrays (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
+    B "MutablePrimitiveArray.Floats.IO.new" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
+    B "MutablePrimitiveArray.Ints.IO.new" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Nats.IO.new" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Bits.IO.new" $
+      nat --> io (mprimarrayt iot boolean),
+    B "MutablePrimitiveArray.Bits.Scope.new" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) boolean),
+    B "MutablePrimitiveArray.Nats.IO.new8" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new8" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Nats.IO.new16" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Nats.IO.new32" $
+      nat --> io (mprimarrayt iot nat),
+    B "MutablePrimitiveArray.Nats.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) nat),
+    B "MutablePrimitiveArray.Ints.IO.new8" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new8" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Ints.IO.new16" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Ints.IO.new32" $
+      nat --> io (mprimarrayt iot int),
+    B "MutablePrimitiveArray.Ints.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) int),
+    B "MutablePrimitiveArray.Floats.IO.new16" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new16" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
+    B "MutablePrimitiveArray.Floats.IO.new32" $
+      nat --> io (mprimarrayt iot float),
+    B "MutablePrimitiveArray.Floats.Scope.new32" . forall1 "s" $ \s ->
+      nat --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) float),
+    B "MutablePrimitiveArray.elementBits" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat,
+    B "PrimitiveArray.elementBits" . forall1 "a" $ \a -> iprimarrayt a --> nat,
+    B "PrimitiveArray.withElementBits" . forall1 "a" $ \a ->
+      nat --> iprimarrayt a --> Type.effect () [DD.exceptionType ()] (iprimarrayt a),
+    B "PrimitiveArray.Nats.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt nat),
+    B "PrimitiveArray.Ints.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt int),
+    B "PrimitiveArray.Floats.fromByteArray" $ nat --> ibytearrayt --> Type.effect () [DD.exceptionType ()] (iprimarrayt float),
+    B "PrimitiveArray.toByteArray" . forall1 "a" $ \a -> iprimarrayt a --> ibytearrayt,
+    B "MutablePrimitiveArray.size" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat,
+    B "MutablePrimitiveArray.read" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> Type.effect () [g, DD.exceptionType ()] a,
+    B "MutablePrimitiveArray.write" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> a --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.copyTo" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a
+        --> nat
+        --> mprimarrayt g a
+        --> nat
+        --> nat
+        --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.fill" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> nat --> a --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.freeze" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
+    B "MutablePrimitiveArray.IO.thaw" . forall1 "a" $ \a ->
+      iprimarrayt a --> io (mprimarrayt iot a),
+    B "MutablePrimitiveArray.Scope.thaw" . forall2 "s" "a" $ \s a ->
+      iprimarrayt a --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) a),
+    B "MutablePrimitiveArray.unsafeFreeze" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> Type.effect1 () g (iprimarrayt a),
+    B "MutablePrimitiveArray.IO.unsafeThaw" . forall1 "a" $ \a ->
+      iprimarrayt a --> io (mprimarrayt iot a),
+    B "MutablePrimitiveArray.Scope.unsafeThaw" . forall2 "s" "a" $ \s a ->
+      iprimarrayt a --> Type.effect1 () (scopet s) (mprimarrayt (scopet s) a),
+    B "PrimitiveArray.Floats.fromList" $ list float --> iprimarrayt float,
+    B "PrimitiveArray.Ints.fromList" $ list int --> iprimarrayt int,
+    B "PrimitiveArray.Nats.fromList" $ list nat --> iprimarrayt nat,
+    B "PrimitiveArray.Bits.fromList" $ list boolean --> iprimarrayt boolean,
+    B "PrimitiveArray.toList" . forall1 "a" $ \a -> iprimarrayt a --> list a,
+    B "PrimitiveArray.size" . forall1 "a" $ \a -> iprimarrayt a --> nat,
+    B "PrimitiveArray.Floats.toRepresentation" $ iprimarrayt float --> iprimarrayt nat,
+    B "PrimitiveArray.Floats.fromRepresentation" $ iprimarrayt nat --> Type.effect () [DD.exceptionType ()] (iprimarrayt float),
+    B "PrimitiveArray.Ints.toRepresentation" $ iprimarrayt int --> iprimarrayt nat,
+    B "PrimitiveArray.Ints.fromRepresentation" $ iprimarrayt nat --> iprimarrayt int,
+    B "PrimitiveArray.Nats.fromBytes64be" $ bytes --> Type.effect () [DD.exceptionType ()] (iprimarrayt nat),
+    B "PrimitiveArray.Nats.fromBytes64le" $ bytes --> Type.effect () [DD.exceptionType ()] (iprimarrayt nat),
+    B "Bytes.fromNats64be" $ iprimarrayt nat --> bytes,
+    B "Bytes.fromNats64le" $ iprimarrayt nat --> bytes,
+    B "PrimitiveArray.read" . forall1 "a" $ \a -> iprimarrayt a --> nat --> Type.effect () [DD.exceptionType ()] a,
+    B "MutablePrimitiveArray.compress" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> mprimarrayt g boolean --> nat --> mprimarrayt g a --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.gather" . forall2 "g" "a" $ \g a ->
+      mprimarrayt g a --> nat --> mprimarrayt g a --> nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.gatherOr" . forall2 "g" "a" $ \g a ->
+      a --> mprimarrayt g a --> nat --> mprimarrayt g a --> nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.indices" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Nats.range" . forall1 "g" $ \g ->
+      mprimarrayt g nat --> nat --> nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.matrixMultiply" . forall1 "g" $ \g ->
+      mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.sort" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.sort.descending" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.sort.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.sort.descending.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.min.index" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Floats.max.index" . forall1 "g" $ \g -> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Floats.search.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.smallest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Floats.largest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g float --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.sort" . forall1 "g" $ \g -> mprimarrayt g int --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.sort.descending" . forall1 "g" $ \g -> mprimarrayt g int --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.sort.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.sort.descending.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.min.index" . forall1 "g" $ \g -> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Ints.max.index" . forall1 "g" $ \g -> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Ints.search.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g int --> nat --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.smallest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Ints.largest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g int --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.sort" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.sort.descending" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.sort.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.sort.descending.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.min.index" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Nats.max.index" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Nats.search.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.smallest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Nats.largest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g nat --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.sort" . forall1 "g" $ \g -> mprimarrayt g boolean --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.sort.descending" . forall1 "g" $ \g -> mprimarrayt g boolean --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.sort.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.sort.descending.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.min.index" . forall1 "g" $ \g -> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Bits.max.index" . forall1 "g" $ \g -> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    B "MutablePrimitiveArray.Bits.search.indices" . forall1 "g" $ \g -> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.smallest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.largest.indices" . forall1 "g" $ \g -> nat --> mprimarrayt g nat --> nat --> mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] unit,
+    B "MutablePrimitiveArray.Bits.count" . forall1 "g" $ \g ->
+      mprimarrayt g boolean --> nat --> nat --> Type.effect () [g, DD.exceptionType ()] nat,
+    -- Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md)
+    B "Loop.scalar" . forall2 "p" "a" $ \p a -> a --> loopt p onet a,
+    B "Loop.expand" . forall2 "p" "d" $ \p d -> loopt p d nat --> loopt p (nestt d) nat,
+    B "Loop.nats" . forall1 "p" $ \p -> loopt p (nestt onet) nat,
+    B "Loop.index" . forall3 "p" "d" "a" $ \p d a -> loopt p d a --> loopt p d nat,
+    B "Loop.read" . forall3 "p" "d" "a" $ \p d a ->
+      iprimarrayt a --> loopt p d nat --> loopt p d a,
+    B "Loop.readBoxed" . forall3 "p" "d" "a" $ \p d a ->
+      iarrayt a --> loopt p d nat --> loopt p d a,
+    B "Loop.searchSorted" . forall3 "p" "d" "a" $ \p d a ->
+      iprimarrayt a --> loopt p d a --> loopt p d nat,
+    B "Loop.zipWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
+      (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
+    B "Loop.alignWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
+      (a --> c) --> (b --> c) --> (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
+    B "Loop.scan" . forall3 "p" "d" "a" $ \p d a ->
+      a --> (a --> a --> a) --> loopt p d a --> loopt p d a,
+    B "Loop.broadcast" . forall4 "p" "d" "a" "b" $ \p d a b ->
+      loopt p d a --> loopt p (nestt d) b --> loopt p (nestt d) a,
+    B "Loop.spread" . forall4 "p" "d" "a" "b" $ \p d a b ->
+      loopt p onet a --> loopt p d b --> loopt p d a,
+    B "Loop.reduce" . forall3 "p" "d" "a" $ \p d a ->
+      a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
+    B "Loop.fold" . forall3 "p" "d" "a" $ \p d a ->
+      a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
+    B "Loop.foldLeft" . forall4 "p" "d" "a" "b" $ \p d a b ->
+      b --> (b --> a --> b) --> loopt p (nestt d) a --> loopt p d b,
+    -- (the function is applied once, to a loop that stands for each slot's
+    -- value: nothing made from it can be run, by its marker)
+    B "Loop.flatMap" . forall4 "p" "d" "a" "b" $ \p d a b ->
+      (loopt vart onet a --> loopt vart (nestt onet) b) --> loopt p d a --> loopt p (nestt d) b,
+    B "Loop.capture" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p d a --> loopt vart d a,
+    B "Loop.flatten" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt (nestt d)) a --> loopt p (nestt d) a,
+    B "Loop.parents" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt d) a --> loopt p d unit,
+    B "Loop.append" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
+    B "Loop.transduce" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
+      s --> (s --> a --> loopStept s b) --> loopt p d a --> loopt p d b,
+    B "Loop.unflatten" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p (nestt d) nat --> loopt p (nestt d) a --> loopt p (nestt (nestt d)) a,
+    B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
+      loopt p d a --> loopt p onet (iarrayt a),
+    -- (what runs a loop takes the marker (): not Loop.Var's)
+    B "Loop.runOptional" . forall1 "r" $ \r ->
+      loopt unit onet r --> Type.effect () [DD.exceptionType ()] (optionalt r),
+    B "Loop.Sink.into" . forall3 "g" "d" "a" $ \g d a ->
+      mprimarrayt g a --> nat --> loopt unit d a --> sinkt g nat,
+    B "Loop.Sink.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
+      (a --> b --> a) --> mprimarrayt g a --> loopt unit d nat --> loopt unit d b --> sinkt g unit,
+    B "Loop.Sink.partition" . forall3 "g" "d" "a" $ \g d a ->
+      nat --> mprimarrayt g a --> loopt unit d (tuple [nat, a]) --> sinkt g (iprimarrayt nat),
+    B "Loop.Sink.collect" . forall3 "g" "d" "a" $ \g d a ->
+      (nat --> Type.effect1 () g (mprimarrayt g a)) --> loopt unit d a --> sinkt g (mprimarrayt g a),
+    B "Loop.Sink.valueOptional" . forall2 "g" "r" $ \g r -> loopt unit onet r --> sinkt g (optionalt r),
+    B "Loop.Sink.pure" . forall2 "g" "r" $ \g r -> r --> sinkt g r,
+    -- (the functions run once, on the results: they may raise)
+    B "Loop.Sink.map" . forall3 "g" "a" "b" $ \g a b ->
+      (a --> Type.effect1 () (DD.exceptionType ()) b) --> sinkt g a --> sinkt g b,
+    B "Loop.Sink.map2" . forall4 "g" "a" "b" "c" $ \g a b c ->
+      (a --> b --> Type.effect1 () (DD.exceptionType ()) c) --> sinkt g a --> sinkt g b --> sinkt g c,
+    B "Loop.Sink.run" . forall2 "g" "r" $ \g r ->
+      sinkt g r --> Type.effect () [g, DD.exceptionType ()] r,
     B "Scope.array" . forall2 "s" "a" $ \s a ->
       nat --> Type.effect1 () (scopet s) (marrayt (scopet s) a),
     B "Scope.arrayOf" . forall2 "s" "a" $ \s a ->
@@ -1322,6 +1569,27 @@ forall4 na nb nc nd body = Type.foralls () [a, b, c, d] (body ta tb tc td)
     tc = Type.var () c
     td = Type.var () d
 
+forall5 ::
+  Text ->
+  Text ->
+  Text ->
+  Text ->
+  Text ->
+  (Type -> Type -> Type -> Type -> Type -> Type) ->
+  Type
+forall5 na nb nc nd ne body = Type.foralls () [a, b, c, d, e] (body ta tb tc td te)
+  where
+    a = Var.named na
+    b = Var.named nb
+    c = Var.named nc
+    d = Var.named nd
+    e = Var.named ne
+    ta = Type.var () a
+    tb = Type.var () b
+    tc = Type.var () c
+    td = Type.var () d
+    te = Type.var () e
+
 app :: Type -> Type -> Type
 app = Type.app ()
 
@@ -1330,6 +1598,9 @@ list arg = Type.list () `app` arg
 
 optionalt :: Type -> Type
 optionalt arg = DD.optionalType () `app` arg
+
+loopStept :: Type -> Type -> Type
+loopStept s b = Type.ref () DD.loopStepRef `app` s `app` b
 
 tuple :: [Type] -> Type
 tuple [t] = t
@@ -1385,6 +1656,25 @@ pinnedByteArrayt a = Type.pinnedByteArrayType () `app` a
 
 iarrayt :: Type -> Type
 iarrayt a = Type.iarrayType () `app` a
+
+iprimarrayt :: Type -> Type
+iprimarrayt a = Type.iprimarrayType () `app` a
+
+loopt :: Type -> Type -> Type -> Type
+loopt p d a = Type.loopType () `app` p `app` d `app` a
+
+sinkt :: Type -> Type -> Type
+sinkt g r = Type.loopSinkType () `app` g `app` r
+
+onet, vart :: Type
+onet = Type.loopOneType ()
+vart = Type.loopVarType ()
+
+nestt :: Type -> Type
+nestt d = Type.loopNestType () `app` d
+
+mprimarrayt :: Type -> Type -> Type
+mprimarrayt g a = Type.mprimarrayType () `app` g `app` a
 
 marrayt :: Type -> Type -> Type
 marrayt g a = Type.marrayType () `app` g `app` a

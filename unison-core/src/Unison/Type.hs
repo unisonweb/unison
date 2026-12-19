@@ -346,6 +346,23 @@ mbytearrayRef = Reference.Builtin "MutableByteArray"
 pinnedByteArrayRef :: TypeReference
 pinnedByteArrayRef = Reference.Builtin "PinnedByteArray"
 
+-- | Packed arrays of Float, Int, Nat or Boolean (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md)
+iprimarrayRef, mprimarrayRef :: TypeReference
+iprimarrayRef = Reference.Builtin "PrimitiveArray"
+mprimarrayRef = Reference.Builtin "MutablePrimitiveArray"
+
+-- | Loops over packed arrays (unison-runtime/src/Unison/Runtime/Loop/README.md): @Loop p d a@,
+-- the phantom depths @Loop.One@ and @Loop.Nest d@, the marker @Loop.Var@ of
+-- a loop inside the function given to @Loop.flatMap@ (a loop that is run
+-- has the marker @()@), and @Loop.Sink g r@, a loop's results written into
+-- arrays of @g@
+loopRef, loopOneRef, loopVarRef, loopNestRef, loopSinkRef :: TypeReference
+loopRef = Reference.Builtin "Loop"
+loopOneRef = Reference.Builtin "Loop.One"
+loopVarRef = Reference.Builtin "Loop.Var"
+loopNestRef = Reference.Builtin "Loop.Nest"
+loopSinkRef = Reference.Builtin "Loop.Sink"
+
 mvarRef, tvarRef :: TypeReference
 mvarRef = Reference.Builtin "MVar"
 tvarRef = Reference.Builtin "TVar"
@@ -500,6 +517,17 @@ marrayType a = ref a marrayRef
 ibytearrayType a = ref a ibytearrayRef
 mbytearrayType a = ref a mbytearrayRef
 pinnedByteArrayType a = ref a pinnedByteArrayRef
+
+iprimarrayType, mprimarrayType :: (Ord v) => a -> Type v a
+iprimarrayType a = ref a iprimarrayRef
+mprimarrayType a = ref a mprimarrayRef
+
+loopType, loopOneType, loopVarType, loopNestType, loopSinkType :: (Ord v) => a -> Type v a
+loopType a = ref a loopRef
+loopSinkType a = ref a loopSinkRef
+loopOneType a = ref a loopOneRef
+loopVarType a = ref a loopVarRef
+loopNestType a = ref a loopNestRef
 
 socket :: (Ord v) => a -> Type v a
 socket a = ref a socketRef

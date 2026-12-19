@@ -15,9 +15,11 @@ import Unison.Test.Runtime.Crypto.P256 qualified as P256
 import Unison.Test.Runtime.Crypto.Rsa qualified as Rsa
 import Unison.Test.Runtime.Foreign.Arrays qualified as Arrays
 import Unison.Test.Runtime.Foreign.Dynamic qualified as Dynamic
+import Unison.Test.Runtime.LoopFunctions qualified as LoopFunctions
 import Unison.Test.Runtime.MCode qualified as MCode
 import Unison.Test.Runtime.MCode.Serialization qualified as MCode.Serialization
 import Unison.Test.Runtime.MCode.Wide qualified as MCode.Wide
+import Unison.Test.Runtime.Numeric qualified as Numeric
 import Unison.Test.Runtime.Process qualified as Process
 import Unison.Test.Runtime.Signal qualified as Signal
 import Unison.Test.Runtime.Specialize qualified as Specialize
@@ -35,6 +37,7 @@ test =
       MCode.test,
       MCode.Serialization.test,
       MCode.Wide.test,
+      Numeric.test,
       P256.test,
       Rsa.test,
       Arrays.test,
@@ -42,6 +45,7 @@ test =
       Process.test,
       Signal.test,
       Specialize.test,
+      LoopFunctions.test,
       TypeNumbers.test,
       UnisonSources.test,
       Util.Text.test

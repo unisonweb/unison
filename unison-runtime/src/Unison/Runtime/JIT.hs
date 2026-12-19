@@ -33,14 +33,17 @@ import Control.Monad (foldM, forM, forM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.IORef
-import Data.List (sortOn)
+import Data.List (sortOn, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word64)
+import Foreign.C.String (CString, withCString)
+import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtrToPtr, nullPtr)
 import GHC.Clock (getMonotonicTimeNSec)
+import System.Directory (createDirectoryIfMissing)
 import System.IO (hFlush, stdout)
 import System.Info (os)
 import System.Timeout (timeout)
@@ -52,12 +55,13 @@ import Unison.Runtime.JIT.Config
 import Unison.Runtime.JIT.Estimate (Estimate (..), judge)
 import Unison.Runtime.JIT.Exits
 import Unison.Runtime.JIT.Frames (Frames)
-import Unison.Runtime.JIT.Helpers (exitIR, helpersIR)
+import Unison.Runtime.JIT.Helpers (exitIR, helpersIR, numericIR, numericOpsIR)
 import Unison.Runtime.JIT.LLVM
 import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEnv, probeLayouts, probeLists, probeMurmur, probeNames, probeRecords, probeTexts)
 import Unison.Runtime.JIT.Native (configureNative, ctxLayout, helperAddresses, murmurCAddress, rtsFacts, tableAddresses, ucmpCAddress)
 import Unison.Runtime.JIT.Pool (Pool)
 import Unison.Runtime.MCode (CombIx (..), GComb (..), GCombInfo (..), NativeCell, bumpNativeCount, claimNativeCell, combDeps, nativeCellRequested, noNativeCell, prettyIns, prettySection, readNativeCode, readNativeCount, releaseNativeCell, takeNativeCell, writeNativeCount)
+import Unison.Runtime.PrimitiveArray.Fused qualified as Fused
 import Unison.Runtime.Stack (MCombs, defaultStackSlots)
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Util.EnumContainers qualified as EC
@@ -179,7 +183,12 @@ stackSlots = fromMaybe defaultStackSlots . stressStack . jitConfig
 startJIT :: JIT -> IO ()
 startJIT jit = case mode (jitConfig jit) of
   Off -> pure ()
-  Eager -> void (initJIT jit)
+  Eager ->
+    initJIT jit >>= \case
+      Right _ -> do
+        withMVar (jitEagerLock jit) (\() -> installNumericKernels (jitConfig jit))
+        registerFused jit
+      Left _ -> pure ()
   On -> do
     first <- atomicModifyIORef' (jitCompileThreadStarted jit) (\started -> (True, not started))
     -- On a capability other than this thread's, so that the compile
@@ -240,7 +249,7 @@ initJIT' jit = runExceptT $ do
     pure ls
   ctx <-
     liftIO ctxLayout >>= \case
-      ([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y], _) -> pure (CtxOffsets a b c d e f g h i j k l m n o p q r s t u v w x y)
+      ([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z], _) -> pure (CtxOffsets a b c d e f g h i j k l m n o p q r s t u v w x y z)
       _ -> throwE ["unexpected Ctx layout; the JIT is off"]
   liftIO (configureNative (stressPoll config) (stressCallee config) (stressCStack config) (stressAlloc config) (stressGC config) (stressGCSkip config) (trace config) ("nmbarrier" `elem` disabled config))
   rts <-
@@ -306,6 +315,94 @@ addHelpers config = do
     Left e -> pure (Left e)
     Right () -> void <$> addModule False (passes config) helpersIR
 
+foreign import ccall unsafe "unison_numeric_jit_claim" c_numericClaim :: IO CInt
+
+foreign import ccall unsafe "unison_numeric_jit_install" c_numericInstall :: CString -> Ptr () -> IO CInt
+
+foreign import ccall unsafe "unison_numeric_jit_kernels" c_numericKernels :: IO CInt
+
+-- | Compiles the vectorizing numeric kernels (cbits/numeric/jit.ll, made
+-- from cbits/numeric/vector.inc) for the host CPU and makes the runtime's
+-- kernels call these copies (unison_numeric_jit_install in
+-- cbits/numeric/kernels.c), once per process. The copies give the same
+-- bits as the runtime's own, compiled for a fixed set of instruction sets,
+-- so nothing changes but speed, and a failure leaves the runtime's copies
+-- in use. On the compile thread under @on@ (it doesn't delay startup, and
+-- the kernels switch over when it's done), on the first runtime's thread
+-- under @eager@. @UNISON_JIT_DISABLE=numeric@ keeps the runtime's copies.
+installNumericKernels :: Config -> IO ()
+installNumericKernels config
+  | "numeric" `elem` disabled config = pure ()
+  | otherwise = do
+      first <- c_numericClaim
+      when (first /= 0) $ do
+        t0 <- getMonotonicTimeNSec
+        let names = [n | l <- T.lines numericIR, Just rest <- [T.stripPrefix "define " l], let n = T.unpack (T.takeWhile (/= '(') (T.drop 1 (T.dropWhile (/= '@') rest))), "_jit" `T.isSuffixOf` T.pack n]
+        r <- runExceptT $ do
+          -- the kernels need the loop vectorizer, which the pipeline for
+          -- generated code ('passes') leaves out
+          void (ExceptT (addModule False "default<O2>" numericIR))
+          forM_ names $ \n -> do
+            p <- ExceptT (lookupSymbol n)
+            let kernel = fromMaybe n (stripSuffix "_jit" n)
+            ok <- liftIO (withCString kernel (\c -> c_numericInstall c (castFunPtrToPtr (p :: FunPtr ()))))
+            when (ok /= 0) (throwE ("the runtime has no kernel " ++ kernel))
+        t1 <- getMonotonicTimeNSec
+        total <- c_numericKernels
+        jitLog config $ case r of
+          Left e -> "numeric kernels: the runtime's copies stay in use: " ++ e
+          Right () -> "numeric kernels: " ++ show (length names) ++ " of " ++ show total ++ " compiled for the host, " ++ show (fromIntegral (t1 - t0) / 1e6 :: Double) ++ " ms"
+  where
+    stripSuffix suf s = reverse <$> stripPrefix (reverse suf) (reverse s)
+
+-- | Lets compiled lambdas get fused loops (Unison.Runtime.PrimitiveArray.Fused):
+-- under @on@ a loop is compiled on the compile thread, under @eager@ at
+-- once, under the eager lock. @UNISON_JIT_DISABLE=fused@ (under
+-- @UNISON_JIT_DEBUG@) keeps the blocks.
+registerFused :: JIT -> IO ()
+registerFused jit
+  | "fused" `elem` disabled config = pure ()
+  | otherwise = Fused.setCompiler $ \ir sym k -> case mode config of
+      Eager -> withMVar (jitEagerLock jit) (\() -> compileFused config ir sym) >>= k
+      _ -> do
+        queued <- offer jit (ReqFused ir sym k)
+        unless queued (k Fused.Dropped)
+  where
+    config = jitConfig jit
+
+-- | The operations a fused loop calls (cbits/numeric/ops.ll), private to
+-- each loop's module.
+fusedOps :: T.Text
+fusedOps = T.unlines [maybe l ("define internal " <>) (T.stripPrefix "define " l) | l <- T.lines numericOpsIR]
+{-# NOINLINE fusedOps #-}
+
+-- | Compiles a fused loop's module (the operations and the loop) at
+-- default<O2>, for the loop vectorizer, and finds the loop.
+compileFused :: Config -> T.Text -> String -> IO Fused.Outcome
+compileFused config ir sym = do
+  t0 <- getMonotonicTimeNSec
+  forM_ (dumpIR config) $ \dir -> unless (dir == "-") $ do
+    createDirectoryIfMissing True dir
+    writeFile (dir ++ "/" ++ sym ++ ".ll") (T.unpack ir)
+  r <- runExceptT $ do
+    -- (a plan's body is inlined into its loop first: simplified on its
+    -- own, where every value is a word, a Float carried round the loop
+    -- settles into an integer register and crosses to a float one for
+    -- every operation)
+    opt <- ExceptT (addModule (isJust (dumpIR config)) "always-inline,default<O2>" (fusedOps <> ir))
+    forM_ ((,) <$> dumpIR config <*> opt) $ \(dir, txt) ->
+      unless (dir == "-") (liftIO (writeFile (dir ++ "/" ++ sym ++ ".opt.ll") txt))
+    ExceptT (lookupSymbol sym)
+  t1 <- getMonotonicTimeNSec
+  case r of
+    Left e -> do
+      jitLog config ("fused loop " ++ sym ++ " refused: " ++ e)
+      jitLog config (T.unpack ir)
+      pure (Fused.Refused e)
+    Right f -> do
+      jitLog config ("fused loop " ++ sym ++ ": " ++ show (fromIntegral (t1 - t0) / 1e6 :: Double) ++ " ms")
+      pure (Fused.Compiled f)
+
 -- | The oldest LLVM the shim works with (why: cbits/jit_llvm.c).
 minLLVM :: Int
 minLLVM = 20
@@ -358,6 +455,9 @@ data Request
     ReqGroup !Word64 !Bool !Word64 (IO (EC.EnumMap Word64 MCombs, EC.EnumMap Word64 Reference))
   | -- | generate a re-entry function that was left for later
     ReqUnit Unit
+  | -- | compile a fused loop for compiled lambdas: its IR, its symbol, and
+    -- what to do with the outcome (Unison.Runtime.PrimitiveArray.Fused)
+    ReqFused T.Text String (Fused.Outcome -> IO ())
 
 -- | Queues a request if there is room; says whether there was.
 offer :: JIT -> Request -> IO Bool
@@ -509,6 +609,8 @@ compileThread :: JIT -> IO ()
 compileThread jit = flip finally (atomically (writeTVar status Finished)) $ do
   initialized <- newIORef False
   callersRef <- newIORef (Callers Set.empty Map.empty)
+  -- first, before any request: the numeric kernels for the host CPU
+  void (try (compiling (withState initialized (\_ _ -> installNumericKernels config >> registerFused jit))) :: IO (Either SomeException ()))
   let -- the next request, or Nothing once 'jitShutdown' has asked the
       -- thread to stop
       next = atomically (stopping `orElse` (Just <$> readTBQueue (jitRequests jit)))
@@ -595,6 +697,7 @@ compileThread jit = flip finally (atomically (writeTVar status Finished)) $ do
           ReqUnit u -> do
             guarded config (unitName u) (compileUnits c st numbers ("unison_" ++ unitName u) True [u])
             dropPending c u
+          ReqFused ir sym k -> compileFused config ir sym >>= k
     -- The definitions to compile together with one that got hot, so that
     -- calls between them are direct and LLVM can inline across them. The
     -- batch grows from the hot definition one neighbour at a time (Prim's

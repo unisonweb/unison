@@ -768,6 +768,21 @@ aborting.specialized#004fsbfk4u _ a n =
 
 This level alone is often enough. Take an interpreter whose `eval` calls `abort` when a division is by zero, run under a handler for `Abort`. Specializing it on a program removes all the dispatch on the program, as before. What is left is the program's arithmetic, with an `abort` request where a division can fail, inside one `handle`.
 
+## Specializing on shapes: the functions given to loops
+
+`specialize f x` specializes on values. The loops (`Loop.map` and the rest) use the partial evaluator a second way, through `Unison.Runtime.ANF.Specialize.specializeShaped`, which specializes on the *shape* of each argument without its value:
+
+```haskell
+data ArgShape
+  = AnyArg                             -- nothing is known
+  | FnArg Reference Word64 [ArgShape]  -- a closure of this function, over these
+  | DataArg Reference CTag [ArgShape]  -- this constructor, with these fields
+```
+
+An `AnyArg` becomes a `Dyn`, a `FnArg` a `Clo` and a `DataArg` a `Con`, so the walk is the one described above. The parts of which nothing is known are the *leaves*, and the generated entry takes the leaves as its parameters, in order, where `specialize`'s takes the known values.
+
+`Unison.Runtime.Machine.loopFunction` uses it on a function given to a loop: the shapes are those of what the function's closure captured, with every number a leaf. The code made serves every closure of the function that differs only in its numbers, so it is made once for the function (it is remembered by a hash of the function's code and the shapes), within a budget of 20,000 steps. The loops' planner reads that code in place of the function's own ([Loop/README.md](../../Loop/README.md), "What runs fast"). `UNISON_OPTIMIZATIONS=-loop_functions` turns it off.
+
 ## Failing safely
 
 Fusing a handler is a bet that the walker will see every request made in the handler's scope. When it finds it cannot, it backs out. There are three levels of retreat, each of which still produces correct code.

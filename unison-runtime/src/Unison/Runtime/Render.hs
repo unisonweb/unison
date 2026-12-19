@@ -31,11 +31,13 @@ import Unison.Runtime.Array (byteArrayToList)
 import Unison.Runtime.Builtin.Decls (builtinConstructorNames, pairRef, unitRef)
 import Unison.Runtime.MCode (CombIx (..), shapeFields)
 import Unison.Runtime.Machine (Tracer (..))
+import Unison.Runtime.PrimitiveArray qualified as PA
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),
     Val (..),
     foreignRef,
+    primArrVals,
     pattern BytesC,
     pattern CharVal,
     pattern DataC,
@@ -136,6 +138,18 @@ renderValue names = TL.toStrict . TB.toLazyText . value top
       WrapReference l -> parens nested ("typeLink " <> TB.fromText (short (Reference.toShortHash l)))
       WrapArray a -> parens nested ("ImmutableArray.fromList [" <> commas (value top <$> toList a) <> "]")
       WrapByteArray a -> parens nested ("ImmutableByteArray.fromBytes 0xs" <> foldMap hex (byteArrayToList a))
+      WrapPrimArray a ->
+        parens nested $
+          ( case PA.iwidth a of
+              PA.W64 -> ""
+              w -> "PrimitiveArray.withElementBits " <> TB.fromString (show (PA.widthBits w)) <> " ("
+          )
+            <> "PrimitiveArray."
+            <> TB.fromString (show (PA.ikind a))
+            <> ".fromList ["
+            <> commas (value top <$> primArrVals a)
+            <> "]"
+            <> (if PA.iwidth a == PA.W64 then "" else ")")
       WrapMap m ->
         parens nested $
           "Map.fromList ["

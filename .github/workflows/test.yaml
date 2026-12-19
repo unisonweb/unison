@@ -28,6 +28,10 @@ on:
         # 2026-12), so installing one there builds LLVM from source for hours;
         # x86-64 stays tested on ubuntu-24.04 and windows-2025
         default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
   workflow_call:
     inputs:
       ref:
@@ -56,6 +60,10 @@ on:
         # 2026-12), so installing one there builds LLVM from source for hours;
         # x86-64 stays tested on ubuntu-24.04 and windows-2025
         default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
 
 defaults:
   run:
@@ -347,6 +355,49 @@ jobs:
           ${{env.transcripts}} io.md
           git diff --ignore-cr-at-eol --exit-code unison-src/transcripts/idempotent/io.md
 
+  loop-fuzz:
+    # Random Loop pipelines, each run on the generic path and compiled, and compared: a small
+    # round of unison-runtime/scripts/loop-fuzz (see unison-runtime/src/Unison/Runtime/Loop/development.md),
+    # its seeds from the commit. Its binaries come from build-ucm, whose platforms are
+    # dll-ffi-os, so every platform here must be in dll-ffi-os too.
+    name: loop fuzz (${{ matrix.os }})
+    needs: [build-ucm]
+    if: |
+      !cancelled()
+        && needs.build-ucm.result == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.loop-fuzz-os) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+          echo "ucm=$ucm_local_bin/unison" >> $GITHUB_ENV
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      # (the round's scripts are zsh; macOS has it)
+      - name: install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: random loop pipelines
+        run: unison-runtime/scripts/loop-fuzz/round.sh --ci --ucm "${{env.ucm}}"
+
   migration:
     name: migration (${{ matrix.os }})
     needs: build-ucm
@@ -457,6 +508,30 @@ jobs:
           done
           norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
           diff <(norm "$RUNNER_TEMP/specialize-differential.md") <(norm "$RUNNER_TEMP/specialize-differential.output.md")
+
+      - name: the numeric transcripts, with the JIT on
+        # The transcripts job runs numeric-loops.md and numeric-arrays.md
+        # with the JIT off; scripts/proofs/transcripts.sh runs them with it
+        # on only where the proofs are made. Here each runs with the JIT on
+        # (and a low threshold, so the short loops compile too), as the
+        # proof does, on every platform the JIT runs on: compiled loops,
+        # their kernels and the C they call give the transcript's results.
+        # (From the repository's root: the transcripts load the Loop
+        # library by its path there.)
+        run: |
+          for t in numeric-loops numeric-arrays; do
+            dir="$RUNNER_TEMP/jit-$t"
+            mkdir -p "$dir"
+            cp "unison-src/transcripts/idempotent/$t.md" "$dir/$t.md"
+            UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 ${{env.ucm}} -C "$dir/codebase" transcript.fork "$dir/$t.md" 2>&1 | tee "$dir/jit.log"
+            if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
+              echo "::error::the JIT did not activate for $t.md; see the log above"
+              exit 1
+            fi
+            grep -q ': compiling ' "$dir/jit.log" || { echo "::error::nothing was compiled for $t.md"; exit 1; }
+            norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
+            diff <(norm "$dir/$t.md") <(norm "$dir/$t.output.md")
+          done
 
       - name: bundles and unisonrt, with the JIT off and on
         # scripts/bundle-check.sh: compiles and bundles the programs of

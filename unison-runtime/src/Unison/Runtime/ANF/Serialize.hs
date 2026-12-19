@@ -464,6 +464,7 @@ putBLit v (Code (CodeRep sg ch)) =
           CachedCodeT
       | otherwise = CodeT
 putBLit _ (BArr a) = putTag BArrT <> putByteArray a
+putBLit _ (PArr a) = putTag PArrT <> putByteArray a
 putBLit _ (Pos n) = putTag PosT <> putPositive n
 putBLit _ (Neg n) = putTag NegT <> putPositive n
 putBLit _ (Char c) = putTag CharT <> putChar c
@@ -514,6 +515,7 @@ getBLit s@(v, fo) =
     CodeT ->
       Code . flip CodeRep Uncacheable <$> getGroup (valueToCode v, fo)
     BArrT -> BArr <$> getByteArray
+    PArrT -> PArr <$> getByteArray
     PosT -> Pos <$> getPositive
     NegT -> Neg <$> getPositive
     CharT -> Char <$> getChar

@@ -1,0 +1,100 @@
+-- Loop operations derived from the builtins, as base will define them. The first are
+-- Loop.transduce's: they were builtins, and the runtime compiles each as fast as it did (a
+-- transduce that keeps no state is a function of each slot alone, one that never ends is
+-- never cut). Transcripts that use them load this file after the builtins:
+--
+--   load unison-runtime/src/Unison/Runtime/Loop/library.u
+--   update
+
+-- f of each slot's value; a gap stays a gap.
+Loop.map : (a -> b) -> Loop p d a -> Loop p d b
+Loop.map f = Loop.transduce () (_ x -> Loop.Step.Emit () (f x))
+
+-- The slots that pass, the others gaps: the loop stays in its space.
+Loop.filter : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.filter keep = Loop.transduce () (_ x -> if keep x then Loop.Step.Emit () x else Loop.Step.Skip ())
+
+-- A slot holding Some x holds x; one holding None is a gap.
+Loop.somes : Loop p d (Optional a) -> Loop p d a
+Loop.somes =
+  step = cases
+    _, Some x -> Loop.Step.Emit () x
+    _, None -> Loop.Step.Skip ()
+  Loop.transduce () step
+
+-- Each segment up to its first slot that passes, and that slot: the segment ends there.
+Loop.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.takeThrough p = Loop.transduce () (_ x -> if p x then Loop.Step.Last x else Loop.Step.Emit () x)
+
+-- Each segment's running fold, left to right from z, one result per slot; a gap gives a gap
+-- and passes the accumulator on.
+Loop.scanLeft : b -> (b -> a -> b) -> Loop p d a -> Loop p d b
+Loop.scanLeft z f =
+  both s = Loop.Step.Emit s s
+  Loop.transduce z (s x -> both (f s x))
+
+-- Each segment up to its first slot that fails: the segment ends before it.
+Loop.takeWhile : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.takeWhile p = Loop.transduce () (_ x -> if p x then Loop.Step.Emit () x else Loop.Step.Stop)
+
+-- Each segment from its first slot that fails, the slots before it gaps (Loop.dense
+-- renumbers what is left from 0).
+Loop.dropWhile : (a -> Boolean) -> Loop p d a -> Loop p d a
+Loop.dropWhile p =
+  step dropping x = if dropping && p x then Loop.Step.Skip true else Loop.Step.Emit false x
+  Loop.transduce true step
+
+-- Each slot's predecessor: the slot with a value before it in its segment, a gap at the
+-- first.
+Loop.previous : Loop p d a -> Loop p d a
+Loop.previous =
+  step = cases
+    None, x -> Loop.Step.Skip (Some x)
+    Some p, x -> Loop.Step.Emit (Some x) p
+  Loop.transduce None step
+
+-- The first loop's value where it has one, else the second's; a gap only where both have
+-- one.
+Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
+Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
+
+-- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap.
+Loop.fill : a -> Loop p d a -> Loop p d a
+Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
+
+-- Each value one level down: a segment of one slot under each, none under a gap. Written
+-- with Loop.Sink.into, the values come out packed.
+Loop.compact : Loop p d a -> Loop p (Nest d) a
+Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
+
+-- The values of each segment, renumbered from 0 with no gaps.
+Loop.dense : Loop p (Nest d) a -> Loop p (Nest d) a
+Loop.dense l = Loop.flatten (Loop.compact l)
+
+-- The values after the first, renumbered from 0: slot j holds the value after j's.
+Loop.next : Loop p (Nest d) a -> Loop p (Nest d) a
+Loop.next l =
+  step first x = if first then Loop.Step.Skip false else Loop.Step.Emit false x
+  Loop.dense (Loop.transduce true step l)
+
+-- The last value of each segment: None if it has none, a gap for a parent gap.
+Loop.last : Loop p (Nest d) a -> Loop p d (Optional a)
+Loop.last l =
+  later a = cases
+    None -> a
+    b -> b
+  Loop.fold None later (Loop.map Some l)
+
+-- Each slot's running value of the slots before it: z at the first.
+Loop.scanExclusive : a -> (a -> a -> a) -> Loop p d a -> Loop p d a
+Loop.scanExclusive z f l = Loop.alignWith (p -> p) (_ -> z) (p _ -> p) (Loop.previous (Loop.scan z f l)) l
+
+-- A segment of k slots under each value, each holding it.
+Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
+Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
+
+-- A segment of len x slots under each value x, holding elem x j at slot j.
+Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
+Loop.expandWith len elem l =
+  js = Loop.expand (Loop.map len l)
+  Loop.zipWith elem (Loop.broadcast l js) js

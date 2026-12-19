@@ -18,6 +18,12 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#if defined(_WIN32)
+// (before Rts.h, which includes windows.h: GetCurrentThreadStackLimits is
+// Windows 8's, and mingw's headers set an older version when none is set)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
 #include "Rts.h"
 #include "jit_rt.h"
 #define UNISON_JIT_TABLES_HERE
@@ -27,8 +33,6 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#undef _WIN32_WINNT  // mingw's headers set 0x601 first
-#define _WIN32_WINNT 0x0602  // GetCurrentThreadStackLimits is Windows 8
 #include <windows.h>
 #else
 #include <pthread.h>
@@ -73,6 +77,7 @@ int64_t unison_jit_ctx_layout(int64_t *out, int64_t n) {
       offsetof(UnisonJitCtx, budget_end),  offsetof(UnisonJitCtx, hp),
       offsetof(UnisonJitCtx, hp_lim),      offsetof(UnisonJitCtx, henv),
       offsetof(UnisonJitCtx, n_locals),    offsetof(UnisonJitCtx, nm_barrier),
+      offsetof(UnisonJitCtx, wargs),
   };
   int64_t count = sizeof offs / sizeof offs[0];
   for (int64_t i = 0; i < n && i < count; i++) out[i] = offs[i];
@@ -251,6 +256,8 @@ static const JitHelper unison_jit_helpers[] = {
     HELPER(unison_jit_parray_new),
     HELPER(unison_jit_parray_copy),
     HELPER(unison_jit_parray_freeze),
+    HELPER(unison_jit_f16_widen),
+    HELPER(unison_jit_f16_narrow),
     HELPER(unison_jit_ref_new),
     HELPER(unison_jit_ref_read_for_cas),
     HELPER(unison_jit_ref_cas),
@@ -268,6 +275,31 @@ static const JitHelper unison_jit_helpers[] = {
     HELPER(unison_jit_list_at),
     HELPER(unison_jit_cmp_fail),
     HELPER(unison_jit_rec_fail),
+    // The C library's math functions, which generated code calls by name
+    // (Codegen's module prelude) and which LLVM's math intrinsics become
+    // (fma, rint, ceil and floor where the target has no instruction): the
+    // ones this program links, which the interpreter and the C kernels call
+    // too. Left to the JIT's own lookup, Windows finds them in whichever
+    // loaded DLL exports them first, which may round differently.
+    HELPER(acos),
+    HELPER(acosh),
+    HELPER(asin),
+    HELPER(asinh),
+    HELPER(atan),
+    HELPER(atanh),
+    HELPER(cos),
+    HELPER(cosh),
+    HELPER(exp),
+    HELPER(log),
+    HELPER(pow),
+    HELPER(sin),
+    HELPER(sinh),
+    HELPER(tan),
+    HELPER(tanh),
+    HELPER(fma),
+    HELPER(rint),
+    HELPER(ceil),
+    HELPER(floor),
 };
 #undef HELPER
 

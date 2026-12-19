@@ -127,9 +127,12 @@ The last argument is a constructor of the `ForeignFunc` type that
 identifies the operation.
 
 This last bit leads us to the `Unison.Runtime.Foreign.Function.Type`
-module, where we must add constructors for our new function. This is also
-where we give a name to each constructor, which must match the one used
-earlier in `Unison.Builtin`.
+module, where we must add constructors for our new function. Always add
+them at the end of `ForeignFunc`: serialized code refers to a foreign
+function by its constructor's position (its `Enum` value), so moving or
+removing a constructor breaks code serialized before. This is also
+where we give a name to each constructor (`foreignFuncBuiltinName`), which
+must match the one used earlier in `Unison.Builtin`.
 
 Finally, we must give the function implementation in
 `Unison.Runtime.Foreign.Function`. This looks like
@@ -190,15 +193,58 @@ runtime.
 If it makes sense for an added type, it is possible to add to Unison's
 ability to decompile runtime values or test for universal
 equality/ordering. Directly embedded Haskell types are wrapped in the
-`Foreign` type, and are decompiled in `Unison.Runtime.Decompile` using
-the `decompileForeign` function. For instance, `Text` is decompiled in
-the case:
+`Foreign` type, and are decompiled in `Unison.Runtime.Decompile`
+(`unison-runtime/ucm/Unison/Runtime/Decompile.hs`) using the
+`decompileForeign` function. For instance, an `ImmutableByteArray` is
+decompiled as a call to `ImmutableByteArray.fromBytes`:
 
 ```haskell
-  WrapText t -> pure $ text () (Text.toText t)
+  WrapByteArray a ->
+    pure $
+      app
+        ()
+        (ref () ibarrayFromBytesRef)
+        (decompileBytes . By.fromWord8s $ byteArrayToList a)
 ```
 
-Further cases may be added to match on your newly added type.
+Further cases may be added to match on your newly added type. A program run
+without a codebase (`unisonrt`) can't decompile, and prints its trace
+output and the values of its crashes with `Unison.Runtime.Render` instead;
+a type that should print there as more than a placeholder needs a case in
+its `foreignValue`.
+
+## The JIT
+
+A new builtin should also get a native implementation in the JIT. Without
+one, compiled code that calls it leaves native code for the interpreter's
+implementation (a *call-out*) and comes back, which costs far more than
+the operation itself for anything small, and nothing around the call is
+compiled with it. There are three ways to give it one, by size
+(`unison-runtime/src/Unison/Runtime/JIT/design.md`, "Builtins and data
+structures", says more):
+
+- **Inline**, for a few instructions (a wrapper check, a bounds check, a
+  load or store): the code generator emits them where the call was. The
+  array and pointer reads and writes work this way (`arrayForeign` and
+  `genArrayOp` in `JIT/Codegen.hs`). A failed check branches to the
+  call-out, so the interpreter raises exactly where it would have.
+- **A C helper** that generated code calls by name, for anything larger:
+  a port of the Haskell operation in the `cbits/jit_builtins_*.c` file for
+  its family, listed in the helper table in `cbits/jit_rt.c`. A helper must
+  give the interpreter's results bit for bit; one that can't decide a case
+  answers "not handled" and the interpreter does it. The JIT checks its
+  helpers against the Haskell operations at startup and stays off if any
+  differs, so add the new one to those checks.
+- **An IR helper**, for the few hot operations that walk closures (the hash,
+  the comparisons): C in `cbits/jit_helpers.c`, compiled to the checked-in
+  `cbits/jit_helpers.ll` by `cbits/gen-helpers.sh`, so that LLVM can inline
+  it.
+
+An operation whose cost is in a Haskell library it wraps (most `IO`, the
+crypto, compression) can stay a call-out. Either way, record the builtin in
+`unison-runtime/src/Unison/Runtime/JIT/builtins.md`, which lists every
+builtin and whether it is native, and run the JIT transcripts
+(`unison-src/transcripts/idempotent/jit-tests.md` with `UNISON_JIT=on`).
 
 ## Transcripts
 
