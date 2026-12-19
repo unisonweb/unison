@@ -275,6 +275,31 @@ static const JitHelper unison_jit_helpers[] = {
     HELPER(unison_jit_list_at),
     HELPER(unison_jit_cmp_fail),
     HELPER(unison_jit_rec_fail),
+    // The C library's math functions, which generated code calls by name
+    // (Codegen's module prelude) and which LLVM's math intrinsics become
+    // (fma, rint, ceil and floor where the target has no instruction): the
+    // ones this program links, which the interpreter and the C kernels call
+    // too. Left to the JIT's own lookup, Windows finds them in whichever
+    // loaded DLL exports them first, which may round differently.
+    HELPER(acos),
+    HELPER(acosh),
+    HELPER(asin),
+    HELPER(asinh),
+    HELPER(atan),
+    HELPER(atanh),
+    HELPER(cos),
+    HELPER(cosh),
+    HELPER(exp),
+    HELPER(log),
+    HELPER(pow),
+    HELPER(sin),
+    HELPER(sinh),
+    HELPER(tan),
+    HELPER(tanh),
+    HELPER(fma),
+    HELPER(rint),
+    HELPER(ceil),
+    HELPER(floor),
 };
 #undef HELPER
 
