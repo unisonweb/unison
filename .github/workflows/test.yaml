@@ -509,6 +509,30 @@ jobs:
           norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
           diff <(norm "$RUNNER_TEMP/specialize-differential.md") <(norm "$RUNNER_TEMP/specialize-differential.output.md")
 
+      - name: the numeric transcripts, with the JIT on
+        # The transcripts job runs numeric-loops.md and numeric-arrays.md
+        # with the JIT off; scripts/proofs/transcripts.sh runs them with it
+        # on only where the proofs are made. Here each runs with the JIT on
+        # (and a low threshold, so the short loops compile too), as the
+        # proof does, on every platform the JIT runs on: compiled loops,
+        # their kernels and the C they call give the transcript's results.
+        # (From the repository's root: the transcripts load the Loop
+        # library by its path there.)
+        run: |
+          for t in numeric-loops numeric-arrays; do
+            dir="$RUNNER_TEMP/jit-$t"
+            mkdir -p "$dir"
+            cp "unison-src/transcripts/idempotent/$t.md" "$dir/$t.md"
+            UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 ${{env.ucm}} -C "$dir/codebase" transcript.fork "$dir/$t.md" 2>&1 | tee "$dir/jit.log"
+            if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
+              echo "::error::the JIT did not activate for $t.md; see the log above"
+              exit 1
+            fi
+            grep -q ': compiling ' "$dir/jit.log" || { echo "::error::nothing was compiled for $t.md"; exit 1; }
+            norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
+            diff <(norm "$dir/$t.md") <(norm "$dir/$t.output.md")
+          done
+
       - name: bundles and unisonrt, with the JIT off and on
         # scripts/bundle-check.sh: compiles and bundles the programs of
         # unison-src/tests/bundle/programs.md on a copy of the codebase the
