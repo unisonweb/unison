@@ -95,11 +95,7 @@ Here's the dot product of two `Float` arrays:
 ``` unison
 dot : Loop p (Nest One) Float -> Loop p (Nest One) Float -> Loop p One Float
 dot x y =
-  sum = Loop.zipWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
-  -- the vectors' lengths, compared: a gap where they differ
-  count l = Loop.map (_ -> 1) l |> Loop.reduce 0 (+)
-  same = Loop.zipWith Nat.eq (count x) (count y) |> Loop.filter (b -> b)
-  Loop.zipWith (s _ -> s) sum same
+  Loop.zipWith (Float.*) x y |> Loop.reduce 0.0 (Float.+)
 
 -- Floats.vector is a helper for creating a 1D Float Loop
 xs : Loop p (Nest One) Float
@@ -108,11 +104,7 @@ xs = Floats.vector [1.0, 2.0, 3.0]
 ys : Loop p (Nest One) Float
 ys = Floats.vector [4.0, 5.0, 6.0]
 
-zs : Loop p (Nest One) Float
-zs = Floats.vector [4.0, 5.0]
-
 > noFail do dot xs ys |> Loop.runOptional
-> noFail do dot xs zs |> Loop.runOptional
 ```
 
 ``` ucm :added-by-ucm
@@ -123,20 +115,15 @@ zs = Floats.vector [4.0, 5.0]
           -> Loop p One Float
   + xs  : Loop p (Nest One) Float
   + ys  : Loop p (Nest One) Float
-  + zs  : Loop p (Nest One) Float
 
   Run `update` to apply these changes to your codebase.
 
-    19 | > noFail do dot xs ys |> Loop.runOptional
+    12 | > noFail do dot xs ys |> Loop.runOptional
            ⧩
            Some 32.0
-
-    20 | > noFail do dot xs zs |> Loop.runOptional
-           ⧩
-           None
 ```
 
-[`Loop.zipWith`](API.md#zipwith) pairs two loops slot by slot and ends at the shorter side ([`alignWith`](API.md#alignwith) ends at the longer). Where the lengths must match, `dot` compares the two sides' counts at the parent: the counts are reductions of the same run, and a `filter` turns a mismatch into a gap, so `dot` of vectors of different lengths is `None`.
+[`Loop.zipWith`](API.md#zipwith) pairs two loops slot by slot, and [`Loop.reduce`](API.md#reduce) adds up the products.
 
 Here's another example, multiplying a matrix by a vector. The matrix is a 2-level loop, and the vector is a 1-level loop, reflected in the types:
 
