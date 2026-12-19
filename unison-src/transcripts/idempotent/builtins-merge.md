@@ -54,7 +54,7 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   45.  List.                  (10 terms)
   46.  ListenSocket           (builtin type)
   47.  Loop                   (builtin type)
-  48.  Loop.                  (36 terms, 4 types)
+  48.  Loop.                  (37 terms, 5 types)
   49.  Map                    (type)
   50.  Map.                   (2 terms)
   51.  MutableArray           (builtin type)

@@ -22,6 +22,9 @@ This also affects commands like find. Notice lack of qualified names in output:
 ``` ucm
 > add
 
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
   Done.
 
 > find take
@@ -80,6 +83,9 @@ distributed.lib.baz.qux = "indirect dependency"
 
 ``` ucm
 > update
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
 
   Done.
 

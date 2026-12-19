@@ -1,8 +1,9 @@
 # Prelude of the PrimitiveArray README
 
 This transcript is run before [`../README.md`](../README.md) and [`../API.md`](../API.md), in
-the same codebase. It puts the builtins under `lib.builtins` and defines these helpers, which
-the examples use. None of them is a builtin.
+the same codebase. It puts the builtins under `lib.builtins`, loads the Loop operations
+derived from them ([`library.u`](../../Loop/library.u), such as `Loop.map`), and defines these
+helpers, which the examples use. None of them is a builtin.
 
 | Helper | What it gives |
 | --- | --- |
@@ -16,6 +17,10 @@ the examples use. None of them is a builtin.
 scratch/main> builtins.mergeio lib.builtins
 
 scratch/main> move lib.builtins.Nat.drop lib.builtins.Nat.-
+
+scratch/main> load unison-runtime/src/Unison/Runtime/Loop/library.u
+
+scratch/main> update
 ```
 
 ``` unison :hide
