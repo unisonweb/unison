@@ -1219,7 +1219,7 @@ scans = do try do
   d = Nats.Scope.new 10
   scan 0 (Nat.+) d 0 a 0 10
   -- exactly in place
-  scan 100 (Nat.+) a 0 a 0 10
+  scan 0 (Nat.+) a 0 a 0 10
   (toList d, toList a)
 
 > Scope.run scans
@@ -1248,17 +1248,7 @@ scanAgrees = do try do
            ⧩
            Right
              ( [1, 3, 6, 10, 15, 21, 28, 36, 45, 55]
-             , [ 101
-               , 103
-               , 106
-               , 110
-               , 115
-               , 121
-               , 128
-               , 136
-               , 145
-               , 155
-               ]
+             , [1, 3, 6, 10, 15, 21, 28, 36, 45, 55]
              )
 
     24 | > Scope.run scanAgrees
@@ -2145,7 +2135,8 @@ scalarComparisons =
 
 > scalarComparisons
 
--- reduce with the other combining builtins, at the lengths that cross every step
+-- reduce with the other combining builtins, at the lengths that cross every step, each
+-- from its identity (a reduce may combine the start more than once)
 moreReduces : [Nat]
 moreReduces =
   lens = range 0 140 ++ [255, 256, 1000, 1027]
@@ -2157,13 +2148,14 @@ moreReduces =
   redN n z f = ok (Scope.run do try do reduce z f (natsOf ns) 2 n)
   redI n z f = ok (Scope.run do try do reduce z f (intsOf (lmap Int.fromRepresentation ns)) 2 n)
   bad n =
-    ok1 = redF n 0.5 Float.min == redF n 0.5 (x y -> Float.min x y)
-    ok2 = redF n -0.0 Float.max == redF n -0.0 (x y -> Float.max x y)
+    inf = 1.0 Float./ 0.0
+    ok1 = redF n inf Float.min == redF n inf (x y -> Float.min x y)
+    ok2 = redF n (-1.0 Float./ 0.0) Float.max == redF n (-1.0 Float./ 0.0) (x y -> Float.max x y)
     ok3 = redN n 18446744073709551615 Nat.and == redN n 18446744073709551615 (x y -> Nat.and x y)
-    ok4 = redN n 5 Nat.or == redN n 5 (x y -> Nat.or x y)
-    ok5 = redN n 7 Nat.xor == redN n 7 (x y -> Nat.xor x y)
-    ok6 = Int.eq (redI n +3 (Int.*)) (redI n +3 (x y -> x Int.* y))
-    ok7 = Int.eq (redI n -2 (Int.+)) (redI n -2 (x y -> x Int.+ y))
+    ok4 = redN n 0 Nat.or == redN n 0 (x y -> Nat.or x y)
+    ok5 = redN n 0 Nat.xor == redN n 0 (x y -> Nat.xor x y)
+    ok6 = Int.eq (redI n +1 (Int.*)) (redI n +1 (x y -> x Int.* y))
+    ok7 = Int.eq (redI n +0 (Int.+)) (redI n +0 (x y -> x Int.+ y))
     Boolean.not (ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7)
   lfilter bad lens
 
@@ -2205,11 +2197,11 @@ mulAdds =
            ⧩
            []
 
-    123 | > moreReduces
+    125 | > moreReduces
             ⧩
             []
 
-    140 | > mulAdds
+    142 | > mulAdds
             ⧩
             true
 ```

@@ -40,7 +40,7 @@ In the rest of this document:
   - [The model](#the-model) defines what a loop is and gives a simple, precise reference implementation.
   - [The full API](#the-full-api) lists every operation. Each is described, one at a time with
     its reference definition and examples, in [`API.md`](API.md).
-  - [Rules](#rules) collects what holds for every loop: orders, failures, sharing.
+  - [Details of evaluation](#details-of-evaluation) collects what holds for every loop: order and associativity, failures, sharing.
   - [Implementation](#implementation) is a tour of the code.
 
 The `Loop` type and its implementation draws on [Strymonas](https://arxiv.org/pdf/2211.13461) work (also see [this follow up](https://arxiv.org/abs/2412.15768)) by Kiselyov et. al, which gives an approach to highly performant and expressive fused stream processing. Our treatment is a little different and makes a few extensions:
@@ -319,41 +319,11 @@ scratch/main> load unison-runtime/src/Unison/Runtime/Loop/examples.u
 There are more derived operations in [library.u](library.u), and more examples at the end of
 [reference.u](reference.u).
 
-## Rules
+## Details of evaluation
 
-### Orders
+### Order and associativity
 
-`reduce`, `scan` and `fold` say what their function promises, and the runtime may combine
-the elements in any order that promise allows:
-
-| | Order of elements | Grouping | The function |
-| --- | --- | --- | --- |
-| `foldLeft`, `scanLeft` | left to right | left to right | anything |
-| `fold`, `scan` | kept | any | associative, `z` its identity |
-| `reduce` | any | any | associative and commutative, `z` its identity |
-
-With a function that keeps its promise, the grouping can't be seen, except in the last bits
-of floating point results: a sum of floats may differ in its last bits from one runner, or
-one run, to another. The runtime uses the freedom to run eight elements at a time, and to
-choose how to split a segment. With a function that doesn't keep the promise, the result is
-one of the groupings', unspecified. The reference implementation combines left to right.
-
-Text concatenation is associative, with `""` its identity, but not commutative: `fold` keeps
-the elements' order, so it gives them in order.
-
-``` unison
-> noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  No changes found.
-
-    1 | > noFail do Loop.run (Loop.fold "" (Text.++) (Loop.map Nat.toText (Loop.range 0 20)))
-          ⧩
-          "012345678910111213141516171819"
-```
+`reduce` assumes a commutative and associative operation, `scan` and `fold` assume associativity. The runtime may use this to pick ordering and/or grouping dynamically in order to run the program more efficiently. If you want exact deterministic results, manage grouping explicitly and use `foldLeft` and `scanLeft`, which are guaranteed to work in left-to-right order.
 
 ### Failures
 

@@ -338,7 +338,7 @@ use Universal < > <= >= ==
 
 Reference implementation: [`Loop.scan`](reference.u#:~:text=Loop.scan%20%3A).
 
-A gap stays a gap and contributes nothing, and each segment is scanned on its own. `f` must be associative, with `z` its identity: the elements keep their order, but the runtime may group them in any way ([Orders](README.md#orders)).
+A gap stays a gap and contributes nothing, and each segment is scanned on its own. `f` must be associative, with `z` its identity: the elements keep their order, but the runtime may group them in any way ([Order and associativity](README.md#order-and-associativity)).
 
 A running sum of floats written into a new array runs at 2.5 billion elements per second.
 
@@ -495,7 +495,7 @@ use Universal < > <= >= ==
 
 Reference implementation: [`Loop.reduce`](reference.u#:~:text=Loop.reduce%20%3A).
 
-`f` must be associative and commutative, with `z` its identity: the elements may be combined in any order and grouping ([Orders](README.md#orders)), which is what lets a reduction run eight elements at a time, or split a segment as it likes. A float sum may differ in its last bits from one run to another. A gap contributes nothing, an empty segment gives `z`, and a parent gap gives a gap. For a function that is associative but not commutative, use [`fold`](#fold), and for one that is neither, [`foldLeft`](#foldleft).
+`f` must be associative and commutative, with `z` its identity: the elements may be combined in any order and grouping ([Order and associativity](README.md#order-and-associativity)), which is what lets a reduction run eight elements at a time, or split a segment as it likes. A float sum may differ in its last bits from one run to another. A gap contributes nothing, an empty segment gives `z`, and a parent gap gives a gap. For a function that is associative but not commutative, use [`fold`](#fold), and for one that is neither, [`foldLeft`](#foldleft).
 
 A sum of an array of floats runs at 16 billion elements per second. Sums of rows of 16 run at
 5.3 billion elements per second.
@@ -536,7 +536,7 @@ Loop.fold : a -> (a -> a -> a) -> Loop p (Nest d) a -> Loop p d a
 
 Reference implementation: [`Loop.fold`](reference.u#:~:text=Loop.fold%20%3A).
 
-The elements keep their order but may be grouped in any way ([Orders](README.md#orders)), which is why `f` needn't be commutative, and what lets the runtime combine a block of elements as a tree, so the result depends on the previous block's only once per block, where `foldLeft`'s depends on the previous element's. `Loop.fold z f l` is the last slot of `Loop.scan z f l`, or `z` for an empty segment. A gap contributes nothing, and a parent gap gives a gap.
+The elements keep their order but may be grouped in any way ([Order and associativity](README.md#order-and-associativity)), which is why `f` needn't be commutative, and what lets the runtime combine a block of elements as a tree, so the result depends on the previous block's only once per block, where `foldLeft`'s depends on the previous element's. `Loop.fold z f l` is the last slot of `Loop.scan z f l`, or `z` for an empty segment. A gap contributes nothing, and a parent gap gives a gap.
 
 A sum of an array of floats by `fold` runs at 5.6 billion elements per second, where `reduce`'s runs at 11 billion and `foldLeft`'s at 2.2 billion. Over 10 million elements, the moving average above takes 3.1 ms as a `fold` of affine maps, and 11.4 ms as a `foldLeft` of `s -> 0.99 s + 0.01 x`.
 
@@ -851,7 +851,7 @@ its segments are one. For a loop of 1,000 segments of 1,000 slots, with the JIT 
 | a `scanLeft` of it by `Float.+`, folded | 800 million |
 | a `foldLeft` of it | 730 million |
 
-**Orders.** `reduce`, `scan` and `fold` may combine in [any order their function allows](README.md#orders).
+**Orders.** `reduce`, `scan` and `fold` may combine in [any order their function allows](README.md#order-and-associativity).
 
 ### `unflatten`
 
