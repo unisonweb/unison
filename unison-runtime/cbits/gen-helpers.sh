@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Regenerates the LLVM IR the JIT embeds (src/Unison/Runtime/JIT/Helpers.hs):
-# cbits/jit_helpers.ll from cbits/jit_helpers.c (the IR helpers) and
-# cbits/jit_exit.ll from cbits/jit_exit.c (the write-back routine). Needs
+# cbits/jit_helpers.ll from cbits/jit_helpers.c (the IR helpers),
+# cbits/jit_exit.ll from cbits/jit_exit.c (the write-back routine) and
+# cbits/numeric/jit.ll from cbits/numeric/jit.c (the vectorizing numeric
+# kernels, which the JIT compiles for the host CPU) and cbits/numeric/ops.ll
+# from cbits/numeric/ops.c (the elementwise operations its fused loops
+# call). Needs
 # clang and the headers of the GHC that stack uses (the stripping is
 # gen-helpers.hs, run with `stack runghc`). Run from anywhere.
 #
@@ -26,6 +30,8 @@ sources() {
   case "$1" in
     jit_helpers.c) echo jit_helpers.c jit_internal.h jit_rt.h ;;
     jit_exit.c) echo jit_exit.c jit_rt.h ;;
+    numeric/jit.c) echo numeric/jit.c numeric/common.h numeric/ops.h numeric/vector.inc ;;
+    numeric/ops.c) echo numeric/ops.c numeric/common.h numeric/ops.h ;;
   esac
 }
 hash_of() { cat $(sources "$1") | shasum -a 256 | cut -d' ' -f1; }
@@ -34,7 +40,7 @@ gen() {
   clang -S -emit-llvm -O1 -fno-discard-value-names -I"$inc" -o - "$1" | stack runghc -- gen-helpers.hs "$(hash_of "$1")" "$clang_version"
 }
 status=0
-for src in jit_helpers.c jit_exit.c; do
+for src in jit_helpers.c jit_exit.c numeric/jit.c numeric/ops.c; do
   ll="${src%.c}.ll"
   if [ "${1:-}" = "--check" ]; then
     want=$(hash_of "$src")

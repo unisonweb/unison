@@ -810,15 +810,15 @@ Pretty.append p1 p2 =
 Pretty.join : [Pretty txt] -> Pretty txt
 Pretty.join =
   go acc = cases [] -> acc
-                 h +: t -> go (append acc h) t
+                 h +: t -> go (Pretty.append acc h) t
   go Pretty.empty
 
 Pretty.sepBy : Pretty txt -> [Pretty txt] -> Pretty txt
 Pretty.sepBy sep ps =
   go acc insertSep = cases
     [] -> acc
-    ps | insertSep -> go (append acc sep) false ps
-    h +: t -> go (append acc h) true t
+    ps | insertSep -> go (Pretty.append acc sep) false ps
+    h +: t -> go (Pretty.append acc h) true t
   go Pretty.empty false ps
 
 syntax.docJoin = cases [d] -> d

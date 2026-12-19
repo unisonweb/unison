@@ -45,8 +45,9 @@ jobs:
           fi
 
   verify-helper-ir:
-    # The JIT's embedded IR (unison-runtime/cbits/jit_helpers.ll, jit_exit.ll)
-    # runs natively in every JIT'd process. Its header names the SHA-256 of
+    # The JIT's embedded IR (unison-runtime/cbits/jit_helpers.ll, jit_exit.ll,
+    # numeric/jit.ll, numeric/ops.ll) runs natively in every JIT'd process.
+    # Its header names the SHA-256 of
     # the C it was generated from; this checks that the C has not changed
     # since without a regeneration. The regeneration itself (gen-helpers.sh
     # --check, which needs clang and the GHC headers) runs in test.yaml's
@@ -74,6 +75,8 @@ jobs:
           }
           check jit_helpers.ll jit_helpers.c jit_internal.h jit_rt.h
           check jit_exit.ll jit_exit.c jit_rt.h
+          check numeric/jit.ll numeric/jit.c numeric/common.h numeric/ops.h numeric/vector.inc
+          check numeric/ops.ll numeric/ops.c numeric/common.h numeric/ops.h
           exit $status
 
   verify-tests:

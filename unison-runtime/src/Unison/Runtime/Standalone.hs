@@ -325,7 +325,14 @@ restoreCache debugText jit sandboxed (SCache cs crs bns cacheableCombs opt _ ftm
   preEvalTopLevelConstants unresolvedCacheableCombs unresolvedNonCacheableCombs cc
   pure cc
   where
-    rns = emptyRNs {dnum = refLookup "ty" builtinTypeNumbering}
+    -- builtins may call builtins: the generic loops of the numeric
+    -- array operations are builtins that call themselves
+    rns =
+      emptyRNs
+        { dnum = refLookup "ty" builtinTypeNumbering,
+          cnum = refLookup "tm" builtinTermNumbering,
+          anum = flip Map.lookup builtinArities
+        }
     rf k = builtinTermBackref ! k
     builtinCombs :: EnumMap Word64 Combs
     newRFM :: RecordFieldMappings

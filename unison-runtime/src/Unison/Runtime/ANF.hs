@@ -1059,6 +1059,9 @@ data BLit ref
   | Quote (Value ref)
   | Code (Code ref)
   | BArr PA.ByteArray
+  | -- | a packed numeric array: its header word, then its data
+    -- (Unison.Runtime.PrimitiveArray)
+    PArr PA.ByteArray
   | Arr (PA.Array (Value ref))
   | -- Despite the following being in the Boxed Literal type, they all represent unboxed values
     Pos Word64
@@ -1211,6 +1214,7 @@ instance Referential BLit where
     Text t -> Text t
     Bytes b -> Bytes b
     BArr ba -> BArr ba
+    PArr ba -> PArr ba
     Pos n -> Pos n
     Neg n -> Neg n
     Char c -> Char c
@@ -1241,6 +1245,7 @@ instance Referential BLit where
     Text t -> pure $ Text t
     Bytes b -> pure $ Bytes b
     BArr ba -> pure $ BArr ba
+    PArr ba -> pure $ PArr ba
     Pos n -> pure $ Pos n
     Neg n -> pure $ Neg n
     Char c -> pure $ Char c

@@ -40,7 +40,8 @@ lookupEffectRef str
   where
     decls = [(a, b) | (a, b, _) <- builtinEffectDecls]
 
-unitRef, pairRef, optionalRef, eitherRef :: Reference
+unitRef, pairRef, optionalRef, eitherRef, loopStepRef :: Reference
+loopStepRef = lookupDeclRef "Loop.Step"
 unitRef = lookupDeclRef "Unit"
 pairRef = lookupDeclRef "Tuple"
 optionalRef = lookupDeclRef "Optional"
@@ -120,6 +121,13 @@ noneId, someId, okConstructorId, failConstructorId, docBlobId, docLinkId, docSig
 isPropagatedConstructorId, isTestConstructorId, bufferModeNoBufferingId, bufferModeLineBufferingId, bufferModeBlockBufferingId, bufferModeSizedBlockBufferingId :: ConstructorId
 seqViewEmpty, seqViewElem :: ConstructorId
 noneId = Maybe.fromJust $ constructorId optionalRef "Optional.None"
+
+loopStepEmitId, loopStepSkipId, loopStepLastId, loopStepStopId :: ConstructorId
+loopStepEmitId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Emit"
+loopStepSkipId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Skip"
+loopStepLastId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Last"
+loopStepStopId = Maybe.fromJust $ constructorId loopStepRef "Loop.Step.Stop"
+
 someId = Maybe.fromJust $ constructorId optionalRef "Optional.Some"
 
 mapTip, mapBin :: ConstructorId
@@ -314,6 +322,7 @@ builtinDataDecls = rs1 ++ rs
           (v "Tuple", tuple),
           (v "Optional", opt),
           (v "Either", eith),
+          (v "Loop.Step", loopStep),
           (v "Test.Result", tr),
           (v "IsPropagated", isPropagated),
           (v "IsTest", isTest),
@@ -387,6 +396,17 @@ builtinDataDecls = rs1 ++ rs
               [v "a"]
               (var "a" `arr` Type.app' (var "Optional") (var "a"))
           )
+        ]
+    -- what Loop.transduce's function gives for a slot
+    loopStep =
+      DataDeclaration
+        Structural
+        ()
+        [v "s", v "b"]
+        [ ((), v "Loop.Step.Emit", Type.foralls () [v "s", v "b"] (var "s" `arr` (var "b" `arr` Type.apps' (var "Loop.Step") [var "s", var "b"]))),
+          ((), v "Loop.Step.Skip", Type.foralls () [v "s", v "b"] (var "s" `arr` Type.apps' (var "Loop.Step") [var "s", var "b"])),
+          ((), v "Loop.Step.Last", Type.foralls () [v "s", v "b"] (var "b" `arr` Type.apps' (var "Loop.Step") [var "s", var "b"])),
+          ((), v "Loop.Step.Stop", Type.foralls () [v "s", v "b"] (Type.apps' (var "Loop.Step") [var "s", var "b"]))
         ]
     eith =
       DataDeclaration

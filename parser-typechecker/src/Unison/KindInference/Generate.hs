@@ -407,12 +407,16 @@ builtinConstraintTree =
           flip Type.ref Type.int32Ref,
           flip Type.ref Type.float32Ref,
           flip Type.ref Type.signalRef,
-          flip Type.ref Type.signalSubscriptionRef
+          flip Type.ref Type.signalSubscriptionRef,
+          Type.loopOneType,
+          Type.loopVarType
         ],
       traverse
         (constrain (Type :-> Type))
         [ Type.list,
           Type.iarrayType,
+          Type.iprimarrayType,
+          Type.loopNestType,
           flip Type.ref Type.mvarRef,
           flip Type.ref Type.tvarRef,
           flip Type.ref Type.ticketRef,
@@ -437,7 +441,10 @@ builtinConstraintTree =
         [Type.mbytearrayType, Type.pinnedByteArrayType],
       traverse
         (constrain (Ability :-> Type :-> Type))
-        [Type.effectType, Type.marrayType, Type.refType]
+        [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType, Type.loopSinkType],
+      traverse
+        (constrain (Type :-> Type :-> Type :-> Type))
+        [Type.loopType]
     ]
   where
     mergeTrees :: [Gen v loc [ConstraintTree v loc]] -> Gen v loc (ConstraintTree v loc)

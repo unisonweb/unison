@@ -29,6 +29,7 @@ import Unison.Runtime.ANF (maskTags)
 import Unison.Runtime.Array (byteArrayToList)
 import Unison.Runtime.IOSource (iarrayFromListRef, ibarrayFromBytesRef)
 import Unison.Runtime.MCode (CombIx (..), shapeFields)
+import Unison.Runtime.PrimitiveArray qualified as PA
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),
@@ -36,6 +37,7 @@ import Unison.Runtime.Stack
     UnboxedTypeTag (..),
     Val (..),
     foreignRef,
+    primArrVals,
     pattern BytesC,
     pattern DataC,
     pattern ListC,
@@ -204,6 +206,13 @@ decompileForeign spec backref topTerms = \case
         ()
         (ref () ibarrayFromBytesRef)
         (decompileBytes . By.fromWord8s $ byteArrayToList a)
+  WrapPrimArray a ->
+    -- (elements stored in fewer than 64 bits: the list's array, converted)
+    let stored t = case PA.iwidth a of
+          PA.W64 -> t
+          w -> apps' (ref () (Builtin "PrimitiveArray.withElementBits")) [nat () (fromIntegral (PA.widthBits w)), t]
+     in stored . app () (ref () (Builtin ("PrimitiveArray." <> DT.pack (show (PA.ikind a)) <> ".fromList"))) . list ()
+          <$> traverse (decompile spec backref topTerms) (primArrVals a)
   WrapMap m -> do
     let decompileEntry k v = pair <$> decompile spec backref topTerms k <*> decompile spec backref topTerms v
     kvs <- traverse (uncurry decompileEntry) (Map.toList m)

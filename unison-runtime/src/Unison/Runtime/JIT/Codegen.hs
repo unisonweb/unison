@@ -42,6 +42,7 @@ module Unison.Runtime.JIT.Codegen
     unitForeign,
     emptyArrayForeign,
     workerShape,
+    workerArityOk,
     staticWidth,
     mayYieldWitness,
     Worker (..),
@@ -89,7 +90,7 @@ import Unison.Util.Text qualified as UT
 
 -- | Byte offsets of the fields of the C @Ctx@, from @unison_jit_ctx_layout@.
 data CtxOffsets = CtxOffsets
-  { oUstk, oBstk, oPool, oStackSize, oHplim, oAp, oFp, oSp, oMaxSp, oMinSp, oStressPoll, oStressPollLeft, oStressCallee, oStressCalleeLeft, oFrames, oNFrames, oMaxFrames, oCStackLimit, oCap, oBudgetEnd, oHp, oHpLim, oHenv, oNLocals, oNmBarrier :: !Int
+  { oUstk, oBstk, oPool, oStackSize, oHplim, oAp, oFp, oSp, oMaxSp, oMinSp, oStressPoll, oStressPollLeft, oStressCallee, oStressCalleeLeft, oFrames, oNFrames, oMaxFrames, oCStackLimit, oCap, oBudgetEnd, oHp, oHpLim, oHenv, oNLocals, oNmBarrier, oWArgs :: !Int
   }
 
 -- | From unison_jit_rts_facts: the info pointers and layouts of the two
@@ -337,6 +338,8 @@ modulePrelude =
       "declare ptr @unison_jit_barray_contents(ptr, ptr)",
       "declare ptr @unison_jit_parray_new(ptr, i64, i64, i64, ptr)",
       "declare i64 @unison_jit_parray_copy(ptr, i64, ptr, i64, i64, i64)",
+      "declare i64 @unison_jit_f16_widen(i64)",
+      "declare i64 @unison_jit_f16_narrow(i64)",
       "declare ptr @unison_jit_parray_freeze(ptr, ptr, i64, i64, i64)",
       "declare ptr @unison_jit_ref_new(ptr, i64, ptr)",
       "declare ptr @unison_jit_ref_read_for_cas(ptr, ptr)",
@@ -691,24 +694,11 @@ loadB :: Int -> Gen Text
 loadB k = do
   useSlot k
   slotKind k >>= \case
-    Just c -> do
-      -- the two closures are loaded here, not at entry: most functions
-      -- only need them where they exit
-      -- (and the pool's address with them, so that it needn't be kept
-      -- across calls for this)
-      pool <- fresh "pool"
-      emit (pool <> " = load ptr, ptr %pool.a")
-      ta <- fresh "true.a"
-      emit (ta <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexTrue)
-      t <- fresh "true"
-      emit (t <> " = load ptr, ptr " <> ta)
-      fa <- fresh "false.a"
-      emit (fa <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexFalse)
-      f <- fresh "false"
-      emit (f <> " = load ptr, ptr " <> fa)
-      p <- fresh "bool"
-      emit (p <> " = select i1 " <> c <> ", ptr " <> t <> ", ptr " <> f)
-      pure p
+    -- the two closures are loaded here, not at entry: most functions
+    -- only need them where they exit
+    -- (and the pool's address with them, so that it needn't be kept
+    -- across calls for this)
+    Just c -> boolClosure c
     Nothing -> do
       v <- fresh "b"
       emit (v <> " = load ptr, ptr " <> bSlot k)
@@ -1409,7 +1399,8 @@ tailToFull :: FnEnv -> Text -> Gen ()
 tailToFull fe full = do
   vals <- loadSources (D.fromList [1 .. feArity fe])
   r <- fresh "r"
-  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> full <> "(ptr %ctx, i64 %fp.in" <> argList vals <> ")")
+  args <- passArgs (feEnv fe) vals
+  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> full <> "(ptr %ctx, i64 %fp.in" <> args <> ")")
   emit ("ret " <> workerRet (feWidth fe) <> " " <> r)
 
 -- | The calling convention of workers, and how one tail calls another.
@@ -1424,9 +1415,70 @@ workerCC, workerTail :: Text
   | os == "mingw32" = ("fastcc", "tail call")
   | otherwise = ("tailcc", "musttail call")
 
--- | Arguments as a worker takes them, each after a comma.
-argList :: Deque (Pair Text Text) -> Text
-argList = foldMap (\(Pair u b) -> ", i64 " <> u <> ", ptr " <> b)
+-- | How many of a worker's argument pairs travel in registers, where that
+-- is limited: the rest go through the context ('passArgs'), never on the C
+-- stack. On arm64 a @tailcc@ function pops its own stack arguments, and
+-- LLVM's backend doesn't keep track of the stack pointer around such a call:
+-- it resolves frame offsets as if the stack pointer were already back in
+-- place at the instructions between the call and the adjustment that
+-- follows it, and the register allocator is free to put a reload there
+-- (2026-12-01: @ldr x30, [sp, #240]@ between @bl@ and @sub sp, sp, #16@
+-- read the slot sixteen bytes up, a boxed value where the frame pointer
+-- was, in a function LLVM had inlined a call to a four-pair worker into;
+-- transcripts-manual/jit-loops-crash.md). Inlining turns tail calls into
+-- such calls, so no rule about which calls the generator emits avoids it.
+-- With every argument in a register (x0 to x7: the context, the frame
+-- pointer and three pairs) no function has stack arguments to pop.
+-- x86-64's backend accounts for the pop, and keeps its stack arguments.
+regPairs :: Maybe Int
+regPairs
+  | arch == "x86_64" = Nothing
+  | otherwise = Just 3
+
+-- | The pairs the context has room for (UNISON_JIT_WARGS in jit_rt.h).
+ctxArgPairs :: Int
+ctxArgPairs = 61
+
+-- | Whether a function of this arity can have a worker: its arguments fit
+-- the registers and the context.
+workerArityOk :: Int -> Bool
+workerArityOk a = maybe True (\r -> a <= r + ctxArgPairs) regPairs
+
+-- | The pairs of an argument list that go in registers, and the ones that
+-- go through the context with the byte offset of each one's word there.
+-- @UNISON_JIT_DISABLE=ctxargs@ puts them all in the signature, as on
+-- x86-64, for measuring what the context costs and for showing the bug.
+splitArgs :: Env -> [a] -> ([a], [(Int, a)])
+splitArgs env xs = case if "ctxargs" `elem` envDisabled env then Nothing else regPairs of
+  Nothing -> (xs, [])
+  Just r -> (take r xs, zip [oWArgs (envCtx env), oWArgs (envCtx env) + 16 ..] (drop r xs))
+
+-- | The instructions that put a pair in the context, for a worker called
+-- next; @tmp@ names the two addresses.
+ctxArgStore :: Text -> (Int, Pair Text Text) -> [Text]
+ctxArgStore tmp (off, Pair u b) =
+  [ tmp <> ".u = getelementptr i8, ptr %ctx, i64 " <> tshow off,
+    "store i64 " <> u <> ", ptr " <> tmp <> ".u",
+    tmp <> ".b = getelementptr i8, ptr %ctx, i64 " <> tshow (off + 8),
+    "store ptr " <> b <> ", ptr " <> tmp <> ".b"
+  ]
+
+-- | Arguments as a worker takes them, first to last, each after a comma:
+-- the ones that go in registers. The others are stored in the context
+-- here, so the call has to be the next thing emitted.
+passArgs :: Env -> Deque (Pair Text Text) -> Gen Text
+passArgs env vals = do
+  let (regs, rest) = splitArgs env (D.toList vals)
+  forM_ rest $ \a -> do
+    t <- fresh "wa"
+    mapM_ emit (ctxArgStore t a)
+  pure (foldMap (\(Pair u b) -> ", i64 " <> u <> ", ptr " <> b) regs)
+
+-- | A worker's parameters after the frame pointer, each after a comma:
+-- @%a.u1@, @%a.b1@ and so on, the ones that come in registers. The entry
+-- block loads the others under the same names ('entryBlock').
+workerParams :: Env -> Int -> Text
+workerParams env arity = foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) (fst (splitArgs env [1 .. arity]))
 
 -- | The result slots a function returns: one, or under the wide
 -- convention (Unison.Runtime.Wide) the value slot and its field slots.
@@ -1791,7 +1843,7 @@ genFunctionText fe body = do
               <> " @"
               <> feSym fe
               <> "(ptr %ctx, i64 %fp.in"
-              <> foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) [1 .. arity]
+              <> workerParams env arity
               <> ") {"
         | otherwise = "define " <> (if feInternal fe then "internal " else "") <> "i64 @" <> feSym fe <> "(ptr %ctx, i64 %ap, i64 %fp.in, i64 %sp) {"
   pure . unlinesT $
@@ -1903,6 +1955,7 @@ genWrapper fe body = do
       wd = feWidth fe
       -- the slots stored: the result width, or a product-return worker's
       stored = fromMaybe resultWidth (feStatic fe)
+      (wRegArgs, wCtxArgs) = splitArgs env [1 .. arity]
       field reg f = reg <> " = getelementptr i8, ptr %ctx, i64 " <> tshow (f (envCtx env))
       indent = fmap ("  " <>)
       lines = D.fromList
@@ -1934,6 +1987,7 @@ genWrapper fe body = do
                         ]
               )
               [1 .. arity]
+            <> lines (concatMap (\(off, k) -> ctxArgStore ("%wa" <> tshow k) (off, Pair ("%u" <> tshow k) ("%b" <> tshow k))) wCtxArgs)
             <> lines
               [ "%r = call "
                   <> workerCC
@@ -1942,7 +1996,7 @@ genWrapper fe body = do
                   <> " @"
                   <> workerName name
                   <> "(ptr %ctx, i64 %fp.in"
-                  <> foldMap (\k -> ", i64 %u" <> tshow k <> ", ptr %b" <> tshow k) [1 .. arity]
+                  <> foldMap (\k -> ", i64 %u" <> tshow k <> ", ptr %b" <> tshow k) wRegArgs
                   <> ")",
                 "%st = extractvalue " <> workerRet wd <> " %r, 0",
                 "%r.u = extractvalue " <> workerRet wd <> " %r, 1",
@@ -2032,7 +2086,8 @@ genRegisterEntry fe = do
   let name = feName fe
       arity = feArity fe
       wd = feWidth fe
-      params = "(ptr %ctx, i64 %fp.in" <> foldMap (\k -> ", i64 %a.u" <> tshow k <> ", ptr %a.b" <> tshow k) [1 .. arity] <> ")"
+      -- the pairs that travel in the context stay there for the worker
+      params = "(ptr %ctx, i64 %fp.in" <> workerParams (feEnv fe) arity <> ")"
       header = "define " <> workerCC <> " " <> workerRet resultWidth <> " @" <> registerEntryName name <> params <> " {"
       callee = workerCC <> " " <> workerRet wd <> " @" <> workerName name <> params
       -- a narrow worker's pair goes in every result slot; a field slot
@@ -2164,6 +2219,23 @@ entryBlock env worker checks arity base maxK maxPool maxExitArgs chained witness
       -- never has pending arguments (its wrapper sees to that, and native
       -- callers don't pass any), so @ap@ is the frame pointer.
       <> (if worker then lines ["%sp = add i64 %fp.in, " <> tshow arity, "%ap = add i64 %fp.in, 0"] else D.empty)
+      -- the arguments that came through the context ('passArgs'), before
+      -- anything else can use it
+      <> ( if worker
+             then
+               foldMap
+                 ( \(off, k') ->
+                     let k = tshow (k' :: Int)
+                      in lines
+                           [ "%a.u" <> k <> ".a = getelementptr i8, ptr %ctx, i64 " <> tshow off,
+                             "%a.u" <> k <> " = load i64, ptr %a.u" <> k <> ".a",
+                             "%a.b" <> k <> ".a = getelementptr i8, ptr %ctx, i64 " <> tshow (off + 8),
+                             "%a.b" <> k <> " = load ptr, ptr %a.b" <> k <> ".a"
+                           ]
+                 )
+                 (snd (splitArgs env [1 .. arity]))
+             else D.empty
+         )
       <> each [1 .. maxK] (\k -> lines ["%u" <> tshow k <> " = alloca i64"])
       <> each [1 .. maxK] (\k -> lines ["%b" <> tshow k <> " = alloca ptr"])
       -- the argument block of the write-back calls ('joinCall'), sized for
@@ -2534,6 +2606,7 @@ genNonTailCall fe d base ccell srcs m sect ownFrame continue
       genWorkerCallTo fe d base ("@" <> wName wk) (workerWidth wk) m srcs sect ownFrame continue
   | m == resultWidth,
     Map.notMember ccell (envLocal (feEnv fe)),
+    workerArityOk (D.size srcs),
     enabled fe "xcall" =
       genCellCall fe d base ccell srcs m sect ownFrame continue
   | otherwise =
@@ -2660,7 +2733,8 @@ genWorkerCallTo fe d base callee width m srcs sect ownFrame continue = do
   useK (base + max n m)
   bp <- fpPlus base
   r <- fresh "r"
-  emit (r <> " = call " <> workerCC <> " " <> workerRet width <> " " <> callee <> "(ptr %ctx, i64 " <> bp <> argList (D.reverse vals) <> ")")
+  args <- passArgs env (D.reverse vals)
+  emit (r <> " = call " <> workerCC <> " " <> workerRet width <> " " <> callee <> "(ptr %ctx, i64 " <> bp <> args <> ")")
   -- a narrow callee's one pair fills every result slot
   (st, results) <- fmap (if m == resultWidth then padResults else id) <$> unpackWorkerRet width r
   let (ru, rb) = case results of
@@ -3328,20 +3402,22 @@ genCall fe d cix comb args sect
                     startBlock goL
                   vals <- loadSources srcs
                   r <- fresh "r"
-                  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> wname <> "(ptr %ctx, i64 %fpb" <> argList (D.reverse vals) <> ")")
+                  wargs <- passArgs env (D.reverse vals)
+                  emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet (feWidth fe) <> " @" <> wname <> "(ptr %ctx, i64 %fpb" <> wargs <> ")")
                   emit ("ret " <> workerRet (feWidth fe) <> " " <> r)
             _ -> do
               -- a worker of the module-independent width tail calls another
               -- module's register entry directly, when the cell has one
               vals <- loadSources srcs
-              when (feWorker fe && isNothing (feStatic fe) && feWidth fe == resultWidth && Map.notMember cell (envLocal env) && enabled fe "xcall") $ do
+              when (feWorker fe && isNothing (feStatic fe) && feWidth fe == resultWidth && Map.notMember cell (envLocal env) && enabled fe "xcall" && workerArityOk n) $ do
                 Pair fx noEntry <- loadRegisterEntry env cell
                 regL <- freshLabel "xreg"
                 uniL <- freshLabel "xuniform"
                 emit ("br i1 " <> noEntry <> ", label %" <> uniL <> ", label %" <> regL <> unlikely)
                 startBlock regL
                 r <- fresh "r"
-                emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet resultWidth <> " " <> fx <> "(ptr %ctx, i64 %fpb" <> argList (D.reverse vals) <> ")")
+                wargs <- passArgs env (D.reverse vals)
+                emit (r <> " = " <> workerTail <> " " <> workerCC <> " " <> workerRet resultWidth <> " " <> fx <> "(ptr %ctx, i64 %fpb" <> wargs <> ")")
                 emit ("ret " <> workerRet resultWidth <> " " <> r)
                 startBlock uniL
               Pair fnp isNull <- loadCallee env cell
@@ -5435,6 +5511,12 @@ data ArrayOp
     Cast
   | -- | PinnedByteArray.contents
     Contents
+  | -- | size, read and write of a packed numeric array (Floats, Ints and
+    -- Nats and Bits inline; an index out of range goes to the call-out), of
+    -- a mutable (False) or an immutable (True) one
+    NSize Bool
+  | NRead Bool
+  | NWrite
 
 arrayForeign :: ForeignFunc -> Maybe ArrayOp
 arrayForeign = \case
@@ -5493,6 +5575,11 @@ arrayForeign = \case
   IO_pinnedByteArrayOf -> Just (BNew True True)
   PinnedByteArray_cast -> Just Cast
   PinnedByteArray_contents -> Just Contents
+  MutablePrimitiveArray_size -> Just (NSize False)
+  MutablePrimitiveArray_read -> Just (NRead False)
+  PrimitiveArray_size -> Just (NSize True)
+  PrimitiveArray_read -> Just (NRead True)
+  MutablePrimitiveArray_write -> Just NWrite
   _ -> Nothing
 
 -- | The foreign functions whose result is unit (they need the constant).
@@ -5507,6 +5594,7 @@ unitForeign =
   where
     givesUnit = \case
       BWrite {} -> True
+      NWrite -> True
       PCopy _ -> True
       BCopy _ -> True
       _ -> False
@@ -5700,6 +5788,160 @@ genArrayForeign fe d op srcs instr sect = do
     (BSize kind, ka :<| Empty) -> do
       Pair _ size <- byteArray fe slow ka kind
       result fe d (feTagNat fe) size
+    (NSize imm, ka :<| Empty) -> do
+      Pair _ h <- primArray fe slow imm ka
+      len <- binop "lshr" h "4"
+      result fe d (feTagNat fe) len
+    (NRead imm, ka :<| ki :<| Empty) -> do
+      Pair arr h <- primArray fe slow imm ka
+      i <- loadU ki
+      tag <- primInBounds slow h i
+      kind <- binop "and" tag "3"
+      wordsL <- freshLabel "pwords"
+      bitsL <- freshLabel "pbits"
+      joinL <- freshLabel "pread.done"
+      -- the type tag from the kind: 0 Floats, 1 Ints, 2 Nats
+      isF <- fresh "isf"
+      emit (isF <> " = icmp eq i64 " <> kind <> ", 0")
+      isI <- fresh "isi"
+      emit (isI <> " = icmp eq i64 " <> kind <> ", 1")
+      let done v = do
+            t1 <- fresh "tag"
+            emit (t1 <> " = select i1 " <> isI <> ", ptr " <> feTagInt fe <> ", ptr " <> feTagNat fe)
+            t <- fresh "tag"
+            emit (t <> " = select i1 " <> isF <> ", ptr " <> feTagFloat fe <> ", ptr " <> t1)
+            result fe d t v
+            emit ("br label %" <> joinL)
+      -- by what the header says of the elements: words, bits, or
+      -- elements stored in 32, 16 or 8 bits, widened here
+      narrow <- primNarrowSwitch tag wordsL bitsL slow
+      startBlock wordsL
+      p <- primElem fe arr i
+      v <- fresh "elem"
+      emit (v <> " = load i64, ptr " <> p <> ", align 8")
+      done v
+      forM_ narrow \(Pair bits l) -> do
+        startBlock l
+        let ity = "i" <> tshow bits
+        np <- primNarrowElem fe arr i bits
+        raw <- fresh "nelem"
+        emit (raw <> " = load " <> ity <> ", ptr " <> np <> ", align " <> tshow (bits `div` 8))
+        z <- fresh "zext"
+        emit (z <> " = zext " <> ity <> " " <> raw <> " to i64")
+        sx <- fresh "sext"
+        emit (sx <> " = sext " <> ity <> " " <> raw <> " to i64")
+        n <- fresh "nint"
+        emit (n <> " = select i1 " <> isI <> ", i64 " <> sx <> ", i64 " <> z)
+        v' <- case bits of
+          -- (a Float in 32 bits widens exactly)
+          32 -> do
+            f <- fresh "f32"
+            emit (f <> " = bitcast i32 " <> raw <> " to float")
+            dd <- fresh "f64"
+            emit (dd <> " = fpext float " <> f <> " to double")
+            w <- fresh "fbits"
+            emit (w <> " = bitcast double " <> dd <> " to i64")
+            sel <- fresh "nval"
+            emit (sel <> " = select i1 " <> isF <> ", i64 " <> w <> ", i64 " <> n)
+            pure sel
+          16 -> do
+            -- (a call only for a Float: its widening is a function's)
+            fl <- freshLabel "phalf"
+            il <- freshLabel "pint16"
+            emit ("br i1 " <> isF <> ", label %" <> fl <> ", label %" <> il)
+            startBlock fl
+            w <- fresh "hbits"
+            emit (w <> " = call i64 @unison_jit_f16_widen(i64 " <> z <> ")")
+            done w
+            startBlock il
+            pure n
+          _ -> pure n
+        done v'
+      -- a Bits element: bit i mod 64 of word i / 64, as the boolean closure
+      startBlock bitsL
+      Pair wp sh <- primBit fe arr i
+      w <- fresh "bword"
+      emit (w <> " = load i64, ptr " <> wp <> ", align 8")
+      shifted <- binop "lshr" w sh
+      bit <- binop "and" shifted "1"
+      c <- fresh "bit"
+      emit (c <> " = icmp ne i64 " <> bit <> ", 0")
+      bc <- boolClosure c
+      storeU (d + 1) "-1"
+      storeB (d + 1) bc
+      emit ("br label %" <> joinL)
+      startBlock joinL
+    (NWrite, ka :<| ki :<| kv :<| Empty) | Just ux <- unitIx -> do
+      Pair arr h <- primArray fe slow False ka
+      i <- loadU ki
+      tag <- primInBounds slow h i
+      wordsL <- freshLabel "pwords"
+      bitsL <- freshLabel "pbits"
+      joinL <- freshLabel "pwrite.done"
+      narrow <- primNarrowSwitch tag wordsL bitsL slow
+      startBlock wordsL
+      v <- loadU kv
+      p <- primElem fe arr i
+      emit ("store i64 " <> v <> ", ptr " <> p <> ", align 8")
+      emit ("br label %" <> joinL)
+      -- an element stored in fewer bits: the low bits of an Int or a Nat,
+      -- a Float rounded once to the nearest of the width
+      forM_ narrow \(Pair bits l) -> do
+        startBlock l
+        let ity = "i" <> tshow bits
+        nv <- loadU kv
+        kind <- binop "and" tag "3"
+        isF <- fresh "isf"
+        emit (isF <> " = icmp eq i64 " <> kind <> ", 0")
+        low <- fresh "low"
+        emit (low <> " = trunc i64 " <> nv <> " to " <> ity)
+        n <- case bits of
+          32 -> do
+            dd <- fresh "f64"
+            emit (dd <> " = bitcast i64 " <> nv <> " to double")
+            f <- fresh "f32"
+            emit (f <> " = fptrunc double " <> dd <> " to float")
+            w <- fresh "fbits"
+            emit (w <> " = bitcast float " <> f <> " to i32")
+            sel <- fresh "nval"
+            emit (sel <> " = select i1 " <> isF <> ", i32 " <> w <> ", i32 " <> low)
+            pure sel
+          16 -> do
+            -- (a call only for a Float: its rounding is a function's)
+            fl <- freshLabel "phalf"
+            il <- freshLabel "pint16"
+            emit ("br i1 " <> isF <> ", label %" <> fl <> ", label %" <> il)
+            startBlock fl
+            hw <- fresh "hbits"
+            emit (hw <> " = call i64 @unison_jit_f16_narrow(i64 " <> nv <> ")")
+            h16 <- fresh "h16"
+            emit (h16 <> " = trunc i64 " <> hw <> " to i16")
+            hp <- primNarrowElem fe arr i bits
+            emit ("store i16 " <> h16 <> ", ptr " <> hp <> ", align 2")
+            emit ("br label %" <> joinL)
+            startBlock il
+            pure low
+          _ -> pure low
+        np <- primNarrowElem fe arr i bits
+        emit ("store " <> ity <> " " <> n <> ", ptr " <> np <> ", align " <> tshow (bits `div` 8))
+        emit ("br label %" <> joinL)
+      -- a Bits element: set or clear bit i mod 64 of word i / 64
+      startBlock bitsL
+      c <- loadBoolean fe kv slow
+      Pair wp sh <- primBit fe arr i
+      w <- fresh "bword"
+      emit (w <> " = load i64, ptr " <> wp <> ", align 8")
+      mask <- binop "shl" "1" sh
+      notMask <- binop "xor" mask "-1"
+      cleared <- binop "and" w notMask
+      one <- fresh "bitw"
+      emit (one <> " = zext i1 " <> c <> " to i64")
+      setv <- binop "shl" one sh
+      w' <- binop "or" cleared setv
+      emit ("store i64 " <> w' <> ", ptr " <> wp <> ", align 8")
+      emit ("br label %" <> joinL)
+      startBlock joinL
+      poolConstant fe d ux
     (BRead width be kind, ka :<| ki :<| Empty) -> do
       Pair arr size <- byteArray fe slow ka kind
       i <- loadU ki
@@ -5790,7 +6032,8 @@ genArrayForeign fe d op srcs instr sect = do
       listHelper d slow ("@unison_jit_parray_new(ptr %ctx, i64 " <> n <> ", i64 1, i64 " <> u <> ", ptr " <> b <> ")")
     (BNew False pinned, kn :<| Empty) -> do
       n <- loadU kn
-      listHelper d slow ("@unison_jit_barray_new(ptr %ctx, i64 " <> n <> ", i64 -1, i64 " <> bool pinned <> ")")
+      -- zeroed, as the interpreter's are
+      listHelper d slow ("@unison_jit_barray_new(ptr %ctx, i64 " <> n <> ", i64 0, i64 " <> bool pinned <> ")")
     (BNew True pinned, kf :<| kn :<| Empty) -> do
       f <- loadU kf
       -- the fill is a Word8: the low byte of the Nat
@@ -5834,6 +6077,125 @@ byteArray fe slow ka kind = do
   arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
   size <- loadAt arr "bytes" "i64" (8 * rBytesCount rts)
   pure (Pair arr size)
+
+-- | A packed numeric array (Unison.Runtime.PrimitiveArray): the address of its
+-- first element and its header word without the view bit (the kind in the
+-- low two bits, the width an element is stored in in the next two, the
+-- length above), or @slow@ if the value is not one: a mutable one, or an
+-- immutable one (@imm@), which has the same bytes. A view's elements are
+-- at the address after its header word; anyone else's follow the header.
+primArray :: FnEnv -> Text -> Bool -> Int -> Gen (Pair Text Text)
+primArray fe slow imm ka = do
+  let ls = envLayouts (feEnv fe)
+      rts = envRts (feEnv fe)
+  p <- loadB ka
+  raw <- fresh "raw"
+  emit (raw <> " = ptrtoint ptr " <> p <> " to i64")
+  fo <- taggedObject "foreign" raw (lForeignInfo ls) slow
+  wrapped <- loadAt fo "wrap" "i64" (lHeaderBytes ls)
+  w <- taggedObjectTag "parray" wrapped (if imm then lPrimArrayWrap ls else lMutablePrimArrayWrap ls) slow
+  arr <- loadAt w "arr" "i64" (lHeaderBytes ls)
+  raw <- loadAt arr "phdr" "i64" (8 * rBytesHeader rts)
+  own <- binop "add" arr (tshow (8 * (rBytesHeader rts + 1)))
+  isView <- fresh "pview"
+  emit (isView <> " = icmp slt i64 " <> raw <> ", 0")
+  -- (a view's address, on a branch of its own: an array that isn't a
+  -- view pays no load for it)
+  from <- curLabel
+  viewL <- freshLabel "pview.at"
+  joinL <- freshLabel "pview.done"
+  emit ("br i1 " <> isView <> ", label %" <> viewL <> ", label %" <> joinL <> unlikely)
+  startBlock viewL
+  atP <- fresh "pview.p"
+  emit (atP <> " = inttoptr i64 " <> own <> " to ptr")
+  addr <- fresh "pview.addr"
+  emit (addr <> " = load i64, ptr " <> atP <> ", align 8")
+  emit ("br label %" <> joinL)
+  startBlock joinL
+  base <- fresh "pbase"
+  emit (base <> " = phi i64 [ " <> own <> ", %" <> from <> " ], [ " <> addr <> ", %" <> viewL <> " ]")
+  h <- binop "and" raw "9223372036854775807"
+  pure (Pair base h)
+
+-- | Index @i@ is in range, else @slow@; the header's low four bits: the
+-- kind (3 for Bits) and, above it, the width (0 for 64 bits).
+primInBounds :: Text -> Text -> Text -> Gen Text
+primInBounds slow h i = do
+  len <- binop "lshr" h "4"
+  oob <- fresh "oob"
+  emit (oob <> " = icmp uge i64 " <> i <> ", " <> len)
+  branchIf "pinbounds" oob slow
+  binop "and" h "15"
+
+-- | Branches on an array's kind and width (the header's low four bits):
+-- to @wordsL@ for Floats, Ints and Nats stored in 64 bits, to @bitsL@ for
+-- Bits, to one of the labels given back for elements stored in so many
+-- bits (32, 16 or 8), and to @other@ for a header that says none of
+-- these.
+primNarrowSwitch :: Text -> Text -> Text -> Text -> Gen [Pair Int Text]
+primNarrowSwitch tag wordsL bitsL other = do
+  l32 <- freshLabel "p32"
+  l16 <- freshLabel "p16"
+  l8 <- freshLabel "p8"
+  let to t l = "i64 " <> tshow (t :: Int) <> ", label %" <> l
+      cases =
+        [to 3 bitsL]
+          ++ [to t l32 | t <- [4, 5, 6]]
+          ++ [to t l16 | t <- [8, 9, 10]]
+          ++ [to t l8 | t <- [13, 14]]
+  -- (words first, as one test: nearly every array is of words)
+  isWords <- fresh "iswords"
+  emit (isWords <> " = icmp ult i64 " <> tag <> ", 3")
+  restL <- freshLabel "pstored"
+  emit ("br i1 " <> isWords <> ", label %" <> wordsL <> ", label %" <> restL <> ", !prof !1")
+  startBlock restL
+  emit ("switch i64 " <> tag <> ", label %" <> other <> " [ " <> intercalateT " " (D.fromList cases) <> " ]")
+  pure [Pair 32 l32, Pair 16 l16, Pair 8 l8]
+
+-- | A pointer to element @i@ of a packed array whose elements are stored
+-- in so many bits.
+primNarrowElem :: FnEnv -> Text -> Text -> Int -> Gen Text
+primNarrowElem _ base i bits = do
+  baseP <- fresh "pnarrow.base"
+  emit (baseP <> " = inttoptr i64 " <> base <> " to ptr")
+  ep <- fresh "pnarrow.p"
+  emit (ep <> " = getelementptr i" <> tshow bits <> ", ptr " <> baseP <> ", i64 " <> i)
+  pure ep
+
+-- | For element @i@ of a Bits array: a pointer to the word holding it
+-- (word @i / 64@ of the elements) and its bit's position in that word.
+primBit :: FnEnv -> Text -> Text -> Gen (Pair Text Text)
+primBit fe arr i = do
+  wi <- binop "lshr" i "6"
+  wp <- primElem fe arr wi
+  sh <- binop "and" i "63"
+  pure (Pair wp sh)
+
+-- | The boolean closure for an i1, from the pool.
+boolClosure :: Text -> Gen Text
+boolClosure c = do
+  pool <- fresh "pool"
+  emit (pool <> " = load ptr, ptr %pool.a")
+  ta <- fresh "true.a"
+  emit (ta <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexTrue)
+  t <- fresh "true"
+  emit (t <> " = load ptr, ptr " <> ta)
+  fa <- fresh "false.a"
+  emit (fa <> " = getelementptr ptr, ptr " <> pool <> ", i64 " <> tshow poolIndexFalse)
+  f <- fresh "false"
+  emit (f <> " = load ptr, ptr " <> fa)
+  p <- fresh "bool"
+  emit (p <> " = select i1 " <> c <> ", ptr " <> t <> ", ptr " <> f)
+  pure p
+
+-- | A pointer to element @i@ (a word) of a packed numeric array.
+primElem :: FnEnv -> Text -> Text -> Gen Text
+primElem _ base i = do
+  arrP <- fresh "parr.p"
+  emit (arrP <> " = inttoptr i64 " <> base <> " to ptr")
+  ep <- fresh "pelem.p"
+  emit (ep <> " = getelementptr i64, ptr " <> arrP <> ", i64 " <> i)
+  pure ep
 
 -- | A pointer to byte @i@ of the array, once @width@ bytes from there are
 -- within its @size@ bytes (else @slow@). The check is the one the Haskell

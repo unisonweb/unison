@@ -63,8 +63,8 @@ import Control.Monad.State
     runStateT,
     state,
   )
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Foldable qualified as Foldable
-import Data.Function (on)
 import Data.Functor.Compose
 import Data.List
 import Data.List.NonEmpty (NonEmpty)
@@ -1948,7 +1948,7 @@ getEffect ref = do
 requestType ::
   (Var v) => (Ord loc) => [Pattern loc] -> M v loc (Maybe [Type v loc])
 requestType ps =
-  traverse (traverse getEffect . nubBy ((==) `on` view reference_)) $
+  traverse (traverse getEffect . nubOrdOn (view reference_)) $
     Foldable.foldlM (\acc p -> (++ acc) <$> single p) [] ps
   where
     single (Pattern.As _ p) = single p

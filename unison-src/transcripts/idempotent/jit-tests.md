@@ -4211,9 +4211,11 @@ scoped = do
       p = Scope.pinnedByteArrayOf 1 8
       pm = PinnedByteArray.cast p
       MutableByteArray.write32be pm 0 4278255360
+      -- new byte arrays are zeroed, so the reads add nothing
       zero = Scope.bytearray 4
-      MutableByteArray.write32le zero 0 0
-      (MutableArray.read a 2, MutableArray.read z 3, MutableByteArray.read8 ba 5 + MutableByteArray.read8 ba 0, MutableByteArray.read16be pm 1, MutableByteArray.read32be pm 4, MutableByteArray.size zero)
+      pinnedZero = PinnedByteArray.cast (Scope.pinnedByteArray 4)
+      zeros = MutableByteArray.read32le zero 0 + MutableByteArray.read32le pinnedZero 0
+      (MutableArray.read a 2, MutableArray.read z 3, MutableByteArray.read8 ba 5 + MutableByteArray.read8 ba 0, MutableByteArray.read16be pm 1, MutableByteArray.read32be pm 4, MutableByteArray.size zero + zeros)
 
 tickets : '{IO} (Nat, Boolean, Nat, Boolean, Nat, Boolean, Nat)
 tickets = do
@@ -6111,6 +6113,201 @@ headLoop n c =
     24 | > headLoop 10000 (Cons.range 5 10)
            ⧩
            50000
+```
+
+## Arguments past the registers
+
+On arm64 a worker's first three argument pairs travel in registers and the rest through the
+context, never on the C stack (design.md, "The register entry"): after a call to a function that
+pops its own stack arguments, LLVM's arm64 backend can reload a spilled value from the wrong slot
+(2026-12-01, `transcripts-manual/jit-loops-crash.md`). Here every argument's position shows in
+the result: `wide8` rotates its eight on each step and is called twice, not in tail position,
+with values live across the calls; `ping` (five) and `pong` (seven) tail call each other, so each
+puts its arguments where the other's were; and `many` has 67, more than registers and context
+hold, so it has no worker there.
+
+``` unison
+use Nat + * ==
+
+wide8 : Nat -> Text -> Nat -> Text -> Nat -> Text -> Nat -> Text -> (Nat, Text)
+wide8 a s b t c u d v =
+  if a == 0 then (b + (10 * c) + (100 * d), s Text.++ t Text.++ u Text.++ v)
+  else wide8 (Nat.drop a 1) t c u d v (b + 1) s
+
+wideCalls : Nat -> [(Nat, Text)]
+wideCalls n =
+  go i acc =
+    if i == n then acc
+    else
+      p = wide8 i "a" 1 "b" 2 "c" 3 "d"
+      q = wide8 (i + 1) "w" 4 "x" 5 "y" 6 "z"
+      go (i + 1) (List.snoc (List.snoc acc p) q)
+  go 0 []
+
+ping : Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+ping n a b c d =
+  if n == 0 then a + (10 * b) + (100 * c) + (1000 * d)
+  else pong (Nat.drop n 1) d a b c 7 "x"
+
+pong : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Text -> Nat
+pong n a b c d e t =
+  if n == 0 then e + Text.size t + a + (10 * b) + (100 * c) + (1000 * d)
+  else ping (Nat.drop n 1) b c d a
+
+many : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+many n a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 a65 a66 =
+  if n == 0 then a1 + (1000 * a2) + (1000000 * a34) + (1000000000 * a66)
+  else many (Nat.drop n 1) a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 a65 a66 a1
+
+manyFrom : Nat -> Nat
+manyFrom n = many n 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66
+
+each : (Nat -> a) -> [Nat] -> [a]
+each f = cases
+  [] -> []
+  h +: t -> List.cons (f h) (each f t)
+
+> wideCalls 6
+> each (n -> ping n 1 2 3 4) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+> each manyFrom [0, 1, 2, 33, 65, 66, 67, 1000]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + each      : (Nat ->{g} a) -> [Nat] ->{g} [a]
+  + many      : Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+  + manyFrom  : Nat -> Nat
+  + ping      : Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+  + pong      : Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Nat
+                -> Text
+                -> Nat
+  + wide8     : Nat
+                -> Text
+                -> Nat
+                -> Text
+                -> Nat
+                -> Text
+                -> Nat
+                -> Text
+                -> (Nat, Text)
+  + wideCalls : Nat -> [(Nat, Text)]
+
+  Run `update` to apply these changes to your codebase.
+
+    41 | > wideCalls 6
+           ⧩
+           [ (321, "abcd")
+           , (565, "xyzw")
+           , (232, "bcda")
+           , (656, "yzwx")
+           , (323, "cdab")
+           , (765, "zwxy")
+           , (432, "dabc")
+           , (676, "wxyz")
+           , (343, "abcd")
+           , (767, "xyzw")
+           , (434, "bcda")
+           , (876, "yzwx")
+           ]
+
+    42 | > each (n -> ping n 1 2 3 4) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+           ⧩
+           [ 4321
+           , 3222
+           , 4321
+           , 3222
+           , 4321
+           , 3222
+           , 4321
+           , 3222
+           , 4321
+           , 3222
+           ]
+
+    43 | > each manyFrom [0, 1, 2, 33, 65, 66, 67, 1000]
+           ⧩
+           [ 66034002001
+           , 1035003002
+           , 2036004003
+           , 33001035034
+           , 65033001066
+           , 66034002001
+           , 1035003002
+           , 10044012011
+           ]
 ```
 
 ## A small constructor yielded to a callback

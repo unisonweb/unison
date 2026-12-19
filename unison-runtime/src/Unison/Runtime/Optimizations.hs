@@ -51,6 +51,18 @@ data Optimization
     -- under the interpreter and the tagged ones under the JIT, so @on@
     -- here is all and @off@ none
     Replacements
+  | -- | @kernels@: the numeric array operations run a vector kernel in
+    -- place of their generic loop when they recognize the function
+    -- (unison-runtime/src/Unison/Runtime/PrimitiveArray/README.md); on by default. Off, every operation runs
+    -- its generic loop, which is what the differential tests compare with
+    Kernels
+  | -- | @loop_functions@: a function given to a loop (@Loop.map@ and the
+    -- rest) is partially evaluated, once for its code, before the loops'
+    -- planner reads it (Unison.Runtime.Machine.loopFunction), so that the
+    -- functions it calls are unfolded into it; on by default. Off, the
+    -- planner reads the function's own code, and a function that calls
+    -- another runs on the loops' generic path
+    LoopFunctions
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 optimizationName :: Optimization -> String
@@ -60,6 +72,8 @@ optimizationName = \case
   KnownConstructor -> "known_constructor"
   Wide -> "wide"
   Replacements -> "replacements"
+  Kernels -> "kernels"
+  LoopFunctions -> "loop_functions"
 
 -- | What @UNISON_OPTIMIZATIONS@ says about one optimization: 'Nothing'
 -- when it is not mentioned, so the default applies.

@@ -52,6 +52,14 @@ extra-source-files:
   - cbits/jit_helpers.ll
   - cbits/jit_exit.ll
   - unisonrt/bundle-section
+  - cbits/numeric/vector.inc
+  - cbits/numeric/common.h
+  - cbits/numeric/array.h
+  - cbits/numeric/jit.c
+  - cbits/numeric/jit.ll
+  - cbits/numeric/ops.h
+  - cbits/numeric/ops.c
+  - cbits/numeric/ops.ll
 
 # The runtime is two libraries. The internal library `core` (src) is what
 # running compiled code needs: the machine, the builtins, the JIT, and the
@@ -86,6 +94,17 @@ internal-libraries:
       - cbits/jit_rt.c
       # where a bundle finds its program (Unison.Runtime.Bundle)
       - cbits/bundle.c
+      # memory-mapped files (Unison.Runtime.Borrowed)
+      - cbits/mmap.c
+      # the vector kernels of the numeric array operations; the file turns float contraction
+      # off itself and refuses fast math, and includes the kernels that
+      # vectorize (cbits/numeric/vector.inc) once per instruction set
+      - cbits/numeric/kernels.c
+      # the runner of compiled lambdas' plans (Unison.Runtime.PrimitiveArray.Lambda)
+      - cbits/numeric/plan.c
+      # MutablePrimitiveArray.Floats.matrixMultiply: a BLAS library loaded
+      # at run time if there is one (nothing is linked), else a loop
+      - cbits/numeric/matmul.c
 
     dependencies:
     - asn1-encoding

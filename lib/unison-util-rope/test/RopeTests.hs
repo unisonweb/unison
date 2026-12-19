@@ -3,6 +3,7 @@ module RopeTests (test) where
 
 import Control.Monad
 import Data.Bits (shiftR, xor)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Functor.Identity (Identity (..))
 import Data.IORef
 import Data.List qualified as L
@@ -86,7 +87,7 @@ sizes = [0 .. 70] ++ [100, 127, 128, 129, 255, 256, 257, 500, 1000, 3000, 10000,
 spots :: Int -> [Int]
 spots n
   | n <= 300 = [-1 .. n + 1]
-  | otherwise = L.nub ([-1 .. 40] ++ [n - 40 .. n + 1] ++ [(i * 7919 + 13) `mod` n | i <- [1 .. 150]])
+  | otherwise = nubOrd ([-1 .. 40] ++ [n - 40 .. n + 1] ++ [(i * 7919 + 13) `mod` n | i <- [1 .. 150]])
 
 forShapes :: [Int] -> (Int -> String -> Rope C -> Test ()) -> Test ()
 forShapes ns f =

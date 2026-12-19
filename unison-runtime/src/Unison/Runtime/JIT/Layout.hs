@@ -50,6 +50,7 @@ import Unison.Runtime.Builtin.Decls qualified as Ty (failureRef, optionalRef, pa
 import Unison.Runtime.JIT.Native.Probes (arrayInit, bytesCheck, bytesInit, bytesTest, closureInit, cmpInit, cmpTest, envInit, listCheck, listInit, listTest, murmurInit, murmurTest, nameTest, probeClosure, recordInit, textCheck, textInit, textTest)
 import Unison.Runtime.JIT.Strict (Pair (..))
 import Unison.Runtime.MCode (CombIx (..), FieldRef (..), GCombInfo (..), GSection (..), RecordShape (..), mkRecordShape, noNativeCell)
+import Unison.Runtime.PrimitiveArray (MPrimArr (..), PrimArr (..))
 import Unison.Runtime.Referenced (Referenced (Plain))
 import Unison.Runtime.Stack
 import Unison.Runtime.TypeTags qualified as TT
@@ -115,7 +116,13 @@ data Layouts = Layouts
     lHeaderBytes :: !Int,
     -- | the info pointer of the type-tag closures (@GUnboxedTypeTag@),
     -- which the witnesses of unboxed constructors share
-    lTypeTagInfo :: !Int
+    lTypeTagInfo :: !Int,
+    -- | @WrapMutablePrimArray arr@ (a packed numeric array: one pointer,
+    -- the MutableByteArray#), as (info pointer, pointer tag)
+    lMutablePrimArrayWrap :: !(Pair Int Int),
+    -- | @WrapPrimArray arr@ (an immutable packed numeric array: one pointer,
+    -- the ByteArray#), as (info pointer, pointer tag)
+    lPrimArrayWrap :: !(Pair Int Int)
   }
 
 any' :: a -> Any
@@ -207,6 +214,9 @@ probeLayouts = do
   mba <- newByteArray 8
   mbw <- probeWrap True (any' $! WrapMutableByteArray mba)
   bw <- probeWrap True (any' $! WrapByteArray (byteArrayFromList [1 :: Word8, 2]))
+  pma <- newByteArray 16
+  mpw <- probeWrap True (any' $! WrapMutablePrimArray (MPrimArr pma))
+  ipw <- probeWrap True (any' $! WrapPrimArray (PrimArr (byteArrayFromList [1 :: Word8, 2])))
   -- a ticket is the value itself (a newtype): its wrapper's field must be the Val
   let !tv = Val 9 nat
   tref <- newIORef tv
@@ -223,16 +233,16 @@ probeLayouts = do
   rc <- probeKind 7 4 5 (any' $! RecordG (recordShapeOf 7 [("a", 3), ("bc", 5)]) (recordVals (segFromList [NatVal 9, NatVal 10])))
   -- (the order of GClosure: ListC 1, TextC 2, Enum 3, Data1 4, Data2 5, Data5 6)
   let dataOk k l = lPtrTag l == (if k <= 2 then k + 3 else if k == 5 then 6 else 7) && lPtrs l == k && lNptrs l == k + 1
-  pure $ case (sequence ds, dg, pap, fi, wi, ai, v, aw, mbw, bw, tw, pw, rc, tx, li, (by, tti)) of
-    (Right lds, Right ldg, Right lp, Right fii, Right wii, Right aii, Right lv, Right awi, Right mbwi, Right bwi, Right ltw, Right pwi, Right lr, Right txi, Right lii, (Right byi, Right ttii))
+  pure $ case (sequence ds, dg, pap, fi, wi, ai, v, aw, mbw, bw, tw, pw, rc, tx, li, (by, tti, mpw, ipw)) of
+    (Right lds, Right ldg, Right lp, Right fii, Right wii, Right aii, Right lv, Right awi, Right mbwi, Right bwi, Right ltw, Right pwi, Right lr, Right txi, Right lii, (Right byi, Right ttii, Right mpwi, Right ipwi))
       | and (zipWith dataOk [0 ..] lds),
         lPtrTag ldg == 7 && lPtrs ldg == 2 && lNptrs ldg == 1,
         lPtrTag lp == 7 && lPtrs lp == 4 && lNptrs lp == 5,
         lPtrTag lv == 1 && lPtrs lv == 1 && lNptrs lv == 1,
         lPtrs ltw == 1 && lNptrs ltw == 0 ->
-          Right (Layouts (V.fromList lds) txi lii byi ldg lp fii wii aii awi mbwi bwi (Pair (lInfo ltw) (lPtrTag ltw)) pwi lv lr 8 ttii)
+          Right (Layouts (V.fromList lds) txi lii byi ldg lp fii wii aii awi mbwi bwi (Pair (lInfo ltw) (lPtrTag ltw)) pwi lv lr 8 ttii mpwi ipwi)
       | otherwise -> Left ("closure layouts are not what the code generator expects: " ++ unwords (map summary (lds ++ [ldg, lp, lv, ltw])))
-    _ -> Left ("closure layouts could not be probed: " ++ show ([either id (const "ok") x | x <- ds ++ [dg, pap, v, tw, rc]] ++ [either id (const "ok") x | x <- [fi, wi, ai, tti]] ++ [either id (const "ok") x | x <- [aw, mbw, bw, pw, tx, li, by]]))
+    _ -> Left ("closure layouts could not be probed: " ++ show ([either id (const "ok") x | x <- ds ++ [dg, pap, v, tw, rc]] ++ [either id (const "ok") x | x <- [fi, wi, ai, tti]] ++ [either id (const "ok") x | x <- [aw, mbw, bw, pw, tx, li, by, mpw, ipw]]))
 
 -- | The layout of a constructor with the given pointer tag and field counts.
 probeKind :: Int -> Int -> Int -> Any -> IO (Either String Layout)

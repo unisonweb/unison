@@ -9,6 +9,7 @@ import Data.IORef qualified as IORef
 import Data.Map.Strict qualified as M
 import Data.Set qualified as S
 import Data.Word
+import GHC.Float.RealFracMethods (double2Int)
 import Unison.Prelude hiding (Text)
 import Unison.Reference (Reference)
 import Unison.Referent (Referent, toShortHash, pattern Ref)
@@ -245,17 +246,37 @@ sgni stk m = pokeI stk (signum m)
 absf :: Stack -> Double -> IO ()
 absf stk d = pokeD stk (abs d)
 
+-- Float to Int (the PrimitiveArray README): truncate saturates,
+-- with NaN giving 0, on every target, as the JIT's fptosi.sat and the
+-- numeric kernels; round is rint (half to even) then that; ceiling and
+-- floor are the truncation, then plus or minus one, wrapping, when the
+-- remainder x - n has that sign.
 ceil :: Stack -> Double -> IO ()
-ceil stk d = pokeI stk (ceiling d)
+ceil stk d = pokeI stk (ceilingSat d)
 
 flor :: Stack -> Double -> IO ()
-flor stk d = pokeI stk (floor d)
+flor stk d = pokeI stk (floorSat d)
 
 trnf :: Stack -> Double -> IO ()
-trnf stk d = pokeI stk (truncate d)
+trnf stk d = pokeI stk (truncateSat d)
 
 rndf :: Stack -> Double -> IO ()
-rndf stk d = pokeI stk (round d)
+rndf stk d = pokeI stk (truncateSat (c_rint d))
+
+foreign import ccall unsafe "rint" c_rint :: Double -> Double
+
+truncateSat :: Double -> Int
+truncateSat d
+  | isNaN d = 0
+  | d >= 9.223372036854775808e18 = maxBound
+  | d < -9.223372036854775808e18 = minBound
+  | otherwise = double2Int d
+
+ceilingSat :: Double -> Int
+ceilingSat d = let n = truncateSat d in if d - fromIntegral n > 0 then n + 1 else n
+
+floorSat :: Double -> Int
+floorSat d = let n = truncateSat d in if d - fromIntegral n < 0 then n - 1 else n
 
 expf :: Stack -> Double -> IO ()
 expf stk d = pokeD stk (exp d)

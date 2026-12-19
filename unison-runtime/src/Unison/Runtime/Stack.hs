@@ -42,6 +42,7 @@ module Unison.Runtime.Stack
     foreignRef,
     foreignName,
     BuiltinForeign (..),
+    primArrVals,
     AffineRef (..),
     AEnv,
     DEnv,
@@ -252,11 +253,15 @@ import Unison.Reference (Reference)
 import Unison.Referent (Referent)
 import Unison.Runtime.ANF (Code, PackedTag, Value, maskTags)
 import Unison.Runtime.Array as PA
+import Unison.Runtime.Borrowed (Borrowed (..))
 import Unison.Runtime.Builtin.Decls as Ty
 import Unison.Runtime.FFI.DLL
 import Unison.Runtime.Foreign.Dynamic
 import Unison.Runtime.JIT.Config qualified as JIT
+import Unison.Runtime.Loop.Graph qualified as Loop
 import Unison.Runtime.MCode
+import Unison.Runtime.PrimitiveArray (MPrimArr, PrimArr (..))
+import Unison.Runtime.PrimitiveArray qualified as PA
 import Unison.Runtime.Referenced (Referenced, dereference)
 import Unison.Runtime.Signal qualified as Signal
 import Unison.Runtime.TypeNumbers qualified as TN
@@ -2278,6 +2283,15 @@ data Foreign
   | WrapX509SignedCertificate !X509.SignedCertificate
   | WrapSignal !Signal.Signal
   | WrapSignalSubscription !Signal.Subscription
+  | WrapPrimArray !PrimArr
+  | WrapMutablePrimArray !MPrimArr
+  | -- | a loop's graph (unison-runtime/src/Unison/Runtime/Loop/README.md)
+    WrapLoop !(Loop.Node Val)
+  | -- | a run of a loop on the generic path, in progress
+    WrapLoopRun !(IORef (Loop.Phase Val))
+  | -- | a @PinnedByteArray@ of bytes outside the heap (a mapped file, memory
+    -- from C); one on the heap is a 'WrapMutableByteArray'
+    WrapBorrowed !Borrowed
 
 -- Convenience class for (un)wrapping Haskell values automatically
 
@@ -2308,6 +2322,7 @@ foreignRef WrapInteger {} = Ty.integerRef
 foreignRef WrapListenSocket {} = Ty.udpListenSocketRef
 foreignRef WrapMap {} = Ty.hmapRef
 foreignRef WrapMutableByteArray {} = Ty.mbytearrayRef
+foreignRef WrapBorrowed {} = Ty.pinnedByteArrayRef
 foreignRef WrapMutableArray {} = Ty.marrayRef
 foreignRef WrapMVar {} = Ty.mvarRef
 foreignRef WrapNatural {} = Ty.naturalRef
@@ -2329,6 +2344,10 @@ foreignRef WrapUDPSocket {} = Ty.udpSocketRef
 foreignRef WrapValue {} = Ty.valueRef
 foreignRef WrapX509PrivKey {} = Ty.tlsPrivateKeyRef
 foreignRef WrapX509SignedCertificate {} = Ty.tlsSignedCertRef
+foreignRef WrapPrimArray {} = Ty.iprimarrayRef
+foreignRef WrapMutablePrimArray {} = Ty.mprimarrayRef
+foreignRef WrapLoop {} = Ty.loopRef
+foreignRef WrapLoopRun {} = Ty.loopRef
 
 foreignName :: Foreign -> String
 foreignName WrapArray {} = "Array"
@@ -2350,6 +2369,7 @@ foreignName WrapInteger {} = "Integer"
 foreignName WrapListenSocket {} = "ListenSocket"
 foreignName WrapMap {} = "Map"
 foreignName WrapMutableByteArray {} = "MutableByteArray"
+foreignName WrapBorrowed {} = "PinnedByteArray"
 foreignName WrapMutableArray {} = "MutableArray"
 foreignName WrapMVar {} = "MVar"
 foreignName WrapNatural {} = "Natural"
@@ -2371,6 +2391,10 @@ foreignName WrapUDPSocket {} = "UDPSocket"
 foreignName WrapValue {} = "Value"
 foreignName WrapX509PrivKey {} = "X509.PrivKey"
 foreignName WrapX509SignedCertificate {} = "X509.SignedCertificate"
+foreignName WrapPrimArray {} = "PrimitiveArray"
+foreignName WrapMutablePrimArray {} = "MutablePrimitiveArray"
+foreignName WrapLoop {} = "Loop"
+foreignName WrapLoopRun {} = "Loop.internal.Run"
 
 -- Gets a number corresponding to the foreign constructor. Should just
 -- be used for testing whether two values have the same or distinct
@@ -2401,7 +2425,13 @@ instance Eq Foreign where
   WrapMap l == WrapMap r = mapEq l r
   WrapMutableArray l == WrapMutableArray r = l == r
   WrapMutableByteArray l == WrapMutableByteArray r = l == r
+  WrapBorrowed l == WrapBorrowed r = bKeep l == bKeep r && bAddr l == bAddr r && bSize l == bSize r
   WrapByteArray l == WrapByteArray r = l == r
+  -- (the same elements stored in different widths are different arrays)
+  WrapPrimArray l == WrapPrimArray r = PA.iwidth l == PA.iwidth r && primArrVals l == primArrVals r
+  WrapMutablePrimArray l == WrapMutablePrimArray r = PA.sameMPrimArr l r
+  WrapLoop l == WrapLoop r = Loop.nodeId l == Loop.nodeId r
+  WrapLoopRun l == WrapLoopRun r = l == r
   WrapCPattern l == WrapCPattern r = l == r
   WrapCharPattern l == WrapCharPattern r = l == r
   WrapCode l == WrapCode r = dereference l == dereference r
@@ -2455,6 +2485,8 @@ compareForeign _tyEq (WrapFFISpec l) (WrapFFISpec r) = compare l r
 compareForeign tyEq (WrapMap l) (WrapMap r) = mapCmp tyEq l r
 compareForeign tyEq (WrapArray l) (WrapArray r) =
   liftCompare (compareVal tyEq) l r
+compareForeign tyEq (WrapPrimArray l) (WrapPrimArray r) =
+  liftCompare (compareVal tyEq) (primArrVals l) (primArrVals r) <> compare (PA.iwidth r) (PA.iwidth l)
 compareForeign _tyEq l r
   | foreignId l == foreignId r =
       error $
@@ -2654,6 +2686,51 @@ instance BuiltinForeign (MutableByteArray RealWorld) where
     Foreign (WrapMutableByteArray v) -> Just v
     _ -> Nothing
   {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign PrimArr where
+  builtinName = Tagged "PrimitiveArray"
+  wrapBuiltin = Foreign . WrapPrimArray
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapPrimArray v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign MPrimArr where
+  builtinName = Tagged "MutablePrimitiveArray"
+  wrapBuiltin = Foreign . WrapMutablePrimArray
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapMutablePrimArray v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign (Loop.Node Val) where
+  builtinName = Tagged "Loop"
+  wrapBuiltin = Foreign . WrapLoop
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapLoop v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+instance BuiltinForeign (IORef (Loop.Phase Val)) where
+  builtinName = Tagged "Loop.internal.Run"
+  wrapBuiltin = Foreign . WrapLoopRun
+  maybeUnwrapBuiltin = \case
+    Foreign (WrapLoopRun v) -> Just v
+    _ -> Nothing
+  {-# INLINE maybeUnwrapBuiltin #-}
+
+-- | The elements of a packed array as values, for equality, ordering and
+-- printing: the same as reading each one.
+primArrVals :: PrimArr -> [Val]
+primArrVals a = case PA.ikind a of
+  PA.Floats -> [Val (word i) floatTypeTag | i <- [0 .. n - 1]]
+  PA.Ints -> [IntVal (word i) | i <- [0 .. n - 1]]
+  PA.Nats -> [NatVal (fromIntegral (word i)) | i <- [0 .. n - 1]]
+  PA.Bits -> [BoolVal (PA.igetElem a i /= 0) | i <- [0 .. n - 1]]
+  where
+    n = PA.isize a
+    word :: Int -> Int
+    word i = fromIntegral (PA.igetElem a i)
 
 instance BuiltinForeign ByteArray where
   builtinName = Tagged "ByteArray"

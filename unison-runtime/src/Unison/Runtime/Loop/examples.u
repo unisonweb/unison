@@ -1,0 +1,53 @@
+-- Larger examples of loops (README.md, "Larger examples"). Each is written with the
+-- operations of API.md and runs as one loop, or as a loop nest. The README's transcript
+-- loads this file, after its prelude (README/prelude.md).
+
+use Universal < > <= >= ==
+
+-- The mean of each segment: two reductions of one pass.
+mean : Loop p (Nest d) Float -> Loop p d Float
+mean l = Loop.zipWith (Float./) (Loop.reduce -0.0 (Float.+) l) (Loop.reduce -0.0 (Float.+) (Loop.map (_ -> 1.0) l))
+
+-- The mean of each window of w consecutive elements: a segment of w taps under each start.
+slidingMean : Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
+slidingMean w x =
+  i = Loop.range 0 (PrimitiveArray.size x + 1 Nat.- w)
+  j = Loop.expand (Loop.map (_ -> w) i)
+  mean (Loop.read x (Loop.zipWith (+) (Loop.broadcast i j) j))
+
+-- A sparse matrix times a vector, the matrix in compressed sparse row form: row r's
+-- nonzeros are vals[rowPtr[r]] to vals[rowPtr[r + 1] - 1], in columns cols[...].
+csrTimes : PrimitiveArray Nat -> PrimitiveArray Float -> PrimitiveArray Nat -> PrimitiveArray Float -> Loop p (Nest One) Float
+csrTimes rowPtr vals cols x =
+  r = Loop.range 0 (PrimitiveArray.size rowPtr Nat.- 1)
+  starts = Loop.read rowPtr r
+  lengths = Loop.zipWith (Nat.-) (Loop.read rowPtr (Loop.map Nat.increment r)) starts
+  js = Loop.expand lengths
+  k = Loop.zipWith (+) (Loop.broadcast starts js) js
+  Loop.reduce -0.0 (Float.+) (Loop.zipWith (Float.*) (Loop.read vals k) (Loop.read x (Loop.read cols k)))
+
+-- The index of the first smallest value of each segment, or None if it has none.
+minIndex : Loop p (Nest d) Nat -> Loop p d (Optional Nat)
+minIndex l =
+  pick = cases
+    None, b -> b
+    a, None -> a
+    Some (x, i), Some (y, j) -> if (y < x) || ((y == x) && (j < i)) then Some (y, j) else Some (x, i)
+  Loop.map (Optional.map (cases (_, i) -> i)) (Loop.reduce None pick (Loop.zipWith (x i -> Some (x, i)) l (Loop.index l)))
+
+Optional.map : (a -> b) -> Optional a -> Optional b
+Optional.map f = cases
+  Some a -> Some (f a)
+  None -> None
+
+-- Each watch below is followed by its value.
+> noFail do Loop.run (mean (Loop.fromArray (PrimitiveArray.Floats.fromList [1.0, 2.0, 6.0])))
+-- ⧩ 3.0
+> Loop.toList (slidingMean 3 (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+-- ⧩ [2.0, 3.0, 4.0, 5.0]
+
+-- [5 0 0 2; 0 0 0 0; 0 3 0 0] times [1, 2, 3, 4]
+> Loop.toList (csrTimes (PrimitiveArray.Nats.fromList [0, 2, 2, 3]) (PrimitiveArray.Floats.fromList [5.0, 2.0, 3.0]) (PrimitiveArray.Nats.fromList [0, 3, 1]) (PrimitiveArray.Floats.fromList [1.0, 2.0, 3.0, 4.0]))
+-- ⧩ [13.0, -0.0, 6.0]
+> noFail do Loop.run (minIndex (Loop.fromArray (PrimitiveArray.Nats.fromList [5, 2, 7, 2])))
+-- ⧩ Some 1

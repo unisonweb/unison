@@ -16,6 +16,7 @@ module Unison.Runtime.Machine
     apply0,
     boxSlot,
     baseCCache,
+    loopFunction,
     initialNativeCells,
     cacheAdd,
     cacheAdd0,
@@ -122,7 +123,9 @@ import Unison.Runtime.ANF.Serialize (serializeCode, deserializeCode)
 #endif
 import Data.Text qualified as Text
 import Data.Vector qualified as V
+import Foreign.ForeignPtr (withForeignPtr)
 import Unison.Runtime.Array as PA
+import Unison.Runtime.Borrowed (Borrowed (..))
 import Unison.Runtime.Builtin hiding (unitValue)
 import Unison.Runtime.Exception (RuntimeExn (BU, PE), die, exn)
 import Unison.Runtime.Foreign.Callback qualified as Callback
@@ -136,11 +139,16 @@ import Unison.Runtime.Foreign.Function
     pseudoConstructors,
     writeBack,
   )
+import Unison.Runtime.JIT qualified as RJIT (JIT)
 import Unison.Runtime.MCode
 import Unison.Runtime.MCode.Explode (Batch (..), explosions, returns)
 import Unison.Runtime.MCode.Live qualified as Live
 import Unison.Runtime.Machine.Primops
-import Unison.Runtime.Machine.Types
+import Unison.Runtime.Machine.Types hiding (baseCCache)
+import Unison.Runtime.Machine.Types qualified as Types
+import Unison.Runtime.Optimizations (Optimization (LoopFunctions), optimizationSetting)
+import Unison.Runtime.PrimitiveArray qualified as NumArr
+import Unison.Runtime.PrimitiveArray.Lambda qualified as Lambda
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
 import Unison.Runtime.Stack
@@ -773,10 +781,15 @@ copyArgs !stk tys p0 h0 next = go 2 tys p0 h0
       peekOffN stk i >>= Store.poke (castPtr p) . tu8 >> nx
     store DLL.F32 i p nx =
       peekOffD stk i >>= Store.poke (castPtr p) . tf32 >> nx
-    store DLL.MBArr i p nx = do
-      mb <- peekOffBi stk i
-      withMutableByteArrayContents mb \ptr ->
-        Store.poke (castPtr p) ptr >> nx
+    store DLL.MBArr i p nx =
+      -- (a PinnedByteArray: on the heap, or outside it, Unison.Runtime.Borrowed)
+      bpeekOff stk i >>= \case
+        Foreign (WrapBorrowed b) ->
+          withForeignPtr (bKeep b) \_ -> Store.poke (castPtr p) (bAddr b) >> nx
+        _ -> do
+          mb <- peekOffBi stk i
+          withMutableByteArrayContents mb \ptr ->
+            Store.poke (castPtr p) ptr >> nx
     store DLL.Ptr i p nx = do
       peekOffBi @(Ptr ()) stk i >>= Store.poke (castPtr p) >> nx
     store DLL.Fun i p nx = do
@@ -2443,24 +2456,119 @@ canonicalizeReferenced x = mediate $ recanonicalizeRefs x
 -- specialized closure as @specialize f x@ (the decompiler, @runtime.ir@).
 -- Neither table leaves the process.
 specializeClosure :: CCache p -> Val -> IO Val
-specializeClosure cc val = case val of
+specializeClosure cc val =
+  specializedCode cc Nothing val >>= \case
+    Nothing -> pure val
+    Just (generated, extras, new) -> do
+      result <- mkClosure cc generated 0 (capturedBy val ++ extras)
+      -- whoever specializes expects the result to be hot: ask the
+      -- JIT for it now rather than after the call threshold (only
+      -- in the on mode: eager compiles it as it is loaded, and off
+      -- never)
+      case result of
+        Just (BoxedVal (PAp scix (LamI _ _ _ cell) _))
+          | new,
+            JIT.On <- JIT.mode (jitConfig (jit cc)) ->
+              jitRequestGroup (jit cc) (sandboxed cc) (combs cc) (combRefs cc) scix cell
+        _ -> pure ()
+      pure (fromMaybe val result)
+  where
+    capturedBy = \case
+      BoxedVal (PAp _ _ args) -> segToList args
+      _ -> []
+
+-- | A new cache of code with the builtins' ('Types.baseCCache'), whose
+-- partial evaluator is the one that puts the functions given to loops in
+-- the planner's form ('loopFunction') from here on.
+baseCCache :: RJIT.JIT -> Bool -> IO (CCache ())
+baseCCache jit sandboxed = do
+  cc <- Types.baseCCache jit sandboxed
+  -- (a process may have several caches, the sandboxed runtime's beside
+  -- the other: a function is put in form by the one that has its code)
+  atomicModifyIORef' Lambda.normalizer \others -> (\f -> loopFunction cc f >>= maybe (others f) pure, ())
+  pure cc
+
+-- | A function given to a loop (@Loop.map@ and the rest), in the form the
+-- loops' planner reads (Unison.Runtime.PrimitiveArray.Lambda): a closure of the
+-- numbers the function captured, wherever they were (in a function it
+-- captured, in a tuple or a record: the leaves, 'Lambda.capLeaves'), over
+-- code the partial evaluator made for the rest, which is the function's
+-- code and the codes and constructors of what it captured. In that code
+-- the calls of known functions are unfolded, matches on known values are
+-- gone and the program's constants are their values. One code so serves
+-- every closure of the function that differs only in its numbers.
+--
+-- The closure is returned as it is when the partial evaluator gives up
+-- (within much less work than @specialize@ allows, and code of a size
+-- that doesn't depend on the function's own, which may be a few calls
+-- that unfold to all a loop's program takes) or the code made needs a constant that isn't in the code.
+-- The planner then refuses it unless everything it captured is a number.
+--
+-- 'specialized' remembers the code by a hash of the function's code and
+-- the shapes of what it captured, so the work is done once for those.
+--
+-- Nothing when this cache hasn't the closure's code; Just Nothing for the
+-- closure as it is.
+loopFunction :: CCache p -> Val -> IO (Maybe (Maybe Val))
+loopFunction cc val = case val of
+  _ | optimizationSetting LoopFunctions == Just False -> pure (Just Nothing)
+  BoxedVal (PAp (CIx r _ _) _ args) -> do
+    known <- M.member r <$> readTVarIO (refTm cc)
+    if not known
+      then pure Nothing
+      else do
+        types <- TN.typeNumberMap
+        let byNumber = M.fromList [(n, t) | (t, n) <- M.toList types]
+            caps = map Lambda.capOf (segToList args)
+            shape = \case
+              Lambda.CapFn (CIx r' _ i') cs -> SP.FnArg r' i' <$> traverse shape cs
+              Lambda.CapData t cs
+                | (TT.RTag n, ct) <- TT.unpackTags t -> do
+                    ty <- M.lookup n byNumber
+                    SP.DataArg ty ct <$> traverse shape cs
+              _ -> Just SP.AnyArg
+        case traverse shape caps of
+          Nothing -> pure (Just Nothing)
+          Just shapes ->
+            specializedCode cc (Just shapes) val >>= \case
+              -- (no constants beyond the code's)
+              Just (generated, [], _) -> Just <$> mkClosure cc generated 0 (Lambda.capLeaves caps)
+              _ -> pure (Just Nothing)
+  _ -> pure Nothing
+
+-- | The code the partial evaluator makes of a closure, loaded: its
+-- reference, the constants it takes after the closure's own arguments,
+-- and whether it was loaded now. On everything the closure captured
+-- ('specializeClosure'), or on the shapes given for what it captured (a
+-- loop's function, 'loopFunction': then within less work, and for a
+-- closure that may have captured nothing). Nothing when there is no code
+-- for the closure or the partial evaluator gives up.
+specializedCode :: CCache p -> Maybe [SP.ArgShape] -> Val -> IO (Maybe (Reference, [Val], Bool))
+specializedCode cc forLoop val = case val of
   BoxedVal (PAp cix@(CIx r _ i) _ args)
     | captured <- segToList args,
-      not (null captured),
+      isJust forLoop || not (null captured),
       -- only a lambda's entry, never a section after a let in it
       i .&. 0xffff == 0 -> do
         groups <- readTVarIO (intermed cc)
         names <- readTVarIO (combNames cc)
         case M.lookup r groups >>= lambdaGroup (fromIntegral (i `shiftR` 16)) of
-          Nothing -> pure val
+          Nothing -> pure Nothing
           Just _ -> do
-            key <- closureKey cc val
+            key <- case forLoop of
+              Nothing -> closureKey cc val
+              Just shapes ->
+                let digest :: Digest Blake2b_256
+                    digest = hashlazy (BB.toLazyByteString (BB.string7 "unison loop function\0" <> BB.stringUtf8 (show (r, i, shapes))))
+                 in pure (Derived (Hash.fromByteString (convert digest)) 0)
             remembered <- M.lookup key <$> readTVarIO (specialized cc)
             let remember made = atomically . modifyTVar' (specialized cc) $ M.insert key made
             made <- case remembered of
               Just known -> pure (fmap (\(generated, extras) -> (generated, extras, False)) known)
               Nothing -> do
-                walked <- SP.specializeLambda (specEnv cc groups names) (specLimits (M.lookup r groups) captured) r i captured
+                walked <- case forLoop of
+                  Nothing -> SP.specializeLambda (specEnv cc groups names) (specLimits (M.lookup r groups) captured) r i captured
+                  Just shapes -> SP.specializeShaped (specEnv cc groups names) (specLimits (M.lookup r groups) []) {SP.slSteps = 20000, SP.slFunctions = 16, SP.slOutput = 8000} r i shapes
                 when specializeDebug $ do
                   (runs, cut, failed, loads) <- readIORef knownCounts
                   ngroups <- M.size <$> readTVarIO (intermed cc)
@@ -2490,7 +2598,9 @@ specializeClosure cc val = case val of
                     -- when specializing changed nothing) has that code's
                     -- reference, and is shown as that code. Two closures
                     -- may generate the same code; the first is the one shown.
-                    when new . atomically . modifyTVar' (specializations cc) $
+                    -- (and only for @specialize@'s: a loop's function is
+                    -- never a value of the program)
+                    when (new && isNothing forLoop) . atomically . modifyTVar' (specializations cc) $
                       M.insert generated (cix, length captured, length extras)
                     -- constants taken out of a mutable value are this
                     -- closure's own, though the key and the code are shared
@@ -2498,22 +2608,8 @@ specializeClosure cc val = case val of
                     -- remembered, so each such closure is walked
                     unless (any containsMutable extras) $ remember (Just (generated, extras))
                     pure (Just (generated, extras, new))
-            case made of
-              Nothing -> pure val
-              Just (generated, extras, new) -> do
-                result <- mkClosure cc generated 0 (captured ++ extras)
-                -- whoever specializes expects the result to be hot: ask the
-                -- JIT for it now rather than after the call threshold (only
-                -- in the on mode: eager compiles it as it is loaded, and off
-                -- never)
-                case result of
-                  Just (BoxedVal (PAp scix (LamI _ _ _ cell) _))
-                    | new,
-                      JIT.On <- JIT.mode (jitConfig (jit cc)) ->
-                        jitRequestGroup (jit cc) (sandboxed cc) (combs cc) (combRefs cc) scix cell
-                  _ -> pure ()
-                pure (fromMaybe val result)
-  _ -> pure val
+            pure made
+  _ -> pure Nothing
   where
     -- the group with the lambda at index k (0 for the entry, k for the
     -- k-th local function) as its entry; the local functions stay, since
@@ -2874,6 +2970,7 @@ containsMutable = \case
         WrapValue _ -> False
         WrapCode _ -> False
         WrapByteArray _ -> False
+        WrapPrimArray _ -> False
         WrapInteger _ -> False
         WrapNatural _ -> False
         -- any other foreign value counts as mutable
@@ -2903,6 +3000,9 @@ stateBuiltin = \case
         "Scope.",
         "MutableArray.",
         "MutableByteArray.",
+        "MutablePrimitiveArray.",
+        -- runs a sink's writes into mutable arrays
+        "Loop.Sink.run",
         "ImmutableArray.copyTo!",
         "ImmutableByteArray.copyTo!",
         "FFI.",
@@ -3255,6 +3355,7 @@ reflectValue0 placeholders cmbs bns rty rtm = goV0
       WrapValue v -> ANF.Quote <$> canonicalizeReferenced v
       WrapCode g -> ANF.Code <$> canonicalizeReferenced g
       WrapByteArray a -> pure (ANF.BArr a)
+      WrapPrimArray a -> ANF.PArr <$> UnliftIO.liftIO (NumArr.stored a)
       WrapArray a -> ANF.Arr <$> traverse goV a
       WrapMap m ->
         ANF.Map
@@ -3470,6 +3571,7 @@ reifyValue0Canon combs tys tms rty rtm rrLookup rfms bns = goV
     goL (ANF.Quote v) = pure $ encodeVal (WithRefs tys tms v)
     goL (ANF.Code g) = pure $ encodeVal (WithRefs tys tms g)
     goL (ANF.BArr a) = pure $ encodeVal a
+    goL (ANF.PArr a) = encodeVal <$> NumArr.fromStored a
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?
@@ -3605,6 +3707,7 @@ reifyValue0 (combs, rty, rtm, rrLookup, rfms, bns) = goV
     goL (ANF.Quote v) = pure $ encodeVal (Plain v)
     goL (ANF.Code g) = pure $ encodeVal (Plain g)
     goL (ANF.BArr a) = pure $ encodeVal a
+    goL (ANF.PArr a) = encodeVal <$> NumArr.fromStored a
     goL (ANF.Char c) = pure $ CharVal c
     goL (ANF.Pos w) =
       -- TODO: Should this be a Nat or an Int?

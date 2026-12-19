@@ -20,8 +20,9 @@
 #                   .github/workflows/proofs/transcripts/<hash>-partial.txt. A partial
 #                   attestation satisfies the pull request check but not the
 #                   merge queue, which runs everything, and never makes a
-#                   later full run skip. A prefix that selects jit-tests.md
-#                   also runs it with the JIT on, as the full run does.
+#                   later full run skip. A prefix that selects jit-tests.md or
+#                   numeric-arrays.md also runs it with the JIT on, as the
+#                   full run does.
 #
 # ARGUMENTS:
 #   COMMIT          Optional commit SHA to hash (only valid with --hash)
@@ -47,6 +48,10 @@ PATTERNS=(
     'unison-src/**/*.md'
     'unison-src/*.u'
     'unison-src/**/*.u'
+    # The loops reference implementation, which numeric-loops.md loads. (The loops'
+    # README is a transcript too, and still runs, but is left out of the hash for now
+    # while it's being rewritten, so that editing it doesn't invalidate the attestation.)
+    'unison-runtime/src/Unison/Runtime/Loop/*.u'
     # This script (for hash integrity)
     '**/transcripts.sh'
 )
@@ -138,28 +143,115 @@ set +e
             unison-src/transcripts-manual/docs.to-html.output.md \
             unison-src/transcripts-manual/docs.to-html
     }
-    # jit-tests.md is run by the transcript runner with the JIT off like any
-    # other; this runs it again with the JIT on (and a low threshold, so that
-    # the short loops compile too), so that a change that breaks native code
-    # shows up here and not in full CI. A machine without LLVM gets a warning,
-    # not a failure: the run then only repeats the interpreter's, and the CI
-    # jit job is the one that insists on native code.
-    run_jit() {
+    # The transcripts in JIT_TRANSCRIPTS are run by the transcript runner
+    # with the JIT off like any other; this runs each again with the JIT on
+    # (and a low threshold, so that the short loops compile too), so that a
+    # change that breaks native code shows up here and not in full CI. A
+    # machine without LLVM gets a warning, not a failure: the run then only
+    # repeats the interpreter's, and the CI jit job is the one that insists
+    # on native code. Each uses only builtins, so a fresh codebase does.
+    JIT_TRANSCRIPTS=(jit-tests numeric-arrays numeric-loops)
+    run_jit_one() {
+        local name="$1"
         echo ""
-        echo "Running jit-tests.md with the JIT on..."
+        echo "Running $name.md with the JIT on..."
         local dir
         dir=$(mktemp -d)
-        cp unison-src/transcripts/idempotent/jit-tests.md "$dir/jit-tests.md"
-        # the transcript uses only builtins, so a fresh codebase does
-        UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/jit-tests.md" 2>&1 | tee "$dir/jit.log"
+        cp "unison-src/transcripts/idempotent/$name.md" "$dir/$name.md"
+        UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" 2>&1 | tee "$dir/jit.log"
         if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
             echo "warning: the JIT did not activate (see the log above), so this only repeated the interpreter's run" >&2
         elif ! grep -q ': compiling ' "$dir/jit.log"; then
             echo "warning: the JIT was on but compiled nothing (see the log above)" >&2
         fi
         echo "Checking for JIT transcript diffs..."
-        diff --strip-trailing-cr unison-src/transcripts/idempotent/jit-tests.md "$dir/jit-tests.output.md"
+        diff --strip-trailing-cr "unison-src/transcripts/idempotent/$name.md" "$dir/$name.output.md"
         rm -rf "$dir"
+    }
+    run_jit() {
+        local name
+        for name in "${JIT_TRANSCRIPTS[@]}"; do
+            run_jit_one "$name"
+        done
+    }
+    # The numeric transcripts again with the numeric kernels off
+    # (UNISON_OPTIMIZATIONS=-kernels), and with the JIT eager.
+    run_no_kernels() {
+        local dir
+        # numeric-loops.md with the kernels off runs every loop on the
+        # generic path (Unison.Runtime.Loop), with them on as programs of
+        # the loops' IR (Unison.Runtime.Loop.IR): the output must be the same.
+        # (numeric-arrays.md has the operations that were builtins as loops.)
+        local name
+        for name in numeric-loops numeric-arrays; do
+        echo ""
+        echo "Running $name.md with the numeric kernels off..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_OPTIMIZATIONS=-kernels "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md"
+        echo "Checking for diffs with the kernels off..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
+        rm -rf "$dir"
+        done
+        # numeric-loops.md with the functions given to loops left as they
+        # are (UNISON_OPTIMIZATIONS=-loop_functions): a function that calls
+        # another then runs on the generic path, beside results of the
+        # same run that don't
+        echo ""
+        echo "Running numeric-loops.md with the loops' functions as they are..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.md"
+        UNISON_OPTIMIZATIONS=-loop_functions "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-loops.md"
+        echo "Checking for diffs with the loops' functions as they are..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-loops.md "$dir/numeric-loops.output.md"
+        rm -rf "$dir"
+        # numeric-loops.md with the JIT eager: the statements of each
+        # program's blocks become compiled code at their first use
+        # (Unison.Runtime.Loop.IR.Kernel)
+        for name in numeric-loops numeric-arrays; do
+        echo ""
+        echo "Running $name.md with the JIT eager (compiled loops)..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_JIT=eager UNISON_JIT_LOG=1 "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1
+        if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
+            echo "warning: the JIT did not activate, so this only repeated the interpreter's run" >&2
+        elif ! grep -q 'fused loop .*: [0-9.]* ms' "$dir/jit.log" || grep -q 'fused loop .* refused' "$dir/jit.log"; then
+            echo "error: the JIT compiled no loop, or refused one (log: $dir/jit.log)" >&2
+            exit 1
+        fi
+        echo "Checking for diffs with the JIT eager..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
+        rm -rf "$dir"
+        # and again with every program checked (UNISON_LOOP_IR=check): each
+        # run is also done by the IR's reference evaluator, and the run
+        # fails if the interpreter and the compiled code don't give what
+        # it gives
+        echo ""
+        echo "Running $name.md with the JIT eager and every program checked..."
+        dir=$(mktemp -d)
+        cp unison-src/transcripts/idempotent/$name.md "$dir/$name.md"
+        UNISON_JIT=eager UNISON_LOOP_IR=check "$UCM" -C "$dir/codebase" transcript.fork "$dir/$name.md" > "$dir/jit.log" 2>&1 || { cat "$dir/jit.log"; exit 1; }
+        echo "Checking for diffs with every program checked..."
+        diff --strip-trailing-cr unison-src/transcripts/idempotent/$name.md "$dir/$name.output.md"
+        rm -rf "$dir"
+        done
+        # On x86-64 the kernels that vectorize have a copy per instruction set
+        # (cbits/numeric/kernels.c), and UNISON_NUMERIC_ISA caps which one
+        # runs: each must give the same output. Elsewhere there is one copy.
+        if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
+            local isa
+            for isa in base avx2; do
+                echo ""
+                echo "Running numeric-arrays.md with the kernels for $isa..."
+                dir=$(mktemp -d)
+                cp unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.md"
+                UNISON_NUMERIC_ISA="$isa" "$UCM" -C "$dir/codebase" transcript.fork "$dir/numeric-arrays.md"
+                echo "Checking for diffs with the kernels for $isa..."
+                diff --strip-trailing-cr unison-src/transcripts/idempotent/numeric-arrays.md "$dir/numeric-arrays.output.md"
+                rm -rf "$dir"
+            done
+        fi
     }
     run_fix5507() {
         echo ""
@@ -172,6 +264,7 @@ set +e
         run_round_trip
         run_main
         run_jit
+        run_no_kernels
         run_docs
         run_fix5507
     else
@@ -188,8 +281,13 @@ set +e
                     run_main "$prefix"
                     # (not a pipe into grep -q: with pipefail, grep closing the
                     # pipe early would fail the condition)
-                    if [[ "$(selected_transcripts "$prefix")" == *"/jit-tests.md"* ]]; then
-                        run_jit
+                    for name in "${JIT_TRANSCRIPTS[@]}"; do
+                        if [[ "$(selected_transcripts "$prefix")" == *"/$name.md"* ]]; then
+                            run_jit_one "$name"
+                        fi
+                    done
+                    if [[ "$(selected_transcripts "$prefix")" == *"/numeric-arrays.md"* ]]; then
+                        run_no_kernels
                     fi
                     ;;
             esac
