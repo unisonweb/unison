@@ -247,12 +247,7 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | Function | Type | Description |
 | --- | --- | --- |
 | [`Loop.transduce`](API.md#transduce) | `s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b` | Each segment left to right from a state: the function gives each slot's output and the next state (`Emit`, `Skip`, `Last`, `Stop`). The general serial operation: `map`, `filter`, `somes`, `takeThrough` and `scanLeft` are made with it. |
-| [`Loop.map`](API.md#map) (library) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
-| [`Loop.filter`](API.md#filter) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
-| [`Loop.somes`](API.md#somes) (library) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
-| [`Loop.takeThrough`](API.md#takethrough) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
 | [`Loop.scan`](API.md#scan) | `a -> (a -> a -> a) -> Loop p d a -> Loop p d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
-| [`Loop.scanLeft`](API.md#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](API.md#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](API.md#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
 | [`Loop.index`](API.md#index) | `Loop p d a -> Loop p d Nat` | Each slot's index in its segment, at gaps too. |
@@ -299,7 +294,7 @@ You can consume a `Loop` using a `Sink`. Here are the functions:
 | [`Loop.Sink.map2`](API.md#sinkmap-and-sinkmap2) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](API.md#sinkrun) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
 
-The functions marked (library) are not builtins: base defines them with `transduce`, and the runtime compiles them as fast as the builtins they were. Here they come from [`library.u`](library.u).
+There are a number of derived operations in [`library.u`](library.u). [`transduce`](API.md#transduce) is the general one: it can implement `map`, `filter`, `somes`, `takeWhile`, `dropWhile`, `takeThrough`, `scanLeft` and so on, and the runtime compiles those as fast as builtins.
 
 The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `Loop.Var`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 
@@ -321,8 +316,8 @@ each written with those operations and run as one loop, or as a loop nest:
 scratch/main> load unison-runtime/src/Unison/Runtime/Loop/examples.u
 ```
 
-More derived operations (`take`, `drop`, `unfold`, `convolve`, `positions`, a stencil) are
-at the end of [reference.u](reference.u), with examples.
+There are more derived operations in [library.u](library.u), and more examples at the end of
+[reference.u](reference.u).
 
 ## Rules
 

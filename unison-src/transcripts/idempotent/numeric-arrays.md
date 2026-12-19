@@ -81,9 +81,6 @@ Loop.range n = Loop.expand (Loop.scalar n)
 Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop p d a -> Loop p (Nest d) a
-Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
-
 Loop.positions : (a -> Boolean) -> Loop p d a -> Loop p (Nest d) Nat
 Loop.positions keep l = Loop.compact (Loop.zipWith (_ i -> i) (Loop.filter keep l) (Loop.index l))
 
@@ -914,46 +911,17 @@ floatsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Floats.fromList x
 
 bitsOf xs = MutablePrimitiveArray.Scope.thaw (PrimitiveArray.Bits.fromList xs)
 
--- reduce, as the Loop README defines it: eight lanes, rounds of tree(16), a step-down, the lanes
--- combined in a fixed tree, then the last elements in order
+-- reduce and scan, left to right: the function is lawful (associative, and for reduce
+-- commutative too), so any grouping the runtime picks gives the same answer
 reduceModel : a -> (a -> a -> a) -> [a] -> a
-reduceModel z f xs =
-  n = List.size xs
-  lanes2 as bs = lmap (j -> f (at j as) (at j bs)) (range 0 8)
-  tree k i =
-    if k == 1 then lmap (j -> at (i + j) xs) (range 0 8)
-    else lanes2 (tree (Nat.shiftRight k 1) i) (tree (Nat.shiftRight k 1) (i + 4 * k))
-  finish acc i =
-    a j = at j acc
-    s = f (f (f (a 0) (a 4)) (f (a 2) (a 6))) (f (f (a 1) (a 5)) (f (a 3) (a 7)))
-    lfoldl s f (List.drop i xs)
-  down acc i k =
-    if k == 0 then finish acc i
-    else if n - i < 8 * k then down acc i (Nat.shiftRight k 1)
-    else down (lanes2 acc (tree k i)) (i + 8 * k) (Nat.shiftRight k 1)
-  rounds acc i = if n - i < 128 then down acc i 8 else rounds (lanes2 acc (tree 16 i)) (i + 128)
-  rounds (lmap (_ -> z) (range 0 8)) 0
+reduceModel z f xs = lfoldl z f xs
 
--- scan, as the Loop README defines it: each block of 8 by a three-step tree, joined to the running
--- value; a last block of fewer than 8 the same tree as far as it goes
 scanModel : a -> (a -> a -> a) -> [a] -> [a]
 scanModel z f xs =
-  n = List.size xs
-  blocks c i out =
-    if i == n then out
-    else
-      m = if n - i < 8 then n - i else 8
-      lanes = range 0 m
-      p0 = lmap (j -> at (i + j) xs) lanes
-      p1 = lmap (j -> if Nat.mod j 2 == 1 then f (at (j - 1) p0) (at j p0) else at j p0) lanes
-      p2 = lmap (j ->
-             if (j == 2) || (j == 3) then f (at 1 p1) (at j p1)
-             else if (j == 6) || (j == 7) then f (at 5 p1) (at j p1)
-             else at j p1) lanes
-      p3 = lmap (j -> if 3 < j then f (at 3 p2) (at j p2) else at j p2) lanes
-      outs = lmap (x -> f c x) p3
-      blocks (at (m - 1) outs) (i + m) (out ++ outs)
-  blocks z 0 []
+  step = cases (acc, out), x ->
+    acc' = f acc x
+    (acc', out ++ [acc'])
+  match lfoldl (z, []) step xs with (_, out) -> out
 
 convolveModel : (b -> k -> a -> b) -> b -> [k] -> [a] -> Nat -> [b]
 convolveModel step z ks xs len =
@@ -987,6 +955,21 @@ floatLt a b =
 -- neither associative nor commutative: every grouping and order gives a different answer
 mix : Nat -> Nat -> Nat
 mix a b = a * 1000003 + b
+
+-- lawful versions, which still tell elements apart: mixC, associative and commutative with
+-- identity 0 ((1 + 2a)(1 + 2b), odd numbers multiplied); mixA, associative with identity 0
+-- but not commutative (affine maps of 32 bits composed: numeric-loops.md has the details)
+mixC : Nat -> Nat -> Nat
+mixC a b = a + b + 2 * a * b
+
+mixA : Nat -> Nat -> Nat
+mixA x y =
+  m = 4294967296
+  odd t = Nat.mod (2 * t + 1) m
+  scaleOf w = Nat.xor (Nat.shiftRight w 32) (odd (Nat.mod w m))
+  s = Nat.mod (scaleOf x * scaleOf y) m
+  t = Nat.mod (Nat.mod x m * scaleOf y + Nat.mod y m) m
+  Nat.xor s (odd t) * m + t
 
 (===) : a -> a -> Boolean
 a === b = a Universal.== b
@@ -1181,7 +1164,7 @@ reduceAgrees = do try do
   xs = rand 42 2060
   a = natsOf xs
   lfilter (n ->
-    Boolean.not ((reduce 7 mix a 5 n == reduceModel 7 mix (List.take n (List.drop 5 xs)))
+    Boolean.not ((reduce 0 mixC a 5 n == reduceModel 0 mixC (List.take n (List.drop 5 xs)))
                  && (foldLeft 7 mix a 5 n == lfoldl 7 mix (List.take n (List.drop 5 xs))))) lens
 
 > Scope.run reduceAgrees
@@ -1191,7 +1174,8 @@ floatSums : '{Scope s} Either Text (Boolean, Nat, Nat)
 floatSums = do try do
   xs = randFloats 7 1000
   a = floatsOf xs
-  ( Float.eq (reduce -0.0 (Float.+) a 0 1000) (reduceModel -0.0 (Float.+) xs),
+  -- (to within rounding: the runtime's grouping is its own)
+  ( Float.lteq (Float.abs (reduce -0.0 (Float.+) a 0 1000 Float.- reduceModel -0.0 (Float.+) xs)) 0.000001,
     Float.toRepresentation (reduce -0.0 (Float.+) a 0 0),
     Float.toRepresentation (reduce -0.0 (Float.+) (floatsOf [-0.0, -0.0]) 0 2) )
 
@@ -1215,7 +1199,7 @@ floatSums = do try do
            ⧩
            Right []
 
-    32 | > Scope.run floatSums
+    33 | > Scope.run floatSums
            ⧩
            Right
              (true, 9223372036854775808, 9223372036854775808)
@@ -1223,7 +1207,7 @@ floatSums = do try do
 
 ## scan
 
-Inclusive, in the block order the Loop README defines.
+Inclusive, by an associative function, which the runtime may group any way.
 
 ``` unison
 use Nat + - * == <
@@ -1245,8 +1229,8 @@ scanAgrees = do try do
   xs = rand 9 300
   bad n =
     d = Nats.Scope.new n
-    scan 7 mix d 0 (natsOf xs) 3 n
-    Boolean.not (toList d === scanModel 7 mix (List.take n (List.drop 3 xs)))
+    scan 0 mixA d 0 (natsOf xs) 3 n
+    Boolean.not (toList d === scanModel 0 mixA (List.take n (List.drop 3 xs)))
   lfilter bad (range 0 120 ++ [255, 256, 290])
 
 > Scope.run scanAgrees

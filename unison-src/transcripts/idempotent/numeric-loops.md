@@ -36,9 +36,6 @@ Loop.Sink.value l =
     None -> Exception.raise (Failure (typeLink Loop) "Loop.Sink.value: the result is empty" (Any ()))
   Loop.Sink.map present (Loop.Sink.valueOptional l)
 
-Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
-Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
-
 (Nat.-) : Nat -> Nat -> Nat
 (Nat.-) a b = Nat.drop a b
 
@@ -197,17 +194,6 @@ Loop.range n = Loop.expand (Loop.scalar n)
 Loop.fromArray : PrimitiveArray a -> Nat -> Nat -> Loop p (Nest One) a
 Loop.fromArray a off n = Loop.read a (Loop.map (i -> off Nat.+ i) (Loop.range n))
 
-Loop.compact : Loop p d a -> Loop p (Nest d) a
-Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
-
-Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
-Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
-
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
-Loop.expandWith len elem l =
-  js = Loop.expand (Loop.map len l)
-  Loop.zipWith elem (Loop.broadcast l js) js
-
 Loop.zipWith3 : (a -> b -> c -> e) -> Loop p d a -> Loop p d b -> Loop p d c -> Loop p d e
 Loop.zipWith3 f a b c = Loop.zipWith (cases (x, y), z -> f x y z) (Loop.zipWith Tuple.pair a b) c
 
@@ -277,9 +263,6 @@ Loop.takeOccupied : Nat -> Loop p d a -> Loop p d a
 Loop.takeOccupied k l =
   counts = Loop.scan 0 (Nat.+) (Loop.map (_ -> 1) l)
   Loop.zipWith (x _ -> x) l (Loop.filter (c -> Nat.lteq c k) counts)
-
-Loop.fill : a -> Loop p d a -> Loop p d a
-Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
 
 matMul : (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat)
 matMul = cases
@@ -4001,14 +3984,12 @@ short n = match try do Scope.run do
 
 `Loop.takeThrough p l` keeps each segment's slots up to the first that passes `p`, and that
 one; the slots after it are gaps, and the runtime doesn't run them when nothing else in the
-loop needs them. `takeWhile`, a search and a fold that ends are written with it. Against
+loop needs them. A search and a fold that ends are written with it, and the library's
+`takeWhile` (a `transduce` that gives `Stop`) is checked beside it. Against
 models on lists, at lengths to 40, over a whole array and within rows of several widths,
 with the end at the first slot, in the middle and never.
 
 ``` unison
-Loop.takeWhile : (a -> Boolean) -> Loop p d a -> Loop p d a
-Loop.takeWhile p l = Loop.filter p (Loop.takeThrough (x -> Boolean.not (p x)) l)
-
 Loop.foldUntil : b -> (b -> Boolean) -> (b -> a -> b) -> Loop p (Nest d) a -> Loop p d b
 Loop.foldUntil z done f l = Loop.foldLeft z (_ acc -> acc) (Loop.takeThrough done (Loop.scanLeft z f l))
 
@@ -4064,19 +4045,16 @@ cutsAgree n =
                      -> (b ->{g1} a ->{g} b)
                      -> Loop p (Nest d) a
                      -> Loop p d b
-  + Loop.takeWhile : (a ->{g} Boolean)
-                     -> Loop p d a
-                     -> Loop p d a
   + throughModel   : (a ->{g} Boolean) -> [a] ->{g} [a]
   + whileModel     : (a ->{g} Boolean) -> [a] ->{g} [a]
 
   Run `update` to apply these changes to your codebase.
 
-    46 | > List.all cutsAgree (List.range 0 41)
+    43 | > List.all cutsAgree (List.range 0 41)
            ⧩
            true
 
-    47 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
+    44 | > try do Scope.run do MutablePrimitiveArray.toList (Loop.Sink.run (Loop.Sink.collect Nats.Scope.new (Loop.takeThrough (x -> Nat.gt x 4) (fromNats [3, 1, 4, 1, 5, 9, 2, 6]))))
            ⧩
            Right [3, 1, 4, 1, 5]
 ```

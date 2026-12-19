@@ -32,12 +32,7 @@ Here is the full set of builtins for constructing and transforming `Loop` values
 | Function | Type | Description |
 | --- | --- | --- |
 | [`Loop.transduce`](#transduce) | `s -> (s -> a -> Loop.Step s b) -> Loop p d a -> Loop p d b` | Each segment left to right from a state: the function gives each slot's output and the next state (`Emit`, `Skip`, `Last`, `Stop`). The general serial operation: `map`, `filter`, `somes`, `takeThrough` and `scanLeft` are made with it. |
-| [`Loop.map`](#map) (library) | `(a -> b) -> Loop p d a -> Loop p d b` | Applies the function to each value. Gaps stay gaps. |
-| [`Loop.filter`](#filter) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Turns each value that fails the test into a gap. |
-| [`Loop.somes`](#somes) (library) | `Loop p d (Optional a) -> Loop p d a` | `Some x` becomes `x`, and `None` becomes a gap. |
-| [`Loop.takeThrough`](#takethrough) (library) | `(a -> Boolean) -> Loop p d a -> Loop p d a` | Keeps each slot up to and including the first that passes the test. |
 | [`Loop.scan`](#scan) | `a -> (a -> a -> a) -> Loop p d a -> Loop p d a` | The running combination of each segment. The function must be associative, with the first argument its identity. |
-| [`Loop.scanLeft`](#scanleft) (library) | `b -> (b -> a -> b) -> Loop p d a -> Loop p d b` | The running left fold of each segment, with any function. Slower than `scan`. |
 | [`Loop.zipWith`](#zipwith) | `(a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot. A gap in either side yields a gap, and segments of different lengths give the shorter.
 | [`Loop.alignWith`](#alignwith) | `(a -> c) -> (b -> c) -> (a -> b -> c) -> Loop p d a -> Loop p d b -> Loop p d c` | Combines two loops slot by slot, keeping slots that either side has. Segments of different lengths give the longer. |
 | [`Loop.index`](#index) | `Loop p d a -> Loop p d Nat` | Each slot's index in its segment, at gaps too. |
@@ -84,7 +79,7 @@ You can consume a `Loop` using a `Sink`. Here are the functions:
 | [`Loop.Sink.map2`](#sinkmap-and-sinkmap2) | `(a -> b ->{Exception} c) -> Sink g a -> Sink g b -> Sink g c` | Combines two sinks, so that both are filled by one pass. |
 | [`Loop.Sink.run`](#sinkrun) | `Sink g r ->{g, Exception} r` | Runs a sink: does its writes and gives its result. |
 
-The functions marked (library) are not builtins: base defines them with `transduce` ([`library.u`](library.u) here), and the runtime compiles them as fast as the builtins they were.
+There are a number of derived operations in [`library.u`](library.u). [`transduce`](#transduce) is the general one: `map`, `filter`, `somes`, `takeWhile`, `dropWhile`, `takeThrough` and `scanLeft` are each a line of it, and the runtime compiles them as fast as builtins.
 
 The types are `Loop p d a`, the depths `Loop.Nest` and `Loop.One`, the marker `Loop.Var`, and `Loop.Sink g r`, which describes writes into arrays of region `g` and a result `r`.
 
@@ -289,13 +284,13 @@ in the input is passed over: `f` isn't called, the output there is a gap, and th
 passes on. `Last` and `Stop` end the segment as `takeThrough`'s cut does. Each segment starts
 again from `z`. Of the scalar space, the step runs once, from `z`.
 
-It is the general serial operation, and the next five are made with it
-([`library.u`](library.u)):
+It is the general serial operation. It can implement `map`, `filter`, `somes`, `takeWhile`,
+`dropWhile`, `takeThrough`, `scanLeft` and so on, and [`library.u`](library.u) does:
 
 ``` 
 Loop.map f         = Loop.transduce () (_ x -> Emit () (f x))
 Loop.filter p      = Loop.transduce () (_ x -> if p x then Emit () x else Skip ())
-Loop.takeThrough p = Loop.transduce () (_ x -> if p x then Last x else Emit () x)
+Loop.takeWhile p   = Loop.transduce () (_ x -> if p x then Emit () x else Stop)
 Loop.scanLeft z f  = Loop.transduce z (s x -> let s' = f s x in Emit s' s')
 ```
 
@@ -306,152 +301,6 @@ or `Last` has no gaps. A `Stop` ends the segment before its slot, as a `Last` en
 its slot.
 
 Reference implementation: [`Loop.transduce`](reference.u#:~:text=Loop.transduce%20%3A).
-
-### `map`
-
-``` 
-Loop.map : (a -> b) -> Loop p d a -> Loop p d b
-```
-
-`Loop.map f l` applies `f` to the value in each slot. A gap stays a gap.
-
-``` unison
-> Loop.toList (Loop.map (x -> x Nat.* 2 + 1) (Loop.range 0 5))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  No changes found.
-
-    1 | > Loop.toList (Loop.map (x -> x Nat.* 2 + 1) (Loop.range 0 5))
-          ⧩
-          [1, 3, 5, 7, 9]
-```
-
-Reference implementation: [`Loop.map`](reference.u#:~:text=Loop.map%20%3A).
-
-A `map` of an array's elements, summed, runs at 10 billion elements per second. A `map` written into a new
-array runs at 2.8 billion elements per second.
-
-### `filter`
-
-``` 
-Loop.filter : (a -> Boolean) -> Loop p d a -> Loop p d a
-```
-
-`Loop.filter p l` turns the slots whose values fail `p` into gaps. It doesn't remove them, so a filtered loop still lines up with the loop it came from.
-
-``` unison
-use Universal < > <= >= ==
-
-evens = Loop.filter (x -> Nat.mod x 2 == 0) (Loop.range 0 6)
-
-> Loop.toSlots evens
-> Loop.toList evens
-> Loop.toSlots (Loop.zipWith (+) evens (Loop.range 0 6))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + evens : Loop p (Nest One) Nat
-
-  Run `update` to apply these changes to your codebase.
-
-    5 | > Loop.toSlots evens
-          ⧩
-          [Some 0, None, Some 2, None, Some 4, None]
-
-    6 | > Loop.toList evens
-          ⧩
-          [0, 2, 4]
-
-    7 | > Loop.toSlots (Loop.zipWith (+) evens (Loop.range 0 6))
-          ⧩
-          [Some 0, None, Some 4, None, Some 8, None]
-```
-
-Reference implementation: [`Loop.filter`](reference.u#:~:text=Loop.filter%20%3A).
-
-Gaps are dropped only where results are produced: a `reduce` skips them, and `collect` packs the values that remain.
-
-A `filter`, then a `map`, then a sum runs at 2.3 billion elements per second.
-
-### `somes`
-
-``` 
-Loop.somes : Loop p d (Optional a) -> Loop p d a
-```
-
-`Loop.somes l` turns a slot holding `Some x` into one holding `x`, and a slot holding `None` into a gap. A `map` to an `Optional` followed by `somes` is a map and a filter in one function.
-
-``` unison
-use Universal < > <= >= ==
-
-half x = if Nat.mod x 2 == 0 then Some (x Nat./ 2) else None
-
-> Loop.toSlots (Loop.somes (Loop.map half (Loop.range 0 6)))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + half : Nat -> Optional Nat
-
-  Run `update` to apply these changes to your codebase.
-
-    5 | > Loop.toSlots (Loop.somes (Loop.map half (Loop.range 0 6)))
-          ⧩
-          [Some 0, None, Some 1, None, Some 2, None]
-```
-
-Reference implementation: [`Loop.somes`](reference.u#:~:text=Loop.somes%20%3A).
-
-This pipeline, summed, runs at 760 million elements per second.
-
-### `takeThrough`
-
-``` 
-Loop.takeThrough : (a -> Boolean) -> Loop p d a -> Loop p d a
-```
-
-`Loop.takeThrough p l` keeps each segment up to and including its first slot that passes `p`, and ends the segment there: whatever reads it next (a `zipWith`, an `append`, a `flatten`) sees a segment that long. A segment where no slot passes keeps its length. It is how a loop ends early, and the only way to end `Loop.nats`.
-
-``` unison
-use Universal < > <= >= ==
-
-> Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 0 6))
-
--- what follows an append starts at the cut
-> Loop.toList (Loop.append (Loop.takeThrough (x -> x >= 1) (Loop.range 0 4)) (Loop.range 10 12))
-
--- the first power of two above 1000: nothing after it is computed
-> Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  No changes found.
-
-    3 | > Loop.toSlots (Loop.takeThrough (x -> x >= 3) (Loop.range 0 6))
-          ⧩
-          [Some 0, Some 1, Some 2, Some 3]
-
-    6 | > Loop.toList (Loop.append (Loop.takeThrough (x -> x >= 1) (Loop.range 0 4)) (Loop.range 10 12))
-          ⧩
-          [0, 1, 10, 11]
-
-    9 | > Loop.toList (Loop.filter (x -> x > 1000) (Loop.takeThrough (x -> x > 1000) (Loop.map (Nat.pow 2) Loop.nats)))
-          ⧩
-          [1024]
-```
-
-Reference implementation: [`Loop.takeThrough`](reference.u#:~:text=Loop.takeThrough%20%3A).
-
-A search for the first element above a bound, found at the last of 100,000 elements, runs
-at 2.0 billion elements per second.
 
 ### `scan`
 
@@ -492,39 +341,6 @@ Reference implementation: [`Loop.scan`](reference.u#:~:text=Loop.scan%20%3A).
 A gap stays a gap and contributes nothing, and each segment is scanned on its own. `f` must be associative, with `z` its identity: the elements keep their order, but the runtime may group them in any way ([Orders](README.md#orders)).
 
 A running sum of floats written into a new array runs at 2.5 billion elements per second.
-
-### `scanLeft`
-
-``` 
-Loop.scanLeft : b -> (b -> a -> b) -> Loop p d a -> Loop p d b
-```
-
-`Loop.scanLeft z f l` is the running left fold of each segment, with any function and any accumulator type. A gap stays a gap and passes the accumulator on.
-
-``` unison
--- Fibonacci numbers: the accumulator is a pair
-fibs n = Loop.map (cases (a, _) -> a) (Loop.scanLeft (0, 1) (cases (a, b), _ -> (b, a + b)) (Loop.range 0 n))
-
-> Loop.toList (fibs 12)
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + fibs : Nat -> Loop p (Nest One) Nat
-
-  Run `update` to apply these changes to your codebase.
-
-    4 | > Loop.toList (fibs 12)
-          ⧩
-          [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]
-```
-
-Reference implementation: [`Loop.scanLeft`](reference.u#:~:text=Loop.scanLeft%20%3A).
-
-When `f` is associative, `scan` is faster.
-
-A `scanLeft` that carries a pair of numbers, as here, runs at 3.4 billion elements per second.
 
 ## Combining loops
 
@@ -626,47 +442,7 @@ Reference implementation: [`Loop.alignWith`](reference.u#:~:text=Loop.alignWith%
 `Loop.optionals` above is an `alignWith` against `Loop.index`, which has a value at every
 slot: a slot with a value on both sides is `Some`, and a slot only `index` has is `None`.
 
-Under a parent gap on one side, the other side's segment is kept whole. Two derived
-operations are `alignWith`s:
-
-``` unison
-use Universal < > <= >= ==
-
--- The first loop's value where it has one, else the second's.
-Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
-Loop.orElse = Loop.alignWith (x -> x) (y -> y) (x _ -> x)
-
--- Every gap in a segment holds z. A parent gap has no segment, so it stays a gap.
-Loop.fill : a -> Loop p d a -> Loop p d a
-Loop.fill z l = Loop.orElse l (Loop.map (_ -> z) (Loop.index l))
-
-xs = Loop.range 0 6
-small = Loop.filter (x -> x < 2) xs
-big = Loop.map (x -> x Nat.* 10) (Loop.filter (x -> x > 3) xs)
-
-> Loop.toSlots (Loop.orElse small big)
-> Loop.toList (Loop.fill 99 (Loop.orElse small big))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + big         : Loop p (Nest One) Nat
-  + Loop.fill   : a -> Loop p d a -> Loop p d a
-  + Loop.orElse : Loop p d a -> Loop p d a -> Loop p d a
-  + small       : Loop p (Nest One) Nat
-  + xs          : Loop p (Nest One) Nat
-
-  Run `update` to apply these changes to your codebase.
-
-    15 | > Loop.toSlots (Loop.orElse small big)
-           ⧩
-           [Some 0, Some 1, None, None, Some 40, Some 50]
-
-    16 | > Loop.toList (Loop.fill 99 (Loop.orElse small big))
-           ⧩
-           [0, 1, 99, 99, 40, 50]
-```
+Under a parent gap on one side, the other side's segment is kept whole.
 
 An `alignWith` of two arrays of one length, summed, runs at 8.0 billion elements per second. Of lengths
 `n` and `n - 1` it runs at about three quarters of the speed of one length, as a run where both sides have
@@ -675,7 +451,7 @@ way, as two runs each: at about 90% of the speed of rows of one length for rows 
 two thirds for rows of 4 to 32. Any `reduce` of each row takes those two runs. A `fold` or a `foldLeft` of each row
 reads a row of 32 or more elements on its longer side as those two runs one after the other, at about a third
 of the speed of rows of one length, and a shorter one with each side checked at every element (a third to a
-fifth). An `orElse` of two complementary filters runs at 2.8 billion elements per second.
+fifth).
 
 ## Collapsing levels
 
@@ -849,107 +625,6 @@ Reference implementation: [`Loop.broadcast`](reference.u#:~:text=Loop.broadcast%
 The second example reads its array twice: the smallest element must be known before the
 subtraction starts, so the run makes two passes. Each element less the mean of all of
 them, written into a new array, runs at 2.1 billion elements per second.
-
-### Derived operations over levels
-
-`expand`, `broadcast` and `reduce` / `fold` / `foldLeft` are enough for the operations that change how many
-elements there are. Here are three of them, each a line or two over those.
-
-#### `compact`
-
-``` 
-Loop.compact : Loop p d a -> Loop p (Nest d) a
-```
-
-`Loop.compact l` puts each value of `l` one level down: a segment of one slot under each value, and no segment under a gap.
-
-``` unison
-use Universal < > <= >= ==
-
-Loop.compact : Loop p d a -> Loop p (Nest d) a
-Loop.compact l = Loop.broadcast l (Loop.expand (Loop.map (_ -> 1) l))
-
-> Loop.rows (Loop.compact (Loop.filter (x -> x > 2) (Loop.range 0 5)))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + Loop.compact : Loop p d a -> Loop p (Nest d) a
-
-  Run `update` to apply these changes to your codebase.
-
-    6 | > Loop.rows (Loop.compact (Loop.filter (x -> x > 2) (Loop.range 0 5)))
-          ⧩
-          [[3], [4]]
-```
-
-The new level holds only the values that passed the filter, with no gaps between them. A
-[`Sink.into`](#sinkinto) of it packs them into an array.
-
-#### `replicate`
-
-``` 
-Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
-```
-
-`Loop.replicate k l` puts a segment of `k` slots under each value of `l`, each holding that value.
-
-``` unison
-Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
-Loop.replicate k l = Loop.broadcast l (Loop.expand (Loop.map (_ -> k) l))
-
-> Loop.rows (Loop.replicate 2 (Loop.range 0 3))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + Loop.replicate : Nat -> Loop p d a -> Loop p (Nest d) a
-
-  Run `update` to apply these changes to your codebase.
-
-    4 | > Loop.rows (Loop.replicate 2 (Loop.range 0 3))
-          ⧩
-          [[0, 0], [1, 1], [2, 2]]
-```
-
-#### `expandWith`
-
-``` 
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
-```
-
-`Loop.expandWith len elem l` puts a segment of `len x` slots under each value `x` of `l`, with `elem x j` in slot `j`.
-
-``` unison
-use Universal < > <= >= ==
-
-Loop.expandWith : (a -> Nat) -> (a -> Nat -> b) -> Loop p d a -> Loop p (Nest d) b
-Loop.expandWith len elem l =
-  js = Loop.expand (Loop.map len l)
-  Loop.zipWith elem (Loop.broadcast l js) js
-
-> Loop.rows (Loop.expandWith (x -> x) (x j -> x Nat.* 10 + j) (Loop.range 0 4))
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  + Loop.expandWith : (a ->{g2} Nat)
-                      -> (a ->{g1} Nat ->{g} b)
-                      -> Loop p d a
-                      -> Loop p (Nest d) b
-
-  Run `update` to apply these changes to your codebase.
-
-    8 | > Loop.rows (Loop.expandWith (x -> x) (x j -> x Nat.* 10 + j) (Loop.range 0 4))
-          ⧩
-          [[], [10], [20, 21], [30, 31, 32]]
-```
-
-`expand` is the `expandWith` whose `len` and `elem` give back `x` and `j`. An `expandWith` of
-three slots under each element, summed, runs at 21 billion elements per second.
 
 ### `flatMap`
 
@@ -1423,7 +1098,7 @@ Loop.Sink.into : MutablePrimitiveArray g a -> Nat -> Loop () d a -> Loop.Sink g 
 
 `Loop.Sink.into dst off l` writes slot number `i` of `l` to `dst[off + i]`. A gap leaves that
 element alone, so `into` keeps positions; to pack the values that pass a filter into an
-existing array, write a [`compact`](#compact) of them. Its result is the number of slots.
+existing array, write a `Loop.compact` of them ([`library.u`](library.u)). Its result is the number of slots.
 
 ``` unison
 use Universal < > <= >= ==
