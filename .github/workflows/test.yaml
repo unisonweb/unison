@@ -9,18 +9,29 @@ on:
         description: JSON array of OSes for transcripts
         type: string
         default: '["ubuntu-24.04"]'
+      io-transcript-os:
+        description: JSON array of OSes that run io.md alone, besides the transcripts run
+        type: string
+        default: '["macos-15","windows-2025"]'
       dll-ffi-os:
         description: JSON array of OSes for dll-ffi tests
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-latest","windows-2025"]'
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15","windows-2025"]'
       interpreter-tests-os:
         description: JSON array of OSes for interpreter tests
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-latest"]'
-      skip-attested-transcripts:
-        description: Skip transcripts if proof attestation is valid
-        type: boolean
-        default: false
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15"]'
+      jit-os:
+        description: JSON array of OSes for the JIT smoke test (needs an LLVM package)
+        type: string
+        # no macos-15-intel: Homebrew has no Intel macOS bottle of LLVM (since
+        # 2026-12), so installing one there builds LLVM from source for hours;
+        # x86-64 stays tested on ubuntu-24.04 and windows-2025
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
   workflow_call:
     inputs:
       ref:
@@ -30,18 +41,29 @@ on:
         description: JSON array of OSes for transcripts
         type: string
         default: '["ubuntu-24.04"]'
+      io-transcript-os:
+        description: JSON array of OSes that run io.md alone, besides the transcripts run
+        type: string
+        default: '["macos-15","windows-2025"]'
       dll-ffi-os:
         description: JSON array of OSes for dll-ffi tests
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-latest","windows-2025"]'
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15","windows-2025"]'
       interpreter-tests-os:
         description: JSON array of OSes for interpreter tests (excludes windows by default)
         type: string
-        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-latest"]'
-      skip-attested-transcripts:
-        description: Skip transcripts if proof attestation is valid
-        type: boolean
-        default: false
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","macos-15"]'
+      jit-os:
+        description: JSON array of OSes for the JIT smoke test (needs an LLVM package)
+        type: string
+        # no macos-15-intel: Homebrew has no Intel macOS bottle of LLVM (since
+        # 2026-12), so installing one there builds LLVM from source for hours;
+        # x86-64 stays tested on ubuntu-24.04 and windows-2025
+        default: '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]'
+      loop-fuzz-os:
+        description: JSON array of OSes for the random loop pipelines (a small round of loop-fuzz)
+        type: string
+        default: '["ubuntu-24.04","macos-15"]'
 
 defaults:
   run:
@@ -51,31 +73,6 @@ env:
   ucm_local_bin: ucm-local-bin
 
 jobs:
-  check-proofs:
-    name: check proofs
-    if: inputs.skip-attested-transcripts
-    runs-on: ubuntu-24.04
-    outputs:
-      transcripts-attested: ${{ steps.check.outputs.attested }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-      - name: check transcript proof
-        id: check
-        run: |
-          read -r RESULT HASH <<< "$(./scripts/proofs/transcripts.sh --check)"
-          if [[ "$RESULT" == "pass" ]]; then
-            echo "Transcript proof: pass ($HASH)"
-            echo "attested=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$RESULT" == "fail" ]]; then
-            echo "::error::Transcripts previously FAILED for hash $HASH"
-            exit 1
-          else
-            echo "Transcript proof: $RESULT ($HASH)"
-            echo "attested=false" >> "$GITHUB_OUTPUT"
-          fi
-
   build-ucm:
     name: build ucm (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -105,7 +102,7 @@ jobs:
         uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf # v4
         with:
           path: ${{env.ucm_local_bin}}
-          key: ucm-${{ matrix.os }}-${{ hashFiles('**/ci.yaml', '**/test.yaml', '**/stack.yaml', '**/package.yaml', '**/*.hs', '**/unison-cli-integration/integration-tests/IntegrationTests/*')}}
+          key: ucm-${{ matrix.os }}-${{ hashFiles('**/ci.yaml', '**/test.yaml', '**/stack.yaml', '**/package.yaml', '**/*.hs', '**/*.c', '**/*.h', '**/*.ll', '**/unison-cli-integration/integration-tests/IntegrationTests/*')}}
 
       - name: restore stack caches
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
@@ -118,7 +115,7 @@ jobs:
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
         uses: unisonweb/actions/stack/install@main
         with:
-          stack-version: 3.7.1
+          stack-version: 3.9.3
 
       - name: build dependencies
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
@@ -143,6 +140,27 @@ jobs:
             --local-bin-path ${{env.ucm_local_bin}} \
             --copy-bins
 
+      - name: an unstripped unisonrt
+        # minify needs unisonrt's symbol table, which Stack strips when it
+        # copies an executable on Linux: the bundle check (jit job) takes the
+        # one in the build directory instead
+        if: runner.os != 'Windows' && steps.cache-ucm-binaries.outputs.cache-hit != 'true'
+        run: cp "unison-runtime/$(cd unison-runtime && stack path --dist-dir)/build/unisonrt/unisonrt" "${{env.ucm_local_bin}}/unisonrt"
+
+      - name: the JIT's embedded IR is in step with its C
+        # clang and the GHC headers are both here on macOS and Linux; the
+        # check compares the headers' source hashes and, where the runner's
+        # clang is the one that generated the files (the IR's text differs
+        # between clang versions), regenerates cbits/jit_helpers.ll and
+        # jit_exit.ll and diffs them. The committed IR is what runs natively
+        # in every JIT'd process, so nothing but this regeneration vouches
+        # for it. Skipped on a cache hit: the cache key hashes every source
+        # and .ll file and is saved only by a job that passed this check, so
+        # a hit is the same sources that already passed; and a hit installs
+        # no stack, which the check needs to find GHC's headers.
+        if: runner.os != 'Windows' && steps.cache-ucm-binaries.outputs.cache-hit != 'true'
+        run: unison-runtime/cbits/gen-helpers.sh --check
+
       - name: set git user info
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
         run: |
@@ -161,6 +179,12 @@ jobs:
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
         run: stack build --fast --test unison-parser-typechecker
 
+      - name: unison-runtime tests
+        # among them the bundle format and the generated builtin
+        # declarations (development.md, "Generated code")
+        if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
+        run: stack build --fast --test unison-runtime
+
       - name: unison-sqlite tests
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
         run: stack build --fast --test unison-sqlite
@@ -176,6 +200,10 @@ jobs:
       - name: unison-util-cache tests
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
         run: stack build --fast --test unison-util-cache
+
+      - name: unison-util-rope tests
+        if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
+        run: stack build --fast --test unison-util-rope
 
       - name: unison-util-relation tests
         if: steps.cache-ucm-binaries.outputs.cache-hit != 'true'
@@ -205,11 +233,10 @@ jobs:
 
   transcripts:
     name: transcripts (${{ matrix.os }})
-    needs: [build-ucm, check-proofs]
+    needs: [build-ucm]
     if: |
       !cancelled()
         && needs.build-ucm.result == 'success'
-        && needs.check-proofs.outputs.transcripts-attested != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -241,6 +268,19 @@ jobs:
       - name: set built binaries permissions
         run: chmod +x ${{env.ucm_local_bin}}/*
 
+      - name: minify ucm and the transcript runner
+        # The macOS release ships ucm minified (bundle-ucm.yaml). Run the
+        # transcripts with minified binaries too, so minify is exercised on
+        # every macOS transcripts run: ucm by the `unison transcript` steps,
+        # and the transcript runner by the suite it runs in-process.
+        if: runner.os == 'macOS'
+        run: |
+          for exe in unison transcripts; do
+            time "${{env.ucm_local_bin}}/minify" "${{env.ucm_local_bin}}/$exe" \
+              -o "${{env.ucm_local_bin}}/$exe-min" --strip --verify
+            mv "${{env.ucm_local_bin}}/$exe-min" "${{env.ucm_local_bin}}/$exe"
+          done
+
       - name: set git user info
         run: |
           git config --global user.name "GitHub Actions"
@@ -270,6 +310,270 @@ jobs:
         run: |
           ${{env.ucm}} transcript unison-src/tests/fix5507.md
           ${{env.ucm}} run.compiled fix5507.uc
+
+  io-transcript:
+    # The transcripts job runs every transcript, on Linux only. The IO builtins behave differently per platform, so
+    # io.md also runs on the others. Their binaries come from build-ucm, whose platforms are dll-ffi-os, so every
+    # platform here must be in dll-ffi-os too.
+    name: io transcript (${{ matrix.os }})
+    needs: [build-ucm]
+    if: |
+      !cancelled()
+        && needs.build-ucm.result == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.io-transcript-os) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+
+          if [[ ${{runner.os}} = "Windows" ]]; then
+            echo "transcripts=$ucm_local_bin/transcripts.exe" >> $GITHUB_ENV
+          else
+            echo "transcripts=$ucm_local_bin/transcripts" >> $GITHUB_ENV
+          fi
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      - name: io.md
+        run: |
+          ${{env.transcripts}} io.md
+          git diff --ignore-cr-at-eol --exit-code unison-src/transcripts/idempotent/io.md
+
+  loop-fuzz:
+    # Random Loop pipelines, each run on the generic path and compiled, and compared: a small
+    # round of unison-runtime/scripts/loop-fuzz (see unison-runtime/src/Unison/Runtime/Loop/development.md),
+    # its seeds from the commit. Its binaries come from build-ucm, whose platforms are
+    # dll-ffi-os, so every platform here must be in dll-ffi-os too.
+    name: loop fuzz (${{ matrix.os }})
+    needs: [build-ucm]
+    if: |
+      !cancelled()
+        && needs.build-ucm.result == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.loop-fuzz-os) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+          echo "ucm=$ucm_local_bin/unison" >> $GITHUB_ENV
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      # (the round's scripts are zsh; macOS has it)
+      - name: install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: random loop pipelines
+        run: unison-runtime/scripts/loop-fuzz/round.sh --ci --ucm "${{env.ucm}}"
+
+  migration:
+    name: migration (${{ matrix.os }})
+    needs: build-ucm
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: ["ubuntu-24.04", "macos-15"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+          echo "ucm=$ucm_local_bin/unison" >> $GITHUB_ENV
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      - name: migrate the latest release's codebase
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/migration-test.sh --ucm "${{env.ucm}}"
+
+  jit:
+    # The JIT smoke test (unison-runtime/src/Unison/Runtime/JIT/development.md):
+    # installs an LLVM, runs the JIT's test transcript on a fresh codebase with
+    # the JIT forced on and checks the log says it was, then a few rows of the
+    # test matrix and the continuation matrix. The transcript already runs in
+    # the transcripts job, with the JIT off; this is the only job that runs
+    # native code.
+    name: jit (${{ matrix.os }})
+    needs: build-ucm
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.jit-os) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: tweak environment
+        run: |
+          ucm_local_bin="${RUNNER_TEMP//\\//}/${ucm_local_bin}"
+          echo "ucm_local_bin=$ucm_local_bin" >> $GITHUB_ENV
+          if [[ ${{runner.os}} = "Windows" ]]; then
+            echo "ucm=$ucm_local_bin/unison.exe" >> $GITHUB_ENV
+          else
+            echo "ucm=$ucm_local_bin/unison" >> $GITHUB_ENV
+          fi
+
+      - name: restore binaries
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4
+        with:
+          path: ${{env.ucm_local_bin}}
+          name: local-bin-${{ matrix.os }}
+
+      - name: set built binaries permissions
+        run: chmod +x ${{env.ucm_local_bin}}/*
+
+      - name: install LLVM
+        # the oldest version the JIT accepts (usage.md), so that the floor
+        # stays tested; the lookup finds each of these without UNISON_LLVM_LIB
+        run: |
+          case "${{runner.os}}" in
+            macOS)
+              brew install llvm@20 ;;
+            Linux)
+              curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+              sudo bash "$RUNNER_TEMP/llvm.sh" 20
+              sudo apt-get install -y llvm-20-dev ;;
+            Windows)
+              choco install llvm --version=20.1.8 -y
+              echo 'UNISON_LLVM_LIB=C:\Program Files\LLVM\bin\LLVM-C.dll' >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: the JIT's test transcript, with the JIT on
+        run: |
+          cp unison-src/transcripts/idempotent/jit-tests.md "$RUNNER_TEMP/jit-tests.md"
+          UNISON_JIT=eager UNISON_JIT_LOG=1 ${{env.ucm}} -C "$RUNNER_TEMP/jit-codebase" transcript.fork "$RUNNER_TEMP/jit-tests.md" 2>&1 | tee "$RUNNER_TEMP/jit.log"
+          if ! grep -q 'JIT compilation activated' "$RUNNER_TEMP/jit.log" || grep -q 'the JIT is off' "$RUNNER_TEMP/jit.log"; then
+            echo "::error::the JIT did not activate; see the log above"
+            exit 1
+          fi
+          grep -q ': compiling ' "$RUNNER_TEMP/jit.log" || { echo "::error::nothing was compiled"; exit 1; }
+          diff --strip-trailing-cr "$RUNNER_TEMP/jit-tests.md" "$RUNNER_TEMP/jit-tests.output.md"
+
+      - name: the specialize transcripts, with the JIT on
+        # The transcripts job runs them with the JIT off. The differential
+        # test says what it found in what it prints, so that is compared
+        # with the file (the lines this runner spaces differently left
+        # out). specialize.md only has to succeed: the code `runtime.ir`
+        # shows differs under the JIT.
+        run: |
+          for t in specialize specialize-differential; do
+            cp "unison-src/transcripts/idempotent/$t.md" "$RUNNER_TEMP/$t.md"
+            UNISON_JIT=eager ${{env.ucm}} transcript "$RUNNER_TEMP/$t.md"
+          done
+          norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
+          diff <(norm "$RUNNER_TEMP/specialize-differential.md") <(norm "$RUNNER_TEMP/specialize-differential.output.md")
+
+      - name: the numeric transcripts, with the JIT on
+        # The transcripts job runs numeric-loops.md and numeric-arrays.md
+        # with the JIT off; scripts/proofs/transcripts.sh runs them with it
+        # on only where the proofs are made. Here each runs with the JIT on
+        # (and a low threshold, so the short loops compile too), as the
+        # proof does, on every platform the JIT runs on: compiled loops,
+        # their kernels and the C they call give the transcript's results.
+        # (From the repository's root: the transcripts load the Loop
+        # library by its path there.)
+        run: |
+          for t in numeric-loops numeric-arrays; do
+            dir="$RUNNER_TEMP/jit-$t"
+            mkdir -p "$dir"
+            cp "unison-src/transcripts/idempotent/$t.md" "$dir/$t.md"
+            UNISON_JIT=on UNISON_JIT_THRESHOLD=5 UNISON_JIT_LOG=1 ${{env.ucm}} -C "$dir/codebase" transcript.fork "$dir/$t.md" 2>&1 | tee "$dir/jit.log"
+            if ! grep -q 'JIT compilation activated' "$dir/jit.log" || grep -q 'the JIT is off' "$dir/jit.log"; then
+              echo "::error::the JIT did not activate for $t.md; see the log above"
+              exit 1
+            fi
+            grep -q ': compiling ' "$dir/jit.log" || { echo "::error::nothing was compiled for $t.md"; exit 1; }
+            norm() { tr -d '\r' < "$1" | grep -v '^ *$' | grep -v "Okay, I'm searching the branch" | grep -v '^  updated\.\.\.$'; }
+            diff <(norm "$dir/$t.md") <(norm "$dir/$t.output.md")
+          done
+
+      - name: bundles and unisonrt, with the JIT off and on
+        # scripts/bundle-check.sh: compiles and bundles the programs of
+        # unison-src/tests/bundle/programs.md on a copy of the codebase the
+        # JIT's transcript just made, runs them and compares what they print
+        # with expected.txt. unisonrt is minified first, as a release minifies
+        # it, except where a release ships it whole:
+        # Windows, which minify doesn't read, and Linux x86-64, which minify
+        # isn't ready for.
+        run: |
+          if [[ ${{runner.os}} = "Windows" ]]; then
+            scripts/bundle-check.sh --codebase "$RUNNER_TEMP/jit-codebase" \
+              "${{env.ucm}}" "${{env.ucm_local_bin}}/unisonrt.exe"
+          elif [[ ${{runner.os}} = "Linux" && ${{runner.arch}} = "X64" ]]; then
+            scripts/bundle-check.sh --codebase "$RUNNER_TEMP/jit-codebase" \
+              "${{env.ucm}}" "${{env.ucm_local_bin}}/unisonrt"
+          else
+            scripts/bundle-check.sh --codebase "$RUNNER_TEMP/jit-codebase" \
+              "${{env.ucm}}" "${{env.ucm_local_bin}}/unisonrt" "${{env.ucm_local_bin}}/minify"
+          fi
+
+      - name: a few rows of the test matrix
+        run: |
+          UCM=${{env.ucm}} JIT_CODEBASE="$RUNNER_TEMP/jit-codebase" scripts/jit-test-matrix.sh on-t1 stress-all install-all no-irhelpers
+
+      - name: continuations across optimization settings
+        # scripts/jit-continuation-matrix.sh: continuations captured in
+        # rewritten code, serialized under each optimization setting and
+        # resumed under each other, in the interpreter and with the JIT on
+        # and eager; the test of the deoptimization tables. It needs base,
+        # from the jit testing codebase, which it downloads.
+        run: |
+          UCM=${{env.ucm}} scripts/jit-continuation-matrix.sh
+
+      - name: a compiled program (run.compiled) goes through the JIT
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp "$GITHUB_WORKSPACE/unison-src/tests/jit-compiled.md" .
+          ${{env.ucm}} transcript jit-compiled.md
+          UNISON_JIT=eager UNISON_JIT_LOG=1 ${{env.ucm}} run.compiled jit-compiled.uc 2>&1 | tee compiled.log
+          grep -q ': compiling ' compiled.log || { echo "::error::nothing was compiled"; exit 1; }
+          grep -q '^666668416667500000' compiled.log || { echo "::error::wrong answer; see the log above"; exit 1; }
 
   dll-ffi:
     name: dll-ffi (${{ matrix.os }})

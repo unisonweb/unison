@@ -1,7 +1,6 @@
 name: bundle ucm
 
 # build optimized ucm
-# build/dist unison-runtime
 
 on:
   workflow_call:
@@ -25,7 +24,7 @@ jobs:
           - ubuntu-24.04
           - ubuntu-24.04-arm
           - macos-15-intel
-          - macos-latest
+          - macos-15
           - windows-2025
           # - windows-11-arm # 2025-06-17 apparently there's no stack or ghc builds for arm64 windows
     runs-on: ${{matrix.os}}
@@ -42,13 +41,15 @@ jobs:
       - name: install stack
         uses: unisonweb/actions/stack/install@main
         with:
-          stack-version: 3.7.1
+          stack-version: 3.9.3
 
       - name: build
         run: |
-          # unison-cli-main embeds version numbers using TH
-          # so it needs to be forced to rebuild to ensure those are updated.
-          stack clean unison-cli-main
+          # unison-cli-main and the runtime (Unison.Runtime.Version) embed
+          # version numbers using TH, so they need to be forced to rebuild to
+          # ensure those are updated. ucm and unisonrt have to agree on the
+          # runtime's version for ucm's bundles to run.
+          stack clean unison-cli-main unison-runtime
 
           mkdir ucm-bin
 
@@ -60,18 +61,94 @@ jobs:
               stack build --only-dependencies && break
           done
 
-          stack build :unison \
-                --ghc-options='-O2' \
+          # unisonrt runs compiled programs, and is what ucm's `bundle` copies
+          # (unison-runtime/unisonrt/README.md); minify makes it smaller
+          if [[ ${{runner.os}} = 'Windows' ]]; then
+            targets=":unison :unisonrt"
+            exe=.exe
+          else
+            targets=":unison :unisonrt minify:exe:minify"
+            exe=
+          fi
+          # On macOS the runtime's dynamic FFI links upstream libffi, built here from its pinned release and loaded
+          # whole: Apple's /usr/lib/libffi checks C's argument promotion from the second argument rather than from
+          # the first variadic one, so it refuses a variadic call whose fixed arguments are narrower than an int
+          # (ffi_prep_cif_var returns FFI_BAD_ARGTYPE; the runtime's ffi.dynamic "fixed prefix is not promoted" case).
+          link=
+          if [[ ${{runner.os}} = 'macOS' ]]; then
+            ffi=libffi-3.8.1
+            curl --retry 3 -fsSL -o "$ffi.tar.gz" "https://github.com/libffi/libffi/releases/download/v3.8.1/$ffi.tar.gz"
+            echo "81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40  $ffi.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$ffi.tar.gz"
+            (cd "$ffi" && ./configure --disable-shared --enable-static --disable-docs --disable-multi-os-directory \
+              --prefix="$PWD/../ffi" > /dev/null && make -j4 > /dev/null && make install > /dev/null)
+            link="-optl-Wl,-force_load,$PWD/ffi/lib/libffi.a"
+          fi
+          stack build $targets \
+                --ghc-options="-O2 $link" \
                 --local-bin-path ucm-bin \
                 --copy-bins
-
-          if [[ ${{runner.os}} = 'Windows' ]]; then
-            ucm=$(stack exec where unison)
-          else
-            ucm=$(stack exec which unison)
+          if [[ ${{runner.os}} = 'macOS' ]]; then
+            for bin in ucm-bin/unison ucm-bin/unisonrt; do
+              # Not `grep -q`: GitHub runs bash with pipefail, and grep -q exits on the first match, which gives nm a
+              # broken pipe and fails the pipeline even though the symbol is there.
+              if ! nm -m "$bin" | grep '(__TEXT,__text) external _ffi_prep_cif_var$' > /dev/null; then
+                echo "$bin does not carry libffi 3.8.1" >&2
+                exit 1
+              fi
+            done
           fi
-          echo ucm="$ucm" >> $GITHUB_ENV
-          ls -l $ucm
+
+          # minify doesn't read Windows executables and isn't ready for Linux
+          # x86-64: there, unisonrt ships whole. It
+          # needs unisonrt's symbol table, which Stack strips when it copies
+          # an executable on Linux: the build directory's is whole.
+          minified=yes
+          [[ ${{runner.os}} = 'Windows' ]] && minified=no
+          [[ ${{runner.os}} = 'Linux' && ${{runner.arch}} = 'X64' ]] && minified=no
+          if [[ $minified = yes ]]; then
+            whole="unison-runtime/$(cd unison-runtime && stack path --dist-dir)/build/unisonrt/unisonrt"
+            ucm-bin/minify "$whole" -o ucm-bin/unisonrt-min --strip --verify
+            mv ucm-bin/unisonrt-min ucm-bin/unisonrt
+            # macOS minifies ucm too, the largest executable in the bundle,
+            # from its build directory for the same reason.
+            if [[ ${{runner.os}} = 'macOS' ]]; then
+              whole="unison-cli-main/$(cd unison-cli-main && stack path --dist-dir)/build/unison/unison"
+              ucm-bin/minify "$whole" -o ucm-bin/unison-min --strip --verify
+              mv ucm-bin/unison-min ucm-bin/unison
+            fi
+            rm ucm-bin/minify
+          fi
+
+          echo ucm="ucm-bin/unison$exe" >> $GITHUB_ENV
+          echo unisonrt="ucm-bin/unisonrt$exe" >> $GITHUB_ENV
+          ls -l ucm-bin
+
+      - name: check a bundle runs
+        if: runner.os != 'Windows'
+        run: |
+          mkdir bundle-check
+          cd bundle-check
+          cat > check.md <<'EOF'
+          ```ucm :hide
+          scratch/main> builtins.merge lib.builtin
+          ```
+
+          ```unison :hide
+          main : '{IO, Exception} ()
+          main = do
+            match putBytes.impl (stdHandle StdOut) (Text.toUtf8 "bundled") with
+              Right () -> ()
+              Left f -> Exception.raise f
+          ```
+
+          ```ucm :hide
+          scratch/main> add
+          scratch/main> bundle main hello
+          ```
+          EOF
+          ../ucm-bin/unison transcript check.md
+          test "$(./hello)" = bundled
 
       - name: save stack caches
         uses: unisonweb/actions/stack/cache/save@main
@@ -82,7 +159,9 @@ jobs:
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4
         with:
           name: unison-${{matrix.os}}
-          path: ${{ env.ucm }}
+          path: |
+            ${{ env.ucm }}
+            ${{ env.unisonrt }}
           if-no-files-found: error
 
       - name: report errors
@@ -105,7 +184,7 @@ jobs:
           - ubuntu-24.04
           - ubuntu-24.04-arm
           - macos-15-intel
-          - macos-latest
+          - macos-15
           - windows-2025
           # - windows-11-arm
     steps:
@@ -121,12 +200,18 @@ jobs:
           name: unison-${{matrix.os}}
           path: ${{env.staging_dir}}/unison/
       - name: restore permissions on ucm
-        run: chmod +x ${{env.staging_dir}}/unison/unison
+        run: chmod +x ${{env.staging_dir}}/unison/unison ${{env.staging_dir}}/unison/unisonrt*
       - name: download latest unison-local-ui
         run: |
           curl -L -o /tmp/unisonLocal.zip \
             https://github.com/unisonweb/unison-local-ui/releases/download/latest/unisonLocal.zip
-          unzip -d ${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          # the Windows images have no unzip since 2026-12-07; 7z, which the
+          # packaging step below uses there, extracts it
+          if [[ ${{runner.os}} = 'Windows' ]]; then
+            7z x -o${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          else
+            unzip -d ${{env.staging_dir}}/ui /tmp/unisonLocal.zip
+          fi
       - name: create startup script (non-Windows)
         if: runner.os != 'Windows'
         uses: 1arp/create-a-file-action@29bab1af4675373aad48a2157c09f1917f85f008 # 0.4.4
@@ -134,7 +219,7 @@ jobs:
           path: ${{env.staging_dir}}
           file: ucm
           content: |
-            #!/bin/bash
+            #!/usr/bin/env bash
             unison_root="$(dirname "$(readlink -f "$0")")"
             export UCM_WEB_UI="${unison_root}/ui"
             "${unison_root}/unison/unison" "$@"

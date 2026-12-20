@@ -116,6 +116,7 @@ data STermF
     SList [STerm]
   | -- | A tuple literal (recovered from nested @Pair@ constructors).
     STuple [STerm]
+  | SRecord (Map Text STerm)
   | -- | A type-ascribed term: @term : type@.
     SAnn STerm SType
   | -- | A typed hole \/ blank.
@@ -158,6 +159,7 @@ data SPattern = SPattern {patAnn :: Ann, patOut :: SPatternF}
 data SPatternF
   = SPWild
   | SPVar Name
+  | SPRecord (Map Text SPattern)
   | SPLit SLit
   | -- | A (possibly nullary) data-constructor pattern.
     SPCtor SName [SPattern]
@@ -198,6 +200,7 @@ data STypeF
   | -- | A tuple type @(a, b, …)@ (2+ elements) or the unit type @()@ (zero elements). Sugar for the underlying
     -- @Tuple@\/@Unit@ encoding.
     STyTuple [SType]
+  | STyRecord (Map Text SType) (Maybe SType)
   | -- | A type carrying a (non-arrow) ability requirement, @{e1, e2} t@ — e.g. an ability request type @{Abort} a@.
     STyEffectful [SType] SType
   deriving stock (Show)

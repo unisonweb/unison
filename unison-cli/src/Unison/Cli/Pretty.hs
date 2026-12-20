@@ -440,6 +440,11 @@ prettyUnisonFile pd ppe uf@(UF.UnisonFileId _fn datas effects terms watches) =
                 "> " <> P.indentNAfterNewline 2 (st (pdPrettyTerm pd sppe tm))
           WK.RegularWatch -> "> " <> pb (hqv v) tm
           WK.TestWatch -> "test> " <> st (pdPrettyBindingWithoutTypeSignature pd sppe (hqv v) tm)
+          w
+            -- an unnamed watch of some other kind (e.g. `run> <expr>`) prints as a
+            -- bare expression, like the unnamed `RegularWatch` case above
+            | Var.UnnamedWatch _ _ <- Var.typeOf v ->
+                P.string w <> "> " <> P.indentNAfterNewline (P.Width (length w + 2)) (st (pdPrettyTerm pd sppe tm))
           w -> P.string w <> "> " <> pb (hqv v) tm
     st = P.syntaxToColor
     sppe = PPED.suffixifiedPPE ppe'

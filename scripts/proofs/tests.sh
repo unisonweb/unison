@@ -27,6 +27,9 @@ PATTERNS=(
     '**/package.yaml'
     # Haskell source (affects test behavior)
     '**/*.hs'
+    # Native sources and headers (including POSIX signal handling)
+    '**/*.c'
+    '**/*.h'
     # Integration test inputs
     'unison-cli-integration/integration-tests/**/*.md'
     'unison-cli-integration/integration-tests/**/*.u'
@@ -35,6 +38,9 @@ PATTERNS=(
     # diff3 test inputs
     '**/unison-util-diff3/**/testcases/**'
 )
+
+# Hash sources without their comments and whitespace (see lib-attestation-hash.sh)
+HASH_NORMALIZE=true
 
 # Handle --hash and --check early, before sourcing other libraries
 source "$(dirname "$0")/lib-attestation-hash.sh"

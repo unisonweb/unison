@@ -33,6 +33,7 @@ import Unison.Syntax.Name qualified as Name (unsafeParseText)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Surface
 import Unison.Syntax.Surface.Elaborate (elaborateFile, parseDocs, resolveDeclGuids)
+import Unison.Syntax.Surface.Record qualified as Record
 import Unison.UnisonFile (UnisonFile)
 import Unison.Var (Var)
 import Unison.WatchKind qualified as WK
@@ -72,7 +73,7 @@ symbol :: String -> SP String
 symbol = L.symbol sc
 
 isDelim :: Char -> Bool
-isDelim c = c `elem` ("()[]{}\";" :: String) || isSpace c
+isDelim c = c `elem` ("()[]{},\";" :: String) || isSpace c
 
 atom :: SP (Ann, String)
 atom = lexeme (withAnn (P.takeWhile1P (Just "atom") (not . isDelim)))
@@ -224,7 +225,7 @@ pDefn = do
 -- Terms --------------------------------------------------------------------------------------------------------------
 
 pTerm :: SP STerm
-pTerm = P.choice [pDoc, pListTerm, pParenTerm, pAtomTerm]
+pTerm = P.choice [uncurry STerm <$> withAnn (SRecord <$> Record.fields sc pTerm), pDoc, pListTerm, pParenTerm, pAtomTerm]
 
 -- | Capture a @{{ … }}@ doc literal verbatim (balanced), to be re-parsed by the real doc parser in Elaborate.
 pDoc :: SP STerm
@@ -329,7 +330,7 @@ pCase = parens do
 -- Patterns -----------------------------------------------------------------------------------------------------------
 
 pPattern :: SP SPattern
-pPattern = P.choice [pListPattern, pCtorPattern, pStringPattern, pCharPattern, pAtomPattern]
+pPattern = P.choice [uncurry SPattern <$> withAnn (SPRecord <$> Record.fields sc pPattern), pListPattern, pCtorPattern, pStringPattern, pCharPattern, pAtomPattern]
 
 -- | A list pattern: @[]@, @[a b]@.
 pListPattern :: SP SPattern
@@ -379,7 +380,7 @@ pCtorPattern = do
 -- Types --------------------------------------------------------------------------------------------------------------
 
 pType :: SP SType
-pType = P.choice [pEffectsType, pParenType, pAtomType]
+pType = P.choice [uncurry SType <$> withAnn (uncurry STyRecord <$> Record.rowFields sc pType), pEffectsType, pParenType, pAtomType]
 
 pAtomType :: SP SType
 pAtomType = do

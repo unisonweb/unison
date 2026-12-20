@@ -40,6 +40,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Precedence (InfixPrecedence (Lowest), Precedence (Bottom, InfixOp), increment, operatorPrecedence)
 import Unison.Syntax.Surface
 import Unison.Syntax.Surface.Elaborate (elaborateFile, parseDocs, resolveDeclGuids)
+import Unison.Syntax.Surface.Record qualified as Record
 import Unison.UnisonFile (UnisonFile)
 import Unison.Var (Var)
 import Unison.WatchKind qualified as WK
@@ -372,7 +373,7 @@ pApp = do
   pure (foldl (\f args -> STerm a (SApp f (force args))) h calls)
 
 pAtom :: CP STerm
-pAtom = P.choice [pDoc, pStringTerm, pCharTerm, pList, pBlock, pMatch, pDelay, pParen, pNameAtom]
+pAtom = P.choice [uncurry STerm <$> withAnn (SRecord <$> Record.fields sc pTerm), pDoc, pStringTerm, pCharTerm, pList, pBlock, pMatch, pDelay, pParen, pNameAtom]
 
 -- | A delayed computation @delay(e)@ — Unison's @'e@ \/ @do e@, the dual of the @f()@ force. @delay@ is only a keyword
 -- here when immediately applied; a bare or qualified @delay@ elsewhere stays an ordinary name.
@@ -475,7 +476,7 @@ pParen = do
 -- Patterns -----------------------------------------------------------------------------------------------------------
 
 pPattern :: CP SPattern
-pPattern = P.choice [pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
+pPattern = P.choice [uncurry SPattern <$> withAnn (SPRecord <$> Record.fields sc pPattern), pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
 
 -- | A list pattern: @[]@, @[a, b]@.
 pListPat :: CP SPattern
@@ -575,7 +576,7 @@ pAppTy = do
     Just args -> SType a (STyApp t args)
 
 pTypeAtom :: CP SType
-pTypeAtom = P.choice [pEffectsTy, pParenTy, pNameTy]
+pTypeAtom = P.choice [uncurry SType <$> withAnn (uncurry STyRecord <$> Record.rowFields sc pType), pEffectsTy, pParenTy, pNameTy]
 
 pNameTy :: CP SType
 pNameTy = do

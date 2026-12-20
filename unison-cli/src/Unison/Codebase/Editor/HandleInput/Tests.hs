@@ -2,6 +2,7 @@ module Unison.Codebase.Editor.HandleInput.Tests
   ( handleTest,
     handleIOTest,
     handleAllIOTests,
+    runIOTestsWithProgress,
     isTestOk,
   )
 where
@@ -55,6 +56,7 @@ import Unison.Term qualified as Term
 import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.UnisonFile qualified as UF
+import Unison.UnisonFile.Names qualified as UF
 import Unison.Util.Monoid (foldMapM)
 import Unison.Util.Pretty qualified as P
 import Unison.Util.Relation qualified as R
@@ -119,28 +121,33 @@ handleTest TestInput {includeLibNamespace, path, showFailures, showSuccesses} = 
           let testName = Cli.prettyTermName fqnPPE (Referent.fromTermReferenceId r)
           Debug.whenDebug Debug.Tests $
             liftIO (Text.putStrLn $ "\nAbout to run test:" <> ("\n" <> P.toPlain 80 testName))
-          Cli.respond $ TestIncrementalOutputStart fqnPPE (n, total) r
+          respondProgress $ TestIncrementalOutputStart fqnPPE (n, total) r
           --                        v don't cache; test cache populated below
           tm' <- Cli.time ("\n" <> P.toPlain 80 testName) $ RuntimeUtils.evalUnisonTermE Sandboxed fqnPPE False tm
           case tm' of
             Left e -> do
-              Cli.respond $ TestIncrementalOutputEnd fqnPPE (n, total) r False
+              respondProgress $ TestIncrementalOutputEnd fqnPPE (n, total) r False
               Cli.returnEarly $ EvaluationFailure (P.callout ("Error while evaluating test " <> P.backticked testName <> ":") . P.indentN 2) e
             Right tm' -> do
               -- After evaluation, cache the result of the test
               Cli.runTransaction (Codebase.putWatch WK.TestWatch r tm')
-              Cli.respond $ TestIncrementalOutputEnd fqnPPE (n, total) r (isTestOk tm')
+              respondProgress $ TestIncrementalOutputEnd fqnPPE (n, total) r (isTestOk tm')
               pure [(r, tm')]
 
     let m = Map.fromList computedTests
         (mFails, mOks) = passFails m
     Cli.respondNumbered $ TestResults Output.NewlyComputed fqnPPE showSuccesses showFailures mOks mFails
 
+-- | Run one IO test. It can be one of the latest typechecked file's, not
+-- added yet: as for `run`, the file's names shadow the codebase's, and its
+-- code is looked up before the codebase's.
 handleIOTest :: HQ.HashQualified Name -> Cli ()
 handleIOTest main = do
   let mode = Permissive NoProf
   runtime <- RuntimeUtils.selectRuntime mode
-  names <- Cli.currentNames
+  codebaseNames <- Cli.currentNames
+  file <- Cli.getLatestTypecheckedFile
+  let names = maybe codebaseNames (`UF.addNamesFromTypeCheckedUnisonFile` codebaseNames) file
   let pped = PPED.makePPED (PPE.hqNamer 10 names) (PPE.suffixifyByHash names)
   let suffixifiedPPE = PPED.suffixifiedPPE pped
   let isIOTest typ = Foldable.any (Typechecker.isSubtype typ) $ Runtime.ioTestTypes runtime
@@ -187,19 +194,42 @@ handleAllIOTests = do
   case NESet.nonEmptySet ioTestRefs of
     Nothing -> Cli.respondNumbered $ TestResults Output.NewlyComputed suffixifiedPPE True True Map.empty Map.empty
     Just neTestRefs -> do
-      let total = NESet.size neTestRefs
       (fails, oks) <-
-        toList neTestRefs
-          & zip [1 :: Int ..]
-          & Foldable.foldrM
-            ( \(n, r) (f, o) -> do
-                Cli.respond $ TestIncrementalOutputStart suffixifiedPPE (n, total) r
-                (fails, oks) <- runIOTest suffixifiedPPE r
-                Cli.respond $ TestIncrementalOutputEnd suffixifiedPPE (n, total) r (null fails)
-                pure (if null fails then f else Map.insert r fails f, if null oks then o else Map.insert r oks o)
-            )
-            (Map.empty, Map.empty)
+        runIOTestsWithProgress
+          (\progress r -> respondProgress $ TestIncrementalOutputStart suffixifiedPPE progress r)
+          (runIOTest suffixifiedPPE)
+          (\progress r isOk -> respondProgress $ TestIncrementalOutputEnd suffixifiedPPE progress r isOk)
+          (toList neTestRefs)
       Cli.respondNumbered $ TestResults Output.NewlyComputed suffixifiedPPE True True oks fails
+
+-- | Report the progress of a test run, which is for a person watching: a program just gets the results.
+respondProgress :: Output -> Cli ()
+respondProgress output = do
+  env <- ask
+  unless env.unattended (Cli.respond output)
+
+-- | Run tests in order and report their progress.
+runIOTestsWithProgress ::
+  (Monad m, Ord r) =>
+  ((Int, Int) -> r -> m ()) ->
+  (r -> m ([Text], [Text])) ->
+  ((Int, Int) -> r -> Bool -> m ()) ->
+  [r] ->
+  m (Map r [Text], Map r [Text])
+runIOTestsWithProgress onStart runTest onEnd refs =
+  refs
+    & zip [0 :: Int ..]
+    & Foldable.foldlM
+      ( \(f, o) (n, r) -> do
+          let progress = (n, total)
+          onStart progress r
+          (fails, oks) <- runTest r
+          onEnd progress r (null fails)
+          pure (if null fails then f else Map.insert r fails f, if null oks then o else Map.insert r oks o)
+      )
+      (Map.empty, Map.empty)
+  where
+    total = length refs
 
 resolveHQNames :: Names -> Set (HQ.HashQualified Name) -> Cli (Set (Reference.Id, Type.Type Symbol Ann))
 resolveHQNames parseNames hqNames =
@@ -229,7 +259,7 @@ runIOTest ppe ref = do
   let a = ABT.annotation tm
       tm = DD.forceTerm a a (Term.refId a ref)
   -- Don't cache IO tests
-  tm' <- RuntimeUtils.evalUnisonTerm (Permissive NoProf) ppe False tm
+  tm' <- RuntimeUtils.evalUnisonTermWithLatestFile (Permissive NoProf) ppe tm
   pure $ partitionTestResults tm'
 
 partitionTestResults :: Term Symbol Ann -> ([Text {- fails -}], [Text {- oks -}])

@@ -15,6 +15,7 @@ module Unison.PatternMatchCoverage.NormalizedConstraints
 where
 
 import Data.Functor.Compose
+import Data.Map qualified as Map
 import Data.Sequence (pattern Empty)
 import Data.Set qualified as Set
 import Unison.ConstructorReference (ConstructorReference)
@@ -29,7 +30,7 @@ import Unison.PatternMatchCoverage.UFMap qualified as UFMap
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.Syntax.TypePrinter qualified as TypePrinter
-import Unison.Type (Type, booleanRef, bytesRef, charRef, effectRef, floatRef, intRef, listRef, natRef, textRef, pattern App', pattern Apps', pattern Ref')
+import Unison.Type (Type, booleanRef, bytesRef, charRef, effectRef, floatRef, intRef, listRef, natRef, textRef, unforall, pattern App', pattern Apps', pattern Record', pattern Ref')
 import Unison.Util.Bytes (Bytes)
 import Unison.Util.Pretty
 import Unison.Var (Var)
@@ -61,7 +62,14 @@ data NormalizedConstraints vt v loc = NormalizedConstraints
     -- constraints are handled by 'UFMap'.
     constraintMap :: UFMap v (VarInfo vt v loc),
     -- | dirty variables are ones that must be checked for inhabitance
-    dirtySet :: Set v
+    dirtySet :: Set v,
+    -- | Branch-local GADT type-index equations accumulated by the positive
+    -- constructor constraints in this state: a (rigid) index variable mapped to
+    -- the type a matched constructor pins it to. Two constructors pinning the
+    -- same index to definitely-different types make the state uninhabited (see
+    -- the DK indexed-types paper's `⊥`), which is what lets coverage drop
+    -- impossible cross-argument combinations. Empty for non-GADT matches.
+    typeRefinements :: Map vt (Type vt loc)
   }
   deriving stock (Eq, Ord, Show)
 
@@ -78,7 +86,8 @@ emptyNormalizedConstraints :: (Ord v) => NormalizedConstraints vt v loc
 emptyNormalizedConstraints =
   NormalizedConstraints
     { constraintMap = UFMap.empty,
-      dirtySet = mempty
+      dirtySet = mempty,
+      typeRefinements = Map.empty
     }
 
 -- | Lookup the canonical value of @v@ from the constraint map. Throws
@@ -174,8 +183,16 @@ mkVarInfo v t =
   VarInfo
     { vi_id = v,
       vi_typ = t,
-      vi_con = case t of
+      -- Classified under any leading foralls, as 'getConstructors' sees the
+      -- type: a record field can have a polymorphic type (@b@ in
+      -- @{a: 0, b: []}@ is @forall a. [a]@), and a list taken for a
+      -- constructor here is a list root there.
+      vi_con = case unforall t of
         Apps' (Ref' r) _ | r == effectRef -> Vc'Effect Nothing mempty
+        -- A record is a product with exactly one constructor, so there is no
+        -- negative information to track: the only thing we can learn is which
+        -- variables stand for its fields.
+        Record' _fb _fields -> Vc'Record Nothing
         App' (Ref' r) t
           | r == listRef -> Vc'ListRoot t Empty Empty (IntervalSet.singleton (0, maxBound))
         Ref' r
@@ -211,6 +228,11 @@ data VarConstraints vt v loc
   | Vc'Effect
       (Maybe (EffectHandler, [(v, Type vt loc)]))
       (Set EffectHandler)
+  | -- | Records have a single constructor, so the only constraint we can
+    -- carry is the positive one naming a variable per matched field. Fields
+    -- the match hasn't mentioned are simply absent from the map.
+    Vc'Record
+      (Maybe (Map Text (v, Type vt loc)))
   | Vc'Boolean (Maybe Bool) (Set Bool)
   | Vc'Int (Maybe Int64) (Set Int64)
   | Vc'Nat (Maybe Word64) (Set Word64)
@@ -260,6 +282,8 @@ prettyNormalizedConstraints ppe (NormalizedConstraints {constraintMap}) = sep " 
               (\x -> [PosLit kcanon (PmLit.Char x)]) <$> pos
             Vc'Bytes pos _neg ->
               (\x -> [PosLit kcanon (PmLit.Bytes x)]) <$> pos
+            Vc'Record pos ->
+              (\fields -> [PosRecordLiteral kcanon fields]) <$> pos
             Vc'ListRoot _typ posCons posSnoc _iset ->
               let consConstraints = fmap (\(i, x) -> PosListHead kcanon i x) (zip [0 ..] (toList posCons))
                   snocConstraints = fmap (\(i, x) -> PosListTail kcanon i x) (zip [0 ..] (toList posSnoc))
@@ -276,6 +300,8 @@ prettyNormalizedConstraints ppe (NormalizedConstraints {constraintMap}) = sep " 
             Vc'Text _pos neg -> negConK neg (\v a -> NegLit v (PmLit.Text a))
             Vc'Char _pos neg -> negConK neg (\v a -> NegLit v (PmLit.Char a))
             Vc'Bytes _pos neg -> negConK neg (\v a -> NegLit v (PmLit.Bytes a))
+            -- Records have no negative constraints.
+            Vc'Record _pos -> []
             Vc'ListRoot _typ _posCons _posSnoc iset -> [NegListInterval kcanon (IntervalSet.complement iset)]
           botCon = case vi_eff vi of
             IsNotEffectful -> []

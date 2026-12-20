@@ -103,6 +103,12 @@ uncoverAnnotate z grdtree0 = cata phi grdtree0 z
         PmLet var expr typ -> do
           nc <- addLiteral' nc0 (Let var expr typ)
           k nc
+        PmRecordLiteral fields recordVar _recordType -> do
+          -- A record match is irrefutable, so unlike a constructor match there
+          -- is no negative branch to take: we only learn which variables stand
+          -- for the scrutinee's fields.
+          nc <- addLiteral' nc0 (PosRecordLiteral recordVar fields)
+          k nc
 
     -- Constructors and literals are handled uniformly except that
     -- they pass different positive and negative literals.
@@ -201,6 +207,12 @@ generateInhabitants x nc =
               [(v, _)] -> generateInhabitants v nc'
               _ -> error "NoEffect has the incorrect number of convars"
             Effect cr -> Pattern.EffectBind () cr (map (\(v, _) -> generateInhabitants v nc') convars) (Pattern.Unbound ())
+        Vc'Record pos -> case pos of
+          Nothing -> Pattern.Unbound ()
+          -- Note this emits `Unbound` for unconstrained fields rather than
+          -- `Var`: these patterns are rendered with no variable supply.
+          Just fields ->
+            Pattern.RecordLiteral () (fields <&> \(v, _) -> generateInhabitants v nc')
         Vc'Boolean pos _neg -> case pos of
           Nothing -> Pattern.Unbound ()
           Just b -> Pattern.Boolean () b
@@ -325,6 +337,10 @@ expandSolution x nc =
                                                       Vc'Effect pos neg
                                                         | Just _ <- pos -> go newFuel v nc'
                                                         | not (Set.null neg) -> go (newFuel - 1) v nc'
+                                                      -- Always expand records: they're irrefutable, so
+                                                      -- suggesting `{a: {b: _}}` costs nothing and reads
+                                                      -- better than `{a: _}`.
+                                                      Vc'Record _pos -> go newFuel v nc'
                                                       Vc'Boolean _pos neg
                                                         | not (Set.null neg) -> go (newFuel - 1) v nc'
                                                       Vc'ListRoot _typ _posCons _posSnoc neg
@@ -386,6 +402,20 @@ withConstructors nil vinfo k = do
           mkNeg _v (_pos, neg) =
             neg
        in k constraints mkPos mkNeg
+    RecordType fields ->
+      -- A record is a product with exactly one constructor, so there is a
+      -- single instantiation to try and its argument types are the field
+      -- types. Walking into them is what lets us notice that a record with an
+      -- uninhabited field is itself uninhabited.
+      let names = Map.keys fields
+          fieldTypes = Map.elems fields
+          mkPos recVar ns args = [C.PosRecordLiteral recVar (Map.fromList (zip ns args))]
+          -- There is no negative record constraint: with one constructor
+          -- there's nothing to rule out and nothing to retry. Adding an empty
+          -- positive constraint is a no-op, and `inhabited` skips this
+          -- entirely for records (see `shouldAddNegative`).
+          mkNeg recVar _ns = C.PosRecordLiteral recVar mempty
+       in k [(names, fieldTypes)] mkPos mkNeg
     BooleanType -> do
       k [(True, []), (False, [])] (\v b _ -> [C.PosLit v (PmLit.Boolean b)]) (\v b -> C.NegLit v (PmLit.Boolean b))
     OtherType -> nil
@@ -413,6 +443,9 @@ inhabited fuel x nc0 =
       shouldAddNegative :: Bool
       shouldAddNegative = case vi_con xvi of
         Vc'Effect {} -> False
+        -- Records have a single constructor, so there is no other
+        -- instantiation to rule out.
+        Vc'Record {} -> False
         _ -> True
    in withConstructors (pure (Just nc')) xvi \cs posConstraint negConstraint ->
         -- one of the constructors must be inhabited, Return the
@@ -488,6 +521,13 @@ addLiteral lit0 nabla0 = runMaybeT do
       let nabla1 = declVar listElem listElemType id nabla0
           c = C.PosListTail listRoot n listElem
       addConstraint c nabla1
+    PosRecordLiteral recordVar fields ->
+      -- The record variable is the scrutinee and is already declared; it's the
+      -- field variables that are new. Compare `PosCon`, which declares its
+      -- `convars` the same way.
+      let ctx = foldr (\(trm, typ) b -> declVar trm typ id b) nabla0 (Map.elems fields)
+          c = C.PosRecordLiteral recordVar fields
+       in addConstraint c ctx
     NegListInterval listVar iset -> addConstraint (C.NegListInterval listVar iset) nabla0
     Effectful var -> addConstraint (C.Effectful var) nabla0
     Let var _expr typ -> pure (Just (declVar var typ id nabla0))
@@ -592,6 +632,19 @@ addConstraint con0 nc = do
                     iset' = IntervalSet.delete (0, length posSnoc' - 1) iset
                  in (populateCons r posCons iset', Update (posCons, posSnoc', iset'))
        in modifyListC r updateList nc
+    C.PosRecordLiteral var fields ->
+      let updateRecord pos
+            | Just fields1 <- pos =
+                -- We already know variables for some of this record's fields.
+                -- Fields we've seen before must be equated with the existing
+                -- variable; fields new to this match are added.
+                let varsToEquate =
+                      Map.elems $
+                        Map.intersectionWith (\(y, _) (z, _) -> (y, z)) fields fields1
+                 in (equate varsToEquate, Update (Just (Map.union fields1 fields)))
+            -- A record match can never contradict, so there is no negative case.
+            | otherwise = (pure (), Update (Just fields))
+       in modifyRecordC var updateRecord nc
     C.PosCon var datacon convars ->
       let updateConstructor pos neg
             | Just (datacon1, convars1) <- pos = case datacon == datacon1 of
@@ -605,7 +658,9 @@ addConstraint con0 nc = do
             | otherwise =
                 -- no conflicting info, add constraint
                 (pure (), Update (Just (datacon, convars), neg))
-       in modifyConstructorC var updateConstructor nc
+       in modifyConstructorC var updateConstructor nc >>= \case
+            Nothing -> pure Nothing
+            Just nc' -> mergeConstructorIndex var datacon nc'
     C.NegCon var datacon ->
       let updateConstructor pos neg
             -- contradicts positive info
@@ -662,6 +717,51 @@ addConstraints ::
   m (Maybe (NormalizedConstraints vt v loc))
 addConstraints cs nc0 = runMaybeT $ foldlM (\b a -> MaybeT (addConstraint a b)) nc0 cs
 
+-- | Merge the GADT type-index equation a constructor pins (DK indexed-types
+-- paper: the `P` of its asserting type `A ∧ P`) into the state's accumulated
+-- index equations. If the constructor pins an index variable to a type that is
+-- definitely distinct from one another constructor already pinned it to, the
+-- accumulated equations are contradictory (`⊥`) and the state is dropped — this
+-- is what lets coverage rule out impossible cross-argument combinations. For an
+-- ordinary (non-index-pinning) constructor this finds nothing and is a no-op.
+mergeConstructorIndex ::
+  forall vt v loc m.
+  (Pmc vt v loc m) =>
+  v ->
+  ConstructorReference ->
+  NormalizedConstraints vt v loc ->
+  m (Maybe (NormalizedConstraints vt v loc))
+mergeConstructorIndex var datacon nc = do
+  let (_canon, vi, nc') = expectCanon var nc
+  eqs <- getConstructorIndexRefinements (vi_typ vi) datacon
+  pure (foldlM step nc' eqs)
+  where
+    step nc' (k, ty) = case Map.lookup k (typeRefinements nc') of
+      Just ty' | definitelyDistinct ty ty' -> Nothing
+      _ -> Just nc' {typeRefinements = Map.insert k ty (typeRefinements nc')}
+
+-- | Conservatively decide whether two types can never be equal: true only when
+-- they have rigid, concrete structure that differs (so we never wrongly prune a
+-- state — at worst we fail to prune one). A type variable on either side means
+-- "not definitely distinct".
+--
+-- Soundness rests on Unison's type equality being structural: there are no type
+-- synonyms, type families, or type-level lambdas, so a type never reduces — an
+-- application never collapses to its head (e.g. there is no @Id@ with
+-- @Id r ~ r@), distinct references are distinct types, and type-constructor
+-- application is injective (@f x ~ f y ⟹ x ~ y@, since a higher-kinded variable
+-- can only be a named, injective constructor). That justifies each positive
+-- case below: @Ref@ vs @App@ are always distinct, @r1 /= r2@ implies distinct,
+-- and two applications differ if either component does. If type-level reduction
+-- is ever added, revisit all three.
+definitelyDistinct :: Type vt loc -> Type vt loc -> Bool
+definitelyDistinct a b = case (a, b) of
+  (Type.Ref' r1, Type.Ref' r2) -> r1 /= r2
+  (Type.App' f1 x1, Type.App' f2 x2) -> definitelyDistinct f1 f2 || definitelyDistinct x1 x2
+  (Type.Ref' _, Type.App' _ _) -> True
+  (Type.App' _ _, Type.Ref' _) -> True
+  _ -> False
+
 -- | Equate two variables
 union ::
   forall vt v loc m.
@@ -697,6 +797,11 @@ union v0 v1 nc@NormalizedConstraints {constraintMap} =
                   Just (datacon, convars) -> [C.PosEffect chosenCanon datacon convars]
                 negC = foldr (\a b -> C.NegEffect chosenCanon a : b) [] neg
              in (posC, negC)
+          Vc'Record pos ->
+            let posC = case pos of
+                  Nothing -> []
+                  Just fields -> [C.PosRecordLiteral chosenCanon fields]
+             in (posC, [])
           Vc'ListRoot _typ posCons posSnoc iset ->
             let consConstraints = map (\(i, x) -> C.PosListHead chosenCanon i x) (zip [0 ..] (toList posCons))
                 snocConstraints = map (\(i, x) -> C.PosListTail chosenCanon i x) (zip [0 ..] (toList posSnoc))
@@ -774,6 +879,32 @@ modifyConstructorF ::
   f (NormalizedConstraints vt v loc)
 modifyConstructorF v f nc =
   let g vc = getCompose (posAndNegConstructor (\pos neg -> Compose (f pos neg)) vc)
+   in modifyVarConstraints v g nc
+
+modifyRecordC ::
+  forall vt v loc m.
+  (Pmc vt v loc m) =>
+  v ->
+  ( Maybe (Map Text (v, Type vt loc)) ->
+    (C vt v loc m (), ConstraintUpdate (Maybe (Map Text (v, Type vt loc))))
+  ) ->
+  NormalizedConstraints vt v loc ->
+  m (Maybe (NormalizedConstraints vt v loc))
+modifyRecordC v f nc0 =
+  let (ccomp, nc1) = modifyRecordF v f nc0
+   in fmap snd <$> runC nc1 ccomp
+
+modifyRecordF ::
+  forall vt v loc f.
+  (Var v, Functor f) =>
+  v ->
+  ( Maybe (Map Text (v, Type vt loc)) ->
+    f (ConstraintUpdate (Maybe (Map Text (v, Type vt loc))))
+  ) ->
+  NormalizedConstraints vt v loc ->
+  f (NormalizedConstraints vt v loc)
+modifyRecordF v f nc =
+  let g vc = getCompose (posRecord (Compose . f) vc)
    in modifyVarConstraints v g nc
 
 modifyEffectC ::
@@ -876,6 +1007,21 @@ posAndNegConstructor f = \case
   Vc'Constructor pos neg -> uncurry Vc'Constructor <$> f pos neg
   _ -> error "impossible: posAndNegConstructor called on something other than Vc'Constructor"
 {-# INLINE posAndNegConstructor #-}
+
+-- | Modify the positive constraint of a record. Records have a single
+-- constructor, so there is no negative constraint to modify.
+posRecord ::
+  forall f vt v loc.
+  (Functor f) =>
+  ( Maybe (Map Text (v, Type vt loc)) ->
+    f (Maybe (Map Text (v, Type vt loc)))
+  ) ->
+  VarConstraints vt v loc ->
+  f (VarConstraints vt v loc)
+posRecord f = \case
+  Vc'Record pos -> Vc'Record <$> f pos
+  _ -> error "impossible: posRecord called on something other than Vc'Record"
+{-# INLINE posRecord #-}
 
 -- | Modify the positive and negative constraints of an effect.
 posAndNegEffect ::

@@ -12,7 +12,7 @@ import Data.Text qualified as Text
 import Data.Text.IO qualified as Text
 import EasyTest
 import System.Directory
-import System.Environment (getArgs)
+import System.Environment (getArgs, setEnv)
 import System.FilePath
   ( replaceExtension,
     splitFileName,
@@ -29,6 +29,7 @@ import Unison.Codebase.Transcript.Parser qualified as Transcript
 import Unison.Codebase.Transcript.Runner qualified as Transcript
 import Unison.Codebase.Verbosity qualified as Verbosity
 import Unison.Prelude
+import Unison.Runtime.JIT qualified as JIT
 import Unison.Util.Timing
 import UnliftIO qualified
 import UnliftIO.STM qualified as STM
@@ -63,8 +64,9 @@ testBuilder expectFailure replaceOriginal recordFailure inputDir outputDir prelu
     let debugName = "transcript"
     outputs <-
       io $ UnliftIO.withSystemTempDirectory debugName \tempDir ->
-        withNewUcmCodebaseOrExit SC.init Verbosity.Silent debugName tempDir SC.DoLock \codebase ->
-          Transcript.withRunner (Transcript.testConfig (tempDir </> "credentials.json")) Verbosity.Silent "TODO: pass version here" \runTranscript ->
+        withNewUcmCodebaseOrExit SC.init Verbosity.Silent debugName tempDir SC.DoLock \codebase -> do
+          jit <- JIT.newJIT =<< JIT.readConfig
+          flip UnliftIO.finally (JIT.jitShutdown jit) $ Transcript.withRunner jit (Transcript.testConfig (tempDir </> "credentials.json")) Verbosity.Silent "TODO: pass version here" \runTranscript ->
             for files \filePath -> do
               transcriptSrc <- BS.readFile $ inputDir </> filePath
               out <- silence $ runTranscript filePath transcriptSrc codebase
@@ -161,6 +163,27 @@ buildTests TestConfig {..} testBuilder inputDir outputDir = do
     -- prefix matches.
     _ -> tests (testBuilder inputDir (fromMaybe inputDir outputDir) prelude <$> transcripts)
 
+-- | Documentation that is a transcript: its directory, the transcripts run before it in the same codebase, and the
+-- document. Each is run in place, as the idempotent transcripts are, so its examples' output stays what the document
+-- shows. The prefix given on the command line is matched against the document's file name.
+documentationTranscripts :: [(FilePath, [FilePath], FilePath)]
+documentationTranscripts =
+  [ ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "README.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "Loop", ["README" </> "prelude.md"], "API.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "PrimitiveArray", ["README" </> "prelude.md"], "README.md"),
+    ("unison-runtime" </> "src" </> "Unison" </> "Runtime" </> "PrimitiveArray", ["README" </> "prelude.md"], "API.md")
+  ]
+
+buildDocumentationTests :: TestConfig -> TestBuilder -> [(FilePath, [FilePath], FilePath)] -> Test ()
+buildDocumentationTests TestConfig {..} testBuilder documents = do
+  io . putStrLn . unlines $
+    [ "",
+      "Running the documentation that is a transcript"
+    ]
+  case filter (\(_, _, f) -> maybe True (`isPrefixOf` f) matchPrefix) documents of
+    [] -> pure ()
+    transcripts -> tests [testBuilder dir dir prelude f | (dir, prelude, f) <- transcripts]
+
 -- Transcripts that exit successfully get cleaned-up by the transcript parser.
 -- Any remaining folders matching "transcript-.*" are output directories
 -- of failed transcripts and should be moved under the "test-output" folder
@@ -190,6 +213,7 @@ test config = do
   buildTests config (testBuilder False False recordFailure) ("unison-src" </> "transcripts-using-base") Nothing
   buildTests config (testBuilder True False recordFailure) ("unison-src" </> "transcripts" </> "errors") Nothing
   enumerateTests config (testBuilder False False recordFailure) $ [] -- add any explicitly named transcript files here
+  buildDocumentationTests config (testBuilder False True recordFailure) documentationTranscripts
   failures <- io $ STM.readTVarIO failuresVar
   -- Print all aggregated failures
   when (not $ null failures) . io $ Text.putStrLn $ "Failures:"
@@ -207,4 +231,9 @@ defaultConfig :: TestConfig
 defaultConfig = TestConfig Nothing
 
 main :: IO ()
-main = withCP65001 $ run . test =<< handleArgs defaultConfig <$> getArgs
+main = withCP65001 $ do
+  -- a deoptimization table the optimizer cannot build fails the transcript
+  -- instead of loading the code unoptimized with a warning
+  -- (Unison.Runtime.Machine.strictDeopt)
+  setEnv "UNISON_STRICT_DEOPT" "1"
+  run . test =<< handleArgs defaultConfig <$> getArgs

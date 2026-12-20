@@ -78,6 +78,8 @@ data PrintDialect = PrintDialect
   { -- | The dialect's name (e.g. @"unison"@). Lets callers special-case the default dialect to preserve its exact
     -- output where an alt dialect would render differently.
     pdName :: Text,
+    -- | Prefix for comment lines in generated source files.
+    pdLineComment :: Text,
     -- | Render a bare term (e.g. the body of a @>@ watch expression).
     pdPrettyTerm ::
       forall v at ap a.
@@ -165,6 +167,7 @@ defaultPrintDialect :: PrintDialect
 defaultPrintDialect =
   PrintDialect
     { pdName = "unison",
+      pdLineComment = "--",
       pdPrettyTerm = TermPrinter.goPretty,
       pdPrettyBinding = TermPrinter.prettyBinding,
       pdPrettyBindingWithoutTypeSignature = TermPrinter.prettyBindingWithoutTypeSignature,
@@ -197,6 +200,7 @@ sexprDialect =
       dialectPrint =
         PrintDialect
           { pdName = "sexpr",
+            pdLineComment = ";",
             pdPrettyTerm = SExpr.prettyTerm,
             pdPrettyBinding = SExpr.prettyBinding,
             pdPrettyBindingWithoutTypeSignature = SExpr.prettyBindingWithoutTypeSignature,
@@ -218,6 +222,7 @@ curlisonDialect =
       dialectPrint =
         PrintDialect
           { pdName = "curlison",
+            pdLineComment = "//",
             pdPrettyTerm = Curlison.prettyTerm,
             pdPrettyBinding = Curlison.prettyBinding,
             pdPrettyBindingWithoutTypeSignature = Curlison.prettyBindingWithoutTypeSignature,
@@ -238,6 +243,7 @@ pysonDialect =
       dialectPrint =
         PrintDialect
           { pdName = "pyson",
+            pdLineComment = "#",
             pdPrettyTerm = Pyson.prettyTerm,
             pdPrettyBinding = Pyson.prettyBinding,
             pdPrettyBindingWithoutTypeSignature = Pyson.prettyBindingWithoutTypeSignature,

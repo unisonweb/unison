@@ -3,6 +3,7 @@
 module Unison.PrintError
   ( Env,
     defaultWidth,
+    ordinal,
     prettyParseError,
     prettyResolutionFailures,
     prettyVar,
@@ -12,6 +13,8 @@ module Unison.PrintError
     renderParseErrorAsANSI,
     renderParseErrors,
     renderTypeWarnings,
+    rangeForErrorNote,
+    rangeForWarn,
   )
 where
 
@@ -34,10 +37,12 @@ import Text.Megaparsec qualified as P
 import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls (unitRef, pattern TupleType')
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
+import Unison.DataDeclaration qualified as DD
 import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Kind (Kind)
 import Unison.Kind qualified as Kind
+import Unison.KindInference.Error qualified as KindInference
 import Unison.KindInference.Error.Pretty (prettyKindError)
 import Unison.Name (Name)
 import Unison.Name qualified as Name
@@ -46,6 +51,7 @@ import Unison.Names qualified as Names
 import Unison.Names.ResolutionResult qualified as Names
 import Unison.Parser.Ann (Ann (..))
 import Unison.Pattern (Pattern)
+import Unison.Pattern qualified as Pattern
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
@@ -80,7 +86,6 @@ import Unison.Util.Monoid qualified as Monoid
 import Unison.Util.Pretty (ColorText, Pretty)
 import Unison.Util.Pretty qualified as Pr
 import Unison.Util.Range (Range (..), startingLine)
-import Unison.Util.Text (ordinal)
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
@@ -461,6 +466,7 @@ renderTypeError e env src = case e of
                   ]
               ],
             intLiteralSyntaxTip arg expectedType,
+            shadowedTypeTip (renderTerm env f) (renderType' env foundType) (renderType' env expectedType),
             -- todo: factor this out and use in ExistentialMismatch and any other
             --       "recursive subtypes" situations
             case leafs of
@@ -656,6 +662,10 @@ renderTypeError e env src = case e of
               <> "}",
         "\n\n",
         annotatedAsErrorSite src abilityCheckFailureSite,
+        case (toList requested, toList ambient) of
+          ([e], [e']) -> shadowedTypeTip "the code" (renderType' env e') (renderType' env e)
+          ([e], []) -> shadowedAbilityTip (renderType' env e)
+          _ -> mempty,
         debugSummary note
       ]
   AbilitySubtypeFailure {..} ->
@@ -845,6 +855,22 @@ renderTypeError e env src = case e of
     let prettyTyp t = Pr.bold (renderType' env t)
         showSource = showSourceMaybes src . map (\(loc, color) -> (,color) <$> rangeForAnnotated loc)
      in prettyKindError prettyTyp showSource Type1 Type2 env ke
+  RunWatchTypeMismatch runWatchType watchSite note ->
+    mconcat
+      [ Pr.wrap $
+          "I was expecting this"
+            <> Pr.group (style ErrorSite "run>")
+            <> "watch expression to be a subtype of:",
+        "\n\n",
+        Pr.indentN 2 (style Type2 "'{IO, Exception} a"),
+        "\n\n",
+        Pr.wrap "but it actually has type:",
+        "\n\n",
+        Pr.indentN 2 (style Type1 (renderType' env runWatchType)),
+        "\n\n",
+        annotatedAsErrorSite src watchSite,
+        debugSummary note
+      ]
   UnknownTerm {..}
     | Var.typeOf unknownTermV == Var.MissingResult ->
         Pr.lines
@@ -1007,6 +1033,83 @@ renderTypeError e env src = case e of
         case defns of
           _ Nel.:| [] -> "name"
           _ -> "names"
+  MissingRecordField {missingFieldName, fieldType, recordWithField, recordWithoutField} ->
+    Pr.lines
+      [ Pr.wrap "I expected this record: ",
+        "",
+        annotatedAsErrorSite src recordWithoutField,
+        "",
+        "to have the field",
+        Pr.indentN 2 $
+          ( style Type2 $
+              (Text.unpack missingFieldName)
+                <> ": "
+                <> (renderType' env fieldType)
+          ),
+        "",
+        "so that it would match the type:",
+        Pr.indentN 2 $
+          ( Pr.lines
+              [ "",
+                style Type2 (renderType' env recordWithField),
+                ""
+              ]
+          ),
+        "",
+        Pr.wrap "from here: ",
+        "",
+        annotatedAsStyle Type1 src fieldType
+      ]
+  UnexpectedRecordField {unexpectedFieldName, fieldType, recordWithoutField, recordWithField} ->
+    Pr.lines
+      [ Pr.wrap "I didn't expect this record: ",
+        "",
+        annotatedAsErrorSite src recordWithField,
+        "",
+        "to have the field",
+        Pr.indentN 2 $
+          ( style Type1 $
+              (Text.unpack unexpectedFieldName)
+                <> ": "
+                <> (renderType' env fieldType)
+          ),
+        "",
+        "because it should have the type:",
+        Pr.indentN 2 $
+          ( Pr.lines
+              [ "",
+                style Type1 (renderType' env recordWithoutField),
+                ""
+              ]
+          ),
+        "",
+        Pr.wrap "derived from here: ",
+        "",
+        annotatedAsStyle Type2 src recordWithoutField
+      ]
+  PatternMatchedMissingField {matchedFieldName, recordPatternLoc, scrutineeRecordType} ->
+    Pr.lines
+      [ Pr.wrap $
+          "This record has no field called "
+            <> style ErrorSite (Text.unpack matchedFieldName)
+            <> " here:",
+        "",
+        annotatedAsErrorSite src recordPatternLoc,
+        "",
+        "It has type:",
+        Pr.indentN 2 (style Type1 (renderType' env scrutineeRecordType)),
+        ""
+      ]
+  RecordPatternMatchOnNonRecordType {recordPatternLoc, scrutineeNonRecordType} ->
+    Pr.lines
+      [ Pr.wrap "This isn't a record, so there are no fields to read from it:",
+        "",
+        annotatedAsErrorSite src recordPatternLoc,
+        "",
+        "It has type:",
+        Pr.indentN 2 (style Type1 (renderType' env scrutineeNonRecordType)),
+        ""
+      ]
   Other (C.cause -> C.HandlerOfUnexpectedType loc typ) ->
     Pr.lines
       [ Pr.wrap "The handler used here",
@@ -1194,6 +1297,8 @@ renderTypeError e env src = case e of
         mconcat ["TypeMismatch\n", "  context:\n", renderContext env c]
       C.HandlerOfUnexpectedType loc typ ->
         mconcat ["HandlerOfUnexpectedType\n", Pr.shown loc, "type:\n", renderType' env typ]
+      C.RunWatchTypeMismatch loc typ ->
+        mconcat ["RunWatchTypeMismatch\n", annotatedAsErrorSite src loc, "type:\n", renderType' env typ]
       C.IllFormedType c ->
         mconcat ["IllFormedType\n", "  context:\n", renderContext env c]
       C.UnguardedLetRecCycle vs _ts ->
@@ -1303,6 +1408,61 @@ renderTypeError e env src = case e of
             "  reference=",
             showTypeRef env rf
           ]
+      C.MissingRecordField fieldName expectedFieldType recordMissingTheField expectedRecordType ->
+        mconcat
+          [ "Expected this record: ",
+            renderType'
+              env
+              recordMissingTheField,
+            "\n",
+            "to have the field: \n",
+            Pr.indent "  " $
+              fromString (Text.unpack fieldName)
+                <> " : "
+                <> renderType' env expectedFieldType,
+            "\n",
+            "so it would match this record: \n",
+            Pr.indent "  " $
+              renderType' env expectedRecordType,
+            "but it was missing."
+          ]
+      C.UnexpectedRecordField fieldName unexpectedFieldType actualRecordType expectedRecordType ->
+        mconcat
+          [ "Did not expect this record to have the field: \n",
+            Pr.indent "  " $
+              fromString (Text.unpack fieldName)
+                <> " : "
+                <> renderType' env unexpectedFieldType,
+            "\n",
+            "because it would not match the type of this record: \n",
+            Pr.indent "  " $
+              renderType' env expectedRecordType,
+            "\n",
+            "but it was present in this record: \n",
+            Pr.indent "  " $
+              renderType' env actualRecordType
+          ]
+      C.PatternMatchedMissingField fieldName fieldPat missingFieldTyp ->
+        mconcat
+          [ "PatternMatchedMissingField:\n",
+            "  field=",
+            Pr.text fieldName,
+            "\n",
+            "  loc=",
+            annotatedToEnglish (Pattern.loc fieldPat),
+            "\n",
+            "  typ=",
+            renderType' env missingFieldTyp
+          ]
+      C.RecordPatternMatchOnNonRecordType recordPat nonRecordTyp ->
+        mconcat
+          [ "RecordPatternMatchOnNonRecordType:\n",
+            "  loc=",
+            annotatedToEnglish (Pattern.loc recordPat),
+            "\n",
+            "  typ=",
+            renderType' env nonRecordTyp
+          ]
 
 renderCompilerBug ::
   (Var v, Annotated loc, Ord loc, Show loc) =>
@@ -1381,9 +1541,9 @@ renderCompilerBug env _src bug = mconcat $ case bug of
 
 renderContext ::
   (Var v, Ord loc) => Env -> C.Context v loc -> Pretty (AnnotatedText a)
-renderContext env ctx@(C.Context es) =
+renderContext env ctx =
   "  Γ\n    "
-    <> getDual (intercalateMap (Dual "\n    ") (Dual . showElem ctx) es)
+    <> getDual (intercalateMap (Dual "\n    ") (Dual . showElem ctx) (C.elements ctx))
   where
     shortName :: (Var v, IsString loc) => v -> loc
     shortName = fromString . Text.unpack . Var.name
@@ -1399,6 +1559,9 @@ renderContext env ctx@(C.Context es) =
       "'" <> shortName v <> " = " <> renderType' env (C.apply ctx t)
     showElem ctx (C.Ann v _ t) =
       shortName v <> " : " <> renderType' env (C.apply ctx t)
+    showElem ctx (C.Refined v t) =
+      shortName v <> " ~ " <> renderType' env (C.apply ctx t)
+    showElem _ (C.Inconsistent _) = "⊥"
     showElem _ (C.Marker v) = "|" <> shortName v <> "|"
 
 renderTerm :: (IsString s, Var v) => Env -> Term.Term' (TypeVar.TypeVar loc0 v) v loc1 -> s
@@ -1410,11 +1573,64 @@ renderPattern env =
   Pr.render 0
     . Pr.syntaxToColor
     . fst
-    . TermPrinter.prettyPattern env TermPrinter.emptyAc Precedence.Annotation ([] :: [Symbol])
+    . TermPrinter.prettyPattern env TermPrinter.emptyAc Precedence.Annotation placeholders
+  where
+    -- `prettyPattern` draws a name from this list for every `Pattern.Var` it
+    -- meets and errors if it runs dry. Callers here render patterns that came
+    -- from the coverage checker, which uses `Unbound` rather than `Var`, but
+    -- an empty list would turn any future var-bearing pattern into a crash.
+    placeholders :: [Symbol]
+    placeholders = Var.named . ("_p" <>) . tShow <$> [(0 :: Int) ..]
 
 -- | renders a type with no special styling
 renderType' :: (IsString s, Var v) => Env -> Type v loc -> s
 renderType' env = fromString . Text.unpack . Pr.toPlain defaultWidth . renderType env (const id)
+
+-- | A note for a mismatch between a type the file defines and the codebase's type of the same name (shown with its hash,
+-- as @Shape#qns7gmlrq1@): the thing applied comes from the codebase and still uses the old type.
+shadowedTypeTip :: Pretty ColorText -> Pretty ColorText -> Pretty ColorText -> Pretty ColorText
+shadowedTypeTip applied found expected =
+  case (Text.breakOn "#" (plain found), Text.breakOn "#" (plain expected)) of
+    ((name, ""), (name', hash)) | name == name', not (Text.null hash) -> tip name (name' <> hash)
+    ((name, hash), (name', "")) | name == name', not (Text.null hash) -> tip name (name <> hash)
+    _ -> mempty
+  where
+    plain = Pr.toPlain defaultWidth
+    tip name hashed =
+      Pr.lines
+        [ "",
+          Pr.wrap $
+            "Note: "
+              <> Pr.backticked (fromString (Text.unpack hashed))
+              <> "is the codebase's"
+              <> Pr.backticked' (fromString (Text.unpack name)) ","
+              <> "and this file defines a new one."
+              <> Pr.backticked applied
+              <> "comes from the codebase and uses the old one. To use it here, add its definition to this file too, unchanged"
+              <> "(`update` will rebuild it on the new type), or leave the code that uses it out of the file.",
+          ""
+        ]
+
+-- | The same note for an ability the file redefines, when the request shows the codebase's hash.
+shadowedAbilityTip :: Pretty ColorText -> Pretty ColorText
+shadowedAbilityTip requested =
+  case Text.breakOn "#" (Pr.toPlain defaultWidth requested) of
+    (name, hash)
+      | not (Text.null name),
+        not (Text.null hash) ->
+          Pr.lines
+            [ "",
+              Pr.wrap $
+                "Note: "
+                  <> Pr.backticked (fromString (Text.unpack (name <> hash)))
+                  <> "is the codebase's"
+                  <> Pr.backticked' (fromString (Text.unpack name)) ","
+                  <> "and this file defines a new one. A definition from the codebase that uses the old one is being"
+                  <> "called here. To use it, add its definition to this file too, unchanged (`update` will rebuild it on the new"
+                  <> "ability), or leave the code that uses it out of the file.",
+              ""
+            ]
+    _ -> mempty
 
 -- | `f` may do some styling based on `loc`.
 -- | You can pass `(const id)` if no styling is needed, or call `renderType'`.
@@ -1452,6 +1668,20 @@ renderType env f t = renderType0 env f (0 :: Int) (cleanup t)
             then go 0 body
             else "forall " <> spaces renderVar vs <> " . " <> go 1 body
       Type.Var' v -> renderVar v
+      Type.Record' fb fields ->
+        let fbs = case fb of
+              Type.HasExtraFields row -> " | " <> go 0 row
+              Type.NoExtraFields -> ""
+         in curly
+              (p >= 3)
+              "{"
+              <> commas
+                ( \(label, fieldType) ->
+                    fromString (Text.unpack label) <> ": " <> go 0 fieldType
+                )
+                (Map.toList fields)
+              <> fbs
+              <> "}"
       _ -> error $ "pattern match failure in PrintError.renderType " ++ show t
       where
         go = renderType0 env f
@@ -1546,6 +1776,45 @@ rangeForAnnotated a = case ann a of
   External -> Nothing
   GeneratedFrom a -> rangeForAnnotated a
   Ann start end -> Just $ Range start end
+
+-- | The most specific source location to point an editor at for a given type
+-- error: a location carried directly by the error's cause when there is one,
+-- otherwise the innermost subterm the typechecker was looking at. Used to render
+-- a clickable `file:line:col` reference in the CLI.
+rangeForErrorNote :: (Annotated loc, Semigroup loc) => C.ErrorNote v loc -> Maybe Range
+rangeForErrorNote note =
+  causeRange (C.cause note) <|> (rangeForAnnotated =<< C.innermostErrorTerm note)
+  where
+    -- The primary location for each cause is the one the LSP's diagnostics use (Unison.LSP.FileAnalysis).
+    causeRange = \case
+      C.TypeMismatch _ -> Nothing
+      C.IllFormedType _ -> Nothing
+      C.UnknownSymbol loc _ -> rangeForAnnotated loc
+      C.UnknownTerm loc _ _ _ -> rangeForAnnotated loc
+      C.AbilityCheckFailure _ _ _ -> Nothing
+      C.AbilityEqFailure _ _ _ -> Nothing
+      C.EffectConstructorWrongArgCount _ _ _ -> Nothing
+      C.MalformedEffectBind _ _ _ -> Nothing
+      C.PatternArityMismatch loc _ _ -> rangeForAnnotated loc
+      C.DuplicateDefinitions ((_, locs) Nel.:| _) -> rangeForAnnotated (NES.findMin locs)
+      C.UnguardedLetRecCycle _ defns -> rangeForAnnotated . ABT.annotation . snd =<< listToMaybe defns
+      C.ConcatPatternWithoutConstantLength loc _ -> rangeForAnnotated loc
+      C.HandlerOfUnexpectedType loc _ -> rangeForAnnotated loc
+      C.DataEffectMismatch _ _ decl -> rangeForAnnotated (DD.annotation decl)
+      C.UncoveredPatterns loc _ -> rangeForAnnotated loc
+      C.RedundantPattern loc -> rangeForAnnotated loc
+      C.KindInferenceFailure ke -> rangeForAnnotated (KindInference.lspLoc ke)
+      C.InaccessiblePattern loc -> rangeForAnnotated loc
+      C.RunWatchTypeMismatch loc _ -> rangeForAnnotated loc
+      C.MissingRecordField _ _ recordWithoutField _ -> rangeForAnnotated (ABT.annotation recordWithoutField)
+      C.UnexpectedRecordField _ _ _ recordWithField -> rangeForAnnotated (ABT.annotation recordWithField)
+      C.PatternMatchedMissingField _ pat _ -> rangeForAnnotated (Pattern.loc pat)
+      C.RecordPatternMatchOnNonRecordType pat _ -> rangeForAnnotated (Pattern.loc pat)
+
+-- | The source location to point an editor at for a typechecker warning.
+rangeForWarn :: (Annotated loc) => C.Warn v loc -> Maybe Range
+rangeForWarn = \case
+  C.AbilityConcreteSubset _ _ tm _ -> rangeForAnnotated tm
 
 showLexerOutput :: Bool
 showLexerOutput = False
@@ -1880,6 +2149,30 @@ renderParseErrors s = \case
                     <> "an acceptable error bound of the expected value.",
                 annotatedAsErrorSite s loc
               ]
+    go (Parser.PatternInFunctionDeclaration funcName loc) = (msg, ranges)
+      where
+        ranges = maybeToList $ rangeForAnnotated loc
+        name = renderVar funcName
+        msg =
+          Pr.indentN 2 . Pr.callout "😶" $
+            Pr.lines
+              [ Pr.wrap $
+                  "I found a pattern where I expected a variable name or `=`."
+                    <> "Unison does not support pattern matching in function declarations.",
+                "",
+                annotatedAsErrorSite s loc,
+                "",
+                Pr.wrap $
+                  "Use"
+                    <> Pr.backticked "case"
+                    <> "in the function body instead. For example:",
+                "",
+                Pr.indentN 4 . Pr.blue $
+                  Pr.lines
+                    [ name <> " arg = case arg of",
+                      "  ... -> ..."
+                    ]
+              ]
     go (Parser.UseEmpty tok) = (msg, ranges)
       where
         ranges = [rangeForToken tok]
@@ -2155,6 +2448,19 @@ renderParseErrors s = \case
                 tokenAsErrorSite s $ HQ.toText <$> tok
               ]
        in (msg, [rangeForToken tok])
+    go (Parser.DuplicateRecordField ann1 ann2 name) =
+      let msg =
+            Pr.lines
+              [ Pr.wrap $
+                  "I found the field "
+                    <> style ErrorSite (Text.unpack name)
+                    <> " twice in the same record:",
+                "",
+                annotatedsAsErrorSite s [ann1, ann2],
+                "",
+                Pr.wrap "Each field can only be named once."
+              ]
+       in (msg, mapMaybe rangeForAnnotated [ann1, ann2])
     go (Parser.DuplicateBinders ann1 ann2 var) =
       let msg =
             Pr.lines
@@ -2333,3 +2639,22 @@ useExamples =
           (Pr.blue "use .foo bar.baz", Pr.wrap "Introduces `bar.baz` as a local alias for the absolute name `.foo.bar.baz`")
         ]
     ]
+
+-- | Return the ordinal representation of a number in English.
+--   A number ending with '1' must finish with 'st'
+--   A number ending with '2' must finish with 'nd'
+--   A number ending with '3' must finish with 'rd'
+--   _except_ for 11, 12, and 13 which must finish with 'th'
+ordinal :: (IsString s) => Int -> s
+ordinal n = do
+  let s = show n
+  fromString $
+    s ++ case drop (length s - 2) s of
+      ['1', '1'] -> "th"
+      ['1', '2'] -> "th"
+      ['1', '3'] -> "th"
+      _ -> case last s of
+        '1' -> "st"
+        '2' -> "nd"
+        '3' -> "rd"
+        _ -> "th"
