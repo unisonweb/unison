@@ -940,25 +940,25 @@ builtinsSrc =
     B "Loop.searchSorted" . forall3 "p" "d" "a" $ \p d a ->
       iprimarrayt a --> loopt p d a --> loopt p d nat,
     B "Loop.zipWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
-      (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
+      (a `pureArr` b `pureArr` c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.alignWith" . forall1 "p" $ \p -> forall4 "d" "a" "b" "c" $ \d a b c ->
-      (a --> c) --> (b --> c) --> (a --> b --> c) --> loopt p d a --> loopt p d b --> loopt p d c,
+      (a `pureArr` c) --> (b `pureArr` c) --> (a `pureArr` b `pureArr` c) --> loopt p d a --> loopt p d b --> loopt p d c,
     B "Loop.scan" . forall3 "p" "d" "a" $ \p d a ->
-      a --> (a --> a --> a) --> loopt p d a --> loopt p d a,
+      a --> (a `pureArr` a `pureArr` a) --> loopt p d a --> loopt p d a,
     B "Loop.broadcast" . forall4 "p" "d" "a" "b" $ \p d a b ->
       loopt p d a --> loopt p (nestt d) b --> loopt p (nestt d) a,
     B "Loop.spread" . forall4 "p" "d" "a" "b" $ \p d a b ->
       loopt p onet a --> loopt p d b --> loopt p d a,
     B "Loop.reduce" . forall3 "p" "d" "a" $ \p d a ->
-      a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
+      a --> (a `pureArr` a `pureArr` a) --> loopt p (nestt d) a --> loopt p d a,
     B "Loop.fold" . forall3 "p" "d" "a" $ \p d a ->
-      a --> (a --> a --> a) --> loopt p (nestt d) a --> loopt p d a,
+      a --> (a `pureArr` a `pureArr` a) --> loopt p (nestt d) a --> loopt p d a,
     B "Loop.foldLeft" . forall4 "p" "d" "a" "b" $ \p d a b ->
-      b --> (b --> a --> b) --> loopt p (nestt d) a --> loopt p d b,
+      b --> (b `pureArr` a `pureArr` b) --> loopt p (nestt d) a --> loopt p d b,
     -- (the function is applied once, to a loop that stands for each slot's
     -- value: nothing made from it can be run, by its marker)
     B "Loop.flatMap" . forall4 "p" "d" "a" "b" $ \p d a b ->
-      (loopt vart onet a --> loopt vart (nestt onet) b) --> loopt p d a --> loopt p (nestt d) b,
+      (loopt vart onet a `pureArr` loopt vart (nestt onet) b) --> loopt p d a --> loopt p (nestt d) b,
     B "Loop.capture" . forall3 "p" "d" "a" $ \p d a ->
       loopt p d a --> loopt vart d a,
     B "Loop.flatten" . forall3 "p" "d" "a" $ \p d a ->
@@ -968,7 +968,7 @@ builtinsSrc =
     B "Loop.append" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) a --> loopt p (nestt d) a --> loopt p (nestt d) a,
     B "Loop.transduce" . forall5 "p" "d" "a" "s" "b" $ \p d a s b ->
-      s --> (s --> a --> loopStept s b) --> loopt p d a --> loopt p d b,
+      s --> (s `pureArr` a `pureArr` loopStept s b) --> loopt p d a --> loopt p d b,
     B "Loop.unflatten" . forall3 "p" "d" "a" $ \p d a ->
       loopt p (nestt d) nat --> loopt p (nestt d) a --> loopt p (nestt (nestt d)) a,
     B "Loop.collectBoxed" . forall3 "p" "d" "a" $ \p d a ->
@@ -979,7 +979,7 @@ builtinsSrc =
     B "Loop.Sink.into" . forall3 "g" "d" "a" $ \g d a ->
       mprimarrayt g a --> nat --> loopt unit d a --> sinkt g nat,
     B "Loop.Sink.scatterWith" . forall4 "g" "d" "a" "b" $ \g d a b ->
-      (a --> b --> a) --> mprimarrayt g a --> loopt unit d nat --> loopt unit d b --> sinkt g unit,
+      (a `pureArr` b `pureArr` a) --> mprimarrayt g a --> loopt unit d nat --> loopt unit d b --> sinkt g unit,
     B "Loop.Sink.partition" . forall3 "g" "d" "a" $ \g d a ->
       nat --> mprimarrayt g a --> loopt unit d (tuple [nat, a]) --> sinkt g (iprimarrayt nat),
     B "Loop.Sink.collect" . forall3 "g" "d" "a" $ \g d a ->
@@ -990,7 +990,7 @@ builtinsSrc =
     B "Loop.Sink.map" . forall3 "g" "a" "b" $ \g a b ->
       (a --> Type.effect1 () (DD.exceptionType ()) b) --> sinkt g a --> sinkt g b,
     B "Loop.Sink.map2" . forall4 "g" "a" "b" "c" $ \g a b c ->
-      (a --> b --> Type.effect1 () (DD.exceptionType ()) c) --> sinkt g a --> sinkt g b --> sinkt g c,
+      (a `pureArr` b --> Type.effect1 () (DD.exceptionType ()) c) --> sinkt g a --> sinkt g b --> sinkt g c,
     B "Loop.Sink.run" . forall2 "g" "r" $ \g r ->
       sinkt g r --> Type.effect () [g, DD.exceptionType ()] r,
     B "Scope.array" . forall2 "s" "a" $ \s a ->
@@ -1613,6 +1613,14 @@ pair l r = DD.pairType () `app` l `app` r
 a --> b = Type.arrow () a b
 
 infixr 9 -->
+
+-- | @a `pureArr` b@ is @a ->{} b@: a function with no abilities. A bare '-->' in an
+-- argument's type lets the typechecker accept a function with any abilities there, and
+-- they are lost, so a function argument that must be pure is declared with this.
+pureArr :: Type -> Type -> Type
+a `pureArr` b = Type.arrow () a (Type.effect () [] b)
+
+infixr 9 `pureArr`
 
 io, iof :: Type -> Type
 socket, threadId, handle, phandle, unit, filePermissions :: Type
