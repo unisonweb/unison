@@ -153,3 +153,75 @@ scratch/main> update
 
   Done.
 ```
+
+``` unison :hide
+
+```
+
+``` ucm
+scratch/main> syntax.set basison
+
+scratch/main> edit.to basison.u pick point
+
+  ☝️
+
+  I added 2 definitions to the top of basison.u
+
+  You can edit them there, then run `update` to replace the
+  definitions currently in this namespace.
+
+scratch/main> load basison.u
+
+  Loading changes detected in basison.u.
+
+  No changes found.
+```
+
+``` unison :added-by-ucm basison.u
+pick AS @{x: Nat, y: Nat} -> Nat
+FUNCTION pick(r)
+  RETURN SELECT CASE r
+    CASE @{x: first, y: second}:
+      first Nat.+ second Nat.* 10
+  END SELECT
+END FUNCTION
+
+point AS @{x: Nat, y: Nat}
+LET point = @{x: 3, y: 4}
+```
+
+``` unison :hide
+
+```
+
+``` ucm
+scratch/main> syntax.set rubascal
+
+scratch/main> edit.to rubascal.u pick point
+
+  ☝️
+
+  I added 2 definitions to the top of rubascal.u
+
+  You can edit them there, then run `update` to replace the
+  definitions currently in this namespace.
+
+scratch/main> load rubascal.u
+
+  Loading changes detected in rubascal.u.
+
+  No changes found.
+```
+
+``` unison :added-by-ucm rubascal.u
+pick : @{x: Nat, y: Nat} -> Nat
+def pick(r)
+  case r
+    when @{x: first, y: second} then
+      first Nat.+ second Nat.* 10
+  end
+end
+
+point : @{x: Nat, y: Nat}
+point := @{x: 3, y: 4}
+```
