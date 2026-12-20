@@ -34,6 +34,7 @@ import Unison.Syntax.NamePrinter (prettyHashQualified, prettyName)
 import Unison.Syntax.Precedence (Precedence (Application, Bottom), increment)
 import Unison.Syntax.Surface
 import Unison.Syntax.Surface.Lower qualified as Lower
+import Unison.Syntax.Surface.Record qualified as Record
 import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Term (Term2)
 import Unison.Type (Type)
@@ -117,6 +118,7 @@ renderTermP ctx (STerm _ f) = case f of
   SList xs -> fmt S.DelimiterChar "[" <> commas (map renderTerm xs) <> fmt S.DelimiterChar "]"
   STuple xs -> parens (commas (map renderTerm xs))
   SAnn e t -> parens (renderTerm e <> " " <> fmt S.TypeAscriptionColon ":" <> " " <> renderType t)
+  SRecord fields -> Record.render renderTerm fields Nothing
   SHole -> fmt S.Blank "_"
   STermLink n -> ctrl "termLink" <> parens (renderName n)
   STypeLink n -> ctrl "typeLink" <> parens (renderName n)
@@ -158,6 +160,7 @@ renderCase (SCase pat guard body) =
 
 renderPattern :: SPattern -> Pretty SyntaxText
 renderPattern (SPattern _ p) = case p of
+  SPRecord fields -> Record.render renderPattern fields Nothing
   SPWild -> fmt S.DelimiterChar "_"
   SPVar n -> renderPlain n
   SPLit l -> renderLit l
@@ -176,6 +179,7 @@ renderPattern (SPattern _ p) = case p of
 
 renderType :: SType -> Pretty SyntaxText
 renderType st@(SType _ t) = case t of
+  STyRecord fields row -> Record.render renderType fields row
   STyVar n -> renderPlain n
   STyRef n -> renderName n
   STyForall vs body -> ctrl "forall" <> " " <> commas (map renderPlain vs) <> fmt S.DelimiterChar "." <> " " <> renderType body

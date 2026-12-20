@@ -541,8 +541,7 @@ expectLatestTypecheckedFile =
 -- @makeParsingEnv path names@ makes a parsing environment with @names@ in scope, which are all relative to @path@.
 makeParsingEnv :: ProjectPath -> Names -> Cli (ParsingEnv Transaction)
 makeParsingEnv path names = do
-  Cli.Env {generateUniqueName} <- ask
-  uniqueName <- liftIO generateUniqueName
+  uniqueName <- Cli.generateUniqueName
   pure do
     ParsingEnv
       { uniqueNames = uniqueName,

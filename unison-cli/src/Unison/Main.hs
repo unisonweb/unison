@@ -41,12 +41,12 @@ import Network.HTTP.Client.TLS qualified as HTTP
 import Network.Socket qualified as Socket
 import Stats (recordRtsStats)
 import System.Directory (canonicalizePath, getCurrentDirectory, removeDirectoryRecursive)
-import System.Environment (getProgName, withArgs)
+import System.Environment (getProgName, lookupEnv, setEnv, withArgs)
 import System.Exit (ExitCode (..))
 import System.Exit qualified as Exit
 import System.Exit qualified as System
 import System.FilePath (replaceExtension, takeExtension, (</>))
-import System.IO (stderr)
+import System.IO (hFlush, hIsTerminalDevice, stderr, stdout)
 import System.IO.CodePage (withCP65001)
 import System.IO.Temp qualified as Temp
 import System.Path qualified as Path
@@ -58,6 +58,7 @@ import Unison.Auth.Tokens qualified as AuthN
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Codebase (Codebase, CodebasePath)
 import Unison.Codebase qualified as Codebase
+import Unison.Codebase.Editor.HandleInput.Bundle qualified as Bundle
 import Unison.Codebase.Editor.Input qualified as Input
 import Unison.Codebase.Editor.UCMVersion (UCMVersion)
 import Unison.Codebase.Execute (execute)
@@ -82,12 +83,16 @@ import Unison.Hashing.V2 qualified as ABT
 import Unison.LSP qualified as LSP
 import Unison.LSP.Util.Signal qualified as Signal
 import Unison.MCP qualified as MCP
-import Unison.MCP.Server qualified as MCP
+import Unison.Name qualified as Name
+import Unison.NameSegment qualified as NameSegment
 import Unison.Parser.Ann (Ann)
 import Unison.Prelude
 import Unison.PrettyTerminal qualified as PT
 import Unison.Project (defaultBranchName)
 import Unison.Runtime.Interface qualified as RTI
+import Unison.Runtime.JIT qualified as JIT
+import Unison.Runtime.JIT.Config qualified as JITConfig
+import Unison.Runtime.Version (runtimeVersion)
 import Unison.Server.Backend qualified as Backend
 import Unison.Server.CodebaseServer qualified as Server
 import Unison.Symbol (Symbol)
@@ -99,6 +104,17 @@ import UnliftIO.Directory (getHomeDirectory)
 import UnliftIO.Directory qualified as Directory
 
 type Runtimes = (RTI.Runtime Symbol, RTI.Runtime Symbol)
+
+-- | Determine whether the codebase should be locked, based on the @UNISON_CODEBASE_LOCK@ environment variable.
+--
+-- By default we lock the codebase (@DoLock@), but setting @UNISON_CODEBASE_LOCK=false@ disables locking for the
+-- operations that would otherwise take a lock.
+getCodebaseLockOption :: IO SC.CodebaseLockOption
+getCodebaseLockOption = do
+  lockEnv <- lookupEnv "UNISON_CODEBASE_LOCK"
+  pure case lockEnv of
+    Just "false" -> SC.DontLock
+    _ -> SC.DoLock
 
 main :: Version -> IO ()
 main version = do
@@ -141,25 +157,33 @@ main version = do
   -- https://hackage.haskell.org/package/base-4.21.0.0/docs/GHC-IO-Handle.html#v:hPutStr
   UnliftIO.hSetBuffering UnliftIO.stderr UnliftIO.LineBuffering
 
-  withCP65001 . runInUnboundThread . Ki.scoped $ \scope -> do
+  -- the JIT's compile thread is stopped, and a compile in flight waited
+  -- for, before the process exits (JIT.jitShutdown)
+  jitRef <- UnliftIO.newIORef Nothing
+  flip UnliftIO.finally (UnliftIO.readIORef jitRef >>= maybe (pure ()) JIT.jitShutdown) $ withCP65001 . runInUnboundThread . Ki.scoped $ \scope -> do
     interruptHandler <- defaultInterruptHandler
     withInterruptHandler interruptHandler $ do
       void $ Ki.fork scope (initHTTPClient version)
-      progName <- getProgName
+      progName <- getUserFacingProgName
       -- hSetBuffering stdout NoBuffering -- cool
       (renderUsageInfo, globalOptions, command) <- parseCLIArgs progName (Text.unpack (Version.gitDescribeWithDate version))
-      let GlobalOptions {codebasePathOption = mCodePathOption, exitOption, lspFormattingConfig} = globalOptions
+      let GlobalOptions {codebasePathOption = mCodePathOption, exitOption, lspFormattingConfig, jitOption, jitDumpIROption} = globalOptions
+      -- The runtime reads its JIT settings from the environment, once, at startup.
+      for_ jitOption (setEnv "UNISON_JIT")
+      -- the dump is one of the settings behind UNISON_JIT_DEBUG (JIT.Config)
+      for_ jitDumpIROption (\dir -> setEnv "UNISON_JIT_DEBUG" "1" >> setEnv "UNISON_JIT_DUMP_IR" dir)
+      jit <- JIT.newJIT =<< JIT.readConfig
+      UnliftIO.writeIORef jitRef (Just jit)
+      announceJIT jit
       currentDir <- getCurrentDirectory
       case command of
         PrintVersion ->
           Text.putStrLn $ Text.pack progName <> " version: " <> Version.gitDescribeWithDate version
         MCPServer -> do
           let ucmVersion = Version.gitDescribeWithDate version
-          let credMan = AuthN.globalCredentialManager
-          authenticatedHTTPClient <- initTranscriptAuthenticatedHTTPClient ucmVersion credMan
-          getCodebaseOrExit mCodePathOption SC.DontLock (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) \(_initRes, _, theCodebase) -> do
-            withRuntimes RTI.Persistent \(runtime, sbRuntime) -> do
-              MCP.runOnStdIO theCodebase runtime sbRuntime currentDir ucmVersion authenticatedHTTPClient
+          getCodebaseOrExit mCodePathOption SC.DontLock (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) \(_initRes, _, theCodebase) ->
+            Transcript.withRunner jit Transcript.mcpConfig Verbosity.Silent ucmVersion \runner ->
+              MCP.runOnStdIO runner theCodebase
         Init -> do
           exitError
             ( P.lines
@@ -174,7 +198,7 @@ main version = do
             )
         Run (RunFromSymbol mainName) args -> do
           getCodebaseOrExit mCodePathOption SC.DontLock SC.DontMigrate \(_, _, theCodebase) -> do
-            RTI.withRuntime False RTI.OneOff (Version.gitDescribeWithDate version) \runtime -> do
+            RTI.withRuntime jit False RTI.OneOff \runtime -> do
               withArgs args (execute theCodebase runtime mainName) >>= \case
                 Left err -> exitError =<< RTI.prettyError fetchIssueFromGitHub err
                 Right () -> pure ()
@@ -186,7 +210,7 @@ main version = do
                 Left _ -> exitError "I couldn't find that file or it is for some reason unreadable."
                 Right contents -> do
                   getCodebaseOrExit mCodePathOption SC.DontLock SC.DontMigrate \(initRes, _, theCodebase) -> do
-                    withRuntimes RTI.OneOff \(rt, sbrt) -> do
+                    withRuntimes jit RTI.OneOff \(rt, sbrt) -> do
                       let fileEvent = Input.UnisonFileChanged (Text.pack file) contents
                       let noOpCheckForChanges _ = pure ()
                       let serverUrl = Nothing
@@ -214,7 +238,7 @@ main version = do
             Left _ -> exitError "I had trouble reading this input."
             Right contents -> do
               getCodebaseOrExit mCodePathOption SC.DontLock SC.DontMigrate \(initRes, _, theCodebase) -> do
-                withRuntimes RTI.OneOff \(rt, sbrt) -> do
+                withRuntimes jit RTI.OneOff \(rt, sbrt) -> do
                   let fileEvent = Input.UnisonFileChanged (Text.pack "<standard input>") contents
                   let noOpCheckForChanges _ = pure ()
                   let serverUrl = Nothing
@@ -236,6 +260,15 @@ main version = do
                     initRes
                     noOpCheckForChanges
                     CommandLine.ShouldNotWatchFiles
+        Bundle mainPath mOutput -> do
+          -- named after the definition, unless told otherwise
+          let output = fromMaybe "main" $ mOutput <|> (Text.unpack . NameSegment.toUnescapedText . Name.lastSegment <$> Path.toName (PP.path mainPath))
+          getCodebaseOrExit mCodePathOption SC.DontLock SC.DontMigrate \(_, _, theCodebase) ->
+            RTI.withRuntime jit False RTI.OneOff \runtime ->
+              Bundle.bundleFromCodebase theCodebase runtime mainPath output >>= \case
+                Left (Bundle.BundleProblem why) -> exitError (P.text why)
+                Left (Bundle.BundleCompileError err) -> exitError =<< RTI.prettyError fetchIssueFromGitHub err
+                Right written -> putStrLn ("Wrote " ++ written)
         Run (RunCompiled file) args ->
           BS.readFile file >>= \bs ->
             try (RTI.decodeStandalone bs) >>= \case
@@ -256,14 +289,14 @@ main version = do
                     "",
                     P.indentN 2 . P.wrap $ P.string err
                   ]
-              Right (Right (v, rf, combIx, sto))
+              Right (Right (RTI.Compiled v rf combIx sto _))
                 | not vmatch -> mismatchMsg
                 | otherwise ->
-                    withArgs args (RTI.runStandalone False sto combIx) >>= \case
+                    withArgs args (RTI.runStandalone jit False sto combIx) >>= \case
                       Left err -> exitError =<< RTI.prettyError fetchIssueFromGitHub err
                       Right () -> pure ()
                 where
-                  vmatch = v == Version.gitDescribeWithDate version
+                  vmatch = v == runtimeVersion
                   ws s = P.wrap (P.text s)
                   ifile
                     | 'c' : 'u' : '.' : rest <- reverse file = reverse rest
@@ -279,7 +312,7 @@ main version = do
                         P.indentN 4 $ P.text v,
                         "",
                         "Your version",
-                        P.indentN 4 $ P.text $ Version.gitDescribeWithDate version,
+                        P.indentN 4 $ P.text runtimeVersion,
                         "",
                         P.wrap $
                           "The program was compiled from hash "
@@ -298,13 +331,14 @@ main version = do
                           \that matches your version of Unison."
                       ]
         Transcript codebaseSetup mrtsStatsFp transcriptFiles -> do
-          let action = runTranscripts version Verbosity.Verbose renderUsageInfo codebaseSetup mCodePathOption transcriptFiles
+          let action = runTranscripts jit version Verbosity.Verbose renderUsageInfo codebaseSetup mCodePathOption transcriptFiles
           case mrtsStatsFp of
             Nothing -> action
             Just fp -> recordRtsStats fp action
         Launch isHeadless codebaseServerOpts mayStartingProject shouldWatchFiles -> do
-          getCodebaseOrExit mCodePathOption SC.DoLock (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) \(initRes, _, theCodebase) -> do
-            withRuntimes RTI.Persistent \(runtime, sbRuntime) -> do
+          lockOption <- getCodebaseLockOption
+          getCodebaseOrExit mCodePathOption lockOption (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) \(initRes, _, theCodebase) -> do
+            withRuntimes jit RTI.Persistent \(runtime, sbRuntime) -> do
               startingProjectPath <- do
                 -- If the user didn't provide a starting path on the command line, put them in the most recent
                 -- path they cd'd to
@@ -339,67 +373,69 @@ main version = do
               let ucmVersion = Version.gitDescribeWithDate version
               let credMan = AuthN.globalCredentialManager
               authenticatedHTTPClient <- initTranscriptAuthenticatedHTTPClient ucmVersion credMan
-              mcpServerConfig <- MCP.initServer theCodebase runtime sbRuntime (Just currentDir) ucmVersion authenticatedHTTPClient
-              Server.startServer
-                isTest
-                Backend.BackendEnv
-                codebaseServerOpts
-                sbRuntime
-                theCodebase
-                (MCP.mcpServer mcpServerConfig)
-                \mayBaseUrl -> case exitOption of
-                  DoNotExit -> case isHeadless of
-                    Headless -> whenJust mayBaseUrl \baseUrl -> do
-                      PT.putPrettyLn $
-                        P.lines
-                          [ "I've started the Codebase API server at",
-                            P.text $ Server.urlFor Server.Api baseUrl,
-                            "and the Codebase UI at",
-                            P.text $
-                              Server.urlFor
-                                ( Server.ProjectBranchUI
-                                    (ProjectAndBranch (UnsafeProjectName "scratch") defaultBranchName)
-                                    Path.Root
-                                    Nothing
-                                )
-                                baseUrl
-                          ]
-                      PT.putPrettyLn $
-                        P.string "Running the codebase manager headless with "
-                          <> P.shown GHC.Conc.numCapabilities
-                          <> " "
-                          <> plural' GHC.Conc.numCapabilities "cpu" "cpus"
-                          <> "."
-                      mvar <- newEmptyMVar
-                      takeMVar mvar
-                    WithCLI -> do
-                      PT.putPrettyLn $ P.string "Now starting the Unison Codebase Manager (UCM)..."
-                      launch
-                        version
-                        currentDir
-                        runtime
-                        sbRuntime
-                        theCodebase
-                        []
-                        authenticatedHTTPClient
-                        credMan
-                        mayBaseUrl
-                        (PP.toIds startingProjectPath)
-                        initRes
-                        lspCheckForChanges
-                        shouldWatchFiles
-                      -- Close the LSP server socket so the LSP thread unblocks from
-                      -- `accept` and can exit cleanly. This is necessary on Windows
-                      -- where async exceptions cannot interrupt a thread blocked in
-                      -- a socket accept call.
-                      whenJustM (UnliftIO.tryTakeMVar lspServerSock) Socket.close
-                  Exit -> Exit.exitSuccess
+              -- The codebase server also speaks MCP at /mcp, over HTTP, for clients that connect to a running UCM.
+              Transcript.withRunner jit Transcript.mcpConfig Verbosity.Silent ucmVersion \runner ->
+                MCP.withMessageHandler runner theCodebase \handleMcpMessage ->
+                  Server.startServer
+                    isTest
+                    Backend.BackendEnv
+                    codebaseServerOpts
+                    sbRuntime
+                    theCodebase
+                    (liftIO . handleMcpMessage)
+                    \mayBaseUrl -> case exitOption of
+                      DoNotExit -> case isHeadless of
+                        Headless -> whenJust mayBaseUrl \baseUrl -> do
+                          PT.putPrettyLn $
+                            P.lines
+                              [ "I've started the Codebase API server at",
+                                P.text $ Server.urlFor Server.Api baseUrl,
+                                "and the Codebase UI at",
+                                P.text $
+                                  Server.urlFor
+                                    ( Server.ProjectBranchUI
+                                        (ProjectAndBranch (UnsafeProjectName "scratch") defaultBranchName)
+                                        Path.Root
+                                        Nothing
+                                    )
+                                    baseUrl
+                              ]
+                          PT.putPrettyLn $
+                            P.string "Running the codebase manager headless with "
+                              <> P.shown GHC.Conc.numCapabilities
+                              <> " "
+                              <> plural' GHC.Conc.numCapabilities "cpu" "cpus"
+                              <> "."
+                          mvar <- newEmptyMVar
+                          takeMVar mvar
+                        WithCLI -> do
+                          PT.putPrettyLn $ P.string "Now starting the Unison Codebase Manager (UCM)..."
+                          launch
+                            version
+                            currentDir
+                            runtime
+                            sbRuntime
+                            theCodebase
+                            []
+                            authenticatedHTTPClient
+                            credMan
+                            mayBaseUrl
+                            (PP.toIds startingProjectPath)
+                            initRes
+                            lspCheckForChanges
+                            shouldWatchFiles
+                          -- Close the LSP server socket so the LSP thread unblocks from
+                          -- `accept` and can exit cleanly. This is necessary on Windows
+                          -- where async exceptions cannot interrupt a thread blocked in
+                          -- a socket accept call.
+                          whenJustM (UnliftIO.tryTakeMVar lspServerSock) Socket.close
+                      Exit -> Exit.exitSuccess
   where
     -- (runtime, sandboxed runtime)
-    withRuntimes :: RTI.RuntimeHost -> (Runtimes -> IO a) -> IO a
-    withRuntimes mode action =
-      RTI.withRuntime False mode (Version.gitDescribeWithDate version) \runtime -> do
-        RTI.withRuntime True mode (Version.gitDescribeWithDate version) \sbRuntime ->
+    withRuntimes :: JIT.JIT -> RTI.RuntimeHost -> (Runtimes -> IO a) -> IO a
+    withRuntimes jit mode action =
+      RTI.withRuntime jit False mode \runtime -> do
+        RTI.withRuntime jit True mode \sbRuntime ->
           action (runtime, sbRuntime)
     initTranscriptAuthenticatedHTTPClient :: UCMVersion -> AuthN.CredentialManager -> IO AuthN.AuthenticatedHttpClient
     initTranscriptAuthenticatedHTTPClient ucmVersion credMan = do
@@ -421,6 +457,16 @@ initHTTPClient version = do
   manager <- HTTP.newTlsManagerWith managerSettings
   HTTP.setGlobalManager manager
 
+-- | The name to show users for this program, in help text and messages.
+--
+-- The release bundle and the Nix package start the @unison@ executable from a @ucm@ launcher, so 'getProgName' gives
+-- @unison@, a command users don't have.
+getUserFacingProgName :: IO String
+getUserFacingProgName =
+  getProgName <&> \case
+    "unison" -> "ucm"
+    name -> name
+
 -- | Prep the codebase for transcripts, then pass the directory to the action.
 -- After the action the codebase will be deleted/copied/saved as indicated.
 withTranscriptDir :: Verbosity.Verbosity -> String -> TranscriptCodebaseSetup -> Maybe CodebasePathOption -> (FilePath -> IO r) -> IO (Maybe r)
@@ -432,7 +478,8 @@ withTranscriptDir verbosity progName codebaseSetup mCodePathOption action = do
       case codebaseSetup of
         InPlace -> do
           -- Create the codebase/migrate it according to codebase path option
-          getCodebaseOrExit mCodePathOption SC.DoLock (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) $ const (pure ())
+          lockOption <- getCodebaseLockOption
+          getCodebaseOrExit mCodePathOption lockOption (SC.MigrateAfterPrompt SC.Backup SC.Vacuum) $ const (pure ())
           path <- Codebase.getCodebaseDir (fmap codebasePathOptionToPath mCodePathOption)
           unless (Verbosity.isSilent verbosity) . PT.putPrettyLn $
             P.lines
@@ -504,19 +551,21 @@ withTranscriptDir verbosity progName codebaseSetup mCodePathOption action = do
                   pure (Just tmp, cleanup)
             DontFork -> do
               PT.putPrettyLn . P.wrap $ "Transcript will be run on a new, empty codebase."
-              CodebaseInit.withNewUcmCodebaseOrExit cbInit verbosity "main.transcript" tmp SC.DoLock (const $ pure ())
+              lockOption <- getCodebaseLockOption
+              CodebaseInit.withNewUcmCodebaseOrExit cbInit verbosity "main.transcript" tmp lockOption (const $ pure ())
               pure (Just tmp, cleanup)
     cleanup :: (Maybe FilePath, IO ()) -> IO ()
     cleanup (_transcriptDir, cleanupAction) = do
       cleanupAction
 
 runTranscripts' ::
+  JIT.JIT ->
   Version ->
   String ->
   FilePath ->
   NonEmpty MarkdownFile ->
   IO Bool
-runTranscripts' version progName transcriptDir markdownFiles = do
+runTranscripts' jit version progName transcriptDir markdownFiles = do
   currentDir <- getCurrentDirectory
   -- We don't need to create a codebase through `getCodebaseOrExit` as we've already done so previously.
   and
@@ -526,6 +575,7 @@ runTranscripts' version progName transcriptDir markdownFiles = do
       (SC.MigrateAutomatically SC.Backup SC.Vacuum)
       \(_, codebasePath, theCodebase) -> do
         Transcript.withRunner
+          jit
           Transcript.defaultConfig
           Verbosity.Verbose
           (Version.gitDescribeWithDate version)
@@ -579,6 +629,7 @@ runTranscripts' version progName transcriptDir markdownFiles = do
               pure $ isRight result
 
 runTranscripts ::
+  JIT.JIT ->
   Version ->
   Verbosity.Verbosity ->
   UsageRenderer ->
@@ -586,7 +637,7 @@ runTranscripts ::
   Maybe CodebasePathOption ->
   NonEmpty String ->
   IO ()
-runTranscripts version verbosity renderUsageInfo codebaseSetup mCodePathOption args = do
+runTranscripts jit version verbosity renderUsageInfo codebaseSetup mCodePathOption args = do
   markdownFiles <- case traverse (first (pure @[]) . markdownFile) args of
     Failure invalidArgs -> do
       PT.putPrettyLn $
@@ -601,10 +652,10 @@ runTranscripts version verbosity renderUsageInfo codebaseSetup mCodePathOption a
       putStrLn (renderUsageInfo $ Just "transcript")
       Exit.exitWith (Exit.ExitFailure 1)
     Success markdownFiles -> pure markdownFiles
-  progName <- getProgName
+  progName <- getUserFacingProgName
   completed <-
     fromMaybe False <$> withTranscriptDir verbosity progName codebaseSetup mCodePathOption \transcriptDir -> do
-      runTranscripts' version progName transcriptDir markdownFiles
+      runTranscripts' jit version progName transcriptDir markdownFiles
   when (not completed) $ Exit.exitWith (Exit.ExitFailure 1)
 
 launch ::
@@ -673,7 +724,7 @@ getCodebaseOrExit codebasePathOption locking migrationStrategy action = do
     Left (dir, err) ->
       let message = do
             pDir <- prettyDir dir
-            executableName <- P.text . Text.pack <$> getProgName
+            executableName <- P.text . Text.pack <$> getUserFacingProgName
 
             case err of
               InitErrorOpen err ->
@@ -740,3 +791,23 @@ codebasePathOptionToPath codebasePathOption =
   case codebasePathOption of
     CreateCodebaseWhenMissing p -> p
     DontCreateCodebaseWhenMissing p -> p
+
+-- | With the JIT turned on (--jit or UNISON_JIT), loads LLVM now and says
+-- how it went, in the two-space margin the rest of ucm's output has. When
+-- it can't be loaded the program runs interpreted, as it would with the
+-- JIT off. With the JIT off nothing is printed.
+announceJIT :: JIT.JIT -> IO ()
+announceJIT jit = case JITConfig.mode (JIT.jitConfig jit) of
+  JITConfig.Off -> pure ()
+  _ -> do
+    tty <- hIsTerminalDevice stdout
+    -- a progress line while LLVM loads, erased once the outcome is known
+    let loading = "  JIT compilation requested, loading LLVM library..."
+    when tty $ putStr loading >> hFlush stdout
+    r <- JIT.loadJIT jit
+    -- back to the start of the line, and clear it
+    when tty $ putStr ("\r" ++ replicate (length loading) ' ' ++ "\r")
+    case r of
+      Nothing -> pure ()
+      Just (Right _) -> putStrLn "  JIT compilation activated \x26a1\x1f680" >> hFlush stdout
+      Just (Left msgs) -> mapM_ (putStrLn . ("  " ++)) msgs >> hFlush stdout

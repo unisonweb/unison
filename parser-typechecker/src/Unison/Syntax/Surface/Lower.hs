@@ -16,6 +16,7 @@ module Unison.Syntax.Surface.Lower
 where
 
 import Data.Char qualified as Char
+import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
@@ -126,6 +127,7 @@ lowerTermD docRender ppe = go
       TermLink' rt -> STermLink (PPE.termNameOrHashOnly ppe rt)
       TypeLink' rf -> STypeLink (PPE.typeNameOrHashOnly ppe rf)
       List' xs -> SList (map go (toList xs))
+      Record' fields -> SRecord (go <$> fields)
       TupleTerm' xs -> STuple (map go xs)
       If' c t f -> SIf (go c) (go t) (go f)
       And' a b -> SAnd (go a) (go b)
@@ -177,6 +179,10 @@ lowerPattern ppe = go
   where
     conName cref ct = PPE.termNameOrHashOnly ppe (Referent.Con cref ct)
     go vs p = case p of
+      Pattern.RecordLiteral _ fields ->
+        -- Binders are abstracted in ascending field order.
+        let (ps, vs') = goList vs (Map.elems fields)
+         in (sp (SPRecord (Map.fromDistinctAscList (zip (Map.keys fields) ps))), vs')
       Pattern.Unbound _ -> (sp SPWild, vs)
       Pattern.Var _ -> case vs of
         (v : tl) -> (sp (SPVar (varName v)), tl)
@@ -258,6 +264,13 @@ lowerType ppe = go . Type.removeEmptyEffects . Type.cleanup
   where
     go :: Type v a -> SType
     go typ = extTy case typ of
+      Type.Record' extra fields ->
+        STyRecord
+          (go <$> fields)
+          ( case extra of
+              Type.NoExtraFields -> Nothing
+              Type.HasExtraFields row -> Just (go row)
+          )
       Type.Var' v -> STyVar (varName v)
       -- The unit type prints as `()` (an empty tuple), matching the default printer.
       Type.Ref' r | r == unitRef -> STyTuple []

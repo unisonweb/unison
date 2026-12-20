@@ -370,7 +370,7 @@ bInsert m k v = match bSplit m k with
 
 -- Yields a list with unique, sorted a keys via insertion sort.
 bSort : [(a,b)] -> [(a,b)]
-bSort = foldLeft (acc -> uncurry (bInsert acc)) []
+bSort = List.foldLeft (acc -> uncurry (bInsert acc)) []
 
 -- Finding transitive dependencies
 

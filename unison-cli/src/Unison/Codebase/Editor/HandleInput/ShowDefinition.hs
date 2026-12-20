@@ -16,8 +16,10 @@ import Data.List.NonEmpty qualified as NEL
 import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
+import System.Directory qualified as Directory
+import System.FilePath (takeExtension)
 import Unison.Builtin.Decls qualified as DD
-import Unison.Cli.Dialect (getActivePrintDialect)
+import Unison.Cli.Dialect (getActiveDialect)
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
@@ -50,6 +52,7 @@ import Unison.Server.Backend qualified as Backend
 import Unison.Server.NameSearch.FromNames qualified as NameSearch
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Dialect (PrintDialect (..))
+import Unison.Syntax.Dialect qualified as Dialect
 import Unison.Syntax.Name qualified as Name (toVar)
 import Unison.Syntax.NamePrinter (SyntaxText)
 import Unison.Term (Term)
@@ -149,14 +152,27 @@ showDefinitions ::
   Cli ()
 showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
   Cli.Env {codebase, writeSource} <- ask
-  pd <- getActivePrintDialect
+  dialect <- getActiveDialect
+  let pd = Dialect.printDialect dialect
   outputPath <- getOutputPath
+  -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
+  case outputLoc of
+    FileLocation path _ -> do
+      exists <- liftIO (Directory.doesFileExist path)
+      when (exists && takeExtension path /= ".u") do
+        Cli.returnEarly (EditDestinationNotUnisonFile path)
+    _ -> pure ()
   case outputPath of
     _ | null terms && null types -> pure ()
     Nothing -> renderToConsole pd nameInOriginalQuery pped terms types
     Just (fp, relToFold) -> do
       mayTF <- use #latestTypecheckedFile
-      numRendered <- renderToFile pd codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types
+      -- The definitions to leave out are the ones the file already has. For a file named on the command line
+      -- (`edit.to`), that is the file itself, whether or not it was the last one loaded.
+      alreadyInFile <- case outputLoc of
+        FileLocation path _ -> maybe mayTF (Just . Left) <$> parseExistingFile dialect path
+        _ -> pure mayTF
+      numRendered <- renderToFile pd codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
 
       when (numRendered > 0) do
         -- We set latestFile to be programmatically generated, if we
@@ -167,6 +183,18 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
 
   when (not (null misses)) (Cli.respond (SearchTermsNotFound misses))
   where
+    -- The file at the path, parsed, if it exists and parses (a file in mid-edit may not: then nothing is known about it).
+    parseExistingFile :: Dialect.Dialect -> FilePath -> Cli (Maybe (UnisonFile.UnisonFile Symbol Ann))
+    parseExistingFile dialect path = do
+      Cli.Env {loadSource} <- ask
+      liftIO (loadSource (Text.pack path)) >>= \case
+        Cli.LoadSuccess text -> do
+          currentBranch <- Cli.getCurrentBranch0
+          pp <- Cli.getCurrentProjectPath
+          parsingEnv <- Cli.makeParsingEnv pp (Branch.toNames currentBranch)
+          either (const Nothing) Just <$> Cli.runTransaction (Dialect.parseFile dialect path (Text.unpack text) parsingEnv)
+        _ -> pure Nothing
+
     -- Get the file path to send the definition(s) to. `Nothing` means the terminal.
     getOutputPath :: Cli (Maybe (FilePath, RelativeToFold))
     getOutputPath =

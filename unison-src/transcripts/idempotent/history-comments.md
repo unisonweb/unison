@@ -38,7 +38,7 @@ scratch/main> history
   ⊙ Unison
     ┃ Renamed x to y
 
-  ⊙ 1. #4ffqp0gfos
+  ⊙ 1. #fkjjcff905
 
     + Adds / updates:
     
@@ -52,11 +52,11 @@ scratch/main> history
   ⊙ Unison
     ┃ Initial commit with variable x set to 1
 
-  ⊙ 2. #3dh6eudmjq
+  ⊙ 2. #2uafsr3bv4
 
     + Adds / updates:
     
       x
 
-  □ 3. #v0jpl2i92d (start of history)
+  □ 3. #h72c947gq9 (start of history)
 ```

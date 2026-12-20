@@ -11,6 +11,7 @@ module Unison.Runtime.Builtin
   ( builtinTermNumbering,
     builtinTypeNumbering,
     builtinTermBackref,
+    builtinLookup,
     builtinTypeBackref,
     builtinArities,
     builtinOptInfo,
@@ -20,6 +21,7 @@ module Unison.Runtime.Builtin
     unitValue,
     natValue,
     builtinForeignNames,
+    builtinPrimNames,
     sandboxedForeignFuncs,
   )
 where
@@ -30,11 +32,12 @@ import Data.Set (insert)
 import Data.Set qualified as Set
 import Data.Text qualified
 import Unison.ABT.Normalized hiding (TTm)
-import Unison.Builtin.Decls qualified as Ty
 import Unison.Prelude hiding (Text, some)
 import Unison.Reference
 import Unison.Runtime.ANF as ANF
 import Unison.Runtime.ANF.Optimize as ANF
+import Unison.Runtime.Builtin.Decls qualified as Ty
+import Unison.Runtime.Builtin.Numeric (numericBuiltins)
 import Unison.Runtime.Builtin.Types
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc (..), foreignFuncBuiltinName)
 import Unison.Runtime.Stack (UnboxedTypeTag (..), Val (..), unboxedTypeTagToInt)
@@ -60,7 +63,7 @@ freshes' avoid0 = go avoid0 []
 class Fresh t where fresh :: t
 
 fresh1 :: (Var v) => v
-fresh1 = head $ freshes 1
+fresh1 = freshIn mempty $ typed ANFBlank
 
 instance (Var v) => Fresh (v, v) where
   fresh = (v1, v2)
@@ -481,6 +484,17 @@ add'final =
   where
     (fp, fin, unit, lz) = fresh
 
+-- FFI.newCallback : FFI.Spec a -> a ->{IO} FFI.Func a
+-- The Unison function is passed straight through to the primitive, which
+-- builds a C-callable closure that applies it to the C-provided arguments.
+mk'callback :: SuperNormal Reference Symbol
+mk'callback =
+  Lambda [BX, BX]
+    . TAbss [spec, fn]
+    $ TPrm MKCB [spec, fn]
+  where
+    (spec, fn) = fresh
+
 keep'alive :: SuperNormal Reference Symbol
 keep'alive =
   Lambda [BX, BX]
@@ -543,6 +557,30 @@ gen'trace =
 
 debug'text :: SuperNormal ref Symbol
 debug'text = unop DBTX
+
+-- specialize f x: f x, evaluated as usual (a partial application when f
+-- takes more arguments), then specialized on everything the resulting
+-- closure has captured (Machine.specializeClosure)
+specialize :: SuperNormal ref Symbol
+specialize =
+  binop0 2 $ \[f, x, r, s] ->
+    -- an indirect let, since the binding is a call: its number names the
+    -- section after it, the only one in this lambda
+    TLet (Indirect 1) r BX (TApp (FVar f) [x])
+      -- the result is bound and yielded as a variable, since a primitive
+      -- in tail position yields its slots (VArgV), which the machine never
+      -- applies to the arguments of an over-applied call:
+      -- (specialize f x) y
+      . TLetD s BX (TPrm SPEC [r])
+      $ TVar s
+
+-- specialize.boundary f x: f x, a call the specializer keeps as a call;
+-- the optimizer inlines it away everywhere else
+specialize'boundary :: SuperNormal ref Symbol
+specialize'boundary = binop0 0 $ \[f, x] -> TApp (FVar f) [x]
+
+runtime'ir :: SuperNormal ref Symbol
+runtime'ir = unop RTIR
 
 code'missing :: SuperNormal ref Symbol
 code'missing = unop MISS
@@ -635,8 +673,8 @@ ref'write =
 -- IORef, which can be used to retry a failed CAS.
 -- This strategy is more efficient than returning a Boolean only
 -- because it uses a single call to cmpxchg in assembly (see [1]) to
--- avoid an extra read per CAS iteration, however it's not supported
--- in Scheme.
+-- avoid an extra read per CAS iteration, however it is not what most
+-- platforms offer.
 -- Therefore, we adopt the more common signature that only returns a
 -- Boolean, which doesn't even suffer from spurious failures because
 -- GHC issues loads of mutable variables with memory_order_acquire
@@ -853,6 +891,9 @@ builtinLookup =
         ("Debug.watch", (Tracked, watch)),
         ("Debug.trace", (Tracked, gen'trace)),
         ("Debug.toText", (Tracked, debug'text)),
+        ("specialize", (Untracked, specialize)),
+        ("specialize.boundary", (Untracked, specialize'boundary)),
+        ("runtime.ir", (Tracked, runtime'ir)),
         ("unsafe.coerceAbilities", (Untracked, poly'coerce)),
         ("Char.toNat", (Untracked, coerceType NatTag)),
         ("Char.fromNat", (Untracked, coerceType CharTag)),
@@ -915,9 +956,11 @@ builtinLookup =
         ("FFI.Ptr.cast", (Tracked, cast'ptr)),
         ("IO.keepAlive", (Tracked, keep'alive)),
         ("FFI.ForeignPtr.new", (Tracked, new'fptr)),
-        ("FFI.ForeignPtr.addFinalizer", (Tracked, add'final))
+        ("FFI.ForeignPtr.addFinalizer", (Tracked, add'final)),
+        ("FFI.newCallback", (Tracked, mk'callback))
       ]
       ++ foreignWrappers
+      ++ [(name, (Untracked, code)) | (name, code) <- numericBuiltins]
 
 type FDecl v = State (Map ForeignFunc (Sandbox, SuperNormal Reference v))
 
@@ -951,7 +994,7 @@ declareForeign sand arity func = declareForeignWrap sand wrap func
       | otherwise = argNDirect arity
 
 unitValue :: Val
-unitValue = BoxedVal $ Closure.Enum Ty.unitRef TT.unitTag
+unitValue = BoxedVal $ Closure.Enum TT.unitTag
 
 natValue :: Word64 -> Val
 natValue w = NatVal w
@@ -1126,6 +1169,10 @@ declareForeigns = do
 
   declareForeign Tracked 1 IO_getFileSize_impl_v3
 
+  declareForeign Tracked 1 IO_getFilePermissions_impl_v1
+
+  declareForeign Tracked 2 IO_setFilePermissions_impl_v1
+
   declareForeign Tracked 2 IO_serverSocket_impl_v3
 
   declareForeign Tracked 1 Socket_toText
@@ -1166,6 +1213,10 @@ declareForeigns = do
   declareForeign Tracked 1 IO_process_wait
 
   declareForeign Tracked 1 IO_process_exitCode
+  declareForeign Tracked 0 IO_signal_available
+  declareForeign Tracked 1 IO_signal_subscribe
+  declareForeign Tracked 1 IO_signal_Subscription_await
+  declareForeign Tracked 1 IO_signal_Subscription_close
   declareForeign Tracked 1 MVar_new
 
   declareForeign Tracked 0 MVar_newEmpty_v2
@@ -1308,6 +1359,99 @@ declareForeigns = do
   declareForeign Untracked 1 Bytes_encodeNat32le
   declareForeign Untracked 1 Bytes_encodeNat16be
   declareForeign Untracked 1 Bytes_encodeNat16le
+
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_Bits_Scope_new
+  declareForeign Untracked 1 MutablePrimitiveArray_size
+  declareForeign Untracked 2 MutablePrimitiveArray_read
+  declareForeign Untracked 3 MutablePrimitiveArray_write
+  declareForeign Untracked 5 MutablePrimitiveArray_copyTo
+  declareForeign Untracked 4 MutablePrimitiveArray_fill
+  declareForeign Untracked 1 MutablePrimitiveArray_freeze
+  declareForeign Untracked 1 MutablePrimitiveArray_Scope_thaw
+  declareForeign Untracked 1 MutablePrimitiveArray_unsafeFreeze
+  declareForeign Untracked 1 MutablePrimitiveArray_Scope_unsafeThaw
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_count
+  declareForeign Untracked 3 Float_mulAdd
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromList
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromList
+  declareForeign Untracked 1 PrimitiveArray_Bits_fromList
+  declareForeign Untracked 1 PrimitiveArray_toList
+  declareForeign Untracked 1 PrimitiveArray_size
+  declareForeign Untracked 1 PrimitiveArray_Floats_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Floats_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_toRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64be
+  declareForeign Untracked 1 PrimitiveArray_Nats_fromBytes64le
+  declareForeign Untracked 1 Bytes_fromNats64be
+  declareForeign Untracked 1 Bytes_fromNats64le
+  declareForeign Untracked 2 PrimitiveArray_read
+  declareForeign Untracked 7 MutablePrimitiveArray_compress
+  declareForeign Untracked 1 Loop_scalar
+  declareForeign Untracked 1 Loop_expand
+  declareForeign Untracked 1 Loop_index
+  declareForeign Untracked 2 Loop_read
+  declareForeign Untracked 3 Loop_zipWith
+  declareForeign Untracked 5 Loop_alignWith
+  declareForeignWrap Untracked direct Loop_nats
+  declareForeign Untracked 3 Loop_scan
+  declareForeign Untracked 2 Loop_broadcast
+  declareForeign Untracked 2 Loop_spread
+  declareForeign Untracked 3 Loop_reduce
+  declareForeign Untracked 3 Loop_foldLeft
+  declareForeign Untracked 1 Loop_collectBoxed
+  declareForeign Untracked 3 Loop_Sink_into
+  declareForeign Untracked 4 Loop_Sink_scatterWith
+  declareForeign Untracked 2 Loop_Sink_collect
+  declareForeign Untracked 1 Loop_Sink_valueOptional
+  declareForeign Untracked 1 Loop_Sink_pure
+  declareForeign Untracked 2 Loop_Sink_map
+  declareForeign Untracked 3 Loop_Sink_map2
+  declareForeign Untracked 8 MutablePrimitiveArray_gather
+  declareForeign Untracked 9 MutablePrimitiveArray_gatherOr
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_range
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort
+  declareForeign Untracked 9 MutablePrimitiveArray_Floats_matrixMultiply
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Floats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Floats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Floats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Floats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Ints_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Ints_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Ints_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Ints_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Nats_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Nats_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Nats_largest_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_indices
+  declareForeign Untracked 5 MutablePrimitiveArray_Bits_sort_descending_indices
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_min_index
+  declareForeign Untracked 3 MutablePrimitiveArray_Bits_max_index
+  declareForeign Untracked 8 MutablePrimitiveArray_Bits_search_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_smallest_indices
+  declareForeign Untracked 6 MutablePrimitiveArray_Bits_largest_indices
 
   declareForeign Untracked 5 MutableArray_copyTo_force
 
@@ -1452,7 +1596,6 @@ declareForeigns = do
   declareForeign Untracked 1 Json_toText
   declareForeign Untracked 1 Json_unconsText
   declareForeign Untracked 1 Json_tryUnconsText
-  declareForeign Untracked 3 Avro_decodeBinary
   declareForeign Tracked 1 FFI_openDLL
   declareForeignWrap Untracked direct FFI_int64
   declareForeignWrap Untracked direct FFI_int32
@@ -1470,6 +1613,9 @@ declareForeigns = do
   declareForeign Untracked 2 FFI_base
   declareForeign Untracked 2 FFI_baseIO
   declareForeign Untracked 2 FFI_arr
+  declareForeign Untracked 2 FFI_Spec_variadic
+  declareForeign Untracked 1 FFI_funcType
+  declareForeign Tracked 1 FFI_freeCallback
   declareForeign Tracked 3 FFI_getDLLSym
   declareForeign Tracked 3 FFI_getDLLSymPtr
   declareForeign Untracked 2 Bytes_read
@@ -1559,6 +1705,60 @@ declareForeigns = do
   declareForeign Tracked 1 FFI_ForeignPtr_Nat_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float32_allocate
   declareForeign Tracked 1 FFI_ForeignPtr_Float_allocate
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Nats_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new8
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new16
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_Scope_new32
+  declareForeign Untracked 1 MutablePrimitiveArray_elementBits
+  declareForeign Untracked 1 PrimitiveArray_elementBits
+  declareForeign Untracked 2 PrimitiveArray_withElementBits
+  declareForeign Untracked 2 PrimitiveArray_Nats_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Ints_fromByteArray
+  declareForeign Untracked 2 PrimitiveArray_Floats_fromByteArray
+  declareForeign Untracked 1 PrimitiveArray_toByteArray
+  declareForeign Untracked 2 Loop_searchSorted
+  declareForeign Untracked 1 Float_round32
+  declareForeign Untracked 1 Float_round16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray8
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray16
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray32
+  declareForeign Untracked 3 MutablePrimitiveArray_Nats_fromPinnedByteArray
+  declareForeign Untracked 1 MutablePrimitiveArray_Ints_fromRepresentation
+  declareForeign Untracked 1 MutablePrimitiveArray_Floats_fromRepresentation
+  declareForeign Tracked 1 MutablePrimitiveArray_contents
+  declareForeign Tracked 1 IO_mmap_read
+  declareForeign Tracked 1 IO_mmap_write
+  declareForeign Tracked 2 IO_mmap_create
+  declareForeign Tracked 1 PinnedByteArray_flush
+  declareForeign Untracked 1 PinnedByteArray_size
+  declareForeign Tracked 2 PinnedByteArray_fromForeignPtr
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Bits_IO_new
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new8
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Nats_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new8
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Ints_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new16
+  declareForeign Tracked 1 MutablePrimitiveArray_Floats_IO_new32
+  declareForeign Tracked 1 MutablePrimitiveArray_IO_thaw
+  declareForeign Tracked 1 MutablePrimitiveArray_IO_unsafeThaw
+  declareForeign Untracked 1 Loop_flatten
+  declareForeign Untracked 1 Loop_parents
+  declareForeign Untracked 1 Loop_capture
+  declareForeign Untracked 2 Loop_readBoxed
+  declareForeign Untracked 3 Loop_fold
+  declareForeign Untracked 2 Loop_append
+  declareForeign Untracked 3 Loop_transduce
+  declareForeign Untracked 2 Loop_unflatten
+  declareForeign Untracked 3 Loop_Sink_partition
 
 foreignDeclResults ::
   (Map ForeignFunc (Sandbox, SuperNormal Reference Symbol))
@@ -1589,6 +1789,19 @@ builtinForeignNames =
     & Map.keys
     & map (\f -> (f, foreignFuncBuiltinName f))
     & Map.fromList
+
+-- | The builtin each primitive operation is, for showing intermediate code
+-- (`ir` in ucm): one whose body is the operation applied to its arguments
+-- in order. A builtin that swaps them (`Nat.>`, `binopSwap LESN`) or does
+-- more is not the operation, so it names none. When several builtins are
+-- the same operation, the first by name.
+builtinPrimNames :: Map POp Data.Text.Text
+builtinPrimNames =
+  Map.fromListWith (\_ old -> old) $
+    [ (op, name)
+    | (Builtin name, (_, Lambda _ (TAbss vs (TPrm op as)))) <- Map.toList builtinLookup,
+      vs == as
+    ]
 
 -- Bootstrapping for sandbox check. The eventual map will be one with
 -- associations `r -> s` where `s` is all the 'sensitive' base

@@ -41,6 +41,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Precedence (InfixPrecedence (Lowest), Precedence (Bottom, InfixOp), increment, operatorPrecedence)
 import Unison.Syntax.Surface
 import Unison.Syntax.Surface.Elaborate (elaborateFile, parseDocs, resolveDeclGuids)
+import Unison.Syntax.Surface.Record qualified as Record
 import Unison.UnisonFile (UnisonFile)
 import Unison.Var (Var)
 import Unison.WatchKind qualified as WK
@@ -61,7 +62,7 @@ parseFile fp src env =
 -- Lexing -------------------------------------------------------------------------------------------------------------
 
 sc :: BP ()
-sc = L.space C.space1 P.empty P.empty
+sc = L.space C.space1 (L.skipLineComment "//") P.empty
 
 lexeme :: BP a -> BP a
 lexeme = L.lexeme sc
@@ -410,7 +411,7 @@ pApp = do
   pure (foldl (\f args -> STerm a (SApp f (force args))) h calls)
 
 pAtom :: BP STerm
-pAtom = P.choice [pDoc, pStringTerm, pCharTerm, pList, pIf, pMatch, pBlock, pHandle, pDelay, pParen, pNameAtom]
+pAtom = P.choice [uncurry STerm <$> withAnn (SRecord <$> Record.fields sc pTerm), pDoc, pStringTerm, pCharTerm, pList, pIf, pMatch, pBlock, pHandle, pDelay, pParen, pNameAtom]
 
 pIf :: BP STerm
 pIf = do
@@ -513,7 +514,7 @@ pParen = do
 -- Patterns -----------------------------------------------------------------------------------------------------------
 
 pPattern :: BP SPattern
-pPattern = P.choice [pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
+pPattern = P.choice [uncurry SPattern <$> withAnn (SPRecord <$> Record.fields sc pPattern), pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
 
 pListPat :: BP SPattern
 pListPat = do
@@ -609,7 +610,7 @@ pAppTy = do
     Just args -> SType a (STyApp t args)
 
 pTypeAtom :: BP SType
-pTypeAtom = P.choice [pEffectsTy, pParenTy, pNameTy]
+pTypeAtom = P.choice [uncurry SType <$> withAnn (uncurry STyRecord <$> Record.rowFields sc pType), pEffectsTy, pParenTy, pNameTy]
 
 pNameTy :: BP SType
 pNameTy = do

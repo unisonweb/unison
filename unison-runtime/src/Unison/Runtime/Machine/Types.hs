@@ -1,6 +1,18 @@
 {-# LANGUAGE CPP #-}
 
-module Unison.Runtime.Machine.Types where
+-- The code synonyms (MCombs, MSection, ...) are defined in Stack.hs and
+-- re-exported here, so that the JIT modules can use them without
+-- importing this module, which carries the JIT handle in the code cache.
+module Unison.Runtime.Machine.Types
+  ( module Unison.Runtime.Machine.Types,
+    MCombs,
+    MSection,
+    MBranch,
+    MInstr,
+    MComb,
+    MRef,
+  )
+where
 
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.STM as STM
@@ -16,12 +28,14 @@ import Data.Kind (Type)
 import Data.Map.Strict qualified as M
 import Data.Set qualified as S
 import Data.Word
+import Foreign.Ptr (nullPtr)
 #if !defined(mingw32_HOST_OS)
 import GHC.Event (getSystemTimerManager, registerTimeout)
 #else
 import System.CPUTime
 #endif
-import Unison.Builtin.Decls (ioFailureRef)
+import Control.Monad.State.Strict
+import Data.Text qualified
 import Unison.Prelude
 import Unison.Reference (Reference, isBuiltin)
 import Unison.Referent (Referent, pattern Ref)
@@ -33,15 +47,21 @@ import Unison.Runtime.ANF
     foldGroupLinks,
     valueLinks,
   )
+import Unison.Runtime.ANF qualified as ANF
 import Unison.Runtime.ANF.Optimize (OptInfos)
 import Unison.Runtime.Builtin
+import Unison.Runtime.Builtin.Decls (ioFailureRef)
 import Unison.Runtime.Exception qualified as Exception
-import Unison.Runtime.InternalError (CompileExn (CE))
+import Unison.Runtime.InternalError (CompileExn (CE), internalBug)
+import Unison.Runtime.JIT (JIT, initialNativeCount)
 import Unison.Runtime.MCode
 import Unison.Runtime.Profiling
 import Unison.Runtime.Referenced
 import Unison.Runtime.Stack
+import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Symbol
+import Unison.Util.BiMap (BiMap)
+import Unison.Util.BiMap qualified as BM
 import Unison.Util.EnumContainers as EC
 import Unison.Util.Text as UText
 
@@ -56,19 +76,7 @@ type ActiveThreads = Maybe (IORef (Set ThreadId))
 
 type Tag = Word64
 
-type MCombs = RCombs Val
-
 type Combs = GCombs Void CombIx
-
-type MSection = RSection Val
-
-type MBranch = RBranch Val
-
-type MInstr = RInstr Val
-
-type MComb = RComb Val
-
-type MRef = RRef Val
 
 data Tracer
   = NoTrace
@@ -80,6 +88,12 @@ refLookup s m r
   | Just w <- M.lookup r m = w
   | otherwise =
       error $ "refLookup:" ++ s ++ ": unknown reference: " ++ show r
+
+recordRefLookup :: BM.BiMap ANF.RecordSchema ANF.RecordRef -> ANF.RecordSchema -> ANF.RecordRef
+recordRefLookup m r
+  | Just rr <- BM.lookupL r m = rr
+  | otherwise =
+      internalBug [] $ "recordRefLookup: unknown record schema: " ++ show r
 
 -- A class parameterizing profiling. The interpreter loop can be
 -- specialized to a class, which allows the same code to be used for both
@@ -158,32 +172,92 @@ instance RuntimeProfiler ProfileComm where
 
 #endif
 
+-- | Each group @specialize@ generated, by reference: the combinator of
+-- the closure it was made from, how many arguments that closure had,
+-- which are the first arguments of the specialized closure, and how
+-- many constants follow them. Only for showing a specialized closure
+-- as @specialize f x@. An entry, once there, never changes or goes away.
+type Specializations = M.Map Reference (CombIx, Int, Int)
+
+-- | How @runtime.ir@ shows code and values, given the specializations
+-- made so far.
+data IRPrinter = IRPrinter
+  { -- | the combinators of a group by index (the entry at 0), given the
+    -- group's reference and the variables naming its local functions
+    irCombs :: Specializations -> Reference -> [Symbol] -> [(Word64, ANF.SuperNormal Reference Symbol)] -> String,
+    -- | a value as a term, or Nothing to show its reflection
+    irValue :: Specializations -> Val -> Maybe String
+  }
+
+-- | The printer without names: references as hashes, values reflected.
+plainIR :: IRPrinter
+plainIR = IRPrinter combs (\_ _ -> Nothing)
+  where
+    combs _ _ _ cmbs =
+      foldr
+        (\(ix, lam) rest -> showString "lambda " . shows ix . ANF.prettySuperNormal 1 lam . showString "\n" . rest)
+        id
+        cmbs
+        ""
+
 -- code caching environment
 data CCache prof = CCache
   { sandboxed :: Bool,
-    tracer :: Bool -> Val -> Tracer,
+    -- | how @Debug.trace@ and @Debug.toText@ show a value, given the
+    -- specializations made so far
+    tracer :: Specializations -> Bool -> Val -> Tracer,
+    -- | how @runtime.ir@ shows a group's combinators as the emitter gets
+    -- them; ucm installs the printer of `ir.optimized`, with the
+    -- codebase's names, in place of this plain one ('plainIR')
+    irPrinter :: IRPrinter,
     profiler :: !prof,
     -- Combinators in their original form, where they're easier to serialize into SCache
     srcCombs :: TVar (EnumMap Word64 Combs),
     combs :: TVar (EnumMap Word64 MCombs),
     combRefs :: TVar (EnumMap Word64 Reference),
+    -- the number of the unoptimized copy of each group the explosion
+    -- rewrote (MCode.emitCombs): what a continuation from another process
+    -- resumes (reifyValue), never compiled, so not in combRefs
+    baseNums :: TVar (EnumMap Word64 Word64),
+    -- what @specialize@ made of each closure, by a hash of the closure
+    -- (Machine.closureKey): the generated group's reference and the
+    -- constants its code takes after the closure's own arguments, or
+    -- Nothing when the specializer gave up (Machine.specializeClosure)
+    specialized :: TVar (M.Map Reference (Maybe (Reference, [Val]))),
+    specializations :: TVar Specializations,
+    -- whether the code of a reference may run while specializing: it reaches
+    -- no builtin that can do IO or touch mutable state (Machine.knownRunnable)
+    runnableRefs :: TVar (M.Map Reference Bool),
+    -- the codebase's name for a loaded group, when the loader knew one
+    -- (ucm's loadDeps); code loaded at run time has none. Only for showing
+    -- code: the specializer names residual functions after them.
+    combNames :: TVar (M.Map Reference Data.Text.Text),
     -- Combs which we're allowed to cache after evaluating
     cacheableCombs :: TVar (EnumSet Word64),
     optInfos :: TVar (OptInfos Reference Symbol),
-    tagRefs :: TVar (EnumMap Word64 Reference),
+    -- types are numbered by the process, not the cache
+    -- (Unison.Runtime.TypeNumbers)
     freshTm :: TVar Word64,
-    freshTy :: TVar Word64,
+    freshRecSchema :: TVar Word64,
     intermed :: TVar (M.Map Reference (SuperGroup Reference Symbol)),
     refTm :: TVar (M.Map Reference Word64),
-    refTy :: TVar (M.Map Reference Word64),
-    sandbox :: TVar (M.Map Reference (Set Reference))
+    recordRefs :: TVar (BiMap ANF.RecordSchema ANF.RecordRef),
+    sandbox :: TVar (M.Map Reference (Set Reference)),
+    recordFieldMappings :: TVar RecordFieldMappings,
+    -- native code cells for combinators loaded through this cache (see unison-runtime/src/Unison/Runtime/JIT/design.md)
+    nativeCells :: TVar NativeCellPool,
+    -- the JIT, one for the whole process and shared by every cache in it
+    -- (see JIT.hs); this is how the interpreter reaches it. Not unpacked,
+    -- so that handing it on doesn't rebuild it.
+    jit :: {-# NOUNPACK #-} !JIT
   }
 
 refNumsTm :: CCache prof -> IO (M.Map Reference Word64)
 refNumsTm cc = readTVarIO (refTm cc)
 
+-- | The process-wide type numbering (Unison.Runtime.TypeNumbers).
 refNumsTy :: CCache prof -> IO (M.Map Reference Word64)
-refNumsTy cc = readTVarIO (refTy cc)
+refNumsTy _ = TN.typeNumberMap
 
 refNumTm :: CCache prof -> Reference -> IO Word64
 refNumTm cc r =
@@ -191,40 +265,73 @@ refNumTm cc r =
     (M.lookup r -> Just w) -> pure w
     _ -> Exception.die [] $ "refNumTm: unknown reference: " ++ show r
 
-baseCCache :: Bool -> IO (CCache ())
-baseCCache sandboxed = do
-  CCache sandboxed noTrace ()
+-- | How many native code cells a fresh cache starts with. Each is 16 bytes.
+initialNativeCells :: Int
+initialNativeCells = 16384
+
+baseCCache :: JIT -> Bool -> IO (CCache ())
+baseCCache jit sandboxed = do
+  -- The builtin combinators get native code cells like any loaded code, so
+  -- that the JIT can compile the ones that are worth it and native code
+  -- can call them (docs/jit/m6.md, step 4).
+  let uncelled =
+        srcCombs
+          & sanitizeCombsOfForeignFuncs sandboxed sandboxedForeignFuncs
+      (cellCount, _) = attachNativeCells nullPtr uncelled
+  NativeCellPool cells _ _ <- newNativeCellPool (initialNativeCount jit) cellCount
+  let combs :: EnumMap Word64 MCombs
+      combs =
+        snd (attachNativeCells cells uncelled)
+          & absurdCombs
+          & resolveCombs Nothing
+  CCache sandboxed noTrace plainIR ()
     <$> newTVarIO srcCombs
     <*> newTVarIO combs
     <*> newTVarIO builtinTermBackref
+    <*> newTVarIO mempty
+    <*> newTVarIO mempty
+    <*> newTVarIO mempty
+    <*> newTVarIO mempty
+    <*> newTVarIO mempty
     <*> newTVarIO cacheableCombs
     <*> newTVarIO builtinOptInfo
-    <*> newTVarIO builtinTypeBackref
     <*> newTVarIO ftm
-    <*> newTVarIO fty
+    <*> newTVarIO frs
     <*> newTVarIO mempty
     <*> newTVarIO builtinTermNumbering
-    <*> newTVarIO builtinTypeNumbering
+    <*> newTVarIO builtinFieldNumbering
     <*> newTVarIO baseSandboxInfo
+    <*> newTVarIO rfm
+    <*> (newTVarIO =<< newNativeCellPool (initialNativeCount jit) initialNativeCells)
+    <*> pure jit
   where
+    builtinFieldNumbering = mempty
     cacheableCombs = mempty
-    noTrace _ _ = NoTrace
+    noTrace _ _ _ = NoTrace
     ftm = 1 + maximum builtinTermNumbering
-    fty = 1 + maximum builtinTypeNumbering
+    -- No builtin record schemas yet
+    frs = 1
 
-    rns = emptyRNs {dnum = refLookup "ty" builtinTypeNumbering}
+    -- builtins may call builtins: the generic loops of the numeric
+    -- array operations are builtins that call themselves
+    rns =
+      emptyRNs
+        { dnum = refLookup "ty" builtinTypeNumbering,
+          cnum = refLookup "tm" builtinTermNumbering,
+          anum = flip M.lookup builtinArities
+        }
 
     srcCombs :: EnumMap Word64 Combs
-    srcCombs =
-      numberedTermLookup
-        & mapWithKey
-          (\k v -> let r = builtinTermBackref ! k in emitComb @Symbol rns r k mempty (0, v))
-    combs :: EnumMap Word64 MCombs
-    combs =
-      srcCombs
-        & sanitizeCombsOfForeignFuncs sandboxed sandboxedForeignFuncs
-        & absurdCombs
-        & resolveCombs Nothing
+    rfm :: RecordFieldMappings
+    (srcCombs, rfm) =
+      flip runState emptyRecordFieldMappings $
+        ( numberedTermLookup
+            & traverseWithKey
+              ( \k v -> do
+                  let r = builtinTermBackref ! k
+                  emittedCombs <$> emitComb @Symbol rns r k emptyRCtx (0, v)
+              )
+        )
 
 lookupCode :: CCache prof -> Referent -> IO (Maybe (Referenced Code))
 lookupCode env (Ref link) =
@@ -312,20 +419,29 @@ codeValidate ::
   [(Reference, SuperGroup Reference Symbol)] ->
   IO (Maybe (Failure UText.Text))
 codeValidate cc tml = do
-  rty0 <- readTVarIO (refTy cc)
-  fty <- readTVarIO (freshTy cc)
+  recRefs <- readTVarIO (recordRefs cc)
+  frs <- readTVarIO (freshRecSchema cc)
+  rfms <- readTVarIO (recordFieldMappings cc)
   let f b r
-        | b, M.notMember r rty0 = S.singleton r
+        | b = S.singleton r
         | otherwise = mempty
       ntys0 = (foldMap . foldMap) (foldGroupLinks f) tml
-      ntys = M.fromList $ zip (S.toList ntys0) [fty ..]
-      rty = ntys <> rty0
+  -- Validation must not mutate the cache. The types are numbered by the
+  -- process-wide registry, which is no mutation of the cache: a number
+  -- is just a number, assigned once whoever asks first.
+  rty <- TN.typeNumbers ntys0
+  let -- any schema this code
+      -- introduces gets a provisional reference above the fresh counter, and
+      -- the field mappings it interns are discarded along with the result.
+      newSchemas = (foldMap . foldMap) ANF.groupRecordSchemas tml `S.difference` BM.keysSetL recRefs
+      recRefs' =
+        BM.fromList (zip (S.toList newSchemas) (ANF.RecordRef <$> [frs ..])) <> recRefs
   ftm <- readTVarIO (freshTm cc)
   rtm0 <- readTVarIO (refTm cc)
   let rs = fst <$> tml
       rtm = rtm0 `M.union` M.fromList (zip rs [ftm ..])
-      rns = RN (refLookup "ty" rty) (refLookup "tm" rtm) (const Nothing)
-      combinate (n, (r, g)) = evaluate $ emitCombs rns r n g
+      rns = RN (refLookup "ty" rty) (refLookup "tm" rtm) (const Nothing) (const Nothing) (const Nothing) (recordRefLookup recRefs') True
+      combinate (n, (r, g)) = evaluate . fst $ runState (emitCombs rns r n n g) rfms
   (Nothing <$ traverse_ combinate (zip [ftm ..] tml))
     `catch` \(CE cs _issues perr) ->
       let msg = UText.pack perr

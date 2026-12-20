@@ -95,11 +95,14 @@ elaborateFile names docMap sfile = do
       recordAccessors =
         flip foldMap (fDecls sfile) \sd -> case dFields sd of
           Just fieldNames
-            | Just (ref, _) <- Map.lookup (Name.toVar (dName sd)) (UFE.datas env) ->
+            | Just (ref, decl) <- Map.lookup (Name.toVar (dName sd)) (UFE.datas env),
+              [(_, _, ctor)] <- DD.constructors' decl,
+              Just inputs <- Type.unArrows (snd (Type.unforall' ctor)) ->
                 generateRecordAccessors
                   Var.namespaced
                   Ann.GeneratedFrom
-                  [(Name.toVar f, dAnn sd) | f <- fieldNames]
+                  (zipWith (\f ty -> (Name.toVar f, dAnn sd, ty)) fieldNames inputs)
+                  (map Name.toVar (dTypeParams sd))
                   (Name.toVar (dName sd))
                   ref
           _ -> []
@@ -203,6 +206,7 @@ elaborateTerm names docMap = go
       SHandle h e -> Term.handle a <$> go h <*> go e
       SDelay e -> Term.delay a <$> go e
       SList xs -> Term.list a <$> traverse go xs
+      SRecord fields -> Term.record a <$> traverse go fields
       STuple xs -> BuiltinDecls.tupleTerm <$> traverse go xs
       SAnn e t -> (\e' -> Term.ann a e' (elaborateType t)) <$> go e
       SHole -> pure (Term.var a (Var.named "_"))
@@ -255,6 +259,9 @@ elaboratePattern names = go
   where
     go :: SPattern -> E v (Pattern Ann, [(Ann, v)])
     go (SPattern a p) = case p of
+      SPRecord fields -> do
+        parts <- traverse go fields
+        pure (Pattern.RecordLiteral a (fst <$> parts), foldMap snd parts)
       SPWild -> pure (Pattern.Unbound a, [])
       -- A bare name that resolves to a (nullary) constructor is a constructor pattern, not a variable binding —
       -- this is how brace/indent dialects spell @Red@ as a pattern. (Matches the default parser's behavior.)
@@ -319,6 +326,7 @@ elaborateType :: (Var v) => SType -> Type v Ann
 elaborateType = go
   where
     go (SType a t) = case t of
+      STyRecord fields row -> Type.normalize (Type.record a (maybe Type.NoExtraFields (Type.HasExtraFields . go) row) (go <$> fields))
       STyVar n -> Type.var a (Name.toVar n)
       STyRef n -> Type.var a (sNameVar n)
       STyForall vs body -> Type.foralls a (map Name.toVar vs) (go body)
@@ -420,6 +428,7 @@ docTextsT (STerm _ f) = case f of
   SHandle a b -> docTextsT a <> docTextsT b
   SDelay a -> docTextsT a
   SList xs -> foldMap docTextsT xs
+  SRecord fields -> foldMap docTextsT fields
   STuple xs -> foldMap docTextsT xs
   SAnn a _ -> docTextsT a
   where

@@ -93,6 +93,10 @@ putValue = \case
       <> putFoldable putValue bs
       <> putCont k
   BLit l -> putTag BLitT <> putBLit l
+  Record rs vs ->
+    putTag RecordT
+      <> putRecordSchema rs
+      <> putFoldable putValue vs
 
 getValue :: (PrimBase m) => Get m (Value RefNum)
 getValue =
@@ -111,6 +115,10 @@ getValue =
       k <- getCont
       pure $ Cont bs k
     BLitT -> BLit <$> getBLit
+    RecordT -> do
+      rs <- getRecordSchema
+      vs <- getList getValue
+      pure $ Record rs vs
 {-# INLINEABLE getValue #-}
 
 putCont :: Cont RefNum -> Builder
@@ -170,6 +178,7 @@ putBLit = \case
   Map m -> putTag MapT <> putMapping putValue putValue m
   BigInt i -> putTag BigIntT <> putInteger i
   BigNat n -> putTag BigNatT <> putNatural n
+  PArr a -> putTag PArrT <> putByteArray a
 
 getBLit :: (PrimBase m) => Get m (BLit RefNum)
 getBLit =
@@ -192,6 +201,7 @@ getBLit =
     MapT -> Map <$> getMapping getValue getValue
     BigIntT -> BigInt <$> getInteger
     BigNatT -> BigNat <$> getNatural
+    PArrT -> PArr <$> getByteArray
 {-# INLINEABLE getBLit #-}
 
 putValueWithHeader ::

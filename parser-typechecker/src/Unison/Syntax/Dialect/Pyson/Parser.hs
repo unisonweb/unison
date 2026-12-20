@@ -40,6 +40,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Precedence (InfixPrecedence (Lowest), Precedence (Bottom, InfixOp), increment, operatorPrecedence)
 import Unison.Syntax.Surface
 import Unison.Syntax.Surface.Elaborate (elaborateFile, parseDocs, resolveDeclGuids)
+import Unison.Syntax.Surface.Record qualified as Record
 import Unison.UnisonFile (UnisonFile)
 import Unison.Var (Var)
 import Unison.WatchKind qualified as WK
@@ -249,8 +250,11 @@ pAssignOrSig = do
 
 -- Terms --------------------------------------------------------------------------------------------------------------
 
+-- The block parsers ('pLet'\/'pLetrec'\/'pMatch') run @L.indentBlock@, whose leading @scn@ consumes a newline before
+-- the keyword fails to match — so they must be wrapped in 'P.try' to fully backtrack (otherwise a value on its own
+-- line, e.g. @name =\n  letrec:@, commits to the first alternative and never reaches the right one).
 pTerm :: PP STerm
-pTerm = P.choice [pLet, pLetrec, pMatch, P.try pLambda, pInfix]
+pTerm = P.choice [P.try pLet, P.try pLetrec, P.try pMatch, P.try pLambda, pInfix]
 
 -- | An application optionally followed by a chain of symbolic infix operators, resolved by precedence climbing so the
 -- result matches the renderer's minimal-paren printing. Keyword operators (@and@\/@or@\/conditional) are not handled
@@ -421,7 +425,7 @@ pApp = do
     pTermArg = pInlineExpr
 
 pAtom :: PP STerm
-pAtom = P.choice [pDoc, pStringTerm, pCharTerm, pList, pDelay, pParen, pNameAtom]
+pAtom = P.choice [uncurry STerm <$> withAnn (SRecord <$> Record.fields sc pTerm), pDoc, pStringTerm, pCharTerm, pList, pDelay, pParen, pNameAtom]
 
 -- | A delayed computation @delay(e)@ — Unison's @'e@ \/ @do e@, the dual of the @f()@ force. @delay@ is only a keyword
 -- here when immediately applied; a bare or qualified @delay@ elsewhere stays an ordinary name.
@@ -495,7 +499,7 @@ pParen = do
 -- Patterns -----------------------------------------------------------------------------------------------------------
 
 pPattern :: PP SPattern
-pPattern = P.choice [pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
+pPattern = P.choice [uncurry SPattern <$> withAnn (SPRecord <$> Record.fields sc pPattern), pListPat, pParenPat, pEffectPat, P.try pAsPat, P.try pCtorPattern, pStringPat, pCharPat, pAtomPat]
 
 -- | A list pattern: @[]@, @[a, b]@.
 pListPat :: PP SPattern
@@ -609,7 +613,7 @@ pAppTy = do
     Just args -> SType a (STyApp t args)
 
 pTypeAtom :: PP SType
-pTypeAtom = P.choice [pEffectsTy, pParenOrTupleTy, pNameTy]
+pTypeAtom = P.choice [uncurry SType <$> withAnn (uncurry STyRecord <$> Record.rowFields sc pType), pEffectsTy, pParenOrTupleTy, pNameTy]
 
 -- | A parenthesized type @(t)@, a tuple @(a, b, …)@, or the unit type @()@.
 pParenOrTupleTy :: PP SType
