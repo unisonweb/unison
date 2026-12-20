@@ -81,6 +81,12 @@ typeNamedId s =
     Nothing -> error $ "No meta-builtin type called: " <> s
     Just (rid, _) -> rid
 
+abilityNamedId :: String -> R.Id
+abilityNamedId s =
+  case Map.lookup (Var.nameds s) (UF.effectDeclarationsId' typecheckedFile) of
+    Nothing -> error $ "No meta-builtin ability called: " <> s
+    Just (rid, _) -> rid
+
 typeNamed :: String -> R.Reference
 typeNamed = R.DerivedId . typeNamedId
 
@@ -128,6 +134,15 @@ termRef = typeNamed "Term"
 termFRef = typeNamed "TermF"
 typeFRef = typeNamed "TypeF"
 
+-- | Typed-literal-notation additions (prototype/tlm): the segment
+-- type carried by splice references, and the `Literal` ability
+-- whose `expression` operation a notation handler implements.
+segmentRef :: R.Reference
+segmentRef = typeNamed "literal.Segment"
+
+literalAbilityRef :: R.Reference
+literalAbilityRef = R.DerivedId $ abilityNamedId "abilities.Literal"
+
 -- | All 14 meta-type references in declaration order. Exposed so
 -- 'Unison.Runtime.Builtin.Types' can fold them into the runtime's
 -- @builtinTypeNumbering@ map (which is what @mkTags@/@packTags@
@@ -147,7 +162,9 @@ typeReferences =
     abtRef,
     termRef,
     termFRef,
-    typeFRef
+    typeFRef,
+    segmentRef,
+    literalAbilityRef
   ]
 
 -- ---------------------------------------------------------------
@@ -265,7 +282,8 @@ termFRefId,
   termFRecordSetBlockId,
   termFListId,
   termFTermLinkId,
-  termFTypeLinkId ::
+  termFTypeLinkId,
+  termFSplicedId ::
     DD.ConstructorId
 termFRefId = constructorNamed termFRef "TermF.Ref"
 termFConstructorId = constructorNamed termFRef "TermF.Constructor"
@@ -277,6 +295,10 @@ termFRecordSetBlockId = constructorNamed termFRef "TermF.RecordSetBlock"
 termFListId = constructorNamed termFRef "TermF.List"
 termFTermLinkId = constructorNamed termFRef "TermF.TermLink"
 termFTypeLinkId = constructorNamed termFRef "TermF.TypeLink"
+termFSplicedId = constructorNamed termFRef "TermF.Spliced"
+
+segmentCtorId :: DD.ConstructorId
+segmentCtorId = constructorNamed segmentRef "literal.Segment.literal.Segment"
 
 typeFArrowId,
   typeFImplicitArrowId,
@@ -386,6 +408,8 @@ unique[vf7u61ih3hqiie7tcllu65j97jhv1hvc] type ABT f a
 unique[h18fbo09gcagjvueom878lurtosfq5q0] type Term f =
   Term (Set Name) (ABT f (Term f))
 
+unique[ahl6qy0hlqm4eyczbswh9kbxqdvebv3h] type literal.Segment = literal.Segment Nat Nat
+
 unique[a3c5nm68h7v8hb8ngbb87fgijjp16nha] type TermF a
   = App a a
   | Lam a
@@ -405,6 +429,7 @@ unique[a3c5nm68h7v8hb8ngbb87fgijjp16nha] type TermF a
   | RecordSetBlock [Text] [(Text, a)] a
   | TermLink Referent
   | TypeLink Reference
+  | Spliced literal.Segment (Term TypeF)
 
 unique[jju6gn1j4easdp7sf3681ui4iha1fhde] type TypeF a
   = Arrow a a
@@ -542,5 +567,7 @@ Builder.typecheck : Builder ->{IO} Either Text (Term TypeF)
 Builder.typecheck code = match Builder.toTerm code with
   Left e -> Left e
   Right t -> Meta.typecheck t
+unique[dk2sontxtqv7a5atmyh9y9ap3q70zq5j] ability abilities.Literal t where
+  expression : Text -> {abilities.Literal t} Term TermF
 
 |]

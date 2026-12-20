@@ -31,7 +31,7 @@ where
 
 import Control.Lens qualified as Lens
 import Control.Monad.State qualified as S
-import Data.Char (digitToInt, isAlphaNum, isDigit, isHexDigit, isOctDigit, isSpace, ord, toLower)
+import Data.Char (digitToInt, isAlphaNum, isDigit, isHexDigit, isLower, isOctDigit, isSpace, ord, toLower)
 import Data.Foldable qualified as Foldable
 import Data.Functor.Classes (Show1 (..), showsPrec1)
 import Data.List qualified as List
@@ -137,6 +137,10 @@ data Lexeme
     Hash ShortHash
   | Err Err
   | Doc (Doc.UntitledSection (Doc.Tree (Token (ReferenceType, HQ'.HashQualified Name)) [Token Lexeme]))
+  | -- | a generalized literal form @$name{{body}}@ (prototype/tlm):
+    -- the notation head name and the verbatim body text between the
+    -- outer delimiters
+    GeneralizedLiteral String String
   deriving stock (Eq, Show, Ord)
 
 type IsVirtual = Bool -- is it a virtual semi or an actual semi?
@@ -360,6 +364,7 @@ displayLexeme = \case
   Hash h -> Text.unpack (SH.toText h)
   Err e -> show e
   Doc _ -> "doc structure"
+  GeneralizedLiteral head _body -> "$" <> head <> "{{...}}"
 
 -- | The `Doc` lexer as documented on unison-lang.org
 doc2 :: P [Token Lexeme]
@@ -428,6 +433,142 @@ doc2 = do
       where
         ok s = length [() | '\n' <- s] < 2
 
+-- | Lex a generalized literal form @$name{{...}}@ (prototype/tlm).
+--
+-- The lexer only recognises the outer form: a @$@ immediately
+-- followed by a qualified name whose final segment begins with a
+-- lowercase letter, then @{\{}@ immediately after the name. The
+-- body is the verbatim source between the outer delimiters, found
+-- by counting @{\{}@ / @}}@ balance. While inside nested
+-- @{\{}...}}@ regions (where host code conventionally appears),
+-- Unison lexical rules for strings, character literals, and
+-- comments are applied so braces inside them do not affect the
+-- balance; at the outermost level the body is treated purely as
+-- raw provider text.
+generalizedLiteral :: P Lexeme
+generalizedLiteral = do
+  P.lookAhead prefix
+  char '$' *> pure ()
+  headName <- qualifiedName
+  _ <- lit "{{"
+  body <- scanBody (1 :: Int) []
+  pure $ GeneralizedLiteral headName body
+  where
+    prefix = do
+      _ <- char '$'
+      _ <- qualifiedName
+      _ <- lit "{{"
+      pure ()
+    lowerStart c = wordyIdStartChar c && isLower c
+    segment startPred = do
+      c <- P.satisfy startPred
+      cs <- P.takeWhileP (Just "identifier") wordyIdChar
+      pure (c : cs)
+    qualifiedName = do
+      first <- segment wordyIdStartChar
+      rest <- many (char '.' *> segment lowerStart)
+      if null rest && not (lowerStart (case first of (c : _) -> c; [] -> '_' ))
+        then fail "generalized literal head must begin with a lowercase letter"
+        else pure $ first <> concat rest
+    scanBody depth accRev = do
+      two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
+      if two == Just "{{"
+        then do
+          _ <- lit "{{"
+          scanBody (depth + 1) ('{': '{' : accRev)
+        else if two == Just "}}"
+          then do
+            _ <- lit "}}"
+            if depth == 1
+              then pure $ reverse accRev
+              else scanBody (depth - 1) ('}': '}' : accRev)
+          else do
+            c <- P.anySingle
+            if depth > 1
+              then scanNested depth accRev c
+              else scanBody depth (c : accRev)
+    -- Inside a nested {{...}} region, skip Unison strings, char
+    -- literals, and comments so their braces do not affect balance.
+    scanNested depth accRev = \case
+      '"' -> do
+        (accRev', _) <- scanStringLit accRev
+        scanBody depth accRev'
+      '?' -> do
+        accRev' <- scanCharLit ('?' : accRev)
+        scanBody depth accRev'
+      '-' ->
+        case accRev of
+          ('-':_) -> scanBody depth accRev
+          _ -> do
+            two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
+            if two == Just "--"
+              then do
+                _ <- lit "--"
+                skipLineComment ('-': '-': accRev)
+                >>= \accRev' -> scanBody depth accRev'
+              else scanBody depth ('-': accRev)
+      '{' -> do
+        two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
+        if two == Just "{-"
+          then do
+            _ <- lit "{"
+            _ <- char '-'
+            skipBlockComment (1 :: Int) ('-': '{': accRev)
+              >>= \accRev' -> scanBody depth accRev'
+          else scanBody depth ('{': accRev)
+      c -> scanBody depth (c : accRev)
+    scanStringLit accRev = do
+      three <- P.optional (P.lookAhead (P.count 3 P.anySingle))
+      if three == Just "\"\"\""
+        then goTriple ('"': '"': '"': accRev)
+        else goSingle ('"': accRev)
+      where
+        goSingle acc = do
+          c <- P.anySingle
+          case c of
+            '"' -> pure (c : acc, ())
+            '\\' -> do
+              c2 <- P.anySingle
+              goSingle (c2 : c : acc)
+            _ -> goSingle (c : acc)
+        goTriple acc = do
+          t <- P.optional (P.lookAhead (P.count 3 P.anySingle))
+          if t == Just "\"\"\""
+            then do
+              _ <- lit "\"\"\""
+              pure ('"': '"': '"': acc, ())
+            else do
+              c <- P.anySingle
+              goTriple (c : acc)
+    scanCharLit accRev = do
+      c <- P.anySingle
+      if c == '\\'
+        then do
+          c2 <- P.anySingle
+          pure (c2 : c : accRev)
+        else pure (c : accRev)
+    skipLineComment accRev = do
+      t <- P.optional (P.lookAhead P.anySingle)
+      case t of
+        Just c@'\n' -> void P.anySingle *> pure (c : accRev)
+        Just c -> void P.anySingle *> skipLineComment (c : accRev)
+        Nothing -> pure accRev
+    skipBlockComment nest accRev = do
+      two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
+      if two == Just "{-"
+        then do
+          _ <- lit "{-"
+          skipBlockComment (nest + 1) ('-': '{': accRev)
+        else if two == Just "-}"
+          then do
+            _ <- lit "-}"
+            if nest == 1
+              then pure ('}': '-': accRev)
+              else skipBlockComment (nest - 1) ('}': '-': accRev)
+          else do
+            c <- P.anySingle
+            skipBlockComment nest (c : accRev)
+
 typeOrTerm :: (Monad m) => P.ParsecT (Token Err) String m (ReferenceType, HQ'.HashQualified Name)
 typeOrTerm = do
   mtype <- P.optional $ typeOrAbility' <* CP.space
@@ -465,7 +606,7 @@ lexemes eof =
         <|> token numeric
         <|> token character
         <|> reserved
-        <|> token identifierLexemeP
+        <|> token (generalizedLiteral <|> identifierLexemeP)
         <|> (asum . map token) [semi, textual, hash]
 
     semi = char ';' $> Semi False
@@ -1035,6 +1176,7 @@ instance P.VisualStream [Token Lexeme] where
       pretty (Semi True) = "<virtual semicolon>"
       pretty (Semi False) = ";"
       pretty (Doc d) = show d
+      pretty (GeneralizedLiteral h b) = "$" <> h <> "{{" <> b <> "}}"
       pad (Pos line1 col1) (Pos line2 col2) =
         if line1 == line2
           then replicate (col2 - col1) ' '

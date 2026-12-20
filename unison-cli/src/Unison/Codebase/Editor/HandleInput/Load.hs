@@ -30,6 +30,7 @@ import U.Codebase.Sqlite.Project qualified as Sqlite
 import U.Codebase.Sqlite.ProjectBranch qualified as Sqlite
 import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.Builtin qualified as Builtin
+import Unison.Cli.LiteralExpansion (runLiteralExpansion)
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
@@ -566,6 +567,7 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
       & (#latestFile .~ Just (Text.unpack sourceName, False))
       & (#latestTypecheckedFile .~ Nothing)
   Cli.Env {codebase} <- ask
+  envForExpansion <- ask
   parsingEnv <- Cli.makeParsingEnv pp names
   unisonFile0 <-
     Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text) parsingEnv)
@@ -573,6 +575,11 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
   (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text unisonFile0
   -- set that the file at least parsed (but didn't typecheck)
   State.modify' (& #latestTypecheckedFile .~ Just (Left unisonFile))
+  unisonFile <-
+    liftIO (runLiteralExpansion envForExpansion names parsingEnv unisonFile)
+      >>= \case
+        Left err -> Cli.returnEarly (Output.LiteralExpansionFailure err)
+        Right expandedFile -> pure expandedFile
   checked <-
     if Parser.allowImplicitSyntax parsingEnv
       then do

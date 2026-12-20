@@ -5,6 +5,7 @@ module Unison.Syntax.TermParser
   ( binding,
     blockTerm,
     doc2Block,
+    literalFormVarName,
     imports,
     lam,
     substImports,
@@ -842,6 +843,7 @@ termLeafNoProjection =
       delayQuote,
       (snd <$> delayBlock),
       bang,
+      literalFormTerm,
       doc2Block <&> \(spanAnn, trm) -> trm {ABT.annotation = ABT.annotation trm <> spanAnn}
     ]
 
@@ -1118,6 +1120,26 @@ metaSeqOp a = \case
 metaLit :: forall v. (Var v) => Ann -> String -> Term v Ann -> Term v Ann
 metaLit a ctor payload =
   Term.app a (Term.var a (Var.nameds ("meta." <> ctor))) payload
+
+-- | The name of the parser sentinel variable heading a generalized
+-- literal form term (prototype/tlm): the application
+-- @literalFormVarName headText bodyText@, annotated with the whole
+-- form's span. The literal-expansion pass consumes and replaces
+-- these applications before typechecking; they must never reach
+-- the typechecker or a stored term.
+literalFormVarName :: String
+literalFormVarName = "literal.form"
+
+-- | A generalized literal form @$name{{body}}@ (prototype/tlm),
+-- parsed into a sentinel application for the expansion pass.
+literalFormTerm :: forall m v. (Monad m, Var v) => TermP v m
+literalFormTerm = P.label "generalized literal" do
+  tok <- generalizedLiteral
+  let (headName, body) = L.payload tok
+      a = ann tok
+  pure $
+    Term.apps' (Term.var a (Var.nameds literalFormVarName :: v))
+      [Term.text a (Text.pack headName), Term.text a (Text.pack body)]
 
 -- | Gives a parser an explicit stream to parse, so that it consumes nothing from the original stream when it runs.
 --

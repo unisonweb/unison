@@ -2315,6 +2315,7 @@ notifyUser dir issueFn = \case
                        <> P.group (P.backticked "cancel" <> ".")
                  ]
           )
+  LiteralExpansionFailure err -> pure . P.wrap $ "Literal expansion failed: " <> P.text err
   UpdateTypecheckingFailure2 handoff ->
     pure $
       P.wrap "I couldn't complete the update, because some existing definitions would no longer typecheck."
