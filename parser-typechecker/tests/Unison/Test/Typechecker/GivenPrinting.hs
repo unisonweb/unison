@@ -44,10 +44,12 @@ test =
       summon = Reference.Builtin "test.summon"
       chosen = Reference.Builtin "test.chosen"
       alternative = Reference.Builtin "test.alternative"
-      namespace = Builtin.names <> Names.Names (Relation.fromList [(Name.unsafeParseText name, Referent.Ref ref) | (name, ref) <- [("test.summon", summon), ("test.chosen", chosen), ("test.alternative", alternative)]]) mempty
+      delayTarget = Reference.Builtin "test.delayTarget"
+      freshenedTarget = Reference.Builtin "test.freshenedTarget"
+      namespace = Builtin.names <> Names.Names (Relation.fromList [(Name.unsafeParseText name, Referent.Ref ref) | (name, ref) <- [("test.summon", summon), ("test.chosen", chosen), ("test.alternative", alternative), ("_delay", delayTarget), ("x11", freshenedTarget)]]) mempty
       ppe = PPE.makePPE (PPE.hqNamer 10 namespace) PPE.dontSuffixify
       parserEnv = Parser.ParsingEnv mempty (const (pure Nothing)) namespace Nothing mempty True
-      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, implicit n n), (chosen, n), (alternative, n)]) Map.empty Map.empty
+      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, implicit n n), (chosen, n), (alternative, n), (delayTarget, n), (freshenedTarget, n)]) Map.empty Map.empty
       env = TC.Env [] lookup Map.empty Map.empty Map.empty Map.empty
       file name location body = Term.letRec' True [(name, location, body)] (Term.nat a 0)
       normalize = void . ABT.rebuildUp' (\case Term.Ann' body _ -> body; term -> term)
@@ -113,6 +115,12 @@ test =
               roundtrip [] (Term.let1' False [(Var.named "given", Term.nat a 42)] (Term.var a (Var.named "given"))) n,
             scope "contextual-keyword-definition-name" $
               roundtripAs (Var.named "given") [] (Term.nat a 42) n,
+            scope "renamed-delay-binder-cannot-capture-global" $
+              roundtrip [] (Term.lam a (a, Var.typed Var.Delay) (Term.ref a delayTarget)) (arrow (DD.unitType a) n),
+            scope "freshened-collision-cannot-capture-global" $
+              let fresh = Var.freshenId 1 x
+                  literal = Var.named "x1"
+               in roundtrip [] (Term.lam a (a, fresh) (Term.lam a (a, literal) (Term.ref a freshenedTarget))) (arrow n (arrow n n)),
             scope "ordinary-shadow-does-not-capture-pinned-reference" $
               roundtrip [] (Term.lam a (a, Var.named "test.chosen") (Term.ref a chosen)) (arrow n n)
           ]
