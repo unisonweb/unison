@@ -6,6 +6,7 @@ module Unison.Syntax.Lexer.Unison
     Pos (..),
     Lexeme (..),
     lexer,
+    lexerWithClasses,
     preParse,
     escapeChars,
     debugFilePreParse,
@@ -76,12 +77,13 @@ data ParsingEnv = ParsingEnv
     -- | `Just b` if a block of type `b` is being opened
     opening :: Maybe BlockName,
     -- | are we inside a construct that uses layout?
-    inLayout :: Bool
+    inLayout :: Bool,
+    allowClasses :: Bool
   }
   deriving (Show)
 
 initialEnv :: BlockName -> ParsingEnv
-initialEnv scope = ParsingEnv [] (Just scope) True
+initialEnv scope = ParsingEnv [] (Just scope) True False
 
 type P = P.ParsecT (Token Err) String (S.State ParsingEnv)
 
@@ -243,7 +245,12 @@ showErrorFancy = \case
   P.ErrorCustom a -> P.showErrorComponent a
 
 lexer :: String -> String -> [Token Lexeme]
-lexer scope rem =
+lexer = lexerWithClasses False
+
+-- | Class declaration layout is opt-in, preserving ordinary identifiers in
+-- callers that use the established grammar.
+lexerWithClasses :: Bool -> String -> String -> [Token Lexeme]
+lexerWithClasses classes scope rem =
   case flip S.evalState env0 $ P.runParserT (lexemes eof) scope rem of
     Left e ->
       let errsWithSourcePos =
@@ -295,7 +302,7 @@ lexer scope rem =
       (P.EndOfInput) -> "end of input"
     customErrs es = [Err <$> e | P.ErrorCustom e <- toList es]
     toPos (P.SourcePos _ line col) = Pos (P.unPos line) (P.unPos col)
-    env0 = initialEnv scope
+    env0 = (initialEnv scope) {allowClasses = classes}
 
 -- | hacky postprocessing pass to do some cleanup of stuff that's annoying to
 -- fix without adding more state to the lexer:
@@ -403,7 +410,8 @@ doc2 = do
     subsequentTypeName = P.lookAhead . P.optional $ do
       let lit' s = lit s <* sp
       let modifier = typeModifiersAlt (lit' . Text.unpack)
-      _ <- optional modifier *> typeOrAbility' *> sp
+      let declaration = typeOrAbility' <|> (S.gets allowClasses >>= guard >> separated wordySep (lit "class"))
+      _ <- optional modifier *> declaration *> sp
       Token name start stop <- tokenP identifierP
       if Name.isSymboly (HQ'.toName name)
         then P.customFailure (Token (InvalidSymbolyId (Text.unpack (HQ'.toTextWith Name.toText name))) start stop)
@@ -609,7 +617,7 @@ lexemes eof =
                 <|> closeKw' (Just "else") ["then"] (lit "else")
             modKw = typeModifiersAlt (openKw1 wordySep . Text.unpack)
             typeOrAbilityKw = typeOrAbilityAlt (openTypeKw1 . Text.unpack)
-            typ = modKw <|> typeOrAbilityKw
+            typ = modKw <|> typeOrAbilityKw <|> (S.gets allowClasses >>= guard >> openTypeKw1 "class")
 
             withKw = do
               [Token _ pos1 pos2] <- wordyKw "with"
@@ -647,7 +655,7 @@ lexemes eof =
               env <- S.get
               case topBlockName (layout env) of
                 -- '=' does not open a layout block if within a type declaration
-                Just t | t == "type" || Set.member (Text.pack t) typeModifiers -> pure [Token (Reserved "=") start end]
+                Just t | t `elem` ["type", "class"] || Set.member (Text.pack t) typeModifiers -> pure [Token (Reserved "=") start end]
                 Just _ -> S.put (env {opening = Just "="}) >> pure [Token (Open "=") start end]
                 _ -> err start LayoutError
 
@@ -899,7 +907,7 @@ reorder = foldr fixup [] . sortWith f
     f [] = 4 :: Int
     f (t0 : _) = case payload $ headToken t0 of
       Open mod | Set.member (Text.pack mod) typeModifiers -> 3
-      Open typOrA | Set.member (Text.pack typOrA) typeOrAbility -> 3
+      Open typOrA | typOrA == "class" || Set.member (Text.pack typOrA) typeOrAbility -> 3
       -- put `namespace` before `use` because the file parser only accepts a namespace directive at the top of the file
       Reserved "namespace" -> 1
       Reserved "use" -> 2
