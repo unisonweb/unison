@@ -160,7 +160,7 @@ map f dst dOff src sOff n =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + map : (a ->{h} b)
+  + map : (a -> b)
           -> MutablePrimitiveArray g b
           -> Nat
           -> MutablePrimitiveArray g a

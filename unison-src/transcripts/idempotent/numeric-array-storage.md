@@ -1142,12 +1142,12 @@ storesAgree = do
 
   + intoSame    : MutablePrimitiveArray g a
                   -> PrimitiveArray a
-                  -> (a ->{h} a)
+                  -> (a -> a)
                   -> [a]
                   ->{g, Exception} Boolean
   + intoSameF   : MutablePrimitiveArray g Float
                   -> PrimitiveArray Float
-                  -> (Float ->{h} Float)
+                  -> (Float -> Float)
                   -> [Float]
                   ->{g, Exception} Boolean
   + storesAgree : '{Exception, Scope s} [Boolean]
