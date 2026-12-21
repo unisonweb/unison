@@ -12,7 +12,7 @@ let rec power n x =
 [https://okmij.org/ftp/meta-programming/tutorial/power.ml](https://okmij.org/ftp/meta-programming/tutorial/power.ml)
 
 `power n x` is a Unison-level function that runs at quote-construction
-time. Given a literal `n` and a quoted expression `x : meta.Term meta.TermF`,
+time. Given a literal `n` and a quoted expression `x : meta.Builder`,
 it produces the quoted AST of `x^n`, unrolling the multiplications and
 exploiting `square` when `n` is even — same shape, transcribed to Unison
 quasiquote.
@@ -28,7 +28,7 @@ the resulting value at runtime, instead of unrolling two recursive
 calls.
 
 ```unison
-power : Nat -> meta.Term meta.TermF -> meta.Term meta.TermF
+power : Nat -> meta.Builder -> meta.Builder
 power n x =
   if n == 0 then
     [| 1 |]
@@ -49,7 +49,7 @@ The inner `[| y |]` refers to the binder introduced by the surrounding
 quote. The call to `power` builds the body of the generated function.
 
 ```unison
-power7 : meta.Term meta.TermF
+power7 : meta.Builder
 power7 = [| y -> ${power 7 [| y |]} |]
 ```
 
@@ -67,8 +67,8 @@ the result of `2^7` by matching the evaluated syntax.
 ```unison
 runAt : Nat ->{IO} Either Text Nat
 runAt x =
-  arg = Meta.decompile x
-  match Meta.store [| ${power7} ${arg} |] with
+  arg = meta.Builder.nat x
+  match meta.Builder.store [| ${power7} ${arg} |] with
     Left e -> Left e
     Right link -> match Meta.eval link with
       Left e -> Left e

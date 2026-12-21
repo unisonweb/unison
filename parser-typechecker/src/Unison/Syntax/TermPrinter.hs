@@ -506,7 +506,7 @@ pretty0
           Just d -> pure d
           Nothing -> case term of
             -- @($ meta splice $) inner@ — the splice sentinel that
-            -- 'toQuotedSource' produces for @Meta.splice@ wrappers
+            -- 'toQuotedSource' produces for @meta.Builder.Splice@ wrappers
             -- inside a quote. Rendered back as the @${ ... }@ source
             -- form.
             App' (Var' v) inner
@@ -2688,19 +2688,17 @@ ctorNameEndsWith ppe suffix cref ct =
                 || suffixSegs `List.isSuffixOf` segs
         Nothing -> False
 
--- | Attempt to recognise a quote-desugared @meta.Term meta.TermF@
--- value and recover the source term it represents, so the pretty
--- printer can emit @[| ... |]@ instead of the raw constructor soup
--- the parser generates. Returns 'Nothing' for any expression that
--- doesn't look like a desugared quote — the printer falls back to
--- normal output.
+-- Recover only the builder syntax introduced by the parser. A first-order
+-- meta.Term must print as data, since a quote now has a different type.
 toQuotedSource ::
   forall v.
   (Var v) =>
   PrettyPrintEnv ->
   Term3 v PrintAnnotation ->
   Maybe (Term3 v PrintAnnotation)
-toQuotedSource ppe = unwrapTermNode
+toQuotedSource ppe = \case
+  App' (Constructor' r) inner | isBuilder "Quote" r -> unwrapTermNode inner
+  _ -> Nothing
   where
     a :: PrintAnnotation
     a = mempty
@@ -2709,77 +2707,30 @@ toQuotedSource ppe = unwrapTermNode
     pa :: ()
     pa = ()
 
-    -- @meta.Term.Term <frees> <abt>@, or — for splices — a
-    -- @Meta.splice <inner>@ marker emitted by the parser. The marker
-    -- is recovered by wrapping the inner term in the parser's splice
-    -- sentinel @($ meta splice $) inner@, which the standard printer
-    -- then formats as @${ ... }@.
+    isBuilder op cr = ctorNameEndsWith ppe ("meta.Builder." <> op) cr CT.Data
+
+    binder = Var.named
+
     unwrapTermNode tm = case tm of
-      App' (App' (Constructor' cr) _frees) abt
-        | ctorNameEndsWith ppe "meta.Term.Term" cr CT.Data ->
-            unwrapAbt abt
-      App' (Ref' (Reference.Builtin "Meta.splice.v2")) inner ->
-        Just (app a (var a (Var.named "$ meta splice $")) inner)
-      _ -> Nothing
-
-    -- The suffix separates binders during composition but is not source syntax.
-    binder = Var.named . fst . Text.breakOn " $quote$ "
-
-    -- @meta.ABT.{Var, Abs, Cycle, Tm}@
-    unwrapAbt tm = case tm of
-      App' (Constructor' cr) (App' (Constructor' nc) (Text' name))
-        | ctorNameEndsWith ppe "meta.ABT.Var" cr CT.Data,
-          ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data ->
-            Just (var a (binder name))
-      App' (App' (Constructor' cr) (App' (Constructor' nc) (Text' name))) body
-        | ctorNameEndsWith ppe "meta.ABT.Abs" cr CT.Data,
-          ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data -> do
-            body' <- unwrapTermNode body
-            Just (lam a (a, binder name) body')
-      App' (Constructor' cr) inner
-        | ctorNameEndsWith ppe "meta.ABT.Cycle" cr CT.Data ->
-            -- A Cycle wrapping an Abs chain over a TermF.LetRec is a
-            -- recursive let; reconstruct it. Otherwise fall back to
-            -- treating the inner as a regular term.
-            case peelLetRec inner of
-              Just (binders, bindings, body) ->
-                let inner' = ABT.tm' a (LetRec False bindings body)
-                    wrap n acc = ABT.abs' a (binder n) acc
-                 in Just (ABT.cycle' a (foldr wrap inner' binders))
-              Nothing -> unwrapTermNode inner
-      App' (Constructor' cr) tf
-        | ctorNameEndsWith ppe "meta.ABT.Tm" cr CT.Data ->
-            unwrapTermF tf
-      _ -> Nothing
-
-    -- Walk a Cycle's inner Abs chain to recover a LetRec. Returns
-    -- the binder names (outer-first), the desugared binding values,
-    -- and the desugared body — or Nothing if the shape doesn't end
-    -- in a TermF.LetRec.
-    peelLetRec tm = case tm of
-      App'
-        (App' (Constructor' cr) _frees)
-        ( App'
-            (App' (Constructor' cr2) (App' (Constructor' nc) (Text' name)))
-            inner
-          )
-          | ctorNameEndsWith ppe "meta.Term.Term" cr CT.Data,
-            ctorNameEndsWith ppe "meta.ABT.Abs" cr2 CT.Data,
-            ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data -> do
-              (names, bindings, body) <- peelLetRec inner
-              Just (name : names, bindings, body)
-      App'
-        (App' (Constructor' cr) _frees)
-        ( App'
-            (Constructor' cr2)
-            (App' (App' (Constructor' cr3) bindingsTm) bodyTm)
-          )
-          | ctorNameEndsWith ppe "meta.Term.Term" cr CT.Data,
-            ctorNameEndsWith ppe "meta.ABT.Tm" cr2 CT.Data,
-            ctorNameEndsWith ppe "meta.TermF.LetRec" cr3 CT.Data -> do
-              bindings <- unwrapList unwrapTermNode bindingsTm
-              body <- unwrapTermNode bodyTm
-              Just ([], bindings, body)
+      Var' v
+        | Just n <- Text.stripPrefix "$quoted " (Var.name v) ->
+            Just (var a (binder n))
+      App' (Constructor' r) inner
+        | isBuilder "Splice" r -> Just (app a (var a (Var.named "$ meta splice $")) inner)
+        | isBuilder "Node" r -> unwrapTermF inner
+        | isBuilder "Cycle" r -> do
+            let (names, innerNode) = peelMetaAbs inner
+            case innerNode of
+              App' (Constructor' node) (App' (App' (Constructor' cr) xs) body)
+                | isBuilder "Node" node,
+                  ctorNameEndsWith ppe "meta.TermF.LetRec" cr CT.Data -> do
+                    bindings <- unwrapList unwrapTermNode xs
+                    body' <- unwrapTermNode body
+                    let rec = ABT.tm' a (LetRec False bindings body')
+                    Just (ABT.cycle' a (foldr (ABT.abs' a . binder) rec names))
+              _ -> Nothing
+      App' (App' (Constructor' r) (Text' name)) (LamNamed' _ body)
+        | isBuilder "Bind" r -> lam a (a, binder name) <$> unwrapTermNode body
       _ -> Nothing
 
     -- @meta.TermF.{App, Lam, Lit, Ref, ...}@
@@ -2880,21 +2831,11 @@ toQuotedSource ppe = unwrapTermNode
             Just (Just (ABT.absChain' vs g))
       _ -> Nothing
 
-    -- Peel a chain of @meta.Term.Term <frees> (meta.ABT.Abs <name>
-    -- inner)@ wrappers, returning the binder name list and the
-    -- innermost non-Abs term.
     peelMetaAbs tm = case tm of
-      App'
-        (App' (Constructor' cr) _frees)
-        ( App'
-            (App' (Constructor' cr2) (App' (Constructor' nc) (Text' name)))
-            inner
-          )
-          | ctorNameEndsWith ppe "meta.Term.Term" cr CT.Data,
-            ctorNameEndsWith ppe "meta.ABT.Abs" cr2 CT.Data,
-            ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data ->
-              let (rest, inner') = peelMetaAbs inner
-               in (name : rest, inner')
+      App' (App' (Constructor' r) (Text' name)) (LamNamed' _ body)
+        | isBuilder "Bind" r ->
+            let (rest, inner) = peelMetaAbs body
+             in (name : rest, inner)
       _ -> ([], tm)
 
     unwrapPattern tm = case tm of

@@ -32,15 +32,14 @@ scratch/main> add
 ## The macro
 
 `deriveShow` takes any `a -> Text` function and builds the AST of
-the corresponding `Show a` instance. `${ Meta.decompile m }` lifts
-the runtime method into a `meta.Term meta.TermF`; quasiquote handles
-the constructor invocation.
+the corresponding `Show a` instance. After decompilation, `fromTerm`
+checks that the method is closed before it can be spliced.
 
 ```unison
-deriveShow : (a -> Text) ->{IO} meta.Term meta.TermF
-deriveShow m =
-  methodTerm = Meta.decompile m
-  [| Show.Show ${methodTerm} |]
+deriveShow : (a -> Text) ->{IO} Either Text meta.Builder
+deriveShow m = match meta.Builder.fromTerm (Meta.decompile m) with
+  Left e -> Left e
+  Right method -> Right [| Show.Show ${method} |]
 ```
 
 ```ucm
@@ -55,8 +54,9 @@ returns a `Link.Term` carrying that codebase hash.
 ```unison
 storeShowNat : '{IO} Either Text Link.Term
 storeShowNat _ =
-  instance = !'(deriveShow Nat.toText)
-  Meta.store instance
+  match deriveShow Nat.toText with
+    Left e -> Left e
+    Right instance -> meta.Builder.store instance
 ```
 
 ```ucm

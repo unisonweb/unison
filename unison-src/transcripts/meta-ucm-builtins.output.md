@@ -119,13 +119,13 @@ scratch/main> run deps
 
 ## `Meta.aliasTerm` — name a stored term in one step
 
-The killer-demo workflow: build a `meta.Term`, store it, alias the
-returned `Link.Term` to a name, all in one IO action.
+This helper stores a `meta.Builder` and gives the resulting
+`Link.Term` a name in the same IO action.
 
 ``` unison
-storeAt : Text -> meta.Term meta.TermF ->{IO} Either Text Link.Term
+storeAt : Text -> meta.Builder ->{IO} Either Text Link.Term
 storeAt name tm =
-  match Meta.store tm with
+  match meta.Builder.store tm with
     Left e -> Left e
     Right link ->
       _ = Meta.aliasTerm link name
@@ -139,9 +139,7 @@ makeGreeting _ = storeAt "greeting" [| "hello, world" |]
   Loading changes detected in scratch.u.
 
   + makeGreeting : '{IO} Either Text Link.Term
-  + storeAt      : Text
-                   -> meta.Term TermF
-                   ->{IO} Either Text Link.Term
+  + storeAt      : Text -> Builder ->{IO} Either Text Link.Term
 
   Run `update` to apply these changes to your codebase.
 ```

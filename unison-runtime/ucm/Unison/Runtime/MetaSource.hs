@@ -419,4 +419,125 @@ unique[jju6gn1j4easdp7sf3681ui4iha1fhde] type TypeF a
   | Ref Reference
   | Ann a Kind
 
+-- HOAS is ordinary, public data. Only the reifier turns a variable
+-- into a textual name. Each invocation of a binder gets a fresh identity.
+unique[epb72grucioeah8ann7hftf3vo8d6c3d] type Builder.Key =
+  Key (forall r. (forall s. Ref {Scope s} () ->{} r) ->{} r)
+
+-- Only compare references of the same representation. The existential
+-- hides the region parameter, not the type of the stored value.
+Builder.sameKey : Builder.Key -> Builder.Key -> Boolean
+Builder.sameKey a b =
+  keyRef = cases Builder.Key.Key unpack -> unpack (r -> Any.Any r)
+  (Universal.==) (keyRef a) (keyRef b)
+
+unique[khsh8uf0pp7cf7h1tf7mf5guvptdflve] type Builder
+  = Node (TermF Builder)
+  | Bind Text (Builder ->{} Builder)
+  | Cycle Builder
+  | Var Builder.Key
+  | Closed (Term TermF)
+  | Splice Builder
+  | Quote Builder
+
+unique[nov1kmqdvnmlrt01ajua4mm4nh3rvnj2] ability Builder.Invalid where
+  reject : Text -> a
+
+Builder.raw : ABT TermF (Term TermF) -> Term TermF
+Builder.raw t = Term.Term (Set.Set Map.Tip) t
+
+Builder.fresh : Text -> [(Builder.Key, Text)] -> Text
+Builder.fresh hint env =
+  go n = cases
+    [] -> n
+    (_, h) +: t -> if (Universal.==) n h then go (n Text.++ "'") env else go n t
+  go hint env
+
+Builder.resolve : Builder.Key -> [(Builder.Key, Text)] ->{Builder.Invalid} Text
+Builder.resolve v = cases
+  [] -> Builder.Invalid.reject "Unbound variable in generated code."
+  (key, name) +: rest -> if Builder.sameKey v key then name else Builder.resolve v rest
+
+Builder.mapList : (a ->{e} b) -> [a] ->{e} [b]
+Builder.mapList f = cases
+  [] -> []
+  x +: xs -> f x +: Builder.mapList f xs
+
+Builder.mapLayer : (a ->{e} b) -> TermF a ->{e} TermF b
+Builder.mapLayer go layer =
+  branch = cases
+    MatchCase.MatchCase pat guard body ->
+      cond = match guard with
+        None -> None
+        Some g -> Some (go g)
+      MatchCase.MatchCase pat cond (go body)
+  match layer with
+    TermF.App f x -> TermF.App (go f) (go x)
+    TermF.Lam b -> TermF.Lam (go b)
+    TermF.Let x b -> TermF.Let (go x) (go b)
+    TermF.LetRec xs b -> TermF.LetRec (Builder.mapList go xs) (go b)
+    TermF.If c t e -> TermF.If (go c) (go t) (go e)
+    TermF.Match x bs -> TermF.Match (go x) (Builder.mapList branch bs)
+    TermF.Handle h x -> TermF.Handle (go h) (go x)
+    TermF.Ann x ty -> TermF.Ann (go x) ty
+    TermF.Ref r -> TermF.Ref r
+    TermF.Constructor c -> TermF.Constructor c
+    TermF.Request r -> TermF.Request r
+    TermF.Lit l -> TermF.Lit l
+    TermF.List xs -> TermF.List (Builder.mapList go xs)
+    TermF.TermLink l -> TermF.TermLink l
+    TermF.TypeLink l -> TermF.TypeLink l
+
+Builder.reify : [(Builder.Key, Text)] -> Builder ->{Scope s, Builder.Invalid} Term TermF
+Builder.reify env = cases
+  Builder.Var token -> Builder.raw (ABT.Var (Name.Name (Builder.resolve token env)))
+  Builder.Bind hint body ->
+    ref = Scope.ref ()
+    token = Builder.Key.Key (k -> k ref)
+    name = Builder.fresh hint env
+    inner = Builder.reify ((token, name) +: env) (body (Builder.Var token))
+    Builder.raw (ABT.Abs (Name.Name name) inner)
+  Builder.Node layer -> Builder.raw (ABT.Tm (Builder.mapLayer (Builder.reify env) layer))
+  Builder.Cycle inner -> Builder.raw (ABT.Cycle (Builder.reify env inner))
+  Builder.Splice inner -> Builder.reify env inner
+  Builder.Quote inner -> Builder.reify env inner
+  Builder.Closed t -> match Meta.normalize t with
+    Left e -> Builder.Invalid.reject e
+    Right closed -> closed
+
+Builder.toTerm : Builder -> Either Text (Term TermF)
+Builder.toTerm code = Scope.run do
+  handle Builder.reify [] code with cases
+    { t } -> Meta.normalize t
+    { Builder.Invalid.reject e -> _ } -> Left e
+
+Builder.fromTerm : Term TermF -> Either Text Builder
+Builder.fromTerm t = match Meta.normalize t with
+  Left e -> Left e
+  Right closed -> Right (Builder.Closed closed)
+
+Builder.lam : (Builder ->{} Builder) -> Builder
+Builder.lam f = Builder.Node (TermF.Lam (Builder.Bind "x" f))
+
+Builder.app : Builder -> Builder -> Builder
+Builder.app f x = Builder.Node (TermF.App f x)
+
+Builder.nat : Nat -> Builder
+Builder.nat n = Builder.Node (TermF.Lit (Literal.LitNat n))
+
+Builder.run : Builder ->{IO} Either Text (Term TermF)
+Builder.run code = match Builder.toTerm code with
+  Left e -> Left e
+  Right t -> Meta.run t
+
+Builder.store : Builder ->{IO} Either Text Link.Term
+Builder.store code = match Builder.toTerm code with
+  Left e -> Left e
+  Right t -> Meta.store t
+
+Builder.typecheck : Builder ->{IO} Either Text (Term TypeF)
+Builder.typecheck code = match Builder.toTerm code with
+  Left e -> Left e
+  Right t -> Meta.typecheck t
+
 |]

@@ -18,20 +18,20 @@ scratch/main> builtins.mergeio
 ## Non-recursive let
 
 ``` unison
-qLet : meta.Term meta.TermF
+qLet : meta.Builder
 qLet = [| let
             x = 1
             y = 2
             x Nat.+ y |]
 
 storeLet : '{IO} Either Text Link.Term
-storeLet _ = Meta.store qLet
+storeLet _ = meta.Builder.store qLet
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + qLet     : meta.Term TermF
+  + qLet     : Builder
   + storeLet : '{IO} Either Text Link.Term
 
   Run `update` to apply these changes to your codebase.
@@ -47,10 +47,9 @@ scratch/main> add
 
 scratch/main> view qLet
 
-  qLet : meta.Term TermF
+  qLet : Builder
   qLet =
     use TermF App Lit
-    use meta.Term Term
     [| let
       x = 1
       y = 2
@@ -68,7 +67,7 @@ emits a `Cycle` wrapping a single `Abs` over a `TermF.LetRec` with
 the binding and the body inside.
 
 ``` unison
-qLetRec : meta.Term meta.TermF
+qLetRec : meta.Builder
 qLetRec = [| let
                countdown n =
                  if n == 0 then 0
@@ -76,13 +75,13 @@ qLetRec = [| let
                countdown 3 |]
 
 storeLetRec : '{IO} Either Text Link.Term
-storeLetRec _ = Meta.store qLetRec
+storeLetRec _ = meta.Builder.store qLetRec
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + qLetRec     : meta.Term TermF
+  + qLetRec     : Builder
   + storeLetRec : '{IO} Either Text Link.Term
 
   Run `update` to apply these changes to your codebase.
@@ -98,10 +97,9 @@ scratch/main> add
 
 scratch/main> view qLetRec
 
-  qLetRec : meta.Term TermF
+  qLetRec : Builder
   qLetRec =
     use TermF App Lit Ref
-    use meta.Term Term
     [| let
       countdown n =
         if n Universal.== 0 then 0
@@ -160,18 +158,18 @@ scratch/main> run runIt
 ## `if`, `&&`, `||`, `handle`
 
 ``` unison
-qIf : meta.Term meta.TermF
+qIf : meta.Builder
 qIf = [| n -> if Nat.gt n 0 then "positive" else "zero" |]
 
-qBool : meta.Term meta.TermF
+qBool : meta.Builder
 qBool = [| x y -> x && (y || false) |]
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + qBool : meta.Term TermF
-  + qIf   : meta.Term TermF
+  + qBool : Builder
+  + qIf   : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -186,18 +184,16 @@ scratch/main> add
 
 scratch/main> view qIf
 
-  qIf : meta.Term TermF
+  qIf : Builder
   qIf =
     use TermF App Lit
-    use meta.Term Term
     [| n -> (if n Nat.> 0 then "positive" else "zero") |]
 
 scratch/main> view qBool
 
-  qBool : meta.Term TermF
+  qBool : Builder
   qBool =
     use TermF Lit
-    use meta.Term Term
     [| x y -> (if x then if y then true else false else false) |]
 ```
 

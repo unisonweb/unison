@@ -453,6 +453,11 @@ exec env henv !_activeThreads !stk !k _ (Prim1 MDCM i) = do
   -- 'baseCCache' supplies a stub that errors if no installer ran.
   poke stk =<< metaDecompile (metaCallbacks env) v
   pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MNOR i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk (metaNormalize (metaCallbacks env) v)
+  pure (False, henv, stk, k)
 exec env henv !_activeThreads !stk !k _ (Prim1 MTYC i) = do
   v <- peekOff stk i
   stk <- bump stk

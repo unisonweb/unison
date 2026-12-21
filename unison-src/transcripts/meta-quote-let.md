@@ -19,14 +19,14 @@ scratch/main> builtins.mergeio
 ## Non-recursive let
 
 ```unison
-qLet : meta.Term meta.TermF
+qLet : meta.Builder
 qLet = [| let
             x = 1
             y = 2
             x Nat.+ y |]
 
 storeLet : '{IO} Either Text Link.Term
-storeLet _ = Meta.store qLet
+storeLet _ = meta.Builder.store qLet
 ```
 
 ```ucm
@@ -42,7 +42,7 @@ emits a `Cycle` wrapping a single `Abs` over a `TermF.LetRec` with
 the binding and the body inside.
 
 ```unison
-qLetRec : meta.Term meta.TermF
+qLetRec : meta.Builder
 qLetRec = [| let
                countdown n =
                  if n == 0 then 0
@@ -50,7 +50,7 @@ qLetRec = [| let
                countdown 3 |]
 
 storeLetRec : '{IO} Either Text Link.Term
-storeLetRec _ = Meta.store qLetRec
+storeLetRec _ = meta.Builder.store qLetRec
 ```
 
 ```ucm
@@ -81,10 +81,10 @@ scratch/main> run runIt
 ## `if`, `&&`, `||`, `handle`
 
 ```unison
-qIf : meta.Term meta.TermF
+qIf : meta.Builder
 qIf = [| n -> if Nat.gt n 0 then "positive" else "zero" |]
 
-qBool : meta.Term meta.TermF
+qBool : meta.Builder
 qBool = [| x y -> x && (y || false) |]
 ```
 

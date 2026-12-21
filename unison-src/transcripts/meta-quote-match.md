@@ -22,7 +22,7 @@ scratch/main> builtins.mergeio
 ## Basic match — constructor patterns
 
 ```unison
-opt : meta.Term meta.TermF
+opt : meta.Builder
 opt = [| match Some 41 with
            None -> 0
            Some y -> y Nat.+ 1 |]
@@ -37,7 +37,7 @@ The quoted term typechecks and stores as a real `Link.Term`:
 
 ```unison
 runOpt : '{IO} Either Text Link.Term
-runOpt _ = Meta.store opt
+runOpt _ = meta.Builder.store opt
 ```
 
 ```ucm
@@ -48,7 +48,7 @@ scratch/main> run runOpt
 ## Cases shorthand — literal patterns and wildcards
 
 ```unison
-classify : meta.Term meta.TermF
+classify : meta.Builder
 classify = [| n -> match n with
                      0 -> "zero"
                      1 -> "one"
@@ -63,12 +63,12 @@ scratch/main> view classify
 ## Guards and `As` patterns
 
 ```unison
-withGuard : meta.Term meta.TermF
+withGuard : meta.Builder
 withGuard = [| n -> match n with
                       m | Nat.gt m 10 -> "big"
                       _ -> "small" |]
 
-reuseScrut : meta.Term meta.TermF
+reuseScrut : meta.Builder
 reuseScrut = [| x -> match x with
                        m@(Some _) -> m
                        _ -> None |]
@@ -83,7 +83,7 @@ scratch/main> view reuseScrut
 ## Sequence patterns
 
 ```unison
-firstOrZero : meta.Term meta.TermF
+firstOrZero : meta.Builder
 firstOrZero = [| xs -> match xs with
                          []     -> 0
                          h +: _ -> h
@@ -105,19 +105,19 @@ expands to the match that unpacks it.
 
 ```unison
 withDefault :
-  meta.Term meta.TermF
-  -> meta.Term meta.TermF
-  -> meta.Term meta.TermF
+  meta.Builder
+  -> meta.Builder
+  -> meta.Builder
 withDefault defVal optExpr =
   [| match ${optExpr} with
        None -> ${defVal}
        Some y -> y |]
 
-useDefault : meta.Term meta.TermF
+useDefault : meta.Builder
 useDefault = withDefault [| 999 |] [| Some 42 |]
 
 storeDefault : '{IO} Either Text Link.Term
-storeDefault _ = Meta.store useDefault
+storeDefault _ = meta.Builder.store useDefault
 ```
 
 ```ucm

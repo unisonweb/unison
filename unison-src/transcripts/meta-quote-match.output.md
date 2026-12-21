@@ -22,7 +22,7 @@ scratch/main> builtins.mergeio
 ## Basic match — constructor patterns
 
 ``` unison
-opt : meta.Term meta.TermF
+opt : meta.Builder
 opt = [| match Some 41 with
            None -> 0
            Some y -> y Nat.+ 1 |]
@@ -31,7 +31,7 @@ opt = [| match Some 41 with
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + opt : meta.Term TermF
+  + opt : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -46,10 +46,9 @@ scratch/main> add
 
 scratch/main> view opt
 
-  opt : meta.Term TermF
+  opt : Builder
   opt =
     use TermF App Lit
-    use meta.Term Term
     [| match Some 41 with
       None   -> 0
       Some y -> y Nat.+ 1 |]
@@ -59,7 +58,7 @@ The quoted term typechecks and stores as a real `Link.Term`:
 
 ``` unison
 runOpt : '{IO} Either Text Link.Term
-runOpt _ = Meta.store opt
+runOpt _ = meta.Builder.store opt
 ```
 
 ``` ucm :added-by-ucm
@@ -86,7 +85,7 @@ scratch/main> run runOpt
 ## Cases shorthand — literal patterns and wildcards
 
 ``` unison
-classify : meta.Term meta.TermF
+classify : meta.Builder
 classify = [| n -> match n with
                      0 -> "zero"
                      1 -> "one"
@@ -96,7 +95,7 @@ classify = [| n -> match n with
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + classify : meta.Term TermF
+  + classify : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -111,10 +110,9 @@ scratch/main> add
 
 scratch/main> view classify
 
-  classify : meta.Term TermF
+  classify : Builder
   classify =
     use TermF Lit
-    use meta.Term Term
     [| cases
       0 -> "zero"
       1 -> "one"
@@ -124,12 +122,12 @@ scratch/main> view classify
 ## Guards and `As` patterns
 
 ``` unison
-withGuard : meta.Term meta.TermF
+withGuard : meta.Builder
 withGuard = [| n -> match n with
                       m | Nat.gt m 10 -> "big"
                       _ -> "small" |]
 
-reuseScrut : meta.Term meta.TermF
+reuseScrut : meta.Builder
 reuseScrut = [| x -> match x with
                        m@(Some _) -> m
                        _ -> None |]
@@ -138,8 +136,8 @@ reuseScrut = [| x -> match x with
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + reuseScrut : meta.Term TermF
-  + withGuard  : meta.Term TermF
+  + reuseScrut : Builder
+  + withGuard  : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -154,19 +152,17 @@ scratch/main> add
 
 scratch/main> view withGuard
 
-  withGuard : meta.Term TermF
+  withGuard : Builder
   withGuard =
     use TermF App Lit
-    use meta.Term Term
     [| cases
       m | m Nat.> 10 -> "big"
       _ -> "small" |]
 
 scratch/main> view reuseScrut
 
-  reuseScrut : meta.Term TermF
+  reuseScrut : Builder
   reuseScrut =
-    use meta.Term Term
     [| cases
       m@(Some _) -> m
       _          -> None |]
@@ -175,7 +171,7 @@ scratch/main> view reuseScrut
 ## Sequence patterns
 
 ``` unison
-firstOrZero : meta.Term meta.TermF
+firstOrZero : meta.Builder
 firstOrZero = [| xs -> match xs with
                          []     -> 0
                          h +: _ -> h
@@ -185,7 +181,7 @@ firstOrZero = [| xs -> match xs with
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + firstOrZero : meta.Term TermF
+  + firstOrZero : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -200,9 +196,8 @@ scratch/main> add
 
 scratch/main> view firstOrZero
 
-  firstOrZero : meta.Term TermF
+  firstOrZero : Builder
   firstOrZero =
-    use meta.Term Term
     [| cases
       []     -> 0
       h +: _ -> h
@@ -219,29 +214,27 @@ expands to the match that unpacks it.
 
 ``` unison
 withDefault :
-  meta.Term meta.TermF
-  -> meta.Term meta.TermF
-  -> meta.Term meta.TermF
+  meta.Builder
+  -> meta.Builder
+  -> meta.Builder
 withDefault defVal optExpr =
   [| match ${optExpr} with
        None -> ${defVal}
        Some y -> y |]
 
-useDefault : meta.Term meta.TermF
+useDefault : meta.Builder
 useDefault = withDefault [| 999 |] [| Some 42 |]
 
 storeDefault : '{IO} Either Text Link.Term
-storeDefault _ = Meta.store useDefault
+storeDefault _ = meta.Builder.store useDefault
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
   + storeDefault : '{IO} Either Text Link.Term
-  + useDefault   : meta.Term TermF
-  + withDefault  : meta.Term TermF
-                   -> meta.Term TermF
-                   -> meta.Term TermF
+  + useDefault   : Builder
+  + withDefault  : Builder -> Builder -> Builder
 
   Run `update` to apply these changes to your codebase.
 ```

@@ -993,7 +993,7 @@ builtinLookup =
         ("Value.value", (Tracked, value'create)),
         ("Any.Any", (Untracked, any'construct)),
         ("Any.unsafeExtract", (Untracked, any'extract)),
-        ("Meta.splice.v2", (Untracked, unop0 0 $ \[x] -> TVar x)),
+        ("Meta.normalize", (Untracked, unop MNOR)),
         ("Link.Term.toText", (Untracked, term'link'to'text)),
         ("STM.atomically", (Tracked, stm'atomic)),
         ("validateSandboxed", (Untracked, check'sandbox)),

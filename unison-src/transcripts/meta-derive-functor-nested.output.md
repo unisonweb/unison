@@ -145,6 +145,7 @@ identityLam = mkLam "y" (mkVar "y")
                      -> [a]
                      ->{g, g1} b
   + List.map       : (a ->{g} b) -> [a] ->{g} [b]
+      (also named builtin.meta.Builder.mapList)
   + List.range     : Nat -> Nat -> [Nat]
   + List.replicate : Nat -> a -> [a]
   + List.zip       : [a] -> [b] -> [(a, b)]
@@ -436,7 +437,9 @@ storeFunctorSearch _ =
           instances = [(optionalRef, optionalInstRef)]
           match deriveMap fmapWithRef instances searchRef with
             None -> Left "Meta.dataDeclShape returned None"
-            Some mapAst -> Meta.store [| Functor.Functor ${mapAst} |]
+            Some mapAst -> match meta.Builder.fromTerm mapAst with
+              Left e -> Left e
+              Right method -> meta.Builder.store [| Functor.Functor ${method} |]
 ```
 
 ``` ucm :added-by-ucm

@@ -97,54 +97,34 @@ scratch/main> run evalExprDemo
 
 ## Projection 1 — specialize the interpreter to one program
 
-`stage` walks an `Expr` and emits a quoted Unison expression that
+`stageNat` walks an `Expr` and emits a quoted Unison expression that
 computes the same value, **with no interpreter on the call path**.
 This is `mix(evalExpr, source)` in Futamura's first projection — and
-in our setting it's just a Unison function returning a `meta.Term`.
+in our setting it's just a Unison function returning a `meta.Builder`.
 
 ```unison
-emptySet : Set meta.Name
-emptySet = Set.Set Map.Tip
+wrapLams : [Text] -> ([(Text, meta.Builder)] ->{} meta.Builder) -> meta.Builder
+wrapLams params emit =
+  go env = cases
+    [] -> emit env
+    h +: t -> meta.Builder.lam (arg -> go ((h, arg) +: env) t)
+  go [] params
 
-mkVar : Text -> meta.Term meta.TermF
-mkVar name =
-  meta.Term.Term emptySet (meta.ABT.Var (meta.Name.Name name))
-
-wrapLam : Text -> meta.Term meta.TermF -> meta.Term meta.TermF
-wrapLam name body =
-  absNode =
-    meta.Term.Term emptySet (meta.ABT.Abs (meta.Name.Name name) body)
-  meta.Term.Term emptySet
-    (meta.ABT.Tm (meta.TermF.Lam absNode))
-
-mkLet :
-  Text
-  -> meta.Term meta.TermF
-  -> meta.Term meta.TermF
-  -> meta.Term meta.TermF
-mkLet name binding body =
-  absNode =
-    meta.Term.Term emptySet (meta.ABT.Abs (meta.Name.Name name) body)
-  meta.Term.Term emptySet
-    (meta.ABT.Tm (meta.TermF.Let binding absNode))
-
-stageNat : Expr Nat ->{IO} meta.Term meta.TermF
-stageNat = cases
-  ELit n -> Meta.decompile n
-  EVar name -> mkVar name
+stageNat : [(Text, meta.Builder)] -> Expr Nat -> meta.Builder
+stageNat env = cases
+  ELit n -> meta.Builder.nat n
+  EVar name -> lookupEnv env name
   EBin op a b ->
-    a' = stageNat a
-    b' = stageNat b
+    a' = stageNat env a
+    b' = stageNat env b
     match op with
       OpAdd -> [| ${a'} Nat.+ ${b'} |]
       OpMul -> [| ${a'} Nat.* ${b'} |]
   ELet name e body ->
-    mkLet name (stageNat e) (stageNat body)
-
-wrapLams : [Text] -> meta.Term meta.TermF -> meta.Term meta.TermF
-wrapLams params body = match params with
-  [] -> body
-  h +: t -> wrapLam h (wrapLams t body)
+    binding = stageNat env e
+    [| let
+         z = ${binding}
+         ${stageNat ((name, [| z |]) +: env) body} |]
 ```
 
 ```ucm
@@ -153,14 +133,14 @@ scratch/main> add
 
 Compile the sample expression with `["x", "y"]` as the parameter
 names, store the result under the name `polyNat`, and view it. The
-`storeAt` helper calls `Meta.store` and, on success, binds the
+`storeAt` helper calls `meta.Builder.store` and, on success, binds the
 resulting `Link.Term` to a name via `Meta.aliasTerm` — all in one
 IO action, no UCM dance required.
 
 ```unison
-storeAt : Text -> meta.Term meta.TermF ->{IO} Either Text Link.Term
+storeAt : Text -> meta.Builder ->{IO} Either Text Link.Term
 storeAt name tm =
-  match Meta.store tm with
+  match meta.Builder.store tm with
     Left e -> Left e
     Right link ->
       _ = Meta.aliasTerm link name
@@ -168,8 +148,7 @@ storeAt name tm =
 
 makePolyNat : '{IO} Either Text Link.Term
 makePolyNat _ =
-  body = stageNat sampleExpr
-  storeAt "polyNat" (wrapLams ["x", "y"] body)
+  storeAt "polyNat" (wrapLams ["x", "y"] (env -> stageNat env sampleExpr))
 ```
 
 ```ucm
@@ -210,21 +189,24 @@ Nat.*` table out as data.
 unique type Compiler =
   Compiler
     ( BinOp
-      -> meta.Term meta.TermF
-      -> meta.Term meta.TermF
-      -> meta.Term meta.TermF
+      -> meta.Builder
+      -> meta.Builder
+      -> meta.Builder
     )
 
-stageWith : Compiler -> Expr a ->{IO} meta.Term meta.TermF
-stageWith spec = cases
-  ELit n -> Meta.decompile n
-  EVar name -> mkVar name
+stageWith : Compiler -> [(Text, meta.Builder)] -> Expr meta.Builder -> meta.Builder
+stageWith spec env = cases
+  ELit n -> n
+  EVar name -> lookupEnv env name
   EBin op a b ->
-    a' = stageWith spec a
-    b' = stageWith spec b
+    a' = stageWith spec env a
+    b' = stageWith spec env b
     match spec with Compiler emit -> emit op a' b'
   ELet name e body ->
-    mkLet name (stageWith spec e) (stageWith spec body)
+    binding = stageWith spec env e
+    [| let
+         z = ${binding}
+         ${stageWith spec ((name, [| z |]) +: env) body} |]
 ```
 
 ```ucm
@@ -268,8 +250,7 @@ storeForCompiler :
   -> Compiler
   -> '{IO} Either Text Link.Term
 storeForCompiler name c _ =
-  body = stageWith c sampleExpr
-  storeAt name (wrapLams ["x", "y"] body)
+  storeAt name (wrapLams ["x", "y"] (env -> stageWith c env sampleExpr))
 
 makePolyBool : '{IO} Either Text Link.Term
 makePolyBool = storeForCompiler "polyBool" boolCompiler
@@ -321,12 +302,11 @@ that, given any interpreter, produces a compiler for it.
 In our setting, look at the type signature again:
 
 ```
-stageWith : Compiler -> Expr a ->{IO} meta.Term meta.TermF
+stageWith : Compiler -> [(Text, meta.Builder)] -> Expr meta.Builder -> meta.Builder
 ```
 
 `stageWith` is **already** a compiler-generator. Given any
-`Compiler` value, it returns a compiler `Expr a -> {IO} meta.Term
-meta.TermF`. There is no `mix(mix, mix)` step to take, because there
+`Compiler` value, it returns a compiler that maps a variable environment and an `Expr meta.Builder` to a builder. There is no `mix(mix, mix)` step to take, because there
 was never a separate `mix` to apply — the specializer is built into
 the language as quasiquotation, and quasiquotation commutes through
 every level of abstraction we care about.

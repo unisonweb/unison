@@ -55,7 +55,6 @@ module Unison.Syntax.Parser
     tok,
     tokenToPair,
     tupleOrParenthesized,
-    quoteScope,
     uniqueBase32Namegen,
     uniqueName,
     varOrNullaryConstructor,
@@ -190,11 +189,6 @@ uniqueBase32Namegen rng =
        in if Char.isDigit (Text.head b58)
             then go pos lenInBase32Hex rng
             else Just . Text.take lenInBase32Hex $ b58
-
--- Name a template by its tokens, independently of source locations.
--- Using the random name generator would change a definition on reload.
-quoteScope :: [L.Token L.Lexeme] -> Text
-quoteScope = Hash.toBase32HexText . Hashable.accumulate' . encodeUtf8 . Text.pack . show . fmap L.payload
 
 uniqueName :: (Monad m, Var v) => Int -> P v m Text
 uniqueName lenInBase32Hex = do

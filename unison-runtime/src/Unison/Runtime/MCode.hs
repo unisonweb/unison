@@ -586,6 +586,7 @@ data Prim1
   | MDTM -- Meta.deleteTerm
   | MLKP -- Meta.lookup
   | MDPS -- Meta.dependents
+  | MNOR -- Meta.normalize
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -- The first six constructors are the ones the interpreter dispatches on
@@ -2727,6 +2728,7 @@ emitPOp ANF.MDCM = emitP1 MDCM
 emitPOp ANF.MTYC = emitP1 MTYC
 emitPOp ANF.MEVL = emitP1 MEVL
 emitPOp ANF.MRUN = emitP1 MRUN
+emitPOp ANF.MNOR = emitP1 MNOR
 emitPOp ANF.MLOD = emitP1 MLOD
 emitPOp ANF.MSTR = emitP1 MSTR
 emitPOp ANF.MDDS = emitP1 MDDS

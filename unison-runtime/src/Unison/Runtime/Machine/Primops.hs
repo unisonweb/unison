@@ -112,6 +112,7 @@ prim1 _env !stk RTIR _ = pure stk
 prim1 _env !stk MDCM _ = pure stk
 prim1 _env !stk MTYC _ = pure stk
 prim1 _env !stk MRUN _ = pure stk
+prim1 _env !stk MNOR _ = pure stk
 prim1 _env !stk MEVL _ = pure stk
 prim1 _env !stk MLOD _ = pure stk
 prim1 _env !stk MSTR _ = pure stk

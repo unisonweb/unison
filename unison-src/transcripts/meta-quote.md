@@ -1,7 +1,7 @@
 # Quasiquote / splice syntax
 
-`[| e |]` produces a `meta.Term meta.TermF` value representing the AST
-of `e`. `${ x }` inside a quote splices a `meta.Term meta.TermF` value
+`[| e |]` produces a `meta.Builder` builder for the AST
+of `e`. `${ x }` inside a quote splices a `meta.Builder` value
 into the quoted expression at that position.
 
 (`[| / |]` rather than the design doc's `'{ / }` to avoid colliding
@@ -14,7 +14,7 @@ scratch/main> builtins.mergeio
 A quoted Nat literal.
 
 ```unison
-fortyTwo : meta.Term meta.TermF
+fortyTwo : meta.Builder
 fortyTwo = [| 42 |]
 ```
 
@@ -23,11 +23,11 @@ scratch/main> add
 scratch/main> view fortyTwo
 ```
 
-Splice a previously-built meta term — `[| ${fortyTwo} |]` is just
+Splice an existing builder — `[| ${fortyTwo} |]` is just
 `fortyTwo`.
 
 ```unison
-fortyTwoAgain : meta.Term meta.TermF
+fortyTwoAgain : meta.Builder
 fortyTwoAgain = [| ${fortyTwo} |]
 ```
 
@@ -49,7 +49,7 @@ readNat result = match result with
   Right _ -> Left "Expected a Nat literal"
 
 runQuoted : '{IO} Either Text Nat
-runQuoted _ = match Meta.store fortyTwo with
+runQuoted _ = match meta.Builder.store fortyTwo with
   Left e -> Left e
   Right link -> evalNat link
 ```
@@ -64,7 +64,7 @@ builtin `Nat.+`. Parentheses around `Nat.+` keep it from absorbing the
 trailing `|` token.
 
 ```unison
-plusRef : meta.Term meta.TermF
+plusRef : meta.Builder
 plusRef = [| (Nat.+) |]
 ```
 
@@ -73,12 +73,11 @@ scratch/main> add
 scratch/main> view plusRef
 ```
 
-HOAS lambda — the binder `x` is introduced at quote-elaboration time
-and becomes a `meta.ABT.Abs` wrapping a `meta.ABT.Var "x"` reference
-inside the body.
+The quote binds `x` with a host lambda. Reification introduces the
+corresponding `meta.ABT.Abs` and `meta.ABT.Var` nodes.
 
 ```unison
-idQuoted : meta.Term meta.TermF
+idQuoted : meta.Builder
 idQuoted = [| x -> x |]
 ```
 
@@ -93,11 +92,13 @@ before the runtime evaluates it.
 
 ```unison
 runId : '{IO} Either Text Nat
-runId _ = match Meta.store idQuoted with
+runId _ = match meta.Builder.store idQuoted with
   Left e -> Left e
   Right link -> match Meta.eval link with
     Left e -> Left e
-    Right identity -> readNat (Meta.run [| ${identity} 7 |])
+    Right syntax -> match meta.Builder.fromTerm syntax with
+      Left e -> Left e
+      Right identity -> readNat (meta.Builder.run [| ${identity} 7 |])
 ```
 
 ```ucm
@@ -123,7 +124,7 @@ A text literal reaches the fallback in `readNat`.
 
 ```unison
 wrongLiteral : '{IO} Either Text Nat
-wrongLiteral _ = readNat (Meta.run [| "hello" |])
+wrongLiteral _ = readNat (meta.Builder.run [| "hello" |])
 ```
 
 ```ucm

@@ -12,7 +12,7 @@ let rec power n x =
 <https://okmij.org/ftp/meta-programming/tutorial/power.ml>
 
 `power n x` is a Unison-level function that runs at quote-construction
-time. Given a literal `n` and a quoted expression `x : meta.Term meta.TermF`,
+time. Given a literal `n` and a quoted expression `x : meta.Builder`,
 it produces the quoted AST of `x^n`, unrolling the multiplications and
 exploiting `square` when `n` is even — same shape, transcribed to Unison
 quasiquote.
@@ -28,7 +28,7 @@ the resulting value at runtime, instead of unrolling two recursive
 calls.
 
 ``` unison
-power : Nat -> meta.Term meta.TermF -> meta.Term meta.TermF
+power : Nat -> meta.Builder -> meta.Builder
 power n x =
   if n == 0 then
     [| 1 |]
@@ -43,7 +43,7 @@ power n x =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + power : Nat -> meta.Term TermF -> meta.Term TermF
+  + power : Nat -> Builder -> Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -58,11 +58,10 @@ scratch/main> add
 
 scratch/main> view power
 
-  power : Nat -> meta.Term TermF -> meta.Term TermF
+  power : Nat -> Builder -> Builder
   power n x =
     use Nat /
     use TermF App Ref
-    use meta.Term Term
     if n == 0 then [| 1 |]
     else
       if Nat.mod n 2 == 0 then
@@ -75,14 +74,14 @@ The inner `[| y |]` refers to the binder introduced by the surrounding
 quote. The call to `power` builds the body of the generated function.
 
 ``` unison
-power7 : meta.Term meta.TermF
+power7 : meta.Builder
 power7 = [| y -> ${power 7 [| y |]} |]
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + power7 : meta.Term TermF
+  + power7 : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -97,10 +96,8 @@ scratch/main> add
 
 scratch/main> view power7
 
-  power7 : meta.Term TermF
-  power7 =
-    use meta.Term Term
-    [| y -> ${power 7 [| y |]} |]
+  power7 : Builder
+  power7 = [| y -> ${power 7 [| y |]} |]
 ```
 
 The pretty printer recovers the staged form via the `[| ... |]`
@@ -112,8 +109,8 @@ the result of `2^7` by matching the evaluated syntax.
 ``` unison
 runAt : Nat ->{IO} Either Text Nat
 runAt x =
-  arg = Meta.decompile x
-  match Meta.store [| ${power7} ${arg} |] with
+  arg = meta.Builder.nat x
+  match meta.Builder.store [| ${power7} ${arg} |] with
     Left e -> Left e
     Right link -> match Meta.eval link with
       Left e -> Left e

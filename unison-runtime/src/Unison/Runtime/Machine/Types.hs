@@ -278,6 +278,8 @@ data MetaCallbacksRT = MetaCallbacksRT
     metaDecompile :: Val -> IO Val,
     -- | Return the inferred type as syntax, without preparing code.
     metaTypecheck :: Val -> IO Val,
+    -- | Rebuild the syntax tree's free-variable caches without typechecking.
+    metaNormalize :: Val -> Val,
     -- | The prepared reference never escapes to Unison as a Link.Term.
     metaPrepare :: Val -> IO (Either Data.Text.Text Reference),
     -- | Reify the result of MEVL as Either Text (meta.Term meta.TermF).
@@ -334,6 +336,7 @@ noMetaCallbacks =
   MetaCallbacksRT
     { metaDecompile = unary "Meta.decompile",
       metaTypecheck = unary "Meta.typecheck",
+      metaNormalize = error "Meta.normalize requires a live UCM evaluation",
       metaPrepare = unary "Meta.run",
       metaEval = unary "Meta.eval",
       metaLoad = unary "Meta.load",

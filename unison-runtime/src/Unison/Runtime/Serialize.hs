@@ -572,6 +572,7 @@ instance Tag Prim1 where
   tag2word MEVL = 78
   tag2word MTYC = 79
   tag2word MRUN = 80
+  tag2word MNOR = 81
 
   word2tag 0 = pure DECI
   word2tag 1 = pure DECN
@@ -653,6 +654,7 @@ instance Tag Prim1 where
   word2tag 78 = pure MEVL
   word2tag 79 = pure MTYC
   word2tag 80 = pure MRUN
+  word2tag 81 = pure MNOR
   word2tag n = unknownTag "Prim1" n
 
 instance Tag Prim2 where

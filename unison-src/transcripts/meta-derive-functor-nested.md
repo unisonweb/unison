@@ -293,7 +293,9 @@ storeFunctorSearch _ =
           instances = [(optionalRef, optionalInstRef)]
           match deriveMap fmapWithRef instances searchRef with
             None -> Left "Meta.dataDeclShape returned None"
-            Some mapAst -> Meta.store [| Functor.Functor ${mapAst} |]
+            Some mapAst -> match meta.Builder.fromTerm mapAst with
+              Left e -> Left e
+              Right method -> meta.Builder.store [| Functor.Functor ${method} |]
 ```
 
 ```ucm

@@ -11,18 +11,18 @@ scratch/main> builtins.mergeio
 
 ## 1\. Quotes — `[| e |]`
 
-A quoted expression is a value of type `meta.Term meta.TermF` — a
-first-class Unison AST node.
+A quoted expression is a value of type `meta.Builder` — a
+builder that produces first-order syntax via `meta.Builder.toTerm`.
 
 ``` unison
-greeting : meta.Term meta.TermF
+greeting : meta.Builder
 greeting = [| "hello, world" |]
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + greeting : meta.Term TermF
+  + greeting : Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -37,37 +37,35 @@ scratch/main> add
 
 scratch/main> view greeting
 
-  greeting : meta.Term TermF
+  greeting : Builder
   greeting = [| "hello, world" |]
 ```
 
 ## 2\. Splices — `${ e }`
 
-A splice plugs a `meta.Term meta.TermF` value into the surrounding
+A splice plugs a `meta.Builder` value into the surrounding
 quote. The classic macro: `withDefault` builds a `match` that
 unpacks an `Optional` with a fallback.
 
 ``` unison
 withDefault :
-  meta.Term meta.TermF
-  -> meta.Term meta.TermF
-  -> meta.Term meta.TermF
+  meta.Builder
+  -> meta.Builder
+  -> meta.Builder
 withDefault defVal optExpr =
   [| match ${optExpr} with
        None -> ${defVal}
        Some y -> y |]
 
-useDefault : meta.Term meta.TermF
+useDefault : meta.Builder
 useDefault = withDefault [| 0 |] [| Some 42 |]
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + useDefault  : meta.Term TermF
-  + withDefault : meta.Term TermF
-                  -> meta.Term TermF
-                  -> meta.Term TermF
+  + useDefault  : Builder
+  + withDefault : Builder -> Builder -> Builder
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -82,21 +80,20 @@ scratch/main> add
 
 scratch/main> view useDefault
 
-  useDefault : meta.Term TermF
+  useDefault : Builder
   useDefault =
     use TermF Lit
-    use meta.Term Term
     withDefault [| 0 |] [| Some 42 |]
 ```
 
-## 3\. Storing into the codebase — `Meta.store`
+## 3\. Storing into the codebase — `meta.Builder.store`
 
-A `meta.Term` is just data until you ask the codebase to typecheck
-and hash it. `Meta.store` returns the resulting `Link.Term`.
+`meta.Builder.store` reifies the builder, passes the resulting syntax to
+`Meta.store` and returns the resulting `Link.Term`.
 
 ``` unison
 storeIt : '{IO} Either Text Link.Term
-storeIt _ = Meta.store useDefault
+storeIt _ = meta.Builder.store useDefault
 ```
 
 ``` ucm :added-by-ucm
@@ -164,7 +161,37 @@ scratch/main> add
 
 scratch/main> run asTerm
 
-  [| Some (Some 7) |]
+  meta.Term.Term
+    (Set (#apmvhl40hl []))
+    (Tm
+      (TermF.App
+        (meta.Term.Term
+          (Set (#apmvhl40hl []))
+          (Tm
+            (Constructor
+              (ConstructorReference
+                (ReferenceDerived
+                  (Hash
+                    0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
+                  0)
+                0))))
+        (meta.Term.Term
+          (Set (#apmvhl40hl []))
+          (Tm
+            (TermF.App
+              (meta.Term.Term
+                (Set (#apmvhl40hl []))
+                (Tm
+                  (Constructor
+                    (ConstructorReference
+                      (ReferenceDerived
+                        (Hash
+                          0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
+                        0)
+                      0))))
+              (meta.Term.Term
+                (Set (#apmvhl40hl []))
+                (Tm (TermF.Lit (LitNat 7)))))))))
 ```
 
 ## 5\. Recursion via meta-let
@@ -174,7 +201,7 @@ local recursion — which is the key ingredient for the recursive
 deriving demo in `meta-derive-functor-nested.md`.
 
 ``` unison
-countdownAst : meta.Term meta.TermF
+countdownAst : meta.Builder
 countdownAst =
   [| let
        countdown n =
@@ -183,13 +210,13 @@ countdownAst =
        countdown 5 |]
 
 storeCountdown : '{IO} Either Text Link.Term
-storeCountdown _ = Meta.store countdownAst
+storeCountdown _ = meta.Builder.store countdownAst
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + countdownAst   : meta.Term TermF
+  + countdownAst   : Builder
   + storeCountdown : '{IO} Either Text Link.Term
 
   Run `update` to apply these changes to your codebase.
@@ -205,10 +232,9 @@ scratch/main> add
 
 scratch/main> view countdownAst
 
-  countdownAst : meta.Term TermF
+  countdownAst : Builder
   countdownAst =
     use TermF App Lit Ref
-    use meta.Term Term
     [| let
       countdown n =
         if n Universal.== 0 then 0
@@ -223,7 +249,7 @@ scratch/main> run storeCountdown
 ## 6\. End-to-end: derive Functor for a recursive type
 
 Pulls together every piece — quotes, splices, `Meta.dataDeclShape`,
-`Meta.linkRef`, `Meta.store`, `mark.given`.
+`Meta.linkRef`, `meta.Builder.store`, `mark.given`.
 
 ``` unison
 unique type Tree a = Leaf | Node a (Tree a) (Tree a)

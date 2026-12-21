@@ -388,8 +388,8 @@ typeOf a f r = maybe a f (Map.lookup r termRefTypes)
 builtinsSrc :: [BuiltinDSL]
 builtinsSrc =
   [ B "Any.unsafeExtract" $ forall1 "a" (\a -> anyt --> a),
-    -- Keep splice markers for the printer and check even a quote consisting of a single splice.
-    B "Meta.splice.v2" $ metaSyntax --> metaSyntax,
+    -- Rebuild free-variable caches from a closed tree before exposing it.
+    B "Meta.normalize" $ metaSyntax --> eithert text metaSyntax,
     B "Int.+" $ int --> int --> int,
     B "Int.-" $ int --> int --> int,
     B "Int.*" $ int --> int --> int,

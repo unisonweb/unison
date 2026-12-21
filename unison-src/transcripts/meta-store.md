@@ -53,7 +53,7 @@ scratch/main> add
 
 ```unison
 sameDefinition : '{IO} Either Text Boolean
-sameDefinition _ = match Meta.store [| 42 |] with
+sameDefinition _ = match meta.Builder.store [| 42 |] with
   Left e -> Left e
   Right link -> match Meta.load link with
     None -> Left "missing stored source"

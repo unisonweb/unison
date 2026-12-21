@@ -1215,6 +1215,7 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
         MetaCallbacksRT
           { metaDecompile = metaDecom,
             metaTypecheck = metaTC,
+            metaNormalize = either metaLeftText (metaRight . MetaDecomp.convertTerm) . MetaC.compileTerm,
             metaPrepare = metaRun,
             metaEval = metaEvalF,
             metaLoad = metaLoadF,

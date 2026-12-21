@@ -92,10 +92,12 @@ rewriteAndCompare _ =
     Left e -> Left e
     Right newLink -> match Meta.eval newLink with
       Left e -> Left e
-      Right fn -> match Meta.run [| ${fn} 0 |] with
+      Right syntax -> match meta.Builder.fromTerm syntax with
         Left e -> Left e
-        Right (meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n)))) -> Right (helper 0, n)
-        Right _ -> Left "Expected a Nat literal"
+        Right fn -> match meta.Builder.run [| ${fn} 0 |] with
+          Left e -> Left e
+          Right (meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n)))) -> Right (helper 0, n)
+          Right _ -> Left "Expected a Nat literal"
 ```
 
 ```ucm

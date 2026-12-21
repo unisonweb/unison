@@ -22,7 +22,7 @@ module Unison.Runtime.MetaCompile
   )
 where
 
-import Data.Foldable (toList)
+import Data.Foldable (toList, traverse_)
 import Data.Functor.Identity (runIdentity)
 import Data.Map qualified as Map
 import Data.Set qualified as Set
@@ -81,29 +81,45 @@ compileTerm :: Val -> Either Text (Term Symbol ())
 compileTerm val = do
   source <- decodeMetaTerm val
   if Set.null (ABT.freeVars source)
-    then restoreNames Map.empty source
+    then validateBindings source >> Right source
     else Left "Cannot compile open syntax. A variable has no enclosing binder."
 
--- The parser gives template binders private names so that an independently
--- spliced tree cannot capture them. Strip these only after composition,
--- freshening against enclosing binders before writing ordinary source.
-restoreNames :: Map.Map Symbol Symbol -> Term Symbol () -> Either Text (Term Symbol ())
-restoreNames env tm = case ABT.out tm of
-  ABT.Var v -> Right (Term.var () (Map.findWithDefault v v env))
-  ABT.Abs v body
-    -- Re-entering one template can put two copies of the very same
-    -- binder around an occurrence. The syntax no longer distinguishes
-    -- which invocation supplied it. Never silently choose the inner one.
-    | Map.member v env,
-      " $quote$ " `Text.isInfixOf` Var.name v,
-      Set.member v (ABT.freeVars body) ->
-        Left "Ambiguous quoted binder. Use distinct templates for nested binders."
-    | otherwise ->
-        let base = Var.named (fst (Text.breakOn " $quote$ " (Var.name v)))
-            name = Var.freshIn (Set.fromList (Map.elems env)) base
-         in ABT.abs' () name <$> restoreNames (Map.insert v name env) body
-  ABT.Cycle body -> ABT.cycle' () <$> restoreNames env body
-  ABT.Tm f -> ABT.tm' () <$> traverse (restoreNames env) f
+-- The public tree type also represents intermediate Abs and Cycle nodes.
+-- Accept those only in the positions where the typechecker expects them.
+-- In particular, a hand-built lambda must actually bind one variable.
+validateBindings :: Term Symbol () -> Either Text ()
+validateBindings = go
+  where
+    invalid = Left "Malformed binding in meta syntax."
+    go = \case
+      Term.LamNamed' _ body -> go body
+      Term.Let1Named' _ value body -> go value >> go body
+      Term.LetRecNamed' bs body -> traverse_ (go . snd) bs >> go body
+      Term.Match' scrut cases -> go scrut >> traverse_ checkCase cases
+      t -> case ABT.out t of
+        ABT.Var _ -> Right ()
+        ABT.Tm Term.Lam {} -> invalid
+        ABT.Tm Term.Let {} -> invalid
+        ABT.Tm Term.LetRec {} -> invalid
+        ABT.Tm f -> traverse_ go f
+        _ -> invalid
+
+    checkCase (MatchCase pat guard body) =
+      let check branch = case ABT.unabsA branch of
+            (vs, inner) | length vs == arity pat -> go inner
+            _ -> invalid
+       in traverse_ check guard >> check body
+
+    arity :: Pattern () -> Int
+    arity = \case
+      Pat.Var _ -> 1
+      Pat.As _ p -> 1 + arity p
+      Pat.Constructor _ _ ps -> sum (arity <$> ps)
+      Pat.EffectPure _ p -> arity p
+      Pat.EffectBind _ _ ps k -> sum (arity <$> (k : ps))
+      Pat.SequenceLiteral _ ps -> sum (arity <$> ps)
+      Pat.SequenceOp _ l _ r -> arity l + arity r
+      _ -> 0
 
 -- ---------------------------------------------------------------
 -- meta.Term f wrapper
