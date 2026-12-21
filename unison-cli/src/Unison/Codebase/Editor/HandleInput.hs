@@ -32,6 +32,7 @@ import U.Codebase.Sqlite.ProjectReflog qualified as ProjectReflog
 import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
+import Unison.Builtin.Implicits qualified as Implicits
 import Unison.Builtin.Terms qualified as Builtin
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
@@ -169,7 +170,7 @@ import Unison.Symbol (Symbol)
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.HashQualified qualified as HQ (parseTextWith, toText)
 import Unison.Syntax.Lexer.Unison qualified as L
-import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseVar)
+import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.TypePrinter qualified as TypePrinter
@@ -223,6 +224,30 @@ moveAlongReflog isTarget nothingToDo description = do
   pure (Branch.head current, Branch.head target)
 
 ------------------------------------------------------------------------------------------------------------------------
+
+-- | Install the derived summon only on an explicit builtin merge. Merge all
+-- names in one branch step so undo removes the entire installation together.
+mergeBuiltinNames :: Text -> PP.ProjectPath -> Names.Names -> Cli ()
+mergeBuiltinNames description pp src = do
+  env <- ask
+  enabled <- Cli.implicitSyntaxEnabled
+  _ <- Cli.updateAtM description pp \dest -> do
+    let existing = Branch.toNames (Branch.head dest)
+        available = Set.null (Names.termsNamed existing (Name.unsafeParseText "summon"))
+        merge a b = liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge a b)
+    withSummon <-
+      if enabled && available
+        then do
+          let uf = UF.typecheckedUnisonFile mempty mempty [[Implicits.summonDefinition Intrinsic]] mempty
+          Cli.runTransaction (Codebase.addDefsToCodebase env.codebase uf)
+          pure (src <> UF.typecheckedToNames uf)
+        else pure src
+    -- Reinstalling a subset as a new merge parent would add an empty undo step.
+    if enabled && Names.isEmpty (Names.difference withSummon existing)
+      then pure dest
+      else merge (BranchUtil.fromNames withSummon) dest
+  pure ()
+
 -- Main loop
 
 loop :: Either Event Input -> Cli ()
@@ -594,14 +619,12 @@ loop e = do
           Cli.runTransaction (Codebase.addDefsToCodebase env.codebase uf)
           -- add the names; note, there are more names than definitions
           -- due to builtin terms; so we don't just reuse `uf` above.
-          let srcb = BranchUtil.fromNames Builtin.names
           currentPath <- Cli.getCurrentPath
           let destPath = case opath of
                 Just path -> Path.resolve currentPath path
                 Nothing -> Path.descend currentPath NameSegment.builtinSegment
           pp <- set PP.absPath_ destPath <$> Cli.getCurrentProjectPath
-          _ <- Cli.updateAtM description pp \destb ->
-            liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge srcb destb)
+          mergeBuiltinNames description pp Builtin.names
           Cli.respond Success
         MergeCommitI ->
           Cli.returnEarly (Output.Literal "The `merge.commit` command has been removed in favor of `update`.")
@@ -623,14 +646,12 @@ loop e = do
           -- add the names; note, there are more names than definitions
           -- due to builtin terms; so we don't just reuse `uf` above.
           let names0 = Builtin.names <> UF.typecheckedToNames IOSource.typecheckedFile'
-          let srcb = BranchUtil.fromNames names0
           currentPath <- Cli.getCurrentPath
           let destPath = case opath of
                 Just path -> Path.resolve currentPath path
                 Nothing -> Path.descend currentPath NameSegment.builtinSegment
           pp <- set PP.absPath_ destPath <$> Cli.getCurrentProjectPath
-          _ <- Cli.updateAtM description pp \destb ->
-            liftIO (Branch.merge'' (Codebase.lca env.codebase) Branch.RegularMerge srcb destb)
+          mergeBuiltinNames description pp names0
           Cli.respond Success
         MoveAllI src' dest' -> do
           hasConfirmed <- confirmedCommand input
