@@ -31,6 +31,7 @@ test =
       name = Var.named "dictionary" :: Symbol
       nat = Type.nat location
       goal problem = Elaboration.VerificationFailed (Finish.PlanFailure (Plan.GoalFailure location problem))
+      inspect :: Elaboration.ElaborationError Symbol -> [Text] -> Test ()
       inspect problem expected = do
         let notes = Elaboration.errorNotes problem
         expect (null (TC.bugs notes))
@@ -58,6 +59,8 @@ test =
               inspect (Elaboration.VerificationFailed (Finish.PlanFailure (Plan.GivenNeedsAnnotation location name))) ["dictionary", "type annotation"],
             scope "qualified-goal-types-render-without-crashing" $
               inspect (goal (Goal.ResolutionFailed (Given.NoGiven (Type.implicitArrow location nat nat)))) ["Nat", "=>"],
+            scope "missing-marked-types-name-the-reference" $
+              inspect (goal (Goal.MissingGivenTypes (Set.singleton (Reference.Builtin "missingDictionary")))) ["couldn't load", "missingDictionary", "unmark.given"],
             scope "invalid-insertion-plan-is-a-compiler-bug" $ do
               let notes = Elaboration.errorNotes (Elaboration.VerificationFailed Finish.ExpectedFileBindings :: Elaboration.ElaborationError Symbol)
               expectEqual (length (TC.bugs notes)) 1
