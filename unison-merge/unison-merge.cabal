@@ -25,6 +25,7 @@ library
       Unison.Merge.EitherWay
       Unison.Merge.EitherWayI
       Unison.Merge.FindConflictedAlias
+      Unison.Merge.ImplicitRender
       Unison.Merge.Internal.Types
       Unison.Merge.Libdeps
       Unison.Merge.Mergeblob
@@ -107,6 +108,7 @@ test-suite merge-tests
   type: exitcode-stdio-1.0
   main-is: Main.hs
   other-modules:
+      Unison.Test.Merge.ImplicitRender
       Unison.Test.Merge.NamespaceMarks
       Unison.Test.Merge.Render
   hs-source-dirs:
