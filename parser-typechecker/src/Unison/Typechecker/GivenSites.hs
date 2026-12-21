@@ -41,7 +41,11 @@ prepare original = PreparedTerm numbered renamings (depths 0 numbered) (expressi
   where
     numbered = flip evalState 0 $ ABT.rewriteDown_ identify original
     identify node = state $ \next ->
-      (ABT.annotate (atSite (SiteId next) (ABT.annotation node)) node, next + 1)
+      let location = atSite (SiteId next) (ABT.annotation node)
+          numbered = case node of
+            Term.Blank' blank -> ABT.tm' location (Term.Blank (location <$ blank))
+            _ -> ABT.annotate location node
+       in (numbered, next + 1)
     nodes node = node : foldMap nodes (ABT.out node)
     allNodes = nodes numbered
     topSites =

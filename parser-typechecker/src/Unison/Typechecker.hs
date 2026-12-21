@@ -215,13 +215,15 @@ synthesizeAndResolve ::
   PrettyPrintEnv ->
   Env v loc ->
   TDNR f v loc (Type v loc)
-synthesizeAndResolve ppe = synthesizeAndResolveUsing False (synthesize ppe Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled) ppe
+synthesizeAndResolve ppe = synthesizeAndResolveUsing False Just (const id) (synthesize ppe Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled) ppe
 
 -- | Run a provisional checker through TDNR, retaining elaboration decisions and
 -- component signatures only from the final successful pass. The state contains
 -- the resolved source term; callers must still verify dictionary insertion.
 synthesizeAndResolveWith ::
-  (Monad f, Var v, Monoid loc, BuiltinAnnotation loc, Ord loc, Show loc) =>
+  (Ord key, Monad f, Var v, Monoid loc, BuiltinAnnotation loc, Ord loc, Show loc) =>
+  (loc -> Maybe key) ->
+  (loc -> Type v loc -> Type v loc) ->
   (Env v loc -> Term v loc -> ResultT (Notes v loc) f (Type v loc)) ->
   PrettyPrintEnv ->
   Env v loc ->
@@ -229,13 +231,15 @@ synthesizeAndResolveWith ::
 synthesizeAndResolveWith = synthesizeAndResolveUsing True
 
 synthesizeAndResolveUsing ::
-  (Monad f, Var v, Monoid loc, BuiltinAnnotation loc, Ord loc, Show loc) =>
+  (Ord key, Monad f, Var v, Monoid loc, BuiltinAnnotation loc, Ord loc, Show loc) =>
   Bool ->
+  (loc -> Maybe key) ->
+  (loc -> Type v loc -> Type v loc) ->
   (Env v loc -> Term v loc -> ResultT (Notes v loc) f (Type v loc)) ->
   PrettyPrintEnv ->
   Env v loc ->
   TDNR f v loc (Type v loc)
-synthesizeAndResolveUsing finalOnly check ppe env = do
+synthesizeAndResolveUsing finalOnly siteKey candidateType check ppe env = do
   tm <- get
   let retain note = not (finalOnly && elaborationNote note)
       screen notes = notes {infos = Seq.filter retain (infos notes)}
@@ -243,7 +247,7 @@ synthesizeAndResolveUsing finalOnly check ppe env = do
   let done = do
         when finalOnly (lift (tell (mempty {infos = Seq.filter elaborationNote (infos notes)})))
         pure tp
-  filterWarnings $ typeDirectedNameResolution (synthesizeAndResolveUsing finalOnly check ppe) retain done notes env
+  filterWarnings $ typeDirectedNameResolution siteKey candidateType (synthesizeAndResolveUsing finalOnly siteKey candidateType check ppe) retain done notes env
 
 elaborationNote :: Context.InfoNote v loc -> Bool
 elaborationNote = \case
@@ -288,15 +292,17 @@ liftResult = lift . MaybeT . WriterT . pure . runIdentity . runResultT
 --    but only one that typechecks. Substitute that one into the code.
 -- 3. No match at all. Throw an unresolved symbol at the user.
 typeDirectedNameResolution ::
-  forall v loc f.
-  (Monad f, Var v, BuiltinAnnotation loc, Ord loc, Monoid loc, Show loc) =>
+  forall key v loc f.
+  (Ord key, Monad f, Var v, BuiltinAnnotation loc, Ord loc, Monoid loc, Show loc) =>
+  (loc -> Maybe key) ->
+  (loc -> Type v loc -> Type v loc) ->
   (Env v loc -> TDNR f v loc (Type v loc)) ->
   (Context.InfoNote v loc -> Bool) ->
   TDNR f v loc (Type v loc) ->
   Notes v loc ->
   Env v loc ->
   TDNR f v loc (Type v loc)
-typeDirectedNameResolution recheck retain done oldNotes env = do
+typeDirectedNameResolution siteKey candidateType recheck retain done oldNotes env = do
   -- Add typed components (local definitions) to the TDNR environment.
   let tdnrEnv = execState (traverse_ addTypedComponent $ infos oldNotes) env
   -- Resolve blanks in the notes and generate some resolutions
@@ -383,9 +389,9 @@ typeDirectedNameResolution recheck retain done oldNotes env = do
     substBlanks :: [(loc, Text, Term v loc)] -> Term v loc -> Term v loc
     substBlanks entries = go Map.empty
       where
-        byAnnotation :: Map loc [(Int, Text, Term v loc)]
+        byAnnotation :: Map key [(Int, Text, Term v loc)]
         byAnnotation =
-          Map.fromListWith (flip (++)) [(a, [(i, s, r)]) | (i, (a, s, r)) <- zip [0 :: Int ..] entries]
+          Map.fromListWith (flip (++)) [(key, [(i, s, r)]) | (i, (a, s, r)) <- zip [0 :: Int ..] entries, Just key <- [siteKey a]]
         go active t = case t of
           Term.Blank' (B.Recorded (B.Resolve loc name))
             | Just (_, r) <- Map.lookup (Text.pack name) active' -> loc <$ r
@@ -396,7 +402,7 @@ typeDirectedNameResolution recheck retain done oldNotes env = do
             ABT.Tm f -> ABT.tm' a (go active' <$> f)
           where
             a = ABT.annotation t
-            active' = case Map.lookup a byAnnotation of
+            active' = case siteKey a >>= (`Map.lookup` byAnnotation) of
               Nothing -> active
               Just es -> foldl' (\m (i, s, r) -> Map.insertWith earlier s (i, r) m) active es
             earlier new old = if fst new < fst old then new else old
@@ -412,10 +418,10 @@ typeDirectedNameResolution recheck retain done oldNotes env = do
         let shortname = Name.unsafeParseText resolvedName
 
         let matches = findExactMatches env shortname
-        suggestionsExact <- wither (resolveExact inferredType) matches
+        suggestionsExact <- wither (resolveExact loc inferredType) matches
 
         let fuzzyMatches = findFuzzyMatches env shortname
-        suggestionsFuzzy <- wither (resolveFuzzy inferredType) fuzzyMatches
+        suggestionsFuzzy <- wither (resolveFuzzy loc inferredType) fuzzyMatches
 
         let suggestions = suggestionsExact ++ suggestionsFuzzy
 
@@ -461,12 +467,13 @@ typeDirectedNameResolution recheck retain done oldNotes env = do
 
         resolve ::
           Bool ->
+          loc ->
           Context.Type v loc ->
           NamedReference v loc ->
           Result (Notes v loc) (Maybe (Context.Suggestion v loc))
-        resolve fuzzyNameMatch inferredType (NamedReference fqn foundType replace) =
+        resolve fuzzyNameMatch location inferredType (NamedReference fqn foundType replace) =
           -- We found a name that matches or is similar. Check the type matches too.
-          case Context.isSubtype (TypeVar.liftType foundType) (Context.relax (variances env) inferredType) of
+          case Context.isSubtype (TypeVar.liftType (candidateType location foundType)) (Context.relax (variances env) inferredType) of
             Left bug -> Nothing <$ compilerBug bug
             -- Create a suggestion based on name and type similarity.
             Right typeMatches ->
