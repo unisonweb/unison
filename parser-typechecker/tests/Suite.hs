@@ -35,6 +35,7 @@ import Unison.Test.Typechecker.GivenGoals qualified as GivenGoals
 import Unison.Test.Typechecker.GivenLexical qualified as GivenLexical
 import Unison.Test.Typechecker.GivenParameters qualified as GivenParameters
 import Unison.Test.Typechecker.GivenPlan qualified as GivenPlan
+import Unison.Test.Typechecker.GivenPrinting qualified as GivenPrinting
 import Unison.Test.Typechecker.GivenResolver qualified as GivenResolver
 import Unison.Test.Typechecker.GivenSites qualified as GivenSites
 import Unison.Test.Typechecker.GivenSyntax qualified as GivenSyntax
@@ -75,6 +76,7 @@ test =
       GivenLexical.test,
       GivenParameters.test,
       GivenPlan.test,
+      GivenPrinting.test,
       GivenResolver.test,
       GivenSites.test,
       GivenSyntax.test,
