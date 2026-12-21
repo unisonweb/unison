@@ -2787,12 +2787,37 @@ toQuotedSource ppe = \case
             scrut' <- unwrapTermNode scrut
             cases' <- unwrapList unwrapMatchCase casesTm
             Just (ABT.tm' a (Match scrut' cases'))
+      App' (Constructor' cr) fields
+        | ctorNameEndsWith ppe "meta.TermF.Record" cr CT.Data ->
+            record a <$> unwrapRecord unwrapTermNode fields
+      Apps' (Constructor' cr) [Text' field, target, value]
+        | ctorNameEndsWith ppe "meta.TermF.RecordSet" cr CT.Data ->
+            recordSet a field <$> unwrapTermNode target <*> unwrapTermNode value
+      Apps' (Constructor' cr) [path, fields, target]
+        | ctorNameEndsWith ppe "meta.TermF.RecordSetBlock" cr CT.Data -> do
+            labels <- unwrapList (\case Text' label -> Just label; _ -> Nothing) path
+            updates <- unwrapList (unwrapField unwrapUpdate) fields
+            ABT.tm' a . RecordSetBlock labels updates <$> unwrapTermNode target
       -- @meta.TermF.List [elems]@
       App' (Constructor' cr) elemsTm
         | ctorNameEndsWith ppe "meta.TermF.List" cr CT.Data -> do
             elems <- unwrapList unwrapTermNode elemsTm
             Just (list a elems)
       _ -> Nothing
+
+    unwrapUpdate tm = do
+      ([name], body) <- pure (peelMetaAbs tm)
+      ABT.abs' a (binder name) <$> unwrapTermNode body
+
+    unwrapField :: (Term3 v PrintAnnotation -> Maybe x) -> Term3 v PrintAnnotation -> Maybe (Text, x)
+    unwrapField f (TupleTerm' [Text' label, value]) = (,) label <$> f value
+    unwrapField _ _ = Nothing
+
+    unwrapRecord :: (Term3 v PrintAnnotation -> Maybe x) -> Term3 v PrintAnnotation -> Maybe (Map.Map Text x)
+    unwrapRecord f tm = do
+      fields <- unwrapList (unwrapField f) tm
+      let result = Map.fromList fields
+      if Map.keys result == fmap fst fields then Just result else Nothing
 
     -- @[x, y, z]@ → @[x', y', z']@ when each @x@ decodes via @f@.
     unwrapList ::
@@ -2871,6 +2896,9 @@ toQuotedSource ppe = \case
         | ctorNameEndsWith ppe "meta.Pattern.PAs" cr CT.Data -> do
             inner' <- unwrapPattern inner
             Just (Pattern.As pa inner')
+      App' (Constructor' cr) fields
+        | ctorNameEndsWith ppe "meta.Pattern.PRecord" cr CT.Data ->
+            Pattern.RecordLiteral pa <$> unwrapRecord unwrapPattern fields
       App' (Constructor' cr) patList
         | ctorNameEndsWith ppe "meta.Pattern.PSequenceLiteral" cr CT.Data -> do
             pats <- unwrapList unwrapPattern patList

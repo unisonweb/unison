@@ -34,7 +34,7 @@ And for a limited time, you can get even more builtin goodies:
 > ls lib
 
   1. builtins.   (856 terms, 106 types)
-  2. builtinsio. (1117 terms, 141 types)
+  2. builtinsio. (1122 terms, 141 types)
 ```
 
 More typically, you'd start out by pulling `base`.

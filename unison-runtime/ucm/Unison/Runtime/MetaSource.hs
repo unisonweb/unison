@@ -1,28 +1,12 @@
 {-# LANGUAGE QuasiQuotes #-}
 {-# OPTIONS_GHC -fno-warn-missing-signatures #-}
 
--- | Builtin Unison source for the meta-programming "tree" types
--- (the @meta/main@ project's @Term@, @TermF@, @TypeF@, @ABT@, and
--- supporting leaf types).
---
--- This module mirrors @Unison.Runtime.IOSource@. It embeds a Unison
--- source string carrying the 14 meta types with @unique[guid]@
--- annotations pinning their hashes to match what @meta/main@ has
--- on disk. Parsing + typechecking happens at runtime startup; the
--- @typeNamed@/@constructorNamed@ helpers expose the resulting
--- 'Reference's and 'ConstructorId's for the @decompile@ builtin
--- (and any other runtime-side machinery that needs to construct
--- values of these types).
---
--- ⚠️  HASH STABILITY — DO NOT CASUALLY EDIT  ⚠️
--- Each @unique[…]@ literal below is the GUID that was assigned to
--- that type when it was first @add@-ed to the @meta/main@ project.
--- Changing the GUID or the structural shape of a type changes the
--- hash, which immediately invalidates every reference in any
--- codebase that already has these types. If you need to evolve
--- one of these types, do the change in @meta/main@, capture the
--- new GUID via @debug.type.abt@, and update the corresponding
--- entry below in lockstep.
+-- | Embedded Unison source for the syntax types and builders, derived
+-- from @meta/main@. The GUIDs preserve type identity across edits, but
+-- changing a declaration also changes its content hash and those of
+-- dependent types. Keep the pins in Unison.Type and the versions of
+-- builtins using these types in sync. Use UCM's find.verbose on the
+-- declarations alone to obtain the new hashes before checking the builders.
 module Unison.Runtime.MetaSource where
 
 import Control.Monad.Morph (hoist)
@@ -226,6 +210,7 @@ patternPConstructorId,
   patternPAsId,
   patternPEffectPureId,
   patternPEffectBindId,
+  patternPRecordId,
   patternPSequenceLiteralId,
   patternPSequenceOpId ::
     DD.ConstructorId
@@ -233,6 +218,7 @@ patternPConstructorId = constructorNamed patternRef "Pattern.PConstructor"
 patternPAsId = constructorNamed patternRef "Pattern.PAs"
 patternPEffectPureId = constructorNamed patternRef "Pattern.PEffectPure"
 patternPEffectBindId = constructorNamed patternRef "Pattern.PEffectBind"
+patternPRecordId = constructorNamed patternRef "Pattern.PRecord"
 patternPSequenceLiteralId = constructorNamed patternRef "Pattern.PSequenceLiteral"
 patternPSequenceOpId = constructorNamed patternRef "Pattern.PSequenceOp"
 
@@ -274,6 +260,9 @@ termFRefId,
   termFConstructorId,
   termFRequestId,
   termFLitId,
+  termFRecordId,
+  termFRecordSetId,
+  termFRecordSetBlockId,
   termFListId,
   termFTermLinkId,
   termFTypeLinkId ::
@@ -282,6 +271,9 @@ termFRefId = constructorNamed termFRef "TermF.Ref"
 termFConstructorId = constructorNamed termFRef "TermF.Constructor"
 termFRequestId = constructorNamed termFRef "TermF.Request"
 termFLitId = constructorNamed termFRef "TermF.Lit"
+termFRecordId = constructorNamed termFRef "TermF.Record"
+termFRecordSetId = constructorNamed termFRef "TermF.RecordSet"
+termFRecordSetBlockId = constructorNamed termFRef "TermF.RecordSetBlock"
 termFListId = constructorNamed termFRef "TermF.List"
 termFTermLinkId = constructorNamed termFRef "TermF.TermLink"
 termFTypeLinkId = constructorNamed termFRef "TermF.TypeLink"
@@ -290,6 +282,7 @@ typeFArrowId,
   typeFImplicitArrowId,
   typeFAppId,
   typeFEffectId,
+  typeFRecordId,
   typeFEffectsId,
   typeFForallId,
   typeFIntroOuterId,
@@ -300,6 +293,7 @@ typeFArrowId = constructorNamed typeFRef "TypeF.Arrow"
 typeFImplicitArrowId = constructorNamed typeFRef "TypeF.ImplicitArrow"
 typeFAppId = constructorNamed typeFRef "TypeF.App"
 typeFEffectId = constructorNamed typeFRef "TypeF.Effect"
+typeFRecordId = constructorNamed typeFRef "TypeF.Record"
 typeFEffectsId = constructorNamed typeFRef "TypeF.Effects"
 typeFForallId = constructorNamed typeFRef "TypeF.Forall"
 typeFIntroOuterId = constructorNamed typeFRef "TypeF.IntroOuter"
@@ -320,7 +314,7 @@ ppEnv :: PPE.PrettyPrintEnv
 ppEnv = PPE.makePPE (PPE.hqNamer 10 Builtin.names) PPE.dontSuffixify
 
 -- ---------------------------------------------------------------
--- The Unison source. Hashes are pinned by the @unique[…]@ literals;
+-- The Unison source. Type identities use the @unique[…]@ literals;
 -- see the warning at the top of this module before editing.
 -- ---------------------------------------------------------------
 
@@ -372,6 +366,7 @@ unique[fhev77u0iqgr0uuqfa5kbba2cnvfbrb6] type Pattern
   | PAs Pattern
   | PEffectPure Pattern
   | PEffectBind Reference Nat [Pattern] Pattern
+  | PRecord [(Text, Pattern)]
   | PSequenceLiteral [Pattern]
   | PSequenceOp Pattern SeqOp Pattern
 
@@ -405,6 +400,9 @@ unique[a3c5nm68h7v8hb8ngbb87fgijjp16nha] type TermF a
   | Request ConstructorReference
   | Lit Literal
   | List [a]
+  | Record [(Text, a)]
+  | RecordSet Text a a
+  | RecordSetBlock [Text] [(Text, a)] a
   | TermLink Referent
   | TypeLink Reference
 
@@ -414,6 +412,7 @@ unique[jju6gn1j4easdp7sf3681ui4iha1fhde] type TypeF a
   | App a a
   | Effect a a
   | Effects [a]
+  | Record (Optional a) [(Text, a)]
   | Forall a
   | IntroOuter a
   | Ref Reference
@@ -471,6 +470,7 @@ Builder.mapLayer go layer =
         None -> None
         Some g -> Some (go g)
       MatchCase.MatchCase pat cond (go body)
+  field = cases (name, value) -> (name, go value)
   match layer with
     TermF.App f x -> TermF.App (go f) (go x)
     TermF.Lam b -> TermF.Lam (go b)
@@ -485,6 +485,9 @@ Builder.mapLayer go layer =
     TermF.Request r -> TermF.Request r
     TermF.Lit l -> TermF.Lit l
     TermF.List xs -> TermF.List (Builder.mapList go xs)
+    TermF.Record fields -> TermF.Record (Builder.mapList field fields)
+    TermF.RecordSet label r v -> TermF.RecordSet label (go r) (go v)
+    TermF.RecordSetBlock path fields r -> TermF.RecordSetBlock path (Builder.mapList field fields) (go r)
     TermF.TermLink l -> TermF.TermLink l
     TermF.TypeLink l -> TermF.TypeLink l
 

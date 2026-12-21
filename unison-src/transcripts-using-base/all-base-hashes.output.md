@@ -2837,21 +2837,21 @@ This transcript is intended to make visible accidental changes to the hashing al
   776.  -- ##Meta.aliasType
         builtin.Meta.aliasType : Link.Type -> Text ->{IO} ()
         
-  777.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g
+  777.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng
         type builtin.meta.Builder
         
-  778.  -- #37hlskq615n95bgb3o63ntkti1f4b41g6jnblqnue37e5m3i64gj9u65195i59h7s0pu9pnno3ntupq2onnplumpvljfdhg50a86r7g
+  778.  -- #lhkm0n456oa30jo81tdve3rjeb2v9v4p9mgmfk3g3uduhencu1pvrfl242tgtvc24ejkbkk1ksgh4138cruvmng7vd3d0si5ukbg0cg
         builtin.meta.Builder.app : Builder -> Builder -> Builder
         
-  779.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#3
+  779.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#1
         builtin.meta.Builder.Bind : Text
         -> (Builder -> Builder)
         -> Builder
         
-  780.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#1
+  780.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#0
         builtin.meta.Builder.Closed : meta.Term TermF -> Builder
         
-  781.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#4
+  781.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#3
         builtin.meta.Builder.Cycle : Builder -> Builder
         
   782.  -- #nu86dsgu5adfvhd4cpo6aque8b8mc184ria8u0n75s76cg533j7c0i6h8c6m408rm9ivkm4lgqdssh63vut5lt0cs7ml7hpi6oqrik8
@@ -2859,7 +2859,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> [(Key, Text)]
         -> Text
         
-  783.  -- #ac05pbko1pm5qe1oqfck5khmd0ht0cc6olug56dhgc9bf3ep5djt1pte90vjsoo7e5b6soq68rvshuesiugbiml0cjuk48ckf9k5lpo
+  783.  -- #lhfjdemveet9dov4nlk7l1nligjjev3a342upiv9k104e3bh4ncf9trc211731cebq1o0arv97v5dlf1tq0fbecuqteb313qeeevod0
         builtin.meta.Builder.fromTerm : meta.Term TermF
         -> Either Text Builder
         
@@ -2877,11 +2877,11 @@ This transcript is intended to make visible accidental changes to the hashing al
           (∀ s. Ref {Scope s} () -> r) -> r)
         -> Key
         
-  788.  -- #ii9b41b4m28ct09pf9dpkamvktv8jn9d69uehica2nv1e7v9k10745eal2m5n30jfc8h5nkfdnclfmutma1dheabq30kg32hvfhpm5g
+  788.  -- #6s5e2p6q0it4bcrrmhfkacnt2al7vo159pv0hi1mr986cj9h9u07i49nl4r1hnl36cvurcr5sbmc0nt1o02la14svevqi5sfb01hjio
         builtin.meta.Builder.lam : (Builder -> Builder)
         -> Builder
         
-  789.  -- #r7irhvtmuu62mev30or8jl0pva7ko4pk54m3460385l2v7n4kc2g99uq9h0lpoqu47pegtv166m65odgrb7egh9cod2n767hlmrbld0
+  789.  -- #n8r85q7dukep31pjh35h8rgv6elbugotkesmo3g7f2l3im1afja9s8io6qupf0c74o2vsqc2bim3ugtuui40vtf4n0rkookepogfmvo
         builtin.meta.Builder.mapLayer : (a ->{e} b)
         -> TermF a
         ->{e} TermF b
@@ -2891,20 +2891,20 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> [a]
         ->{e} [b]
         
-  791.  -- #dj9ueiqbalkhp1ok663qrqsug92fnrl1fj7u76ilm22prp793knp8f3roh1l96fg9c8u3dmlq823kpbnb7rpr2d7gvb78c1ir6bd87g
+  791.  -- #qkv67p6q47a56q6cc700pon5o4p2vmtlj16tkla682b8nddpv2hdr0pif16cdpukagkg8v9f6sde428u2b762vf59i14ojmme82p8u0
         builtin.meta.Builder.nat : Nat -> Builder
         
-  792.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#0
+  792.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#6
         builtin.meta.Builder.Node : TermF Builder -> Builder
         
-  793.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#6
+  793.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#5
         builtin.meta.Builder.Quote : Builder -> Builder
         
-  794.  -- #graa9k3g01i7uhi9buc6v2l720lb55o4ovc8s0p88s7e85d252b55fe5tsloc3052jrgrtnhid5heu3e1bckp0lbah5m3h1jii60aho
+  794.  -- #t2segqujt8j8qmlimh7lvdigtg1fdna9i1plos9506t2ha7i3pkr2i1jfdmb1a6j9mgo9mr7n75kfdf7l3olpc750apiadmj3ed42g0
         builtin.meta.Builder.raw : ABT TermF (meta.Term TermF)
         -> meta.Term TermF
         
-  795.  -- #o6s92dao4qpubrbu9144ic3m8q7h2kj7fenika3ug6v3g404am64nblhhkgkh4iahh3ido44qjhd5q4frj45jkgaku68apsi25mgec8
+  795.  -- #kpdejs5oftrhb0b5q65un2mdkr2n5b6062flniotd60g79mn1j1ugbnmeaao6if1f2513ug0oiua4to3l219a9n1rq0pg36lugnepd0
         builtin.meta.Builder.reify : [(Key, Text)]
         -> Builder
         ->{Invalid, Scope s} meta.Term TermF
@@ -2914,29 +2914,29 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> [(Key, Text)]
         ->{Invalid} Text
         
-  797.  -- #hgvfgl5dvfd46ld9rlk57o76fifcs7gdpc2uef57ssalvjbd0eq6051th8gehn1ni7pu6e3hgqmvnd9p2fhiq6b2rt7vjamhb2qcvjo
+  797.  -- #oesf02lep7pdos1fo9galqv0ffq34ampijdatcp7a33flg3somq4o760ml41144ie624bmi1i7mb2hni9pihepj1rfa0ils37l4q6o0
         builtin.meta.Builder.run : Builder
         ->{IO} Either Text (meta.Term TermF)
         
   798.  -- #ci0ga2lsec3tmljd474mqosj216qb1ksr5e4fil41qqur1rvg39vnpv53ou3itc8stl2hitgtl086m7240h705rhd95iho7flqqv0ng
         builtin.meta.Builder.sameKey : Key -> Key -> Boolean
         
-  799.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#5
+  799.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#4
         builtin.meta.Builder.Splice : Builder -> Builder
         
-  800.  -- #aqgkqih35al8eofecioc9nd5e50vbg2poe239uh47c9ugv80gnrg6caretohhpu76bdsb2me659dt6b1nka4bdi23o6eff15vk39uto
+  800.  -- #922efp8r2jhq1a83kiagf71l7808kc1pd36eguv7uvtb4thoosvjaava8dfs53vapanbm3846pcohs6qhnsed4v1vlv7t33biofv9o0
         builtin.meta.Builder.store : Builder
         ->{IO} Either Text Link.Term
         
-  801.  -- #id5r4bh57jhr2hg0p43uusv7h7531diko6cmiorpnt92cnc4sl991rrutr4qe47e9ol6tiq6ugcs6p4ri3n3i6ip82uq4881k20l4o0
+  801.  -- #170or510r6c26j08c0frkvop8kbgc0abvibq6v8jl3ia918vg493b28qmr3507arkg8qdq67t9pfamnurthc6g0ms3i5t3p1628h2a0
         builtin.meta.Builder.toTerm : Builder
         -> Either Text (meta.Term TermF)
         
-  802.  -- #cj6nlunjj6ltt60tkdqq4576kbla70k8svr2vag0avd9sprloekrf6lok101ukkp7novpe13p4kpvog19mkph2flok6q55e2mtqeuco
+  802.  -- #ohe669uj4ft7qvlsf9hr7opiog0nq8hapm5msq7efoh802eep9ue7dbjbngdp9h2j6k57dkn9ve6deg2q1qmd2e1eh21l4p7dovveko
         builtin.meta.Builder.typecheck : Builder
         ->{IO} Either Text (meta.Term TypeF)
         
-  803.  -- #2pkh6ntrujjmd844smvll22n7dj5m4poksq9l125n179dvakf9ial3076igmge4vcf8igevmmio2n5p4t2kdr9ihjdkldpar49qls9g#2
+  803.  -- #lnmgsmbm48amhohcb0gamrgqdej1pa6v1j83p3ire8mvnsflrmmot1m7v9htmovidfe5ce7d8rt0hsl91qhb7vs3s7a4f1266ak7bng#2
         builtin.meta.Builder.Var : Key -> Builder
         
   804.  -- #vm23ecflceu98bgshtqcsg1fp95j04ptv8lmv61b6hqbqdc5q5tad8bp36rhlq7ulqs9q6gsich87d56j3297dhic30l3iupjfaiju0
@@ -2947,12 +2947,12 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         -> ConstructorReference
         
-  806.  -- ##Meta.dataDeclShape
+  806.  -- ##Meta.dataDeclShape.v2
         builtin.Meta.dataDeclShape : Reference
         ->{IO} Optional
           [(ConstructorReference, [meta.Term TypeF])]
         
-  807.  -- ##Meta.decompile
+  807.  -- ##Meta.decompile.v2
         builtin.Meta.decompile : a ->{IO} meta.Term TermF
         
   808.  -- ##Meta.deleteTerm
@@ -2961,7 +2961,7 @@ This transcript is intended to make visible accidental changes to the hashing al
   809.  -- ##Meta.dependents
         builtin.Meta.dependents : Link.Term ->{IO} [Link.Term]
         
-  810.  -- ##Meta.eval.v2
+  810.  -- ##Meta.eval.v3
         builtin.Meta.eval : Link.Term
         ->{IO} Either Text (meta.Term TermF)
         
@@ -3007,17 +3007,17 @@ This transcript is intended to make visible accidental changes to the hashing al
   824.  -- #l3te5bf9tqfmlcvq8rc4l75fnon5ml8isse2fjiq13tq2hdn4ic2e2o9uu4fforo99rrnshm0t5qv7sjd8606v4oe0r4ab9fjeff258#1
         builtin.meta.Literal.LitText : Text -> Literal
         
-  825.  -- ##Meta.load
+  825.  -- ##Meta.load.v2
         builtin.Meta.load : Link.Term
         ->{IO} Optional (meta.Term TermF)
         
   826.  -- ##Meta.lookup
         builtin.Meta.lookup : Text ->{IO} Optional Link.Term
         
-  827.  -- #6dtvmar88mmffifqea3crjllin83mib83ro8hsg4ib0509th085vbnupsh5svdkqs9lf3i5bsn8kr2jovftrgnef2g7e2bmle0vfjf0
+  827.  -- #sv7bja7i5rp2ut5ol3ag92ocjrt5t8oenkdndc2n9eo9n3jqm14cd6o5igu0vrjlbk48dpegeop8om6ufq8ud0p3kep79i0u73iebu0
         type builtin.meta.MatchCase a
         
-  828.  -- #6dtvmar88mmffifqea3crjllin83mib83ro8hsg4ib0509th085vbnupsh5svdkqs9lf3i5bsn8kr2jovftrgnef2g7e2bmle0vfjf0#0
+  828.  -- #sv7bja7i5rp2ut5ol3ag92ocjrt5t8oenkdndc2n9eo9n3jqm14cd6o5igu0vrjlbk48dpegeop8om6ufq8ud0p3kep79i0u73iebu0#0
         builtin.meta.MatchCase.MatchCase : meta.Pattern
         -> Optional a
         -> a
@@ -3032,214 +3032,235 @@ This transcript is intended to make visible accidental changes to the hashing al
   831.  -- #rm50mivdb6ikqjh2codm24gr5ukpldg4sdq4ed5uc71lr1p2l4k1nihragpapuga0lqed18d8b63rg05f3pvo957vtldc8egcgm38ho#0
         builtin.meta.Name.Name : Text -> Name
         
-  832.  -- ##Meta.normalize
+  832.  -- ##Meta.normalize.v2
         builtin.Meta.normalize : meta.Term TermF
         -> Either Text (meta.Term TermF)
         
-  833.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao
+  833.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0
         type builtin.meta.Pattern
         
-  834.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#6
+  834.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#7
         builtin.meta.Pattern.PAs : meta.Pattern -> meta.Pattern
         
-  835.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#14
+  835.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#2
         builtin.meta.Pattern.PBoolean : Boolean -> meta.Pattern
         
-  836.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#0
+  836.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#12
         builtin.meta.Pattern.PBytes : Bytes -> meta.Pattern
         
-  837.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#2
+  837.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#1
         builtin.meta.Pattern.PChar : Char -> meta.Pattern
         
-  838.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#9
+  838.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#10
         builtin.meta.Pattern.PConstructor : Reference
         -> Nat
         -> [meta.Pattern]
         -> meta.Pattern
         
-  839.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#8
+  839.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#9
         builtin.meta.Pattern.PEffectBind : Reference
         -> Nat
         -> [meta.Pattern]
         -> meta.Pattern
         -> meta.Pattern
         
-  840.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#7
+  840.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#8
         builtin.meta.Pattern.PEffectPure : meta.Pattern
         -> meta.Pattern
         
-  841.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#3
+  841.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#11
         builtin.meta.Pattern.PFloat : Float -> meta.Pattern
         
-  842.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#13
+  842.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#14
         builtin.meta.Pattern.PInt : Int -> meta.Pattern
         
-  843.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#11
+  843.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#15
         builtin.meta.Pattern.PNat : Nat -> meta.Pattern
         
-  844.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#12
+  844.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#13
+        builtin.meta.Pattern.PRecord : [(Text, meta.Pattern)]
+        -> meta.Pattern
+        
+  845.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#3
         builtin.meta.Pattern.PSequenceLiteral : [meta.Pattern]
         -> meta.Pattern
         
-  845.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#10
+  846.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#0
         builtin.meta.Pattern.PSequenceOp : meta.Pattern
         -> SeqOp
         -> meta.Pattern
         -> meta.Pattern
         
-  846.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#1
+  847.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#4
         builtin.meta.Pattern.PText : Text -> meta.Pattern
         
-  847.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#4
+  848.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#5
         builtin.meta.Pattern.PUnbound : meta.Pattern
         
-  848.  -- #bkmrir100ut7mtb4ji921mcbip30p32me2do6ouct7hbubam75tcq59scfkthpujm1j711hhcb94jar6rrs4i0q3p5u8r8btps32uao#5
+  849.  -- #bovlbm2eku8rilkegeflkkl14hjji2alkmssep0bno7u82r2dglmp0utco8n9koe5irk4haci856v3bpt6htvt5gdnma2o70st1ogt0#6
         builtin.meta.Pattern.PVar : meta.Pattern
         
-  849.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug
+  850.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug
         type builtin.meta.Reference
         
-  850.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug#1
+  851.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug#1
         builtin.meta.Reference.ReferenceBuiltin : Text
         -> Reference
         
-  851.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug#0
+  852.  -- #gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug#0
         builtin.meta.Reference.ReferenceDerived : Hash
         -> Nat
         -> Reference
         
-  852.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg
+  853.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg
         type builtin.meta.Referent
         
-  853.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg#1
+  854.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg#1
         builtin.meta.Referent.RefCon : ConstructorReference
         -> Referent
         
-  854.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg#0
+  855.  -- #flc0cnepea9ur0706vg1l9st0ps951fofpk1auf38qn0or2jpi0vgj0bpvvv4669t527d7m641nio7sgv239r8rouedphu8i3h99kvg#0
         builtin.meta.Referent.RefRef : Reference -> Referent
         
-  855.  -- ##Meta.run
+  856.  -- ##Meta.run.v2
         builtin.Meta.run : meta.Term TermF
         ->{IO} Either Text (meta.Term TermF)
         
-  856.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo
+  857.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo
         type builtin.meta.SeqOp
         
-  857.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#2
+  858.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#2
         builtin.meta.SeqOp.PConcat : SeqOp
         
-  858.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#0
+  859.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#0
         builtin.meta.SeqOp.PCons : SeqOp
         
-  859.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#1
+  860.  -- #4q9pvlfaa64v8ckh3989ee2b19481kujmoeq9515kpcrvr29pm8lpkrq3niohnbjoshgbb88il1jhrsb1ti11c2b98eomdbdor7l8oo#1
         builtin.meta.SeqOp.PSnoc : SeqOp
         
-  860.  -- ##Meta.store
+  861.  -- ##Meta.store.v2
         builtin.Meta.store : meta.Term TermF
         ->{IO} Either Text Link.Term
         
-  861.  -- #mk73ln9u11hd7uh2aqa6ep8ggn5h4kn71j23age6045cn05hak26jno6eb0e8oer8ap249pqsmortjhjm0e2ra3vukevq87b7eibcq8
+  862.  -- #mk73ln9u11hd7uh2aqa6ep8ggn5h4kn71j23age6045cn05hak26jno6eb0e8oer8ap249pqsmortjhjm0e2ra3vukevq87b7eibcq8
         type builtin.meta.Term f
         
-  862.  -- #mk73ln9u11hd7uh2aqa6ep8ggn5h4kn71j23age6045cn05hak26jno6eb0e8oer8ap249pqsmortjhjm0e2ra3vukevq87b7eibcq8#0
+  863.  -- #mk73ln9u11hd7uh2aqa6ep8ggn5h4kn71j23age6045cn05hak26jno6eb0e8oer8ap249pqsmortjhjm0e2ra3vukevq87b7eibcq8#0
         builtin.meta.Term.Term : Set Name
         -> ABT f (meta.Term f)
         -> meta.Term f
         
-  863.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8
+  864.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8
         type builtin.meta.TermF a
         
-  864.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#9
+  865.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#15
         builtin.meta.TermF.Ann : a -> meta.Term TypeF -> TermF a
         
-  865.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#2
+  866.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#11
         builtin.meta.TermF.App : a -> a -> TermF a
         
-  866.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#11
+  867.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#6
         builtin.meta.TermF.Constructor : ConstructorReference
         -> TermF a
         
-  867.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#4
+  868.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#13
         builtin.meta.TermF.Handle : a -> a -> TermF a
         
-  868.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#5
+  869.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#14
         builtin.meta.TermF.If : a -> a -> a -> TermF a
         
-  869.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#1
+  870.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#4
         builtin.meta.TermF.Lam : a -> TermF a
         
-  870.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#3
+  871.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#12
         builtin.meta.TermF.Let : a -> a -> TermF a
         
-  871.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#13
+  872.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#17
         builtin.meta.TermF.LetRec : [a] -> a -> TermF a
         
-  872.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#8
+  873.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#0
         builtin.meta.TermF.List : [a] -> TermF a
         
-  873.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#14
+  874.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#1
         builtin.meta.TermF.Lit : Literal -> TermF a
         
-  874.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#0
+  875.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#2
         builtin.meta.TermF.Match : a -> [MatchCase a] -> TermF a
         
-  875.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#6
+  876.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#5
+        builtin.meta.TermF.Record : [(Text, a)] -> TermF a
+        
+  877.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#16
+        builtin.meta.TermF.RecordSet : Text -> a -> a -> TermF a
+        
+  878.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#8
+        builtin.meta.TermF.RecordSetBlock : [Text]
+        -> [(Text, a)]
+        -> a
+        -> TermF a
+        
+  879.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#9
         builtin.meta.TermF.Ref : Reference -> TermF a
         
-  876.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#12
+  880.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#7
         builtin.meta.TermF.Request : ConstructorReference
         -> TermF a
         
-  877.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#10
+  881.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#3
         builtin.meta.TermF.TermLink : Referent -> TermF a
         
-  878.  -- #93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8#7
+  882.  -- #0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8#10
         builtin.meta.TermF.TypeLink : Reference -> TermF a
         
-  879.  -- ##Meta.typecheck.v2
+  883.  -- ##Meta.typecheck.v3
         builtin.Meta.typecheck : meta.Term TermF
         ->{IO} Either Text (meta.Term TypeF)
         
-  880.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8
+  884.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg
         type builtin.meta.TypeF a
         
-  881.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#4
+  885.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#8
         builtin.meta.TypeF.Ann : a -> Kind -> TypeF a
         
-  882.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#2
+  886.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#2
         builtin.meta.TypeF.App : a -> a -> TypeF a
         
-  883.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#0
+  887.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#0
         builtin.meta.TypeF.Arrow : a -> a -> TypeF a
         
-  884.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#3
+  888.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#3
         builtin.meta.TypeF.Effect : a -> a -> TypeF a
         
-  885.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#5
+  889.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#6
         builtin.meta.TypeF.Effects : [a] -> TypeF a
         
-  886.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#6
+  890.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#4
         builtin.meta.TypeF.Forall : a -> TypeF a
         
-  887.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#1
+  891.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#1
         builtin.meta.TypeF.ImplicitArrow : a -> a -> TypeF a
         
-  888.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#7
+  892.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#5
         builtin.meta.TypeF.IntroOuter : a -> TypeF a
         
-  889.  -- #oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8#8
+  893.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#9
+        builtin.meta.TypeF.Record : Optional a
+        -> [(Text, a)]
+        -> TypeF a
+        
+  894.  -- #nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg#7
         builtin.meta.TypeF.Ref : Reference -> TypeF a
         
-  890.  -- #cb9e3iosob3e4q0v96ifmserg27samv1lvi4dh0l0l19phvct4vbbvv19abngneb77b02h8cefr1o3ad8gnm3cn6mjgsub97gjlte8g
+  895.  -- #cb9e3iosob3e4q0v96ifmserg27samv1lvi4dh0l0l19phvct4vbbvv19abngneb77b02h8cefr1o3ad8gnm3cn6mjgsub97gjlte8g
         builtin.metadata.isPropagated : IsPropagated
         
-  891.  -- #lkpne3jg56pmqegv4jba6b5nnjg86qtfllnlmtvijql5lsf89rfu6tgb1s9ic0gsqs5si0v9agmj90lk0bhihbovd5o5ve023g4ocko
+  896.  -- #lkpne3jg56pmqegv4jba6b5nnjg86qtfllnlmtvijql5lsf89rfu6tgb1s9ic0gsqs5si0v9agmj90lk0bhihbovd5o5ve023g4ocko
         builtin.metadata.isTest : IsTest
         
-  892.  -- ##MutableArray
+  897.  -- ##MutableArray
         builtin type builtin.MutableArray
         
-  893.  -- ##MutableArray.copyTo!
+  898.  -- ##MutableArray.copyTo!
         builtin.MutableArray.copyTo! : MutableArray g a
         -> Nat
         -> MutableArray g a
@@ -3247,34 +3268,34 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  894.  -- ##MutableArray.freeze
+  899.  -- ##MutableArray.freeze
         builtin.MutableArray.freeze : MutableArray g a
         -> Nat
         -> Nat
         ->{g} ImmutableArray a
         
-  895.  -- ##MutableArray.freeze!
+  900.  -- ##MutableArray.freeze!
         builtin.MutableArray.freeze! : MutableArray g a
         ->{g} ImmutableArray a
         
-  896.  -- ##MutableArray.read
+  901.  -- ##MutableArray.read
         builtin.MutableArray.read : MutableArray g a
         -> Nat
         ->{g, Exception} a
         
-  897.  -- ##MutableArray.size
+  902.  -- ##MutableArray.size
         builtin.MutableArray.size : MutableArray g a -> Nat
         
-  898.  -- ##MutableArray.write
+  903.  -- ##MutableArray.write
         builtin.MutableArray.write : MutableArray g a
         -> Nat
         -> a
         ->{g, Exception} ()
         
-  899.  -- ##MutableByteArray
+  904.  -- ##MutableByteArray
         builtin type builtin.MutableByteArray
         
-  900.  -- ##MutableByteArray.copyTo!
+  905.  -- ##MutableByteArray.copyTo!
         builtin.MutableByteArray.copyTo! : MutableByteArray g
         -> Nat
         -> MutableByteArray g
@@ -3282,128 +3303,128 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  901.  -- ##MutableByteArray.freeze
+  906.  -- ##MutableByteArray.freeze
         builtin.MutableByteArray.freeze : MutableByteArray g
         -> Nat
         -> Nat
         ->{g} ImmutableByteArray
         
-  902.  -- ##MutableByteArray.freeze!
+  907.  -- ##MutableByteArray.freeze!
         builtin.MutableByteArray.freeze! : MutableByteArray g
         ->{g} ImmutableByteArray
         
-  903.  -- ##MutableByteArray.read16be
+  908.  -- ##MutableByteArray.read16be
         builtin.MutableByteArray.read16be : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  904.  -- ##MutableByteArray.read16le
+  909.  -- ##MutableByteArray.read16le
         builtin.MutableByteArray.read16le : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  905.  -- ##MutableByteArray.read24be
+  910.  -- ##MutableByteArray.read24be
         builtin.MutableByteArray.read24be : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  906.  -- ##MutableByteArray.read24le
+  911.  -- ##MutableByteArray.read24le
         builtin.MutableByteArray.read24le : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  907.  -- ##MutableByteArray.read32be
+  912.  -- ##MutableByteArray.read32be
         builtin.MutableByteArray.read32be : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  908.  -- ##MutableByteArray.read32le
+  913.  -- ##MutableByteArray.read32le
         builtin.MutableByteArray.read32le : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  909.  -- ##MutableByteArray.read40be
+  914.  -- ##MutableByteArray.read40be
         builtin.MutableByteArray.read40be : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  910.  -- ##MutableByteArray.read40le
+  915.  -- ##MutableByteArray.read40le
         builtin.MutableByteArray.read40le : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  911.  -- ##MutableByteArray.read64be
+  916.  -- ##MutableByteArray.read64be
         builtin.MutableByteArray.read64be : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  912.  -- ##MutableByteArray.read64le
+  917.  -- ##MutableByteArray.read64le
         builtin.MutableByteArray.read64le : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  913.  -- ##MutableByteArray.read8
+  918.  -- ##MutableByteArray.read8
         builtin.MutableByteArray.read8 : MutableByteArray g
         -> Nat
         ->{g, Exception} Nat
         
-  914.  -- ##MutableByteArray.size
+  919.  -- ##MutableByteArray.size
         builtin.MutableByteArray.size : MutableByteArray g
         -> Nat
         
-  915.  -- ##MutableByteArray.write16be
+  920.  -- ##MutableByteArray.write16be
         builtin.MutableByteArray.write16be : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  916.  -- ##MutableByteArray.write16le
+  921.  -- ##MutableByteArray.write16le
         builtin.MutableByteArray.write16le : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  917.  -- ##MutableByteArray.write32be
+  922.  -- ##MutableByteArray.write32be
         builtin.MutableByteArray.write32be : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  918.  -- ##MutableByteArray.write32le
+  923.  -- ##MutableByteArray.write32le
         builtin.MutableByteArray.write32le : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  919.  -- ##MutableByteArray.write64be
+  924.  -- ##MutableByteArray.write64be
         builtin.MutableByteArray.write64be : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  920.  -- ##MutableByteArray.write64le
+  925.  -- ##MutableByteArray.write64le
         builtin.MutableByteArray.write64le : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  921.  -- ##MutableByteArray.write8
+  926.  -- ##MutableByteArray.write8
         builtin.MutableByteArray.write8 : MutableByteArray g
         -> Nat
         -> Nat
         ->{g, Exception} ()
         
-  922.  -- ##MutablePrimitiveArray
+  927.  -- ##MutablePrimitiveArray
         builtin type builtin.MutablePrimitiveArray
         
-  923.  -- ##MutablePrimitiveArray.Bits.count
+  928.  -- ##MutablePrimitiveArray.Bits.count
         builtin.MutablePrimitiveArray.Bits.count : MutablePrimitiveArray
           g Boolean
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  924.  -- ##MutablePrimitiveArray.Bits.indices
+  929.  -- ##MutablePrimitiveArray.Bits.indices
         builtin.MutablePrimitiveArray.Bits.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3412,11 +3433,11 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} Nat
         
-  925.  -- ##MutablePrimitiveArray.Bits.IO.new
+  930.  -- ##MutablePrimitiveArray.Bits.IO.new
         builtin.MutablePrimitiveArray.Bits.IO.new : Nat
         ->{IO} MutablePrimitiveArray {IO} Boolean
         
-  926.  -- ##MutablePrimitiveArray.Bits.largest.indices
+  931.  -- ##MutablePrimitiveArray.Bits.largest.indices
         builtin.MutablePrimitiveArray.Bits.largest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3425,25 +3446,25 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  927.  -- ##MutablePrimitiveArray.Bits.max.index
+  932.  -- ##MutablePrimitiveArray.Bits.max.index
         builtin.MutablePrimitiveArray.Bits.max.index : MutablePrimitiveArray
           g Boolean
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  928.  -- ##MutablePrimitiveArray.Bits.min.index
+  933.  -- ##MutablePrimitiveArray.Bits.min.index
         builtin.MutablePrimitiveArray.Bits.min.index : MutablePrimitiveArray
           g Boolean
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  929.  -- ##MutablePrimitiveArray.Bits.Scope.new
+  934.  -- ##MutablePrimitiveArray.Bits.Scope.new
         builtin.MutablePrimitiveArray.Bits.Scope.new : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Boolean
         
-  930.  -- ##MutablePrimitiveArray.Bits.search.indices
+  935.  -- ##MutablePrimitiveArray.Bits.search.indices
         builtin.MutablePrimitiveArray.Bits.search.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3455,7 +3476,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  931.  -- ##MutablePrimitiveArray.Bits.smallest.indices
+  936.  -- ##MutablePrimitiveArray.Bits.smallest.indices
         builtin.MutablePrimitiveArray.Bits.smallest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3464,7 +3485,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  932.  -- ##MutablePrimitiveArray.Bits.sort
+  937.  -- ##MutablePrimitiveArray.Bits.sort
         builtin.MutablePrimitiveArray.Bits.sort : MutablePrimitiveArray
           g Boolean
         -> Nat
@@ -3473,7 +3494,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  933.  -- ##MutablePrimitiveArray.Bits.sort.descending
+  938.  -- ##MutablePrimitiveArray.Bits.sort.descending
         builtin.MutablePrimitiveArray.Bits.sort.descending : MutablePrimitiveArray
           g Boolean
         -> Nat
@@ -3482,7 +3503,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  934.  -- ##MutablePrimitiveArray.Bits.sort.descending.indices
+  939.  -- ##MutablePrimitiveArray.Bits.sort.descending.indices
         builtin.MutablePrimitiveArray.Bits.sort.descending.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3491,7 +3512,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  935.  -- ##MutablePrimitiveArray.Bits.sort.indices
+  940.  -- ##MutablePrimitiveArray.Bits.sort.indices
         builtin.MutablePrimitiveArray.Bits.sort.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3500,7 +3521,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  936.  -- ##MutablePrimitiveArray.compress
+  941.  -- ##MutablePrimitiveArray.compress
         builtin.MutablePrimitiveArray.compress : MutablePrimitiveArray
           g a
         -> Nat
@@ -3511,12 +3532,12 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} Nat
         
-  937.  -- ##MutablePrimitiveArray.contents
+  942.  -- ##MutablePrimitiveArray.contents
         builtin.MutablePrimitiveArray.contents : MutablePrimitiveArray
           g a
         -> Ptr Nat8
         
-  938.  -- ##MutablePrimitiveArray.copyTo
+  943.  -- ##MutablePrimitiveArray.copyTo
         builtin.MutablePrimitiveArray.copyTo : MutablePrimitiveArray
           g a
         -> Nat
@@ -3525,12 +3546,12 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  939.  -- ##MutablePrimitiveArray.elementBits
+  944.  -- ##MutablePrimitiveArray.elementBits
         builtin.MutablePrimitiveArray.elementBits : MutablePrimitiveArray
           g a
         -> Nat
         
-  940.  -- ##MutablePrimitiveArray.fill
+  945.  -- ##MutablePrimitiveArray.fill
         builtin.MutablePrimitiveArray.fill : MutablePrimitiveArray
           g a
         -> Nat
@@ -3538,24 +3559,24 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> a
         ->{g, Exception} ()
         
-  941.  -- ##MutablePrimitiveArray.Floats.fromRepresentation
+  946.  -- ##MutablePrimitiveArray.Floats.fromRepresentation
         builtin.MutablePrimitiveArray.Floats.fromRepresentation : MutablePrimitiveArray
           g Nat
         ->{Exception} MutablePrimitiveArray g Float
         
-  942.  -- ##MutablePrimitiveArray.Floats.IO.new
+  947.  -- ##MutablePrimitiveArray.Floats.IO.new
         builtin.MutablePrimitiveArray.Floats.IO.new : Nat
         ->{IO} MutablePrimitiveArray {IO} Float
         
-  943.  -- ##MutablePrimitiveArray.Floats.IO.new16
+  948.  -- ##MutablePrimitiveArray.Floats.IO.new16
         builtin.MutablePrimitiveArray.Floats.IO.new16 : Nat
         ->{IO} MutablePrimitiveArray {IO} Float
         
-  944.  -- ##MutablePrimitiveArray.Floats.IO.new32
+  949.  -- ##MutablePrimitiveArray.Floats.IO.new32
         builtin.MutablePrimitiveArray.Floats.IO.new32 : Nat
         ->{IO} MutablePrimitiveArray {IO} Float
         
-  945.  -- ##MutablePrimitiveArray.Floats.largest.indices
+  950.  -- ##MutablePrimitiveArray.Floats.largest.indices
         builtin.MutablePrimitiveArray.Floats.largest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3564,7 +3585,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  946.  -- ##MutablePrimitiveArray.Floats.matrixMultiply
+  951.  -- ##MutablePrimitiveArray.Floats.matrixMultiply
         builtin.MutablePrimitiveArray.Floats.matrixMultiply : MutablePrimitiveArray
           g Float
         -> Nat
@@ -3577,33 +3598,33 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  947.  -- ##MutablePrimitiveArray.Floats.max.index
+  952.  -- ##MutablePrimitiveArray.Floats.max.index
         builtin.MutablePrimitiveArray.Floats.max.index : MutablePrimitiveArray
           g Float
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  948.  -- ##MutablePrimitiveArray.Floats.min.index
+  953.  -- ##MutablePrimitiveArray.Floats.min.index
         builtin.MutablePrimitiveArray.Floats.min.index : MutablePrimitiveArray
           g Float
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  949.  -- ##MutablePrimitiveArray.Floats.Scope.new
+  954.  -- ##MutablePrimitiveArray.Floats.Scope.new
         builtin.MutablePrimitiveArray.Floats.Scope.new : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Float
         
-  950.  -- ##MutablePrimitiveArray.Floats.Scope.new16
+  955.  -- ##MutablePrimitiveArray.Floats.Scope.new16
         builtin.MutablePrimitiveArray.Floats.Scope.new16 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Float
         
-  951.  -- ##MutablePrimitiveArray.Floats.Scope.new32
+  956.  -- ##MutablePrimitiveArray.Floats.Scope.new32
         builtin.MutablePrimitiveArray.Floats.Scope.new32 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Float
         
-  952.  -- ##MutablePrimitiveArray.Floats.search.indices
+  957.  -- ##MutablePrimitiveArray.Floats.search.indices
         builtin.MutablePrimitiveArray.Floats.search.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3615,7 +3636,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  953.  -- ##MutablePrimitiveArray.Floats.smallest.indices
+  958.  -- ##MutablePrimitiveArray.Floats.smallest.indices
         builtin.MutablePrimitiveArray.Floats.smallest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3624,7 +3645,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  954.  -- ##MutablePrimitiveArray.Floats.sort
+  959.  -- ##MutablePrimitiveArray.Floats.sort
         builtin.MutablePrimitiveArray.Floats.sort : MutablePrimitiveArray
           g Float
         -> Nat
@@ -3633,7 +3654,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  955.  -- ##MutablePrimitiveArray.Floats.sort.descending
+  960.  -- ##MutablePrimitiveArray.Floats.sort.descending
         builtin.MutablePrimitiveArray.Floats.sort.descending : MutablePrimitiveArray
           g Float
         -> Nat
@@ -3642,7 +3663,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  956.  -- ##MutablePrimitiveArray.Floats.sort.descending.indices
+  961.  -- ##MutablePrimitiveArray.Floats.sort.descending.indices
         builtin.MutablePrimitiveArray.Floats.sort.descending.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3651,7 +3672,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  957.  -- ##MutablePrimitiveArray.Floats.sort.indices
+  962.  -- ##MutablePrimitiveArray.Floats.sort.indices
         builtin.MutablePrimitiveArray.Floats.sort.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3660,12 +3681,12 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  958.  -- ##MutablePrimitiveArray.freeze
+  963.  -- ##MutablePrimitiveArray.freeze
         builtin.MutablePrimitiveArray.freeze : MutablePrimitiveArray
           g a
         ->{g} PrimitiveArray a
         
-  959.  -- ##MutablePrimitiveArray.gather
+  964.  -- ##MutablePrimitiveArray.gather
         builtin.MutablePrimitiveArray.gather : MutablePrimitiveArray
           g a
         -> Nat
@@ -3677,7 +3698,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  960.  -- ##MutablePrimitiveArray.gatherOr
+  965.  -- ##MutablePrimitiveArray.gatherOr
         builtin.MutablePrimitiveArray.gatherOr : a
         -> MutablePrimitiveArray g a
         -> Nat
@@ -3689,28 +3710,28 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  961.  -- ##MutablePrimitiveArray.Ints.fromRepresentation
+  966.  -- ##MutablePrimitiveArray.Ints.fromRepresentation
         builtin.MutablePrimitiveArray.Ints.fromRepresentation : MutablePrimitiveArray
           g Nat
         -> MutablePrimitiveArray g Int
         
-  962.  -- ##MutablePrimitiveArray.Ints.IO.new
+  967.  -- ##MutablePrimitiveArray.Ints.IO.new
         builtin.MutablePrimitiveArray.Ints.IO.new : Nat
         ->{IO} MutablePrimitiveArray {IO} Int
         
-  963.  -- ##MutablePrimitiveArray.Ints.IO.new16
+  968.  -- ##MutablePrimitiveArray.Ints.IO.new16
         builtin.MutablePrimitiveArray.Ints.IO.new16 : Nat
         ->{IO} MutablePrimitiveArray {IO} Int
         
-  964.  -- ##MutablePrimitiveArray.Ints.IO.new32
+  969.  -- ##MutablePrimitiveArray.Ints.IO.new32
         builtin.MutablePrimitiveArray.Ints.IO.new32 : Nat
         ->{IO} MutablePrimitiveArray {IO} Int
         
-  965.  -- ##MutablePrimitiveArray.Ints.IO.new8
+  970.  -- ##MutablePrimitiveArray.Ints.IO.new8
         builtin.MutablePrimitiveArray.Ints.IO.new8 : Nat
         ->{IO} MutablePrimitiveArray {IO} Int
         
-  966.  -- ##MutablePrimitiveArray.Ints.largest.indices
+  971.  -- ##MutablePrimitiveArray.Ints.largest.indices
         builtin.MutablePrimitiveArray.Ints.largest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3719,37 +3740,37 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  967.  -- ##MutablePrimitiveArray.Ints.max.index
+  972.  -- ##MutablePrimitiveArray.Ints.max.index
         builtin.MutablePrimitiveArray.Ints.max.index : MutablePrimitiveArray
           g Int
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  968.  -- ##MutablePrimitiveArray.Ints.min.index
+  973.  -- ##MutablePrimitiveArray.Ints.min.index
         builtin.MutablePrimitiveArray.Ints.min.index : MutablePrimitiveArray
           g Int
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  969.  -- ##MutablePrimitiveArray.Ints.Scope.new
+  974.  -- ##MutablePrimitiveArray.Ints.Scope.new
         builtin.MutablePrimitiveArray.Ints.Scope.new : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Int
         
-  970.  -- ##MutablePrimitiveArray.Ints.Scope.new16
+  975.  -- ##MutablePrimitiveArray.Ints.Scope.new16
         builtin.MutablePrimitiveArray.Ints.Scope.new16 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Int
         
-  971.  -- ##MutablePrimitiveArray.Ints.Scope.new32
+  976.  -- ##MutablePrimitiveArray.Ints.Scope.new32
         builtin.MutablePrimitiveArray.Ints.Scope.new32 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Int
         
-  972.  -- ##MutablePrimitiveArray.Ints.Scope.new8
+  977.  -- ##MutablePrimitiveArray.Ints.Scope.new8
         builtin.MutablePrimitiveArray.Ints.Scope.new8 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Int
         
-  973.  -- ##MutablePrimitiveArray.Ints.search.indices
+  978.  -- ##MutablePrimitiveArray.Ints.search.indices
         builtin.MutablePrimitiveArray.Ints.search.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3761,7 +3782,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  974.  -- ##MutablePrimitiveArray.Ints.smallest.indices
+  979.  -- ##MutablePrimitiveArray.Ints.smallest.indices
         builtin.MutablePrimitiveArray.Ints.smallest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3770,7 +3791,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  975.  -- ##MutablePrimitiveArray.Ints.sort
+  980.  -- ##MutablePrimitiveArray.Ints.sort
         builtin.MutablePrimitiveArray.Ints.sort : MutablePrimitiveArray
           g Int
         -> Nat
@@ -3779,7 +3800,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  976.  -- ##MutablePrimitiveArray.Ints.sort.descending
+  981.  -- ##MutablePrimitiveArray.Ints.sort.descending
         builtin.MutablePrimitiveArray.Ints.sort.descending : MutablePrimitiveArray
           g Int
         -> Nat
@@ -3788,7 +3809,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  977.  -- ##MutablePrimitiveArray.Ints.sort.descending.indices
+  982.  -- ##MutablePrimitiveArray.Ints.sort.descending.indices
         builtin.MutablePrimitiveArray.Ints.sort.descending.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3797,7 +3818,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  978.  -- ##MutablePrimitiveArray.Ints.sort.indices
+  983.  -- ##MutablePrimitiveArray.Ints.sort.indices
         builtin.MutablePrimitiveArray.Ints.sort.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3806,60 +3827,60 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  979.  -- ##MutablePrimitiveArray.IO.thaw
+  984.  -- ##MutablePrimitiveArray.IO.thaw
         builtin.MutablePrimitiveArray.IO.thaw : PrimitiveArray a
         ->{IO} MutablePrimitiveArray {IO} a
         
-  980.  -- ##MutablePrimitiveArray.IO.unsafeThaw
+  985.  -- ##MutablePrimitiveArray.IO.unsafeThaw
         builtin.MutablePrimitiveArray.IO.unsafeThaw : PrimitiveArray
           a
         ->{IO} MutablePrimitiveArray {IO} a
         
-  981.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray
+  986.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray
         builtin.MutablePrimitiveArray.Nats.fromPinnedByteArray : PinnedByteArray
           g
         -> Nat
         -> Nat
         ->{Exception} MutablePrimitiveArray g Nat
         
-  982.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray16
+  987.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray16
         builtin.MutablePrimitiveArray.Nats.fromPinnedByteArray16 : PinnedByteArray
           g
         -> Nat
         -> Nat
         ->{Exception} MutablePrimitiveArray g Nat
         
-  983.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray32
+  988.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray32
         builtin.MutablePrimitiveArray.Nats.fromPinnedByteArray32 : PinnedByteArray
           g
         -> Nat
         -> Nat
         ->{Exception} MutablePrimitiveArray g Nat
         
-  984.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray8
+  989.  -- ##MutablePrimitiveArray.Nats.fromPinnedByteArray8
         builtin.MutablePrimitiveArray.Nats.fromPinnedByteArray8 : PinnedByteArray
           g
         -> Nat
         -> Nat
         ->{Exception} MutablePrimitiveArray g Nat
         
-  985.  -- ##MutablePrimitiveArray.Nats.IO.new
+  990.  -- ##MutablePrimitiveArray.Nats.IO.new
         builtin.MutablePrimitiveArray.Nats.IO.new : Nat
         ->{IO} MutablePrimitiveArray {IO} Nat
         
-  986.  -- ##MutablePrimitiveArray.Nats.IO.new16
+  991.  -- ##MutablePrimitiveArray.Nats.IO.new16
         builtin.MutablePrimitiveArray.Nats.IO.new16 : Nat
         ->{IO} MutablePrimitiveArray {IO} Nat
         
-  987.  -- ##MutablePrimitiveArray.Nats.IO.new32
+  992.  -- ##MutablePrimitiveArray.Nats.IO.new32
         builtin.MutablePrimitiveArray.Nats.IO.new32 : Nat
         ->{IO} MutablePrimitiveArray {IO} Nat
         
-  988.  -- ##MutablePrimitiveArray.Nats.IO.new8
+  993.  -- ##MutablePrimitiveArray.Nats.IO.new8
         builtin.MutablePrimitiveArray.Nats.IO.new8 : Nat
         ->{IO} MutablePrimitiveArray {IO} Nat
         
-  989.  -- ##MutablePrimitiveArray.Nats.largest.indices
+  994.  -- ##MutablePrimitiveArray.Nats.largest.indices
         builtin.MutablePrimitiveArray.Nats.largest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3868,21 +3889,21 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  990.  -- ##MutablePrimitiveArray.Nats.max.index
+  995.  -- ##MutablePrimitiveArray.Nats.max.index
         builtin.MutablePrimitiveArray.Nats.max.index : MutablePrimitiveArray
           g Nat
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  991.  -- ##MutablePrimitiveArray.Nats.min.index
+  996.  -- ##MutablePrimitiveArray.Nats.min.index
         builtin.MutablePrimitiveArray.Nats.min.index : MutablePrimitiveArray
           g Nat
         -> Nat
         -> Nat
         ->{g, Exception} Nat
         
-  992.  -- ##MutablePrimitiveArray.Nats.range
+  997.  -- ##MutablePrimitiveArray.Nats.range
         builtin.MutablePrimitiveArray.Nats.range : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3891,23 +3912,23 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  993.  -- ##MutablePrimitiveArray.Nats.Scope.new
+  998.  -- ##MutablePrimitiveArray.Nats.Scope.new
         builtin.MutablePrimitiveArray.Nats.Scope.new : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Nat
         
-  994.  -- ##MutablePrimitiveArray.Nats.Scope.new16
+  999.  -- ##MutablePrimitiveArray.Nats.Scope.new16
         builtin.MutablePrimitiveArray.Nats.Scope.new16 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Nat
         
-  995.  -- ##MutablePrimitiveArray.Nats.Scope.new32
+  1000. -- ##MutablePrimitiveArray.Nats.Scope.new32
         builtin.MutablePrimitiveArray.Nats.Scope.new32 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Nat
         
-  996.  -- ##MutablePrimitiveArray.Nats.Scope.new8
+  1001. -- ##MutablePrimitiveArray.Nats.Scope.new8
         builtin.MutablePrimitiveArray.Nats.Scope.new8 : Nat
         ->{Scope s} MutablePrimitiveArray (Scope s) Nat
         
-  997.  -- ##MutablePrimitiveArray.Nats.search.indices
+  1002. -- ##MutablePrimitiveArray.Nats.search.indices
         builtin.MutablePrimitiveArray.Nats.search.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3919,7 +3940,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  998.  -- ##MutablePrimitiveArray.Nats.smallest.indices
+  1003. -- ##MutablePrimitiveArray.Nats.smallest.indices
         builtin.MutablePrimitiveArray.Nats.smallest.indices : Nat
         -> MutablePrimitiveArray g Nat
         -> Nat
@@ -3928,7 +3949,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  999.  -- ##MutablePrimitiveArray.Nats.sort
+  1004. -- ##MutablePrimitiveArray.Nats.sort
         builtin.MutablePrimitiveArray.Nats.sort : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3937,7 +3958,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  1000. -- ##MutablePrimitiveArray.Nats.sort.descending
+  1005. -- ##MutablePrimitiveArray.Nats.sort.descending
         builtin.MutablePrimitiveArray.Nats.sort.descending : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3946,7 +3967,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  1001. -- ##MutablePrimitiveArray.Nats.sort.descending.indices
+  1006. -- ##MutablePrimitiveArray.Nats.sort.descending.indices
         builtin.MutablePrimitiveArray.Nats.sort.descending.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3955,7 +3976,7 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  1002. -- ##MutablePrimitiveArray.Nats.sort.indices
+  1007. -- ##MutablePrimitiveArray.Nats.sort.indices
         builtin.MutablePrimitiveArray.Nats.sort.indices : MutablePrimitiveArray
           g Nat
         -> Nat
@@ -3964,972 +3985,972 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Nat
         ->{g, Exception} ()
         
-  1003. -- ##MutablePrimitiveArray.read
+  1008. -- ##MutablePrimitiveArray.read
         builtin.MutablePrimitiveArray.read : MutablePrimitiveArray
           g a
         -> Nat
         ->{g, Exception} a
         
-  1004. -- ##MutablePrimitiveArray.Scope.thaw
+  1009. -- ##MutablePrimitiveArray.Scope.thaw
         builtin.MutablePrimitiveArray.Scope.thaw : PrimitiveArray
           a
         ->{Scope s} MutablePrimitiveArray (Scope s) a
         
-  1005. -- ##MutablePrimitiveArray.Scope.unsafeThaw
+  1010. -- ##MutablePrimitiveArray.Scope.unsafeThaw
         builtin.MutablePrimitiveArray.Scope.unsafeThaw : PrimitiveArray
           a
         ->{Scope s} MutablePrimitiveArray (Scope s) a
         
-  1006. -- ##MutablePrimitiveArray.size
+  1011. -- ##MutablePrimitiveArray.size
         builtin.MutablePrimitiveArray.size : MutablePrimitiveArray
           g a
         -> Nat
         
-  1007. -- ##MutablePrimitiveArray.unsafeFreeze
+  1012. -- ##MutablePrimitiveArray.unsafeFreeze
         builtin.MutablePrimitiveArray.unsafeFreeze : MutablePrimitiveArray
           g a
         ->{g} PrimitiveArray a
         
-  1008. -- ##MutablePrimitiveArray.write
+  1013. -- ##MutablePrimitiveArray.write
         builtin.MutablePrimitiveArray.write : MutablePrimitiveArray
           g a
         -> Nat
         -> a
         ->{g, Exception} ()
         
-  1009. -- ##Nat
+  1014. -- ##Nat
         builtin type builtin.Nat
         
-  1010. -- ##Nat.*
+  1015. -- ##Nat.*
         builtin.Nat.* : Nat -> Nat -> Nat
         
-  1011. -- ##Nat.+
+  1016. -- ##Nat.+
         builtin.Nat.+ : Nat -> Nat -> Nat
         
-  1012. -- ##Nat./
+  1017. -- ##Nat./
         builtin.Nat./ : Nat -> Nat -> Nat
         
-  1013. -- ##Nat.and
+  1018. -- ##Nat.and
         builtin.Nat.and : Nat -> Nat -> Nat
         
-  1014. -- ##Nat.complement
+  1019. -- ##Nat.complement
         builtin.Nat.complement : Nat -> Nat
         
-  1015. -- ##Nat.drop
+  1020. -- ##Nat.drop
         builtin.Nat.drop : Nat -> Nat -> Nat
         
-  1016. -- ##Nat.==
+  1021. -- ##Nat.==
         builtin.Nat.eq : Nat -> Nat -> Boolean
         
-  1017. -- ##Nat.fromText
+  1022. -- ##Nat.fromText
         builtin.Nat.fromText : Text -> Optional Nat
         
-  1018. -- ##Nat.>
+  1023. -- ##Nat.>
         builtin.Nat.gt : Nat -> Nat -> Boolean
         
-  1019. -- ##Nat.>=
+  1024. -- ##Nat.>=
         builtin.Nat.gteq : Nat -> Nat -> Boolean
         
-  1020. -- ##Nat.increment
+  1025. -- ##Nat.increment
         builtin.Nat.increment : Nat -> Nat
         
-  1021. -- ##Nat.isEven
+  1026. -- ##Nat.isEven
         builtin.Nat.isEven : Nat -> Boolean
         
-  1022. -- ##Nat.isOdd
+  1027. -- ##Nat.isOdd
         builtin.Nat.isOdd : Nat -> Boolean
         
-  1023. -- ##Nat.leadingZeros
+  1028. -- ##Nat.leadingZeros
         builtin.Nat.leadingZeros : Nat -> Nat
         
-  1024. -- ##Nat.<
+  1029. -- ##Nat.<
         builtin.Nat.lt : Nat -> Nat -> Boolean
         
-  1025. -- ##Nat.<=
+  1030. -- ##Nat.<=
         builtin.Nat.lteq : Nat -> Nat -> Boolean
         
-  1026. -- ##Nat.mod
+  1031. -- ##Nat.mod
         builtin.Nat.mod : Nat -> Nat -> Nat
         
-  1027. -- ##Nat.or
+  1032. -- ##Nat.or
         builtin.Nat.or : Nat -> Nat -> Nat
         
-  1028. -- ##Nat.popCount
+  1033. -- ##Nat.popCount
         builtin.Nat.popCount : Nat -> Nat
         
-  1029. -- ##Nat.pow
+  1034. -- ##Nat.pow
         builtin.Nat.pow : Nat -> Nat -> Nat
         
-  1030. -- ##Nat.shiftLeft
+  1035. -- ##Nat.shiftLeft
         builtin.Nat.shiftLeft : Nat -> Nat -> Nat
         
-  1031. -- ##Nat.shiftRight
+  1036. -- ##Nat.shiftRight
         builtin.Nat.shiftRight : Nat -> Nat -> Nat
         
-  1032. -- ##Nat.sub
+  1037. -- ##Nat.sub
         builtin.Nat.sub : Nat -> Nat -> Int
         
-  1033. -- ##Nat.toFloat
+  1038. -- ##Nat.toFloat
         builtin.Nat.toFloat : Nat -> Float
         
-  1034. -- ##Nat.toInt
+  1039. -- ##Nat.toInt
         builtin.Nat.toInt : Nat -> Int
         
-  1035. -- ##Nat.toText
+  1040. -- ##Nat.toText
         builtin.Nat.toText : Nat -> Text
         
-  1036. -- ##Nat.trailingZeros
+  1041. -- ##Nat.trailingZeros
         builtin.Nat.trailingZeros : Nat -> Nat
         
-  1037. -- ##Nat.xor
+  1042. -- ##Nat.xor
         builtin.Nat.xor : Nat -> Nat -> Nat
         
-  1038. -- ##Nat16
+  1043. -- ##Nat16
         builtin type builtin.Nat16
         
-  1039. -- ##Nat32
+  1044. -- ##Nat32
         builtin type builtin.Nat32
         
-  1040. -- ##Nat8
+  1045. -- ##Nat8
         builtin type builtin.Nat8
         
-  1041. -- ##Natural
+  1046. -- ##Natural
         builtin type builtin.Natural
         
-  1042. -- ##Natural.add
+  1047. -- ##Natural.add
         builtin.Natural.add : Natural -> Natural -> Natural
         
-  1043. -- ##Natural.and
+  1048. -- ##Natural.and
         builtin.Natural.and : Natural -> Natural -> Natural
         
-  1044. -- ##Natural.div
+  1049. -- ##Natural.div
         builtin.Natural.div : Natural -> Natural -> Natural
         
-  1045. -- ##Natural.eq
+  1050. -- ##Natural.eq
         builtin.Natural.eq : Natural -> Natural -> Boolean
         
-  1046. -- ##Natural.fromNat
+  1051. -- ##Natural.fromNat
         builtin.Natural.fromNat : Nat -> Natural
         
-  1047. -- ##Natural.fromText
+  1052. -- ##Natural.fromText
         builtin.Natural.fromText : Text -> Optional Natural
         
-  1048. -- ##Natural.gt
+  1053. -- ##Natural.gt
         builtin.Natural.gt : Natural -> Natural -> Boolean
         
-  1049. -- ##Natural.gteq
+  1054. -- ##Natural.gteq
         builtin.Natural.gteq : Natural -> Natural -> Boolean
         
-  1050. -- ##Natural.isEven
+  1055. -- ##Natural.isEven
         builtin.Natural.isEven : Natural -> Boolean
         
-  1051. -- ##Natural.isOdd
+  1056. -- ##Natural.isOdd
         builtin.Natural.isOdd : Natural -> Boolean
         
-  1052. -- ##Natural.lt
+  1057. -- ##Natural.lt
         builtin.Natural.lt : Natural -> Natural -> Boolean
         
-  1053. -- ##Natural.lteq
+  1058. -- ##Natural.lteq
         builtin.Natural.lteq : Natural -> Natural -> Boolean
         
-  1054. -- ##Natural.mod
+  1059. -- ##Natural.mod
         builtin.Natural.mod : Natural -> Natural -> Natural
         
-  1055. -- ##Natural.mul
+  1060. -- ##Natural.mul
         builtin.Natural.mul : Natural -> Natural -> Natural
         
-  1056. -- ##Natural.not
+  1061. -- ##Natural.not
         builtin.Natural.not : Natural -> Natural
         
-  1057. -- ##Natural.or
+  1062. -- ##Natural.or
         builtin.Natural.or : Natural -> Natural -> Natural
         
-  1058. -- ##Natural.popCount
+  1063. -- ##Natural.popCount
         builtin.Natural.popCount : Natural -> Nat
         
-  1059. -- ##Natural.pow
+  1064. -- ##Natural.pow
         builtin.Natural.pow : Natural -> Natural -> Natural
         
-  1060. -- ##Natural.shiftLeft
+  1065. -- ##Natural.shiftLeft
         builtin.Natural.shiftLeft : Natural -> Nat -> Natural
         
-  1061. -- ##Natural.shiftRight
+  1066. -- ##Natural.shiftRight
         builtin.Natural.shiftRight : Natural -> Nat -> Natural
         
-  1062. -- ##Natural.sub
+  1067. -- ##Natural.sub
         builtin.Natural.sub : Natural -> Natural -> Natural
         
-  1063. -- ##Natural.toFloat
+  1068. -- ##Natural.toFloat
         builtin.Natural.toFloat : Natural -> Float
         
-  1064. -- ##Natural.toNat
+  1069. -- ##Natural.toNat
         builtin.Natural.toNat : Natural -> Nat
         
-  1065. -- ##Natural.toText
+  1070. -- ##Natural.toText
         builtin.Natural.toText : Natural -> Text
         
-  1066. -- ##Natural.unsafeFromText
+  1071. -- ##Natural.unsafeFromText
         builtin.Natural.unsafeFromText : Text -> Natural
         
-  1067. -- ##Natural.xor
+  1072. -- ##Natural.xor
         builtin.Natural.xor : Natural -> Natural -> Natural
         
-  1068. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg
+  1073. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg
         structural type builtin.Optional a
         
-  1069. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg#1
+  1074. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg#1
         builtin.Optional.None : Optional a
         
-  1070. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg#0
+  1075. -- #nirp5os0q69o4e1u9p3t6mmq6l6otluefi3ksm7dhm0diidjvkkgl8o9bvnflbj0sanuvdusf34f1qrins3ktcaglpcqv9oums2slsg#0
         builtin.Optional.Some : a -> Optional a
         
-  1071. -- ##Pattern
+  1076. -- ##Pattern
         builtin type builtin.Pattern
         
-  1072. -- ##Pattern.capture
+  1077. -- ##Pattern.capture
         builtin.Pattern.capture : builtin.Pattern a
         -> builtin.Pattern a
         
-  1073. -- ##Pattern.captureAs
+  1078. -- ##Pattern.captureAs
         builtin.Pattern.captureAs : a
         -> builtin.Pattern a
         -> builtin.Pattern a
         
-  1074. -- ##Pattern.isMatch
+  1079. -- ##Pattern.isMatch
         builtin.Pattern.isMatch : builtin.Pattern a
         -> a
         -> Boolean
         
-  1075. -- ##Pattern.join
+  1080. -- ##Pattern.join
         builtin.Pattern.join : [builtin.Pattern a]
         -> builtin.Pattern a
         
-  1076. -- ##Pattern.lookahead
+  1081. -- ##Pattern.lookahead
         builtin.Pattern.lookahead : builtin.Pattern a
         -> builtin.Pattern a
         
-  1077. -- ##Pattern.many
+  1082. -- ##Pattern.many
         builtin.Pattern.many : builtin.Pattern a
         -> builtin.Pattern a
         
-  1078. -- ##Pattern.many.corrected
+  1083. -- ##Pattern.many.corrected
         builtin.Pattern.many.corrected : builtin.Pattern a
         -> builtin.Pattern a
         
-  1079. -- ##Pattern.negativeLookahead
+  1084. -- ##Pattern.negativeLookahead
         builtin.Pattern.negativeLookahead : builtin.Pattern a
         -> builtin.Pattern a
         
-  1080. -- ##Pattern.or
+  1085. -- ##Pattern.or
         builtin.Pattern.or : builtin.Pattern a
         -> builtin.Pattern a
         -> builtin.Pattern a
         
-  1081. -- ##Pattern.replicate
+  1086. -- ##Pattern.replicate
         builtin.Pattern.replicate : Nat
         -> Nat
         -> builtin.Pattern a
         -> builtin.Pattern a
         
-  1082. -- ##Pattern.run
+  1087. -- ##Pattern.run
         builtin.Pattern.run : builtin.Pattern a
         -> a
         -> Optional ([a], a)
         
-  1083. -- ##PinnedByteArray
+  1088. -- ##PinnedByteArray
         builtin type builtin.PinnedByteArray
         
-  1084. -- ##PinnedByteArray.cast
+  1089. -- ##PinnedByteArray.cast
         builtin.PinnedByteArray.cast : PinnedByteArray g
         -> MutableByteArray g
         
-  1085. -- ##PinnedByteArray.contents
+  1090. -- ##PinnedByteArray.contents
         builtin.PinnedByteArray.contents : PinnedByteArray g
         -> Ptr Nat8
         
-  1086. -- ##PinnedByteArray.flush
+  1091. -- ##PinnedByteArray.flush
         builtin.PinnedByteArray.flush : PinnedByteArray g
         ->{IO, Exception} ()
         
-  1087. -- ##PinnedByteArray.fromForeignPtr
+  1092. -- ##PinnedByteArray.fromForeignPtr
         builtin.PinnedByteArray.fromForeignPtr : ForeignPtr a
         -> Nat
         ->{IO} PinnedByteArray {IO}
         
-  1088. -- ##PinnedByteArray.size
+  1093. -- ##PinnedByteArray.size
         builtin.PinnedByteArray.size : PinnedByteArray g -> Nat
         
-  1089. -- #cbo8de57n17pgc5iic1741jeiunhvhfcfd7gt79vd6516u64aplasdodqoouejbgovhge2le5jb6rje923fcrllhtu01t29cdrssgbg
+  1094. -- #cbo8de57n17pgc5iic1741jeiunhvhfcfd7gt79vd6516u64aplasdodqoouejbgovhge2le5jb6rje923fcrllhtu01t29cdrssgbg
         structural type builtin.Pretty txt
         
-  1090. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8
+  1095. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8
         type builtin.Pretty.Annotated w txt
         
-  1091. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#1
+  1096. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#1
         builtin.Pretty.Annotated.Append : w
         -> [Annotated w txt]
         -> Annotated w txt
         
-  1092. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#6
+  1097. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#6
         builtin.Pretty.Annotated.Empty : Annotated w txt
         
-  1093. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#4
+  1098. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#4
         builtin.Pretty.Annotated.Group : w
         -> Annotated w txt
         -> Annotated w txt
         
-  1094. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#3
+  1099. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#3
         builtin.Pretty.Annotated.Indent : w
         -> Annotated w txt
         -> Annotated w txt
         -> Annotated w txt
         -> Annotated w txt
         
-  1095. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#7
+  1100. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#7
         builtin.Pretty.Annotated.Lit : w
         -> txt
         -> Annotated w txt
         
-  1096. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#2
+  1101. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#2
         builtin.Pretty.Annotated.OrElse : w
         -> Annotated w txt
         -> Annotated w txt
         -> Annotated w txt
         
-  1097. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#0
+  1102. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#0
         builtin.Pretty.Annotated.Table : w
         -> [[Annotated w txt]]
         -> Annotated w txt
         
-  1098. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#5
+  1103. -- #fqfaur9v9v4fks5d0c74ouitpjp121c3fbu2l9t05km8otjcj43gk453vu668pg54rte6qmh4v3uao6vbfpntrtaq057jgni1jk8fj8#5
         builtin.Pretty.Annotated.Wrap : w
         -> Annotated w txt
         -> Annotated w txt
         
-  1099. -- #loh4epguhqj73ut43b287p1272ko7ackkr544k9scurlsf6m6smpifp5ghdcscvqdofpf79req1pl4e7qni0hvo4m0gsi3f1jhn9nvo
+  1104. -- #loh4epguhqj73ut43b287p1272ko7ackkr544k9scurlsf6m6smpifp5ghdcscvqdofpf79req1pl4e7qni0hvo4m0gsi3f1jhn9nvo
         builtin.Pretty.append : Pretty txt
         -> Pretty txt
         -> Pretty txt
         
-  1100. -- #sonptakf85a3uklev4rq0pub00k56jdpaop4tcd9bmk0gmjjij5t16sf1knspku2hbp0uikiflbo0dtjv1i6r3t2rpjh86vo1rlaer8
+  1105. -- #sonptakf85a3uklev4rq0pub00k56jdpaop4tcd9bmk0gmjjij5t16sf1knspku2hbp0uikiflbo0dtjv1i6r3t2rpjh86vo1rlaer8
         builtin.Pretty.empty : Pretty txt
         
-  1101. -- #mlpplm1bhqkcif5j09204uuvfll7qte95msb0skjfd30nmei005kiich1ao39gm2j8687s14qvf5llu6i1a6fvt4vdmbp99jlfundfo
+  1106. -- #mlpplm1bhqkcif5j09204uuvfll7qte95msb0skjfd30nmei005kiich1ao39gm2j8687s14qvf5llu6i1a6fvt4vdmbp99jlfundfo
         builtin.Pretty.get : Pretty txt -> Annotated () txt
         
-  1102. -- #303bqopo0ditms2abmf35ikbgbb7gkcmqcd5g5eie85lvvmkpd89mi8v0etgm2508bejlgj9e7ffvpufj3v94mlks3ugvr3sjkbttq0
+  1107. -- #303bqopo0ditms2abmf35ikbgbb7gkcmqcd5g5eie85lvvmkpd89mi8v0etgm2508bejlgj9e7ffvpufj3v94mlks3ugvr3sjkbttq0
         builtin.Pretty.group : Pretty txt -> Pretty txt
         
-  1103. -- #o5dik2fg10998uep20m3du4iqqjbtap0apq4452g9emve8g3m655392u97iunphh90opvg92riaabbjsofc02bhr0qkcousvqgg2a78
+  1108. -- #o5dik2fg10998uep20m3du4iqqjbtap0apq4452g9emve8g3m655392u97iunphh90opvg92riaabbjsofc02bhr0qkcousvqgg2a78
         builtin.Pretty.indent : Pretty txt
         -> Pretty txt
         -> Pretty txt
         
-  1104. -- #evbq94p3dn4l8ugge1o2f8dk072gcfho082lm7j02ejjsnctb5inkfsasuplmu8a529jh4v0h6v8ti7koff23e58cceda0nlh98m530
+  1109. -- #evbq94p3dn4l8ugge1o2f8dk072gcfho082lm7j02ejjsnctb5inkfsasuplmu8a529jh4v0h6v8ti7koff23e58cceda0nlh98m530
         builtin.Pretty.indent' : Pretty txt
         -> Pretty txt
         -> Pretty txt
         -> Pretty txt
         
-  1105. -- #u5s76jh01asd7hbqaq466dp48v217o7tclphuk7gepc99vbv0fbfv5j2uq8o3n7lsvpiri5925o02j22a6tq7koc9t8tbcps4naetbg
+  1110. -- #u5s76jh01asd7hbqaq466dp48v217o7tclphuk7gepc99vbv0fbfv5j2uq8o3n7lsvpiri5925o02j22a6tq7koc9t8tbcps4naetbg
         builtin.Pretty.join : [Pretty txt] -> Pretty txt
         
-  1106. -- #uoti2ppnfp1l11obl8tto1m2h4r6n1i14cc3i45bjpjrhogh52cuoch1n6b1q0n3jf6blr9585stb1i155jjq17b4c2hvd4d3abmrpo
+  1111. -- #uoti2ppnfp1l11obl8tto1m2h4r6n1i14cc3i45bjpjrhogh52cuoch1n6b1q0n3jf6blr9585stb1i155jjq17b4c2hvd4d3abmrpo
         builtin.Pretty.lit : txt -> Pretty txt
         
-  1107. -- #mabh3q4gsoiao223a03t7voj937b3sefb7e1j5r33su5o5tqrkmenl2aeboq909vs3bh2snltuqrfcsd3liic1vma0f976h1eo63upg
+  1112. -- #mabh3q4gsoiao223a03t7voj937b3sefb7e1j5r33su5o5tqrkmenl2aeboq909vs3bh2snltuqrfcsd3liic1vma0f976h1eo63upg
         builtin.Pretty.map : (txt ->{g} txt2)
         -> Pretty txt
         ->{g} Pretty txt2
         
-  1108. -- #i260pi6le5cdptpo78mbbi4r6qfc76kvb1g9r9d210b1altjtmoqi8b6psu3ag5hb8gq7crhgei406arn999c1dfrqt67j8vnls4gg8
+  1113. -- #i260pi6le5cdptpo78mbbi4r6qfc76kvb1g9r9d210b1altjtmoqi8b6psu3ag5hb8gq7crhgei406arn999c1dfrqt67j8vnls4gg8
         builtin.Pretty.orElse : Pretty txt
         -> Pretty txt
         -> Pretty txt
         
-  1109. -- #cbo8de57n17pgc5iic1741jeiunhvhfcfd7gt79vd6516u64aplasdodqoouejbgovhge2le5jb6rje923fcrllhtu01t29cdrssgbg#0
+  1114. -- #cbo8de57n17pgc5iic1741jeiunhvhfcfd7gt79vd6516u64aplasdodqoouejbgovhge2le5jb6rje923fcrllhtu01t29cdrssgbg#0
         builtin.Pretty.Pretty : Annotated () txt -> Pretty txt
         
-  1110. -- #bvuv0d49kosa6op5j54ln2h3vbs3209e4fjtb3kehvn76p92l8682qnp2r5e9t7sflnv3dfb0uf9p0f76qbobn562oqdusi9mo3ubjo
+  1115. -- #bvuv0d49kosa6op5j54ln2h3vbs3209e4fjtb3kehvn76p92l8682qnp2r5e9t7sflnv3dfb0uf9p0f76qbobn562oqdusi9mo3ubjo
         builtin.Pretty.sepBy : Pretty txt
         -> [Pretty txt]
         -> Pretty txt
         
-  1111. -- #rm3moq6nqvk1rs49lsshdtheqo72qv2fg1fqkk5m8tbqppik498otkrq6ppu7fu9p1kddldmpv0dig7bn82n0tj0ngnbu83fpb11upg
+  1116. -- #rm3moq6nqvk1rs49lsshdtheqo72qv2fg1fqkk5m8tbqppik498otkrq6ppu7fu9p1kddldmpv0dig7bn82n0tj0ngnbu83fpb11upg
         builtin.Pretty.table : [[Pretty txt]] -> Pretty txt
         
-  1112. -- #n01tnlfatb0lo6s762cfofhtdavui9j8ovljacdbn9bvrfoeimd0pkner0694d3lb1f4qa5gur4975lvopftk7jkrflmhjv6gbsifbo
+  1117. -- #n01tnlfatb0lo6s762cfofhtdavui9j8ovljacdbn9bvrfoeimd0pkner0694d3lb1f4qa5gur4975lvopftk7jkrflmhjv6gbsifbo
         builtin.Pretty.wrap : Pretty txt -> Pretty txt
         
-  1113. -- ##PrimitiveArray
+  1118. -- ##PrimitiveArray
         builtin type builtin.PrimitiveArray
         
-  1114. -- ##PrimitiveArray.Bits.fromList
+  1119. -- ##PrimitiveArray.Bits.fromList
         builtin.PrimitiveArray.Bits.fromList : [Boolean]
         -> PrimitiveArray Boolean
         
-  1115. -- ##PrimitiveArray.elementBits
+  1120. -- ##PrimitiveArray.elementBits
         builtin.PrimitiveArray.elementBits : PrimitiveArray a
         -> Nat
         
-  1116. -- ##PrimitiveArray.Floats.fromByteArray
+  1121. -- ##PrimitiveArray.Floats.fromByteArray
         builtin.PrimitiveArray.Floats.fromByteArray : Nat
         -> ImmutableByteArray
         ->{Exception} PrimitiveArray Float
         
-  1117. -- ##PrimitiveArray.Floats.fromList
+  1122. -- ##PrimitiveArray.Floats.fromList
         builtin.PrimitiveArray.Floats.fromList : [Float]
         -> PrimitiveArray Float
         
-  1118. -- ##PrimitiveArray.Floats.fromRepresentation
+  1123. -- ##PrimitiveArray.Floats.fromRepresentation
         builtin.PrimitiveArray.Floats.fromRepresentation : PrimitiveArray
           Nat
         ->{Exception} PrimitiveArray Float
         
-  1119. -- ##PrimitiveArray.Floats.toRepresentation
+  1124. -- ##PrimitiveArray.Floats.toRepresentation
         builtin.PrimitiveArray.Floats.toRepresentation : PrimitiveArray
           Float
         -> PrimitiveArray Nat
         
-  1120. -- ##PrimitiveArray.Ints.fromByteArray
+  1125. -- ##PrimitiveArray.Ints.fromByteArray
         builtin.PrimitiveArray.Ints.fromByteArray : Nat
         -> ImmutableByteArray
         ->{Exception} PrimitiveArray Int
         
-  1121. -- ##PrimitiveArray.Ints.fromList
+  1126. -- ##PrimitiveArray.Ints.fromList
         builtin.PrimitiveArray.Ints.fromList : [Int]
         -> PrimitiveArray Int
         
-  1122. -- ##PrimitiveArray.Ints.fromRepresentation
+  1127. -- ##PrimitiveArray.Ints.fromRepresentation
         builtin.PrimitiveArray.Ints.fromRepresentation : PrimitiveArray
           Nat
         -> PrimitiveArray Int
         
-  1123. -- ##PrimitiveArray.Ints.toRepresentation
+  1128. -- ##PrimitiveArray.Ints.toRepresentation
         builtin.PrimitiveArray.Ints.toRepresentation : PrimitiveArray
           Int
         -> PrimitiveArray Nat
         
-  1124. -- ##PrimitiveArray.Nats.fromByteArray
+  1129. -- ##PrimitiveArray.Nats.fromByteArray
         builtin.PrimitiveArray.Nats.fromByteArray : Nat
         -> ImmutableByteArray
         ->{Exception} PrimitiveArray Nat
         
-  1125. -- ##PrimitiveArray.Nats.fromBytes64be
+  1130. -- ##PrimitiveArray.Nats.fromBytes64be
         builtin.PrimitiveArray.Nats.fromBytes64be : Bytes
         ->{Exception} PrimitiveArray Nat
         
-  1126. -- ##PrimitiveArray.Nats.fromBytes64le
+  1131. -- ##PrimitiveArray.Nats.fromBytes64le
         builtin.PrimitiveArray.Nats.fromBytes64le : Bytes
         ->{Exception} PrimitiveArray Nat
         
-  1127. -- ##PrimitiveArray.Nats.fromList
+  1132. -- ##PrimitiveArray.Nats.fromList
         builtin.PrimitiveArray.Nats.fromList : [Nat]
         -> PrimitiveArray Nat
         
-  1128. -- ##PrimitiveArray.read
+  1133. -- ##PrimitiveArray.read
         builtin.PrimitiveArray.read : PrimitiveArray a
         -> Nat
         ->{Exception} a
         
-  1129. -- ##PrimitiveArray.size
+  1134. -- ##PrimitiveArray.size
         builtin.PrimitiveArray.size : PrimitiveArray a -> Nat
         
-  1130. -- ##PrimitiveArray.toByteArray
+  1135. -- ##PrimitiveArray.toByteArray
         builtin.PrimitiveArray.toByteArray : PrimitiveArray a
         -> ImmutableByteArray
         
-  1131. -- ##PrimitiveArray.toList
+  1136. -- ##PrimitiveArray.toList
         builtin.PrimitiveArray.toList : PrimitiveArray a -> [a]
         
-  1132. -- ##PrimitiveArray.withElementBits
+  1137. -- ##PrimitiveArray.withElementBits
         builtin.PrimitiveArray.withElementBits : Nat
         -> PrimitiveArray a
         ->{Exception} PrimitiveArray a
         
-  1133. -- ##Ref
+  1138. -- ##Ref
         builtin type builtin.Ref
         
-  1134. -- ##Ref.read
+  1139. -- ##Ref.read
         builtin.Ref.read : Ref g a ->{g} a
         
-  1135. -- ##Ref.write
+  1140. -- ##Ref.write
         builtin.Ref.write : Ref g a -> a ->{g} ()
         
-  1136. -- ##Effect
+  1141. -- ##Effect
         builtin type builtin.Request
         
-  1137. -- #bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0
+  1142. -- #bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0
         type builtin.RewriteCase a b
         
-  1138. -- #bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0#0
+  1143. -- #bga77hj5p43epjosu36iero5ulpm7hqrct1slj5ivdcajsr52ksjam8d5smq2965netv9t43o3g0amgva26qoatt4qth29khkuds2t0#0
         builtin.RewriteCase.RewriteCase : a
         -> b
         -> RewriteCase a b
         
-  1139. -- #qcot4bpj2skgnui8hoignn6fl2gnn2nfrur451ft2egd5n1ndu6ti4uu7r1mvtc8r4p7iielfijk2mb7md9tt2m2rdvaikah4oluf7o
+  1144. -- #qcot4bpj2skgnui8hoignn6fl2gnn2nfrur451ft2egd5n1ndu6ti4uu7r1mvtc8r4p7iielfijk2mb7md9tt2m2rdvaikah4oluf7o
         type builtin.Rewrites a
         
-  1140. -- #qcot4bpj2skgnui8hoignn6fl2gnn2nfrur451ft2egd5n1ndu6ti4uu7r1mvtc8r4p7iielfijk2mb7md9tt2m2rdvaikah4oluf7o#0
+  1145. -- #qcot4bpj2skgnui8hoignn6fl2gnn2nfrur451ft2egd5n1ndu6ti4uu7r1mvtc8r4p7iielfijk2mb7md9tt2m2rdvaikah4oluf7o#0
         builtin.Rewrites.Rewrites : a -> Rewrites a
         
-  1141. -- #nu6eab37fl81lb5hfcainu83hph0ksqjsjgjbqvc3t8o13djtt5511qfa6tuggc5c3re06c5p6eto5o2cqme0jdlo31nnd13npqigjo
+  1146. -- #nu6eab37fl81lb5hfcainu83hph0ksqjsjgjbqvc3t8o13djtt5511qfa6tuggc5c3re06c5p6eto5o2cqme0jdlo31nnd13npqigjo
         type builtin.RewriteSignature a b
         
-  1142. -- #nu6eab37fl81lb5hfcainu83hph0ksqjsjgjbqvc3t8o13djtt5511qfa6tuggc5c3re06c5p6eto5o2cqme0jdlo31nnd13npqigjo#0
+  1147. -- #nu6eab37fl81lb5hfcainu83hph0ksqjsjgjbqvc3t8o13djtt5511qfa6tuggc5c3re06c5p6eto5o2cqme0jdlo31nnd13npqigjo#0
         builtin.RewriteSignature.RewriteSignature : (a
          -> b
          -> ())
         -> RewriteSignature a b
         
-  1143. -- #bvffhraos4oatd3qmedt676dqul9c1oj8r4cqns36lsrue84kl0ote15iqbbmgu8joek3gce1h2raqas5b9nnvs2d79l9mrpmmi2sf0
+  1148. -- #bvffhraos4oatd3qmedt676dqul9c1oj8r4cqns36lsrue84kl0ote15iqbbmgu8joek3gce1h2raqas5b9nnvs2d79l9mrpmmi2sf0
         type builtin.RewriteTerm a b
         
-  1144. -- #bvffhraos4oatd3qmedt676dqul9c1oj8r4cqns36lsrue84kl0ote15iqbbmgu8joek3gce1h2raqas5b9nnvs2d79l9mrpmmi2sf0#0
+  1149. -- #bvffhraos4oatd3qmedt676dqul9c1oj8r4cqns36lsrue84kl0ote15iqbbmgu8joek3gce1h2raqas5b9nnvs2d79l9mrpmmi2sf0#0
         builtin.RewriteTerm.RewriteTerm : a
         -> b
         -> RewriteTerm a b
         
-  1145. -- ##runtime.ir
+  1150. -- ##runtime.ir
         builtin.runtime.ir : a -> Text
         
-  1146. -- ##Scope
+  1151. -- ##Scope
         builtin type builtin.Scope
         
-  1147. -- ##Scope.array
+  1152. -- ##Scope.array
         builtin.Scope.array : Nat
         ->{Scope s} MutableArray (Scope s) a
         
-  1148. -- ##Scope.arrayOf
+  1153. -- ##Scope.arrayOf
         builtin.Scope.arrayOf : a
         -> Nat
         ->{Scope s} MutableArray (Scope s) a
         
-  1149. -- ##Scope.bytearray
+  1154. -- ##Scope.bytearray
         builtin.Scope.bytearray : Nat
         ->{Scope s} MutableByteArray (Scope s)
         
-  1150. -- ##Scope.bytearrayOf
+  1155. -- ##Scope.bytearrayOf
         builtin.Scope.bytearrayOf : Nat
         -> Nat
         ->{Scope s} MutableByteArray (Scope s)
         
-  1151. -- ##Scope.pinnedByteArray
+  1156. -- ##Scope.pinnedByteArray
         builtin.Scope.pinnedByteArray : Nat
         ->{Scope s} PinnedByteArray (Scope s)
         
-  1152. -- ##Scope.pinnedByteArrayOf
+  1157. -- ##Scope.pinnedByteArrayOf
         builtin.Scope.pinnedByteArrayOf : Nat
         -> Nat
         ->{Scope s} PinnedByteArray (Scope s)
         
-  1153. -- ##Scope.ref
+  1158. -- ##Scope.ref
         builtin.Scope.ref : a ->{Scope s} Ref {Scope s} a
         
-  1154. -- ##Scope.run
+  1159. -- ##Scope.run
         builtin.Scope.run : (∀ s. '{g, Scope s} r) ->{g} r
         
-  1155. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320
+  1160. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320
         structural type builtin.SeqView a b
         
-  1156. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320#0
+  1161. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320#0
         builtin.SeqView.VElem : a -> b -> SeqView a b
         
-  1157. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320#1
+  1162. -- #6uigas14aqgd889s036hq9ssrlo22pju41009m0rktetcrbm97qniljjc1rv1u661r4f63oq6pupoevghs8a2hupvlbi6qi4ntn9320#1
         builtin.SeqView.VEmpty : SeqView a b
         
-  1158. -- #prrhin67cemaummdiu0c35cj17g8m7t96qne5i8vfj9m6ur338250jukj6q33ob0llgl9vvgc50rfgiiu7u0nvg5fvajkpqa0amjct0
+  1163. -- #prrhin67cemaummdiu0c35cj17g8m7t96qne5i8vfj9m6ur338250jukj6q33ob0llgl9vvgc50rfgiiu7u0nvg5fvajkpqa0amjct0
         structural type builtin.Set a
         
-  1159. -- #prrhin67cemaummdiu0c35cj17g8m7t96qne5i8vfj9m6ur338250jukj6q33ob0llgl9vvgc50rfgiiu7u0nvg5fvajkpqa0amjct0#0
+  1164. -- #prrhin67cemaummdiu0c35cj17g8m7t96qne5i8vfj9m6ur338250jukj6q33ob0llgl9vvgc50rfgiiu7u0nvg5fvajkpqa0amjct0#0
         builtin.Set.Set : Map a () -> Set a
         
-  1160. -- ##Socket.toText
+  1165. -- ##Socket.toText
         builtin.Socket.toText : Socket -> Text
         
-  1161. -- ##specialize
+  1166. -- ##specialize
         builtin.specialize : (a ->{g} b) -> a ->{g} b
         
-  1162. -- ##specialize.boundary
+  1167. -- ##specialize.boundary
         builtin.specialize.boundary : (a ->{g} b) -> a ->{g} b
         
-  1163. -- #pfp0ajb4v2mb9tspp29v53dkacb76aa1t5kbk1dl0q354cjcg4egdpmvtr5d6t818ucon9eubf6r1vdvh926fgk8otvbkvbpn90levo
+  1168. -- #pfp0ajb4v2mb9tspp29v53dkacb76aa1t5kbk1dl0q354cjcg4egdpmvtr5d6t818ucon9eubf6r1vdvh926fgk8otvbkvbpn90levo
         builtin.syntax.docAside : Doc2 -> Doc2
         
-  1164. -- #mvov9qf78ctohefjbmrgs8ussspo5juhf75pee4ikkg8asuos72unn4pjn3fdel8471soj2vaskd5ls103pb6nb8qf75sjn4igs7v48
+  1169. -- #mvov9qf78ctohefjbmrgs8ussspo5juhf75pee4ikkg8asuos72unn4pjn3fdel8471soj2vaskd5ls103pb6nb8qf75sjn4igs7v48
         builtin.syntax.docBlockquote : Doc2 -> Doc2
         
-  1165. -- #cg64hg7dag89u80104kit2p40rhmo1k6h1j8obfhjolpogs705bt6hc92ct6rfj8h74m3ioug14u9pm1s7qqpmjda2srjojhi01nvf0
+  1170. -- #cg64hg7dag89u80104kit2p40rhmo1k6h1j8obfhjolpogs705bt6hc92ct6rfj8h74m3ioug14u9pm1s7qqpmjda2srjojhi01nvf0
         builtin.syntax.docBold : Doc2 -> Doc2
         
-  1166. -- #3qd5kt9gjiggrb871al82n11jccedl3kb5p8ffemr703frn38tqajkett30fg7hef5orh7vl0obp3lap9qq2po3ufcnu4k3bik81rlg
+  1171. -- #3qd5kt9gjiggrb871al82n11jccedl3kb5p8ffemr703frn38tqajkett30fg7hef5orh7vl0obp3lap9qq2po3ufcnu4k3bik81rlg
         builtin.syntax.docBulletedList : [Doc2] -> Doc2
         
-  1167. -- #el0rph43k5qg25qg20o5jdjukuful041r87v92tcb2339om0hp9u6vqtrcrfkvgj78hrpo2o1l39bbg1oier87pvgkli0lkgalgpo90
+  1172. -- #el0rph43k5qg25qg20o5jdjukuful041r87v92tcb2339om0hp9u6vqtrcrfkvgj78hrpo2o1l39bbg1oier87pvgkli0lkgalgpo90
         builtin.syntax.docCallout : Optional Doc2
         -> Doc2
         -> Doc2
         
-  1168. -- #7jij106qpusbsbpqhmtgrk59qo8ss9e77rtrc1h9hbpnbab8sq717fe6hppmhhds9smqbv3k2q0irjgoe4mogatlp9e4k25kopt6rgo
+  1173. -- #7jij106qpusbsbpqhmtgrk59qo8ss9e77rtrc1h9hbpnbab8sq717fe6hppmhhds9smqbv3k2q0irjgoe4mogatlp9e4k25kopt6rgo
         builtin.syntax.docCode : Doc2 -> Doc2
         
-  1169. -- #3paq4qqrk028tati33723c4aqi7ebgnjln12avbnf7eu8h8sflg0frlehb4lni4ru0pcfg9ftsurq3pb2q11cfebeki51vom697l7h0
+  1174. -- #3paq4qqrk028tati33723c4aqi7ebgnjln12avbnf7eu8h8sflg0frlehb4lni4ru0pcfg9ftsurq3pb2q11cfebeki51vom697l7h0
         builtin.syntax.docCodeBlock : Text -> Text -> Doc2
         
-  1170. -- #1of955s8tqa74vu0ve863p8dn2mncc2anmms54aj084pkbdcpml6ckvs0qb4defi0df3b1e8inp29p60ac93hf2u7to0je4op9fum40
+  1175. -- #1of955s8tqa74vu0ve863p8dn2mncc2anmms54aj084pkbdcpml6ckvs0qb4defi0df3b1e8inp29p60ac93hf2u7to0je4op9fum40
         builtin.syntax.docColumn : [Doc2] -> Doc2
         
-  1171. -- #ukv56cjchfao07qb08l7iimd2mmv09s5glmtljo5b71leaijtja04obd0u1hsr38itjnv85f7jvd37nr654bl4lfn4msr1one0hi4s0
+  1176. -- #ukv56cjchfao07qb08l7iimd2mmv09s5glmtljo5b71leaijtja04obd0u1hsr38itjnv85f7jvd37nr654bl4lfn4msr1one0hi4s0
         builtin.syntax.docEmbedAnnotation : tm -> Doc2.Term
         
-  1172. -- #uccvv8mn62ne8iqppsnpgbquqmhk4hk3n4tg7p6kttr20gov4698tu18jmmvdcs7ab455q7kklhb4uv1mtei4vbvq4qmbtbu1dbagmg
+  1177. -- #uccvv8mn62ne8iqppsnpgbquqmhk4hk3n4tg7p6kttr20gov4698tu18jmmvdcs7ab455q7kklhb4uv1mtei4vbvq4qmbtbu1dbagmg
         builtin.syntax.docEmbedAnnotations : tms -> tms
         
-  1173. -- #3r6c432d46j544g26chbfgfqrr79k7disfn41igdpe0thjar30lrjhqsuhipsr9rvg8jk6rpmnalc5iu8j842sq3svu1bo4c02og7to
+  1178. -- #3r6c432d46j544g26chbfgfqrr79k7disfn41igdpe0thjar30lrjhqsuhipsr9rvg8jk6rpmnalc5iu8j842sq3svu1bo4c02og7to
         builtin.syntax.docEmbedSignatureLink : '{g} t
         -> Doc2.Term
         
-  1174. -- #pjtf55viib2vgc4hp60e2bui7r8iij7kan0u6uq6d60d6d6ccpq81f9ngcrou2lob9maqsvcqsa85ev4171iml9elg5hbfaopijo6lo
+  1179. -- #pjtf55viib2vgc4hp60e2bui7r8iij7kan0u6uq6d60d6d6ccpq81f9ngcrou2lob9maqsvcqsa85ev4171iml9elg5hbfaopijo6lo
         builtin.syntax.docEmbedTermLink : '{g} t
         -> Either a Doc2.Term
         
-  1175. -- #7t98ois54isfkh31uefvdg4bg302s5q3sun4hfh0mqnosk4ded353jp0p2ij6b22vnvlcbipcv2jb91suh6qc33i7uqlfuto9f0r4n8
+  1180. -- #7t98ois54isfkh31uefvdg4bg302s5q3sun4hfh0mqnosk4ded353jp0p2ij6b22vnvlcbipcv2jb91suh6qc33i7uqlfuto9f0r4n8
         builtin.syntax.docEmbedTypeLink : typ -> Either typ b
         
-  1176. -- #ngon71rp4i6a3qd36pu015kk7d7il2i1491upfgernpm635hkjhcrm84oumfe6tvn193nb1lsrkulvvnmq5os0evm6sndlarquhe3i0
+  1181. -- #ngon71rp4i6a3qd36pu015kk7d7il2i1491upfgernpm635hkjhcrm84oumfe6tvn193nb1lsrkulvvnmq5os0evm6sndlarquhe3i0
         builtin.syntax.docEval : 'a -> Doc2
         
-  1177. -- #hsmpfd41n9m02atorpvnj2gf7lcf04o51nrc8kohfddgq4vo18unk2c1ci8pfsam9f4i02babsu7urhvcek8fbfrilcusrgnaifp278
+  1182. -- #hsmpfd41n9m02atorpvnj2gf7lcf04o51nrc8kohfddgq4vo18unk2c1ci8pfsam9f4i02babsu7urhvcek8fbfrilcusrgnaifp278
         builtin.syntax.docEvalInline : 'a -> Doc2
         
-  1178. -- #73m68mnahgud6dl9red3rcmd49qn80d0ptr2m1h163e1jr1fitibr2hf84o62cqs7dsqiuea578ge7en7kk290k6778lgo39btl5468
+  1183. -- #73m68mnahgud6dl9red3rcmd49qn80d0ptr2m1h163e1jr1fitibr2hf84o62cqs7dsqiuea578ge7en7kk290k6778lgo39btl5468
         builtin.syntax.docExample : Nat -> '{g} t -> Doc2
         
-  1179. -- #62nif2cvq90cnds9eo95hdn6uvgqo6np4eku52ar4pnb18sfdetl9oo6cu99hbksfa0b4krlcvse5gr5uv5k5b0ukuovt75krhlp418
+  1184. -- #62nif2cvq90cnds9eo95hdn6uvgqo6np4eku52ar4pnb18sfdetl9oo6cu99hbksfa0b4krlcvse5gr5uv5k5b0ukuovt75krhlp418
         builtin.syntax.docExampleBlock : Nat -> '{g} t -> Doc2
         
-  1180. -- #pomj7lft70jnnuk5job0pstih2mosva1oee4tediqbkhnm54tjqnfe6qs1mqt8os1ehg9ksgenb6veub2ngdpb1qat400vn0bj3fju0
+  1185. -- #pomj7lft70jnnuk5job0pstih2mosva1oee4tediqbkhnm54tjqnfe6qs1mqt8os1ehg9ksgenb6veub2ngdpb1qat400vn0bj3fju0
         builtin.syntax.docFoldedSource : [( Either
           Link.Type Doc2.Term,
           [Doc2.Term])]
         -> Doc2
         
-  1181. -- #dg44n9t54o1jkl3dtecsqh9vvs57jsvtvbfohkrtolqqgf2g7mf5el9i5jhg6qop1arms99c7s34d9h5rnrvf1fi4100lerjg3b38q8
+  1186. -- #dg44n9t54o1jkl3dtecsqh9vvs57jsvtvbfohkrtolqqgf2g7mf5el9i5jhg6qop1arms99c7s34d9h5rnrvf1fi4100lerjg3b38q8
         builtin.syntax.docFormatConsole : Doc2
         -> Pretty (Either SpecialForm ConsoleText)
         
-  1182. -- #99qvifgs3u7nof50jbp5lhrf8cab0qiujr1tque2b7hfj56r39o8ot2fafhafuphoraddl1j142k994e22g5v2rhq98flc0954t5918
+  1187. -- #99qvifgs3u7nof50jbp5lhrf8cab0qiujr1tque2b7hfj56r39o8ot2fafhafuphoraddl1j142k994e22g5v2rhq98flc0954t5918
         builtin.syntax.docGroup : Doc2 -> Doc2
         
-  1183. -- #gsratvk7mo273bqhivdv06f9rog2cj48u7ci0jp6ubt5oidf8cq0rjilimkas5801inbbsjcedh61jl40i3en1qu6r9vfe684ad6r08
+  1188. -- #gsratvk7mo273bqhivdv06f9rog2cj48u7ci0jp6ubt5oidf8cq0rjilimkas5801inbbsjcedh61jl40i3en1qu6r9vfe684ad6r08
         builtin.syntax.docItalic : Doc2 -> Doc2
         
-  1184. -- #piohhscvm6lgpk6vfg91u2ndmlfv81nnkspihom77ucr4dev6s22rk2n9hp38nifh5p8vt7jfvep85vudpvlg2tt99e9s2qfjv5oau8
+  1189. -- #piohhscvm6lgpk6vfg91u2ndmlfv81nnkspihom77ucr4dev6s22rk2n9hp38nifh5p8vt7jfvep85vudpvlg2tt99e9s2qfjv5oau8
         builtin.syntax.docJoin : [Doc2] -> Doc2
         
-  1185. -- #hjdqcolihf4obmnfoakl2t5hs1e39hpmpo9ijvc37fqgejog1ii7fpd4q2fe2rkm62tf81unmqlbud8uh63vaa9feaekg5a7uo3nq00
+  1190. -- #hjdqcolihf4obmnfoakl2t5hs1e39hpmpo9ijvc37fqgejog1ii7fpd4q2fe2rkm62tf81unmqlbud8uh63vaa9feaekg5a7uo3nq00
         builtin.syntax.docLink : Either Link.Type Doc2.Term
         -> Doc2
         
-  1186. -- #iv6urr76b0ohvr22qa6d05e7e01cd0re77g8c98cm0bqo0im345fotsevqnhk1igtutkrrqm562gtltofvku5mh0i87ru8tdf0i53bo
+  1191. -- #iv6urr76b0ohvr22qa6d05e7e01cd0re77g8c98cm0bqo0im345fotsevqnhk1igtutkrrqm562gtltofvku5mh0i87ru8tdf0i53bo
         builtin.syntax.docNamedLink : Doc2 -> Doc2 -> Doc2
         
-  1187. -- #b5dvn0bqj3rc1rkmlep5f6cd6n3vp247hqku8lqndena5ocgcoae18iuq3985finagr919re4fvji011ved0g21i6o0je2jn8f7k1p0
+  1192. -- #b5dvn0bqj3rc1rkmlep5f6cd6n3vp247hqku8lqndena5ocgcoae18iuq3985finagr919re4fvji011ved0g21i6o0je2jn8f7k1p0
         builtin.syntax.docNumberedList : Nat -> [Doc2] -> Doc2
         
-  1188. -- #fs8mho20fqj31ch5kpn8flm4geomotov7fb5ct8mtnh52ladorgp22vder3jgt1mr0u710e6s9gn4u36c9sp19vitvq1r0adtm3t1c0
+  1193. -- #fs8mho20fqj31ch5kpn8flm4geomotov7fb5ct8mtnh52ladorgp22vder3jgt1mr0u710e6s9gn4u36c9sp19vitvq1r0adtm3t1c0
         builtin.syntax.docParagraph : [Doc2] -> Doc2
         
-  1189. -- #6dvkai3hc122e2h2h8c3jnijink5m20e27i640qvnt6smefpp2vna1rq4gbmulhb46tdabmkb5hsjeiuo4adtsutg4iu1vfmqhlueso
+  1194. -- #6dvkai3hc122e2h2h8c3jnijink5m20e27i640qvnt6smefpp2vna1rq4gbmulhb46tdabmkb5hsjeiuo4adtsutg4iu1vfmqhlueso
         builtin.syntax.docSection : Doc2 -> [Doc2] -> Doc2
         
-  1190. -- #n0idf1bdrq5vgpk4pj9db5demk1es4jsnpodfoajftehvqjelsi0h5j2domdllq2peltdek4ptaqfpl4o8l6jpmqhcom9vq107ivdu0
+  1195. -- #n0idf1bdrq5vgpk4pj9db5demk1es4jsnpodfoajftehvqjelsi0h5j2domdllq2peltdek4ptaqfpl4o8l6jpmqhcom9vq107ivdu0
         builtin.syntax.docSignature : [Doc2.Term] -> Doc2
         
-  1191. -- #git1povkck9jrptdmmpqrv1g17ptbq9hr17l52l8477ijk4cia24tr7cj36v1o22mvtk00qoo5jt4bs4e79sl3eh6is8ubh8aoc1pu0
+  1196. -- #git1povkck9jrptdmmpqrv1g17ptbq9hr17l52l8477ijk4cia24tr7cj36v1o22mvtk00qoo5jt4bs4e79sl3eh6is8ubh8aoc1pu0
         builtin.syntax.docSignatureInline : Doc2.Term -> Doc2
         
-  1192. -- #47agivvofl1jegbqpdg0eeed72mdj29d623e4kdei0l10mhgckif7q2pd968ggribregcknra9u43mhehr1q86n0t4vbe4eestnu9l8
+  1197. -- #47agivvofl1jegbqpdg0eeed72mdj29d623e4kdei0l10mhgckif7q2pd968ggribregcknra9u43mhehr1q86n0t4vbe4eestnu9l8
         builtin.syntax.docSource : [( Either Link.Type Doc2.Term,
           [Doc2.Term])]
         -> Doc2
         
-  1193. -- #n6uk5tc4d8ipbga8boelh51ro24paveca9fijm1nkn3tlfddqludmlppb2ps8807v2kuou1a262sa59764mdhug2va69q4sls5jli10
+  1198. -- #n6uk5tc4d8ipbga8boelh51ro24paveca9fijm1nkn3tlfddqludmlppb2ps8807v2kuou1a262sa59764mdhug2va69q4sls5jli10
         builtin.syntax.docSourceElement : link
         -> annotations
         -> (link, annotations)
         
-  1194. -- #nurq288b5rfp1f5keccleh51ojgcpd2rp7cane6ftquf7gidtamffb8tr1r5h6luk1nsrqomn1k4as4kcpaskjjv35rnvoous457sag
+  1199. -- #nurq288b5rfp1f5keccleh51ojgcpd2rp7cane6ftquf7gidtamffb8tr1r5h6luk1nsrqomn1k4as4kcpaskjjv35rnvoous457sag
         builtin.syntax.docStrikethrough : Doc2 -> Doc2
         
-  1195. -- #4ns2amu2njhvb5mtdvh3v7oljjb5ammnb41us4ekpbhb337b6mo2a4q0790cmrusko7omphtfdsaust2fn49hr5acl40ef8fkb9556g
+  1200. -- #4ns2amu2njhvb5mtdvh3v7oljjb5ammnb41us4ekpbhb337b6mo2a4q0790cmrusko7omphtfdsaust2fn49hr5acl40ef8fkb9556g
         builtin.syntax.docTable : [[Doc2]] -> Doc2
         
-  1196. -- #i77kddfr68gbjt3767a091dtnqff9beltojh93md8peo28t59c6modeccsfd2tnrtmd75fa7dn0ie21kcv4me098q91h4ftg9eau5fo
+  1201. -- #i77kddfr68gbjt3767a091dtnqff9beltojh93md8peo28t59c6modeccsfd2tnrtmd75fa7dn0ie21kcv4me098q91h4ftg9eau5fo
         builtin.syntax.docTooltip : Doc2 -> Doc2 -> Doc2
         
-  1197. -- #r0hdacbk2orcb2ate3uhd7ht05hmfa8643slm3u63nb3jaaim533up04lgt0pq97is43v2spkqble7mtu8f63hgcc0k2tb2jhpr2b68
+  1202. -- #r0hdacbk2orcb2ate3uhd7ht05hmfa8643slm3u63nb3jaaim533up04lgt0pq97is43v2spkqble7mtu8f63hgcc0k2tb2jhpr2b68
         builtin.syntax.docTransclude : d -> d
         
-  1198. -- #0nptdh40ngakd2rh92bl573a7vbdjcj2kc8rai39v8bb9dfpbj90i7nob381usjsott41c3cpo2m2q095fm0k0r68e8mrda135qa1k0
+  1203. -- #0nptdh40ngakd2rh92bl573a7vbdjcj2kc8rai39v8bb9dfpbj90i7nob381usjsott41c3cpo2m2q095fm0k0r68e8mrda135qa1k0
         builtin.syntax.docUntitledSection : [Doc2] -> Doc2
         
-  1199. -- #krjm78blt08v52c52l4ubsnfidcrs0h6010j2v2h9ud38mgm6jj4vuqn4okp4g75039o7u78sbg6ghforucbfdf94f8am9kvt6875jo
+  1204. -- #krjm78blt08v52c52l4ubsnfidcrs0h6010j2v2h9ud38mgm6jj4vuqn4okp4g75039o7u78sbg6ghforucbfdf94f8am9kvt6875jo
         builtin.syntax.docVerbatim : Doc2 -> Doc2
         
-  1200. -- #c14vgd4g1tkumf4jjd9vcoos1olb3f4gbc3hketf5l8h3i0efk8igbinh6gn018tr5075uo5nv1elva6tki6ofo3pdafidrkv9m0ot0
+  1205. -- #c14vgd4g1tkumf4jjd9vcoos1olb3f4gbc3hketf5l8h3i0efk8igbinh6gn018tr5075uo5nv1elva6tki6ofo3pdafidrkv9m0ot0
         builtin.syntax.docWord : Text -> Doc2
         
-  1201. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0
+  1206. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0
         type builtin.Test.Result
         
-  1202. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0#0
+  1207. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0#0
         builtin.Test.Result.Fail : Text -> Result
         
-  1203. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0#1
+  1208. -- #aql7qk3iud6vs4cvu43aimopoosgk0fnipibdkc3so13adencmibgfn0u5c01r0adei55nkl3ttsjhl8gbj7tr4gnpj63g64ftbq6s0#1
         builtin.Test.Result.Ok : Text -> Result
         
-  1204. -- ##Text
+  1209. -- ##Text
         builtin type builtin.Text
         
-  1205. -- ##Text.!=
+  1210. -- ##Text.!=
         builtin.Text.!= : Text -> Text -> Boolean
         
-  1206. -- ##Text.++
+  1211. -- ##Text.++
         builtin.Text.++ : Text -> Text -> Text
         
-  1207. -- #nv11qo7s2lqirk3qb44jkm3q3fb6i3mn72ji2c52eubh3kufrdumanblh2bnql1o24efdhmue0v21gd7d1p5ec9j6iqrmekas0183do
+  1212. -- #nv11qo7s2lqirk3qb44jkm3q3fb6i3mn72ji2c52eubh3kufrdumanblh2bnql1o24efdhmue0v21gd7d1p5ec9j6iqrmekas0183do
         builtin.Text.alignLeftWith : Nat -> Char -> Text -> Text
         
-  1208. -- #ebeq250fdoigvu89fneb4c24f8f18eotc8kocdmosn4ri9shoeeg7ofkejts6clm5c6bifce66qtr0vpfkrhuup2en3khous41hp8rg
+  1213. -- #ebeq250fdoigvu89fneb4c24f8f18eotc8kocdmosn4ri9shoeeg7ofkejts6clm5c6bifce66qtr0vpfkrhuup2en3khous41hp8rg
         builtin.Text.alignRightWith : Nat
         -> Char
         -> Text
         -> Text
         
-  1209. -- ##Text.drop
+  1214. -- ##Text.drop
         builtin.Text.drop : Nat -> Text -> Text
         
-  1210. -- ##Text.empty
+  1215. -- ##Text.empty
         builtin.Text.empty : Text
         
-  1211. -- ##Text.==
+  1216. -- ##Text.==
         builtin.Text.eq : Text -> Text -> Boolean
         
-  1212. -- ##Text.fromCharList
+  1217. -- ##Text.fromCharList
         builtin.Text.fromCharList : [Char] -> Text
         
-  1213. -- ##Text.fromUtf8.impl.v3
+  1218. -- ##Text.fromUtf8.impl.v3
         builtin.Text.fromUtf8.impl : Bytes
         -> Either Failure Text
         
-  1214. -- ##Text.>
+  1219. -- ##Text.>
         builtin.Text.gt : Text -> Text -> Boolean
         
-  1215. -- ##Text.>=
+  1220. -- ##Text.>=
         builtin.Text.gteq : Text -> Text -> Boolean
         
-  1216. -- ##Text.indexOf
+  1221. -- ##Text.indexOf
         builtin.Text.indexOf : Text -> Text -> Optional Nat
         
-  1217. -- ##Text.<
+  1222. -- ##Text.<
         builtin.Text.lt : Text -> Text -> Boolean
         
-  1218. -- ##Text.<=
+  1223. -- ##Text.<=
         builtin.Text.lteq : Text -> Text -> Boolean
         
-  1219. -- ##Text.patterns.anyChar
+  1224. -- ##Text.patterns.anyChar
         builtin.Text.patterns.anyChar : builtin.Pattern Text
         
-  1220. -- ##Text.patterns.char
+  1225. -- ##Text.patterns.char
         builtin.Text.patterns.char : Class
         -> builtin.Pattern Text
         
-  1221. -- ##Text.patterns.charIn
+  1226. -- ##Text.patterns.charIn
         builtin.Text.patterns.charIn : [Char]
         -> builtin.Pattern Text
         
-  1222. -- ##Text.patterns.charRange
+  1227. -- ##Text.patterns.charRange
         builtin.Text.patterns.charRange : Char
         -> Char
         -> builtin.Pattern Text
         
-  1223. -- ##Text.patterns.digit
+  1228. -- ##Text.patterns.digit
         builtin.Text.patterns.digit : builtin.Pattern Text
         
-  1224. -- ##Text.patterns.eof
+  1229. -- ##Text.patterns.eof
         builtin.Text.patterns.eof : builtin.Pattern Text
         
-  1225. -- ##Text.patterns.letter
+  1230. -- ##Text.patterns.letter
         builtin.Text.patterns.letter : builtin.Pattern Text
         
-  1226. -- ##Text.patterns.literal
+  1231. -- ##Text.patterns.literal
         builtin.Text.patterns.literal : Text
         -> builtin.Pattern Text
         
-  1227. -- ##Text.patterns.lookbehind
+  1232. -- ##Text.patterns.lookbehind
         builtin.Text.patterns.lookbehind : Class
         -> builtin.Pattern Text
         
-  1228. -- ##Text.patterns.negativeLookbehind
+  1233. -- ##Text.patterns.negativeLookbehind
         builtin.Text.patterns.negativeLookbehind : Class
         -> builtin.Pattern Text
         
-  1229. -- ##Text.patterns.notCharIn
+  1234. -- ##Text.patterns.notCharIn
         builtin.Text.patterns.notCharIn : [Char]
         -> builtin.Pattern Text
         
-  1230. -- ##Text.patterns.notCharRange
+  1235. -- ##Text.patterns.notCharRange
         builtin.Text.patterns.notCharRange : Char
         -> Char
         -> builtin.Pattern Text
         
-  1231. -- ##Text.patterns.punctuation
+  1236. -- ##Text.patterns.punctuation
         builtin.Text.patterns.punctuation : builtin.Pattern Text
         
-  1232. -- ##Text.patterns.space
+  1237. -- ##Text.patterns.space
         builtin.Text.patterns.space : builtin.Pattern Text
         
-  1233. -- ##Text.repeat
+  1238. -- ##Text.repeat
         builtin.Text.repeat : Nat -> Text -> Text
         
-  1234. -- ##Text.reverse
+  1239. -- ##Text.reverse
         builtin.Text.reverse : Text -> Text
         
-  1235. -- ##Text.size
+  1240. -- ##Text.size
         builtin.Text.size : Text -> Nat
         
-  1236. -- ##Text.take
+  1241. -- ##Text.take
         builtin.Text.take : Nat -> Text -> Text
         
-  1237. -- ##Text.toCharList
+  1242. -- ##Text.toCharList
         builtin.Text.toCharList : Text -> [Char]
         
-  1238. -- ##Text.toLowercase
+  1243. -- ##Text.toLowercase
         builtin.Text.toLowercase : Text -> Text
         
-  1239. -- ##Text.toUppercase
+  1244. -- ##Text.toUppercase
         builtin.Text.toUppercase : Text -> Text
         
-  1240. -- ##Text.toUtf8
+  1245. -- ##Text.toUtf8
         builtin.Text.toUtf8 : Text -> Bytes
         
-  1241. -- ##Text.uncons
+  1246. -- ##Text.uncons
         builtin.Text.uncons : Text -> Optional (Char, Text)
         
-  1242. -- ##Text.unsnoc
+  1247. -- ##Text.unsnoc
         builtin.Text.unsnoc : Text -> Optional (Text, Char)
         
-  1243. -- ##ThreadId.toText
+  1248. -- ##ThreadId.toText
         builtin.ThreadId.toText : ThreadId -> Text
         
-  1244. -- ##todo
+  1249. -- ##todo
         builtin.todo : a -> b
         
-  1245. -- #2lg4ah6ir6t129m33d7gssnigacral39qdamo20mn6r2vefliubpeqnjhejai9ekjckv0qnu9mlu3k9nbpfhl2schec4dohn7rjhjt8
+  1250. -- #2lg4ah6ir6t129m33d7gssnigacral39qdamo20mn6r2vefliubpeqnjhejai9ekjckv0qnu9mlu3k9nbpfhl2schec4dohn7rjhjt8
         structural type builtin.Tuple a b
         
-  1246. -- #2lg4ah6ir6t129m33d7gssnigacral39qdamo20mn6r2vefliubpeqnjhejai9ekjckv0qnu9mlu3k9nbpfhl2schec4dohn7rjhjt8#0
+  1251. -- #2lg4ah6ir6t129m33d7gssnigacral39qdamo20mn6r2vefliubpeqnjhejai9ekjckv0qnu9mlu3k9nbpfhl2schec4dohn7rjhjt8#0
         builtin.Tuple.Cons : a -> b -> Tuple a b
         
-  1247. -- ##UDPSocket
+  1252. -- ##UDPSocket
         builtin type builtin.UDPSocket
         
-  1248. -- #00nv2kob8fp11qdkr750rlppf81cda95m3q0niohj1pvljnjl4r3hqrhvp1un2p40ptgkhhsne7hocod90r3qdlus9guivh7j3qcq0g
+  1253. -- #00nv2kob8fp11qdkr750rlppf81cda95m3q0niohj1pvljnjl4r3hqrhvp1un2p40ptgkhhsne7hocod90r3qdlus9guivh7j3qcq0g
         structural type builtin.Unit
         
-  1249. -- #00nv2kob8fp11qdkr750rlppf81cda95m3q0niohj1pvljnjl4r3hqrhvp1un2p40ptgkhhsne7hocod90r3qdlus9guivh7j3qcq0g#0
+  1254. -- #00nv2kob8fp11qdkr750rlppf81cda95m3q0niohj1pvljnjl4r3hqrhvp1un2p40ptgkhhsne7hocod90r3qdlus9guivh7j3qcq0g#0
         builtin.Unit.Unit : ()
         
-  1250. -- ##Universal.<
+  1255. -- ##Universal.<
         builtin.Universal.< : a -> a -> Boolean
         
-  1251. -- ##Universal.<=
+  1256. -- ##Universal.<=
         builtin.Universal.<= : a -> a -> Boolean
         
-  1252. -- ##Universal.==
+  1257. -- ##Universal.==
         builtin.Universal.== : a -> a -> Boolean
         
-  1253. -- ##Universal.>
+  1258. -- ##Universal.>
         builtin.Universal.> : a -> a -> Boolean
         
-  1254. -- ##Universal.>=
+  1259. -- ##Universal.>=
         builtin.Universal.>= : a -> a -> Boolean
         
-  1255. -- ##Universal.compare
+  1260. -- ##Universal.compare
         builtin.Universal.compare : a -> a -> Int
         
-  1256. -- ##Universal.murmurHash
+  1261. -- ##Universal.murmurHash
         builtin.Universal.murmurHash : a -> Nat
         
-  1257. -- ##Universal.murmurHashUntyped
+  1262. -- ##Universal.murmurHashUntyped
         builtin.Universal.murmurHashUntyped : a -> Nat
         
-  1258. -- ##unsafe.coerceAbilities
+  1263. -- ##unsafe.coerceAbilities
         builtin.unsafe.coerceAbilities : (a ->{e1} b) -> a -> b
         
-  1259. -- ##Value
+  1264. -- ##Value
         builtin type builtin.Value
         
-  1260. -- ##Value.dependencies
+  1265. -- ##Value.dependencies
         builtin.Value.dependencies : Value -> [Link.Term]
         
-  1261. -- ##Value.deserialize
+  1266. -- ##Value.deserialize
         builtin.Value.deserialize : Bytes -> Either Text Value
         
-  1262. -- ##Value.load
+  1267. -- ##Value.load
         builtin.Value.load : Value ->{IO} Either [Link.Term] a
         
-  1263. -- ##Value.serialize
+  1268. -- ##Value.serialize
         builtin.Value.serialize : Value -> Bytes
         
-  1264. -- ##Value.serialize.versioned
+  1269. -- ##Value.serialize.versioned
         builtin.Value.serialize.versioned : Nat
         -> Value
         -> Bytes
         
-  1265. -- ##Value.value
+  1270. -- ##Value.value
         builtin.Value.value : a -> Value
         
-  1266. -- #dem6aglnj8cppfrnq9qipl7geo5pim3auo9cmv1rhh5la9edalj19sspbpm1pd4vh0plokdh6qfo48gs034dqlg0s7j9fhr9p9ndtpo
+  1271. -- #dem6aglnj8cppfrnq9qipl7geo5pim3auo9cmv1rhh5la9edalj19sspbpm1pd4vh0plokdh6qfo48gs034dqlg0s7j9fhr9p9ndtpo
         type builtin.Year
         
-  1267. -- #dem6aglnj8cppfrnq9qipl7geo5pim3auo9cmv1rhh5la9edalj19sspbpm1pd4vh0plokdh6qfo48gs034dqlg0s7j9fhr9p9ndtpo#0
+  1272. -- #dem6aglnj8cppfrnq9qipl7geo5pim3auo9cmv1rhh5la9edalj19sspbpm1pd4vh0plokdh6qfo48gs034dqlg0s7j9fhr9p9ndtpo#0
         builtin.Year.Year : Nat -> Year
         
-  1268. -- #iur47o4jj4v554bfjsu95t8eru2vtko62d4jo4kvvt0mqnshtbleit15dlj1gkrpmokmf2pbegon8cof7600mv9s0m9229uk19bdvgg
+  1273. -- #iur47o4jj4v554bfjsu95t8eru2vtko62d4jo4kvvt0mqnshtbleit15dlj1gkrpmokmf2pbegon8cof7600mv9s0m9229uk19bdvgg
         cache : [(Link.Term, Code)] ->{IO, Exception} ()
         
-  1269. -- #okolgrio28p1mbl1bfjfs9qtsr1m9upblcm3ul872gcir6epkcbq619vk5bdq1fnr371nelsof6jsp8469g4j6f0gg3007p79o4kf18
+  1274. -- #okolgrio28p1mbl1bfjfs9qtsr1m9upblcm3ul872gcir6epkcbq619vk5bdq1fnr371nelsof6jsp8469g4j6f0gg3007p79o4kf18
         check : Text -> Boolean ->{Stream Result} ()
         
-  1270. -- #je42vk6rsefjlup01e1fmmdssf5i3ba9l6aka3bipggetfm8o4i8d1q5d7hddggu5jure1bu5ot8aq5in31to4788ctrtpb44ri83r8
+  1275. -- #je42vk6rsefjlup01e1fmmdssf5i3ba9l6aka3bipggetfm8o4i8d1q5d7hddggu5jure1bu5ot8aq5in31to4788ctrtpb44ri83r8
         checks : [Boolean] -> [Result]
         
-  1271. -- #jf82mm2gvoc3h5ibpejfeohkrl8022m38mi14r08v8s4np9187smglvtbk8u109ri427af2j5fuv1an6lq2k718vgtvr0c4rt9t32vg
+  1276. -- #jf82mm2gvoc3h5ibpejfeohkrl8022m38mi14r08v8s4np9187smglvtbk8u109ri427af2j5fuv1an6lq2k718vgtvr0c4rt9t32vg
         clientSocket : Text -> Text ->{IO, Exception} Socket
         
-  1272. -- #72auim6cvu5tl8ubmfj5m2p1a822m0jq6fmi8osd99ujbs9h20o3t9e47hcitdcku1e7d40r052sdmfgi1oktio9is8tf503f5unh7g
+  1277. -- #72auim6cvu5tl8ubmfj5m2p1a822m0jq6fmi8osd99ujbs9h20o3t9e47hcitdcku1e7d40r052sdmfgi1oktio9is8tf503f5unh7g
         closeFile : Handle ->{IO, Exception} ()
         
-  1273. -- #nsvn5rj51knr3j62dp1ki0glb01bqj3ccq4537e1hgl2m89o9v7ghc54bu12r515mum791tcf4vgsrb6b1csa0tol1ldkiqrb8akkpo
+  1278. -- #nsvn5rj51knr3j62dp1ki0glb01bqj3ccq4537e1hgl2m89o9v7ghc54bu12r515mum791tcf4vgsrb6b1csa0tol1ldkiqrb8akkpo
         closeSocket : Socket ->{IO, Exception} ()
         
-  1274. -- #ei73jot64ogu4q76rm3jecdn76vmrj0h7riqqecf1d439mjav7ehh0h7rol5s18nupv586ln3l0m4kmh99p5mhgv6qfcrfgilkgq1oo
+  1279. -- #ei73jot64ogu4q76rm3jecdn76vmrj0h7riqqecf1d439mjav7ehh0h7rol5s18nupv586ln3l0m4kmh99p5mhgv6qfcrfgilkgq1oo
         Code.transitiveDeps : Link.Term
         ->{IO} [(Link.Term, Code)]
         
-  1275. -- #srpc2uag5p1grvshbcm3urjntakgi3g3dthfse2cp38sd6uestd5neseces5ue7kum2ca0gsg9i0cilkl0gn8dn3q5dn86v4r8lbha0
+  1280. -- #srpc2uag5p1grvshbcm3urjntakgi3g3dthfse2cp38sd6uestd5neseces5ue7kum2ca0gsg9i0cilkl0gn8dn3q5dn86v4r8lbha0
         compose : (i1 ->{g1} o) -> (i ->{g} i1) -> i ->{g, g1} o
         
-  1276. -- #stnrk323b8mm7dknlonfl70epd9f9ede60iom7sgok31mmggnic7etgi0are2uccs9g429qo3ruaeb9tk90bh35obnce1038p5qe6co
+  1281. -- #stnrk323b8mm7dknlonfl70epd9f9ede60iom7sgok31mmggnic7etgi0are2uccs9g429qo3ruaeb9tk90bh35obnce1038p5qe6co
         compose2 : (i2 ->{g2} o)
         -> (i1 ->{g1} i ->{g} i2)
         -> i1
         -> i
         ->{g, g1, g2} o
         
-  1277. -- #mrc183aovjcae3i03r1a0ia26crmmkcf2e723pda860ps6q11rancsenjoqhc3fn0eraih1mobcvt245jr77l27uoujqa452utq8p68
+  1282. -- #mrc183aovjcae3i03r1a0ia26crmmkcf2e723pda860ps6q11rancsenjoqhc3fn0eraih1mobcvt245jr77l27uoujqa452utq8p68
         compose3 : (i3 ->{g3} o)
         -> (i2 ->{g2} i1 ->{g1} i ->{g} i3)
         -> i2
@@ -4937,201 +4958,201 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> i
         ->{g, g1, g2, g3} o
         
-  1278. -- #ilkeid6l866bmq90d2v1ilqp9dsjo6ucmf8udgrokq3nr3mo9skl2vao2mo7ish136as52rsf19u9v3jkmd85bl08gnmamo4e5v2fqo
+  1283. -- #ilkeid6l866bmq90d2v1ilqp9dsjo6ucmf8udgrokq3nr3mo9skl2vao2mo7ish136as52rsf19u9v3jkmd85bl08gnmamo4e5v2fqo
         contains : Text -> Text -> Boolean
         
-  1279. -- #tc40jeeetbig6vcl7j6v1n0o59r8ugmjkhi6tee6o5fmkkbhmttevg093b29637gb6p70trmh9lrje86hhuuiqq565qs20qmjg4kbk0
+  1284. -- #tc40jeeetbig6vcl7j6v1n0o59r8ugmjkhi6tee6o5fmkkbhmttevg093b29637gb6p70trmh9lrje86hhuuiqq565qs20qmjg4kbk0
         crawl : [(Link.Term, Code)]
         -> [Link.Term]
         ->{IO} [(Link.Term, Code)]
         
-  1280. -- #urivjjshp3j122vb412mr5rq7jbf21ij1grh4amk1jfd33nfbcgv4emnnas5ekmblc4j4gsncoofatcdtktv0tp1f8sk8p06occb0hg
+  1285. -- #urivjjshp3j122vb412mr5rq7jbf21ij1grh4amk1jfd33nfbcgv4emnnas5ekmblc4j4gsncoofatcdtktv0tp1f8sk8p06occb0hg
         createTempDirectory : Text ->{IO, Exception} Text
         
-  1281. -- #h4ob7r10rul2v0dekeqjdfctbqr943ut9fgln5jgdgk0reg5d7ha0nlr16vcgcusfncgmquf5pv048lt3l9k7m653i7m0odmrvl69t0
+  1286. -- #h4ob7r10rul2v0dekeqjdfctbqr943ut9fgln5jgdgk0reg5d7ha0nlr16vcgcusfncgmquf5pv048lt3l9k7m653i7m0odmrvl69t0
         decodeCert : Bytes ->{Exception} SignedCert
         
-  1282. -- #ihbmfc4r7o3391jocjm6v4mojpp3hvt84ivqigrmp34vb5l3d7mmdlvh3hkrtebi812npso7rqo203a59pbs7r2g78ig6jvsv0nva38
+  1287. -- #ihbmfc4r7o3391jocjm6v4mojpp3hvt84ivqigrmp34vb5l3d7mmdlvh3hkrtebi812npso7rqo203a59pbs7r2g78ig6jvsv0nva38
         delay : Nat ->{IO, Exception} ()
         
-  1283. -- #donnstdrflrkve7cqi26cqd90kvpdht2gp1q7v5u816a2v0h8uhevh4o618d6cdafqcnia2uqdanpn62sb7nafp77rqavj258vvjdr0
+  1288. -- #donnstdrflrkve7cqi26cqd90kvpdht2gp1q7v5u816a2v0h8uhevh4o618d6cdafqcnia2uqdanpn62sb7nafp77rqavj258vvjdr0
         directoryContents : Text ->{IO, Exception} [Text]
         
-  1284. -- #ac6oh72pmu5gojdaff977lj48f83rr5cuquv2nhll3iiit0hu04dr2nflrvi5chbond10mnplq1d0uqu9i52uc7ebvn3dlqp1n504qg
+  1289. -- #ac6oh72pmu5gojdaff977lj48f83rr5cuquv2nhll3iiit0hu04dr2nflrvi5chbond10mnplq1d0uqu9i52uc7ebvn3dlqp1n504qg
         Either.isLeft : Either a b -> Boolean
         
-  1285. -- #5n8bp6bvja969upaa6l2l346hab5vhemoa9ehb0n7qjer0kfapvuc7bd5hcugrf2o2auu11e9hstlf2g8uv6h3fn3v8ggmeig4blfe8
+  1290. -- #5n8bp6bvja969upaa6l2l346hab5vhemoa9ehb0n7qjer0kfapvuc7bd5hcugrf2o2auu11e9hstlf2g8uv6h3fn3v8ggmeig4blfe8
         Either.mapLeft : (i ->{g} o)
         -> Either i b
         ->{g} Either o b
         
-  1286. -- #jp6itgd1nh1tjn2c7e0ebkskk7sgdooh48e023l1hhkvrkuhrklrdf4omr73jpvnodfbtt4tki495480n0bp54fd0o3hngj8k2knqs8
+  1291. -- #jp6itgd1nh1tjn2c7e0ebkskk7sgdooh48e023l1hhkvrkuhrklrdf4omr73jpvnodfbtt4tki495480n0bp54fd0o3hngj8k2knqs8
         Either.raiseMessage : v -> Either Text b ->{Exception} b
         
-  1287. -- #4pa382t5o39uapf9tncjra8parmg9rppsn9ob3qnnrvbvtqc1oq8g3u69uapbjee9d118v8or3suhc3vu82de7l0c0og5h01beqjnko
+  1292. -- #4pa382t5o39uapf9tncjra8parmg9rppsn9ob3qnnrvbvtqc1oq8g3u69uapbjee9d118v8or3suhc3vu82de7l0c0og5h01beqjnko
         evalTest : '{IO, TempDirs, Exception, Stream Result} a
         ->{IO, Exception} ([Result], a)
         
-  1288. -- #4n0fgs00hpsj3paqnm9bfm4nbt9cbrin3hl88i992m9tjiq1ik7eq72asu4hcg885uti36tbnj5rudt56eahhnut1nobofg86pk1bng
+  1293. -- #4n0fgs00hpsj3paqnm9bfm4nbt9cbrin3hl88i992m9tjiq1ik7eq72asu4hcg885uti36tbnj5rudt56eahhnut1nobofg86pk1bng
         structural ability Exception
         structural ability builtin.Exception
         
-  1289. -- #ilea09hgph2cdqsiaeup3o58met3e62m61nckvc89v20cq3g5e71pe19idi270o7i0jdfttra51lvi1vhs0g6oluvhavhdetpor74e0
+  1294. -- #ilea09hgph2cdqsiaeup3o58met3e62m61nckvc89v20cq3g5e71pe19idi270o7i0jdfttra51lvi1vhs0g6oluvhavhdetpor74e0
         Exception.catch : '{g, Exception} a
         ->{g} Either Failure a
         
-  1290. -- #hbhvk2e00l6o7qhn8e7p6dc36bjl7ljm0gn2df5clidlrdoufsig1gt5pjhg72kl67folgg2b892kh9jc1oh0l79h4p8dqhcf1tkde0
+  1295. -- #hbhvk2e00l6o7qhn8e7p6dc36bjl7ljm0gn2df5clidlrdoufsig1gt5pjhg72kl67folgg2b892kh9jc1oh0l79h4p8dqhcf1tkde0
         Exception.failure : Text -> a -> Failure
         
-  1291. -- #4n0fgs00hpsj3paqnm9bfm4nbt9cbrin3hl88i992m9tjiq1ik7eq72asu4hcg885uti36tbnj5rudt56eahhnut1nobofg86pk1bng#0
+  1296. -- #4n0fgs00hpsj3paqnm9bfm4nbt9cbrin3hl88i992m9tjiq1ik7eq72asu4hcg885uti36tbnj5rudt56eahhnut1nobofg86pk1bng#0
         Exception.raise,
         builtin.Exception.raise : Failure
         ->{Exception} x
         
-  1292. -- #5mqjoauctm02dlqdc10cc66relu40997d6o1u8fj7vv7g0i2mtacjc83afqhuekll1gkqr9vv4lq7aenanq4kf53kcce4l1srr6ip08
+  1297. -- #5mqjoauctm02dlqdc10cc66relu40997d6o1u8fj7vv7g0i2mtacjc83afqhuekll1gkqr9vv4lq7aenanq4kf53kcce4l1srr6ip08
         Exception.reraise : Either Failure a ->{Exception} a
         
-  1293. -- #eak26rh0k633mbfsj8stppgj1e4l6gest2dfb2ol538l2hcmn1gpspq4vf3g72f1g8jnokfk8uv614cbdvcof0hk21nk2e55jseo18g
+  1298. -- #eak26rh0k633mbfsj8stppgj1e4l6gest2dfb2ol538l2hcmn1gpspq4vf3g72f1g8jnokfk8uv614cbdvcof0hk21nk2e55jseo18g
         Exception.toEither : '{ε, Exception} a
         ->{ε} Either Failure a
         
-  1294. -- #g2qp63rds1msu1c3ejqfqnsbhsiigsneuij8eq3kfnv2gdmpqui5g7t0alo1cv6mqqgp36ihvst2jc9t1jp6tnumk18mn5v8m9r3n58
+  1299. -- #g2qp63rds1msu1c3ejqfqnsbhsiigsneuij8eq3kfnv2gdmpqui5g7t0alo1cv6mqqgp36ihvst2jc9t1jp6tnumk18mn5v8m9r3n58
         Exception.toEither.handler : Request {Exception} a
         -> Either Failure a
         
-  1295. -- #q1e3avumkdpbjalk4v7c5rog11ertc0ra5nlkpgd23n6jmbki58rkebl25cbfbn7i3t274srrpbgont7j12i80hkh3gnt713poo13c8
+  1300. -- #q1e3avumkdpbjalk4v7c5rog11ertc0ra5nlkpgd23n6jmbki58rkebl25cbfbn7i3t274srrpbgont7j12i80hkh3gnt713poo13c8
         Exception.unsafeRun! : '{g, Exception} a ->{g} a
         
-  1296. -- #b6eskvgfv4vr30obfnaegflsf0h8u2t8816d3qhl2hl3r0l794rqgqks67q5hd46qlm06pbgt01439hmmk8jvuu3adc45cra0ggeqhg
+  1301. -- #b6eskvgfv4vr30obfnaegflsf0h8u2t8816d3qhl2hl3r0l794rqgqks67q5hd46qlm06pbgt01439hmmk8jvuu3adc45cra0ggeqhg
         expect : Text
         -> (a -> a -> Boolean)
         -> a
         -> a
         ->{Stream Result} ()
         
-  1297. -- #6oqh4j31ujgecbu9kionucdbv8mbiiuasqrt294trdbqaoqlm5milniomc2c8jej0e2hco809kdb856djrr12luck2onn5que7kp2eo
+  1302. -- #6oqh4j31ujgecbu9kionucdbv8mbiiuasqrt294trdbqaoqlm5milniomc2c8jej0e2hco809kdb856djrr12luck2onn5que7kp2eo
         expectU : Text -> a -> a ->{Stream Result} ()
         
-  1298. -- #ug02c2qol2gp0af97nuceu59r3jm9f52lro04ahkandkin8sabseuckr6ep0lvuknjlfhhogj9k5m2epp15d0j8bipc8iljgg8at7ho
+  1303. -- #ug02c2qol2gp0af97nuceu59r3jm9f52lro04ahkandkin8sabseuckr6ep0lvuknjlfhhogj9k5m2epp15d0j8bipc8iljgg8at7ho
         fail : Text -> b ->{Exception} c
         
-  1299. -- #ri1irkdfcdg3a0c3orv23fk2vjda5n0mlp7ooi0hskvaloa8d8qs9i7essti135k0sfomqajspr9idhu2hgjpmmb6etfabj8jdo02a8
+  1304. -- #ri1irkdfcdg3a0c3orv23fk2vjda5n0mlp7ooi0hskvaloa8d8qs9i7essti135k0sfomqajspr9idhu2hgjpmmb6etfabj8jdo02a8
         fileExists : Text ->{IO, Exception} Boolean
         
-  1300. -- #urlf22mo1assv31k95beddq2ava91p953ueg8kdcddofc2ftogrt10jemg760mkcd8m3lnjc3keog8anop0r0kmo2k1lggbt2chse30
+  1305. -- #urlf22mo1assv31k95beddq2ava91p953ueg8kdcddofc2ftogrt10jemg760mkcd8m3lnjc3keog8anop0r0kmo2k1lggbt2chse30
         first : (a ->{g} b) -> (a, c) ->{g} (b, c)
         
-  1301. -- #4rfr9je7fbsithij70iaqofqu4hgl6ji7t06ok0k98a5ni1397di8d0mllef935mdvj0e57hbg6rm9nn6ok5gcnvqr0vmodelli9qqg
+  1306. -- #4rfr9je7fbsithij70iaqofqu4hgl6ji7t06ok0k98a5ni1397di8d0mllef935mdvj0e57hbg6rm9nn6ok5gcnvqr0vmodelli9qqg
         fromB32 : Bytes ->{Exception} Bytes
         
-  1302. -- #13fpchr37ua0pr38ssr7j22pudmseuedf490aok18upagh0f00kg40guj9pgl916v9qurqrvu53f3lpsvi0s82hg3dtjacanrpjvs38
+  1307. -- #13fpchr37ua0pr38ssr7j22pudmseuedf490aok18upagh0f00kg40guj9pgl916v9qurqrvu53f3lpsvi0s82hg3dtjacanrpjvs38
         fromHex : Text -> Bytes
         
-  1303. -- #b5ljjbncgukq958frsqtuebv9b1ack0blhqcue5km6k15gotubesaj6bv3ii61f676qcfq5rimmjtrihio7pnk8r9noe3s3v7lk4i5o
+  1308. -- #b5ljjbncgukq958frsqtuebv9b1ack0blhqcue5km6k15gotubesaj6bv3ii61f676qcfq5rimmjtrihio7pnk8r9noe3s3v7lk4i5o
         getArgs : '{IO, Exception} [Text]
         
-  1304. -- #od69b4q2upcvsdjhb7ra8unq1r8t7924mra5j5s8f7n173bmslp8dprhgt1mjdj49qj10h2gj91eflke1avj0qlecus1mdevufm3hho
+  1309. -- #od69b4q2upcvsdjhb7ra8unq1r8t7924mra5j5s8f7n173bmslp8dprhgt1mjdj49qj10h2gj91eflke1avj0qlecus1mdevufm3hho
         getBuffering : Handle ->{IO, Exception} BufferMode
         
-  1305. -- #fupr0p6pmt834qep0jp18h9jhf4uadmtrsndpfac3kpkf4q4foqnqi6dmc6u4mgs9aubl8issknu89taqhi1mvaeg1ctbt3uf2lidh8
+  1310. -- #fupr0p6pmt834qep0jp18h9jhf4uadmtrsndpfac3kpkf4q4foqnqi6dmc6u4mgs9aubl8issknu89taqhi1mvaeg1ctbt3uf2lidh8
         getBytes : Handle -> Nat ->{IO, Exception} Bytes
         
-  1306. -- #qgocu5n2e7urg44ch4m8upn24efh6jk4cmp8bjsvhnenhahq8nniauav0ihpqa31p57v8fhqdep4fh5dj7nj1uul7596us04dr6dqng
+  1311. -- #qgocu5n2e7urg44ch4m8upn24efh6jk4cmp8bjsvhnenhahq8nniauav0ihpqa31p57v8fhqdep4fh5dj7nj1uul7596us04dr6dqng
         getChar : Handle ->{IO, Exception} Char
         
-  1307. -- #t92if409jh848oifd8v6bbu6o0hd0916rc3rbdlj4vf46oll2tradqrilk6r28mmm19dao5sh8l349qrhc59qopv4u1hba3ndfiitq8
+  1312. -- #t92if409jh848oifd8v6bbu6o0hd0916rc3rbdlj4vf46oll2tradqrilk6r28mmm19dao5sh8l349qrhc59qopv4u1hba3ndfiitq8
         getEcho : Handle ->{IO, Exception} Boolean
         
-  1308. -- #5nc47o8abjut8sab84ltouhiv3mtid9poipn2b53q3bpceebdimb4sb1e7lkrmu3bn3ivgcqe568upqqh5clrqgkhfdsji58kcdrt4g
+  1313. -- #5nc47o8abjut8sab84ltouhiv3mtid9poipn2b53q3bpceebdimb4sb1e7lkrmu3bn3ivgcqe568upqqh5clrqgkhfdsji58kcdrt4g
         getLine : Handle ->{IO, Exception} Text
         
-  1309. -- #l9pfqiqb3u9o8qo7jnaajph1qh0jbodih4vtuqti53vjmtp4diddidt8r2qa826918bt7b1cf873oo511tkivfkg35fo5o4kh5j35r0
+  1314. -- #l9pfqiqb3u9o8qo7jnaajph1qh0jbodih4vtuqti53vjmtp4diddidt8r2qa826918bt7b1cf873oo511tkivfkg35fo5o4kh5j35r0
         getSomeBytes : Handle -> Nat ->{IO, Exception} Bytes
         
-  1310. -- #mdhva408l4fji5h23okmhk5t4dakt1lokuie28nsdspal45lbhe06vkmcu8hf8jplse56o576ogn72j7k5nbph06nl36o957qn25tvo
+  1315. -- #mdhva408l4fji5h23okmhk5t4dakt1lokuie28nsdspal45lbhe06vkmcu8hf8jplse56o576ogn72j7k5nbph06nl36o957qn25tvo
         getTempDirectory : '{IO, Exception} Text
         
-  1311. -- #vniqolukf0296u5dc6d68ngfvi9quuuklcsjodnfm0tm8atslq19sidso2uqnbf4g6h23qck69dpd0oceb9539ufoo12rhdcdd934lo
+  1316. -- #vniqolukf0296u5dc6d68ngfvi9quuuklcsjodnfm0tm8atslq19sidso2uqnbf4g6h23qck69dpd0oceb9539ufoo12rhdcdd934lo
         handlePosition : Handle ->{IO, Exception} Nat
         
-  1312. -- #85s6gvfbpv8lhgq8m36h7ebvan4lljiu2ffehbgese5c11h3vpqlcssts8svi2qo2c5d68oeke092puta1ng84982hiid972hss9m40
+  1317. -- #85s6gvfbpv8lhgq8m36h7ebvan4lljiu2ffehbgese5c11h3vpqlcssts8svi2qo2c5d68oeke092puta1ng84982hiid972hss9m40
         handshake : Tls ->{IO, Exception} ()
         
-  1313. -- #128490j1tmitiu3vesv97sqspmefobg1am38vos9p0vt4s1bhki87l7kj4cctquffkp40eanmr9ummfglj9i7s25jrpb32ob5sf2tio
+  1318. -- #128490j1tmitiu3vesv97sqspmefobg1am38vos9p0vt4s1bhki87l7kj4cctquffkp40eanmr9ummfglj9i7s25jrpb32ob5sf2tio
         hex : Bytes -> Text
         
-  1314. -- #ttjui80dbufvf3vgaddmcr065dpgl0rtp68i5cdht6tq4t2vk3i2vg60hi77rug368qijgijf8oui27te7o5oq0t0osm6dg65c080i0
+  1319. -- #ttjui80dbufvf3vgaddmcr065dpgl0rtp68i5cdht6tq4t2vk3i2vg60hi77rug368qijgijf8oui27te7o5oq0t0osm6dg65c080i0
         id : a -> a
         
-  1315. -- #0lj5fufff9ocn6lfgc3sv23aup971joh61ei6llu7djblug7tmv2avijc91ing6jmm42hu3akdefl1ttdvepk69sc8jslih1g80npg8
+  1320. -- #0lj5fufff9ocn6lfgc3sv23aup971joh61ei6llu7djblug7tmv2avijc91ing6jmm42hu3akdefl1ttdvepk69sc8jslih1g80npg8
         isDirectory : Text ->{IO, Exception} Boolean
         
-  1316. -- #flakrb6iks7vgijtm8dhipj14v57tk96nq5uj3uluplpoamb1etufn7rsjrelaj3letaa0e2aivq95794nv2b8a8vqbqdumd6i0fvpo
+  1321. -- #flakrb6iks7vgijtm8dhipj14v57tk96nq5uj3uluplpoamb1etufn7rsjrelaj3letaa0e2aivq95794nv2b8a8vqbqdumd6i0fvpo
         isFileEOF : Handle ->{IO, Exception} Boolean
         
-  1317. -- #5qan8ssedn9pouru70v1a06tkivapiv0es8k6v3hjpmkmboekktnh30ia7asmevglf4pu8ujb0t9vsctjsjtam160o9bn9g02uciui8
+  1322. -- #5qan8ssedn9pouru70v1a06tkivapiv0es8k6v3hjpmkmboekktnh30ia7asmevglf4pu8ujb0t9vsctjsjtam160o9bn9g02uciui8
         isFileOpen : Handle ->{IO, Exception} Boolean
         
-  1318. -- #2a11371klrv2i8726knma0l3g14on4m2ucihpg65cjj9k930aefg65ovvg0ak4uv3i9evtnu0a5249q3i8ugheqd65cnmgquc1a88n0
+  1323. -- #2a11371klrv2i8726knma0l3g14on4m2ucihpg65cjj9k930aefg65ovvg0ak4uv3i9evtnu0a5249q3i8ugheqd65cnmgquc1a88n0
         isNone : Optional a -> Boolean
         
-  1319. -- #jsqdsol9g3qnkub2f2ogertbiieldlkqh859vn5qovub6halelfmpv1tc50u1n23kotgd9nnejnn0n6foef8aqfcp615ashd0cfi3j8
+  1324. -- #jsqdsol9g3qnkub2f2ogertbiieldlkqh859vn5qovub6halelfmpv1tc50u1n23kotgd9nnejnn0n6foef8aqfcp615ashd0cfi3j8
         isSeekable : Handle ->{IO, Exception} Boolean
         
-  1320. -- #01jcbfeq5lrhrbhqm89lp7l2oejbavabrktbcnf14cgtqe3ftnntvl98mpiamfl4ksbp9sh6qcen90q5kbf7dg997ej4effu32d3jbo
+  1325. -- #01jcbfeq5lrhrbhqm89lp7l2oejbavabrktbcnf14cgtqe3ftnntvl98mpiamfl4ksbp9sh6qcen90q5kbf7dg997ej4effu32d3jbo
         isSome : Optional a -> Boolean
         
-  1321. -- #gop2v9s6l24ii1v6bf1nks2h0h18pato0vbsf4u3el18s7mp1jfnp4c7fesdf9sunnlv5f5a9fjr1s952pte87mf63l1iqki9bp0mio
+  1326. -- #gop2v9s6l24ii1v6bf1nks2h0h18pato0vbsf4u3el18s7mp1jfnp4c7fesdf9sunnlv5f5a9fjr1s952pte87mf63l1iqki9bp0mio
         List.all : (a ->{ε} Boolean) -> [a] ->{ε} Boolean
         
-  1322. -- #thvdk6pgdi019on95nttjhg3rbqo7aq5lv9fqgehg00657utkitc1k5r9bfl7soqdrqd82tjmesn5ocb6d30ire6vkl0ad6rcppg5vo
+  1327. -- #thvdk6pgdi019on95nttjhg3rbqo7aq5lv9fqgehg00657utkitc1k5r9bfl7soqdrqd82tjmesn5ocb6d30ire6vkl0ad6rcppg5vo
         List.filter : (a ->{g} Boolean) -> [a] ->{g} [a]
         
-  1323. -- #ca71f74kmn16u76lch7ropsgou2t3lbtc5hr06858l97qkhk0b4ado1pnii4hqfannelbgv4qruv4f1iqn43kgkbsq8lpjmo3mnrp38
+  1328. -- #ca71f74kmn16u76lch7ropsgou2t3lbtc5hr06858l97qkhk0b4ado1pnii4hqfannelbgv4qruv4f1iqn43kgkbsq8lpjmo3mnrp38
         List.foldLeft : (b ->{g} a ->{g} b) -> b -> [a] ->{g} b
         
-  1324. -- #e91vis1qe54te8712hmmt23d77s1j8rd79anahduiq7gko49uagfbl9e58825b59r8bk1r0dc73uneej4u9e1ie0hsn50pigdo7qcio
+  1329. -- #e91vis1qe54te8712hmmt23d77s1j8rd79anahduiq7gko49uagfbl9e58825b59r8bk1r0dc73uneej4u9e1ie0hsn50pigdo7qcio
         List.foldMap : (a ->{e} [b]) -> [a] ->{e} [b]
         
-  1325. -- #aaseo3ijulphgu0t6la2ehtsv35keel2ic2il9gqlssp7lqsj45iuraok5o8ma95dmsm8v5m6thtijhaecaf5ko6a7jpel53ogs7t50
+  1330. -- #aaseo3ijulphgu0t6la2ehtsv35keel2ic2il9gqlssp7lqsj45iuraok5o8ma95dmsm8v5m6thtijhaecaf5ko6a7jpel53ogs7t50
         List.foldMap0 : (a ->{e} [b]) -> [b] -> [a] ->{e} [b]
         
-  1326. -- #o1gssqn32qvl4pa79a0lko5ksvbn0rtv8u5g9jpd73ig94om2r4nlbcqa4nd968q74ios37eg0ol36776praolimpch8jsbohg47j2o
+  1331. -- #o1gssqn32qvl4pa79a0lko5ksvbn0rtv8u5g9jpd73ig94om2r4nlbcqa4nd968q74ios37eg0ol36776praolimpch8jsbohg47j2o
         List.forEach : [a] -> (a ->{e} ()) ->{e} ()
         
-  1327. -- #ol837rn3935jnul9r2ri4i7gqonu2jp9maqmbr072mmk35tl0kq19s4ltuche8seihf8d246a6upgpdlvs6ocdbsgdm7k88bonhgmn8
+  1332. -- #ol837rn3935jnul9r2ri4i7gqonu2jp9maqmbr072mmk35tl0kq19s4ltuche8seihf8d246a6upgpdlvs6ocdbsgdm7k88bonhgmn8
         List.head : [t] -> Optional t
         
-  1328. -- #atruig2897q7u699k1u4ruou8epfb9qsok7ojkm5om67fhhaqgdi597jr7dvr09h9qndupc49obo4cccir98ei1grfehrcd5qhnkcq0
+  1333. -- #atruig2897q7u699k1u4ruou8epfb9qsok7ojkm5om67fhhaqgdi597jr7dvr09h9qndupc49obo4cccir98ei1grfehrcd5qhnkcq0
         List.range : Nat -> Nat -> [Nat]
         
-  1329. -- #marlqbcbculvqjfro3iidf899g2ncob2f8ld3gosg7kas5t9hlh341d49uh57ff5litvrt0hlb2ms7tj0mkfqs9do67cm4msodt8dng
+  1334. -- #marlqbcbculvqjfro3iidf899g2ncob2f8ld3gosg7kas5t9hlh341d49uh57ff5litvrt0hlb2ms7tj0mkfqs9do67cm4msodt8dng
         List.reverse : [a] -> [a]
         
-  1330. -- #30hfqasco93u0oipi7irfoabh5uofuu2aeplo2c87p4dg0386si6gvv715dbr21s4ftfquev4baj5ost3h17mt8fajn64mbffp6c8c0
+  1335. -- #30hfqasco93u0oipi7irfoabh5uofuu2aeplo2c87p4dg0386si6gvv715dbr21s4ftfquev4baj5ost3h17mt8fajn64mbffp6c8c0
         List.unzip : [(a, b)] -> ([a], [b])
         
-  1331. -- #s8l7maltpsr01naqadvs5ssttg7eim4ca2096lbo3f3he1i1b11kk95ahtgb5ukb8cjr6kg4r4c1qrvshk9e8dp5fkq87254gc1pk48
+  1336. -- #s8l7maltpsr01naqadvs5ssttg7eim4ca2096lbo3f3he1i1b11kk95ahtgb5ukb8cjr6kg4r4c1qrvshk9e8dp5fkq87254gc1pk48
         List.zip : [a] -> [b] -> [(a, b)]
         
-  1332. -- #g6g6lhj9upe46032doaeo0ndu8lh1krfkc56gvupeg4a16me5vghhi6bthphnsvgtve9ogl73qab6d69ju6uorpj029g97pjg3p2k2o
+  1337. -- #g6g6lhj9upe46032doaeo0ndu8lh1krfkc56gvupeg4a16me5vghhi6bthphnsvgtve9ogl73qab6d69ju6uorpj029g97pjg3p2k2o
         listen : Socket ->{IO, Exception} ()
         
-  1333. -- #ilva5f9uoaia9l8suc3hl9kh2bg1lah1k7uvm8mlq3mt0b9krdh15kurbhb9pu7a8irmvk6m2lpulg75a5alf0a95u0rp0v0n9folmg
+  1338. -- #ilva5f9uoaia9l8suc3hl9kh2bg1lah1k7uvm8mlq3mt0b9krdh15kurbhb9pu7a8irmvk6m2lpulg75a5alf0a95u0rp0v0n9folmg
         loadCodeBytes : Bytes ->{Exception} Code
         
-  1334. -- #tjj9c7fbprd57jlnndl8huslhvfbhi1bt1mr45v1fvvr2b3bguhnjtll3lbsbnqqjb290tm9cnuafpbtlfev1csbtjjog0r2kfv0e50
+  1339. -- #tjj9c7fbprd57jlnndl8huslhvfbhi1bt1mr45v1fvvr2b3bguhnjtll3lbsbnqqjb290tm9cnuafpbtlfev1csbtjjog0r2kfv0e50
         loadSelfContained : Text ->{IO, Exception} a
         
-  1335. -- #1pkgu9vbcdl57d9pn9ses1htmfokjq6212ed5oo9jscjkf8t2s407j71287hd9nr1shgsjmn0eunm5e7h262id4hh3t4op6barrvc70
+  1340. -- #1pkgu9vbcdl57d9pn9ses1htmfokjq6212ed5oo9jscjkf8t2s407j71287hd9nr1shgsjmn0eunm5e7h262id4hh3t4op6barrvc70
         loadValueBytes : Bytes
         ->{IO, Exception} ([(Link.Term, Code)], Value)
         
-  1336. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg
+  1341. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg
         type Map k v
         type builtin.Map k v
         
-  1337. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg#0
+  1342. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg#0
         Map.Bin,
         builtin.Map.Bin : Nat
         -> k
@@ -5140,71 +5161,71 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> Map k v
         -> Map k v
         
-  1338. -- #l10hise80kaqda2tsvkd6c6bsmd4cdvbi2hbk73bd79gpp6drt3496nhsd8mutbvijbmctdmqopcmdq9l650jtvvhcelci722rjolfg
+  1343. -- #l10hise80kaqda2tsvkd6c6bsmd4cdvbi2hbk73bd79gpp6drt3496nhsd8mutbvijbmctdmqopcmdq9l650jtvvhcelci722rjolfg
         Map.get : k -> Map k v -> Optional v
         
-  1339. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg#1
+  1344. -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg#1
         Map.Tip, builtin.Map.Tip : Map k v
         
-  1340. -- #nqodnhhovq1ilb5fstpc61l8omfto62r8s0qq8s4ij39ulorqpgtinef64mullq0ns4914gck6obeuu6so1hds09hh5o1ptpt4k909g
+  1345. -- #nqodnhhovq1ilb5fstpc61l8omfto62r8s0qq8s4ij39ulorqpgtinef64mullq0ns4914gck6obeuu6so1hds09hh5o1ptpt4k909g
         MVar.put : MVar i -> i ->{IO, Exception} ()
         
-  1341. -- #4ck8hqiu4m7478q5p7osqd1g9piie53g2v6j89en9s90f3cnhb9jr2515f35605e18ohiod7nb93t03765cil0lecob3hcsht9870g0
+  1346. -- #4ck8hqiu4m7478q5p7osqd1g9piie53g2v6j89en9s90f3cnhb9jr2515f35605e18ohiod7nb93t03765cil0lecob3hcsht9870g0
         MVar.read : MVar o ->{IO, Exception} o
         
-  1342. -- #tchse01rs4t1e6bk9br5ofad23ahlb9eanlv9nqqlk5eh7rv7qtpd5jmdjrcksm1q3uji64kqblrqq0vgap9tmak3urkr3ok4kg2ci0
+  1347. -- #tchse01rs4t1e6bk9br5ofad23ahlb9eanlv9nqqlk5eh7rv7qtpd5jmdjrcksm1q3uji64kqblrqq0vgap9tmak3urkr3ok4kg2ci0
         MVar.swap : MVar o -> o ->{IO, Exception} o
         
-  1343. -- #23nq5mshk51uktsg3su3mnkr9s4fe3sktf4q388bpsluiik64l8h060qptgfv48r25fcskecmc9t4gdsm8im9fhjf70i1klp34epksg
+  1348. -- #23nq5mshk51uktsg3su3mnkr9s4fe3sktf4q388bpsluiik64l8h060qptgfv48r25fcskecmc9t4gdsm8im9fhjf70i1klp34epksg
         MVar.take : MVar o ->{IO, Exception} o
         
-  1344. -- #18pqussken2f5u9vuall7ds58cf4fajoc4trf7p93vk4640ia88vsh2lgq9kgu8fvpr86518443ecvn7eo5tessq2hmgs55aiftui8g
+  1349. -- #18pqussken2f5u9vuall7ds58cf4fajoc4trf7p93vk4640ia88vsh2lgq9kgu8fvpr86518443ecvn7eo5tessq2hmgs55aiftui8g
         newClient : ClientConfig -> Socket ->{IO, Exception} Tls
         
-  1345. -- #mmoj281h8bimgcfqfpfg6mfriu8cta5vva4ppo41ioc6phegdfii26ic2s5sh0lf5tc6o15o7v79ui8eeh2mbicup07tl6hkrq9q34o
+  1350. -- #mmoj281h8bimgcfqfpfg6mfriu8cta5vva4ppo41ioc6phegdfii26ic2s5sh0lf5tc6o15o7v79ui8eeh2mbicup07tl6hkrq9q34o
         newServer : ServerConfig -> Socket ->{IO, Exception} Tls
         
-  1346. -- #r6l6s6ni7ut1b9le2d84el9dkhqjcjhodhd0l1qsksahm4cbgdk0odjck9jnku08v0pn909kabe2v88p43jisavkariomtgmtrrtbu8
+  1351. -- #r6l6s6ni7ut1b9le2d84el9dkhqjcjhodhd0l1qsksahm4cbgdk0odjck9jnku08v0pn909kabe2v88p43jisavkariomtgmtrrtbu8
         openFile : Text -> FileMode ->{IO, Exception} Handle
         
-  1347. -- #de42pjerlsm688s7llh6obrno8j5kq8rf5k931a5nq94o4475qi6ed0c5paqhem6aqi1e6th058qank01j7csc2sp7au9prhkjk31c8
+  1352. -- #de42pjerlsm688s7llh6obrno8j5kq8rf5k931a5nq94o4475qi6ed0c5paqhem6aqi1e6th058qank01j7csc2sp7au9prhkjk31c8
         Optional.getOrBug : msg -> Optional a -> a
         
-  1348. -- #c58qbcgd90d965dokk7bu82uehegkbe8jttm7lv4j0ohgi2qm3e3p4v1qfr8vc2dlsmsl9tv0v71kco8c18mneule0ntrhte4ks1090
+  1353. -- #c58qbcgd90d965dokk7bu82uehegkbe8jttm7lv4j0ohgi2qm3e3p4v1qfr8vc2dlsmsl9tv0v71kco8c18mneule0ntrhte4ks1090
         printLine : Text ->{IO, Exception} ()
         
-  1349. -- #dck7pb7qv05ol3b0o76l88a22bc7enl781ton5qbs2umvgsua3p16n22il02m29592oohsnbt3cr7hnlumpdhv2ibjp6iji9te4iot0
+  1354. -- #dck7pb7qv05ol3b0o76l88a22bc7enl781ton5qbs2umvgsua3p16n22il02m29592oohsnbt3cr7hnlumpdhv2ibjp6iji9te4iot0
         printText : Text ->{IO} Either Failure ()
         
-  1350. -- #5si7baedo99eap6jgd9krvt7q4ak8s98t4ushnno8mgjp7u9li137ferm3dn11g4k3mds1m8n33sbuodrohstbm9hcqm1937tfj7iq8
+  1355. -- #5si7baedo99eap6jgd9krvt7q4ak8s98t4ushnno8mgjp7u9li137ferm3dn11g4k3mds1m8n33sbuodrohstbm9hcqm1937tfj7iq8
         putBytes : Handle -> Bytes ->{IO, Exception} ()
         
-  1351. -- #gkd4pi7uossfe12b19s0mrr0a04v5vvhnfmq3qer3cu7jr24m5v4e1qu59mktrornbrrqgihsvkj1f29je971oqimpngiqgebkr9i58
+  1356. -- #gkd4pi7uossfe12b19s0mrr0a04v5vvhnfmq3qer3cu7jr24m5v4e1qu59mktrornbrrqgihsvkj1f29je971oqimpngiqgebkr9i58
         readFile : Text ->{IO, Exception} Bytes
         
-  1352. -- #ak95mrmd6jhaiikkr42qsvd5lu7au0mpveqm1e347mkr7s4f846apqhh203ei1p3pqi18dcuhuotf53l8p2ivsjs8octc1eenjdqb48
+  1357. -- #ak95mrmd6jhaiikkr42qsvd5lu7au0mpveqm1e347mkr7s4f846apqhh203ei1p3pqi18dcuhuotf53l8p2ivsjs8octc1eenjdqb48
         ready : Handle ->{IO, Exception} Boolean
         
-  1353. -- #gpogpcuoc1dsktoh5t50ofl6dc4vulm0fsqoeevuuoivbrin87ah166b8k8vq3s3977ha0p7np5mn198gglqkjj1gh7nbv31eb7dbqo
+  1358. -- #gpogpcuoc1dsktoh5t50ofl6dc4vulm0fsqoeevuuoivbrin87ah166b8k8vq3s3977ha0p7np5mn198gglqkjj1gh7nbv31eb7dbqo
         receive : Tls ->{IO, Exception} Bytes
         
-  1354. -- #7rctbhido3s7lm9tjb6dit94cg2jofasr6div31976q840e5va5j6tu6p0pugkt106mcjrtiqndimaknakrnssdo6ul0jef6a9nf1qo
+  1359. -- #7rctbhido3s7lm9tjb6dit94cg2jofasr6div31976q840e5va5j6tu6p0pugkt106mcjrtiqndimaknakrnssdo6ul0jef6a9nf1qo
         removeDirectory : Text ->{IO, Exception} ()
         
-  1355. -- #710k006oln987ch4k1c986sb0jfqtpusp0a235te6cejhns51um6umr311ltgfiv80kt0s8sb8r0ic63gj2nvgbi66vq10s4ilkk5ng
+  1360. -- #710k006oln987ch4k1c986sb0jfqtpusp0a235te6cejhns51um6umr311ltgfiv80kt0s8sb8r0ic63gj2nvgbi66vq10s4ilkk5ng
         renameDirectory : Text -> Text ->{IO, Exception} ()
         
-  1356. -- #vb50tjb967ic3mr4brs0pro9819ftcj4q48eoeal8gmk02f05isuqhn0accbi7rv07g3i4hjgntu2b2r8b9bn15mjc59v10u9c3gjdo
+  1361. -- #vb50tjb967ic3mr4brs0pro9819ftcj4q48eoeal8gmk02f05isuqhn0accbi7rv07g3i4hjgntu2b2r8b9bn15mjc59v10u9c3gjdo
         runTest : '{IO, TempDirs, Exception, Stream Result} a
         ->{IO} [Result]
         
-  1357. -- #emt8oa7ee2hha5993870s292rk3muaf44m46ribq3959ps80u3msge1e9dp9p4vprqqnha588s8khqplpcatlqv5gmhuj11ek0abpfo
+  1362. -- #emt8oa7ee2hha5993870s292rk3muaf44m46ribq3959ps80u3msge1e9dp9p4vprqqnha588s8khqplpcatlqv5gmhuj11ek0abpfo
         saveSelfContained : Optional Nat
         -> a
         -> Text
         ->{IO, Exception} ()
         
-  1358. -- #48nls8b5okebjcn689uk8bbo7nenitarsrpvmln9fh0s6mvpnt6slumbg46ofm061urucqeuq70lmkm1chu1b1tdbviid1fl4mriqb8
+  1363. -- #48nls8b5okebjcn689uk8bbo7nenitarsrpvmln9fh0s6mvpnt6slumbg46ofm061urucqeuq70lmkm1chu1b1tdbviid1fl4mriqb8
         saveTestCase : Optional Nat
         -> Text
         -> Text
@@ -5212,103 +5233,103 @@ This transcript is intended to make visible accidental changes to the hashing al
         -> a
         ->{IO, Exception} ()
         
-  1359. -- #uq87p0r1djq5clhkbimp3fc325e5kp3bv33dc8fpphotdqp95a0ps2c2ch8d2ftdpdualpq2oo9dmnka6kvnc9kvugs2538q62up4t0
+  1364. -- #uq87p0r1djq5clhkbimp3fc325e5kp3bv33dc8fpphotdqp95a0ps2c2ch8d2ftdpdualpq2oo9dmnka6kvnc9kvugs2538q62up4t0
         seekHandle : Handle
         -> SeekMode
         -> Int
         ->{IO, Exception} ()
         
-  1360. -- #ftkuro0u0et9ahigdr1k38tl2sl7i0plm7cv5nciccdd71t6a64icla66ss0ufu7llfuj7cuvg3ms4ieel6penfi8gkahb9tm3sfhjo
+  1365. -- #ftkuro0u0et9ahigdr1k38tl2sl7i0plm7cv5nciccdd71t6a64icla66ss0ufu7llfuj7cuvg3ms4ieel6penfi8gkahb9tm3sfhjo
         send : Tls -> Bytes ->{IO, Exception} ()
         
-  1361. -- #k6gmcn3qg50h49gealh8o7j7tp74rvhgn040kftsavd2cldqopcv9945olnooe04cqitgpvekpcbr5ccqjosg7r9gb1lagju5v9ln0o
+  1366. -- #k6gmcn3qg50h49gealh8o7j7tp74rvhgn040kftsavd2cldqopcv9945olnooe04cqitgpvekpcbr5ccqjosg7r9gb1lagju5v9ln0o
         serverSocket : Optional Text
         -> Text
         ->{IO, Exception} Socket
         
-  1362. -- #umje4ibrfv3c6vsjrdkbne1u7c8hg4ll9185m3frqr2rsr8738hp5fq12kepa28h63u9qi23stsegjp1hv0incr5djbl7ulp2s12d8g
+  1367. -- #umje4ibrfv3c6vsjrdkbne1u7c8hg4ll9185m3frqr2rsr8738hp5fq12kepa28h63u9qi23stsegjp1hv0incr5djbl7ulp2s12d8g
         setBuffering : Handle -> BufferMode ->{IO, Exception} ()
         
-  1363. -- #je6s0pdkrg3mvphpg535pubchjd40mepki6ipum7498sma7pll9l89h6de65063bufihf2jb5ihepth2jahir8rs757ggfrnpp7fs7o
+  1368. -- #je6s0pdkrg3mvphpg535pubchjd40mepki6ipum7498sma7pll9l89h6de65063bufihf2jb5ihepth2jahir8rs757ggfrnpp7fs7o
         setEcho : Handle -> Boolean ->{IO, Exception} ()
         
-  1364. -- #in06o7cfgnlmm6pvdtv0jv9hniahcli0fvh27o01ork1p77ro2v51rc05ts1h6p9mtffqld4ufs8klcc4bse1tsj93cu0na0bbiuqb0
+  1369. -- #in06o7cfgnlmm6pvdtv0jv9hniahcli0fvh27o01ork1p77ro2v51rc05ts1h6p9mtffqld4ufs8klcc4bse1tsj93cu0na0bbiuqb0
         snd : (a1, a) -> a
         
-  1365. -- #km3cpkvcnvcos0isfbnb7pb3s45ri5q42n74jmm9c4v1bcu8nlk63353u4ohfr7av4k00s4s180ddnqbam6a01thhlt2tie1hm5a9bo
+  1370. -- #km3cpkvcnvcos0isfbnb7pb3s45ri5q42n74jmm9c4v1bcu8nlk63353u4ohfr7av4k00s4s180ddnqbam6a01thhlt2tie1hm5a9bo
         socketAccept : Socket ->{IO, Exception} Socket
         
-  1366. -- #ubteu6e7h7om7o40e8mm1rcmp8uur7qn7p5d92gtp3q92rtr459nn3rff4i9q46o2o60tmh77i9vgu0pub768s9kvn9egtcds30nk88
+  1371. -- #ubteu6e7h7om7o40e8mm1rcmp8uur7qn7p5d92gtp3q92rtr459nn3rff4i9q46o2o60tmh77i9vgu0pub768s9kvn9egtcds30nk88
         socketPort : Socket ->{IO, Exception} Nat
         
-  1367. -- #3rp8h0dt7g60nrjdehuhqga9dmomti5rdqho7r1rm5rg5moet7kt3ieempo7c9urur752njachq6k48ggbic4ugbbv75jl2mfbk57a0
+  1372. -- #3rp8h0dt7g60nrjdehuhqga9dmomti5rdqho7r1rm5rg5moet7kt3ieempo7c9urur752njachq6k48ggbic4ugbbv75jl2mfbk57a0
         startsWith : Text -> Text -> Boolean
         
-  1368. -- #elsab3sc7p4c6bj73pgvklv0j7qu268rn5isv6micfp7ib8grjoustpqdq0pkd4a379mr5ijb8duu2q0n040osfurppp8pt8vaue2fo
+  1373. -- #elsab3sc7p4c6bj73pgvklv0j7qu268rn5isv6micfp7ib8grjoustpqdq0pkd4a379mr5ijb8duu2q0n040osfurppp8pt8vaue2fo
         stdout : Handle
         
-  1369. -- #rfi1v9429f9qluv533l2iba77aadttilrpmnhljfapfnfa6sru2nr8ibpqvib9nc4s4nb9s1as45upsfqfqe6ivqi2p82b2vd866it8
+  1374. -- #rfi1v9429f9qluv533l2iba77aadttilrpmnhljfapfnfa6sru2nr8ibpqvib9nc4s4nb9s1as45upsfqfqe6ivqi2p82b2vd866it8
         structural ability Stream a
         
-  1370. -- #s76vfp9t00khf3bvrg01h9u7gnqj5m62sere8ac97un79ojd82b71q2e0cllj002jn4r2g3qhjft40gkqotgor74v0iogkt3lfftlug
+  1375. -- #s76vfp9t00khf3bvrg01h9u7gnqj5m62sere8ac97un79ojd82b71q2e0cllj002jn4r2g3qhjft40gkqotgor74v0iogkt3lfftlug
         Stream.collect : '{e, Stream a} r ->{e} ([a], r)
         
-  1371. -- #abc5m7k74em3fk9et4lrj0ee2lsbvp8vp826josen26l1g3lh9ansb47b68efe1vhhi8f6l6kaircd5t4ihlbt0pq4nlipgde9rq8v8
+  1376. -- #abc5m7k74em3fk9et4lrj0ee2lsbvp8vp826josen26l1g3lh9ansb47b68efe1vhhi8f6l6kaircd5t4ihlbt0pq4nlipgde9rq8v8
         Stream.collect.handler : Request {Stream a} r
         -> ([a], r)
         
-  1372. -- #rfi1v9429f9qluv533l2iba77aadttilrpmnhljfapfnfa6sru2nr8ibpqvib9nc4s4nb9s1as45upsfqfqe6ivqi2p82b2vd866it8#0
+  1377. -- #rfi1v9429f9qluv533l2iba77aadttilrpmnhljfapfnfa6sru2nr8ibpqvib9nc4s4nb9s1as45upsfqfqe6ivqi2p82b2vd866it8#0
         Stream.emit : a ->{Stream a} ()
         
-  1373. -- #5qq7800m2lf59snqmh6ns137k5a67tpvvs7oiuinu28933ff1mkmoub30nmanvk9ck1sddukhcpaa89bvrlm3oalomo2b8p0fgsk0p8
+  1378. -- #5qq7800m2lf59snqmh6ns137k5a67tpvvs7oiuinu28933ff1mkmoub30nmanvk9ck1sddukhcpaa89bvrlm3oalomo2b8p0fgsk0p8
         Stream.toList : '{e, Stream a} r ->{e} [a]
         
-  1374. -- #t3klufmrq2bk8gg0o4lukenlmu0dkkcssq9l80m4p3dm6rqesrt51nrebfujfgco9h47f4e5nplmj7rvc3salvs65labd7nvj2fkne8
+  1379. -- #t3klufmrq2bk8gg0o4lukenlmu0dkkcssq9l80m4p3dm6rqesrt51nrebfujfgco9h47f4e5nplmj7rvc3salvs65labd7nvj2fkne8
         Stream.toList.handler : Request {Stream a} r -> [a]
         
-  1375. -- #pus3urtj4e1bhv5p5l16d7vnv4g2hso78pcfussnufkt3d53j7oaqde1ajvijr1g6f0cv2c4ice34g8g8n17hd7hql6hvl8sgcgu6s8
+  1380. -- #pus3urtj4e1bhv5p5l16d7vnv4g2hso78pcfussnufkt3d53j7oaqde1ajvijr1g6f0cv2c4ice34g8g8n17hd7hql6hvl8sgcgu6s8
         systemTime : '{IO, Exception} Nat
         
-  1376. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18
+  1381. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18
         structural ability TempDirs
         
-  1377. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18#0
+  1382. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18#0
         TempDirs.newTempDir : Text ->{TempDirs} Text
         
-  1378. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18#1
+  1383. -- #11mhfqj6rts8lm3im7saf44tn3km5bboqtu1td0udnaiit4qqg6ar1ecmccosl6gufsnp6sug3vcmgapsc58sgj7dh7rg8msq2qkj18#1
         TempDirs.removeDir : Text ->{TempDirs} ()
         
-  1379. -- #ibj0sc16l6bd7r6ptft93jeocitrjod98g210beogdk30t3tb127fbe33vau29j0j4gt8mbs2asfs5rslgk0fl3o4did2t9oa8o5kf8
+  1384. -- #ibj0sc16l6bd7r6ptft93jeocitrjod98g210beogdk30t3tb127fbe33vau29j0j4gt8mbs2asfs5rslgk0fl3o4did2t9oa8o5kf8
         terminate : Tls ->{IO, Exception} ()
         
-  1380. -- #iis8ph5ljlq8ijd9jsdlsga91fh1354fii7955l4v52mnvn71cd76maculs0eathrmtfjqh0knbc600kmvq6abj4k2ntnbh5ee10m2o
+  1385. -- #iis8ph5ljlq8ijd9jsdlsga91fh1354fii7955l4v52mnvn71cd76maculs0eathrmtfjqh0knbc600kmvq6abj4k2ntnbh5ee10m2o
         testAutoClean : '{IO} [Result]
         
-  1381. -- #k1prgid1t9d4fu6f60rct978khcuinkpq49ps95aqaimt2tfoa77fc0c8i3pmc8toeth1s98al3nosaa1mhbh2j2k2nvqivm0ks963o
+  1386. -- #k1prgid1t9d4fu6f60rct978khcuinkpq49ps95aqaimt2tfoa77fc0c8i3pmc8toeth1s98al3nosaa1mhbh2j2k2nvqivm0ks963o
         Text.fromUtf8 : Bytes ->{Exception} Text
         
-  1382. -- #32q9jqhmi8f08pec3hj0je4u7k52f9f1hdfsmn9ncg2kpki5da9dabigplvdcot3a00k7s5npc4n78psd6ojaumqjla259e9pqd4ov8
+  1387. -- #32q9jqhmi8f08pec3hj0je4u7k52f9f1hdfsmn9ncg2kpki5da9dabigplvdcot3a00k7s5npc4n78psd6ojaumqjla259e9pqd4ov8
         structural ability Throw e
         
-  1383. -- #32q9jqhmi8f08pec3hj0je4u7k52f9f1hdfsmn9ncg2kpki5da9dabigplvdcot3a00k7s5npc4n78psd6ojaumqjla259e9pqd4ov8#0
+  1388. -- #32q9jqhmi8f08pec3hj0je4u7k52f9f1hdfsmn9ncg2kpki5da9dabigplvdcot3a00k7s5npc4n78psd6ojaumqjla259e9pqd4ov8#0
         Throw.throw : e ->{Throw e} a
         
-  1384. -- #f6pkvs6ukf8ngh2j8lm935p1bqadso76o7e3t0j1ukupjh1rg0m1rhtp7u492sq17p3bkbintbnjehc1cqs33qlhnfkoihf5uee4ug0
+  1389. -- #f6pkvs6ukf8ngh2j8lm935p1bqadso76o7e3t0j1ukupjh1rg0m1rhtp7u492sq17p3bkbintbnjehc1cqs33qlhnfkoihf5uee4ug0
         uncurry : (i1 ->{g1} i ->{g} o) -> (i1, i) ->{g, g1} o
         
-  1385. -- #u1o44hd0cdlfa8racf458sahdmgea409k8baajgc5k7bqukf2ak5ggs2ped0u3h85v99pgefgb9r7ct2dv4nn9eihjghnqf30p4l57g
+  1390. -- #u1o44hd0cdlfa8racf458sahdmgea409k8baajgc5k7bqukf2ak5ggs2ped0u3h85v99pgefgb9r7ct2dv4nn9eihjghnqf30p4l57g
         Value.transitiveDeps : Value ->{IO} [(Link.Term, Code)]
         
-  1386. -- #o5bg5el7ckak28ib98j5b6rt26bqbprpddd1brrg3s18qahhbbe3uohufjjnt5eenvtjg0hrvnvpra95jmdppqrovvmcfm1ih2k7guo
+  1391. -- #o5bg5el7ckak28ib98j5b6rt26bqbprpddd1brrg3s18qahhbbe3uohufjjnt5eenvtjg0hrvnvpra95jmdppqrovvmcfm1ih2k7guo
         void : x -> ()
         
-  1387. -- #rl2hpic2qea96mbciilnbcnqo17d8l5kpkgfa0iesk7c1o292k9hoor4ui587vj9e3eeeemhv4fji1oc61sker4inis56jqn2bsbteg
+  1392. -- #rl2hpic2qea96mbciilnbcnqo17d8l5kpkgfa0iesk7c1o292k9hoor4ui587vj9e3eeeemhv4fji1oc61sker4inis56jqn2bsbteg
         when : Boolean -> '{e} () ->{e} ()
         
-  1388. -- #b4pssu6mf30r4irqj43vvgbc6geq8pp7eg4o2erl948qp3nskp6io5damjj54o2eq9q76mrhsijr1q1d0bna4soed3oggddfvdajaj8
+  1393. -- #b4pssu6mf30r4irqj43vvgbc6geq8pp7eg4o2erl948qp3nskp6io5damjj54o2eq9q76mrhsijr1q1d0bna4soed3oggddfvdajaj8
         writeFile : Text -> Bytes ->{IO, Exception} ()
         
-  1389. -- #lcmj2envm11lrflvvcl290lplhvbccv82utoej0lg0eomhmsf2vrv8af17k6if7ff98fp1b13rkseng3fng4stlr495c8dn3gn4k400
+  1394. -- #lcmj2envm11lrflvvcl290lplhvbccv82utoej0lg0eomhmsf2vrv8af17k6if7ff98fp1b13rkseng3fng4stlr495c8dn3gn4k400
         |> : a -> (a ->{g} t) ->{g} t
         
 ```

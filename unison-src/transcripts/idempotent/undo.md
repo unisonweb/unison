@@ -38,7 +38,7 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #qqpv5d62r8
+  ⊙ 1. #km9hapi62b
 
     + Adds / updates:
     
@@ -49,13 +49,13 @@ scratch/main> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #q4fhb0cm2m
+  ⊙ 2. #njkkcniltf
 
     + Adds / updates:
     
       x
 
-  □ 3. #09qr52nmi4 (start of history)
+  □ 3. #l8cn51s5kc (start of history)
 
 scratch/main> undo
 
@@ -76,13 +76,13 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #q4fhb0cm2m
+  ⊙ 1. #njkkcniltf
 
     + Adds / updates:
     
       x
 
-  □ 2. #09qr52nmi4 (start of history)
+  □ 2. #l8cn51s5kc (start of history)
 ```
 
 -----
@@ -125,7 +125,7 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #qqpv5d62r8
+  ⊙ 1. #km9hapi62b
 
     + Adds / updates:
     
@@ -136,13 +136,13 @@ scratch/branch1> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #q4fhb0cm2m
+  ⊙ 2. #njkkcniltf
 
     + Adds / updates:
     
       x
 
-  □ 3. #09qr52nmi4 (start of history)
+  □ 3. #l8cn51s5kc (start of history)
 
 -- Make some changes on an unrelated branch
 
@@ -173,13 +173,13 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #q4fhb0cm2m
+  ⊙ 1. #njkkcniltf
 
     + Adds / updates:
     
       x
 
-  □ 2. #09qr52nmi4 (start of history)
+  □ 2. #l8cn51s5kc (start of history)
 ```
 
 -----

@@ -274,33 +274,7 @@ scratch/main> run constructorLink
   Left "Meta.eval: expected a term link, got a constructor"
 ```
 
-## Anonymous records
-
-The pinned meta schema predates anonymous records. Unsupported shapes must report a parse error.
-
-``` unison :error
-unsupported = [| { x: 3 } |]
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  The parser failed with this message:
-  Unsupported expression inside quote.
-```
-
-``` unison :error
-unsupportedPattern = [| r -> match r with
-  { x: v } -> v
-  |]
-```
-
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
-
-  The parser failed with this message:
-  The meta schema does not support anonymous record patterns.
-```
+For record literals, patterns and updates see [anonymous records](meta-quote-records.md).
 
 ## Quotes always produce syntax
 

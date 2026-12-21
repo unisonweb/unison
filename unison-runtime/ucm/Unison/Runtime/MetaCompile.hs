@@ -22,6 +22,7 @@ module Unison.Runtime.MetaCompile
   )
 where
 
+import Control.Monad (unless, when)
 import Data.Foldable (toList, traverse_)
 import Data.Functor.Identity (runIdentity)
 import Data.Map qualified as Map
@@ -95,6 +96,9 @@ validateBindings = go
       Term.LamNamed' _ body -> go body
       Term.Let1Named' _ value body -> go value >> go body
       Term.LetRecNamed' bs body -> traverse_ (go . snd) bs >> go body
+      Term.RecordSetBlock' _ fields target -> do
+        go target
+        traverse_ (checkUpdate . snd) fields
       Term.Match' scrut cases -> go scrut >> traverse_ checkCase cases
       t -> case ABT.out t of
         ABT.Var _ -> Right ()
@@ -104,6 +108,10 @@ validateBindings = go
         ABT.Tm f -> traverse_ go f
         _ -> invalid
 
+    checkUpdate t = case ABT.out t of
+      ABT.Abs _ body -> go body
+      _ -> invalid
+
     checkCase (MatchCase pat guard body) =
       let check branch = case ABT.unabsA branch of
             (vs, inner) | length vs == arity pat -> go inner
@@ -112,6 +120,7 @@ validateBindings = go
 
     arity :: Pattern () -> Int
     arity = \case
+      Pat.RecordLiteral _ fields -> sum (arity <$> fields)
       Pat.Var _ -> 1
       Pat.As _ p -> 1 + arity p
       Pat.Constructor _ _ ps -> sum (arity <$> ps)
@@ -164,6 +173,17 @@ decodeAbt = \case
 
 decodeTermF :: Val -> Either Text (Term Symbol ())
 decodeTermF = \case
+  BoxedVal (Data1 tag fields)
+    | tag == TT.metaTermFRecordTag ->
+        Term.record () . Map.fromList <$> decodeFields decodeMetaTerm fields
+  BoxedVal (DataC tag [label, target, value])
+    | tag == TT.metaTermFRecordSetTag ->
+        Term.recordSet () <$> decodeText label <*> decodeMetaTerm target <*> decodeMetaTerm value
+  BoxedVal (DataC tag [path, updates, target])
+    | tag == TT.metaTermFRecordSetBlockTag -> do
+        fields <- decodeFields decodeMetaTerm updates
+        when (null fields) (Left "Empty record update block.")
+        Term.recordSetBlock () <$> decodeList decodeText path <*> pure fields <*> decodeMetaTerm target
   -- App fn arg
   BoxedVal (Data2 tag fnVal argVal)
     | tag == TT.metaTermFAppTag -> do
@@ -291,6 +311,10 @@ decodeTypeAbt = \case
 
 decodeTypeF :: Val -> Either Text (Type.Type Symbol ())
 decodeTypeF = \case
+  BoxedVal (Data2 tag row fields)
+    | tag == TT.metaTypeFRecordTag -> do
+        extra <- decodeOptional decodeMetaType row
+        Type.record () (maybe Type.NoExtraFields Type.HasExtraFields extra) . Map.fromList <$> decodeFields decodeMetaType fields
   BoxedVal (Data1 tag refVal)
     | tag == TT.metaTypeFRefTag -> do
         r <- decodeReference refVal
@@ -402,6 +426,13 @@ decodePattern = \case
           | tag == TT.metaPatternPEffectPureTag -> do
               p <- decodePattern inner
               pure (Pat.EffectPure () p)
+          | tag == TT.metaPatternPRecordTag -> do
+              fields <- decodeFields decodePattern inner
+              -- Pattern binders are positional. Sorting here would silently
+              -- change which variable is bound to which field.
+              let ps = Map.fromList fields
+              unless (Map.keys ps == fmap fst fields) (Left "Record pattern fields must be in ascending order.")
+              pure (Pat.RecordLiteral () ps)
           | tag == TT.metaPatternPSequenceLiteralTag -> do
               ps <- decodeList decodePattern inner
               pure (Pat.SequenceLiteral () ps)
@@ -542,6 +573,21 @@ decodeReferent = \case
 -- ---------------------------------------------------------------
 -- Container/primitive helpers
 -- ---------------------------------------------------------------
+
+-- Preserve source order for update blocks. Reject duplicates before
+-- constructing a map so a hand-built tree cannot silently lose a field.
+decodeFields :: (Val -> Either Text a) -> Val -> Either Text [(Text, a)]
+decodeFields f val = do
+  fields <- decodeList field val
+  unless (Set.size (Set.fromList (fst <$> fields)) == length fields) (Left "Duplicate record field.")
+  pure fields
+  where
+    field (BoxedVal (Data2 tag label (BoxedVal (Data2 inner value (BoxedVal (Enum unit))))))
+      | tag == TT.pairTag,
+        inner == TT.pairTag,
+        unit == TT.unitTag =
+          (,) <$> decodeText label <*> f value
+    field v = shapeError "(Text, value)" v
 
 decodeText :: Val -> Either Text Text
 decodeText = \case

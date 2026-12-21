@@ -92,6 +92,29 @@ A splice inserts another `meta.Builder`. Its argument is ordinary
 Unison code. A splice beneath a binder runs when the body is built,
 so it must be pure. Perform any IO before constructing the quote.
 
+### Anonymous records
+
+Quotes support record literals, projections, setters, update blocks and
+record patterns. For example, this generator swaps two fields of a
+nested record and keeps all other fields.
+
+```unison
+swap = [| r -> r@p@{ y: @x, x: @y } |]
+example = [| ${swap} { p: { x: 4, y: 9 }, color: "red" } |]
+```
+
+Both `@x` and `@y` read the original `p`. Each update expression binds
+that record. A nested block gets its own binder. The resulting `p`
+has `x = 9` and `y = 4`.
+
+In first-order syntax, literals and types list fields in ascending name
+order. `PRecord` requires this order because it determines how the guard
+and body bind pattern variables. `RecordSetBlock` keeps the path and
+updates in source order, with one `ABT.Abs` per update. Duplicate fields
+are rejected. A projection is a match with a single-field record pattern.
+In `TypeF.Record`, `None` means a closed record and `Some row` gives
+the remaining fields of an open record.
+
 ### Round-trip
 
 `view` recognizes the `meta.Builder.Quote` and `meta.Builder.Splice` markers
@@ -173,22 +196,26 @@ type TermF a
   = App a a | Lam a | Let a a | LetRec [a] a
   | If a a a | Match a [MatchCase a] | Handle a a | Ann a (Term TypeF)
   | Ref Reference | Constructor ConstructorReference | Request ConstructorReference
+  | Record [(Text, a)] | RecordSet Text a a | RecordSetBlock [Text] [(Text, a)] a
   | List [a] | Lit Literal | TermLink Referent | TypeLink Reference
 type TypeF a
   = Arrow a a | ImplicitArrow a a | App a a | Effect a a | Effects [a]
+  | Record (Optional a) [(Text, a)]
   | Forall a | IntroOuter a | Ref Reference | Ann a Kind
 type Pattern
   = PUnbound | PVar | PBoolean Boolean | PInt Int | PNat Nat | PFloat Float
   | PText Text | PChar Char | PBytes Bytes | PConstructor Reference Nat [Pattern]
   | PAs Pattern | PEffectPure Pattern | PEffectBind Reference Nat [Pattern] Pattern
+  | PRecord [(Text, Pattern)]
   | PSequenceLiteral [Pattern] | PSequenceOp Pattern SeqOp Pattern
 ```
 
-The hashes are pinned at the GUID level (`unique[…]`) — changing
-the shape of any of these types changes the hash and invalidates
-every codebase reference that uses them. Evolve them in lockstep
-with the `MetaSource` source and the matching Haskell wrappers in
-`MetaCompile` / `MetaDecompile`.
+Each declaration has a fixed GUID. Its content hash also depends on
+its shape and dependencies. Record support changes the hashes of
+`Pattern`, `MatchCase`, `TypeF`, `TermF` and `Builder`. The affected
+builtins have new versions under their existing names. When moving from
+an earlier prototype, refresh the builtins and recheck generators against
+the updated types.
 
 ## Generating a given
 
@@ -214,6 +241,7 @@ A reading order, easiest to most demanding:
 | `meta-quote-run.md`                   | One-shot evaluation, reentrant generators and scope checks.      |
 | `meta-quote-match.md`                 | Pattern matching inside quotes.                             |
 | `meta-quote-let.md`                   | `let`, `let rec`, `if`, `handle` inside quotes.             |
+| [`meta-quote-records.md`](../unison-src/transcripts/meta-quote-records.md) | Anonymous records, nested updates, patterns and row types. |
 | `meta-quote-power.md`                 | Oleg-style staged `power` — cross-stage variable binding.   |
 | `meta-typecheck.md` / `meta-load.md` / `meta-store.md` | The IO primitives in isolation.            |
 | `meta-rewrite.md`                     | The full load → transform → store workflow.                 |
@@ -226,10 +254,6 @@ A reading order, easiest to most demanding:
 The builder has no result type parameter. Splices are explicit and
 the generated program is typechecked after reification. Code that edits
 raw `meta.Term` trees directly must preserve binding relationships.
-
-The pinned meta types predate anonymous records. Quoting an anonymous
-record, update, or pattern is unsupported. Named data declarations and
-their constructors continue to use the existing declaration API.
 
 ## File pointers
 

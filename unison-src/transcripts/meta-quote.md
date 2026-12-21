@@ -142,19 +142,7 @@ constructorLink _ = evalNat (termLink Optional.Some)
 scratch/main> run constructorLink
 ```
 
-## Anonymous records
-
-The pinned meta schema predates anonymous records. Unsupported shapes must report a parse error.
-
-``` unison :error
-unsupported = [| { x: 3 } |]
-```
-
-``` unison :error
-unsupportedPattern = [| r -> match r with
-  { x: v } -> v
-  |]
-```
+For record literals, patterns and updates see [anonymous records](meta-quote-records.md).
 
 ## Quotes always produce syntax
 

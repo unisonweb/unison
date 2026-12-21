@@ -422,7 +422,7 @@ codeRef, valueRef :: TypeReference
 codeRef = Reference.Builtin "Code"
 valueRef = Reference.Builtin "Value"
 
--- ⚠️ Hash literals pinned to the @meta/main@ project's @Term@,
+-- ⚠️ Hash literals pinned to the embedded @Term@,
 -- @TermF@, and @TypeF@ types. Update these in lockstep with
 -- 'Unison.Runtime.MetaSource' if those declarations change. See
 -- 'Unison.Runtime.MetaSource' for the warning header and rationale.
@@ -436,13 +436,13 @@ metaTermRef =
 metaTermFRef =
   Reference.Derived
     ( unsafeMetaHash
-        "93jvs66ff15gqavq1c3qaphgm3gl5bi60qarrodupiir52vkmvps5rqv03a6picmpdmvupvojn8q73lsl116patp4bmt7inticppaa8"
+        "0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8"
     )
     0
 metaTypeFRef =
   Reference.Derived
     ( unsafeMetaHash
-        "oicrvedbi8k56rmhs1ojbt8a6umrnch37q6ckvs614138mbgkgmookerabnlm1bh225gd3jo5bib067j5ticm9qv4g1c3grdmu43fo8"
+        "nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg"
     )
     0
 metaReferenceRef =

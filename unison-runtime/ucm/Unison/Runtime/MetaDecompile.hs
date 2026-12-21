@@ -20,8 +20,8 @@ module Unison.Runtime.MetaDecompile
   )
 where
 
-import Control.Exception (throw)
 import Data.Foldable (toList)
+import Data.List (sortOn)
 import Data.Map qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -39,7 +39,6 @@ import Unison.Runtime.MetaTags qualified as TT
 import Unison.Runtime.Stack
   ( Closure (..),
     Foreign (..),
-    RuntimePanic (..),
     Val (..),
     pattern BoxedVal,
     pattern CharVal,
@@ -61,11 +60,6 @@ import Unison.Var qualified as Var
 -- ---------------------------------------------------------------
 -- Entry point
 -- ---------------------------------------------------------------
-
--- The pinned meta schema predates anonymous records. Refuse to
--- manufacture a different AST for a value we cannot represent.
-unsupportedRecord :: Val
-unsupportedRecord = throw (Panic "The meta schema does not support anonymous records." Nothing)
 
 -- | Convert a source-level 'Term.Term' into a runtime 'Val' whose
 -- shape is @meta.Term meta.TermF@.
@@ -109,9 +103,12 @@ abtVal tm = case ABT.out tm of
 
 termFVal :: Term.F Symbol () () (Term.Term Symbol ()) -> Val
 termFVal = \case
-  Term.Record {} -> unsupportedRecord
-  Term.RecordSet {} -> unsupportedRecord
-  Term.RecordSetBlock {} -> unsupportedRecord
+  Term.Record fields ->
+    BoxedVal $ Data1 TT.metaTermFRecordTag (fieldsVal termVal (Map.toAscList fields))
+  Term.RecordSet field target value ->
+    BoxedVal $ DataC TT.metaTermFRecordSetTag [textVal field, termVal target, termVal value]
+  Term.RecordSetBlock path fields target ->
+    BoxedVal $ DataC TT.metaTermFRecordSetBlockTag [seqVal (textVal <$> path), fieldsVal termVal fields, termVal target]
   Term.Int n -> litTermF (mkLit TT.metaLitIntTag (IntVal (fromIntegral n)))
   Term.Nat n -> litTermF (mkLit TT.metaLitNatTag (NatVal n))
   Term.Float f -> litTermF (mkLit TT.metaLitFloatTag (DoubleVal f))
@@ -193,7 +190,8 @@ matchCaseVal (MatchCase pat mguard body) =
 
 patternVal :: Pattern () -> Val
 patternVal = \case
-  Pat.RecordLiteral {} -> unsupportedRecord
+  Pat.RecordLiteral _ fields ->
+    BoxedVal $ Data1 TT.metaPatternPRecordTag (fieldsVal patternVal (Map.toAscList fields))
   Pat.Unbound _ -> BoxedVal $ Enum TT.metaPatternPUnboundTag
   Pat.Var _ -> BoxedVal $ Enum TT.metaPatternPVarTag
   Pat.Boolean _ b ->
@@ -279,7 +277,11 @@ typeAbtVal ty = case ABT.out ty of
 
 typeFVal :: Type.F (Type.Type Symbol ()) -> Val
 typeFVal = \case
-  Type.Record {} -> unsupportedRecord
+  Type.Record row fields ->
+    let extra = case row of
+          Type.HasExtraFields t -> Just t
+          Type.NoExtraFields -> Nothing
+     in BoxedVal $ Data2 TT.metaTypeFRecordTag (optionalVal typeTermVal extra) (fieldsVal typeTermVal (Map.toAscList fields))
   Type.Ref r -> BoxedVal $ Data1 TT.metaTypeFRefTag (referenceVal r)
   Type.Arrow a b ->
     BoxedVal $ Data2 TT.metaTypeFArrowTag (typeTermVal a) (typeTermVal b)
@@ -365,6 +367,13 @@ bytesVal b = BoxedVal $ BytesC b
 seqVal :: [Val] -> Val
 seqVal xs = BoxedVal $ ListC (Seq.fromList xs)
 
+-- A Unison tuple (label, value) is Pair label (Pair value ()).
+fieldsVal :: (a -> Val) -> [(Text, a)] -> Val
+fieldsVal f fields = seqVal [pair (textVal label) (pair (f value) unit) | (label, value) <- fields]
+  where
+    pair x y = BoxedVal (Data2 TT.pairTag x y)
+    unit = BoxedVal (Enum TT.unitTag)
+
 optionalVal :: (a -> Val) -> Maybe a -> Val
 optionalVal _ Nothing =
   BoxedVal $ Enum TT.noneTag
@@ -381,4 +390,7 @@ freeVarsVal vs =
    in BoxedVal $
         Data1
           TT.setWrapTag
-          (BoxedVal (Foreign (WrapMap (Map.fromList entries))))
+          -- Universal equality observes the map's shape. Internal Symbols
+          -- can sort differently from their rendered names (e.g. an inferred
+          -- field variable and row variable), so order by the public keys.
+          (BoxedVal (Foreign (WrapMap (Map.fromList (sortOn fst entries)))))

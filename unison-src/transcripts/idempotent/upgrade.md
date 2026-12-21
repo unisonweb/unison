@@ -126,11 +126,11 @@ proj/main> upgrade old new
   I couldn't automatically upgrade old to new.
 
   You're now on a temporary branch, upgrade-old-to-new, and the
-  definitions to fix are in upgrade-old-to-new-9fbbd3b1.u.
+  definitions to fix are in upgrade-old-to-new-6053f0f4.u.
 
   Edit the file, then run:
 
-      proj/upgrade-old-to-new> load upgrade-old-to-new-9fbbd3b1.u
+      proj/upgrade-old-to-new> load upgrade-old-to-new-6053f0f4.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -146,7 +146,7 @@ proj/main> upgrade old new
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm upgrade-old-to-new-9fbbd3b1.u
+``` unison :added-by-ucm upgrade-old-to-new-6053f0f4.u
 -- The definitions below no longer typecheck after upgrading.
 -- Please fix the errors, then run `update`.
 
@@ -250,11 +250,11 @@ proj/main> upgrade old new
   I couldn't automatically upgrade old to new.
 
   You're now on a temporary branch, upgrade-old-to-new, and the
-  definitions to fix are in upgrade-old-to-new-9fbbd3b1.u.
+  definitions to fix are in upgrade-old-to-new-6053f0f4.u.
 
   Edit the file, then run:
 
-      proj/upgrade-old-to-new> load upgrade-old-to-new-9fbbd3b1.u
+      proj/upgrade-old-to-new> load upgrade-old-to-new-6053f0f4.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -270,7 +270,7 @@ proj/main> upgrade old new
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm upgrade-old-to-new-9fbbd3b1.u
+``` unison :added-by-ucm upgrade-old-to-new-6053f0f4.u
 -- The definitions below no longer typecheck after upgrading.
 -- Please fix the errors, then run `update`.
 
@@ -441,11 +441,11 @@ myproject/main> upgrade old new
   I couldn't automatically upgrade old to new.
 
   You're now on a temporary branch, upgrade-old-to-new, and the
-  definitions to fix are in upgrade-old-to-new-4bb4f729.u.
+  definitions to fix are in upgrade-old-to-new-a88d5fdc.u.
 
   Edit the file, then run:
 
-      myproject/upgrade-old-to-new> load upgrade-old-to-new-4bb4f729.u
+      myproject/upgrade-old-to-new> load upgrade-old-to-new-a88d5fdc.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -461,7 +461,7 @@ myproject/main> upgrade old new
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm upgrade-old-to-new-4bb4f729.u
+``` unison :added-by-ucm upgrade-old-to-new-a88d5fdc.u
 -- The definitions below no longer typecheck after upgrading.
 -- Please fix the errors, then run `update`.
 
@@ -795,11 +795,11 @@ scratch/main> upgrade foo_1 foo_2 bar_1 bar_2
 
   You're now on a temporary branch, upgrade, and the definitions
   to fix are in
-  upgrade-foo_1-to-foo_2-bar_1-to-bar_2-8e6df967.u.
+  upgrade-foo_1-to-foo_2-bar_1-to-bar_2-73491493.u.
 
   Edit the file, then run:
 
-      scratch/upgrade> load upgrade-foo_1-to-foo_2-bar_1-to-bar_2-8e6df967.u
+      scratch/upgrade> load upgrade-foo_1-to-foo_2-bar_1-to-bar_2-73491493.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -815,7 +815,7 @@ scratch/main> upgrade foo_1 foo_2 bar_1 bar_2
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm upgrade-foo_1-to-foo_2-bar_1-to-bar_2-8e6df967.u
+``` unison :added-by-ucm upgrade-foo_1-to-foo_2-bar_1-to-bar_2-73491493.u
 -- The definitions below no longer typecheck after upgrading.
 -- Please fix the errors, then run `update`.
 

@@ -119,6 +119,7 @@ metaPatternPUnboundTag,
   metaPatternPAsTag,
   metaPatternPEffectPureTag,
   metaPatternPEffectBindTag,
+  metaPatternPRecordTag,
   metaPatternPSequenceLiteralTag,
   metaPatternPSequenceOpTag ::
     PackedTag
@@ -135,10 +136,11 @@ metaPatternPUnboundTag,
   metaPatternPAsTag,
   metaPatternPEffectPureTag,
   metaPatternPEffectBindTag,
+  metaPatternPRecordTag,
   metaPatternPSequenceLiteralTag,
   metaPatternPSequenceOpTag
   )
-    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] <-
+    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] <-
         mkTags
           "meta Pattern tags"
           Meta.patternRef
@@ -155,10 +157,11 @@ metaPatternPUnboundTag,
             Meta.patternPAsId,
             Meta.patternPEffectPureId,
             Meta.patternPEffectBindId,
+            Meta.patternPRecordId,
             Meta.patternPSequenceLiteralId,
             Meta.patternPSequenceOpId
           ] =
-        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)
+        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
     | otherwise = internalBug [] "missing meta Pattern tags"
 
 metaKindKStarTag, metaKindKArrowTag :: PackedTag
@@ -208,6 +211,9 @@ metaTermFAppTag,
   metaTermFConstructorTag,
   metaTermFRequestTag,
   metaTermFLitTag,
+  metaTermFRecordTag,
+  metaTermFRecordSetTag,
+  metaTermFRecordSetBlockTag,
   metaTermFListTag,
   metaTermFTermLinkTag,
   metaTermFTypeLinkTag ::
@@ -224,11 +230,14 @@ metaTermFAppTag,
   metaTermFConstructorTag,
   metaTermFRequestTag,
   metaTermFLitTag,
+  metaTermFRecordTag,
+  metaTermFRecordSetTag,
+  metaTermFRecordSetBlockTag,
   metaTermFListTag,
   metaTermFTermLinkTag,
   metaTermFTypeLinkTag
   )
-    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] <-
+    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r] <-
         mkTags
           "meta TermF tags"
           Meta.termFRef
@@ -244,17 +253,21 @@ metaTermFAppTag,
             Meta.termFConstructorId,
             Meta.termFRequestId,
             Meta.termFLitId,
+            Meta.termFRecordId,
+            Meta.termFRecordSetId,
+            Meta.termFRecordSetBlockId,
             Meta.termFListId,
             Meta.termFTermLinkId,
             Meta.termFTypeLinkId
           ] =
-        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)
+        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r)
     | otherwise = internalBug [] "missing meta TermF tags"
 
 metaTypeFArrowTag,
   metaTypeFImplicitArrowTag,
   metaTypeFAppTag,
   metaTypeFEffectTag,
+  metaTypeFRecordTag,
   metaTypeFEffectsTag,
   metaTypeFForallTag,
   metaTypeFIntroOuterTag,
@@ -265,13 +278,14 @@ metaTypeFArrowTag,
   metaTypeFImplicitArrowTag,
   metaTypeFAppTag,
   metaTypeFEffectTag,
+  metaTypeFRecordTag,
   metaTypeFEffectsTag,
   metaTypeFForallTag,
   metaTypeFIntroOuterTag,
   metaTypeFRefTag,
   metaTypeFAnnTag
   )
-    | [a, b, c, d, e, f, g, h, i] <-
+    | [a, b, c, d, e, f, g, h, i, j] <-
         mkTags
           "meta TypeF tags"
           Meta.typeFRef
@@ -279,11 +293,12 @@ metaTypeFArrowTag,
             Meta.typeFImplicitArrowId,
             Meta.typeFAppId,
             Meta.typeFEffectId,
+            Meta.typeFRecordId,
             Meta.typeFEffectsId,
             Meta.typeFForallId,
             Meta.typeFIntroOuterId,
             Meta.typeFRefId,
             Meta.typeFAnnId
           ] =
-        (a, b, c, d, e, f, g, h, i)
+        (a, b, c, d, e, f, g, h, i, j)
     | otherwise = internalBug [] "missing meta TypeF tags"

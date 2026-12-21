@@ -846,9 +846,7 @@ termLeafNoProjection =
     ]
 
 -- | Meta-program quasiquote @[| e |]@ — desugars to runtime code that
--- builds the @meta.Term meta.TermF@ value representing the AST of @e@.
--- Splices @${ x }@ inside @e@ are spliced in as values of type
--- @meta.Term meta.TermF@ rather than being quoted.
+-- builds a @meta.Builder@ for @e@. Splices @${ x }@ insert other builders.
 --
 -- Quote uses the @[| / |]@ Template-Haskell-style brackets rather than
 -- the design doc's @'{ / }@ because the latter would collide with
@@ -861,22 +859,6 @@ quasiquote = P.label "quasiquote" do
   end <- closeBlock
   ns <- asks names
   let a = ann start <> ann end
-      hasRecordCase (Term.MatchCase pat _ _) = hasRecord pat
-      hasRecord = \case
-        Pattern.RecordLiteral {} -> True
-        Pattern.Constructor _ _ ps -> any hasRecord ps
-        Pattern.As _ pat -> hasRecord pat
-        Pattern.EffectPure _ pat -> hasRecord pat
-        Pattern.EffectBind _ _ ps k -> any hasRecord (k : ps)
-        Pattern.SequenceLiteral _ ps -> any hasRecord ps
-        Pattern.SequenceOp _ l _ r -> hasRecord l || hasRecord r
-        _ -> False
-      unsupported = \case
-        Term.App' (Term.Var' v) _ | Var.nameStr v == spliceMarkerName -> ABT.Prune
-        Term.Match' _ cs | any hasRecordCase cs -> ABT.Found ()
-        _ -> ABT.Continue
-  unless (null (ABT.find unsupported body)) $
-    fail "The meta schema does not support anonymous record patterns."
   if nested
     then pure (Term.app a (Term.var a (Var.nameds quoteMarkerName)) body)
     else either fail pure (desugarQuote ns a Set.empty body)
@@ -999,6 +981,20 @@ desugarQuote ns a env source = Term.app a (code "Quote") <$> go env source
       Term.List' xs -> do
         elems <- traverse (go bound) (Foldable.toList xs)
         pure $ node "TermF.List" [Term.list a elems]
+      Term.Record' fields -> do
+        values <- traverse (go bound) fields
+        pure $ node "TermF.Record" [metaFields a (Map.toAscList values)]
+      Term.RecordSet' field r value -> do
+        target <- go bound r
+        replacement <- go bound value
+        pure $ node "TermF.RecordSet" [Term.text a field, target, replacement]
+      Term.RecordSetBlock' path fields r -> do
+        let update value = case ABT.out value of
+              ABT.Abs v body -> bind v <$> go (Set.insert v bound) body
+              _ -> Left "Missing record update binder."
+        updates <- traverse (traverse update) fields
+        target <- go bound r
+        pure $ node "TermF.RecordSetBlock" [Term.list a (Term.text a <$> path), metaFields a updates, target]
       Term.Match' scrut cases -> do
         scrutDes <- go bound scrut
         caseExprs <- traverse (lowerCase bound) cases
@@ -1060,6 +1056,9 @@ metaCtorRef a r cid =
     (Term.var a (Var.nameds "meta.ConstructorReference.ConstructorReference"))
     [metaReference a r, Term.nat a (fromIntegral cid)]
 
+metaFields :: (Var v) => Ann -> [(Text, Term v Ann)] -> Term v Ann
+metaFields a fields = Term.list a [DD.tupleTerm [Term.text a label, value] | (label, value) <- fields]
+
 -- | Lower a v1 'Pattern' to a @meta.Pattern@ term value. Pattern
 -- variables are nameless in this encoding — the corresponding names
 -- live in the @meta.ABT.Abs@ wrappers around the case body, parallel
@@ -1070,7 +1069,7 @@ metaPattern a = go
     bare ctor = Term.var a (Var.nameds ("meta.Pattern." <> ctor))
     con ctor args = Term.apps' (bare ctor) args
     go = \case
-      Pattern.RecordLiteral {} -> error "quasiquote: unexpected record after validation"
+      Pattern.RecordLiteral _ fields -> con "PRecord" [metaFields a (Map.toAscList (go <$> fields))]
       Pattern.Unbound _ -> bare "PUnbound"
       Pattern.Var _ -> bare "PVar"
       Pattern.Boolean _ b -> con "PBoolean" [Term.boolean a b]

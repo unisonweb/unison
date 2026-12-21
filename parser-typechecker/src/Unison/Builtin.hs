@@ -389,7 +389,7 @@ builtinsSrc :: [BuiltinDSL]
 builtinsSrc =
   [ B "Any.unsafeExtract" $ forall1 "a" (\a -> anyt --> a),
     -- Rebuild free-variable caches from a closed tree before exposing it.
-    B "Meta.normalize" $ metaSyntax --> eithert text metaSyntax,
+    B "Meta.normalize.v2" $ metaSyntax --> eithert text metaSyntax,
     B "Int.+" $ int --> int --> int,
     B "Int.-" $ int --> int --> int,
     B "Int.*" $ int --> int --> int,
@@ -660,22 +660,22 @@ builtinsSrc =
     B "specialize.boundary" . forall3 "a" "b" "g" $ \a b g ->
       (a --> Type.effect1 () g b) --> a --> Type.effect1 () g b,
     B "runtime.ir" $ forall1 "a" (\a -> a --> text),
-    B "Meta.decompile" $
+    B "Meta.decompile.v2" $
       forall1 "a" (\a -> a --> io (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
-    B "Meta.typecheck.v2" $ metaSyntax --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTypeF ()))),
-    B "Meta.run" $ metaSyntax --> io (eithert text metaSyntax),
+    B "Meta.typecheck.v3" $ metaSyntax --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTypeF ()))),
+    B "Meta.run.v2" $ metaSyntax --> io (eithert text metaSyntax),
     -- A Link.Term carries no result type. Never expose the linked value
     -- at a type chosen by the caller.
-    B "Meta.eval.v2" $
+    B "Meta.eval.v3" $
       termLink --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
-    B "Meta.load" $
+    B "Meta.load.v2" $
       termLink
         --> io
           (optionalt (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
-    B "Meta.store" $
+    B "Meta.store.v2" $
       Type.app () (Type.metaTerm ()) (Type.metaTermF ())
         --> io (eithert text termLink),
-    B "Meta.dataDeclShape" $
+    B "Meta.dataDeclShape.v2" $
       -- Reference -> Optional (List (ConstructorReference, [meta.Term meta.TypeF]))
       Type.metaReference ()
         --> io
