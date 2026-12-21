@@ -68,6 +68,7 @@ import Unison.Runtime.Machine
     Combs,
     Tracer (..),
     eval0,
+    formLoopFunctionsBy,
     initialNativeCells,
     plainIR,
     preEvalTopLevelConstants,
@@ -161,6 +162,7 @@ loadStandalone debugText jit sandboxed sc@(SCache _ _ _ _ _ trs _ _ _ _ _ _ _ re
   -- codebase path, for a compiled program
   startJIT jit
   cc <- restoreCache debugText jit sandboxed sc
+  formLoopFunctionsBy cc
   combRefs' <- readTVarIO (combRefs cc)
   combs' <- readTVarIO (combs cc)
   when (JIT.dumpMCode (jitConfig jit)) $

@@ -16,6 +16,7 @@ module Unison.Runtime.Machine
     apply0,
     boxSlot,
     baseCCache,
+    formLoopFunctionsBy,
     loopFunction,
     initialNativeCells,
     cacheAdd,
@@ -2483,10 +2484,18 @@ specializeClosure cc val =
 baseCCache :: RJIT.JIT -> Bool -> IO (CCache ())
 baseCCache jit sandboxed = do
   cc <- Types.baseCCache jit sandboxed
+  cc <$ formLoopFunctionsBy cc
+
+-- | Makes the cache's partial evaluator the one that puts the functions
+-- given to loops in the planner's form ('loopFunction'). Every cache code
+-- runs from needs it, a compiled program's too (Unison.Runtime.Standalone):
+-- without it, a loop's function that captured a function (@Loop.map@'s)
+-- doesn't plan, and every run of the loop takes the generic path.
+formLoopFunctionsBy :: CCache p -> IO ()
+formLoopFunctionsBy cc =
   -- (a process may have several caches, the sandboxed runtime's beside
   -- the other: a function is put in form by the one that has its code)
   atomicModifyIORef' Lambda.normalizer \others -> (\f -> loopFunction cc f >>= maybe (others f) pure, ())
-  pure cc
 
 -- | A function given to a loop (@Loop.map@ and the rest), in the form the
 -- loops' planner reads (Unison.Runtime.PrimitiveArray.Lambda): a closure of the
