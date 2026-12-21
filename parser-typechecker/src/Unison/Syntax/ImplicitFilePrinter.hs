@@ -1,17 +1,18 @@
 -- | Canonical source for definitions which have already been elaborated.
-module Unison.Syntax.ImplicitFilePrinter (renderDefns, renderDefnsWithTestNames) where
+module Unison.Syntax.ImplicitFilePrinter (renderDefns, renderMarkedDefns, renderDefnsWithTestNames) where
 
 import Control.Monad.Writer (WriterT (..), runWriter, runWriterT)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.Builtin.Decls qualified as Builtin
+import Unison.Codebase.SourceMarks qualified as Marks
 import Unison.DataDeclaration (Decl)
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.HashQualified qualified as HQ
 import Unison.Name (Name)
 import Unison.Prelude
 import Unison.PrettyPrintEnvDecl (PrettyPrintEnvDecl (..))
-import Unison.Reference (TypeReferenceId)
+import Unison.Reference (TermReferenceId, TypeReferenceId)
 import Unison.Reference qualified as Reference
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.FilePrinter qualified as FilePrinter
@@ -42,6 +43,21 @@ renderDefns ::
 renderDefns givens classes constructors ppe needsGuid defns =
   let tests = Map.keysSet (Map.filter (Typechecker.isEqual (Builtin.testResultListType mempty) . snd) defns.terms)
    in renderDefnsWithTestNames tests givens classes constructors ppe needsGuid defns
+
+-- | Select provenance by both source name and reference before discarding
+-- hydrated references. Reusing a name for another definition transfers no mark.
+renderMarkedDefns ::
+  (Var v, Monoid a) =>
+  Marks.Marks ->
+  DeclNameLookup ->
+  PrettyPrintEnvDecl ->
+  Set Name ->
+  DefnsF (Map Name) (TermReferenceId, (Term v a, Type v a)) (TypeReferenceId, Decl v a) ->
+  Either Name (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
+renderMarkedDefns provenance constructors ppe needsGuid definitions =
+  let references = bimap (fmap (Reference.fromId . fst)) (fmap (Reference.fromId . fst)) definitions
+      marks = Marks.namesFor references provenance
+   in renderDefns marks.terms marks.types constructors ppe needsGuid (Defns (snd <$> definitions.terms) definitions.types)
 
 -- | Checked files know which bindings are test watches. A term whose type is
 -- [Test.Result] alone must not be converted into a test watch during printing.
