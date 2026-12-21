@@ -7,6 +7,7 @@ where
 
 import Control.Lens hiding (List)
 import Control.Monad.State
+import Control.Monad.Writer (runWriter)
 import Data.IntervalMap.Interval qualified as Interval
 import Data.List qualified as List
 import Data.List.NonEmpty.Extra qualified as NEL
@@ -26,6 +27,7 @@ import Unison.PrettyPrintEnv.Util qualified as PPE
 import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference qualified as Reference
 import Unison.Symbol (Symbol)
+import Unison.Syntax.ClassFields qualified as ClassFields
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.TermPrinter qualified as TermPrinter
@@ -40,6 +42,7 @@ import Unison.Var qualified as Var
 -- | Format a file, returning a list of Text replacements to apply to the file.
 formatFile ::
   (Monad m) =>
+  Bool ->
   (Maybe (UnisonFile Symbol Ann.Ann) -> Maybe (TypecheckedUnisonFile Symbol Ann.Ann) -> m PPED.PrettyPrintEnvDecl) ->
   Int ->
   Path.Absolute ->
@@ -47,7 +50,7 @@ formatFile ::
   Maybe (TypecheckedUnisonFile Symbol Ann.Ann) ->
   Maybe (Set Range) ->
   m (Maybe [TextReplacement])
-formatFile makePPEDForFile formattingWidth currentPath inputParsedFile inputTypecheckedFile mayRangesToFormat = runMaybeT $ do
+formatFile implicitSyntax makePPEDForFile formattingWidth currentPath inputParsedFile inputTypecheckedFile mayRangesToFormat = runMaybeT $ do
   let (mayParsedFile, mayTypecheckedFile) = mkUnisonFilesDeterministic inputParsedFile inputTypecheckedFile
   fileSummary <- hoistMaybe $ FileSummary.mkFileSummary mayParsedFile mayTypecheckedFile
   filePPED <- lift $ makePPEDForFile mayParsedFile mayTypecheckedFile
@@ -77,14 +80,24 @@ formatFile makePPEDForFile formattingWidth currentPath inputParsedFile inputType
         -- just force alphabetical order for unique types for sanity reasons.
         -- Doesn't work unless we alter it before building the pped
         -- let deterministicDecl = decl & Decl.declAsDataDecl_ . Decl.constructors_ %~ sortOn (view _1)
-        pure $
-          (tldAnn, DeclPrinter.prettyDecl biasedPPED DeclPrinter.RenderUniqueTypeGuids'No (Reference.DerivedId ref) hqName decl)
-            & over _2 Pretty.syntaxToColor
+        let guid = if implicitSyntax then DeclPrinter.RenderUniqueTypeGuids'Yes else DeclPrinter.RenderUniqueTypeGuids'No
+        printed <- case decl of
+          Right dataDecl | Ann.sourceRole tldAnn == Just Ann.ClassDeclaration -> do
+            fields <- hoistMaybe (ClassFields.parsedFields symName dataDecl (UF.termBindings parsedFile))
+            fst . runWriter <$> hoistMaybe (DeclPrinter.prettyClassDeclWithFieldsW biasedPPED guid (Reference.DerivedId ref) hqName dataDecl fields)
+          _ -> pure (DeclPrinter.prettyDecl biasedPPED guid (Reference.DerivedId ref) hqName decl)
+        pure (tldAnn, Pretty.syntaxToColor printed)
   formattedTerms <-
     (FileSummary.termsBySymbol fileSummary)
-      & fmap (\(bindingAnn, mayRefId, trm, _typ) -> (bindingAnn <> ABT.annotation trm, mayRefId, trm))
-      & Map.filter (\(tldAnn, _, trm) -> shouldFormatTerm tldAnn trm)
-      & itraverse \sym (tldAnn, mayRefId, trm) -> do
+      & Map.mapMaybeWithKey
+        ( \sym (bindingAnn, mayRefId, checked, _typ) -> do
+            (bindingAnn, trm) <- if implicitSyntax then Map.lookup sym (UF.terms parsedFile) else Just (bindingAnn, checked)
+            case Ann.sourceRole bindingAnn of
+              Just (Ann.ClassField _) -> Nothing
+              _ -> Just (bindingAnn, bindingAnn <> ABT.annotation trm, mayRefId, trm)
+        )
+      & Map.filter (\(_, tldAnn, _, trm) -> shouldFormatTerm tldAnn trm)
+      & itraverse \sym (bindingAnn, tldAnn, mayRefId, trm) -> do
         symName <- hoistMaybe (Name.parseVar sym)
         let defNameSegments = NEL.appendr (Path.toList (Path.unabsolute currentPath)) (Name.segments symName)
         let defName = Name.fromSegments defNameSegments
@@ -93,7 +106,11 @@ formatFile makePPEDForFile formattingWidth currentPath inputParsedFile inputType
         let definitionPPE = case mayRefId of
               Just refId -> PPE.declarationPPE biasedPPED (Reference.DerivedId refId)
               Nothing -> PPED.suffixifiedPPE biasedPPED
-        let formattedTerm = Pretty.syntaxToColor $ TermPrinter.prettyBinding definitionPPE hqName (removeGeneratedTypeAnnotations parsedFile sym trm)
+        let formattedTerm =
+              Pretty.syntaxToColor $
+                if implicitSyntax
+                  then TermPrinter.prettyBindingSource definitionPPE hqName bindingAnn trm
+                  else TermPrinter.prettyBinding definitionPPE hqName (removeGeneratedTypeAnnotations parsedFile sym trm)
         -- TODO: format watch expressions and test watches
         -- let formattedWatches =
         --       allWatches fileSummary & map \(_tldAnn, maySym, _mayRef, trm, _mayType, mayWatchKind) -> do
