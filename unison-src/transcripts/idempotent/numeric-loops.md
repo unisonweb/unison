@@ -4041,8 +4041,8 @@ cutsAgree n =
 
   + cutsAgree      : Nat -> Boolean
   + Loop.foldUntil : b
-                     -> (b ->{g2} Boolean)
-                     -> (b ->{g1} a ->{g} b)
+                     -> (b -> Boolean)
+                     -> (b -> a -> b)
                      -> Loop p (Nest d) a
                      -> Loop p d b
   + throughModel   : (a ->{g} Boolean) -> [a] ->{g} [a]
@@ -4137,7 +4137,7 @@ collatz s = if Nat.eq s 1 then None else Some (s, if Nat.eq (Nat.mod s 2) 0 then
   + collatz      : Nat -> Optional (Nat, Nat)
   + firstAt      : PrimitiveArray Nat -> Nat ->{Exception} Nat
   + Loop.unfold  : s
-                   -> (s ->{g} Optional (a, s))
+                   -> (s -> Optional (a, s))
                    -> Loop p (Nest One) a
   + unfoldModel  : s -> (s ->{g} Optional (a, s)) ->{g} [a]
   + unfoldsAgree : Nat -> Boolean
@@ -4594,7 +4594,7 @@ endlessAgree k = (try do
 
   + endlessAgree : Nat -> Boolean
   + unfoldOf     : s0
-                   -> (s0 ->{g} Optional (a, s0))
+                   -> (s0 -> Optional (a, s0))
                    -> builtin.Loop p (Loop.Nest Loop.One) a
 
   Run `update` to apply these changes to your codebase.
