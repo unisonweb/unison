@@ -231,4 +231,10 @@ parseAndTypecheck prettyUf parsingEnv = do
       Right uf -> do
         typecheckingEnv <-
           computeTypecheckingEnvironment (FileParsers.ShouldUseTndr'Yes parsingEnv) env.codebase [] uf
-        pure (Result.result (FileParsers.synthesizeFile typecheckingEnv uf))
+        -- Generated source pins dictionaries explicitly. Recheck qualified
+        -- signatures without consulting the current namespace's search pool.
+        let checked =
+              if Parser.allowImplicitSyntax parsingEnv
+                then FileParsers.synthesizeFileWithGivens typecheckingEnv [] uf
+                else FileParsers.synthesizeFile typecheckingEnv uf
+        pure (Result.result checked)
