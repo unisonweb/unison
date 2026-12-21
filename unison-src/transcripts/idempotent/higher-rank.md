@@ -137,3 +137,34 @@ We should be able to add and view records with higher-rank fields.
 
   structural type HigherRanked = HigherRanked (∀ a. a -> a)
 ```
+
+An unadorned arrow under `forall` can acquire the argument's ability.
+The caller handles that ability through the delayed result.
+
+``` unison
+structural ability Tick where
+  tick : {Tick} ()
+
+f : (forall a . a -> a) -> (Nat, Text)
+f id = (id 1, id "hi")
+
+tickId : a ->{Tick} a
+tickId x =
+  _ = Tick.tick
+  x
+
+tryTick : '{Tick} (Nat, Text)
+tryTick _ = f tickId
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + structural ability Tick
+
+  + f       : (∀ a. a ->{g} a) ->{g} (Nat, Text)
+  + tickId  : a ->{Tick} a
+  + tryTick : '{Tick} (Nat, Text)
+
+  Run `update` to apply these changes to your codebase.
+```

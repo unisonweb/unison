@@ -388,6 +388,8 @@ typeOf a f r = maybe a f (Map.lookup r termRefTypes)
 builtinsSrc :: [BuiltinDSL]
 builtinsSrc =
   [ B "Any.unsafeExtract" $ forall1 "a" (\a -> anyt --> a),
+    -- Rebuild free-variable caches from a closed tree before exposing it.
+    B "Meta.normalize.v2" $ metaSyntax --> eithert text metaSyntax,
     B "Int.+" $ int --> int --> int,
     B "Int.-" $ int --> int --> int,
     B "Int.*" $ int --> int --> int,
@@ -658,6 +660,65 @@ builtinsSrc =
     B "specialize.boundary" . forall3 "a" "b" "g" $ \a b g ->
       (a --> Type.effect1 () g b) --> a --> Type.effect1 () g b,
     B "runtime.ir" $ forall1 "a" (\a -> a --> text),
+    B "Meta.decompile.v2" $
+      forall1 "a" (\a -> a --> io (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
+    B "Meta.typecheck.v3" $ metaSyntax --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTypeF ()))),
+    B "Meta.run.v2" $ metaSyntax --> io (eithert text metaSyntax),
+    -- A Link.Term carries no result type. Never expose the linked value
+    -- at a type chosen by the caller.
+    B "Meta.eval.v3" $
+      termLink --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
+    B "Meta.load.v2" $
+      termLink
+        --> io
+          (optionalt (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
+    B "Meta.store.v2" $
+      Type.app () (Type.metaTerm ()) (Type.metaTermF ())
+        --> io (eithert text termLink),
+    B "Meta.dataDeclShape.v2" $
+      -- Reference -> Optional (List (ConstructorReference, [meta.Term meta.TypeF]))
+      Type.metaReference ()
+        --> io
+          ( optionalt
+              ( list
+                  ( tuple
+                      [ Type.metaConstructorReference (),
+                        list (Type.app () (Type.metaTerm ()) (Type.metaTypeF ()))
+                      ]
+                  )
+              )
+          ),
+    B "Meta.linkRef" $
+      -- Link.Term -> meta.Reference (the underlying type/term reference)
+      termLink --> Type.metaReference (),
+    B "Meta.aliasTerm" $
+      -- Link.Term -> Text -> {IO} ()
+      -- Schedule an @alias.term@ binding the existing reference under
+      -- the given path-style name in the current namespace. Runs once
+      -- per call when the enclosing IO action returns to the Cli.
+      termLink --> text --> io unit,
+    B "Meta.aliasType" $
+      -- Link.Type -> Text -> {IO} ()
+      typeLink --> text --> io unit,
+    B "Meta.deleteTerm" $
+      -- Text -> {IO} ()
+      -- Remove every term binding at the given name in the current
+      -- namespace (a la @delete.term@).
+      text --> io unit,
+    B "Meta.moveTerm" $
+      -- Text -> Text -> {IO} ()
+      -- Rename a term binding (a la @move.term@). The source must
+      -- name exactly one term.
+      text --> text --> io unit,
+    B "Meta.lookup" $
+      -- Text -> {IO} Optional Link.Term
+      text --> io (optionalt termLink),
+    B "Meta.dependents" $
+      -- Link.Term -> {IO} [Link.Term]
+      -- References of terms that directly depend on the given ref.
+      -- (For *dependencies* in the other direction, use the existing
+      -- builtin @Code.dependencies@ on the cached Code.)
+      termLink --> io (list termLink),
     B "unsafe.coerceAbilities" $
       forall4 "a" "b" "e1" "e2" $ \a b e1 e2 ->
         (a --> Type.effect1 () e1 b) --> (a --> Type.effect1 () e2 b),
@@ -1628,7 +1689,7 @@ udpSocket, udpListenSocket, udpClientSockAddr :: Type
 tls, tlsClientConfig, tlsServerConfig, tlsSignedCert, tlsPrivateKey, tlsVersion, tlsCipher :: Type
 fmode, bmode, smode, stdhandle :: Type
 int, nat, bytes, text, boolean, float, char, integer, natural :: Type
-anyt, code, value, termLink :: Type
+anyt, code, value, termLink, typeLink :: Type
 stm, tvar, pat :: Type -> Type
 -- Smaller sized types for FFI API
 nat8, nat16, nat32, int8, int16, int32, float32 :: Type
@@ -1784,6 +1845,11 @@ code = Type.code ()
 value = Type.value ()
 
 termLink = Type.termLink ()
+
+metaSyntax :: Type
+metaSyntax = Type.app () (Type.metaTerm ()) (Type.metaTermF ())
+
+typeLink = Type.typeLink ()
 
 stm = Type.effect1 () (Type.ref () Type.stmRef)
 

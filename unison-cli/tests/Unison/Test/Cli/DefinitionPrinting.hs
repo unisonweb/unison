@@ -52,7 +52,7 @@ test =
         canonicalRoundtrip = roundtrip False
         formatRoundtrip = roundtrip True
         roundtrip formatting source = do
-          let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+          let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
               check text = case runIdentity (Parsers.parseFile "definitions.u" text parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
                 Left err -> crash (show err)
                 Right file ->

@@ -23,7 +23,7 @@ import Unison.Var qualified as Var
 
 test :: Test ()
 test =
-  let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+  let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
       parse source = either (crash . ((source <> "\n") <>) . show) pure (runIdentity (Parsers.parseFile "parsed-class.u" source parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann))
       inspect prelude source action = do
         file <- parse (prelude <> source)

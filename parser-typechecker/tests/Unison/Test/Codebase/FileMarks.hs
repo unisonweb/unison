@@ -28,7 +28,7 @@ import Unison.Util.Defns (Defns (..))
 test :: Test ()
 test =
   scope "codebase.file-marks" $
-    let parsingEnv = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+    let parsingEnv = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
         checked source action = case runIdentity (Parsers.parseFile "marks.u" source parsingEnv) of
           Left err -> crash (show err)
           Right file ->

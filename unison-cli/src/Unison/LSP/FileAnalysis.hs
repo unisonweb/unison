@@ -129,6 +129,7 @@ checkFileContents fileUri sourceName fileVersion contents = do
             uniqueTypeGuid = Cli.loadUniqueTypeGuid pp,
             names = parseNames,
             maybeNamespace = Nothing,
+            insideQuote = False,
             localNamespacePrefixedTypesAndConstructors = mempty,
             allowImplicitSyntax
           }

@@ -20,6 +20,7 @@ import Control.Monad.Trans.Writer
 import Data.Bitraversable (bitraverse)
 import Data.Char qualified as Char
 import Data.Foldable (foldrM)
+import Data.Foldable qualified as Foldable
 import Data.List qualified as List
 import Data.List.Extra qualified as List.Extra
 import Data.List.NonEmpty (NonEmpty ((:|)))
@@ -35,6 +36,7 @@ import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls qualified as DD
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
 import Unison.ConstructorType qualified as CT
+import Unison.Hash qualified as Hash
 import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Name (Name)
@@ -48,11 +50,12 @@ import Unison.Parser.Ann (Ann (Ann))
 import Unison.Parser.Ann qualified as Ann
 import Unison.Pattern qualified as Pattern
 import Unison.Prelude
-import Unison.Reference (TypeReference)
+import Unison.Reference (Reference, TypeReference)
+import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Syntax.Lexer.Unison qualified as L
-import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseText, unsafeParseVar)
+import Unison.Syntax.Name qualified as Name (parseText, toText, toVar, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser hiding (seq)
 import Unison.Syntax.Parser qualified as Parser
@@ -821,6 +824,8 @@ termLeafNoProjection :: forall m v. (Monad m, Var v) => TermP v m
 termLeafNoProjection =
   asum
     [ force,
+      quasiquote,
+      splice,
       hashQualifiedPrefixTerm,
       text,
       char,
@@ -839,6 +844,280 @@ termLeafNoProjection =
       bang,
       doc2Block <&> \(spanAnn, trm) -> trm {ABT.annotation = ABT.annotation trm <> spanAnn}
     ]
+
+-- | Meta-program quasiquote @[| e |]@ — desugars to runtime code that
+-- builds a @meta.Builder@ for @e@. Splices @${ x }@ insert other builders.
+--
+-- Quote uses the @[| / |]@ Template-Haskell-style brackets rather than
+-- the design doc's @'{ / }@ because the latter would collide with
+-- Unison's existing thunk-with-effects type syntax @'{Ability} A@.
+quasiquote :: forall m v. (Monad m, Var v) => TermP v m
+quasiquote = P.label "quasiquote" do
+  start <- openBlockWith "[|"
+  nested <- asks insideQuote
+  body <- local (\env -> env {insideQuote = True}) term
+  end <- closeBlock
+  ns <- asks names
+  let a = ann start <> ann end
+  if nested
+    then pure (Term.app a (Term.var a (Var.nameds quoteMarkerName)) body)
+    else either fail pure (desugarQuote ns a Set.empty body)
+
+-- A nested quote in a splice is lowered in the lexical scope of the
+-- enclosing quote. Its binder names take precedence over codebase names.
+quoteMarkerName :: String
+quoteMarkerName = "$ meta quote $"
+
+-- | Meta-program splice @${ x }@. Standalone splices outside a quote
+-- are a parse error in spirit but typecheck as a free reference to
+-- the splice-marker name (which is unbound), giving a familiar
+-- error. Inside a quasiquote 'desugarQuote' rewrites them into
+-- direct uses of the spliced expression.
+splice :: forall m v. (Monad m, Var v) => TermP v m
+splice = P.label "splice" do
+  start <- openBlockWith "${"
+  body <- term
+  end <- closeBlock
+  let a = ann start <> ann end
+  pure $ Term.app a (Term.var a (Var.nameds spliceMarkerName)) body
+
+-- | Sentinel variable name used to thread splices through the parsed
+-- AST so 'desugarQuote' can recognise them. Chosen to be unrepresentable
+-- as a user-written identifier (no Unison name can contain spaces).
+spliceMarkerName :: String
+spliceMarkerName = "$ meta splice $"
+
+-- A quote constructs a builder. A quoted binder becomes a real Unison
+-- lambda, so invoking one generator twice introduces two lexical scopes.
+-- Use a separate variable for the host lambda: a splice may also refer
+-- to a host variable with the same spelling as the quoted binder.
+desugarQuote :: forall v. (Var v) => Names -> Ann -> Set v -> Term v Ann -> Either String (Term v Ann)
+desugarQuote ns a env source = Term.app a (code "Quote") <$> go env source
+  where
+    localVar v = Var.named ("$quoted " <> Var.name v)
+    code op = Term.var a (Var.nameds ("meta.Builder." <> op))
+    bind v inner = Term.apps' (code "Bind") [Term.text a (Var.name v), Term.lam' a [(a, localVar v)] inner]
+    node ctor args = Term.app a (code "Node") (Term.apps' (Term.var a (Var.nameds ("meta." <> ctor))) args)
+
+    -- A splice is ordinary code. Only descend to find nested quotes.
+    lowerNested bound = ABT.visit \case
+      t@(Term.App' (Term.Var' v) body)
+        | Var.nameStr v == quoteMarkerName ->
+            Just (desugarQuote ns (ann t) bound body)
+      _ -> Nothing
+
+    go :: Set v -> Term v Ann -> Either String (Term v Ann)
+    go bound t = case t of
+      Term.App' (Term.Var' v) inner
+        | Var.nameStr v == spliceMarkerName ->
+            Term.app a (code "Splice") <$> lowerNested bound inner
+        | Var.nameStr v == quoteMarkerName ->
+            Left "Use a splice to insert a nested quote."
+      Term.LamNamed' v body -> do
+        inner <- go (Set.insert v bound) body
+        pure $ node "TermF.Lam" [bind v inner]
+      Term.Var' v
+        | Set.member v bound -> pure $ Term.var a (localVar v)
+        | otherwise -> case resolveFreeVar v of
+            Just (Referent.Ref r) -> pure $ node "TermF.Ref" [metaReference a r]
+            Just (Referent.Con (ConstructorReference r cid) CT.Data) ->
+              pure $ node "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
+            Just (Referent.Con (ConstructorReference r cid) CT.Effect) ->
+              pure $ node "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
+            Nothing -> Left ("Unknown or ambiguous name in quote: " <> Var.nameStr v)
+      -- References — codebase-resolved Refs become @meta.TermF.Ref@
+      -- nodes wrapping a @meta.Reference@ constructed inline from the
+      -- builtin name or the hash + index.
+      Term.Ref' r ->
+        pure $ node "TermF.Ref" [metaReference a r]
+      -- Constructors and Requests carry a ConstructorReference; emit
+      -- the corresponding @meta.TermF.Constructor@ / @Request@ wrapping
+      -- a @meta.ConstructorReference@.
+      Term.Constructor' (ConstructorReference r cid) ->
+        pure $ node "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
+      Term.Request' (ConstructorReference r cid) ->
+        pure $ node "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
+      -- Application.
+      Term.App' f x ->
+        node "TermF.App" <$> sequence [go bound f, go bound x]
+      -- Literals.
+      Term.Nat' n ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitNat" (Term.nat a n)]
+      Term.Int' i ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitInt" (Term.int a i)]
+      Term.Float' f ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitFloat" (Term.float a f)]
+      Term.Boolean' b ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a b)]
+      Term.Text' s ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitText" (Term.text a s)]
+      Term.Char' c ->
+        pure $ node "TermF.Lit" [metaLit a "Literal.LitChar" (Term.char a c)]
+      Term.Let1Named' v binding body -> do
+        bindingDes <- go bound binding
+        inner <- go (Set.insert v bound) body
+        pure $ node "TermF.Let" [bindingDes, bind v inner]
+      Term.LetRecNamed' bs body -> do
+        let vs = fst <$> bs
+            allBound = bound <> Set.fromList vs
+        bindings <- traverse (go allBound . snd) bs
+        inner <- go allBound body
+        let recBody = node "TermF.LetRec" [Term.list a bindings, inner]
+        pure $ Term.app a (code "Cycle") (foldr bind recBody vs)
+      -- @if c then t else f@ — straight rewrite to @meta.TermF.If@.
+      Term.If' c thn els ->
+        node "TermF.If" <$> sequence [go bound c, go bound thn, go bound els]
+      -- @x && y@ — desugar as @if x then y else False@. (meta.TermF
+      -- has no And/Or; this preserves semantics.)
+      Term.And' x y ->
+        node "TermF.If" <$> sequence [go bound x, go bound y, go bound (Term.boolean a False)]
+      -- @x || y@ — dually, @if x then True else y@.
+      Term.Or' x y ->
+        node "TermF.If" <$> sequence [go bound x, go bound (Term.boolean a True), go bound y]
+      -- @handle e with h@ — straightforward rewrite.
+      Term.Handle' h body ->
+        node "TermF.Handle" <$> sequence [go bound h, go bound body]
+      -- List literal — desugar each element and emit @meta.TermF.List@.
+      Term.List' xs -> do
+        elems <- traverse (go bound) (Foldable.toList xs)
+        pure $ node "TermF.List" [Term.list a elems]
+      Term.Record' fields -> do
+        values <- traverse (go bound) fields
+        pure $ node "TermF.Record" [metaFields a (Map.toAscList values)]
+      Term.RecordSet' field r value -> do
+        target <- go bound r
+        replacement <- go bound value
+        pure $ node "TermF.RecordSet" [Term.text a field, target, replacement]
+      Term.RecordSetBlock' path fields r -> do
+        let update value = case ABT.out value of
+              ABT.Abs v body -> bind v <$> go (Set.insert v bound) body
+              _ -> Left "Missing record update binder."
+        updates <- traverse (traverse update) fields
+        target <- go bound r
+        pure $ node "TermF.RecordSetBlock" [Term.list a (Term.text a <$> path), metaFields a updates, target]
+      Term.Match' scrut cases -> do
+        scrutDes <- go bound scrut
+        caseExprs <- traverse (lowerCase bound) cases
+        pure $ node "TermF.Match" [scrutDes, Term.list a caseExprs]
+      Term.Ann' {} -> Left "Type annotations are not supported inside quotes."
+      _ -> Left "Unsupported expression inside quote."
+
+    -- Lower one v1 'MatchCase' to a 'meta.MatchCase.MatchCase'
+    -- expression. Pattern variables are peeled off the body via
+    -- 'unabsA' and re-introduced as @meta.ABT.Abs@ wrappers around
+    -- the recursively desugared body. The same is done for the
+    -- guard, when present.
+    lowerCase bnd (Term.MatchCase pat guardOpt body) = do
+      let lowerBranch branch = do
+            let (binders, inner) = ABT.unabsA branch
+                vs = snd <$> binders
+                extended = bnd <> Set.fromList vs
+            desugared <- go extended inner
+            pure $ foldr bind desugared vs
+      bodyAbs <- lowerBranch body
+      guardTm <- case guardOpt of
+        Nothing -> pure (Term.var a (Var.nameds "Optional.None"))
+        Just g -> Term.app a (Term.var a (Var.nameds "Optional.Some")) <$> lowerBranch g
+      pure $
+        Term.apps'
+          (Term.var a (Var.nameds "meta.MatchCase.MatchCase"))
+          [metaPattern a pat, guardTm, bodyAbs]
+
+    resolveFreeVar :: v -> Maybe Referent
+    resolveFreeVar v = case Name.parseText (Var.name v) of
+      Nothing -> Nothing
+      Just name ->
+        let hits = Names.lookupHQTerm Names.IncludeSuffixes (HQ.NameOnly name) ns
+         in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
+
+-- | Build a @meta.Reference@ value from a Haskell 'Reference'. Builtin
+-- references just carry the text; derived references encode the hash
+-- as a bytes literal plus the component index.
+metaReference :: forall v. (Var v) => Ann -> Reference -> Term v Ann
+metaReference a = \case
+  Reference.Builtin name ->
+    Term.app a (Term.var a (Var.nameds "meta.Reference.ReferenceBuiltin")) (Term.text a name)
+  Reference.DerivedId (Reference.Id h i) ->
+    let ws = Bytes.toWord8s (Bytes.fromByteString (Hash.toByteString h))
+        bytesLit =
+          Term.app
+            a
+            (Term.var a (Var.nameds "Bytes.fromList"))
+            (Term.list a (Term.nat a . fromIntegral <$> ws))
+        hashBytes = Term.app a (Term.var a (Var.nameds "meta.Hash.Hash")) bytesLit
+     in Term.apps'
+          (Term.var a (Var.nameds "meta.Reference.ReferenceDerived"))
+          [hashBytes, Term.nat a i]
+
+-- | Build a @meta.ConstructorReference@ from a Reference and ctor id.
+metaCtorRef :: forall v. (Var v) => Ann -> Reference -> Int -> Term v Ann
+metaCtorRef a r cid =
+  Term.apps'
+    (Term.var a (Var.nameds "meta.ConstructorReference.ConstructorReference"))
+    [metaReference a r, Term.nat a (fromIntegral cid)]
+
+metaFields :: (Var v) => Ann -> [(Text, Term v Ann)] -> Term v Ann
+metaFields a fields = Term.list a [DD.tupleTerm [Term.text a label, value] | (label, value) <- fields]
+
+-- | Lower a v1 'Pattern' to a @meta.Pattern@ term value. Pattern
+-- variables are nameless in this encoding — the corresponding names
+-- live in the @meta.ABT.Abs@ wrappers around the case body, parallel
+-- to how v1 ABT itself stores them.
+metaPattern :: forall v. (Var v) => Ann -> Pattern.Pattern Ann -> Term v Ann
+metaPattern a = go
+  where
+    bare ctor = Term.var a (Var.nameds ("meta.Pattern." <> ctor))
+    con ctor args = Term.apps' (bare ctor) args
+    go = \case
+      Pattern.RecordLiteral _ fields -> con "PRecord" [metaFields a (Map.toAscList (go <$> fields))]
+      Pattern.Unbound _ -> bare "PUnbound"
+      Pattern.Var _ -> bare "PVar"
+      Pattern.Boolean _ b -> con "PBoolean" [Term.boolean a b]
+      Pattern.Int _ i -> con "PInt" [Term.int a i]
+      Pattern.Nat _ n -> con "PNat" [Term.nat a n]
+      Pattern.Float _ f -> con "PFloat" [Term.float a f]
+      Pattern.Text _ s -> con "PText" [Term.text a s]
+      Pattern.Char _ c -> con "PChar" [Term.char a c]
+      Pattern.Bytes _ bs ->
+        let ws = Bytes.toWord8s bs
+            bytesLit =
+              Term.app
+                a
+                (Term.var a (Var.nameds "Bytes.fromList"))
+                (Term.list a (Term.nat a . fromIntegral <$> ws))
+         in con "PBytes" [bytesLit]
+      Pattern.Constructor _ (ConstructorReference r cid) pats ->
+        con
+          "PConstructor"
+          [ metaReference a r,
+            Term.nat a (fromIntegral cid),
+            Term.list a (go <$> pats)
+          ]
+      Pattern.As _ p -> con "PAs" [go p]
+      Pattern.SequenceLiteral _ pats ->
+        con "PSequenceLiteral" [Term.list a (go <$> pats)]
+      Pattern.SequenceOp _ l op r ->
+        con "PSequenceOp" [go l, metaSeqOp a op, go r]
+      Pattern.EffectPure _ p -> con "PEffectPure" [go p]
+      Pattern.EffectBind _ (ConstructorReference r cid) pats cont ->
+        con
+          "PEffectBind"
+          [ metaReference a r,
+            Term.nat a (fromIntegral cid),
+            Term.list a (go <$> pats),
+            go cont
+          ]
+
+metaSeqOp :: forall v. (Var v) => Ann -> Pattern.SeqOp -> Term v Ann
+metaSeqOp a = \case
+  Pattern.Cons -> Term.var a (Var.nameds "meta.SeqOp.PCons")
+  Pattern.Snoc -> Term.var a (Var.nameds "meta.SeqOp.PSnoc")
+  Pattern.Concat -> Term.var a (Var.nameds "meta.SeqOp.PConcat")
+
+-- | @meta.Literal.<ctor> payload@.
+metaLit :: forall v. (Var v) => Ann -> String -> Term v Ann -> Term v Ann
+metaLit a ctor payload =
+  Term.app a (Term.var a (Var.nameds ("meta." <> ctor))) payload
 
 -- | Gives a parser an explicit stream to parse, so that it consumes nothing from the original stream when it runs.
 --

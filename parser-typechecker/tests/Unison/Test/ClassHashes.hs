@@ -19,7 +19,7 @@ import Unison.Var qualified as Var
 test :: Test ()
 test =
   scope "class-hashes" $
-    let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+    let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
         check label source fields = scope label $
           case runIdentity (Parsers.parseFile "class-hash.u" source parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
             Left err -> crash (show err)

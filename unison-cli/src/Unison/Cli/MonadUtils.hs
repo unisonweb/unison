@@ -550,6 +550,7 @@ makeParsingEnv path names = do
         uniqueTypeGuid = loadUniqueTypeGuid path,
         names,
         maybeNamespace = Nothing,
+        insideQuote = False,
         localNamespacePrefixedTypesAndConstructors = mempty,
         allowImplicitSyntax
       }

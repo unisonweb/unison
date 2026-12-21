@@ -13,6 +13,7 @@ import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
+import Unison.Hash qualified as Hash
 import Unison.HashQualified qualified as HQ
 import Unison.Kind qualified as K
 import Unison.LabeledDependency qualified as LD
@@ -421,6 +422,45 @@ codeRef, valueRef :: TypeReference
 codeRef = Reference.Builtin "Code"
 valueRef = Reference.Builtin "Value"
 
+-- ⚠️ Hash literals pinned to the embedded @Term@,
+-- @TermF@, and @TypeF@ types. Update these in lockstep with
+-- 'Unison.Runtime.MetaSource' if those declarations change. See
+-- 'Unison.Runtime.MetaSource' for the warning header and rationale.
+metaTermRef, metaTermFRef, metaTypeFRef, metaReferenceRef, metaConstructorReferenceRef :: TypeReference
+metaTermRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "mk73ln9u11hd7uh2aqa6ep8ggn5h4kn71j23age6045cn05hak26jno6eb0e8oer8ap249pqsmortjhjm0e2ra3vukevq87b7eibcq8"
+    )
+    0
+metaTermFRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8"
+    )
+    0
+metaTypeFRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg"
+    )
+    0
+metaReferenceRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "gvpjsqnj5m6e2nm11gg8t9rk77m9marjn41etnlc7m3l9cm996tskui3n6jktovsflbblmeke0bjp0oulm0ch9bh2hgnto6akac30ug"
+    )
+    0
+metaConstructorReferenceRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "vm23ecflceu98bgshtqcsg1fp95j04ptv8lmv61b6hqbqdc5q5tad8bp36rhlq7ulqs9q6gsich87d56j3297dhic30l3iupjfaiju0"
+    )
+    0
+
+unsafeMetaHash :: Text -> Hash.Hash
+unsafeMetaHash = Hash.unsafeFromBase32HexText
+
 anyRef :: TypeReference
 anyRef = Reference.Builtin "Any"
 
@@ -560,6 +600,13 @@ effectType a = ref a $ effectRef
 code, value :: (Ord v) => a -> Type v a
 code a = ref a codeRef
 value a = ref a valueRef
+
+metaTerm, metaTermF, metaTypeF, metaReference, metaConstructorReference :: (Ord v) => a -> Type v a
+metaTerm a = ref a metaTermRef
+metaTermF a = ref a metaTermFRef
+metaTypeF a = ref a metaTypeFRef
+metaReference a = ref a metaReferenceRef
+metaConstructorReference a = ref a metaConstructorReferenceRef
 
 app :: (Ord v) => a -> Type v a -> Type v a -> Type v a
 app a f arg = ABT.tm' a (App f arg)

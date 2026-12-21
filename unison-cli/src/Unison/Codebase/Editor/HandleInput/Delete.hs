@@ -1,5 +1,6 @@
 module Unison.Codebase.Editor.HandleInput.Delete
   ( handleDelete,
+    deleteTermNoninteractive,
   )
 where
 
@@ -88,7 +89,50 @@ import Witch (unsafeFrom)
 --   2. foo
 
 handleDelete :: Bool -> DeleteTarget -> [HQ'.HashQualified Name] -> Cli ()
-handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
+handleDelete False which targets = deleteWithChecks True which targets
+-- A force-delete is muuch simpler: don't care if we leave nameless dependencies, just nuke things from the namespace.
+-- You also have to use this version when deleting a constructor, which doesn't happen often, but could (e.g. if you
+-- have an incoherent decl due to extra constructor alias). This is also the ony way to delete from lib.*, which we want
+-- do discourage or even prevent in general, but is useful in transcripts.
+handleDelete True {- force? -} which targetNames = do
+  projectAndBranch <- Cli.getCurrentProjectAndBranch
+
+  currentNamespace <- Cli.getCurrentProjectRoot
+  let currentNamespace0 = Branch.head currentNamespace
+
+  -- Identify the terms, types, and constructors identified by the provided names.
+  let target :: DefnsF (Relation Name) Referent TypeReference
+      target =
+        currentNamespace0
+          & Branch.deepDefns
+          & bimap Relation.swap Relation.swap
+          & resolveTargetInConflicted which targetNames
+
+  -- Identify the delete actions to apply to the current branch. This is just the delete target, plus constructors.
+  let deleteActions :: [(Path.Absolute, Branch0 m -> Branch0 m)]
+      deleteActions =
+        makeDeleteActionsForConflicted target
+
+  let command =
+        case which of
+          DeleteTarget'TermOrType -> "delete.force"
+          DeleteTarget'Term -> "delete.term.force"
+          DeleteTarget'Type -> "delete.type.force"
+
+  let description =
+        Text.unwords (command : map HQ'.toText targetNames)
+
+  Cli.stepManyAt projectAndBranch.branch description deleteActions
+
+  Cli.respondNumbered (DeletedDefinitions (bimap Relation.dom Relation.dom target))
+
+-- A queued metaprogram command must never open an update branch or
+-- write a scratch file on behalf of an unattended caller.
+deleteTermNoninteractive :: Name -> Cli ()
+deleteTermNoninteractive name = deleteWithChecks False DeleteTarget'Term [HQ'.NameOnly name]
+
+deleteWithChecks :: Bool -> DeleteTarget -> [HQ'.HashQualified Name] -> Cli ()
+deleteWithChecks interactive which (List.nubOrd -> targetNames) = do
   env <- ask
 
   projectAndBranch <- Cli.getCurrentProjectAndBranch
@@ -157,6 +201,7 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
 
   declTypes <-
     result & onLeft \(uniqueTypeGuidsByName, dependentsOfNameless) -> do
+      unless interactive $ Cli.returnEarly Output.MetaDeleteInUse
       -- Identify the name of everything being deleted: the target names, plus the names of all target types' constructors
       let targetPlusConstructorsNames :: DefnsF Set Name Name
           targetPlusConstructorsNames =
@@ -281,41 +326,6 @@ handleDelete False {- force? -} which (List.nubOrd -> targetNames) = do
   Cli.stepManyAt projectAndBranch.branch description deleteActions
 
   Cli.respondNumbered (DeletedDefinitions (bimap BiMultimap.ran BiMultimap.ran target))
--- A force-delete is muuch simpler: don't care if we leave nameless dependencies, just nuke things from the namespace.
--- You also have to use this version when deleting a constructor, which doesn't happen often, but could (e.g. if you
--- have an incoherent decl due to extra constructor alias). This is also the ony way to delete from lib.*, which we want
--- do discourage or even prevent in general, but is useful in transcripts.
-handleDelete True {- force? -} which targetNames = do
-  projectAndBranch <- Cli.getCurrentProjectAndBranch
-
-  currentNamespace <- Cli.getCurrentProjectRoot
-  let currentNamespace0 = Branch.head currentNamespace
-
-  -- Identify the terms, types, and constructors identified by the provided names.
-  let target :: DefnsF (Relation Name) Referent TypeReference
-      target =
-        currentNamespace0
-          & Branch.deepDefns
-          & bimap Relation.swap Relation.swap
-          & resolveTargetInConflicted which targetNames
-
-  -- Identify the delete actions to apply to the current branch. This is just the delete target, plus constructors.
-  let deleteActions :: [(Path.Absolute, Branch0 m -> Branch0 m)]
-      deleteActions =
-        makeDeleteActionsForConflicted target
-
-  let command =
-        case which of
-          DeleteTarget'TermOrType -> "delete.force"
-          DeleteTarget'Term -> "delete.term.force"
-          DeleteTarget'Type -> "delete.type.force"
-
-  let description =
-        Text.unwords (command : map HQ'.toText targetNames)
-
-  Cli.stepManyAt projectAndBranch.branch description deleteActions
-
-  Cli.respondNumbered (DeletedDefinitions (bimap Relation.dom Relation.dom target))
 
 resolveTarget ::
   DeleteTarget ->

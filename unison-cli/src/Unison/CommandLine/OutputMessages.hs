@@ -2289,6 +2289,7 @@ notifyUser dir issueFn = \case
         <> P.wrap "🎉 🥳 Happy coding!"
   ProjectHasNoReleases projectName ->
     pure . P.wrap $ prettyProjectName projectName <> "has no releases."
+  MetaDeleteInUse -> pure $ P.warnCallout "Meta.deleteTerm would leave unnamed dependencies. Use delete.term to review the affected definitions."
   DeleteFailure handoff ->
     pure $
       P.wrap "I couldn't complete the delete, because some definitions are still in use."

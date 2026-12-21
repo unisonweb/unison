@@ -178,6 +178,22 @@ data POp
   | FGNN -- foreign pointer new
   | FGNF -- foreign pointer add finalizer
   | MKCB -- FFI.newCallback
+  -- meta
+  | MDCM -- Meta.decompile
+  | MTYC -- Meta.typecheck
+  | MEVL -- Meta.eval
+  | MRUN -- Meta.run
+  | MLOD -- Meta.load
+  | MSTR -- Meta.store
+  | MDDS -- Meta.dataDeclShape
+  | MLNR -- Meta.linkRef
+  | MATM -- Meta.aliasTerm
+  | MATY -- Meta.aliasType
+  | MDTM -- Meta.deleteTerm
+  | MMTM -- Meta.moveTerm
+  | MLKP -- Meta.lookup
+  | MDPS -- Meta.dependents
+  | MNOR -- Meta.normalize
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -- | What running an operation involves besides computing a result from its
@@ -349,6 +365,21 @@ opKind op = case op of
   FGNN -> EffectfulOp
   FGNF -> EffectfulOp
   MKCB -> EffectfulOp
+  MDCM -> EffectfulOp
+  MTYC -> EffectfulOp
+  MEVL -> CallingOp
+  MRUN -> CallingOp
+  MNOR -> PureOp
+  MLOD -> EffectfulOp
+  MSTR -> EffectfulOp
+  MDDS -> EffectfulOp
+  MLNR -> EffectfulOp
+  MATM -> EffectfulOp
+  MATY -> EffectfulOp
+  MDTM -> EffectfulOp
+  MMTM -> EffectfulOp
+  MLKP -> EffectfulOp
+  MDPS -> EffectfulOp
 
 pOpCode :: POp -> Word16
 pOpCode op = case op of
@@ -506,6 +537,22 @@ pOpCode op = case op of
   MKCB -> 151
   SPEC -> 152
   RTIR -> 153
+  MDCM -> 154
+  -- 155 returned a temporary link and 156 returned an unchecked value.
+  MLOD -> 157
+  MSTR -> 158
+  MDDS -> 159
+  MLNR -> 160
+  MATM -> 161
+  MATY -> 162
+  MDTM -> 163
+  MMTM -> 164
+  MLKP -> 165
+  MDPS -> 166
+  MEVL -> 167
+  MTYC -> 168
+  MRUN -> 169
+  MNOR -> 170
 
 pOpAssoc :: [(POp, Word16)]
 pOpAssoc = map (\op -> (op, pOpCode op)) [minBound .. maxBound]

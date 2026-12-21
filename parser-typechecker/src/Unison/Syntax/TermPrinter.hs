@@ -45,6 +45,7 @@ import Unison.Builtin.Decls qualified as DD
 import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.ConstructorReference qualified as ConstructorReference
 import Unison.ConstructorType qualified as CT
+import Unison.Hash qualified as Hash
 import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Name (Name)
@@ -503,7 +504,26 @@ pretty0
       specialCases term go = do
         prettyDoc2_ a term >>= \case
           Just d -> pure d
-          Nothing -> notDoc go
+          Nothing -> case term of
+            -- @($ meta splice $) inner@ — the splice sentinel that
+            -- 'toQuotedSource' produces for @meta.Builder.Splice@ wrappers
+            -- inside a quote. Rendered back as the @${ ... }@ source
+            -- form.
+            App' (Var' v) inner
+              | Var.name v == "$ meta splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "${"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}"
+                    )
+            _ -> do
+              env <- ask
+              case toQuotedSource env.ppe term of
+                Just inner -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure (PP.group (fmt S.ControlKeyword "[| " <> inner' <> fmt S.ControlKeyword " |]"))
+                Nothing -> notDoc go
         where
           notDoc go = do
             env <- ask
@@ -2647,6 +2667,335 @@ nameEndsWith ppe suffix r = case PrettyPrintEnv.termName ppe (Referent.Ref r) of
     let tn = Name.toText n
      in tn == Text.drop 1 suffix || Text.isSuffixOf suffix tn
   _ -> False
+
+-- | Match a constructor reference by name, tolerant of PPE
+-- shortening. Suffix is the fully-qualified tail (no leading dot,
+-- e.g. @"meta.Term.Term"@); we accept the PPE-printed name if it is
+-- equal to the suffix, ends with @"." <> suffix@, OR is the
+-- right-most segment of suffix on its own (so PPE-shortened names
+-- like @"Tm"@ still match @"meta.ABT.Tm"@).
+ctorNameEndsWith :: PrettyPrintEnv -> Text -> ConstructorReference.ConstructorReference -> CT.ConstructorType -> Bool
+ctorNameEndsWith ppe suffix cref ct =
+  let hq = PrettyPrintEnv.termName ppe (Referent.Con cref ct)
+   in case HQ.toName hq of
+        Just n ->
+          let tn = Name.toText n
+              segs = Text.splitOn "." tn
+              suffixSegs = Text.splitOn "." suffix
+           in tn == suffix
+                || Text.isSuffixOf ("." <> suffix) tn
+                || segs `List.isSuffixOf` suffixSegs
+                || suffixSegs `List.isSuffixOf` segs
+        Nothing -> False
+
+-- Recover only the builder syntax introduced by the parser. A first-order
+-- meta.Term must print as data, since a quote now has a different type.
+toQuotedSource ::
+  forall v.
+  (Var v) =>
+  PrettyPrintEnv ->
+  Term3 v PrintAnnotation ->
+  Maybe (Term3 v PrintAnnotation)
+toQuotedSource ppe = \case
+  App' (Constructor' r) inner | isBuilder "Quote" r -> unwrapTermNode inner
+  _ -> Nothing
+  where
+    a :: PrintAnnotation
+    a = mempty
+
+    -- 'Term3' uses unit for pattern annotations; build patterns with ().
+    pa :: ()
+    pa = ()
+
+    isBuilder op cr = ctorNameEndsWith ppe ("meta.Builder." <> op) cr CT.Data
+
+    binder = Var.named
+
+    unwrapTermNode tm = case tm of
+      Var' v
+        | Just n <- Text.stripPrefix "$quoted " (Var.name v) ->
+            Just (var a (binder n))
+      App' (Constructor' r) inner
+        | isBuilder "Splice" r -> Just (app a (var a (Var.named "$ meta splice $")) inner)
+        | isBuilder "Node" r -> unwrapTermF inner
+        | isBuilder "Cycle" r -> do
+            let (names, innerNode) = peelMetaAbs inner
+            case innerNode of
+              App' (Constructor' node) (App' (App' (Constructor' cr) xs) body)
+                | isBuilder "Node" node,
+                  ctorNameEndsWith ppe "meta.TermF.LetRec" cr CT.Data -> do
+                    bindings <- unwrapList unwrapTermNode xs
+                    body' <- unwrapTermNode body
+                    let rec = ABT.tm' a (LetRec False bindings body')
+                    Just (ABT.cycle' a (foldr (ABT.abs' a . binder) rec names))
+              _ -> Nothing
+      App' (App' (Constructor' r) (Text' name)) (LamNamed' _ body)
+        | isBuilder "Bind" r -> lam a (a, binder name) <$> unwrapTermNode body
+      _ -> Nothing
+
+    -- @meta.TermF.{App, Lam, Lit, Ref, ...}@
+    unwrapTermF tm = case tm of
+      App' (App' (Constructor' cr) f) x
+        | ctorNameEndsWith ppe "meta.TermF.App" cr CT.Data -> do
+            f' <- unwrapTermNode f
+            x' <- unwrapTermNode x
+            Just (app a f' x')
+      App' (Constructor' cr) inner
+        | ctorNameEndsWith ppe "meta.TermF.Lam" cr CT.Data ->
+            unwrapTermNode inner
+      App' (Constructor' cr) lit
+        | ctorNameEndsWith ppe "meta.TermF.Lit" cr CT.Data ->
+            unwrapLit lit
+      App' (Constructor' cr) refVal
+        | ctorNameEndsWith ppe "meta.TermF.Ref" cr CT.Data ->
+            unwrapReferenceAsVar refVal
+      App' (Constructor' cr) ctorRefVal
+        | ctorNameEndsWith ppe "meta.TermF.Constructor" cr CT.Data -> do
+            (ref, cid) <- unwrapMetaCtorRef ctorRefVal
+            Just (constructor a (ConstructorReference ref cid))
+      App' (Constructor' cr) ctorRefVal
+        | ctorNameEndsWith ppe "meta.TermF.Request" cr CT.Data -> do
+            (ref, cid) <- unwrapMetaCtorRef ctorRefVal
+            Just (request a (ConstructorReference ref cid))
+      -- @meta.TermF.Let binding (meta.ABT.Abs name body)@
+      App' (App' (Constructor' cr) bindingTm) absTm
+        | ctorNameEndsWith ppe "meta.TermF.Let" cr CT.Data -> do
+            binding <- unwrapTermNode bindingTm
+            let (binders, innerMeta) = peelMetaAbs absTm
+            body <- unwrapTermNode innerMeta
+            case binders of
+              [name] ->
+                Just
+                  (ABT.tm' a (Let False binding (ABT.abs' a (binder name) body)))
+              _ -> Nothing
+      -- @meta.TermF.If c t f@
+      App' (App' (App' (Constructor' cr) c) th) el
+        | ctorNameEndsWith ppe "meta.TermF.If" cr CT.Data -> do
+            c' <- unwrapTermNode c
+            t' <- unwrapTermNode th
+            f' <- unwrapTermNode el
+            Just (ABT.tm' a (If c' t' f'))
+      -- @meta.TermF.Handle h body@
+      App' (App' (Constructor' cr) h) body
+        | ctorNameEndsWith ppe "meta.TermF.Handle" cr CT.Data -> do
+            h' <- unwrapTermNode h
+            body' <- unwrapTermNode body
+            Just (ABT.tm' a (Handle h' body'))
+      -- @meta.TermF.Match scrut [cases]@
+      App' (App' (Constructor' cr) scrut) casesTm
+        | ctorNameEndsWith ppe "meta.TermF.Match" cr CT.Data -> do
+            scrut' <- unwrapTermNode scrut
+            cases' <- unwrapList unwrapMatchCase casesTm
+            Just (ABT.tm' a (Match scrut' cases'))
+      App' (Constructor' cr) fields
+        | ctorNameEndsWith ppe "meta.TermF.Record" cr CT.Data ->
+            record a <$> unwrapRecord unwrapTermNode fields
+      Apps' (Constructor' cr) [Text' field, target, value]
+        | ctorNameEndsWith ppe "meta.TermF.RecordSet" cr CT.Data ->
+            recordSet a field <$> unwrapTermNode target <*> unwrapTermNode value
+      Apps' (Constructor' cr) [path, fields, target]
+        | ctorNameEndsWith ppe "meta.TermF.RecordSetBlock" cr CT.Data -> do
+            labels <- unwrapList (\case Text' label -> Just label; _ -> Nothing) path
+            updates <- unwrapList (unwrapField unwrapUpdate) fields
+            ABT.tm' a . RecordSetBlock labels updates <$> unwrapTermNode target
+      -- @meta.TermF.List [elems]@
+      App' (Constructor' cr) elemsTm
+        | ctorNameEndsWith ppe "meta.TermF.List" cr CT.Data -> do
+            elems <- unwrapList unwrapTermNode elemsTm
+            Just (list a elems)
+      _ -> Nothing
+
+    unwrapUpdate tm = do
+      ([name], body) <- pure (peelMetaAbs tm)
+      ABT.abs' a (binder name) <$> unwrapTermNode body
+
+    unwrapField :: (Term3 v PrintAnnotation -> Maybe x) -> Term3 v PrintAnnotation -> Maybe (Text, x)
+    unwrapField f (TupleTerm' [Text' label, value]) = (,) label <$> f value
+    unwrapField _ _ = Nothing
+
+    unwrapRecord :: (Term3 v PrintAnnotation -> Maybe x) -> Term3 v PrintAnnotation -> Maybe (Map.Map Text x)
+    unwrapRecord f tm = do
+      fields <- unwrapList (unwrapField f) tm
+      let result = Map.fromList fields
+      if Map.keys result == fmap fst fields then Just result else Nothing
+
+    -- @[x, y, z]@ → @[x', y', z']@ when each @x@ decodes via @f@.
+    unwrapList ::
+      (Term3 v PrintAnnotation -> Maybe x) ->
+      Term3 v PrintAnnotation ->
+      Maybe [x]
+    unwrapList f tm = case tm of
+      List' xs -> traverse f (Foldable.toList xs)
+      _ -> Nothing
+
+    -- @meta.MatchCase.MatchCase pat (None | Some guardAbs) bodyAbs@.
+    -- The body and (optional) guard each carry an Abs chain over the
+    -- pattern's bound variables; we peel both and reattach the binders
+    -- as v1 'Abs' nodes so the existing Match' printer handles them.
+    unwrapMatchCase tm = case tm of
+      App' (App' (App' (Constructor' cr) patTm) guardTm) bodyTm
+        | ctorNameEndsWith ppe "meta.MatchCase.MatchCase" cr CT.Data -> do
+            pat <- unwrapPattern patTm
+            let (bodyBinders, bodyInner) = peelMetaAbs bodyTm
+            body' <- unwrapTermNode bodyInner
+            let bodyVs = (\n -> (a, binder n)) <$> bodyBinders
+                bodyWrapped = ABT.absChain' bodyVs body'
+            guard' <- unwrapGuard guardTm
+            Just (MatchCase pat guard' bodyWrapped)
+      _ -> Nothing
+
+    unwrapGuard tm = case tm of
+      Constructor' cr
+        | ctorNameEndsWith ppe "Optional.None" cr CT.Data ->
+            Just Nothing
+      App' (Constructor' cr) inner
+        | ctorNameEndsWith ppe "Optional.Some" cr CT.Data -> do
+            let (binders, gInner) = peelMetaAbs inner
+            g <- unwrapTermNode gInner
+            let vs = (\n -> (a, binder n)) <$> binders
+            Just (Just (ABT.absChain' vs g))
+      _ -> Nothing
+
+    peelMetaAbs tm = case tm of
+      App' (App' (Constructor' r) (Text' name)) (LamNamed' _ body)
+        | isBuilder "Bind" r ->
+            let (rest, inner) = peelMetaAbs body
+             in (name : rest, inner)
+      _ -> ([], tm)
+
+    unwrapPattern tm = case tm of
+      Constructor' cr
+        | ctorNameEndsWith ppe "meta.Pattern.PUnbound" cr CT.Data ->
+            Just (Pattern.Unbound pa)
+        | ctorNameEndsWith ppe "meta.Pattern.PVar" cr CT.Data ->
+            Just (Pattern.Var pa)
+      App' (Constructor' cr) (Boolean' b)
+        | ctorNameEndsWith ppe "meta.Pattern.PBoolean" cr CT.Data ->
+            Just (Pattern.Boolean pa b)
+      App' (Constructor' cr) (Int' i)
+        | ctorNameEndsWith ppe "meta.Pattern.PInt" cr CT.Data ->
+            Just (Pattern.Int pa i)
+      App' (Constructor' cr) (Nat' n)
+        | ctorNameEndsWith ppe "meta.Pattern.PNat" cr CT.Data ->
+            Just (Pattern.Nat pa n)
+      App' (Constructor' cr) (Float' f)
+        | ctorNameEndsWith ppe "meta.Pattern.PFloat" cr CT.Data ->
+            Just (Pattern.Float pa f)
+      App' (Constructor' cr) (Text' s)
+        | ctorNameEndsWith ppe "meta.Pattern.PText" cr CT.Data ->
+            Just (Pattern.Text pa s)
+      App' (Constructor' cr) (Char' c)
+        | ctorNameEndsWith ppe "meta.Pattern.PChar" cr CT.Data ->
+            Just (Pattern.Char pa c)
+      App' (App' (App' (Constructor' cr) refTm) (Nat' cid)) patList
+        | ctorNameEndsWith ppe "meta.Pattern.PConstructor" cr CT.Data -> do
+            ref <- unwrapMetaReference refTm
+            pats <- unwrapList unwrapPattern patList
+            Just (Pattern.Constructor pa (ConstructorReference ref (fromIntegral cid)) pats)
+      App' (Constructor' cr) inner
+        | ctorNameEndsWith ppe "meta.Pattern.PAs" cr CT.Data -> do
+            inner' <- unwrapPattern inner
+            Just (Pattern.As pa inner')
+      App' (Constructor' cr) fields
+        | ctorNameEndsWith ppe "meta.Pattern.PRecord" cr CT.Data ->
+            Pattern.RecordLiteral pa <$> unwrapRecord unwrapPattern fields
+      App' (Constructor' cr) patList
+        | ctorNameEndsWith ppe "meta.Pattern.PSequenceLiteral" cr CT.Data -> do
+            pats <- unwrapList unwrapPattern patList
+            Just (Pattern.SequenceLiteral pa pats)
+      App' (App' (App' (Constructor' cr) l) op) r
+        | ctorNameEndsWith ppe "meta.Pattern.PSequenceOp" cr CT.Data -> do
+            l' <- unwrapPattern l
+            op' <- unwrapSeqOp op
+            r' <- unwrapPattern r
+            Just (Pattern.SequenceOp pa l' op' r')
+      App' (Constructor' cr) inner
+        | ctorNameEndsWith ppe "meta.Pattern.PEffectPure" cr CT.Data -> do
+            inner' <- unwrapPattern inner
+            Just (Pattern.EffectPure pa inner')
+      App' (App' (App' (App' (Constructor' cr) refTm) (Nat' cid)) patList) cont
+        | ctorNameEndsWith ppe "meta.Pattern.PEffectBind" cr CT.Data -> do
+            ref <- unwrapMetaReference refTm
+            pats <- unwrapList unwrapPattern patList
+            cont' <- unwrapPattern cont
+            Just
+              ( Pattern.EffectBind
+                  pa
+                  (ConstructorReference ref (fromIntegral cid))
+                  pats
+                  cont'
+              )
+      _ -> Nothing
+
+    unwrapSeqOp tm = case tm of
+      Constructor' cr
+        | ctorNameEndsWith ppe "meta.SeqOp.PCons" cr CT.Data -> Just Pattern.Cons
+        | ctorNameEndsWith ppe "meta.SeqOp.PSnoc" cr CT.Data -> Just Pattern.Snoc
+        | ctorNameEndsWith ppe "meta.SeqOp.PConcat" cr CT.Data -> Just Pattern.Concat
+      _ -> Nothing
+
+    unwrapMetaReference tm = case tm of
+      App' (Constructor' cr) (Text' name)
+        | ctorNameEndsWith ppe "meta.Reference.ReferenceBuiltin" cr CT.Data ->
+            Just (Reference.Builtin name)
+      App' (App' (Constructor' cr) (App' (Constructor' hc) bytesTm)) (Nat' i)
+        | ctorNameEndsWith ppe "meta.Reference.ReferenceDerived" cr CT.Data,
+          ctorNameEndsWith ppe "meta.Hash.Hash" hc CT.Data -> do
+            ws <- unwrapBytesList bytesTm
+            let bs = Bytes.toByteString (Bytes.fromWord8s ws)
+                h = Hash.fromByteString bs
+            Just (Reference.DerivedId (Reference.Id h (fromIntegral i)))
+      _ -> Nothing
+
+    unwrapBytesList tm = case tm of
+      App' f (List' xs)
+        | isBytesFromList f -> traverse asNat (Foldable.toList xs)
+      _ -> Nothing
+      where
+        asNat (Nat' n) = Just (fromIntegral n)
+        asNat _ = Nothing
+        isBytesFromList = \case
+          Var' v -> Var.name v == "Bytes.fromList"
+          Ref' (Reference.Builtin "Bytes.fromList") -> True
+          _ -> False
+
+    unwrapMetaCtorRef tm = case tm of
+      App' (App' (Constructor' cr) refTm) (Nat' cid)
+        | ctorNameEndsWith ppe "meta.ConstructorReference.ConstructorReference" cr CT.Data -> do
+            ref <- unwrapMetaReference refTm
+            Just (ref, fromIntegral cid)
+      _ -> Nothing
+
+    -- @meta.Literal.LitNat <Nat>@ etc.
+    unwrapLit tm = case tm of
+      App' (Constructor' cr) (Nat' n)
+        | ctorNameEndsWith ppe "meta.Literal.LitNat" cr CT.Data ->
+            Just (nat a n)
+      App' (Constructor' cr) (Int' i)
+        | ctorNameEndsWith ppe "meta.Literal.LitInt" cr CT.Data ->
+            Just (int a i)
+      App' (Constructor' cr) (Float' f)
+        | ctorNameEndsWith ppe "meta.Literal.LitFloat" cr CT.Data ->
+            Just (float a f)
+      App' (Constructor' cr) (Boolean' b)
+        | ctorNameEndsWith ppe "meta.Literal.LitBoolean" cr CT.Data ->
+            Just (boolean a b)
+      App' (Constructor' cr) (Text' s)
+        | ctorNameEndsWith ppe "meta.Literal.LitText" cr CT.Data ->
+            Just (text a s)
+      App' (Constructor' cr) (Char' c)
+        | ctorNameEndsWith ppe "meta.Literal.LitChar" cr CT.Data ->
+            Just (char a c)
+      _ -> Nothing
+
+    -- @meta.Reference.ReferenceBuiltin "Nat.+"@ -> print as the bare
+    -- name so the quote round-trips through the parser's name
+    -- resolution.
+    unwrapReferenceAsVar tm = case tm of
+      App' (Constructor' cr) (Text' name)
+        | ctorNameEndsWith ppe "meta.Reference.ReferenceBuiltin" cr CT.Data ->
+            Just (var a (Var.named name))
+      _ -> Nothing
 
 -- Modifies a PrettyPrintEnv to avoid picking a name for a term or type ref
 -- which is the same as a locally introduced variable. For example:

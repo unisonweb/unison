@@ -156,6 +156,8 @@ data ParsingEnv (m :: Type -> Type) = ParsingEnv
     -- New development: this namespace is now also used during decl parsing, because in order to accurately reuse a
     -- unique type guid we need to look up by namespaced name.
     maybeNamespace :: Maybe Name,
+    -- Defer nested quotations until the enclosing binders are known.
+    insideQuote :: Bool,
     localNamespacePrefixedTypesAndConstructors :: Names,
     -- Internal opt-in until the complete elaboration and printing path is wired.
     allowImplicitSyntax :: Bool

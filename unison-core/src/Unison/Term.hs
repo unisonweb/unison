@@ -992,12 +992,11 @@ expandRecordSetBlock term = case term of
           -- field is a projection of the record, so it happens where the value is,
           -- after the set that owns it has been checked (the arrangement
           -- `r@f.set (r@f + 1)` uses).
-          -- The value's only binder is the record being updated (a read of it, `@field`,
-          -- is a projection on that variable), so put the bound record back in place.
-          instantiate e =
-            let (binders, body) = ABT.unabsA e
-                reps = [(v, var ann r) | (_, v) <- binders, Var.name v == recordSetTargetName]
-             in ABT.substs reps body
+          -- The sole binder is the old record. Its name may have been
+          -- freshened, e.g. when a quote nests one update inside another.
+          instantiate e = case ABT.out e of
+            ABT.Abs v body -> ABT.subst v (var ann r) body
+            _ -> e
           -- Left to right, so each set replaces a field on the result of the
           -- previous one, at both the term and the type level.
           body = foldl (\acc (f, e) -> recordSet ann f acc (instantiate e)) (var ann r) fields

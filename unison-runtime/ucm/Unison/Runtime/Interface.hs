@@ -26,6 +26,7 @@ module Unison.Runtime.Interface
   )
 where
 
+import Control.Concurrent.MVar (modifyMVar, newMVar, readMVar)
 import Control.Concurrent.STM as STM
 import Control.Exception (fromException, tryJust)
 import Control.Monad
@@ -45,12 +46,18 @@ import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls qualified as RF
 import Unison.Codebase.CodeLookup (CodeLookup (..))
 import Unison.Codebase.MainTerm (builtinIOTestTypes, builtinMain)
-import Unison.Codebase.Runtime (CompileOpts (..), Response (..))
+import Unison.Codebase.Runtime
+  ( CompileOpts (..),
+    Response (..),
+  )
+import Unison.Codebase.Runtime qualified as CR
 import Unison.Codebase.Runtime.Profile (Profile (..), ProfileSpec (..), foldedProfile, fullProfile, miniProfile)
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
 import Unison.ConstructorReference qualified as RF
 import Unison.ConstructorType qualified as CT
 import Unison.DataDeclaration (Decl, declFields, declTypeDependencies)
+import Unison.DataDeclaration qualified as DD
+import Unison.Hash qualified as UHash
 import Unison.HashQualified qualified as HQ'
 import Unison.Hashing.V2.Convert qualified as Hashing
 import Unison.LabeledDependency qualified as RF
@@ -93,10 +100,15 @@ import Unison.Runtime.Machine
     refNumsTm,
     refNumsTy,
   )
+import Unison.Runtime.Machine.Types (MetaCallbacksRT (..))
+import Unison.Runtime.MetaCompile qualified as MetaC
+import Unison.Runtime.MetaDecompile qualified as MetaDecomp
+import Unison.Runtime.MetaTags qualified as TT
 import Unison.Runtime.Pattern
 import Unison.Runtime.Profiling
 import Unison.Runtime.Stack
 import Unison.Runtime.Standalone
+import Unison.Runtime.TypeTags qualified as TT
 import Unison.Runtime.Version (runtimeVersion)
 import Unison.Symbol (Symbol)
 import Unison.Syntax.HashQualified qualified as HQ (toText)
@@ -105,10 +117,15 @@ import Unison.Syntax.NamePrinter (prettyHashQualified, prettyReference)
 import Unison.Syntax.TermPrinter
 import Unison.Term qualified as Tm
 import Unison.Type qualified as Type
+import Unison.Typechecker.TypeLookup qualified as TL
+import Unison.Util.Bytes qualified as UBytes
+import Unison.Util.Deque qualified as USeq
 import Unison.Util.EnumContainers as EC
 import Unison.Util.Monoid (foldMapM)
 import Unison.Util.Pretty as P
 import Unison.Util.Recursion qualified as Rec
+import Unison.Util.Text qualified as Util.Text
+import Unison.Var qualified as Var
 import UnliftIO qualified
 import UnliftIO.Concurrent qualified as UnliftIO
 
@@ -300,6 +317,61 @@ collectRefDeps cl r = do
   tm <- resolveTermRef cl r
   (tyrs, tmrs) <- collectDeps cl tm
   pure (tyrs, r : tmrs)
+
+-- | Walk the transitive type/decl dependencies of a meta-decoded
+-- 'Term' using a 'CodeLookup' and produce a 'TypeLookup' that
+-- 'Meta.typecheck' can hand to 'MetaC.typecheckTerm'. Mirrors
+-- 'Unison.Codebase.typeLookupForDependencies' but reads from the
+-- runtime's 'CodeLookup' instead of an SQLite-bound 'Codebase'.
+--
+-- The walk starts from the labeled dependencies of @tm@, then
+-- transitively pulls in: (a) the type of every term reference
+-- encountered, (b) the decl of every type/constructor reference
+-- encountered, and (c) the type-dependencies of each retrieved
+-- type and decl. Builtins are skipped — 'MetaC.typecheckTerm'
+-- merges 'Builtin.typeLookup' in separately.
+typeLookupForMetaTerm ::
+  CodeLookup Symbol IO () ->
+  Term Symbol ->
+  IO (TL.TypeLookup Symbol ())
+typeLookupForMetaTerm cl tm =
+  let (initTys, initTms) = foldMap categorize (toList (Tm.labeledDependencies tm))
+   in depthFirstAccum initTms initTys mempty
+  where
+    depthFirstAccum ::
+      Set Reference ->
+      Set Reference ->
+      TL.TypeLookup Symbol () ->
+      IO (TL.TypeLookup Symbol ())
+    depthFirstAccum tmRefs tyRefs tl0 = do
+      tl1 <- foldM goType tl0 (Set.filter (unseenType tl0) tyRefs)
+      foldM goTerm tl1 (Set.filter (unseenTerm tl1) tmRefs)
+
+    goTerm tl ref = case ref of
+      RF.Builtin _ -> pure tl
+      RF.DerivedId i ->
+        getTypeOfTerm cl i >>= \case
+          Nothing -> pure tl
+          Just typ ->
+            let z = tl <> TL.TypeLookup (Map.singleton ref typ) mempty mempty
+             in depthFirstAccum mempty (Type.dependencies typ) z
+
+    goType tl ref = case ref of
+      RF.Builtin _ -> pure tl
+      RF.DerivedId i ->
+        getTypeDeclaration cl i >>= \case
+          Nothing -> pure tl
+          Just (Left ed) ->
+            let z = tl <> TL.TypeLookup mempty mempty (Map.singleton ref ed)
+             in depthFirstAccum mempty (DD.typeDependencies (DD.toDataDecl ed)) z
+          Just (Right dd) ->
+            let z = tl <> TL.TypeLookup mempty (Map.singleton ref dd) mempty
+             in depthFirstAccum mempty (DD.typeDependencies dd) z
+
+    unseenTerm tl r = isNothing (Map.lookup r (TL.typeOfTerms tl))
+    unseenType tl r =
+      isNothing (Map.lookup r (TL.dataDecls tl))
+        && isNothing (Map.lookup r (TL.effectDecls tl))
 
 backrefAdd ::
   Map.Map Reference (Map.Map Word64 (Term Symbol)) ->
@@ -503,10 +575,11 @@ interpEvalDirect ::
   IORef EvalCtx ->
   Maybe ProfileComm ->
   CodeLookup Symbol IO () ->
+  Maybe (CR.MetaCallbacks Symbol) ->
   PrettyPrintEnv ->
   Term Symbol ->
   IO (Either Error (Response DecompError, Term Symbol))
-interpEvalDirect activeThreads cleanupThreads ctxVar prof cl ppe tm =
+interpEvalDirect activeThreads cleanupThreads ctxVar prof cl metaPut ppe tm =
   catchErrors $ do
     ctx <- readIORef ctxVar
     (tyrs, tmrs) <- collectDeps cl tm
@@ -514,7 +587,7 @@ interpEvalDirect activeThreads cleanupThreads ctxVar prof cl ppe tm =
     (ctx, _, init) <- prepareEvaluation ppe tm ctx
     initw <- refNumTm (ccache ctx) init
     writeIORef ctxVar ctx
-    evalInContext ppe ctx prof activeThreads initw
+    evalInContext ppe cl metaPut ctx prof activeThreads initw
       `UnliftIO.finally` cleanupThreads
 
 profileEval ::
@@ -522,14 +595,15 @@ profileEval ::
   IO () ->
   IORef EvalCtx ->
   CodeLookup Symbol IO () ->
+  Maybe (CR.MetaCallbacks Symbol) ->
   PrettyPrintEnv ->
   Maybe String ->
   Term Symbol ->
   IO (Either Error (Response DecompError, Term Symbol))
-profileEval actThr cleanThr ctxVar cl ppe mout tm = do
+profileEval actThr cleanThr ctxVar cl metaPut ppe mout tm = do
   prof <- spawnProfiler
   result <-
-    interpEvalDirect actThr cleanThr ctxVar (Just prof) cl ppe tm
+    interpEvalDirect actThr cleanThr ctxVar (Just prof) cl metaPut ppe tm
   case result of
     Left err -> pure $ Left err
     Right (errs, tmr) -> case prof of
@@ -567,16 +641,17 @@ interpEval ::
   IO () ->
   IORef EvalCtx ->
   CodeLookup Symbol IO () ->
+  Maybe (CR.MetaCallbacks Symbol) ->
   PrettyPrintEnv ->
   ProfileSpec ->
   Term Symbol ->
   IO (Either Error (Response DecompError, Term Symbol))
-interpEval actThr cleanThr ctxVar cl ppe spec tm = do
+interpEval actThr cleanThr ctxVar cl metaPut ppe spec tm = do
   r <- case spec of
     NoProf ->
-      interpEvalDirect actThr cleanThr ctxVar Nothing cl ppe tm
-    MiniProf -> profileEval actThr cleanThr ctxVar cl ppe Nothing tm
-    FullProf file -> profileEval actThr cleanThr ctxVar cl ppe (Just file) tm
+      interpEvalDirect actThr cleanThr ctxVar Nothing cl metaPut ppe tm
+    MiniProf -> profileEval actThr cleanThr ctxVar cl metaPut ppe Nothing tm
+    FullProf file -> profileEval actThr cleanThr ctxVar cl metaPut ppe (Just file) tm
   -- nothing calls the runtime's `terminate`, so JIT statistics are printed here
   ctx <- readIORef ctxVar
   printJITStats (jit (ccache ctx))
@@ -913,14 +988,17 @@ backReference frs irs r = do
 
 evalInContext ::
   PrettyPrintEnv ->
+  CodeLookup Symbol IO () ->
+  Maybe (CR.MetaCallbacks Symbol) ->
   EvalCtx ->
   Maybe ProfileComm ->
   ActiveThreads ->
   Word64 ->
   IO (Either Error (Response DecompError, Term Symbol))
-evalInContext ppe ctx prof activeThreads w = do
+evalInContext ppe cl metaPut ctx prof activeThreads w = do
   r <- newIORef (boxedVal BlackHole)
   crs <- readTVarIO (combRefs $ ccache ctx)
+  metaCtx <- newMVar ctx
   let hook = watchHook r
       irPrinter = irPrinterFor ctx ppe crs
       mkResponse errs =
@@ -944,17 +1022,304 @@ evalInContext ppe ctx prof activeThreads w = do
                 (show val)
                 (debugTextFormat fancy $ pretty ppe dv)
 
+      -- Use the same EvalCtx-aware decompile machinery as the
+      -- display path (debugText / exception reporting / Debug.toText)
+      -- and then re-shape the result into a runtime closure of
+      -- meta.Term meta.TermF for our user code to pattern-match on.
+      metaDecom :: Val -> IO Val
+      metaDecom val = do
+        specs <- readTVarIO (specializations (ccache ctx))
+        pure . MetaDecomp.convertTerm . snd $ decompileCtx specs crs ctx val
+      -- Preparing a quote adds both executable code and the backreferences
+      -- needed to decompile its closures. Keep them together across concurrent
+      -- Meta.run and Meta.store calls within this evaluation.
+      prepareMeta tm = do
+        (tyrs, tmrs) <- collectDeps cl tm
+        modifyMVar metaCtx $ \current -> do
+          (loaded, _) <- loadDeps cl ppe current tyrs tmrs
+          (prepared, _, mainRef) <- prepareEvaluation ppe tm loaded
+          pure (prepared, mainRef)
+
+      metaEvalF (Left err) = pure (metaLeftText err)
+      metaEvalF (Right val) = do
+        current <- readMVar metaCtx
+        refs <- readTVarIO (combRefs (ccache current))
+        specs <- readTVarIO (specializations (ccache current))
+        pure $ case decompileCtx specs refs current val of
+          (errs, tm)
+            | null errs -> metaRight (MetaDecomp.convertTerm tm)
+            | otherwise -> metaLeftText "Meta.eval: cannot decompile result"
+
+      checkMeta :: Val -> IO (Either Text (Term Symbol, Type Symbol))
+      checkMeta val = case MetaC.compileTerm val of
+        Left err -> pure (Left err)
+        Right tm -> do
+          extraTL <- typeLookupForMetaTerm cl tm
+          pure ((tm,) <$> MetaC.typecheckTerm extraTL tm)
+      metaTC val = either metaLeftText (metaRight . MetaDecomp.typeTermVal . snd) <$> checkMeta val
+      metaRun val = checkMeta val >>= traverse (prepareMeta . fst)
+      -- Decode a Link.Term Val into a Referent, look up the term's
+      -- source via the runtime's CodeLookup, and return
+      -- Optional (meta.Term meta.TermF). Builtin references and
+      -- constructor referents return None — neither has a source
+      -- term to hand back.
+      metaLoadF :: Val -> IO Val
+      metaLoadF = \case
+        BoxedVal (Foreign (WrapReferent (RF.Ref r))) ->
+          -- The Referent embedded in a Link.Term at runtime may be an
+          -- intermediate (rehashed) reference produced by
+          -- prepareEvaluation. Backmap through the EvalCtx's float +
+          -- intermediate remaps to recover the codebase Reference.Id
+          -- before consulting the CodeLookup.
+          case backmapRef ctx r of
+            RF.DerivedId i ->
+              getTerm cl i >>= \case
+                Nothing -> pure metaNone
+                Just tm -> pure (metaSome (MetaDecomp.convertTerm tm))
+            RF.Builtin _ -> pure metaNone
+        _ -> pure metaNone
+      -- Decode a meta.Term meta.TermF Val, typecheck it against the
+      -- codebase via 'typeLookupForMetaTerm', hash the source term,
+      -- and persist (Reference.Id, Term, Type) through the
+      -- 'MetaPutTerm' callback wired up by the caller. Return
+      -- Either Text Link.Term: Left if decode or typecheck fail or
+      -- no codebase callback is installed (e.g. headless runtime),
+      -- Right with the new hash's Link.Term on success.
+      metaStoreF :: Val -> IO Val
+      metaStoreF val = case CR.metaPutTerm <$> metaPut of
+        Nothing ->
+          pure (metaLeftText "Meta.store: no codebase write callback available")
+        Just put ->
+          checkMeta val >>= \case
+            Left err -> pure (metaLeftText err)
+            Right (tm, ty) -> do
+              -- Use the same typed component and annotated source as ordinary definitions.
+              let single = Map.singleton (Var.named "generated") (tm, ty, ())
+              case Hashing.hashTermComponents single of
+                ([], (Map.elems -> [(rid, source, checkedTy, ())])) -> do
+                  put rid source checkedTy
+                  mainRef <- prepareMeta tm
+                  w <- refNumTm (ccache ctx) mainRef
+                  let codebaseRef = RF.DerivedId rid
+                  atomically $
+                    modifyTVar' (refTm (ccache ctx)) (Map.insert codebaseRef w)
+                  pure (metaRight (BoxedVal (Foreign (WrapReferent (RF.Ref codebaseRef)))))
+                _ -> pure (metaLeftText "Meta.store: unable to hash the checked definition")
+      -- Decode a meta.Reference Val, look up the type declaration in
+      -- the codebase via CodeLookup, and return Optional (List
+      -- (meta.ConstructorReference, Nat)). The Nat is the field
+      -- arity of the corresponding constructor.
+      metaDataDeclShapeF :: Val -> IO Val
+      metaDataDeclShapeF val = case MetaC.decodeReference val of
+        Left _ -> pure metaNone
+        Right (RF.Builtin _) -> pure metaNone
+        Right r@(RF.DerivedId i) ->
+          getTypeDeclaration cl i >>= \case
+            Nothing -> pure metaNone
+            Just decl ->
+              let dataDecl = DD.asDataDecl decl
+                  ctorTypes = DD.constructorTypes dataDecl
+                  ctorVals =
+                    zipWith
+                      (\cid ty -> ctorRefShape r (fromIntegral cid) ty)
+                      [0 :: Int ..]
+                      ctorTypes
+                  listVal =
+                    BoxedVal (ListC (USeq.fromList ctorVals))
+               in pure (metaSome listVal)
+      -- Extract the underlying Reference from a Link.Term Val and
+      -- encode it as a meta.Reference. Pure: no codebase access.
+      metaLinkRefF :: Val -> IO Val
+      metaLinkRefF = \case
+        BoxedVal (Foreign (WrapReferent (RF.Ref r))) ->
+          -- Backmap through the EvalCtx's float/intermediate remaps —
+          -- the Referent embedded in a runtime Link.Term may carry the
+          -- intermediate (post-ANF) hash, but downstream Meta.typecheck
+          -- / Meta.eval consumers need the codebase hash.
+          pure (encodeMetaReference (backmapRef ctx r))
+        _ -> pure (encodeMetaReference (RF.Builtin "Meta.linkRef: bad input"))
+      -- Queue a Meta.alias.term action by handing the Reference (after
+      -- backmap-through-intermediate-hash) and the destination name
+      -- Text to the metaAliasTerm callback wired up by the caller.
+      -- Returns Unit. If no callback is installed (headless runtime),
+      -- silently no-ops.
+      metaUnitV :: Val
+      metaUnitV = BoxedVal (Enum TT.unitTag)
+      metaAliasTermF :: Val -> Val -> IO Val
+      metaAliasTermF refVal nameVal = case (refVal, nameVal) of
+        ( BoxedVal (Foreign (WrapReferent (RF.Ref r))),
+          BoxedVal (TextC name)
+          ) -> do
+            case metaPut of
+              Nothing -> pure ()
+              Just cb -> CR.metaAliasTerm cb (backmapRef ctx r) (Util.Text.toText name)
+            pure metaUnitV
+        _ -> pure metaUnitV
+      -- Like metaAliasTermF but for Link.Type. The runtime
+      -- representation of a Link.Type is WrapReference (a TypeReference
+      -- isn't necessarily backed by a Referent).
+      metaAliasTypeF :: Val -> Val -> IO Val
+      metaAliasTypeF refVal nameVal = case (refVal, nameVal) of
+        ( BoxedVal (Foreign (WrapReference r)),
+          BoxedVal (TextC name)
+          ) -> do
+            case metaPut of
+              Nothing -> pure ()
+              Just cb -> CR.metaAliasType cb (backmapRef ctx r) (Util.Text.toText name)
+            pure metaUnitV
+        _ -> pure metaUnitV
+      metaDeleteTermF :: Val -> IO Val
+      metaDeleteTermF nameVal = case nameVal of
+        BoxedVal (TextC name) -> do
+          case metaPut of
+            Nothing -> pure ()
+            Just cb -> CR.metaDeleteTerm cb (Util.Text.toText name)
+          pure metaUnitV
+        _ -> pure metaUnitV
+      metaMoveTermF :: Val -> Val -> IO Val
+      metaMoveTermF oldVal newVal = case (oldVal, newVal) of
+        ( BoxedVal (TextC oldName),
+          BoxedVal (TextC newName)
+          ) -> do
+            case metaPut of
+              Nothing -> pure ()
+              Just cb -> CR.metaMoveTerm cb (Util.Text.toText oldName) (Util.Text.toText newName)
+            pure metaUnitV
+        _ -> pure metaUnitV
+      -- Read-only: resolve a Text name in the current namespace to a
+      -- single term reference. Returns @Optional Link.Term@.
+      metaLookupF :: Val -> IO Val
+      metaLookupF = \case
+        BoxedVal (TextC name) -> case metaPut of
+          Nothing -> pure metaNone
+          Just cb -> do
+            mRef <- CR.metaLookupTerm cb (Util.Text.toText name)
+            case mRef of
+              Nothing -> pure metaNone
+              Just r -> pure (metaSome (BoxedVal (Foreign (WrapReferent (RF.Ref r)))))
+        _ -> pure metaNone
+      -- Read-only: list direct dependents of the given Link.Term as
+      -- a list of Link.Terms.
+      metaDependentsF :: Val -> IO Val
+      metaDependentsF = \case
+        BoxedVal (Foreign (WrapReferent (RF.Ref r))) -> case metaPut of
+          Nothing -> pure (BoxedVal (ListC mempty))
+          Just cb -> do
+            deps <- CR.metaDependents cb (backmapRef ctx r)
+            let toLink ref =
+                  BoxedVal (Foreign (WrapReferent (RF.Ref ref)))
+            pure (BoxedVal (ListC (USeq.fromList (toLink <$> deps))))
+        _ -> pure (BoxedVal (ListC mempty))
+
+      callbacks =
+        MetaCallbacksRT
+          { metaDecompile = metaDecom,
+            metaTypecheck = metaTC,
+            metaNormalize = either metaLeftText (metaRight . MetaDecomp.convertTerm) . MetaC.compileTerm,
+            metaPrepare = metaRun,
+            metaEval = metaEvalF,
+            metaLoad = metaLoadF,
+            metaStore = metaStoreF,
+            metaDataDeclShape = metaDataDeclShapeF,
+            metaLinkRef = metaLinkRefF,
+            metaAliasTerm = metaAliasTermF,
+            metaAliasType = metaAliasTypeF,
+            metaDeleteTerm = metaDeleteTermF,
+            metaMoveTerm = metaMoveTermF,
+            metaLookup = metaLookupF,
+            metaDependents = metaDependentsF
+          }
   outcome <-
     tryJust caught $
       maybe
-        (apply0 (Just hook) (ccache ctx) {tracer = debugText, irPrinter} activeThreads w)
-        (\pc -> apply0 (Just hook) (ccache ctx) {tracer = debugText, irPrinter, profiler = pc} activeThreads w)
+        (apply0 (Just hook) (ccache ctx) {tracer = debugText, irPrinter, metaCallbacks = callbacks} activeThreads w)
+        (\pc -> apply0 (Just hook) (ccache ctx) {tracer = debugText, irPrinter, metaCallbacks = callbacks, profiler = pc} activeThreads w)
         prof
   specs <- readTVarIO (specializations (ccache ctx))
   let decom = decompileCtx specs crs ctx
   case outcome of
     Left failed -> pure (Left (failed decom))
     Right () -> Right . first mkResponse . decom <$> readIORef r
+
+-- | @Left t@ as a runtime @Either Text x@ closure.
+metaLeftText :: Text -> Val
+metaLeftText t =
+  BoxedVal (Data1 TT.leftTag (BoxedVal (TextC (Util.Text.fromText t))))
+
+-- | @None@ as a runtime @Optional x@ closure.
+metaNone :: Val
+metaNone = BoxedVal (Enum TT.noneTag)
+
+-- | @Some x@ as a runtime @Optional x@ closure.
+metaSome :: Val -> Val
+metaSome v = BoxedVal (Data1 TT.someTag v)
+
+-- | @Right x@ as a runtime @Either Text x@ closure (single payload).
+metaRight :: Val -> Val
+metaRight v = BoxedVal (Data1 TT.rightTag v)
+
+-- | Build a runtime @(meta.ConstructorReference, [meta.Term meta.TypeF])@
+-- tuple Val. The first component is the constructor ref; the second
+-- is the list of its field types (encoded as meta.Term meta.TypeF
+-- via MetaDecomp.typeTermVal). Tuples in Unison are encoded as
+-- nested pairs terminated by Unit.
+ctorRefShape :: Reference -> Word64 -> Type.Type Symbol () -> Val
+ctorRefShape tyRef cid ctorTy =
+  let unitVal = BoxedVal (Enum TT.unitTag)
+      tyRefVal = encodeMetaReference tyRef
+      ctorRefVal =
+        BoxedVal
+          ( Data2
+              TT.metaConstructorReferenceTag
+              tyRefVal
+              (NatVal cid)
+          )
+      fieldTypes = constructorFieldTypes ctorTy
+      fieldTypeVals = MetaDecomp.typeTermVal <$> fieldTypes
+      fieldListVal =
+        BoxedVal (ListC (USeq.fromList fieldTypeVals))
+      inner = BoxedVal (Data2 TT.pairTag fieldListVal unitVal)
+   in BoxedVal (Data2 TT.pairTag ctorRefVal inner)
+
+-- | Strip outer foralls from a constructor type and return its field
+-- types (everything to the left of the final arrow).
+constructorFieldTypes :: Type.Type Symbol () -> [Type.Type Symbol ()]
+constructorFieldTypes = init' . extractArrows . stripForalls
+  where
+    stripForalls = \case
+      Type.ForallsNamed' _ ty -> stripForalls ty
+      ty -> ty
+    extractArrows = \case
+      Type.Arrows' spine -> spine
+      ty -> [ty]
+    init' [] = []
+    init' [_] = []
+    init' xs = init xs
+
+-- | Build a runtime @meta.Reference@ Val.
+encodeMetaReference :: Reference -> Val
+encodeMetaReference = \case
+  RF.Builtin t ->
+    BoxedVal
+      ( Data1
+          TT.metaReferenceBuiltinTag
+          (BoxedVal (TextC (Util.Text.fromText t)))
+      )
+  RF.DerivedId (RF.Id h i) ->
+    let hashVal =
+          BoxedVal
+            ( Data1
+                TT.metaHashHashTag
+                ( BoxedVal
+                    (BytesC (UBytes.fromByteString (UHash.toByteString h)))
+                )
+            )
+     in BoxedVal
+          ( Data2
+              TT.metaReferenceDerivedTag
+              hashVal
+              (NatVal (fromIntegral i))
+          )
 
 executeMainComb ::
   CombIx ->
