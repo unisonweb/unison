@@ -90,5 +90,6 @@ parsingEnv =
       uniqueTypeGuid = \_ -> pure Nothing,
       names = B.names,
       maybeNamespace = Nothing,
-      localNamespacePrefixedTypesAndConstructors = mempty
+      localNamespacePrefixedTypesAndConstructors = mempty,
+      allowImplicitSyntax = False
     }
