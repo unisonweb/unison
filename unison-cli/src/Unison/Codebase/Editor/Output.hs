@@ -262,6 +262,8 @@ data Output
   | TermAndOrTypeNameNotFound !(Maybe (Defn () ())) !(HQ'.HashQualified Name)
   | TypeNotFound (HQ'.HashQualified (Path.Split Path'))
   | MarkedGiven (HQ'.HashQualified Name)
+  | UnmarkedGiven (HQ'.HashQualified Name)
+  | NotMarkedGiven (HQ'.HashQualified Name)
   | AlreadyMarkedGiven (HQ'.HashQualified Name)
   | GivenConstructorUnsupported (HQ'.HashQualified Name)
   | TermNotFound (HQ'.HashQualified (Path.Split Path'))
@@ -711,6 +713,8 @@ isFailure o = case o of
   TypeNotFound {} -> True
   TypeNotFound' {} -> True
   MarkedGiven {} -> False
+  UnmarkedGiven {} -> False
+  NotMarkedGiven {} -> False
   AlreadyMarkedGiven {} -> False
   GivenConstructorUnsupported {} -> True
   TermNotFound {} -> True

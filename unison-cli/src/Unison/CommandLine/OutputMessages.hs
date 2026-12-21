@@ -810,6 +810,10 @@ notifyUser dir issueFn = \case
     pure . P.wrap $ "Marked" <> P.syntaxToColor (prettyHashQualified' name) <> "as a given."
   AlreadyMarkedGiven name ->
     pure . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is already marked as a given."
+  UnmarkedGiven name ->
+    pure . P.wrap $ "Unmarked" <> P.syntaxToColor (prettyHashQualified' name) <> "as a given."
+  NotMarkedGiven name ->
+    pure . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is not marked as a given."
   GivenConstructorUnsupported name ->
     pure . P.warnCallout . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is a constructor. Create a term using the constructor, then mark that term as a given."
   TermNotFound _ ->
