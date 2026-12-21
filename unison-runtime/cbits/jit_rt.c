@@ -234,6 +234,7 @@ static const JitHelper unison_jit_helpers[] = {
     HELPER(unison_jit_foreign_cmp),
     HELPER(unison_jit_char_to_text),
     HELPER(unison_jit_text_repeat),
+    HELPER(unison_jit_loop_node),
     HELPER(unison_jit_text_reverse),
     HELPER(unison_jit_text_case),
     HELPER(unison_jit_text_to_utf8),
@@ -970,4 +971,5 @@ void unison_jit_exit_fail(void) {
 #include "jit_builtins_arrays.c"
 #include "jit_builtins_compare.c"
 #include "jit_builtins_records.c"
+#include "jit_builtins_loops.c"
 #include "jit_helpers.c"

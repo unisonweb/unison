@@ -936,7 +936,7 @@ The representations are strict in every field: a `List` is a strict finger tree 
 
 #### Native implementations of builtins
 
-The native operations are complete ports of the Haskell ones, as C helpers that generated code calls directly, one file per family ([`jit_builtins_lists.c`](../../../../cbits/jit_builtins_lists.c), `_ropes`, `_text`, `_bytes`, `_arrays`, `_math`, `_compare`, `_records`), all included by [`jit_rt.c`](../../../../cbits/jit_rt.c).
+The native operations are complete ports of the Haskell ones, as C helpers that generated code calls directly, one file per family ([`jit_builtins_lists.c`](../../../../cbits/jit_builtins_lists.c), `_ropes`, `_text`, `_bytes`, `_arrays`, `_math`, `_compare`, `_records`, `_loops`), all included by [`jit_rt.c`](../../../../cbits/jit_rt.c).
 
 `jit_rt.c` keeps the machinery (entering native code, allocation, the trampoline, the probes), so that the runtime is one translation unit and what the files share ([`jit_builtins.h`](../../../../cbits/jit_builtins.h): allocation, the small constructors, the list structure's internals) stays static and inlinable. 
 

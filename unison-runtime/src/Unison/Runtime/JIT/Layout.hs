@@ -18,6 +18,7 @@ module Unison.Runtime.JIT.Layout
     probeCompare,
     probeEnv,
     probeRecords,
+    probeLoops,
   )
 where
 
@@ -47,10 +48,12 @@ import Unison.Runtime.ANF (PackedTag (..))
 import Unison.Runtime.ANF qualified as ANF
 import Unison.Runtime.ANF.MurmurHash.Untyped (hash64ValueUntyped)
 import Unison.Runtime.Builtin.Decls qualified as Ty (failureRef, optionalRef, pairRef, unitRef)
-import Unison.Runtime.JIT.Native.Probes (arrayInit, bytesCheck, bytesInit, bytesTest, closureInit, cmpInit, cmpTest, envInit, listCheck, listInit, listTest, murmurInit, murmurTest, nameTest, probeClosure, recordInit, textCheck, textInit, textTest)
+import Unison.Runtime.JIT.Loops (LoopArg (..), LoopCon (..), LoopField (..), loopArgCode, loopCons)
+import Unison.Runtime.JIT.Native.Probes (arrayInit, bytesCheck, bytesInit, bytesTest, closureInit, cmpInit, cmpTest, envInit, listCheck, listInit, listTest, loopInit, loopTest, murmurInit, murmurTest, nameTest, probeClosure, recordInit, textCheck, textInit, textTest)
+import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.JIT.Strict (Pair (..))
 import Unison.Runtime.MCode (CombIx (..), FieldRef (..), GCombInfo (..), GSection (..), RecordShape (..), mkRecordShape, noNativeCell)
-import Unison.Runtime.PrimitiveArray (MPrimArr (..), PrimArr (..))
+import Unison.Runtime.PrimitiveArray (MPrimArr (..), PrimArr (..), sameMPrimArr, unsafeThaw)
 import Unison.Runtime.Referenced (Referenced (Plain))
 import Unison.Runtime.Stack
 import Unison.Runtime.TypeTags qualified as TT
@@ -365,6 +368,105 @@ probeArrays ls = do
   let pair (Pair i t) = [i, t]
   ok <- arrayInit arr (concatMap pair [Pair (lMutableArrayInfo ls) 7, lArrayWrap ls, lMutableByteArrayWrap ls, lByteArrayWrap ls, Pair (lIORefInfo ls) 7, lTicketWrap ls, lPtrWrap ls])
   pure (if ok == 1 then Right () else Left "the array helpers could not be initialized")
+
+-- | Teaches the loop node helper (cbits/jit_builtins_loops.c) the closures
+-- it builds, probed from samples, and checks it against the interpreter's
+-- nodes: each constructor of "Unison.Runtime.JIT.Loops", made by the helper
+-- of sample arguments, must hold what 'G.Op' holds for them, with a node
+-- number of its own.
+probeLoops :: Layouts -> IO (Either String ())
+probeLoops ls = do
+  let !nat = natTypeTag
+  -- five distinct values and five distinct nodes: an argument in place a
+  -- is the a-th of its kind
+  vals <- forM [0 .. 4] \i -> do
+    let !v = Val (9 + i) nat
+    pure v
+  nodes <- forM vals \v -> do
+    !n <- G.node (G.Scalar v)
+    pure n
+  -- an immutable packed array, and the mutable one of its bytes that a
+  -- read of it holds
+  let !imm = PrimArr (byteArrayFromList [1 :: Word8, 2, 3, 4, 5, 6, 7, 8])
+  marr@(MPrimArr mbox) <- unsafeThaw imm
+  let fieldsOf c = zipWith3 (fieldOf marr) (lcArgs c) vals nodes
+      anyOf = \case
+        FieldValue v -> any' v
+        FieldLoop n -> any' n
+        FieldArray (MPrimArr b) -> any' b
+  case nodes of
+    [] -> pure (Left "loop probe: no sample nodes")
+    n0 : _ -> do
+      let !op0 = G.nodeOp n0
+          id0 = fromIntegral (G.nodeId n0)
+      wrapL <- probe (any' $! WrapLoop n0) [any' op0] [id0]
+      nodeL <- probe (any' $! n0) [any' op0] [id0]
+      mbaW <- probeWrap True (any' $! mbox)
+      conLs <- forM loopCons \c -> case lcMake c (fieldsOf c) of
+        Nothing -> pure (Left ("loop probe: no sample of " ++ lcName c))
+        Just op -> do
+          let !o = op
+          fmap (c,) <$> probe (any' o) (map anyOf (fieldsOf c)) []
+      case (wrapL, nodeL, mbaW, sequence conLs) of
+        (Right wl, Right nl, Right (Pair mbaInfo mbaTag), Right cls)
+          | (lPtrs wl, lNptrs wl) == (1, 1),
+            (lPtrs nl, lNptrs nl) == (1, 1),
+            all (\(c, l) -> lPtrs l == length (lcArgs c) && lNptrs l == 0) cls -> do
+              let Pair parrInfo parrTag = lPrimArrayWrap ls
+                  conInfo (c, l) = [lInfo l, lPtrTag l, length (lcArgs c)] ++ take 5 (map loopArgCode (lcArgs c) ++ repeat (-1))
+              ok <-
+                loopInit
+                  ( [lInfo wl, lPtrTag wl, lInfo nl, lPtrTag nl, lInfo (lVal ls), lPtrTag (lVal ls), mbaInfo, mbaTag, parrInfo, parrTag, length cls]
+                      ++ concatMap conInfo cls
+                  )
+              if not ok
+                then off "the loop node helper could not be initialized"
+                else
+                  firstFailure <$> forM (zip [0 ..] loopCons) (testCon vals nodes imm marr) >>= \case
+                    Left e -> off e
+                    Right () -> pure (Right ())
+        (wr, nr, mr, cr) -> off ("loop probe: " ++ show (fmap summary wr, fmap summary nr, fmap (const ()) mr, fmap (map (summary . snd)) cr))
+  where
+    -- (the helper with no constructors, which declines every call)
+    off e = Left e <$ loopInit (replicate 11 0)
+    fieldOf marr kind v n = case kind of
+      LoopValue -> FieldValue v
+      LoopLoop -> FieldLoop n
+      LoopArray -> FieldArray marr
+    firstFailure rs = case catMaybes rs of
+      [] -> Right ()
+      e : _ -> Left e
+    -- the helper's loop of constructor i, against the node of the same
+    -- arguments
+    testCon vals nodes imm marr (i, c) = do
+      let places = zip3 (lcArgs c) vals nodes
+          argOf (kind, v, n) = case kind of
+            LoopValue -> let Val u b = v in (any' b, u)
+            LoopLoop -> let !w = Foreign (WrapLoop n) in (any' w, -1)
+            LoopArray -> let !w = Foreign (WrapPrimArray imm) in (any' w, -1)
+          args = map argOf places
+          !filler = any' natTypeTag
+      arr <- newArray 6 filler :: IO (MutableArray (PrimState IO) Any)
+      mapM_ (\(a, (b, _)) -> let !b' = b in writeArray arr a b') (zip [0 ..] args)
+      made <- loopTest arr i (map snd args)
+      if not made
+        then pure (Just ("the loop node helper declined " ++ lcName c))
+        else do
+          r <- readArray arr 5
+          pure $ case unsafeCoerce r :: Closure of
+            Foreign (WrapLoop made')
+              | G.nodeId made' `notElem` map G.nodeId nodes,
+                Just fields <- lcFields c (G.nodeOp made'),
+                length fields == length places,
+                and (zipWith same places fields) ->
+                  Nothing
+            _ -> Just ("the loop node helper's " ++ lcName c ++ " is not the interpreter's")
+      where
+        same (kind, v, n) field = case (kind, field) of
+          (LoopValue, FieldValue v') -> v' == v
+          (LoopLoop, FieldLoop n') -> G.nodeId n' == G.nodeId n
+          (LoopArray, FieldArray m) -> sameMPrimArr m marr
+          _ -> False
 
 summary :: Layout -> String
 summary l = show (lPtrTag l, lPtrs l, lNptrs l)

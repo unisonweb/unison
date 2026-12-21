@@ -42,6 +42,8 @@ module Unison.Runtime.JIT.Native.Probes
     cmpTest,
     envInit,
     recordInit,
+    loopInit,
+    loopTest,
   )
 where
 
@@ -179,6 +181,22 @@ murmurTest :: MutableArray (PrimState IO) Any -> Int -> Bool -> IO (Maybe Word64
 murmurTest (MutableArray arr#) u unboxed = allocaBytes 8 $ \p -> do
   ok <- c_murmurTest arr# (fromIntegral u) (if unboxed then 1 else 0) p
   if ok == 1 then Just . fromIntegral <$> peek p else pure Nothing
+
+foreign import ccall unsafe "unison_jit_loop_init" c_loopInit :: Ptr Int64 -> IO Int64
+
+foreign import ccall unsafe "unison_jit_loop_test" c_loopTest :: MutableArray# (PrimState IO) Any -> Int64 -> Ptr Int64 -> IO Int64
+
+-- | Hands the loop node helper the layouts of the closures it builds and
+-- each constructor's (see cbits/jit_builtins_loops.c for the order).
+loopInit :: [Int] -> IO Bool
+loopInit infos = withInts infos $ \p -> (== 1) <$> c_loopInit p
+
+-- | Makes the loop of constructor @con@ of the arguments: their boxed
+-- halves in elements 0 to 4 of the array, their unboxed halves given. The
+-- loop is left in element 5; False if the helper declined.
+loopTest :: MutableArray (PrimState IO) Any -> Int -> [Int] -> IO Bool
+loopTest (MutableArray arr#) con us = withInts (take 5 (us ++ repeat 0)) $ \p ->
+  (== 1) <$> c_loopTest arr# (fromIntegral con) p
 
 -- | Hands the array and ref helpers the wrappers' info pointers and tags
 -- (pairs, flattened) and the empty value in element 0.

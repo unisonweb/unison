@@ -57,7 +57,7 @@ import Unison.Runtime.JIT.Exits
 import Unison.Runtime.JIT.Frames (Frames)
 import Unison.Runtime.JIT.Helpers (exitIR, helpersIR, numericIR, numericOpsIR)
 import Unison.Runtime.JIT.LLVM
-import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEnv, probeLayouts, probeLists, probeMurmur, probeNames, probeRecords, probeTexts)
+import Unison.Runtime.JIT.Layout (probeArrays, probeBytes, probeCompare, probeEnv, probeLayouts, probeLists, probeLoops, probeMurmur, probeNames, probeRecords, probeTexts)
 import Unison.Runtime.JIT.Native (configureNative, ctxLayout, helperAddresses, murmurCAddress, rtsFacts, tableAddresses, ucmpCAddress)
 import Unison.Runtime.JIT.Pool (Pool)
 import Unison.Runtime.MCode (CombIx (..), GComb (..), GCombInfo (..), NativeCell, bumpNativeCount, claimNativeCell, combDeps, nativeCellRequested, noNativeCell, prettyIns, prettySection, readNativeCode, readNativeCount, releaseNativeCell, takeNativeCell, writeNativeCount)
@@ -241,6 +241,9 @@ initJIT' jit = runExceptT $ do
     timed "bytes helper checks" (ExceptT (probeBytes ls (stressBytes config)))
     timed "text helper checks" (ExceptT (probeTexts ls (stressTexts config)))
     ExceptT (probeArrays ls)
+    -- (a loop node helper that fails its check is off, and the builtins
+    -- that make nodes are call-outs; the rest of the JIT is unaffected)
+    liftIO (probeLoops ls) >>= either (\e -> liftIO (jitLog config ("loop nodes are made by call-outs: " ++ e))) pure
     ExceptT (probeMurmur ls)
     ExceptT (probeCompare ls)
     ExceptT probeEnv
