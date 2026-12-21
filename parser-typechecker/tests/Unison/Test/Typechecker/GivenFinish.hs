@@ -4,7 +4,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import EasyTest
 import Unison.ABT qualified as ABT
-import Unison.Parser.Ann (Ann (..), siteId)
+import Unison.Parser.Ann (Ann (..), SourceRole (..), siteId, withSourceRole)
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.Reference qualified as Reference
@@ -33,11 +33,12 @@ test =
       lookup = TL.TypeLookup (Map.singleton summon (Type.forAll a b (Type.implicitArrow a (Type.var a b) (Type.var a b)))) Map.empty Map.empty
       request = Term.ref a summon
       annotatedRequest = Term.ann a request n
+      explicit term = ABT.annotate (withSourceRole ExplicitDictionaries (ABT.annotation term)) term
       nodes node = node : foldMap nodes (ABT.out node)
       setup bindings =
         let prepared = Sites.prepare (Term.letRec' True bindings (Term.nat a 0))
             marked = Map.fromList [(site, (v, Sites.binderDepths prepared Map.! site)) | node <- nodes (Sites.preparedTerm prepared), ABT.Abs v _ <- [ABT.out node], v == d, Just site <- [siteId (ABT.annotation node)]]
-            config = Context.ParameterConfig (Sites.expressionDepths prepared) (Set.fromList (Map.elems (Sites.binderRenamings prepared)))
+            config = Context.ParameterConfig (Sites.expressionDepths prepared) (Set.fromList (Map.elems (Sites.binderRenamings prepared))) (Sites.explicitSites prepared)
             result = Context.synthesizeClosedWithParameters siteId marked config PPE.empty Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Disabled Map.empty [] lookup (TV.liftTerm (Sites.preparedTerm prepared))
          in (prepared, Map.keysSet marked, result)
       inspect bindings action = case setup bindings of
@@ -98,6 +99,31 @@ test =
                 case components result of
                   [[(_, _, Type.ImplicitArrow' _ _)]] -> ok
                   _ -> crash "qualified signature was lost",
+            scope "explicit-argument-stays-pinned" $
+              inspect [(f, a, Term.app a (explicit request) (Term.nat a 13)), (d, a, Term.nat a 42)] \prepared marked notes -> do
+                expect (null [() | Context.ConstraintGoal {} <- notes])
+                result <- accepted prepared marked notes
+                case [body | group <- components result, (v, body, _) <- group, v == f] of
+                  [Term.App' (Term.Ref' ref) (Term.Nat' 13)] -> expectEqual ref summon
+                  _ -> crash "explicit dictionary argument changed",
+            scope "explicit-qualified-definition-keeps-its-lambda" $
+              inspect [(f, a, Term.ann a (explicit (Term.lam a (a, x) (Term.var a x))) (Type.implicitArrow a n n))] \prepared marked notes -> do
+                expect (null [() | Context.DictionaryParameter {} <- notes])
+                result <- accepted prepared marked notes
+                case components result of
+                  [[(_, Term.Ann' (Term.LamNamed' _ Term.Var' {}) _, Type.ImplicitArrow' _ _)]] -> ok
+                  _ -> crash "explicit dictionary lambda was changed",
+            scope "explicit-mode-exposes-higher-order-dictionaries" $
+              inspect
+                [(f, a, Term.ann a (explicit (Term.lam a (a, x) (Term.app a (Term.var a x) (Term.nat a 13)))) (Type.arrow a (Type.implicitArrow a n n) n))]
+                \prepared marked notes -> do
+                  expect (null [() | Context.ConstraintGoal {} <- notes])
+                  void (accepted prepared marked notes)
+                  ok,
+            scope "explicit-marker-does-not-suppress-child-goals" $
+              inspect [(f, a, explicit annotatedRequest), (d, a, Term.nat a 42)] \prepared marked notes -> do
+                expectEqual (length [() | Context.ConstraintGoal {} <- notes]) 1
+                void (accepted prepared marked notes),
             scope "missing-signature-rejected" $
               inspect simple \prepared marked notes ->
                 case complete prepared marked [note | note <- notes, case note of Context.TopLevelComponent {} -> False; _ -> True] of
