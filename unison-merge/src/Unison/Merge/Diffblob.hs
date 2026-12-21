@@ -16,6 +16,7 @@ import Data.Set qualified as Set
 import Data.Set.Lens (setOf)
 import Data.Text qualified as Text
 import GHC.Base qualified as List.NonEmpty
+import Unison.ABT qualified as ABT
 import Unison.DataDeclaration (Decl)
 import Unison.DataDeclaration.Dependencies qualified as Decl
 import Unison.DeclNameLookup (DeclNameLookup)
@@ -107,6 +108,17 @@ emptyDiffblobLog :: (Applicative m) => DiffblobLog m
 emptyDiffblobLog =
   let f _ = pure () in DiffblobLog f f f f f
 
+-- A change in dictionary passing changes the call syntax even when the
+-- stored lambda is identical. Retain the existing body-only comparison
+-- for ordinary terms, where an inferred type can change transitively.
+termForSynhash :: (Term Symbol Ann, Type Symbol Ann) -> Term Symbol Ann
+termForSynhash (body, signature)
+  | qualified signature = Term.ann (ABT.annotation body) body signature
+  | otherwise = body
+  where
+    qualified Type.ImplicitArrow' {} = True
+    qualified t = any qualified (ABT.out t)
+
 makeDiffblob ::
   forall libdep m.
   (Eq libdep, Monad m) =>
@@ -160,7 +172,7 @@ makeDiffblob logger hydrate loadNames defns libdeps declNameLookups = do
   let synhashedNarrowedDefns :: TwoWay (Updated (DefnsF2 (Map Name) Synhashed Referent TypeReference))
       synhashedNarrowedDefns =
         makeSynhashedNarrowedDefns
-          fst
+          termForSynhash
           dependencyNames
           declNameLookups
           narrowedDefns
@@ -271,7 +283,7 @@ makeFastForwardDiffblob hydrate loadNames defns libdeps declNameLookups = do
   let synhashedNarrowedDefns :: Updated (DefnsF2 (Map Name) Synhashed Referent TypeReference)
       synhashedNarrowedDefns =
         makeSynhashedNarrowedDefnsForFastForward
-          fst
+          termForSynhash
           dependencyNames
           declNameLookups
           narrowedDefns
