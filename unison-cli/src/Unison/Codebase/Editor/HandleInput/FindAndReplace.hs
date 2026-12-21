@@ -28,7 +28,7 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.Load (parseAndTypecheckUnisonFile)
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (renderToFile)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (cliDefinitionPrinters, renderToFileWith)
 import Unison.Codebase.Editor.Input (RelativeToFold (..), RewriteTarget (..), RewritesSpec (..))
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Editor.StructuredArgument qualified as SA
@@ -105,9 +105,10 @@ handleStructuredFindReplaceI spec target = do
                 types = mempty
               }
       (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
+      printers <- cliDefinitionPrinters ppe True
       rendered <- liftIO (newIORef Nothing)
       _ <-
-        renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
+        renderToFileWith printers codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
       branchNames <- Branch.toNames <$> Cli.getCurrentBranch0
       pp <- Cli.getCurrentProjectPath
       liftIO (readIORef rendered) >>= \case
