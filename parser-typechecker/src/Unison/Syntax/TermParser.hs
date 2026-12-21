@@ -52,7 +52,7 @@ import Unison.Reference (TypeReference)
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Syntax.Lexer.Unison qualified as L
-import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseVar)
+import Unison.Syntax.Name qualified as Name (toText, toVar, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.NameSegment qualified as NameSegment
 import Unison.Syntax.Parser hiding (seq)
 import Unison.Syntax.Parser qualified as Parser
@@ -231,7 +231,7 @@ matchCase = do
         pure (Nothing, t)
   -- a pattern's RHS is either one or more guards, or a single unguarded block.
   guardsAndBlocks <- guardedBlocks <|> (pure @[] <$> unguardedBlock)
-  let absChain vs t = foldr (\v t -> ABT.abs' (ann t) v t) t vs
+  let absChain vs t = foldr (\v t -> ABT.abs' (Ann.clearSourceRole (ann t)) v t) t vs
   let mk (guard, t) = Term.MatchCase pat (fmap (absChain boundVars') guard) (absChain boundVars' t)
   pure $ (length pats, mk <$> guardsAndBlocks)
 
@@ -894,7 +894,7 @@ doc2Block = do
     gann = Ann.GeneratedFrom . ann
 
     addDelay :: Term v Ann -> Term v Ann
-    addDelay tm = Term.delay (ann tm) tm
+    addDelay tm = Term.delay (Ann.clearSourceRole (ann tm)) tm
 
     f :: (Annotated a) => a -> String -> Term v Ann
     f a = Term.var (gann a) . Var.nameds . ("syntax.doc" <>)
@@ -950,10 +950,10 @@ doc2Block = do
         pure . Term.apps' (f d "Example") $ case trm of
           tm@(Term.Apps' _ xs) ->
             let fvs = List.Extra.nubOrd $ concatMap (toList . Term.freeVars) xs
-                n = Term.nat (ann tm) (fromIntegral (length fvs))
-                lam = addDelay $ Term.lam' (ann tm) ((mempty,) <$> fvs) tm
+                n = Term.nat (Ann.clearSourceRole (ann tm)) (fromIntegral (length fvs))
+                lam = addDelay $ Term.lam' (Ann.clearSourceRole (ann tm)) ((mempty,) <$> fvs) tm
              in [n, lam]
-          tm -> [Term.nat (ann tm) 0, addDelay tm]
+          tm -> [Term.nat (Ann.clearSourceRole (ann tm)) 0, addDelay tm]
       Doc.Transclude' trans -> docTransclude d trans
       Doc.Bold para -> pure . Term.app (gann d) (f d "Bold") $ docParagraph d para
       Doc.Italic para -> pure . Term.app (gann d) (f d "Italic") $ docParagraph d para
@@ -1045,7 +1045,7 @@ delayQuote = P.label "quote" do
 delayBlock :: (Monad m, Var v) => P v m (Ann {- Ann spanning the whole block -}, Term v Ann)
 delayBlock = P.label "do" do
   (openAnn, spanAnn, b) <- layoutBlock "do"
-  pure $ (spanAnn, DD.delayTerm (ann b) openAnn b)
+  pure $ (spanAnn, DD.delayTerm (Ann.clearSourceRole (ann b)) openAnn b)
 
 bang :: (Monad m, Var v) => TermP v m
 bang = P.label "bang" do
@@ -1065,10 +1065,25 @@ force = P.label "force" $ P.try do
   pure $ DD.forceTerm (ann fn <> ann close) (tok <> ann close) fn
 
 term4 :: (Monad m, Var v) => TermP v m
-term4 = f <$> some termLeaf
+term4 = do
+  func <- explicit <|> termLeaf
+  args <- many termLeaf
+  pure (Term.apps func ((\a -> (ann func <> ann a, a)) <$> args))
   where
-    f (func : args) = Term.apps func ((\a -> (ann func <> ann a, a)) <$> args)
-    f [] = error "'some' shouldn't produce an empty list"
+    explicit = do
+      keyword <- implicitKeyword "give"
+      body <- termLeaf
+      pure (ABT.annotate (Ann.withSourceRole Ann.ExplicitDictionaries (ann keyword <> ann body)) body)
+
+-- Contextual tokens keep the ordinary lexer and disabled grammar unchanged.
+implicitKeyword :: (Monad m, Var v) => Text -> P v m (L.Token L.Lexeme)
+implicitKeyword keyword = do
+  guard =<< asks allowImplicitSyntax
+  P.try do
+    token <- matchToken (L.WordyId (HQ'.NameOnly (Name.unsafeParseText keyword)))
+    -- Backtick-escaped names have the same payload, but a wider source span.
+    guard (L.line (L.start token) == L.line (L.end token) && L.column (L.end token) - L.column (L.start token) == Text.length keyword)
+    pure token
 
 data InfixParse v
   = InfixOp (L.Token (HQ.HashQualified Name)) (Term v Ann) (InfixParse v) (InfixParse v)
@@ -1191,7 +1206,7 @@ destructuringBind = do
   (_eqAnn, _spanAnn, scrute) <- layoutBlock "=" -- Dwight K. Scrute ("The People's Scrutinee")
   let boundVars = map snd boundVars0
   let guard = Nothing
-  let absChain vs t = foldr (\v t -> ABT.abs' (ann t) v t) t vs
+  let absChain vs t = foldr (\v t -> ABT.abs' (Ann.clearSourceRole (ann t)) v t) t vs
       thecase t = Term.MatchCase p (fmap (absChain boundVars) guard) $ absChain boundVars t
   pure
     ( ann p,
@@ -1216,7 +1231,20 @@ binding ::
     ( (Ann {- annotation for the location of 'v' -}, v),
       Term v Ann
     )
-binding = label "binding" do
+binding = label "binding" (givenBinding <|> regularBinding)
+  where
+    givenBinding = do
+      keyword <- implicitKeyword "given"
+      name <- prefixTermName
+      verifyRelativeName' (fmap Name.unsafeParseVar name)
+      _ <- reserved ":"
+      typ <- TypeParser.valueType
+      (_, _, body) <- block "="
+      let binder = Ann.withSourceRole Ann.GivenBinder (ann keyword <> ann name)
+      pure ((binder, L.payload name), Term.ann (ann keyword <> ann body) body typ)
+
+regularBinding :: forall m v. (Monad m, Var v) => P v m ((Ann, v), Term v Ann)
+regularBinding = label "binding" do
   typ <- optional typedecl
   -- a ++ b = ...
   let infixLhs = do
@@ -1520,13 +1548,16 @@ recordLiteral = do
 tupleOrParenthesizedTerm :: (Monad m, Var v) => TermP v m
 tupleOrParenthesizedTerm = label "tuple" $ do
   (spanAnn, tm) <- tupleOrParenthesized term DD.unitTerm pair
-  pure $ tm {ABT.annotation = spanAnn}
+  -- Parentheses widen the same expression's range; they do not introduce an
+  -- enclosing expression which should clear its explicit-dictionary marker.
+  let location = maybe spanAnn (`Ann.withSourceRole` spanAnn) (Ann.sourceRole (ann tm))
+  pure $ tm {ABT.annotation = location}
   where
     pair t1 t2 =
       Term.app
         (ann t1 <> ann t2)
         ( Term.app
-            (ann t1)
+            (Ann.clearSourceRole (ann t1))
             (Term.constructor (ann t1 <> ann t2) (ConstructorReference DD.pairRef 0))
             t1
         )
