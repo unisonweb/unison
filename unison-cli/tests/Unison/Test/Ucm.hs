@@ -67,7 +67,8 @@ deleteCodebase (Codebase path _) = removeDirectoryRecursive path
 
 runTranscript :: Codebase -> Transcript -> IO TranscriptOutput
 runTranscript (Codebase codebasePath fmt) transcript = do
-  let err e = fail $ "Parse error: \n" <> show e
+  let err (Transcript.RunFailure result) = fail (Text.unpack (Transcript.format result))
+      err e = fail (show e)
       cbInit = case fmt of CodebaseFormat2 -> SC.init
   jit <- JIT.newJIT =<< JIT.readConfig
   Transcript.withRunner
@@ -79,7 +80,7 @@ runTranscript (Codebase codebasePath fmt) transcript = do
       result <- Codebase.Init.withOpenCodebase cbInit "transcript" codebasePath SC.DoLock SC.DontMigrate \codebase -> do
         Codebase.runTransaction codebase (Codebase.installUcmDependencies codebase)
         let transcriptSrc = Text.Enc.encodeUtf8 . stripMargin . Text.pack $ unTranscript transcript
-        output <- either err (Text.unpack . Transcript.format) <$> runner "transcript" transcriptSrc codebase
+        output <- runner "transcript" transcriptSrc codebase >>= either err (pure . Text.unpack . Transcript.format)
         when debugTranscriptOutput $ traceM output
         pure output
       either (fail . Text.unpack . P.toANSI 80 . P.shown) pure result
