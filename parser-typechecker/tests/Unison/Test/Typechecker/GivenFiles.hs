@@ -1,0 +1,114 @@
+module Unison.Test.Typechecker.GivenFiles (test) where
+
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Text qualified as Text
+import EasyTest
+import Unison.ABT qualified as ABT
+import Unison.Builtin qualified as Builtin
+import Unison.FileParsers qualified as Files
+import Unison.HashQualified qualified as HQ
+import Unison.Names qualified as Names
+import Unison.Parser.Ann (Ann (..), SourceRole (..), sourceRole)
+import Unison.Parsers qualified as Parsers
+import Unison.Prelude
+import Unison.PrettyPrintEnv.Names qualified as PPE
+import Unison.Reference qualified as Reference
+import Unison.Referent qualified as Referent
+import Unison.Result qualified as Result
+import Unison.Symbol (Symbol)
+import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.TermPrinter qualified as Printer
+import Unison.Term qualified as Term
+import Unison.Type qualified as Type
+import Unison.Typechecker.Context qualified as Context
+import Unison.Typechecker.GivenGoal qualified as Goal
+import Unison.Typechecker.GivenResolver qualified as Given
+import Unison.Typechecker.TypeLookup qualified as TL
+import Unison.UnisonFile qualified as UF
+import Unison.Util.Pretty qualified as Pretty
+import Unison.Util.Relation qualified as Relation
+import Unison.Var qualified as Var
+
+test :: Test ()
+test =
+  let summon = Reference.Builtin "test.summon"
+      dictionary = Reference.Builtin "test.dictionary"
+      b = Var.named "a" :: Symbol
+      n = Type.nat External
+      namespace = Builtin.names <> Names.Names (Relation.fromList [(Name.unsafeParseText "test.summon", Referent.Ref summon)]) mempty
+      parsingEnv = Parser.ParsingEnv mempty (const (pure Nothing)) namespace Nothing mempty True
+      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, Type.forAll External b (Type.implicitArrow External (Type.var External b) (Type.var External b))), (dictionary, n)]) Map.empty Map.empty
+      prepare source action =
+        case runIdentity (Parsers.parseFile "given-files.u" source parsingEnv) of
+          Left err -> crash (show err)
+          Right file -> action file (runIdentity (Files.computeTypecheckingEnvironment (Files.ShouldUseTndr'Yes parsingEnv) [] (const (pure lookup)) file))
+      check ambient source action = prepare source \file env -> action (Files.synthesizeFileWithGivens env ambient file)
+      expectCycle source = check [] source \case
+        Result.Result notes Nothing ->
+          expect (not (null [() | Result.TypeError (Context.ErrorNote Context.UnguardedLetRecCycle {} _) <- toList notes]))
+        Result.Result _ (Just _) -> crash "unguarded dictionary recursion was stored"
+      success ambient source action = check ambient source \case
+        Result.Result _ (Just file) -> action file
+        Result.Result notes Nothing -> crash (show notes)
+      hashes = Map.map (\(_, ref, _, _, typ) -> (ref, void typ)) . UF.hashTermsId
+      bodyOf name file = maybe (crash "missing binding") pure (Map.lookup (Var.named name) (UF.allTerms file))
+   in scope "given-files" $
+        tests
+          [ scope "pure-qualified-given-supplies-its-result" $
+              success [] "given flag : Boolean = true\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \file -> do
+                body <- bodyOf "answer" file
+                expectEqual (ABT.freeVars body) (Set.fromList [Var.named "inner", Var.named "flag"]),
+            scope "forward-given-is-inserted-before-hashing" $
+              success [] "result : Nat\nresult = test.summon\ngiven dictionary : Nat = number\nnumber = 42" \file -> do
+                body <- bodyOf "result" file
+                expect (Set.member (Var.named "dictionary") (ABT.freeVars body))
+                expectEqual (Map.size (UF.hashTermsId file)) 3,
+            scope "self-summon-reports-a-cycle" $
+              expectCycle "given loop : Nat = test.summon",
+            scope "mutual-summon-reports-a-cycle" $
+              expectCycle "given one : Nat = if (test.summon : Boolean) then 1 else 2\nignore : Nat -> Boolean\nignore n = true\ngiven two : Boolean = ignore test.summon",
+            scope "ambiguous-boolean-must-not-select-an-ambient-nat" $
+              check [Given.givenFromType (Given.Global dictionary) Given.Ambient n] "given flag : Boolean = true\ngiven other : Boolean = false\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ (Goal.ResolutionFailed (Given.Ambiguous ty names))) _) <- toList notes, ty == Type.boolean External, length names == 2]))
+                Result.Result _ (Just _) -> crash "silently selected the ambient Nat",
+            scope "undetermined-goal-cannot-produce-a-stored-file" $
+              check [] "given dictionary : Nat = 42\nresult = test.summon" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ Goal.AnnotationRequired {}) _) <- toList notes]))
+                Result.Result _ (Just _) -> crash "undetermined goal was generalized and stored",
+            scope "given-provenance-survives-checked-file-construction" $
+              success [] "given dictionary : Nat = 42" \file ->
+                case Map.lookup (Var.named "dictionary") (UF.hashTermsId file) of
+                  Just (location, _, _, _, _) -> expectEqual (sourceRole location) (Just GivenBinder)
+                  _ -> crash "missing given",
+            scope "ambient-dictionary-is-a-direct-reference" $
+              success [Given.givenFromType (Given.Global dictionary) Given.Ambient n] "result : Nat\nresult = test.summon" \file -> do
+                body <- bodyOf "result" file
+                expect (Set.member dictionary (Term.termDependencies body)),
+            scope "ordinary-program-hashes-are-unchanged" $
+              for_ ["identity x = x\nnumber = identity 42", "number = let\n  x = 42\n  x", ""] \source ->
+                prepare source \file env ->
+                  case (Files.synthesizeFile env file, Files.synthesizeFileWithGivens env [] file) of
+                    (Result.Result _ (Just ordinary), Result.Result _ (Just implicit)) -> expectEqual (hashes ordinary) (hashes implicit)
+                    (Result.Result ordinary _, Result.Result implicit _) -> crash (show ordinary <> "\n" <> show implicit),
+            scope "ordinary-watches-remain-watches" $
+              success [] "given dictionary : Nat = 42\n> (test.summon : Nat)" \file -> do
+                expectEqual (length (UF.watchComponents file)) 1
+                expectEqual (Map.size (UF.allTerms file)) 1,
+            scope "nested-qualified-ascriptions-preserve-stored-hashes" $
+              success [] "f : Nat => Nat\nf = ((x -> x) : Nat => Nat -> Nat) 42" \checked ->
+                case Map.lookup (Var.named "f") (UF.hashTerms checked) of
+                  Just (_, _, _, body, typ) -> do
+                    let ppe = PPE.makePPE (PPE.hqNamer 10 namespace) PPE.dontSuffixify
+                        source = Text.unpack (Pretty.toPlain 80 (Pretty.syntaxToColor (Printer.prettyBindingExplicit ppe (HQ.NameOnly (Name.unsafeParseText "f")) body typ)))
+                    success [] source \again -> expectEqual (hashes again) (hashes checked)
+                  Nothing -> crash "missing checked definition",
+            scope "run-watch-validation-is-retained" $
+              check [] "run> 42" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote Context.RunWatchTypeMismatch {} _) <- toList notes]))
+                Result.Result _ (Just _) -> crash "invalid run watch accepted"
+          ]
