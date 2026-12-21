@@ -254,25 +254,25 @@ scratch/main> reflog
        history.
 
         Branch         Hash          Description
-  1.    scratch/main   #qhje2cctef   redo
-  2.    scratch/main   #sv07df998t   undo
-  3.    scratch/main   #qhje2cctef   alias.term other scratch/main:other4
-  4.    scratch/main   #sv07df998t   undo
-  5.    scratch/main   #gkbh17re0q   redo
-  6.    scratch/main   #sv07df998t   redo
-  7.    scratch/main   #snla97d1ha   undo
-  8.    scratch/main   #sv07df998t   redo
-  9.    scratch/main   #snla97d1ha   redo
-  10.   scratch/main   #evkgv43v1q   undo
-  11.   scratch/main   #snla97d1ha   undo
-  12.   scratch/main   #sv07df998t   undo
-  13.   scratch/main   #gkbh17re0q   alias.term other scratch/main:other3
-  14.   scratch/main   #sv07df998t   alias.term other scratch/main:other2
-  15.   scratch/main   #snla97d1ha   redo
-  16.   scratch/main   #evkgv43v1q   undo
-  17.   scratch/main   #snla97d1ha   move scratch/main:foo scratch/main:bar
-  18.   scratch/main   #evkgv43v1q   update
-  19.   scratch/main   #h72c947gq9   builtins.merge scratch/main:lib.builtins
+  1.    scratch/main   #o8u354hgfn   redo
+  2.    scratch/main   #sv06d3pj22   undo
+  3.    scratch/main   #o8u354hgfn   alias.term other scratch/main:other4
+  4.    scratch/main   #sv06d3pj22   undo
+  5.    scratch/main   #t9oureeong   redo
+  6.    scratch/main   #sv06d3pj22   redo
+  7.    scratch/main   #ouga9qjvle   undo
+  8.    scratch/main   #sv06d3pj22   redo
+  9.    scratch/main   #ouga9qjvle   redo
+  10.   scratch/main   #j7igba0pnn   undo
+  11.   scratch/main   #ouga9qjvle   undo
+  12.   scratch/main   #sv06d3pj22   undo
+  13.   scratch/main   #t9oureeong   alias.term other scratch/main:other3
+  14.   scratch/main   #sv06d3pj22   alias.term other scratch/main:other2
+  15.   scratch/main   #ouga9qjvle   redo
+  16.   scratch/main   #j7igba0pnn   undo
+  17.   scratch/main   #ouga9qjvle   move scratch/main:foo scratch/main:bar
+  18.   scratch/main   #j7igba0pnn   update
+  19.   scratch/main   #8o3bpoqp4k   builtins.merge scratch/main:lib.builtins
   20.   scratch/main   #sg60bvjo91   Project Created
 ```
 

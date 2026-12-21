@@ -20,7 +20,7 @@ scratch/main> add
 
 scratch/main> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
 
 scratch/main> alias.term x y
@@ -29,7 +29,7 @@ scratch/main> alias.term x y
 
 scratch/main> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
   3. y    (Nat)
 
@@ -38,7 +38,7 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #fkjjcff905
+  ⊙ 1. #dcskq8kes3
 
     + Adds / updates:
     
@@ -49,13 +49,13 @@ scratch/main> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #2uafsr3bv4
+  ⊙ 2. #c68ijlui8a
 
     + Adds / updates:
     
       x
 
-  □ 3. #h72c947gq9 (start of history)
+  □ 3. #8o3bpoqp4k (start of history)
 
 scratch/main> undo
 
@@ -68,7 +68,7 @@ scratch/main> undo
 
 scratch/main> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
 
 scratch/main> history
@@ -76,13 +76,13 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #2uafsr3bv4
+  ⊙ 1. #c68ijlui8a
 
     + Adds / updates:
     
       x
 
-  □ 2. #h72c947gq9 (start of history)
+  □ 2. #8o3bpoqp4k (start of history)
 ```
 
 -----
@@ -107,7 +107,7 @@ scratch/branch1> add
 
 scratch/branch1> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
 
 scratch/branch1> alias.term x y
@@ -116,7 +116,7 @@ scratch/branch1> alias.term x y
 
 scratch/branch1> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
   3. y    (Nat)
 
@@ -125,7 +125,7 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #fkjjcff905
+  ⊙ 1. #dcskq8kes3
 
     + Adds / updates:
     
@@ -136,13 +136,13 @@ scratch/branch1> history
       Original name New name(s)
       x             y
 
-  ⊙ 2. #2uafsr3bv4
+  ⊙ 2. #c68ijlui8a
 
     + Adds / updates:
     
       x
 
-  □ 3. #h72c947gq9 (start of history)
+  □ 3. #8o3bpoqp4k (start of history)
 
 -- Make some changes on an unrelated branch
 
@@ -165,7 +165,7 @@ scratch/branch1> undo
 
 scratch/branch1> ls .
 
-  1. lib. (841 terms, 106 types)
+  1. lib. (842 terms, 106 types)
   2. x    (Nat)
 
 scratch/branch1> history
@@ -173,13 +173,13 @@ scratch/branch1> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #2uafsr3bv4
+  ⊙ 1. #c68ijlui8a
 
     + Adds / updates:
     
       x
 
-  □ 2. #h72c947gq9 (start of history)
+  □ 2. #8o3bpoqp4k (start of history)
 ```
 
 -----

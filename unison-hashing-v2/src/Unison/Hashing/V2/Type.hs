@@ -55,6 +55,10 @@ data TypeF a
   | TypeIntroOuter a -- binder like ∀, used to introduce variables that are
   -- bound by outer type signatures, to support scoped type
   -- variables
+  | -- | Hashing-side mirror of 'Unison.Type.ImplicitArrow'. Hashes with
+    -- a distinct tag (9) from 'TypeArrow' (1) so that @C => T@ and
+    -- @C -> T@ hash to different references.
+    TypeImplicitArrow a a
   | TypeRecord (RecordTail a) (Map Text a)
   deriving (Foldable, Functor, Traversable)
 
@@ -160,6 +164,9 @@ instance Hashable1 TypeF where
             TypeEffect e t -> [tag 5, hashed (hash e), hashed (hash t)]
             TypeForall a -> [tag 6, hashed (hash a)]
             TypeIntroOuter a -> [tag 7, hashed (hash a)]
+            -- Tag for implicit arrows. MUST differ from 'TypeArrow'
+            -- (tag 1) so that @C => T@ and @C -> T@ hash distinctly.
+            TypeImplicitArrow a b -> [tag 9, hashed (hash a), hashed (hash b)]
             TypeRecord fb fields ->
               let fbh = case fb of
                     HasExtraFields row -> [tag 0, hashed (hash row)]

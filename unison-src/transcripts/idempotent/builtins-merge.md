@@ -115,6 +115,7 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   106. runtime.               (1 term)
   107. specialize             ((a ->{g} b) -> a ->{g} b)
   108. specialize.            (1 term)
-  109. todo                   (a -> b)
-  110. unsafe.                (1 term)
+  109. summon                 (a => a)
+  110. todo                   (a -> b)
+  111. unsafe.                (1 term)
 ```

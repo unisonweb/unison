@@ -34,6 +34,11 @@ data F' r a
   | IntroOuter a -- binder like ∀, used to introduce variables that are
   -- bound by outer type signatures, to support scoped type
   -- variables
+  | -- | Mirror of 'Unison.Type.ImplicitArrow' in the V2 codebase
+    -- representation. Treated like 'Arrow' by everything but the
+    -- elaborator; needed here so that the conversion between the
+    -- in-memory and on-disk type ASTs round-trips.
+    ImplicitArrow a a
   | Record (RecordTail a) (Map Text a)
   deriving (Foldable, Functor, Eq, Ord, Show, Traversable)
 

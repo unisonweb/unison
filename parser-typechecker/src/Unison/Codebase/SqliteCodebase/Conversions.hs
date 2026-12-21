@@ -369,6 +369,8 @@ type2to1' convertRef =
       V2.Type.Effects as -> V1.Type.Effects as
       V2.Type.Forall a -> V1.Type.Forall a
       V2.Type.IntroOuter a -> V1.Type.IntroOuter a
+      -- Implicit arrows round-trip between V1 and V2 representations.
+      V2.Type.ImplicitArrow i o -> V1.Type.ImplicitArrow i o
       V2.Type.Record fb fields -> V1.Type.Record (convertRecordTail fb) fields
       where
         convertRecordTail :: V2.Type.RecordTail a -> V1.Type.RecordTail a
@@ -401,6 +403,8 @@ type1to2' convertRef =
       V1.Type.Effects as -> V2.Type.Effects as
       V1.Type.Forall a -> V2.Type.Forall a
       V1.Type.IntroOuter a -> V2.Type.IntroOuter a
+      -- Implicit arrows round-trip between V1 and V2 representations.
+      V1.Type.ImplicitArrow i o -> V2.Type.ImplicitArrow i o
       V1.Type.Record fb fields -> V2.Type.Record (convertRecordTail fb) fields
       where
         convertRecordTail :: V1.Type.RecordTail a -> V2.Type.RecordTail a

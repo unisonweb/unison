@@ -28,7 +28,7 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.Load (parseAndTypecheckUnisonFile)
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (renderToFile)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (collectClassTypeReferences, collectGivenReferents, renderToFile)
 import Unison.Codebase.Editor.Input (RelativeToFold (..), RewriteTarget (..), RewritesSpec (..))
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Editor.StructuredArgument qualified as SA
@@ -103,10 +103,13 @@ handleStructuredFindReplaceI spec target = do
                 types = mempty
               }
       (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
+      branch0 <- Cli.getCurrentBranch0
+      let givens = collectGivenReferents branch0
+          classes = collectClassTypeReferences branch0
       rendered <- liftIO (newIORef Nothing)
       _ <-
-        renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
-      branchNames <- Branch.toNames <$> Cli.getCurrentBranch0
+        renderToFile codebase (const True) (\r -> Set.member (Referent.Ref r) givens) (`Set.member` classes) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
+      let branchNames = Branch.toNames branch0
       pp <- Cli.getCurrentProjectPath
       liftIO (readIORef rendered) >>= \case
         Nothing -> Cli.respond (OutputRewrittenFile "" Nothing [])

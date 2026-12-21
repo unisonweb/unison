@@ -34,6 +34,7 @@ import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.TypeCheck (computeTypecheckingEnvironment)
+import Unison.Cli.TypeCheck qualified as Cli.TypeCheck
 import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
 import Unison.Codebase (Codebase)
 import Unison.Codebase qualified as Codebase
@@ -42,7 +43,7 @@ import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.RuntimeUtils (EvalMode (..), modeProfSpec)
 import Unison.Codebase.Editor.HandleInput.RuntimeUtils qualified as RuntimeUtils
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (renderToFile)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (collectClassTypeReferences, collectGivenReferents, renderToFile)
 import Unison.Codebase.Editor.Input (RelativeToFold (AboveFold))
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Editor.SlurpResult (TermSlurp (..), TypeSlurp (..))
@@ -197,7 +198,14 @@ loadUnisonFile sourceName text = do
       aliases =
         getTermAliases existingTerms slurpEntries.terms
 
-  Cli.respond (Output.Typechecked oldPpe newPpe slurpEntries aliases pp.branch.isMerge)
+  let classNames =
+        Set.fromList
+          [ Name.unsafeParseVar v
+          | v <- Set.toList (UF.classBindings' unisonFile),
+            Map.member v (UF.dataDeclarationsId' unisonFile)
+              || Map.member v (UF.effectDeclarationsId' unisonFile)
+          ]
+  Cli.respond (Output.Typechecked oldPpe newPpe slurpEntries aliases classNames pp.branch.isMerge)
 
   when (not . null $ UF.watchComponents unisonFile) do
     Timing.time "evaluating watches" do
@@ -380,6 +388,7 @@ getTermAliases existingTerms slurpTerms =
 -- and the codebase's through that definition. The same goes for what those definitions use, transitively, as long as
 -- it depends on the redefinition.
 pullInDependentsOfRedefinitions ::
+  Branch.Branch0 IO ->
   Codebase IO Symbol Ann ->
   Names ->
   Parser.ParsingEnv Sqlite.Transaction ->
@@ -388,8 +397,8 @@ pullInDependentsOfRedefinitions ::
   UF.UnisonFile Symbol Ann ->
   -- | The text and the file as typechecked, and what was pulled in
   Cli (Text, UF.UnisonFile Symbol Ann, Maybe PulledIn)
-pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text uf =
-  liftIO (pulledInDefinitions codebase names uf) >>= \case
+pullInDependentsOfRedefinitions branch0 codebase names parsingEnv sourceName text uf =
+  liftIO (pulledInDefinitions branch0 codebase names uf) >>= \case
     Nothing -> pure (text, uf, Nothing)
     Just (pulledNames, redefinedNames, source) -> do
       let (text', firstLine, lastLine) = insertAboveFold text (pulledInHeader redefinedNames <> source)
@@ -497,8 +506,8 @@ typeErrorLine note =
 
 -- | The definitions of the codebase to make part of a parsed file (see 'pullInDependentsOfRedefinitions'): their names,
 -- and their source, rendered with the given names. The LSP uses this too, on the file as it is being edited.
-pulledInDefinitions :: Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
-pulledInDefinitions codebase names uf = do
+pulledInDefinitions :: Branch.Branch0 IO -> Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
+pulledInDefinitions branch0 codebase names uf = do
   let fileTermNames = Set.map Name.unsafeParseVar (UFN.toTermAndWatchNames uf)
       fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf))
       redefined =
@@ -548,8 +557,10 @@ pulledInDefinitions codebase names uf = do
       if null pulledNames
         then pure Nothing
         else do
+          let givens = collectGivenReferents branch0
+              classes = collectClassTypeReferences branch0
           rendered <- newIORef Nothing
-          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
+          _ <- renderToFile codebase (const True) (\r -> Set.member (Referent.Ref r) givens) (`Set.member` classes) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
           let redefinedNames =
                 Set.toList (Set.filter (not . Set.null . Names.refTermsNamed names) fileTermNames)
                   <> Set.toList (Set.filter (not . Set.null . Names.typesNamed names) fileTypeNames)
@@ -582,12 +593,18 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
   unisonFile0 <-
     Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text) parsingEnv)
       & onLeftM \err -> Cli.returnEarly (Output.ParseErrors sourceName text [err])
-  (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text unisonFile0
+  branch0 <- Cli.getCurrentBranch0
+  (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions branch0 codebase names parsingEnv sourceName text unisonFile0
   -- set that the file at least parsed (but didn't typecheck)
   State.modify' (& #latestTypecheckedFile .~ Just (Left unisonFile))
+  -- Harvest namespace-level givens before entering the
+  -- typechecking transaction. The branch read happens in 'Cli'; the
+  -- pool itself is built inside the transaction with the codebase's
+  -- type lookup.
   typecheckingEnv <-
     Cli.runTransaction do
-      computeTypecheckingEnvironment (FileParsers.ShouldUseTndr'Yes parsingEnv) codebase [] unisonFile
+      ambientGivens <- Cli.TypeCheck.ambientGivensFromBranch codebase branch0
+      computeTypecheckingEnvironment (FileParsers.ShouldUseTndr'Yes parsingEnv) codebase [] ambientGivens unisonFile
   let Result.Result notes maybeTypecheckedUnisonFile = FileParsers.synthesizeFile typecheckingEnv unisonFile
       tws = reverse [wrn | Result.TypeWarning wrn <- toList notes]
       suffixifiedPPE = PPED.suffixifiedPPE pped
@@ -625,6 +642,10 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
 
   maybeTypecheckedUnisonFile & onNothing do
     let tes = [err | Result.TypeError err <- toList notes]
+        ues =
+          [ (loc, goal, err)
+          | Result.UnresolvedImplicit loc goal err <- toList notes
+          ]
         cbs =
           [ bug
           | Result.CompilerBug (Result.TypecheckerBug bug) <-
@@ -639,6 +660,9 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
         let inPulledIn = Set.toList (Set.fromList (mapMaybe (typeErrorLine >=> pulledInDefinitionAt pulled) tes))
         when (not (null inPulledIn)) do
           Cli.respond (Output.TypeErrorsInPulledIn pulled.firstLine pulled.lastLine inPulledIn)
+    when (not (null ues)) do
+      currentPath <- Cli.getCurrentPath
+      Cli.respond (Output.UnresolvedImplicits currentPath text suffixifiedPPE ues)
     when (not (null cbs)) do
       Cli.respond (Output.CompilerBugs text suffixifiedPPE cbs)
     Cli.returnEarlyWithoutOutput
