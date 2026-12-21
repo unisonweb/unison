@@ -65,6 +65,7 @@ import Unison.Term
 import Unison.Type (Type, pattern ForallsNamed')
 import Unison.Type qualified as Type
 import Unison.Util.Bytes qualified as Bytes
+import Unison.Util.List qualified as List
 import Unison.Util.Monoid (foldMapM, intercalateMap, intercalateMapM)
 import Unison.Util.Pretty (ColorText, Pretty, Width)
 import Unison.Util.Pretty qualified as PP
@@ -360,6 +361,13 @@ pretty0
             let open = listLink "[" `PP.orElse` listLink "[ "
             let close = listLink "]" `PP.orElse` ("\n" <> listLink "]")
             pure $ PP.group (open <> PP.sep comma pelems <> close)
+          Record' fields -> do
+            renderedFields <- for (Map.toList fields) \(fieldName, v) ->
+              do
+                pretty0 (ac Annotation Normal im doc) v
+                <&> (\v -> fmt (S.RecordFieldName fieldName) (PP.text fieldName) <> fmt S.RecordFieldValueColon ": " <> v)
+                <&> PP.indentNAfterNewline 2
+            pure $ PP.group $ PP.surroundCommas "{" "}" renderedFields
           If' cond t f ->
             do
               pcond <- pretty0 (ac Control Block im doc) cond
@@ -388,6 +396,54 @@ pretty0
           LetBlock bs e ->
             let (im', uses) = calcImports im term
              in printLet a {imports = im'} bc bs e uses
+          -- `r@foo.set v` is a record update; it binds like a projection.
+          RecordSet' field r v -> do
+            pr <- goNormal Top r
+            pv <- goNormal Top v
+            pure $
+              pr
+                <> fmt S.DelimiterChar "@"
+                <> fmt (S.RecordFieldName field) (PP.text field)
+                <> fmt S.TypeOperator ".set"
+                <> " "
+                <> pv
+          -- `r@a@{f: e, ...}` is a record-set block.
+          RecordSetBlock' path fields target -> do
+            -- `Top` so anything that parenthesizes at all gets parens: a block
+            -- binds to a leaf, so its target does too.
+            ptarget <- goNormal Top target
+            -- Each value is abstracted over the variables the block introduces; print
+            -- the body, whose field names are the block's own.
+            renderedFields <- for fields \(fieldName, e) -> do
+              let value = snd (ABT.unabsA e)
+              pe <- pretty0 (ac Annotation Normal im doc) value
+              pure $
+                fmt (S.RecordFieldName fieldName) (PP.text fieldName)
+                  <> fmt S.RecordFieldValueColon ": "
+                  <> pe
+            let ppath =
+                  foldMap
+                    (\fieldName -> fmt S.DelimiterChar "@" <> fmt (S.RecordFieldName fieldName) (PP.text fieldName))
+                    path
+            pure $
+              ptarget
+                <> ppath
+                <> fmt S.DelimiterChar "@"
+                <> PP.group (PP.surroundCommas "{" "}" (fmap (PP.indentNAfterNewline 2) renderedFields))
+          -- `@foo` reads a field of the record being updated: a projection on the
+          -- variable a record-set block binds to it.
+          (asRecordTargetProjection -> Just field) ->
+            pure $ fmt S.DelimiterChar "@" <> fmt (S.RecordFieldName field) (PP.text field)
+          -- A single-field record match is what `base@field` desugars to, so
+          -- print it back that way rather than as the underlying match.
+          (asRecordProjection -> Just (base, field)) -> do
+            -- `Top` so anything that parenthesizes at all gets parens; a
+            -- projection binds tighter than application and than `!`/`'`.
+            pbase <- goNormal Top base
+            pure $
+              pbase
+                <> fmt S.DelimiterChar "@"
+                <> fmt (S.RecordFieldName field) (PP.text field)
           -- Some matches are rendered as a destructuring bind, like
           --   match foo with (a,b) -> blah
           -- becomes
@@ -435,7 +491,7 @@ pretty0
           -- 'specialCases' (see the 'isGiveMarkerType' branch); an
           -- ordinary application falls through to here.
           Apps' f args -> paren (p >= Application) <$> (PP.hang <$> goNormal (InfixOp Highest) f <*> PP.spacedTraverse (goNormal Application) args)
-          t -> pure $ l "error: " <> l (show t)
+          t -> pure $ l "TermPrinter:pretty0: Unhandled term: " <> l (show t)
     where
       goNormal prec tm = pretty0 (ac prec Normal im doc) tm
       specialCases term go = do
@@ -562,6 +618,13 @@ pretty0
                           pretty0 (AmbientContext Application Normal Infix im doc False) f
                         ]
             case (term, binaryOpsPred) of
+              -- A saturated record section prints as the infix form:
+              -- `(@foo) x` as `x@foo`, `(@foo.set) x y` as `x@foo.set y`;
+              -- a bare or partially applied section stays prefix.
+              (Apps' (asRecordSection -> Just (RecordGetter _ r body)) [arg], _) ->
+                pretty0 a (ABT.subst r arg body)
+              (Apps' (asRecordSection -> Just (RecordSetter _ r v body)) [arg1, arg2], _) ->
+                pretty0 a (ABT.substs [(r, arg1), (v, arg2)] body)
               (DD.Doc, _)
                 | doc == MaybeDoc ->
                     if isDocLiteral term
@@ -667,6 +730,19 @@ pretty0
                     args' <- PP.spacedTraverse (pretty0 (ac Application Normal im doc)) args
                     pure $ f' `PP.hang` args'
                 _other -> case (term, \v -> nonUnitArgPred v && not (isDelay term)) of
+                  -- A standalone section lambda prints as the section; a
+                  -- saturated application was handled by the `Apps'` cases above.
+                  (asRecordSection -> Just section, _) ->
+                    let field = sectionField section
+                        dotSet = case section of
+                          RecordGetter {} -> mempty
+                          RecordSetter {} -> fmt S.TypeOperator ".set"
+                     in pure $
+                          fmt S.Parenthesis "("
+                            <> fmt S.DelimiterChar "@"
+                            <> fmt (S.RecordFieldName field) (PP.text field)
+                            <> dotSet
+                            <> fmt S.Parenthesis ")"
                   (LamsNamedMatch' [] branches, _) -> do
                     pbs <- printCase im doc branches
                     pure . paren (p >= InfixOp Lowest) $
@@ -684,6 +760,7 @@ pretty0
 
       isDelay (Delay' _) = True
       isDelay _ = False
+
       varList = intercalateMap PP.softbreak prettyBinder
 
       nonForcePred :: Term3 v PrintAnnotation -> Bool
@@ -793,6 +870,30 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
               `PP.hang` pats_printed,
           tail_vs
         )
+  Pattern.RecordLiteral _loc fields -> do
+    let (renderedFields, vs') =
+          fields
+            & Map.toList
+            & flip
+              foldl'
+              ([], vs)
+              ( \(acc, currentVS) (fieldName, p) ->
+                  let (renderedPat, tailVS) = do
+                        prettyPattern n c Bottom currentVS p
+                      renderedField =
+                        fmt (S.RecordFieldName fieldName) (PP.text fieldName)
+                          <> fmt S.RecordFieldValueColon ": "
+                          <> renderedPat
+                   in (acc <> [renderedField], tailVS)
+              )
+     in ( PP.group
+            ( PP.surroundCommas
+                (fmt S.DelimiterChar "{")
+                (fmt S.DelimiterChar "}")
+                (map (PP.indentNAfterNewline 2) renderedFields)
+            ),
+          vs'
+        )
   Pattern.As _ pat ->
     case vs of
       (v : tail_vs) ->
@@ -860,14 +961,14 @@ groupCases ::
   (Ord v) =>
   [MatchCase' () (Term3 v ann)] ->
   [([Pattern ()], [v], [(Maybe (Term3 v ann), ([v], Term3 v ann))])]
-groupCases = \cases
-  [] -> []
-  ms@((p1, _, AbsN' vs1 _) : _) -> go (p1, vs1) [] ms
-  where
-    go (p0, vs0) acc [] = [(p0, vs0, reverse acc)]
-    go (p0, vs0) acc ms@((p1, g1, AbsN' vs body) : tl)
-      | p0 == p1 && vs == vs0 = go (p0, vs0) ((g1, (vs, body)) : acc) tl
-      | otherwise = (p0, vs0, reverse acc) : groupCases ms
+groupCases ms =
+  ms
+    & List.groupMap
+      ( \case
+          (p, g, AbsN' vs body) -> ((p, vs), (g, body))
+      )
+    & foldMap \((p, vs), guardRows) ->
+      [(p, vs, second (vs,) <$> toList guardRows)]
 
 printCase ::
   forall m v.
@@ -1121,6 +1222,16 @@ prettyBinding0' a@AmbientContext {imports = im, docContext = doc} v term =
             PrettyBinding
               { typeSignature = Just (PP.group (renderName v <> PP.hang (fmt S.TypeAscriptionColon " :") tp')),
                 term = PP.group (renderPrettyBinding tm')
+              }
+        -- A binding of the section syntax prints as `name = (@foo)`.
+        (asRecordSection -> Just _) -> do
+          prettyBody <- pretty0 (ac (precedence a) Block im doc) binding
+          pure $
+            PrettyBinding
+              { typeSignature = Nothing,
+                term =
+                  PP.group $
+                    PP.group (renderName v <> fmt S.BindingEquals " =") `PP.hang` prettyBody
               }
         LamsNamedMatch' vs branches -> do
           branches' <- printCase im doc branches
@@ -1501,6 +1612,8 @@ countPatternUsages n usedTm = Pattern.foldMap' f
         if noImportRefs (r ^. ConstructorReference.reference_)
           then mempty
           else countHQ usedTm $ PrettyPrintEnv.patternName n r
+      Pattern.RecordLiteral _loc fields ->
+        foldMap (countPatternUsages n usedTm) fields
 
 countHQ :: (HasCallStack) => Set Name -> HQ.HashQualified Name -> PrintAnnotation
 countHQ used (HQ.NameOnly n)
@@ -1772,6 +1885,55 @@ isLet _ = False
 -- Has shadowing, is rendered as a regular `match`.
 --   match blah with 42 -> body
 -- Pattern has (is) a literal, rendered as a regular match (rather than `42 = blah; body`)
+
+-- | Recognize the term that `base@field` desugars to: a match with one
+-- irrefutable single-field record pattern whose body is just the bound
+-- variable. Printing it back as a projection keeps `view` showing the syntax
+-- that was written.
+-- | Recognises `@foo`: a read of the `foo` field of the record being updated, which
+-- is a projection on the variable a record-set block binds to that record.
+asRecordTargetProjection :: (Var v) => Term3 v PrintAnnotation -> Maybe Text
+asRecordTargetProjection = \case
+  Match' (Var' target) [MatchCase (Pattern.RecordLiteral _ fields) Nothing (AbsN' [v] (Var' v'))]
+    | Var.name target == recordSetTargetName,
+      v == v',
+      [(field, Pattern.Var _)] <- Map.toList fields ->
+        Just field
+  _ -> Nothing
+
+asRecordProjection ::
+  (Var v) => Term3 v a -> Maybe (Term3 v a, Text)
+asRecordProjection = \case
+  Match' scrutinee [MatchCase (Pattern.RecordLiteral _ fields) Nothing (AbsN' [v] (Var' v'))]
+    | v == v',
+      [(field, Pattern.Var _)] <- Map.toList fields ->
+        Just (scrutinee, field)
+  _ -> Nothing
+
+-- | Recognize the record sections @(\@foo)@ and @(\@foo.set)@, which the parser
+-- desugars to @r -> r\@foo@ and @r v -> r \@foo.set v@ — a body mentioning
+-- nothing but its own binders, so matching them cannot capture. Each
+-- constructor carries the field name, those binders, and the term they act on
+-- (the projection, or the set): what a saturated application reduces to.
+data RecordSection v a
+  = -- | @(\@foo)@ reads the field.
+    RecordGetter Text v (Term3 v a)
+  | -- | @(\@foo.set)@ writes it.
+    RecordSetter Text v v (Term3 v a)
+
+sectionField :: RecordSection v a -> Text
+sectionField = \case
+  RecordGetter field _ _ -> field
+  RecordSetter field _ _ _ -> field
+
+asRecordSection :: (Var v) => Term3 v a -> Maybe (RecordSection v a)
+asRecordSection = \case
+  LamNamed' r body@(asRecordProjection -> Just (Var' r', field))
+    | r == r' -> Just (RecordGetter field r body)
+  LamNamed' r (LamNamed' v inner@(RecordSet' field (Var' r') (Var' v')))
+    | r == r', v == v' -> Just (RecordSetter field r v inner)
+  _ -> Nothing
+
 isDestructuringBind :: (Ord v) => ABT.Term f v a -> [MatchCase loc (ABT.Term f v a)] -> Bool
 isDestructuringBind scrutinee [MatchCase pat _ (ABT.AbsN' vs _)] =
   all (`Set.notMember` ABT.freeVars scrutinee) vs && not (hasLiteral pat)
@@ -1785,6 +1947,8 @@ isDestructuringBind scrutinee [MatchCase pat _ (ABT.AbsN' vs _)] =
       Pattern.Char _ _ -> True
       Pattern.Bytes _ _ -> True
       Pattern.Constructor _ _ ps -> any hasLiteral ps
+      Pattern.RecordLiteral _loc fields ->
+        any hasLiteral fields
       Pattern.As _ p -> hasLiteral p
       Pattern.EffectPure _ p -> hasLiteral p
       Pattern.EffectBind _ _ ps pk -> any hasLiteral (pk : ps)

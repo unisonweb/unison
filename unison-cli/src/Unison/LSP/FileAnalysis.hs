@@ -45,6 +45,7 @@ import Unison.Cli.TypeCheck qualified as Cli.TypeCheck
 import Unison.Cli.UniqueTypeGuidLookup qualified as Cli
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
+import Unison.Codebase.Editor.HandleInput.Load (insertAboveFold, pulledInDefinitions, pulledInHeader, pulledInStarts)
 import Unison.DataDeclaration qualified as DD
 import Unison.Debug qualified as Debug
 import Unison.FileParsers (ShouldUseTndr (..))
@@ -129,10 +130,22 @@ checkFileContents fileUri sourceName fileVersion contents = do
   -- read happens in IO above the transaction; the pool itself is built
   -- inside the transaction so we can use the codebase's type lookup.
   branch0 <- liftIO (Branch.head . fromMaybe Branch.empty <$> Codebase.getBranchAtProjectPath cb pp)
-  (localBindingInfo, implicitArgInfo, notes, parsedFile, typecheckedFile) <- do
+  (localBindingInfo, implicitArgInfo, notes, parsedFile, typecheckedFile, pulledIn) <- do
     liftIO do
-      Codebase.runTransaction cb do
-        parseResult <- Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText) parsingEnv
+      parseResult <- Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText) parsingEnv)
+      -- As at `load`: a definition of the codebase that the file uses, and that uses what the file redefines, is
+      -- typechecked as part of the file, so that the editor reports what UCM would.
+      (parseResult, pulledIn) <- case Result.fromParsing parseResult of
+        Result.Result _ (Just parsedFile0) ->
+          pulledInDefinitions branch0 cb parseNames parsedFile0 >>= \case
+            Nothing -> pure (parseResult, Nothing)
+            Just (names, redefined, source) -> do
+              let (srcText', firstLine, lastLine) = insertAboveFold srcText (pulledInHeader redefined <> source)
+              Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText') parsingEnv) <&> \case
+                Left _ -> (parseResult, Nothing)
+                withPulled -> (withPulled, Just (names, firstLine, lastLine))
+        _ -> pure (parseResult, Nothing)
+      fmap (\(a, b, c, d, e) -> (a, b, c, d, e, pulledIn)) $ Codebase.runTransaction cb do
         case Result.fromParsing parseResult of
           Result.Result parsingNotes Nothing -> pure (mempty, mempty, parsingNotes, Nothing, Nothing)
           Result.Result _ (Just parsedFile) -> do
@@ -198,7 +211,25 @@ checkFileContents fileUri sourceName fileVersion contents = do
             pure (localBindingInfo, implicitArgInfo, typecheckingNotes, Just parsedFile, maybeTypecheckedFile)
 
   filePPED <- ppedForFileHelper parsedFile typecheckedFile
-  (errDiagnostics, codeActions) <- analyseFile fileUri srcText filePPED notes
+  (errDiagnostics0, codeActions) <- analyseFile fileUri srcText filePPED notes
+  -- A diagnostic in a pulled-in definition points at lines the document doesn't have. Put it on the line above the
+  -- pulled-in region (the last line of the user's own text there), and say which definition it is in.
+  let pulledStarts = case (pulledIn, parsedFile) of
+        (Just (names, _, _), Just file) -> pulledInStarts names file
+        _ -> []
+      relocate d = case pulledIn of
+        Just (_, firstLine, lastLine)
+          | line >= firstLine,
+            line <= lastLine,
+            Just name <- snd <$> lastMay (takeWhile ((<= line) . fst) pulledStarts) ->
+              let anchor = Position (fromIntegral (max 0 (firstLine - 3))) 0
+               in d
+                    & range .~ Range anchor anchor
+                    & LSPTypes.message %~ (("In " <> Name.toText name <> ", pulled in from the codebase because it uses what this file redefines: ") <>)
+        _ -> d
+        where
+          line = fromIntegral (d ^. range . LSPTypes.start . LSPTypes.line) + 1
+      errDiagnostics = relocate <$> errDiagnostics0
   let codeActionRanges =
         codeActions
           & foldMap (\(RangedCodeAction {_codeActionRanges, _codeAction}) -> (,_codeAction) <$> _codeActionRanges)
@@ -372,6 +403,37 @@ analyseNotes codebase fileUri ppe src notes = do
               TypeError.RedundantPattern loc -> singleRange loc
               TypeError.UncoveredPatterns loc _pats -> singleRange loc
               TypeError.KindInferenceFailure ke -> singleRange (KindInference.lspLoc ke)
+              TypeError.RunWatchTypeMismatch _ watchSite _ -> singleRange watchSite
+              TypeError.MissingRecordField {fieldType, recordWithoutField, recordWithField} ->
+                do
+                  r1 <- aToR (ABT.annotation recordWithoutField)
+                  r2 <- aToR (ABT.annotation fieldType)
+                  r3 <- aToR (ABT.annotation recordWithField)
+                  pure
+                    ( r1,
+                      [ ("expected field type", r2),
+                        ("expected record type", r3)
+                      ]
+                    )
+              TypeError.UnexpectedRecordField {recordWithoutField, recordWithField} ->
+                do
+                  r1 <- aToR (ABT.annotation recordWithField)
+                  r2 <- aToR (ABT.annotation recordWithoutField)
+                  pure
+                    ( r1,
+                      [ ("expected record type", r2)
+                      ]
+                    )
+              TypeError.PatternMatchedMissingField {recordPatternLoc, scrutineeRecordType} ->
+                do
+                  r1 <- aToR recordPatternLoc
+                  r2 <- aToR (ABT.annotation scrutineeRecordType)
+                  pure (r1, [("record type", r2)])
+              TypeError.RecordPatternMatchOnNonRecordType {recordPatternLoc, scrutineeNonRecordType} ->
+                do
+                  r1 <- aToR recordPatternLoc
+                  r2 <- aToR (ABT.annotation scrutineeNonRecordType)
+                  pure (r1, [("not a record type", r2)])
               -- These type errors don't have custom type error conversions, but some
               -- still have valid diagnostics.
               TypeError.Other e@(Context.ErrorNote {cause}) -> case cause of
@@ -393,6 +455,30 @@ analyseNotes codebase fileUri ppe src notes = do
                 Context.RedundantPattern loc -> singleRange loc
                 Context.InaccessiblePattern loc -> singleRange loc
                 Context.KindInferenceFailure {} -> shouldHaveBeenHandled e
+                Context.RunWatchTypeMismatch loc _typ -> singleRange loc
+                Context.MissingRecordField _fieldName fieldType recordWithoutField recordWithField -> do
+                  r1 <- aToR (ABT.annotation recordWithoutField)
+                  r2 <- aToR (ABT.annotation fieldType)
+                  r3 <- aToR (ABT.annotation recordWithField)
+                  pure
+                    ( r1,
+                      [ ("expected field type", r2),
+                        ("expected record type", r3)
+                      ]
+                    )
+                Context.UnexpectedRecordField _fieldName fieldType actualRecordType expectedRecordType -> do
+                  r1 <- aToR (ABT.annotation actualRecordType)
+                  r2 <- aToR (ABT.annotation fieldType)
+                  r3 <- aToR (ABT.annotation expectedRecordType)
+                  pure
+                    ( r1,
+                      [ ("expected field type", r2),
+                        ("expected record type", r3)
+                      ]
+                    )
+                Context.PatternMatchedMissingField {} -> shouldHaveBeenHandled e
+                Context.RecordPatternMatchOnNonRecordType {} -> shouldHaveBeenHandled e
+
             shouldHaveBeenHandled e = do
               Debug.debugM Debug.LSP "This diagnostic should have been handled by a previous case but was not" e
               empty
@@ -659,14 +745,19 @@ ppedForFileHelper uf tf = do
   hashLen <- asks codebase >>= \codebase -> liftIO (Codebase.runTransaction codebase Codebase.hashLength)
   pure $ case (uf, tf) of
     (Nothing, Nothing) -> codebasePPED
-    (_, Just tf) ->
-      let fileNames = UF.typecheckedToNames tf
-          filePPED = PPED.makePPED (PPE.hqNamer hashLen fileNames) (PPE.suffixifyByHash fileNames)
-       in filePPED `PPED.addFallback` codebasePPED
-    (Just uf, _) ->
-      let fileNames = UF.toNames uf
-          filePPED = PPED.makePPED (PPE.hqNamer hashLen fileNames) (PPE.suffixifyByHash fileNames)
-       in filePPED `PPED.addFallback` codebasePPED
+    (_, Just tf) -> withFileNames hashLen codebasePPED (UF.typecheckedToNames tf)
+    (Just uf, _) -> withFileNames hashLen codebasePPED (UF.toNames uf)
+  where
+    withFileNames :: Int -> PPED.PrettyPrintEnvDecl -> Names -> PPED.PrettyPrintEnvDecl
+    withFileNames hashLen codebasePPED fileNames =
+      let filePPED = PPED.makePPED (PPE.hqNamer hashLen fileNames) (PPE.suffixifyByHash fileNames)
+          -- A definition can still mention something the file shadowed. The hash tells it apart from the file's
+          -- definition of that name.
+          hashQualifyShadowed = PPE.hashQualifyShadowed hashLen fileNames
+       in filePPED
+            `PPED.addFallback` PPED.PrettyPrintEnvDecl
+              (hashQualifyShadowed codebasePPED.unsuffixifiedPPE)
+              (hashQualifyShadowed codebasePPED.suffixifiedPPE)
 
 mkTypeSignatureHints :: UF.UnisonFile Symbol Ann -> UF.TypecheckedUnisonFile Symbol Ann -> Map Symbol TypeSignatureHint
 mkTypeSignatureHints parsedFile typecheckedFile = do
@@ -781,3 +872,7 @@ expressionLeafNodes abt =
       Term.Match _a cases -> cases & foldMap \(Term.MatchCase {matchBody}) -> expressionLeafNodes matchBody
       Term.TermLink {} -> [abt]
       Term.TypeLink {} -> [abt]
+      Term.Record fields -> fields & foldMap expressionLeafNodes
+      Term.RecordSet _field r v -> expressionLeafNodes r <> expressionLeafNodes v
+      Term.RecordSetBlock _path fields target ->
+        expressionLeafNodes target <> (fields & foldMap (expressionLeafNodes . snd))

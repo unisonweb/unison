@@ -64,6 +64,8 @@ data ForeignFunc
   | IO_renameFile_impl_v3
   | IO_getFileTimestamp_impl_v3
   | IO_getFileSize_impl_v3
+  | IO_getFilePermissions_impl_v1
+  | IO_setFilePermissions_impl_v1
   | IO_serverSocket_impl_v3
   | Socket_toText
   | Handle_toText
@@ -318,7 +320,6 @@ data ForeignFunc
   | Json_toText
   | Json_unconsText
   | Json_tryUnconsText
-  | Avro_decodeBinary
   | Integer_fromText
   | Integer_unsafeFromText
   | Integer_toText
@@ -472,6 +473,173 @@ data ForeignFunc
   | FFI_ForeignPtr_Float32_allocate
   | FFI_ForeignPtr_Float_allocate
   | FFI_ForeignPtr_Ptr_allocate
+  | IO_signal_available
+  | IO_signal_subscribe
+  | IO_signal_Subscription_await
+  | IO_signal_Subscription_close
+  | -- Append new entries: the Enum values are used in serialized code.
+    FFI_Spec_variadic
+  | FFI_funcType
+  | FFI_freeCallback
+  | MutablePrimitiveArray_Floats_Scope_new
+  | MutablePrimitiveArray_Ints_Scope_new
+  | MutablePrimitiveArray_Nats_Scope_new
+  | MutablePrimitiveArray_Bits_Scope_new
+  | MutablePrimitiveArray_size
+  | MutablePrimitiveArray_read
+  | MutablePrimitiveArray_write
+  | MutablePrimitiveArray_copyTo
+  | MutablePrimitiveArray_fill
+  | MutablePrimitiveArray_freeze
+  | MutablePrimitiveArray_Scope_thaw
+  | MutablePrimitiveArray_unsafeFreeze
+  | MutablePrimitiveArray_Scope_unsafeThaw
+  | MutablePrimitiveArray_Bits_count
+  | Float_mulAdd
+  | PrimitiveArray_Floats_fromList
+  | PrimitiveArray_Ints_fromList
+  | PrimitiveArray_Nats_fromList
+  | PrimitiveArray_Bits_fromList
+  | PrimitiveArray_toList
+  | PrimitiveArray_size
+  | PrimitiveArray_Floats_toRepresentation
+  | PrimitiveArray_Floats_fromRepresentation
+  | PrimitiveArray_Ints_toRepresentation
+  | PrimitiveArray_Ints_fromRepresentation
+  | PrimitiveArray_Nats_fromBytes64be
+  | PrimitiveArray_Nats_fromBytes64le
+  | Bytes_fromNats64be
+  | Bytes_fromNats64le
+  | PrimitiveArray_read
+  | MutablePrimitiveArray_compress
+  | MutablePrimitiveArray_gather
+  | MutablePrimitiveArray_gatherOr
+  | MutablePrimitiveArray_Bits_indices
+  | MutablePrimitiveArray_Nats_range
+  | MutablePrimitiveArray_Floats_sort
+  | MutablePrimitiveArray_Floats_matrixMultiply
+  | MutablePrimitiveArray_Floats_sort_descending
+  | MutablePrimitiveArray_Floats_sort_indices
+  | MutablePrimitiveArray_Floats_sort_descending_indices
+  | MutablePrimitiveArray_Floats_min_index
+  | MutablePrimitiveArray_Floats_max_index
+  | MutablePrimitiveArray_Floats_search_indices
+  | MutablePrimitiveArray_Floats_smallest_indices
+  | MutablePrimitiveArray_Floats_largest_indices
+  | MutablePrimitiveArray_Ints_sort
+  | MutablePrimitiveArray_Ints_sort_descending
+  | MutablePrimitiveArray_Ints_sort_indices
+  | MutablePrimitiveArray_Ints_sort_descending_indices
+  | MutablePrimitiveArray_Ints_min_index
+  | MutablePrimitiveArray_Ints_max_index
+  | MutablePrimitiveArray_Ints_search_indices
+  | MutablePrimitiveArray_Ints_smallest_indices
+  | MutablePrimitiveArray_Ints_largest_indices
+  | MutablePrimitiveArray_Nats_sort
+  | MutablePrimitiveArray_Nats_sort_descending
+  | MutablePrimitiveArray_Nats_sort_indices
+  | MutablePrimitiveArray_Nats_sort_descending_indices
+  | MutablePrimitiveArray_Nats_min_index
+  | MutablePrimitiveArray_Nats_max_index
+  | MutablePrimitiveArray_Nats_search_indices
+  | MutablePrimitiveArray_Nats_smallest_indices
+  | MutablePrimitiveArray_Nats_largest_indices
+  | MutablePrimitiveArray_Bits_sort
+  | MutablePrimitiveArray_Bits_sort_descending
+  | MutablePrimitiveArray_Bits_sort_indices
+  | MutablePrimitiveArray_Bits_sort_descending_indices
+  | MutablePrimitiveArray_Bits_min_index
+  | MutablePrimitiveArray_Bits_max_index
+  | MutablePrimitiveArray_Bits_search_indices
+  | MutablePrimitiveArray_Bits_smallest_indices
+  | MutablePrimitiveArray_Bits_largest_indices
+  | Loop_scalar
+  | Loop_expand
+  | Loop_index
+  | Loop_read
+  | Loop_map
+  | Loop_zipWith
+  | Loop_alignWith
+  | Loop_somes
+  | Loop_filter
+  | Loop_takeThrough
+  | Loop_nats
+  | Loop_scan
+  | Loop_scanLeft
+  | Loop_broadcast
+  | Loop_spread
+  | Loop_reduce
+  | Loop_foldLeft
+  | Loop_collectBoxed
+  | Loop_Sink_into
+  | Loop_Sink_scatterWith
+  | Loop_Sink_collect
+  | Loop_Sink_valueOptional
+  | Loop_Sink_pure
+  | Loop_Sink_map
+  | Loop_Sink_map2
+  | Loop_internal_fast
+  | Loop_internal_start
+  | Loop_internal_step
+  | Loop_internal_function
+  | Loop_internal_argument
+  | MutablePrimitiveArray_Nats_Scope_new8
+  | MutablePrimitiveArray_Nats_Scope_new16
+  | MutablePrimitiveArray_Nats_Scope_new32
+  | MutablePrimitiveArray_Ints_Scope_new8
+  | MutablePrimitiveArray_Ints_Scope_new16
+  | MutablePrimitiveArray_Ints_Scope_new32
+  | MutablePrimitiveArray_Floats_Scope_new16
+  | MutablePrimitiveArray_Floats_Scope_new32
+  | MutablePrimitiveArray_elementBits
+  | PrimitiveArray_elementBits
+  | PrimitiveArray_withElementBits
+  | PrimitiveArray_Nats_fromByteArray
+  | PrimitiveArray_Ints_fromByteArray
+  | PrimitiveArray_Floats_fromByteArray
+  | PrimitiveArray_toByteArray
+  | Loop_searchSorted
+  | Float_round32
+  | Float_round16
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray8
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray16
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray32
+  | MutablePrimitiveArray_Nats_fromPinnedByteArray
+  | MutablePrimitiveArray_Ints_fromRepresentation
+  | MutablePrimitiveArray_Floats_fromRepresentation
+  | MutablePrimitiveArray_contents
+  | IO_mmap_read
+  | IO_mmap_write
+  | IO_mmap_create
+  | PinnedByteArray_flush
+  | PinnedByteArray_size
+  | PinnedByteArray_fromForeignPtr
+  | MutablePrimitiveArray_Floats_IO_new
+  | MutablePrimitiveArray_Ints_IO_new
+  | MutablePrimitiveArray_Nats_IO_new
+  | MutablePrimitiveArray_Bits_IO_new
+  | MutablePrimitiveArray_Nats_IO_new8
+  | MutablePrimitiveArray_Nats_IO_new16
+  | MutablePrimitiveArray_Nats_IO_new32
+  | MutablePrimitiveArray_Ints_IO_new8
+  | MutablePrimitiveArray_Ints_IO_new16
+  | MutablePrimitiveArray_Ints_IO_new32
+  | MutablePrimitiveArray_Floats_IO_new16
+  | MutablePrimitiveArray_Floats_IO_new32
+  | MutablePrimitiveArray_IO_thaw
+  | MutablePrimitiveArray_IO_unsafeThaw
+  | Loop_zipExactWith
+  | Loop_flatten
+  | Loop_parents
+  | Loop_capture
+  | Loop_internal_placeholder
+  | Loop_internal_flatMap
+  | Loop_readBoxed
+  | Loop_fold
+  | Loop_append
+  | Loop_transduce
+  | Loop_unflatten
+  | Loop_Sink_partition
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 foreignFuncBuiltinName :: ForeignFunc -> Text
@@ -531,6 +699,8 @@ foreignFuncBuiltinName = \case
   IO_removeFile_impl_v3 -> "IO.removeFile.impl.v3"
   IO_renameFile_impl_v3 -> "IO.renameFile.impl.v3"
   IO_getFileTimestamp_impl_v3 -> "IO.getFileTimestamp.impl.v3"
+  IO_getFilePermissions_impl_v1 -> "IO.getFilePermissions.impl.v1"
+  IO_setFilePermissions_impl_v1 -> "IO.setFilePermissions.impl.v1"
   IO_getFileSize_impl_v3 -> "IO.getFileSize.impl.v3"
   IO_serverSocket_impl_v3 -> "IO.serverSocket.impl.v3"
   Socket_toText -> "Socket.toText"
@@ -786,7 +956,6 @@ foreignFuncBuiltinName = \case
   Json_toText -> "Json.toText"
   Json_unconsText -> "Json.unconsText"
   Json_tryUnconsText -> "Json.tryUnconsText"
-  Avro_decodeBinary -> "avro.Value.tryDecodeBytes"
   Integer_toText -> "Integer.toText"
   Integer_fromText -> "Integer.fromText"
   Integer_unsafeFromText -> "Integer.unsafeFromText"
@@ -859,6 +1028,111 @@ foreignFuncBuiltinName = \case
   FFI_base -> "FFI.base"
   FFI_baseIO -> "FFI.baseIO"
   FFI_arr -> "FFI.arr"
+  FFI_Spec_variadic -> "FFI.Spec.variadic"
+  FFI_funcType -> "FFI.functionPtr"
+  FFI_freeCallback -> "FFI.freeCallback"
+  MutablePrimitiveArray_Floats_Scope_new -> "MutablePrimitiveArray.Floats.Scope.new"
+  MutablePrimitiveArray_Ints_Scope_new -> "MutablePrimitiveArray.Ints.Scope.new"
+  MutablePrimitiveArray_Nats_Scope_new -> "MutablePrimitiveArray.Nats.Scope.new"
+  MutablePrimitiveArray_Bits_Scope_new -> "MutablePrimitiveArray.Bits.Scope.new"
+  MutablePrimitiveArray_size -> "MutablePrimitiveArray.size"
+  MutablePrimitiveArray_read -> "MutablePrimitiveArray.read"
+  MutablePrimitiveArray_write -> "MutablePrimitiveArray.write"
+  MutablePrimitiveArray_copyTo -> "MutablePrimitiveArray.copyTo"
+  MutablePrimitiveArray_fill -> "MutablePrimitiveArray.fill"
+  MutablePrimitiveArray_freeze -> "MutablePrimitiveArray.freeze"
+  MutablePrimitiveArray_Scope_thaw -> "MutablePrimitiveArray.Scope.thaw"
+  MutablePrimitiveArray_unsafeFreeze -> "MutablePrimitiveArray.unsafeFreeze"
+  MutablePrimitiveArray_Scope_unsafeThaw -> "MutablePrimitiveArray.Scope.unsafeThaw"
+  MutablePrimitiveArray_Bits_count -> "MutablePrimitiveArray.Bits.count"
+  Float_mulAdd -> "Float.mulAdd"
+  PrimitiveArray_Floats_fromList -> "PrimitiveArray.Floats.fromList"
+  PrimitiveArray_Ints_fromList -> "PrimitiveArray.Ints.fromList"
+  PrimitiveArray_Nats_fromList -> "PrimitiveArray.Nats.fromList"
+  PrimitiveArray_Bits_fromList -> "PrimitiveArray.Bits.fromList"
+  PrimitiveArray_toList -> "PrimitiveArray.toList"
+  PrimitiveArray_size -> "PrimitiveArray.size"
+  PrimitiveArray_Floats_toRepresentation -> "PrimitiveArray.Floats.toRepresentation"
+  PrimitiveArray_Floats_fromRepresentation -> "PrimitiveArray.Floats.fromRepresentation"
+  PrimitiveArray_Ints_toRepresentation -> "PrimitiveArray.Ints.toRepresentation"
+  PrimitiveArray_Ints_fromRepresentation -> "PrimitiveArray.Ints.fromRepresentation"
+  PrimitiveArray_Nats_fromBytes64be -> "PrimitiveArray.Nats.fromBytes64be"
+  PrimitiveArray_Nats_fromBytes64le -> "PrimitiveArray.Nats.fromBytes64le"
+  Bytes_fromNats64be -> "Bytes.fromNats64be"
+  Bytes_fromNats64le -> "Bytes.fromNats64le"
+  PrimitiveArray_read -> "PrimitiveArray.read"
+  MutablePrimitiveArray_compress -> "MutablePrimitiveArray.compress"
+  MutablePrimitiveArray_gather -> "MutablePrimitiveArray.gather"
+  MutablePrimitiveArray_gatherOr -> "MutablePrimitiveArray.gatherOr"
+  MutablePrimitiveArray_Bits_indices -> "MutablePrimitiveArray.Bits.indices"
+  MutablePrimitiveArray_Nats_range -> "MutablePrimitiveArray.Nats.range"
+  MutablePrimitiveArray_Floats_sort -> "MutablePrimitiveArray.Floats.sort"
+  MutablePrimitiveArray_Floats_matrixMultiply -> "MutablePrimitiveArray.Floats.matrixMultiply"
+  MutablePrimitiveArray_Floats_sort_descending -> "MutablePrimitiveArray.Floats.sort.descending"
+  MutablePrimitiveArray_Floats_sort_indices -> "MutablePrimitiveArray.Floats.sort.indices"
+  MutablePrimitiveArray_Floats_sort_descending_indices -> "MutablePrimitiveArray.Floats.sort.descending.indices"
+  MutablePrimitiveArray_Floats_min_index -> "MutablePrimitiveArray.Floats.min.index"
+  MutablePrimitiveArray_Floats_max_index -> "MutablePrimitiveArray.Floats.max.index"
+  MutablePrimitiveArray_Floats_search_indices -> "MutablePrimitiveArray.Floats.search.indices"
+  MutablePrimitiveArray_Floats_smallest_indices -> "MutablePrimitiveArray.Floats.smallest.indices"
+  MutablePrimitiveArray_Floats_largest_indices -> "MutablePrimitiveArray.Floats.largest.indices"
+  MutablePrimitiveArray_Ints_sort -> "MutablePrimitiveArray.Ints.sort"
+  MutablePrimitiveArray_Ints_sort_descending -> "MutablePrimitiveArray.Ints.sort.descending"
+  MutablePrimitiveArray_Ints_sort_indices -> "MutablePrimitiveArray.Ints.sort.indices"
+  MutablePrimitiveArray_Ints_sort_descending_indices -> "MutablePrimitiveArray.Ints.sort.descending.indices"
+  MutablePrimitiveArray_Ints_min_index -> "MutablePrimitiveArray.Ints.min.index"
+  MutablePrimitiveArray_Ints_max_index -> "MutablePrimitiveArray.Ints.max.index"
+  MutablePrimitiveArray_Ints_search_indices -> "MutablePrimitiveArray.Ints.search.indices"
+  MutablePrimitiveArray_Ints_smallest_indices -> "MutablePrimitiveArray.Ints.smallest.indices"
+  MutablePrimitiveArray_Ints_largest_indices -> "MutablePrimitiveArray.Ints.largest.indices"
+  MutablePrimitiveArray_Nats_sort -> "MutablePrimitiveArray.Nats.sort"
+  MutablePrimitiveArray_Nats_sort_descending -> "MutablePrimitiveArray.Nats.sort.descending"
+  MutablePrimitiveArray_Nats_sort_indices -> "MutablePrimitiveArray.Nats.sort.indices"
+  MutablePrimitiveArray_Nats_sort_descending_indices -> "MutablePrimitiveArray.Nats.sort.descending.indices"
+  MutablePrimitiveArray_Nats_min_index -> "MutablePrimitiveArray.Nats.min.index"
+  MutablePrimitiveArray_Nats_max_index -> "MutablePrimitiveArray.Nats.max.index"
+  MutablePrimitiveArray_Nats_search_indices -> "MutablePrimitiveArray.Nats.search.indices"
+  MutablePrimitiveArray_Nats_smallest_indices -> "MutablePrimitiveArray.Nats.smallest.indices"
+  MutablePrimitiveArray_Nats_largest_indices -> "MutablePrimitiveArray.Nats.largest.indices"
+  MutablePrimitiveArray_Bits_sort -> "MutablePrimitiveArray.Bits.sort"
+  MutablePrimitiveArray_Bits_sort_descending -> "MutablePrimitiveArray.Bits.sort.descending"
+  MutablePrimitiveArray_Bits_sort_indices -> "MutablePrimitiveArray.Bits.sort.indices"
+  MutablePrimitiveArray_Bits_sort_descending_indices -> "MutablePrimitiveArray.Bits.sort.descending.indices"
+  MutablePrimitiveArray_Bits_min_index -> "MutablePrimitiveArray.Bits.min.index"
+  MutablePrimitiveArray_Bits_max_index -> "MutablePrimitiveArray.Bits.max.index"
+  MutablePrimitiveArray_Bits_search_indices -> "MutablePrimitiveArray.Bits.search.indices"
+  MutablePrimitiveArray_Bits_smallest_indices -> "MutablePrimitiveArray.Bits.smallest.indices"
+  MutablePrimitiveArray_Bits_largest_indices -> "MutablePrimitiveArray.Bits.largest.indices"
+  Loop_scalar -> "Loop.scalar"
+  Loop_expand -> "Loop.expand"
+  Loop_index -> "Loop.index"
+  Loop_read -> "Loop.read"
+  Loop_map -> "Loop.map"
+  Loop_zipWith -> "Loop.zipWith"
+  Loop_alignWith -> "Loop.alignWith"
+  Loop_somes -> "Loop.somes"
+  Loop_filter -> "Loop.filter"
+  Loop_takeThrough -> "Loop.takeThrough"
+  Loop_nats -> "Loop.nats"
+  Loop_scan -> "Loop.scan"
+  Loop_scanLeft -> "Loop.scanLeft"
+  Loop_broadcast -> "Loop.broadcast"
+  Loop_spread -> "Loop.spread"
+  Loop_reduce -> "Loop.reduce"
+  Loop_foldLeft -> "Loop.foldLeft"
+  Loop_collectBoxed -> "Loop.collectBoxed"
+  Loop_Sink_into -> "Loop.Sink.into"
+  Loop_Sink_scatterWith -> "Loop.Sink.scatterWith"
+  Loop_Sink_collect -> "Loop.Sink.collect"
+  Loop_Sink_valueOptional -> "Loop.Sink.valueOptional"
+  Loop_Sink_pure -> "Loop.Sink.pure"
+  Loop_Sink_map -> "Loop.Sink.map"
+  Loop_Sink_map2 -> "Loop.Sink.map2"
+  Loop_internal_fast -> "Loop.internal.fast"
+  Loop_internal_start -> "Loop.internal.start"
+  Loop_internal_step -> "Loop.internal.step"
+  Loop_internal_function -> "Loop.internal.function"
+  Loop_internal_argument -> "Loop.internal.argument"
   FFI_getDLLSym -> "FFI.getDLLSym"
   FFI_getDLLSymPtr -> "FFI.getDLLSymPtr"
   Bytes_read -> "Bytes.read"
@@ -940,3 +1214,64 @@ foreignFuncBuiltinName = \case
   FFI_ForeignPtr_Float32_allocate -> "FFI.ForeignPtr.Float32.allocate"
   FFI_ForeignPtr_Float_allocate -> "FFI.ForeignPtr.Float.allocate"
   FFI_ForeignPtr_Ptr_allocate -> "FFI.ForeignPtr.Ptr.allocate"
+  IO_signal_available -> "IO.signal.available"
+  IO_signal_subscribe -> "IO.signal.subscribe"
+  IO_signal_Subscription_await -> "IO.signal.Subscription.await"
+  IO_signal_Subscription_close -> "IO.signal.Subscription.close"
+  MutablePrimitiveArray_Nats_Scope_new8 -> "MutablePrimitiveArray.Nats.Scope.new8"
+  MutablePrimitiveArray_Nats_Scope_new16 -> "MutablePrimitiveArray.Nats.Scope.new16"
+  MutablePrimitiveArray_Nats_Scope_new32 -> "MutablePrimitiveArray.Nats.Scope.new32"
+  MutablePrimitiveArray_Ints_Scope_new8 -> "MutablePrimitiveArray.Ints.Scope.new8"
+  MutablePrimitiveArray_Ints_Scope_new16 -> "MutablePrimitiveArray.Ints.Scope.new16"
+  MutablePrimitiveArray_Ints_Scope_new32 -> "MutablePrimitiveArray.Ints.Scope.new32"
+  MutablePrimitiveArray_Floats_Scope_new16 -> "MutablePrimitiveArray.Floats.Scope.new16"
+  MutablePrimitiveArray_Floats_Scope_new32 -> "MutablePrimitiveArray.Floats.Scope.new32"
+  MutablePrimitiveArray_elementBits -> "MutablePrimitiveArray.elementBits"
+  PrimitiveArray_elementBits -> "PrimitiveArray.elementBits"
+  PrimitiveArray_withElementBits -> "PrimitiveArray.withElementBits"
+  PrimitiveArray_Nats_fromByteArray -> "PrimitiveArray.Nats.fromByteArray"
+  PrimitiveArray_Ints_fromByteArray -> "PrimitiveArray.Ints.fromByteArray"
+  PrimitiveArray_Floats_fromByteArray -> "PrimitiveArray.Floats.fromByteArray"
+  PrimitiveArray_toByteArray -> "PrimitiveArray.toByteArray"
+  Loop_searchSorted -> "Loop.searchSorted"
+  Float_round32 -> "Float.round32"
+  Float_round16 -> "Float.round16"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray8 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray8"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray16 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray16"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray32 -> "MutablePrimitiveArray.Nats.fromPinnedByteArray32"
+  MutablePrimitiveArray_Nats_fromPinnedByteArray -> "MutablePrimitiveArray.Nats.fromPinnedByteArray"
+  MutablePrimitiveArray_Ints_fromRepresentation -> "MutablePrimitiveArray.Ints.fromRepresentation"
+  MutablePrimitiveArray_Floats_fromRepresentation -> "MutablePrimitiveArray.Floats.fromRepresentation"
+  MutablePrimitiveArray_contents -> "MutablePrimitiveArray.contents"
+  IO_mmap_read -> "IO.mmap.read"
+  IO_mmap_write -> "IO.mmap.write"
+  IO_mmap_create -> "IO.mmap.create"
+  PinnedByteArray_flush -> "PinnedByteArray.flush"
+  PinnedByteArray_size -> "PinnedByteArray.size"
+  PinnedByteArray_fromForeignPtr -> "PinnedByteArray.fromForeignPtr"
+  MutablePrimitiveArray_Floats_IO_new -> "MutablePrimitiveArray.Floats.IO.new"
+  MutablePrimitiveArray_Ints_IO_new -> "MutablePrimitiveArray.Ints.IO.new"
+  MutablePrimitiveArray_Nats_IO_new -> "MutablePrimitiveArray.Nats.IO.new"
+  MutablePrimitiveArray_Bits_IO_new -> "MutablePrimitiveArray.Bits.IO.new"
+  MutablePrimitiveArray_Nats_IO_new8 -> "MutablePrimitiveArray.Nats.IO.new8"
+  MutablePrimitiveArray_Nats_IO_new16 -> "MutablePrimitiveArray.Nats.IO.new16"
+  MutablePrimitiveArray_Nats_IO_new32 -> "MutablePrimitiveArray.Nats.IO.new32"
+  MutablePrimitiveArray_Ints_IO_new8 -> "MutablePrimitiveArray.Ints.IO.new8"
+  MutablePrimitiveArray_Ints_IO_new16 -> "MutablePrimitiveArray.Ints.IO.new16"
+  MutablePrimitiveArray_Ints_IO_new32 -> "MutablePrimitiveArray.Ints.IO.new32"
+  MutablePrimitiveArray_Floats_IO_new16 -> "MutablePrimitiveArray.Floats.IO.new16"
+  MutablePrimitiveArray_Floats_IO_new32 -> "MutablePrimitiveArray.Floats.IO.new32"
+  MutablePrimitiveArray_IO_thaw -> "MutablePrimitiveArray.IO.thaw"
+  MutablePrimitiveArray_IO_unsafeThaw -> "MutablePrimitiveArray.IO.unsafeThaw"
+  Loop_zipExactWith -> "Loop.zipExactWith"
+  Loop_flatten -> "Loop.flatten"
+  Loop_parents -> "Loop.parents"
+  Loop_capture -> "Loop.capture"
+  Loop_internal_placeholder -> "Loop.internal.placeholder"
+  Loop_internal_flatMap -> "Loop.internal.flatMap"
+  Loop_readBoxed -> "Loop.readBoxed"
+  Loop_fold -> "Loop.fold"
+  Loop_append -> "Loop.append"
+  Loop_transduce -> "Loop.transduce"
+  Loop_unflatten -> "Loop.unflatten"
+  Loop_Sink_partition -> "Loop.Sink.partition"

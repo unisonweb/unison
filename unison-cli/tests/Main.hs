@@ -8,6 +8,10 @@ import Unison.Test.ClearCache qualified as ClearCache
 import Unison.Test.Cli.Monad qualified as Cli.Monad
 import Unison.Test.Givens qualified as Givens
 import Unison.Test.LSP qualified as LSP
+import Unison.Test.MCP qualified as MCP
+import Unison.Test.MCP.Learn qualified as MCP.Learn
+import Unison.Test.MCP.Runner qualified as MCP.Runner
+import Unison.Test.TestProgress qualified as TestProgress
 import Unison.Test.UriParser qualified as UriParser
 
 test :: Test ()
@@ -17,6 +21,10 @@ test =
       ClearCache.test,
       Cli.Monad.test,
       Givens.test,
+      MCP.test,
+      MCP.Learn.test,
+      MCP.Runner.test,
+      TestProgress.test,
       UriParser.test
     ]
 

@@ -10,6 +10,7 @@ where
 
 import Control.Monad.Except
 import Data.Foldable (foldlM)
+import Data.Map qualified as Map
 import Data.Set qualified as Set
 import U.Core.ABT qualified as ABT
 import Unison.Builtin.Decls (rewriteTypeRef)
@@ -44,7 +45,7 @@ typeConstraints resultVar typ =
   flatten bottomUp <$> typeConstraintTree resultVar typ
 
 typeConstraintTree :: (Var v, Ord loc) => UVar v loc -> Type.Type v loc -> Gen v loc (ConstraintTree v loc)
-typeConstraintTree resultVar term@ABT.Term {annotation, out} = do
+typeConstraintTree resultVar ABT.Term {annotation, out} = do
   case out of
     ABT.Abs _ _ -> error "[typeConstraintTree] malformed type: Abs without an enclosing Forall or IntroOuter"
     ABT.Var v ->
@@ -118,7 +119,7 @@ typeConstraintTree resultVar term@ABT.Term {annotation, out} = do
           Nothing ->
             if Reference.isBuiltin r
               then throwError $ MissingBuiltin annotation r
-              else error ("[typeConstraintTree] Ref lookup failure: " <> show term)
+              else throwError $ UnknownType annotation r
           Just x -> pure $ Constraint (Unify (Provenance ContextLookup annotation) resultVar x) (Node [])
       Type.Effect effTyp b -> do
         effKind <- freshVar effTyp
@@ -130,6 +131,21 @@ typeConstraintTree resultVar term@ABT.Term {annotation, out} = do
           effKind <- freshVar eff
           effConstraints <- typeConstraintTree effKind eff
           pure $ ParentConstraint (IsAbility effKind (Provenance EffectsList $ ABT.annotation eff)) effConstraints
+      Type.Record fb fields -> do
+        -- The row is a type as well, so it is kind-constrained like the fields.
+        rowConstraints <- case fb of
+          Type.HasExtraFields row -> do
+            rowKind <- freshVar row
+            rowCS <- typeConstraintTree rowKind row
+            pure [ParentConstraint (IsType rowKind (Provenance Record (ABT.annotation row))) rowCS]
+          Type.NoExtraFields -> pure []
+        fieldConstraints <-
+          for (Map.toList fields) \(fieldName, fieldType) -> do
+            fieldKind <- freshVar fieldType
+            fieldConstraints' <- typeConstraintTree fieldKind fieldType
+            let fieldAnn = ABT.annotation fieldType
+            pure $ ParentConstraint (IsType fieldKind (Provenance (RecordField fieldName) fieldAnn)) fieldConstraints'
+        pure $ ParentConstraint (IsType resultVar (Provenance Record annotation)) (Node (rowConstraints <> fieldConstraints))
 
 handleIntroOuter :: (Var v) => v -> loc -> (GeneratedConstraint v loc -> Gen v loc r) -> Gen v loc r
 handleIntroOuter v loc k = do
@@ -342,12 +358,16 @@ withInstantiatedConstructorType declType tyParams0 constructorType0 k =
               unifyVars e xs
           | otherwise -> goEffs es
 
+      -- Constrain each type argument of the constructor's result type to have
+      -- the kind of the corresponding declared type parameter. For an ordinary
+      -- ADT every argument is exactly a bound type variable, but for a GADT the
+      -- result type may apply the declared type to arbitrary types (e.g. `Int`
+      -- in `Expr Int`), so we generate kind constraints for each argument
+      -- generally rather than assuming it is a single variable.
       unifyVars :: Type.Type v loc -> [Type.Type v loc] -> Gen v loc [GeneratedConstraint v loc]
-      unifyVars typ vs = for (zip vs tyParams0) \(v, tp) -> do
-        lookupType v >>= \case
-          Nothing -> error ("[unifyVars] unknown type in decl result: " <> show v)
-          Just x ->
-            pure (Unify (Provenance DeclDefinition (ABT.annotation typ)) x tp)
+      unifyVars _typ vs =
+        concat <$> for (zip vs tyParams0) \(argTy, declParamKind) ->
+          typeConstraints declParamKind argTy
    in goForall constructorType0
 
 --------------------------------------------------------------------------------
@@ -405,12 +425,18 @@ builtinConstraintTree =
           flip Type.ref Type.int8Ref,
           flip Type.ref Type.int16Ref,
           flip Type.ref Type.int32Ref,
-          flip Type.ref Type.float32Ref
+          flip Type.ref Type.float32Ref,
+          flip Type.ref Type.signalRef,
+          flip Type.ref Type.signalSubscriptionRef,
+          Type.loopOneType,
+          Type.loopVarType
         ],
       traverse
         (constrain (Type :-> Type))
         [ Type.list,
           Type.iarrayType,
+          Type.iprimarrayType,
+          Type.loopNestType,
           flip Type.ref Type.mvarRef,
           flip Type.ref Type.tvarRef,
           flip Type.ref Type.ticketRef,
@@ -435,7 +461,10 @@ builtinConstraintTree =
         [Type.mbytearrayType, Type.pinnedByteArrayType],
       traverse
         (constrain (Ability :-> Type :-> Type))
-        [Type.effectType, Type.marrayType, Type.refType]
+        [Type.effectType, Type.marrayType, Type.refType, Type.mprimarrayType, Type.loopSinkType],
+      traverse
+        (constrain (Type :-> Type :-> Type :-> Type))
+        [Type.loopType]
     ]
   where
     mergeTrees :: [Gen v loc [ConstraintTree v loc]] -> Gen v loc (ConstraintTree v loc)

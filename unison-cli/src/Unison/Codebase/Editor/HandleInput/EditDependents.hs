@@ -15,7 +15,7 @@ import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.Classes qualified as Classes
 import Unison.Codebase.Editor.HandleInput.EditNamespace (getNamesForEdit)
 import Unison.Codebase.Editor.HandleInput.ShowDefinition (showDefinitions)
-import Unison.Codebase.Editor.Input (OutputLocation (..), RelativeToFold (..))
+import Unison.Codebase.Editor.Input (OutputLocation)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Givens qualified as Givens
 import Unison.ConstructorReference qualified as ConstructorReference
@@ -32,8 +32,8 @@ import Unison.Util.Defns (Defns (..), DefnsF)
 import Unison.Util.Defns qualified as Defns
 import Unison.Util.Relation qualified as Relation
 
-handleEditDependents :: HQ.HashQualified Name -> Cli ()
-handleEditDependents name = do
+handleEditDependents :: OutputLocation -> HQ.HashQualified Name -> Cli ()
+handleEditDependents outputLoc name = do
   -- Get all of the referents and type references this name refers to
   refs0 <- resolveHQName name
 
@@ -108,4 +108,4 @@ handleEditDependents name = do
   branchForGivens <- Cli.getCurrentBranch0
   let isGivenRef r = Givens.isGiven (Referent.Ref r) branchForGivens
       isClassRef r = Classes.isClass r branchForGivens
-  showDefinitions (LatestFileLocation WithinFold) (const True) isGivenRef isClassRef ppe terms types misses
+  showDefinitions outputLoc (const True) isGivenRef isClassRef ppe terms types misses

@@ -145,6 +145,28 @@ data TypeError v loc
   | UncoveredPatterns loc (NonEmpty (Pattern ()))
   | RedundantPattern loc
   | KindInferenceFailure (KindError v loc)
+  | RunWatchTypeMismatch (Type v loc) loc (C.ErrorNote v loc)
+  | MissingRecordField
+      { missingFieldName :: Text,
+        fieldType :: C.Type v loc,
+        recordWithField :: C.Type v loc,
+        recordWithoutField :: C.Type v loc
+      }
+  | UnexpectedRecordField
+      { unexpectedFieldName :: Text,
+        fieldType :: C.Type v loc,
+        recordWithoutField :: C.Type v loc,
+        recordWithField :: C.Type v loc
+      }
+  | PatternMatchedMissingField
+      { matchedFieldName :: Text,
+        recordPatternLoc :: loc,
+        scrutineeRecordType :: C.Type v loc
+      }
+  | RecordPatternMatchOnNonRecordType
+      { recordPatternLoc :: loc,
+        scrutineeNonRecordType :: C.Type v loc
+      }
   | Other (C.ErrorNote v loc)
   deriving (Show)
 
@@ -180,6 +202,10 @@ allErrors =
       ifBody,
       listBody,
       matchBody,
+      missingRecordField,
+      unexpectedReccordField,
+      patternMatchedMissingField,
+      recordPatternMatchOnNonRecordType,
       applyingFunction,
       applyingNonFunction,
       generalMismatch,
@@ -193,7 +219,8 @@ allErrors =
       duplicateDefinitions,
       redundantPattern,
       uncoveredPatterns,
-      kindInferenceFailure
+      kindInferenceFailure,
+      runWatchTypeMismatch
     ]
 
 topLevelComponent :: Ex.InfoExtractor v a (TypeInfo v a)
@@ -210,6 +237,12 @@ kindInferenceFailure :: Ex.ErrorExtractor v a (TypeError v a)
 kindInferenceFailure = do
   ke <- Ex.kindInferenceFailure
   pure (KindInferenceFailure ke)
+
+runWatchTypeMismatch :: Ex.ErrorExtractor v a (TypeError v a)
+runWatchTypeMismatch = do
+  (loc, typ) <- Ex.runWatchTypeMismatch
+  n <- Ex.errorNote
+  pure (RunWatchTypeMismatch typ loc n)
 
 uncoveredPatterns :: Ex.ErrorExtractor v a (TypeError v a)
 uncoveredPatterns = do
@@ -415,6 +448,55 @@ existentialMismatch0 em getExpectedLoc = do
       mismatchSite
       -- todo : save type leaves too
       n
+
+missingRecordField ::
+  (Var v, Ord loc) =>
+  Ex.ErrorExtractor v loc (TypeError v loc)
+missingRecordField = do
+  (missingFieldName, fieldType, recordWithoutField, recordWithField) <- Ex.missingRecordField
+  pure $
+    MissingRecordField
+      { missingFieldName,
+        fieldType,
+        recordWithoutField,
+        recordWithField
+      }
+
+unexpectedReccordField ::
+  (Var v, Ord loc) =>
+  Ex.ErrorExtractor v loc (TypeError v loc)
+unexpectedReccordField = do
+  (unexpectedFieldName, fieldType, recordWithoutField, recordWithField) <- Ex.unexpectedRecordField
+  pure $
+    UnexpectedRecordField
+      { unexpectedFieldName,
+        fieldType,
+        recordWithoutField,
+        recordWithField
+      }
+
+patternMatchedMissingField ::
+  (Var v, Ord loc) =>
+  Ex.ErrorExtractor v loc (TypeError v loc)
+patternMatchedMissingField = do
+  (matchedFieldName, recordPatternLoc, scrutineeRecordType) <- Ex.patternMatchedMissingField
+  pure $
+    PatternMatchedMissingField
+      { matchedFieldName,
+        recordPatternLoc,
+        scrutineeRecordType
+      }
+
+recordPatternMatchOnNonRecordType ::
+  (Var v, Ord loc) =>
+  Ex.ErrorExtractor v loc (TypeError v loc)
+recordPatternMatchOnNonRecordType = do
+  (recordPatternLoc, scrutineeNonRecordType) <- Ex.recordPatternMatchOnNonRecordType
+  pure $
+    RecordPatternMatchOnNonRecordType
+      { recordPatternLoc,
+        scrutineeNonRecordType
+      }
 
 actionRestriction ::
   (Var v, Ord loc) =>

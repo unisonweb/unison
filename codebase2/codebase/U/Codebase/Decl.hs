@@ -148,3 +148,4 @@ unhashComponent componentHash refToVar m =
             -- Implicit arrows round-trip through the V2 codebase
             -- representation.
             Type.ImplicitArrow a b -> ABT.tm () $ Type.ImplicitArrow a b
+            Type.Record fb fields -> ABT.tm () $ Type.Record fb fields

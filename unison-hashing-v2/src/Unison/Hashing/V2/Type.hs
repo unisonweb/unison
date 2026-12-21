@@ -1,6 +1,7 @@
 module Unison.Hashing.V2.Type
   ( Type,
     TypeF (..),
+    RecordTail (..),
     bindExternal,
     bindReferences,
 
@@ -35,6 +36,13 @@ import Unison.Prelude
 import Unison.Util.List qualified as List
 import Unison.Var (Var)
 
+-- | The "tail" of a record type: whether the record may have fields beyond the
+-- named ones, and, if so, the row that describes them.
+data RecordTail a
+  = HasExtraFields a -- { a: Int | rest }
+  | NoExtraFields
+  deriving (Eq, Ord, Show, Foldable, Functor, Traversable)
+
 -- | Base functor for types in the Unison language
 data TypeF a
   = TypeRef Reference
@@ -48,9 +56,10 @@ data TypeF a
   -- bound by outer type signatures, to support scoped type
   -- variables
   | -- | Hashing-side mirror of 'Unison.Type.ImplicitArrow'. Hashes with
-    -- a distinct tag (8) from 'TypeArrow' (1) so that @C => T@ and
+    -- a distinct tag (9) from 'TypeArrow' (1) so that @C => T@ and
     -- @C -> T@ hash to different references.
     TypeImplicitArrow a a
+  | TypeRecord (RecordTail a) (Map Text a)
   deriving (Foldable, Functor, Traversable)
 
 -- | Types are represented as ABTs over the base functor F, with variables in `v`
@@ -157,4 +166,13 @@ instance Hashable1 TypeF where
             TypeIntroOuter a -> [tag 7, hashed (hash a)]
             -- Tag for implicit arrows. MUST differ from 'TypeArrow'
             -- (tag 1) so that @C => T@ and @C -> T@ hash distinctly.
-            TypeImplicitArrow a b -> [tag 8, hashed (hash a), hashed (hash b)]
+            TypeImplicitArrow a b -> [tag 9, hashed (hash a), hashed (hash b)]
+            TypeRecord fb fields ->
+              let fbh = case fb of
+                    HasExtraFields row -> [tag 0, hashed (hash row)]
+                    NoExtraFields -> [tag 1]
+                  sortedFields = Map.toAscList fields
+                  fieldHashes =
+                    sortedFields & foldMap \(fieldName, fieldType) ->
+                      [Hashable.accumulateToken fieldName, hashed (hash fieldType)]
+               in tag 8 : fbh <> fieldHashes

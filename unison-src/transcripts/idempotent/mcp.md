@@ -55,19 +55,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"     Branch   Remote branch\\n1.   main     \"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -92,19 +80,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Loading changes detected in <mcp-virtual-source>.\",\"No changes found.\",\"  1 | > x = 1 + 2\\n        â§©\\n        3\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -129,19 +105,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"This is a scratch project for testing tools in MCP.\\n\\n\\n\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -168,19 +132,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Some \\\"hello\\\"\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"hello\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -205,19 +157,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"content\":[{\"text\":\"{\\\"errorMessages\\\":[],\\\"outputMessages\\\":[\\\"1. main : '{IO, Exception} Optional Text\\\\n2. myFailingTest : [Result]\\\\n3. myPassingTest : [Result]\\\\n4. myTerm : Nat\\\\n5. type MyType\\\\n6. MyType.MyConstructor : MyType\\\\n7. README : Doc2\\\\n\\\"],\\\"sourceCodeUpdates\\\":[],\\\"stderr\\\":\\\"\\\",\\\"stdout\\\":\\\"\\\"}\",\"type\":\"text\"}],\"isError\":false}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -242,19 +182,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"1. builtins. (944 terms, 136 types)\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -276,19 +204,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"     Branch   Remote branch\\n1.   main     \"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -313,19 +229,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"type MyType = MyConstructor\\n\\nmyTerm : Nat\\nmyTerm = 99\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -350,19 +254,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"1. myFailingTest : [Result]\\n2. myPassingTest : [Result]\\n3. myTerm : Nat\\n4. type MyType\\n5. MyType.MyConstructor : MyType\\n\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -387,19 +279,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"1. myTerm : Nat\\n\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -419,19 +299,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"branchName\":\"main\",\"projectName\":\"scratch\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -456,19 +324,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Cached test results (`help testcache` to learn more)\\n\\n  1. myPassingTest   â passing\\n\\n  2. myFailingTest   â failing\\n\\nð« 1 test(s) failing, â 1 test(s) passing\\n\\nTip: Use view 1 to view the source of a test.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -499,19 +355,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Loading changes detected in <mcp-virtual-source>.\",\"+ myTerm : Nat\\n\\nRun `update` to apply these changes to your codebase.\",\"Done.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -559,19 +403,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Renamed:\\n\\n  termToRename -> renamedTerm\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -621,19 +453,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Done.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -684,19 +504,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Moved:\\n\\n  source.termA -> dest.termA\\n  source.termB -> dest.termB\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -746,19 +554,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"I deleted these terms:\\n\\n  1. termToDelete\\n\\nTip: You can use `undo` or use a hash from `reflog` to undo this change.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -809,19 +605,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Done.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -872,19 +656,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"entries\":[{\"branch\":\"reflog-test\",\"fromHash\":\"#bkqqb4f3c3\",\"project\":\"scratch\",\"reason\":\"update\",\"toHash\":\"#qim3pjrq57\"},{\"branch\":\"reflog-test\",\"fromHash\":\"#sg60bvjo91\",\"project\":\"scratch\",\"reason\":\"builtins.merge scratch/reflog-test:lib.builtins\",\"toHash\":\"#bkqqb4f3c3\"},{\"branch\":\"reflog-test\",\"fromHash\":null,\"project\":\"scratch\",\"reason\":\"Branch Created\",\"toHash\":\"#sg60bvjo91\"}],\"hasMore\":false}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -910,19 +682,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Note: The most recent namespace hash is immediately below this message.\\n\\nâ 1. #qim3pjrq57\\n\\n  + Adds / updates:\\n  \\n    reflogTestTerm\\n\\nâ¡ 2. #bkqqb4f3c3 (start of history)\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -948,19 +708,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Done. I've created the from-current branch based off of reflog-test.\\n\\nTip: To merge your work back into the reflog-test branch, first `switch /reflog-test` then `merge /from-current`.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -984,19 +732,7 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "{\"errorMessages\":[],\"outputMessages\":[\"Done. I've created an empty branch scratch/empty-branch.\\n\\nTip: Use `merge /somebranch` to initialize this branch.\"],\"sourceCodeUpdates\":[],\"stderr\":\"\",\"stdout\":\"\"}",
-                  "type": "text"
-              }
-          ],
-          "isError": false
-      }
-  }
+  null
 
 ```
 
@@ -1021,18 +757,6 @@ BODY:
   }
 
 RESPONSE:
-  {
-      "id": 1,
-      "jsonrpc": "2.0",
-      "result": {
-          "content": [
-              {
-                  "text": "Tool 'create-branch-x' not found.",
-                  "type": "text"
-              }
-          ],
-          "isError": true
-      }
-  }
+  null
 
 ```

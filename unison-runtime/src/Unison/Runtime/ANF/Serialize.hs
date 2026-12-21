@@ -21,7 +21,6 @@ import Data.Maybe (mapMaybe)
 import Data.Word (Word32, Word64)
 import GHC.Stack
 import Unison.ABT.Normalized (Term (..))
-import Unison.Builtin.Decls (mapBin, mapRef, mapTip)
 import Unison.Reference (Reference, Reference' (Builtin), pattern Derived)
 import Unison.Runtime.ANF as ANF hiding (Tag)
 import Unison.Runtime.ANF.Optimize as ANF
@@ -29,6 +28,7 @@ import Unison.Runtime.ANF.POp as ANF
 import Unison.Runtime.ANF.Serialize.CodeV4 qualified as CodeV4
 import Unison.Runtime.ANF.Serialize.Tags
 import Unison.Runtime.ANF.Serialize.ValueV5 qualified as ValueV5
+import Unison.Runtime.Builtin.Decls (mapBin, mapRef, mapTip)
 import Unison.Runtime.Exception (die, exn)
 import Unison.Runtime.Foreign.Function.Type (ForeignFunc)
 import Unison.Runtime.Referenced
@@ -89,6 +89,7 @@ putCCs ccs = putLength n <> foldMap putCC ccs
     n = length ccs
     putCC UN = BU.word8 0
     putCC BX = BU.word8 1
+    putCC WD = exn [] "putCCs: a wide binder is never serialized"
 
 getCCs :: (PrimBase m) => Get m [Mem]
 getCCs =
@@ -260,6 +261,9 @@ putNormal ::
   Builder
 putNormal refrep fops ctx tm = case tm of
   TVar v -> putTag VarT <> putVar ctx v
+  -- placed by Unison.Runtime.MCode.Wide in a batch's loaded code; nothing
+  -- stored has it
+  TBox _ -> exn [] "putNormal: a box is never serialized"
   TFrc v -> putTag ForceT <> putVar ctx v
   TApp f as -> putTag AppT <> putFunc refrep fops ctx f <> putArgs ctx as
   THnd rs nh _ah e ->
@@ -378,6 +382,12 @@ putFunc refrep allowFop ctx f = case f of
     | allowFop -> putTag FForeignT <> putFOp f
     | otherwise ->
         exn [] $ "putFunc: could not serialize foreign operation: " ++ show f
+  FRec schema -> putTag FRecT <> putRecordSchema schema
+  FRecSet field -> putTag FRecSetT <> putText field
+  -- the two forms the explosion (Unison.Runtime.MCode.Explode) writes
+  -- into a batch's code after it is loaded; nothing stored has them
+  FWorker {} -> exn [] "putFunc: a worker call is never serialized"
+  FYield -> exn [] "putFunc: a yield of several values is never serialized"
 
 getFunc ::
   (PrimBase m, Var v) => [v] -> GDeserial m (Func Reference v)
@@ -392,6 +402,8 @@ getFunc ctx (_, allowFOp) =
     FForeignT
       | allowFOp -> FPrim . Right <$> getFOp
       | otherwise -> exn [] "getFunc: can't deserialize a foreign func"
+    FRecT -> FRec <$> getRecordSchema
+    FRecSetT -> FRecSet <$> getText
 
 -- Note: this numbering is derived, and so not particularly stable.
 -- However, foreign functions are not serialized for interchange. This
@@ -452,6 +464,7 @@ putBLit v (Code (CodeRep sg ch)) =
           CachedCodeT
       | otherwise = CodeT
 putBLit _ (BArr a) = putTag BArrT <> putByteArray a
+putBLit _ (PArr a) = putTag PArrT <> putByteArray a
 putBLit _ (Pos n) = putTag PosT <> putPositive n
 putBLit _ (Neg n) = putTag NegT <> putPositive n
 putBLit _ (Char c) = putTag CharT <> putChar c
@@ -502,6 +515,7 @@ getBLit s@(v, fo) =
     CodeT ->
       Code . flip CodeRep Uncacheable <$> getGroup (valueToCode v, fo)
     BArrT -> BArr <$> getByteArray
+    PArrT -> PArr <$> getByteArray
     PosT -> Pos <$> getPositive
     NegT -> Neg <$> getPositive
     CharT -> Char <$> getChar
@@ -551,6 +565,11 @@ putBranches refrep fops ctx bs = case bs of
       <> putReference r
       <> putEnumMap putCTag (putCase refrep fops ctx) m
       <> putMaybe df (putNormal refrep fops ctx)
+  MatchRec rs (TAbss us e) ->
+    putTag MRecT
+      <> putRecordSchema rs
+      <> putVarInt (length us)
+      <> putNormal refrep fops (pushCtx us ctx) e
   MatchSum m ->
     putTag MSumT
       <> putEnumMap BU.word64BE (putCase refrep fops ctx) m
@@ -599,6 +618,12 @@ getBranches ctx frsh0 s =
         <$> getReference
         <*> getEnumMap getWord64be (getNormal ctx frsh0 s)
         <*> getMaybe (getNormal ctx frsh0 s)
+    MRecT -> do
+      rs <- getRecordSchema
+      uSize <- getVarInt
+      let frsh = frsh0 + fromIntegral uSize
+      let us = getFresh <$> take uSize [frsh0 ..]
+      MatchRec rs . TAbss us <$> getNormal (pushCtx us ctx) frsh s
 
 putCase ::
   (Var v) =>
@@ -667,6 +692,10 @@ putValue v (Data r t vs) =
     <> putReference r
     <> BU.word64BE t
     <> putFoldable (putValue v) vs
+putValue v (Record rs vs) =
+  putTag RecordT
+    <> putRecordSchema rs
+    <> putFoldable (putValue v) vs
 putValue v (Cont bs k) =
   putTag ContT
     <> putFoldable (putValue v) bs
@@ -702,6 +731,16 @@ getValue s@(v, _) =
           w <- getWord64be
           vs <- getList (getValue s)
           pure $ Data r w vs
+    RecordT
+      -- Record types didn't exist before version 4, so a payload claiming to
+      -- be older can't contain one.
+      | Transfer vn <- v,
+        vn < 4 ->
+          exn [] $ "getValue: record value in a version " ++ show vn ++ " payload"
+      | otherwise -> do
+          rs <- getRecordSchema
+          vs <- getList (getValue s)
+          pure $ Record rs vs
     ContT
       | Transfer vn <- v,
         vn < 4 -> do
