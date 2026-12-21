@@ -1,9 +1,6 @@
 # UCM-as-builtins — namespace mutation from inside `{IO}`
 
-Five builtins let macros do everything UCM's `alias.term`/`alias.type`/
-`delete.term`/`move.term`/`lookup` commands do, from inside an
-ordinary `'{IO}` program. Plus `Meta.dependents` for analysis. No
-round-trips through the UCM prompt; the macro is the whole story.
+A metaprogram can query the codebase and queue namespace edits in `{IO}`.
 
 | Builtin           | Type                                       |
 |-------------------|--------------------------------------------|
@@ -14,11 +11,9 @@ round-trips through the UCM prompt; the macro is the whole story.
 | `Meta.lookup`     | `Text -> {IO} Optional Link.Term`          |
 | `Meta.dependents` | `Link.Term -> {IO} [Link.Term]`            |
 
-Mutating calls queue actions during evaluation and are applied via
-the standard branch-mutation machinery after the runtime returns,
-so SQLite/LSP/check-and-set behave exactly as if the user had typed
-the equivalent UCM command. Read-only calls (`lookup`,
-`dependents`) hit the branch snapshot/codebase directly.
+UCM checks and applies queued edits in order after evaluation succeeds.
+An invalid edit stops the queue. Earlier successful edits remain in place.
+`Meta.lookup` reads the initial namespace snapshot.
 
 There is no `Meta.dependencies` because the existing
 `Code.dependencies : Code -> [Link.Term]` already covers the
@@ -161,7 +156,7 @@ scratch/main> add
 
 scratch/main> run makeGreeting
 
-  Right (termLink #su1f0sk79m)
+  Right (termLink #2b7uoqvnc7)
 
 scratch/main> view greeting
 
@@ -218,6 +213,8 @@ scratch/main> add
 
 scratch/main> run makePairAlias
 
+  Done.
+
   ()
 
 scratch/main> view Couple
@@ -252,6 +249,15 @@ scratch/main> add
   Done.
 
 scratch/main> run shuffle
+
+  Done.
+
+  I deleted these terms:
+
+    1. quadrupled
+
+  Tip: You can use `undo` or use a hash from `reflog` to undo
+       this change.
 
   ()
 
@@ -311,6 +317,86 @@ scratch/main> run failAfterMove
 
 ``` ucm
 scratch/main> view twice
+
+  twice : Nat
+  twice =
+    use Nat +
+    seed + seed
+```
+
+## Rejected edits preserve the original names
+
+``` unison
+moveOntoSeed : '{IO} ()
+moveOntoSeed _ = Meta.moveTerm "twice" "seed"
+
+aliasOntoSeed : '{IO} ()
+aliasOntoSeed _ = Meta.aliasTerm (termLink twice) "seed"
+
+deleteSeed : '{IO} ()
+deleteSeed _ = Meta.deleteTerm "seed"
+
+missingSource : '{IO} ()
+missingSource _ = Meta.moveTerm "absentSource" "newTarget"
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + aliasOntoSeed : '{IO} ()
+  + deleteSeed    : '{IO} ()
+  + missingSource : '{IO} ()
+  + moveOntoSeed  : '{IO} ()
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> add
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
+  Done.
+```
+
+``` ucm :error
+scratch/main> run moveOntoSeed
+
+  ⚠️
+
+  A term named seed already exists.
+```
+
+``` ucm :error
+scratch/main> run aliasOntoSeed
+
+  ⚠️
+
+  A term named seed already exists.
+```
+
+``` ucm :error
+scratch/main> run deleteSeed
+
+  ⚠️
+
+  Meta.deleteTerm would leave unnamed dependencies. Use delete.term to review the affected definitions.
+```
+
+``` ucm :error
+scratch/main> run missingSource
+
+  ⚠️
+
+  I don't know about that term.
+```
+
+``` ucm
+scratch/main> view seed twice
+
+  seed : Nat
+  seed = 42
 
   twice : Nat
   twice =

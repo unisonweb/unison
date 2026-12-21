@@ -68,7 +68,7 @@ Alias the stored term and view it — the macro is fully expanded
 into ordinary Unison:
 
 ```ucm
-scratch/main> alias.term #vbh2muhdpi derived
+scratch/main> alias.term #tr2uqdhmjb derived
 scratch/main> view derived
 ```
 

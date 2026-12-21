@@ -1390,6 +1390,7 @@ parseType src = do
             uniqueTypeGuid = \_ -> pure Nothing,
             names,
             maybeNamespace = Nothing,
+            insideQuote = False,
             localNamespacePrefixedTypesAndConstructors = mempty,
             allowImplicitSyntax
           }

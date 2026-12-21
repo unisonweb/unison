@@ -856,18 +856,12 @@ termLeafNoProjection =
 quasiquote :: forall m v. (Monad m, Var v) => TermP v m
 quasiquote = P.label "quasiquote" do
   start <- openBlockWith "[|"
-  body <- term
+  nested <- asks insideQuote
+  (tokens, body) <- P.match (local (\env -> env {insideQuote = True}) term)
   end <- closeBlock
   ns <- asks names
-  -- The pinned meta schema has no anonymous-record constructors.
-  -- Do not reject records in a splice, which is ordinary Unison code.
-  let unsupported = \case
-        Term.App' (Term.Var' v) _ | Var.nameStr v == spliceMarkerName -> ABT.Prune
-        Term.Record' _ -> ABT.Found ()
-        Term.RecordSet' {} -> ABT.Found ()
-        Term.RecordSetBlock' {} -> ABT.Found ()
-        Term.Match' _ cs | any (\(Term.MatchCase pat _ _) -> hasRecord pat) cs -> ABT.Found ()
-        _ -> ABT.Continue
+  let a = ann start <> ann end
+      hasRecordCase (Term.MatchCase pat _ _) = hasRecord pat
       hasRecord = \case
         Pattern.RecordLiteral {} -> True
         Pattern.Constructor _ _ ps -> any hasRecord ps
@@ -877,9 +871,20 @@ quasiquote = P.label "quasiquote" do
         Pattern.SequenceLiteral _ ps -> any hasRecord ps
         Pattern.SequenceOp _ l _ r -> hasRecord l || hasRecord r
         _ -> False
+      unsupported = \case
+        Term.App' (Term.Var' v) _ | Var.nameStr v == spliceMarkerName -> ABT.Prune
+        Term.Match' _ cs | any hasRecordCase cs -> ABT.Found ()
+        _ -> ABT.Continue
   unless (null (ABT.find unsupported body)) $
-    fail "The meta schema does not support anonymous records."
-  pure $ desugarQuote ns (ann start <> ann end) body
+    fail "The meta schema does not support anonymous record patterns."
+  if nested
+    then pure (Term.app a (Term.var a (Var.nameds quoteMarkerName)) body)
+    else either fail pure (desugarQuote ns a (quoteScope tokens) Map.empty body)
+
+-- A nested quote in a splice is lowered in the lexical scope of the
+-- enclosing quote. Its binder names take precedence over codebase names.
+quoteMarkerName :: String
+quoteMarkerName = "$ meta quote $"
 
 -- | Meta-program splice @${ x }@. Standalone splices outside a quote
 -- are a parse error in spirit but typecheck as a free reference to
@@ -904,206 +909,169 @@ spliceMarkerName = "$ meta splice $"
 -- parser wraps every @${ ... }@ splice in @Meta.splice@ so the
 -- printer's quote round-trip can recover the source form.
 metaSpliceRef :: Reference
-metaSpliceRef = Reference.Builtin "Meta.splice"
+metaSpliceRef = Reference.Builtin "Meta.splice.v2"
 
 -- | Walk the AST of a quoted expression and produce a term that, at
 -- runtime, constructs the corresponding @meta.Term meta.TermF@ value.
--- The 'Set v' parameter is the set of variables bound by enclosing
--- quote-level binders (lambdas) — those become @meta.ABT.Var@; any
--- other free variable in the quote is passed through unchanged so the
--- typechecker treats it as an auto-spliced @meta.Term meta.TermF@
--- value (cross-stage persistence).
-desugarQuote :: forall v. (Var v) => Names -> Ann -> Term v Ann -> Term v Ann
-desugarQuote ns a = go Set.empty
+desugarQuote :: forall v. (Var v) => Names -> Ann -> Text -> Map v v -> Term v Ann -> Either String (Term v Ann)
+desugarQuote ns a scope = go
   where
-    -- 'bound' is the set of quote-scoped variables introduced by
-    -- enclosing lambdas in the quote. A var is meta-level Var iff
-    -- it's in 'bound'; the cached freeVars set on each meta.Term
-    -- wrapper is (ABT.freeVars subterm) ∩ bound.
-    go :: Set v -> Term v Ann -> Term v Ann
+    -- Names in the pinned schema are text. Distinguish a helper's
+    -- binders from those of its caller, including under shadowing.
+    bind env v =
+      let fresh = case Map.lookup v env of
+            Nothing -> Var.named (Var.name v <> " $quote$ " <> scope)
+            Just outer -> Var.named (Var.name outer <> "'")
+       in Map.insert v fresh env
+    frees env t = Set.fromList (Map.elems (Map.restrictKeys env (ABT.freeVars t)))
+    -- A splice is ordinary code. Only descend to find nested quotes.
+    lowerNested bound = ABT.visit \case
+      t@(Term.App' (Term.Var' v) body)
+        | Var.nameStr v == quoteMarkerName ->
+            Just (desugarQuote ns (ann t) scope bound body)
+      _ -> Nothing
+
+    go :: Map v v -> Term v Ann -> Either String (Term v Ann)
     go bound t = case t of
-      -- Splice sentinel — emit @Meta.splice <inner>@. At runtime
-      -- @Meta.splice@ is identity, so the wrapping is invisible; it
-      -- exists only so the printer can recover the @${ ... }@ source
-      -- form when round-tripping a quoted-with-splice term.
       Term.App' (Term.Var' v) inner
         | Var.nameStr v == spliceMarkerName ->
-            Term.app a (Term.ref a metaSpliceRef) inner
+            Term.app a (Term.ref a metaSpliceRef) <$> lowerNested bound inner
+        | Var.nameStr v == quoteMarkerName ->
+            Left "Use a splice to insert a nested quote."
       -- Lambda with named binder — introduce the binder into 'bound'
       -- and emit @meta.TermF.Lam@ wrapping an @meta.ABT.Abs@ over the
       -- recursive desugaring.
-      Term.LamNamed' v body ->
-        let bodyDes = go (Set.insert v bound) body
-            frees = ABT.freeVars body `Set.intersection` bound
+      Term.LamNamed' v body -> do
+        let extended = bind bound v
+        bodyDes <- go extended body
+        let outer = frees bound t
             absNode =
-              wrapTermFrees a frees $
+              wrapTermFrees a outer $
                 Term.apps'
                   (Term.var a (Var.nameds "meta.ABT.Abs"))
-                  [metaName a (Var.name v), bodyDes]
+                  [metaName a (Var.name (extended Map.! v)), bodyDes]
             lamInner = Term.app a (Term.var a (Var.nameds "meta.TermF.Lam")) absNode
-         in wrapTermFrees a frees (Term.app a (Term.var a (Var.nameds "meta.ABT.Tm")) lamInner)
-      -- Variables.
-      -- \* Quote-bound (introduced by an enclosing [| x -> ... |]) →
-      --   emit @meta.ABT.Var@ inside this quote.
-      -- \* Resolves to a codebase term ref → @meta.TermF.Ref@.
-      -- \* Resolves to a constructor → @meta.TermF.Constructor@ /
-      --   @meta.TermF.Request@.
-      -- \* Otherwise (free in the quote, no codebase resolution) →
-      --   still @meta.ABT.Var@. This lets nested quotes refer to
-      --   binders from the enclosing quote by name, which is how the
-      --   Oleg-style staged power example threads its variable
-      --   through recursion. Users who want to splice an outer-scope
-      --   value have to write @${ ... }@ explicitly.
-      Term.Var' v ->
-        let varNode =
-              Term.app
-                a
-                (Term.var a (Var.nameds "meta.ABT.Var"))
-                (metaName a (Var.name v))
-            asMetaVar = wrapTermFrees a (Set.singleton v) varNode
-         in if Set.member v bound
-              then asMetaVar
-              else case resolveFreeVar v of
-                Just (Referent.Ref r) -> metaTm bound a t "TermF.Ref" [metaReference a r]
-                Just (Referent.Con (ConstructorReference r cid) CT.Data) ->
-                  metaTm bound a t "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
-                Just (Referent.Con (ConstructorReference r cid) CT.Effect) ->
-                  metaTm bound a t "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
-                Nothing -> asMetaVar
+        pure $ wrapTermFrees a outer (Term.app a (Term.var a (Var.nameds "meta.ABT.Tm")) lamInner)
+      -- Never turn an unresolved or ambiguous reference into an
+      -- implicitly capturable variable. Open syntax can be built explicitly.
+      Term.Var' v -> case Map.lookup v bound of
+        Just localName ->
+          pure $
+            wrapTermFrees a (Set.singleton localName) $
+              Term.app a (Term.var a (Var.nameds "meta.ABT.Var")) (metaName a (Var.name localName))
+        Nothing -> case resolveFreeVar v of
+          Just (Referent.Ref r) -> pure $ metaTm bound a t "TermF.Ref" [metaReference a r]
+          Just (Referent.Con (ConstructorReference r cid) CT.Data) ->
+            pure $ metaTm bound a t "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
+          Just (Referent.Con (ConstructorReference r cid) CT.Effect) ->
+            pure $ metaTm bound a t "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
+          Nothing -> Left ("Unknown or ambiguous name in quote: " <> Var.nameStr v)
       -- References — codebase-resolved Refs become @meta.TermF.Ref@
       -- nodes wrapping a @meta.Reference@ constructed inline from the
       -- builtin name or the hash + index.
       Term.Ref' r ->
-        metaTm bound a t "TermF.Ref" [metaReference a r]
+        pure $ metaTm bound a t "TermF.Ref" [metaReference a r]
       -- Constructors and Requests carry a ConstructorReference; emit
       -- the corresponding @meta.TermF.Constructor@ / @Request@ wrapping
       -- a @meta.ConstructorReference@.
       Term.Constructor' (ConstructorReference r cid) ->
-        metaTm bound a t "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
+        pure $ metaTm bound a t "TermF.Constructor" [metaCtorRef a r (fromIntegral cid)]
       Term.Request' (ConstructorReference r cid) ->
-        metaTm bound a t "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
+        pure $ metaTm bound a t "TermF.Request" [metaCtorRef a r (fromIntegral cid)]
       -- Application.
       Term.App' f x ->
-        metaTm bound a t "TermF.App" [go bound f, go bound x]
+        metaTm bound a t "TermF.App" <$> sequence [go bound f, go bound x]
       -- Literals.
       Term.Nat' n ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitNat" (Term.nat a n)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitNat" (Term.nat a n)]
       Term.Int' i ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitInt" (Term.int a i)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitInt" (Term.int a i)]
       Term.Float' f ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitFloat" (Term.float a f)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitFloat" (Term.float a f)]
       Term.Boolean' b ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a b)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a b)]
       Term.Text' s ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitText" (Term.text a s)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitText" (Term.text a s)]
       Term.Char' c ->
-        metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitChar" (Term.char a c)]
+        pure $ metaTm bound a t "TermF.Lit" [metaLit a "Literal.LitChar" (Term.char a c)]
       -- Non-recursive let — single binding wrapping a body that's
       -- @Abs v inner@. Mirror the v1 shape directly: a meta.TermF.Let
       -- around the binding plus an @meta.ABT.Abs@ over the body.
-      Term.Let1Named' v binding body ->
-        let bindingDes = go bound binding
-            bodyDes = go (Set.insert v bound) body
-            bodyFrees = ABT.freeVars body `Set.intersection` bound
-            absNode = wrapMetaAbs a bodyFrees (Var.name v) bodyDes
-         in metaTm bound a t "TermF.Let" [bindingDes, absNode]
+      Term.Let1Named' v binding body -> do
+        bindingDes <- go bound binding
+        let extended = bind bound v
+        bodyDes <- go extended body
+        let absNode = wrapMetaAbs a (frees (Map.delete v bound) body) (Var.name (extended Map.! v)) bodyDes
+        pure $ metaTm bound a t "TermF.Let" [bindingDes, absNode]
       -- Recursive lets — Cycle wraps an Abs chain over the bindings
       -- and body. All binders are simultaneously in scope inside every
       -- binding and the body.
-      Term.LetRecNamed' bs body ->
+      Term.LetRecNamed' bs body -> do
         let vs = fst <$> bs
-            allBound = bound `Set.union` Set.fromList vs
-            bindingsDes = (\(_, b) -> go allBound b) <$> bs
-            bodyDes = go allBound body
-            letRecInner =
+            allBound = foldl' bind bound vs
+        bindingsDes <- traverse (go allBound . snd) bs
+        bodyDes <- go allBound body
+        let letRecInner =
               Term.apps'
                 (Term.var a (Var.nameds "meta.TermF.LetRec"))
                 [Term.list a bindingsDes, bodyDes]
-            innerFrees = ABT.freeVars t `Set.intersection` bound
+            innerFrees = frees bound t
             tmWrapped =
               wrapTermFrees a innerFrees $
                 Term.app a (Term.var a (Var.nameds "meta.ABT.Tm")) letRecInner
             absChain =
               foldr
-                (\v inner -> wrapMetaAbs a innerFrees (Var.name v) inner)
+                (\v inner -> wrapMetaAbs a innerFrees (Var.name (allBound Map.! v)) inner)
                 tmWrapped
                 vs
             cycleInner =
               Term.app a (Term.var a (Var.nameds "meta.ABT.Cycle")) absChain
-         in wrapTermFrees a innerFrees cycleInner
+        pure $ wrapTermFrees a innerFrees cycleInner
       -- @if c then t else f@ — straight rewrite to @meta.TermF.If@.
       Term.If' c thn els ->
-        metaTm bound a t "TermF.If" [go bound c, go bound thn, go bound els]
+        metaTm bound a t "TermF.If" <$> sequence [go bound c, go bound thn, go bound els]
       -- @x && y@ — desugar as @if x then y else False@. (meta.TermF
       -- has no And/Or; this preserves semantics.)
       Term.And' x y ->
-        metaTm bound a t "TermF.If" [go bound x, go bound y, go bound (Term.boolean a False)]
+        metaTm bound a t "TermF.If" <$> sequence [go bound x, go bound y, go bound (Term.boolean a False)]
       -- @x || y@ — dually, @if x then True else y@.
       Term.Or' x y ->
-        metaTm bound a t "TermF.If" [go bound x, go bound (Term.boolean a True), go bound y]
+        metaTm bound a t "TermF.If" <$> sequence [go bound x, go bound (Term.boolean a True), go bound y]
       -- @handle e with h@ — straightforward rewrite.
       Term.Handle' h body ->
-        metaTm bound a t "TermF.Handle" [go bound h, go bound body]
+        metaTm bound a t "TermF.Handle" <$> sequence [go bound h, go bound body]
       -- List literal — desugar each element and emit @meta.TermF.List@.
-      Term.List' xs ->
-        let elemList = Term.list a (go bound <$> Foldable.toList xs)
-         in metaTm bound a t "TermF.List" [elemList]
-      -- Match. Each case's body and guard are wrapped in @Abs@ nodes
-      -- per pattern variable in left-to-right (AbsN') order. The meta
-      -- encoding mirrors this exactly: per-case Abs nodes wrap the
-      -- desugared body / guard around @meta.ABT.Abs (meta.Name.Name n)
-      -- inner@. The pattern itself is nameless.
-      Term.Match' scrut cases ->
-        let scrutDes = go bound scrut
-            caseExprs = lowerCase bound <$> cases
-            caseList = Term.list a caseExprs
-         in metaTm bound a t "TermF.Match" [scrutDes, caseList]
-      -- Anything else falls through as a free splice — the typechecker
-      -- still rejects unsupported shapes since they won't have a valid
-      -- 'meta.Term' type, but the parse doesn't fail outright.
-      _ -> t
+      Term.List' xs -> do
+        elems <- traverse (go bound) (Foldable.toList xs)
+        pure $ metaTm bound a t "TermF.List" [Term.list a elems]
+      Term.Match' scrut cases -> do
+        scrutDes <- go bound scrut
+        caseExprs <- traverse (lowerCase bound) cases
+        pure $ metaTm bound a t "TermF.Match" [scrutDes, Term.list a caseExprs]
+      Term.Ann' {} -> Left "Type annotations are not supported inside quotes."
+      _ -> Left "Unsupported expression inside quote."
 
     -- Lower one v1 'MatchCase' to a 'meta.MatchCase.MatchCase'
     -- expression. Pattern variables are peeled off the body via
     -- 'unabsA' and re-introduced as @meta.ABT.Abs@ wrappers around
     -- the recursively desugared body. The same is done for the
     -- guard, when present.
-    lowerCase ::
-      Set v ->
-      Term.MatchCase Ann (Term v Ann) ->
-      Term v Ann
-    lowerCase bnd (Term.MatchCase pat guardOpt body) =
-      let patTm = metaPattern a pat
-          (bodyBinders, bodyInner) = ABT.unabsA body
-          bodyBound = bnd `Set.union` Set.fromList (snd <$> bodyBinders)
-          bodyInnerDes = go bodyBound bodyInner
-          bodyFrees = ABT.freeVars body `Set.intersection` bnd
-          bodyAbs =
-            foldr
-              (\v inner -> wrapMetaAbs a bodyFrees (Var.name v) inner)
-              bodyInnerDes
-              (snd <$> bodyBinders)
-          guardTm = case guardOpt of
-            Nothing -> Term.var a (Var.nameds "Optional.None")
-            Just g ->
-              let (gBinders, gInner) = ABT.unabsA g
-                  gBound = bnd `Set.union` Set.fromList (snd <$> gBinders)
-                  gInnerDes = go gBound gInner
-                  gFrees = ABT.freeVars g `Set.intersection` bnd
-                  gAbs =
-                    foldr
-                      (\v inner -> wrapMetaAbs a gFrees (Var.name v) inner)
-                      gInnerDes
-                      (snd <$> gBinders)
-               in Term.app a (Term.var a (Var.nameds "Optional.Some")) gAbs
-       in Term.apps'
-            (Term.var a (Var.nameds "meta.MatchCase.MatchCase"))
-            [patTm, guardTm, bodyAbs]
+    lowerCase bnd (Term.MatchCase pat guardOpt body) = do
+      let lowerBranch branch = do
+            let (binders, inner) = ABT.unabsA branch
+                vs = snd <$> binders
+                extended = foldl' bind bnd vs
+            desugared <- go extended inner
+            pure $ foldr (wrapMetaAbs a (frees bnd branch) . Var.name . (extended Map.!)) desugared vs
+      bodyAbs <- lowerBranch body
+      guardTm <- case guardOpt of
+        Nothing -> pure (Term.var a (Var.nameds "Optional.None"))
+        Just g -> Term.app a (Term.var a (Var.nameds "Optional.Some")) <$> lowerBranch g
+      pure $
+        Term.apps'
+          (Term.var a (Var.nameds "meta.MatchCase.MatchCase"))
+          [metaPattern a pat, guardTm, bodyAbs]
 
-    -- Look up an unbound variable in the parser's Names environment.
-    -- Returns the single resolved Referent, or Nothing if the name
-    -- is unknown or ambiguous (treat both as "not a codebase ref,
-    -- leave it for the typechecker to splice or complain about").
     resolveFreeVar :: v -> Maybe Referent
     resolveFreeVar v = case Name.parseText (Var.name v) of
       Nothing -> Nothing
@@ -1148,7 +1116,7 @@ metaCtorRef a r cid =
 metaTm ::
   forall v.
   (Var v) =>
-  Set v -> -- enclosing quote-bound vars
+  Map v v -> -- enclosing quote-bound vars
   Ann ->
   Term v Ann -> -- source subterm (for free-var computation)
   String ->
@@ -1157,7 +1125,7 @@ metaTm ::
 metaTm bound a source ctor args =
   let inner = Term.apps' (Term.var a (Var.nameds ("meta." <> ctor))) args
       abtTm = Term.app a (Term.var a (Var.nameds "meta.ABT.Tm")) inner
-      frees = ABT.freeVars source `Set.intersection` bound
+      frees = Set.fromList (Map.elems (Map.restrictKeys bound (ABT.freeVars source)))
    in wrapTermFrees a frees abtTm
 
 -- | @meta.Term.Term <frees> payload@. The frees set is encoded as a

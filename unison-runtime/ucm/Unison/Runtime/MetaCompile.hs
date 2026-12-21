@@ -25,6 +25,7 @@ where
 import Data.Foldable (toList)
 import Data.Functor.Identity (runIdentity)
 import Data.Map qualified as Map
+import Data.Set qualified as Set
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -77,7 +78,32 @@ import Unison.Var qualified as Var
 -- | Decode a runtime 'Val' (expected to be a @meta.Term meta.TermF@
 -- closure) into a source-level 'Term Symbol ()'.
 compileTerm :: Val -> Either Text (Term Symbol ())
-compileTerm = decodeMetaTerm
+compileTerm val = do
+  source <- decodeMetaTerm val
+  if Set.null (ABT.freeVars source)
+    then restoreNames Map.empty source
+    else Left "Cannot compile open syntax. A variable has no enclosing binder."
+
+-- The parser gives template binders private names so that an independently
+-- spliced tree cannot capture them. Strip these only after composition,
+-- freshening against enclosing binders before writing ordinary source.
+restoreNames :: Map.Map Symbol Symbol -> Term Symbol () -> Either Text (Term Symbol ())
+restoreNames env tm = case ABT.out tm of
+  ABT.Var v -> Right (Term.var () (Map.findWithDefault v v env))
+  ABT.Abs v body
+    -- Re-entering one template can put two copies of the very same
+    -- binder around an occurrence. The syntax no longer distinguishes
+    -- which invocation supplied it. Never silently choose the inner one.
+    | Map.member v env,
+      " $quote$ " `Text.isInfixOf` Var.name v,
+      Set.member v (ABT.freeVars body) ->
+        Left "Ambiguous quoted binder. Use distinct templates for nested binders."
+    | otherwise ->
+        let base = Var.named (fst (Text.breakOn " $quote$ " (Var.name v)))
+            name = Var.freshIn (Set.fromList (Map.elems env)) base
+         in ABT.abs' () name <$> restoreNames (Map.insert v name env) body
+  ABT.Cycle body -> ABT.cycle' () <$> restoreNames env body
+  ABT.Tm f -> ABT.tm' () <$> traverse (restoreNames env) f
 
 -- ---------------------------------------------------------------
 -- meta.Term f wrapper

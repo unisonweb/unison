@@ -57,7 +57,7 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   48.  Loop.                  (37 terms, 5 types)
   49.  Map                    (type)
   50.  Map.                   (2 terms)
-  51.  Meta.                  (14 terms)
+  51.  Meta.                  (15 terms)
   52.  MutableArray           (builtin type)
   53.  MutableArray.          (6 terms)
   54.  MutableByteArray       (builtin type)

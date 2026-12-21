@@ -514,6 +514,7 @@ typecheckSrc name src = do
                 uniqueTypeGuid = \_ -> pure Nothing,
                 names = parseNames,
                 maybeNamespace = Nothing,
+                insideQuote = False,
                 localNamespacePrefixedTypesAndConstructors = mempty,
                 allowImplicitSyntax = False
               }

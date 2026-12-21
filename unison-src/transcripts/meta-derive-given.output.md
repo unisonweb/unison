@@ -104,7 +104,7 @@ scratch/main> add
 
 scratch/main> run storeShowNat
 
-  Right (termLink #am6f54si49)
+  Right (termLink #ot2uv9o6ts)
 ```
 
 ## Alias and mark as given
@@ -113,7 +113,7 @@ The hash printed above is now in the codebase. Bring it under the
 name `Show.nat` and mark it as a given.
 
 ``` ucm
-scratch/main> alias.term #am6f54si49 Show.nat
+scratch/main> alias.term #ot2uv9o6ts Show.nat
 
   Done.
 
@@ -129,7 +129,7 @@ scratch/main> mark.given Show.nat
 scratch/main> givens
 
   Definitions marked as givens (excluding libraries):
-    Show.nat#am6f54si49
+    Show.nat#ot2uv9o6ts
 ```
 
 ## Use the instance

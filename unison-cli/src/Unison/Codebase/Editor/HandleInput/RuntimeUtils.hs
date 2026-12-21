@@ -19,7 +19,6 @@ import Control.Lens
 import Control.Monad.Reader (ask)
 import Data.IORef
 import Data.List qualified as List
-import Data.List.NonEmpty (NonEmpty (..))
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import U.Codebase.Sqlite.Queries qualified as Queries
@@ -32,6 +31,9 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.BranchUtil qualified as BranchUtil
 import Unison.Codebase.CodeLookup (CodeLookup)
 import Unison.Codebase.CodeLookup.Util qualified as CL
+import Unison.Codebase.Editor.HandleInput.AliasType (handleAliasType)
+import Unison.Codebase.Editor.HandleInput.Delete (deleteTermNoninteractive)
+import Unison.Codebase.Editor.HandleInput.MoveTerm (doMoveTerm)
 import Unison.Codebase.Editor.Output
 import Unison.Codebase.Execute qualified as Codebase
 import Unison.Codebase.Path qualified as Path
@@ -39,7 +41,6 @@ import Unison.Codebase.Path.Parse qualified as Path.Parse
 import Unison.Codebase.ProjectPath qualified as PP
 import Unison.Codebase.Runtime qualified as Runtime
 import Unison.Codebase.Runtime.Profile (ProfileSpec (..))
-import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Hashing.V2.Convert qualified as Hashing
 import Unison.Name qualified as Name
@@ -155,18 +156,19 @@ evalUnisonTermWithCodeLookupE codeLookup mode ppe useCache tm = do
   -- aren't visible here (the snapshot is frozen at eval start).
   pp <- Cli.getCurrentProjectPath
   branch0 <- Cli.getBranch0FromProjectPath pp
-  let metaCb :: Runtime.MetaCallbacks Symbol
+  let enqueue action = atomicModifyIORef' pendingActions (\xs -> (action : xs, ()))
+      metaCb :: Runtime.MetaCallbacks Symbol
       metaCb =
         Runtime.MetaCallbacks
           { Runtime.metaPutTerm = metaPut,
             Runtime.metaAliasTerm = \ref name ->
-              modifyIORef pendingActions (Runtime.MAliasTerm ref name :),
+              enqueue (Runtime.MAliasTerm ref name),
             Runtime.metaAliasType = \ref name ->
-              modifyIORef pendingActions (Runtime.MAliasType ref name :),
+              enqueue (Runtime.MAliasType ref name),
             Runtime.metaDeleteTerm = \name ->
-              modifyIORef pendingActions (Runtime.MDeleteTerm name :),
+              enqueue (Runtime.MDeleteTerm name),
             Runtime.metaMoveTerm = \old new ->
-              modifyIORef pendingActions (Runtime.MMoveTerm old new :),
+              enqueue (Runtime.MMoveTerm old new),
             Runtime.metaLookupTerm = lookupTermInBranch branch0,
             Runtime.metaDependents = dependentsOfRef codebase
           }
@@ -266,104 +268,40 @@ dependentsOfRef codebase ref = do
       Codebase.dependents Queries.ExcludeOwnComponent ref
   pure (Set.toList deps)
 
--- | Apply one queued 'Runtime.MetaAction' to the current project
--- branch via the normal 'Cli.stepAt' machinery, so SQLite + LSP +
--- check-and-set behave exactly as if the user had typed the
--- equivalent UCM command.
+-- Apply commands in order, stopping at the first failure. The runtime
+-- may also receive links from a scratch file, so check persistence before
+-- binding a name. A runtime cache entry alone cannot back an alias.
 applyMetaAction :: Runtime.MetaAction -> Cli ()
 applyMetaAction = \case
-  Runtime.MAliasTerm ref nameText ->
-    withParsedSplit "Meta.aliasTerm" nameText \dest ->
-      Cli.stepAt
-        "Meta.aliasTerm"
-        (BranchUtil.makeAddTermName dest (Referent.Ref ref))
-  Runtime.MAliasType ref nameText ->
-    withParsedSplit "Meta.aliasType" nameText \dest -> do
-      -- Like UCM's alias.type: also re-bind the type's constructors
-      -- under the new name (e.g. aliasing Pair → Couple also gives
-      -- you Couple.Pair). Without this the new type is unusable in
-      -- constructor position.
-      env <- ask
-      -- Find the constructor referents and the names they were bound
-      -- under in the source location. The constructor *names* (as
-      -- distinct from anonymous "Constructor0" labels in the decl)
-      -- come from the current namespace: we walk the project root,
-      -- collect every (Referent.Con _ _, Name) pair for this type's
-      -- constructors, then rebind them under the destination type.
-      ctorSteps <- case Reference.toId ref of
-        Nothing -> pure []
-        Just typId -> do
-          (declType, numCtors) <-
-            Cli.runTransaction do
-              (,)
-                <$> Codebase.getDeclType env.codebase ref
-                <*> Codebase.expectDeclNumConstructors env.codebase typId
-          rootBranch0 <- Cli.getCurrentProjectRoot0
-          let allTerms = Branch.deepTerms rootBranch0
-              (destParentPP, destTypeSeg) = dest
-              destTypeAbs =
-                Path.descend (destParentPP ^. PP.absPath_) destTypeSeg
-          pure
-            [ ( ( destTypeAbs,
-                  -- the constructor's last name segment (without the
-                  -- enclosing type-name prefix)
-                  case Name.reverseSegments name of
-                    seg :| _ -> seg
-                ),
-                ctorReferent
-              )
-            | cid <- [0 .. fromIntegral numCtors - 1],
-              let ctorReferent = Referent.Con (ConstructorReference ref cid) declType,
-              name <-
-                take 1 . List.sortOn Name.countSegments . Set.toList $
-                  Relation.lookupDom ctorReferent allTerms
-            ]
-      pb <- Cli.getCurrentProjectBranch
-      let destAbs :: Path.Split Path.Absolute
-          destAbs = first (view PP.absPath_) dest
-      Cli.stepManyAt
-        pb
-        "Meta.aliasType"
-        ( BranchUtil.makeAddTypeName destAbs ref
-            : map (\(s, r) -> BranchUtil.makeAddTermName s r) ctorSteps
-        )
-  Runtime.MDeleteTerm nameText ->
-    withParsedSplit "Meta.deleteTerm" nameText \dest ->
-      Cli.stepAt
-        "Meta.deleteTerm"
-        (BranchUtil.makeAnnihilateTermName dest)
-  Runtime.MMoveTerm oldText newText ->
-    withParsedSplit "Meta.moveTerm (source)" oldText \src ->
-      withParsedSplit "Meta.moveTerm (destination)" newText \dest -> do
-        -- Look up the source term so we know what to re-bind. Skip
-        -- silently if missing or ambiguous — the macro asked us to
-        -- move something that isn't here.
-        srcReferents <- Cli.getTermsAt (HQ'.NameOnly src)
-        case Set.toList srcReferents of
-          [referent] -> do
-            pb <- Cli.getCurrentProjectBranch
-            Cli.stepManyAt
-              pb
-              "Meta.moveTerm"
-              [ BranchUtil.makeDeleteTermName (first (view PP.absPath_) src) referent,
-                BranchUtil.makeAddTermName (first (view PP.absPath_) dest) referent
-              ]
-          _ -> pure ()
+  Runtime.MAliasTerm ref nameText -> do
+    Cli.Env {codebase} <- ask
+    exists <- Cli.runTransaction (Codebase.isTerm codebase ref)
+    unless exists $ Cli.returnEarly (TermNotFound' (Reference.toShortHash ref))
+    dest' <- parseName nameText
+    dest <- Cli.resolveSplit' dest'
+    terms <- Cli.getTermsAt (HQ'.NameOnly dest)
+    unless (Set.null terms) $ Cli.returnEarly (TermAlreadyExists dest' terms)
+    Cli.stepAt "Meta.aliasTerm" (BranchUtil.makeAddTermName dest (Referent.Ref ref))
+  Runtime.MAliasType ref nameText -> do
+    Cli.Env {codebase} <- ask
+    exists <- Cli.runTransaction (Codebase.isType codebase ref)
+    unless exists $ Cli.returnEarly (TypeNotFound' (Reference.toShortHash ref))
+    dest <- parseName nameText
+    -- Prefer a named source so alias.type can also alias its constructors.
+    root <- Cli.getCurrentProjectRoot0
+    let names = List.sortOn Name.countSegments . Set.toList $ Relation.lookupDom ref (Branch.deepTypes root)
+        source = case names of
+          name : _ -> Right (HQ'.NameOnly (first (Path.AbsolutePath' . Path.Absolute) (Path.splitFromName name)))
+          [] -> Left (Reference.toShortHash ref)
+    handleAliasType False source dest
+  Runtime.MDeleteTerm nameText -> do
+    dest <- Cli.resolveSplit' =<< parseName nameText
+    deleteTermNoninteractive (Path.nameFromSplit (first (view PP.absPath_) dest))
+  Runtime.MMoveTerm oldText newText -> do
+    src <- parseName oldText
+    dest <- parseName newText
+    doMoveTerm (HQ'.NameOnly src) dest "Meta.moveTerm"
   where
-    withParsedSplit label nameText act =
-      case Path.Parse.parseSplit' (Text.unpack nameText) of
-        Left err ->
-          Cli.respond
-            ( Literal
-                ( P.warnCallout
-                    ( P.text label
-                        <> ": couldn't parse name "
-                        <> P.shown nameText
-                        <> ": "
-                        <> P.text err
-                    )
-                )
-            )
-        Right dest' -> do
-          dest <- Cli.resolveSplit' dest'
-          act dest
+    parseName nameText = case Path.Parse.parseSplit' (Text.unpack nameText) of
+      Left _ -> Cli.returnEarly (BadName nameText)
+      Right dest -> pure dest

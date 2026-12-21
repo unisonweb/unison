@@ -72,11 +72,11 @@ unique type Foo = Bar Nat Nat
   definitions would no longer typecheck.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in update-main-19fee309.u.
+  definitions to fix are in update-main-b9c1b317.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load update-main-19fee309.u
+      scratch/update-main> load update-main-b9c1b317.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -91,7 +91,7 @@ unique type Foo = Bar Nat Nat
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm update-main-19fee309.u
+``` unison :added-by-ucm update-main-b9c1b317.u
 type Foo = Bar Nat Nat
 
 -- The definitions below no longer typecheck with the changes above.
@@ -244,11 +244,11 @@ deleteproj/main> delete a
   still in use.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in delete-main-7450a948.u.
+  definitions to fix are in delete-main-398aa999.u.
 
   Edit the file, then run:
 
-      deleteproj/update-main> load delete-main-7450a948.u
+      deleteproj/update-main> load delete-main-398aa999.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -263,7 +263,7 @@ deleteproj/main> delete a
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm delete-main-7450a948.u
+``` unison :added-by-ucm delete-main-398aa999.u
 -- The definitions below depend on the deleted definitions.
 -- Please fix the errors and run `update`.
 
@@ -339,11 +339,11 @@ upgradeproj/main> upgrade old new
   I couldn't automatically upgrade old to new.
 
   You're now on a temporary branch, upgrade-old-to-new, and the
-  definitions to fix are in upgrade-old-to-new-c192da02.u.
+  definitions to fix are in upgrade-old-to-new-bcd0e1db.u.
 
   Edit the file, then run:
 
-      upgradeproj/upgrade-old-to-new> load upgrade-old-to-new-c192da02.u
+      upgradeproj/upgrade-old-to-new> load upgrade-old-to-new-bcd0e1db.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -359,7 +359,7 @@ upgradeproj/main> upgrade old new
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm upgrade-old-to-new-c192da02.u
+``` unison :added-by-ucm upgrade-old-to-new-bcd0e1db.u
 -- The definitions below no longer typecheck after upgrading.
 -- Please fix the errors, then run `update`.
 
@@ -501,11 +501,11 @@ mergeproj/alice> merge /bob
   mergeproj/alice.
 
   You're now on a temporary branch, merge-bob-into-alice, and
-  the definitions to fix are in merge-bob-into-alice-8c1c5a83.u.
+  the definitions to fix are in merge-bob-into-alice-fb81b5ac.u.
 
   Edit the file, then run:
 
-      mergeproj/merge-bob-into-alice> load merge-bob-into-alice-8c1c5a83.u
+      mergeproj/merge-bob-into-alice> load merge-bob-into-alice-fb81b5ac.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -520,7 +520,7 @@ mergeproj/alice> merge /bob
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm merge-bob-into-alice-8c1c5a83.u
+``` unison :added-by-ucm merge-bob-into-alice-fb81b5ac.u
 -- mergeproj/alice
 foo : Nat
 foo = 2

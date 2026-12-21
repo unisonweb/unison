@@ -125,6 +125,7 @@ import Unison.Util.Monoid (foldMapM)
 import Unison.Util.Pretty as P
 import Unison.Util.Recursion qualified as Rec
 import Unison.Util.Text qualified as Util.Text
+import Unison.Var qualified as Var
 import UnliftIO qualified
 import UnliftIO.Concurrent qualified as UnliftIO
 
@@ -1031,7 +1032,7 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
         pure . MetaDecomp.convertTerm . snd $ decompileCtx specs crs ctx val
       -- Preparing a quote adds both executable code and the backreferences
       -- needed to decompile its closures. Keep them together across concurrent
-      -- Meta.typecheck and Meta.store calls within this evaluation.
+      -- Meta.run and Meta.store calls within this evaluation.
       prepareMeta tm = do
         (tyrs, tmrs) <- collectDeps cl tm
         modifyMVar metaCtx $ \current -> do
@@ -1049,18 +1050,14 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
             | null errs -> metaRight (MetaDecomp.convertTerm tm)
             | otherwise -> metaLeftText "Meta.eval: cannot decompile result"
 
-      metaTC :: Val -> IO Val
-      metaTC val = case MetaC.compileTerm val of
-        Left err -> pure (metaLeftText err)
+      checkMeta :: Val -> IO (Either Text (Term Symbol, Type Symbol))
+      checkMeta val = case MetaC.compileTerm val of
+        Left err -> pure (Left err)
         Right tm -> do
           extraTL <- typeLookupForMetaTerm cl tm
-          case MetaC.typecheckTerm extraTL tm of
-            Left err -> pure (metaLeftText err)
-            Right ty -> do
-              mainRef <- prepareMeta tm
-              let linkVal =
-                    BoxedVal (Foreign (WrapReferent (RF.Ref mainRef)))
-              pure (metaRightPair (MetaDecomp.typeTermVal ty) linkVal)
+          pure ((tm,) <$> MetaC.typecheckTerm extraTL tm)
+      metaTC val = either metaLeftText (metaRight . MetaDecomp.typeTermVal . snd) <$> checkMeta val
+      metaRun val = checkMeta val >>= traverse (prepareMeta . fst)
       -- Decode a Link.Term Val into a Referent, look up the term's
       -- source via the runtime's CodeLookup, and return
       -- Optional (meta.Term meta.TermF). Builtin references and
@@ -1092,25 +1089,22 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
       metaStoreF val = case CR.metaPutTerm <$> metaPut of
         Nothing ->
           pure (metaLeftText "Meta.store: no codebase write callback available")
-        Just put -> case MetaC.compileTerm val of
-          Left err -> pure (metaLeftText err)
-          Right tm -> do
-            extraTL <- typeLookupForMetaTerm cl tm
-            case MetaC.typecheckTerm extraTL tm of
-              Left err -> pure (metaLeftText err)
-              Right ty -> do
-                let rid = Hashing.hashClosedTerm tm
-                    codebaseRef = RF.DerivedId rid
-                put rid tm ty
-                -- The canonical link returned by Meta.store must also
-                -- resolve to the compiled entry in the runtime cache.
-                mainRef <- prepareMeta tm
-                w <- refNumTm (ccache ctx) mainRef
-                atomically $
-                  modifyTVar' (refTm (ccache ctx)) (Map.insert codebaseRef w)
-                let linkVal =
-                      BoxedVal (Foreign (WrapReferent (RF.Ref codebaseRef)))
-                pure (metaRight linkVal)
+        Just put ->
+          checkMeta val >>= \case
+            Left err -> pure (metaLeftText err)
+            Right (tm, ty) -> do
+              -- Use the same typed component and annotated source as ordinary definitions.
+              let single = Map.singleton (Var.named "generated") (tm, ty, ())
+              case Hashing.hashTermComponents single of
+                ([], (Map.elems -> [(rid, source, checkedTy, ())])) -> do
+                  put rid source checkedTy
+                  mainRef <- prepareMeta tm
+                  w <- refNumTm (ccache ctx) mainRef
+                  let codebaseRef = RF.DerivedId rid
+                  atomically $
+                    modifyTVar' (refTm (ccache ctx)) (Map.insert codebaseRef w)
+                  pure (metaRight (BoxedVal (Foreign (WrapReferent (RF.Ref codebaseRef)))))
+                _ -> pure (metaLeftText "Meta.store: unable to hash the checked definition")
       -- Decode a meta.Reference Val, look up the type declaration in
       -- the codebase via CodeLookup, and return Optional (List
       -- (meta.ConstructorReference, Nat)). The Nat is the field
@@ -1221,6 +1215,7 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
         MetaCallbacksRT
           { metaDecompile = metaDecom,
             metaTypecheck = metaTC,
+            metaPrepare = metaRun,
             metaEval = metaEvalF,
             metaLoad = metaLoadF,
             metaStore = metaStoreF,
@@ -1249,14 +1244,6 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
 metaLeftText :: Text -> Val
 metaLeftText t =
   BoxedVal (Data1 TT.leftTag (BoxedVal (TextC (Util.Text.fromText t))))
-
--- | @Right (a, b)@ as a runtime @Either Text (a, b)@ closure.
-metaRightPair :: Val -> Val -> Val
-metaRightPair a b =
-  let unitVal = BoxedVal (Enum TT.unitTag)
-      inner = BoxedVal (Data2 TT.pairTag b unitVal)
-      pair = BoxedVal (Data2 TT.pairTag a inner)
-   in BoxedVal (Data1 TT.rightTag pair)
 
 -- | @None@ as a runtime @Optional x@ closure.
 metaNone :: Val

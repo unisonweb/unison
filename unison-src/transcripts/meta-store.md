@@ -39,3 +39,29 @@ roundTrip _ =
 ```ucm
 scratch/main> run roundTrip
 ```
+
+## Ordinary and generated definitions agree
+
+```unison
+ordinary : Nat
+ordinary = 42
+```
+
+```ucm
+scratch/main> add
+```
+
+```unison
+sameDefinition : '{IO} Either Text Boolean
+sameDefinition _ = match Meta.store [| 42 |] with
+  Left e -> Left e
+  Right link -> match Meta.load link with
+    None -> Left "missing stored source"
+    Some source -> match Meta.store source with
+      Left e -> Left e
+      Right again -> Right (Meta.lookup "ordinary" == Some link && link == again)
+```
+
+```ucm
+scratch/main> run sameDefinition
+```

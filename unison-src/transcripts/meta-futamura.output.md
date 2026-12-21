@@ -261,7 +261,7 @@ scratch/main> add
 
 scratch/main> run makePolyNat
 
-  Right (termLink #t6nbn09tsd)
+  Right (termLink #53ood2o8i9)
 
 scratch/main> view polyNat
 
@@ -439,11 +439,11 @@ scratch/main> add
 
 scratch/main> run makePolyBool
 
-  Right (termLink #r7hn0813kt)
+  Right (termLink #p7nov2ln2b)
 
 scratch/main> run makePolyText
 
-  Right (termLink #fa5njj13rg)
+  Right (termLink #qkq8ererfg)
 ```
 
 ## The reveal — three compilers, one source, three target programs

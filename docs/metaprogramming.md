@@ -17,9 +17,10 @@ There are two layers, related by encode/decode:
   AST. A value of type `meta.Term meta.TermF` is an AST node,
   manipulable with ordinary pattern matching.
 
-`Meta.decompile` turns a value into syntax. `Meta.typecheck` and
-`Meta.store` compile syntax to a link. `Meta.eval` evaluates the
-linked term and turns its result back into syntax.
+`Meta.decompile` turns a value into syntax. `Meta.typecheck` returns
+its inferred type as syntax. `Meta.run` checks and evaluates syntax
+without writing to the codebase. `Meta.store` persists a definition
+and returns its link, which `Meta.eval` can evaluate while cached.
 
 ## Surface syntax
 
@@ -38,11 +39,26 @@ constructors (codebase definitions resolve to `meta.TermF.Ref` /
 including the `cases` shorthand and effect patterns (`{ op args ->
 k }` / `{ x }`).
 
-A free variable inside a quote that doesn't resolve to a codebase
-reference is emitted as `meta.ABT.Var` carrying the bare name. This
-is what makes staged programming — like the classic Oleg-style
-`power` example — work: the recursive call refers to its parameter
-by name across stages.
+A quote first looks for a binder in the enclosing quoted code, even
+when the reference appears inside a nested quote in a splice. In
+`[| y -> ${power 7 [| y |]} |]` the inner `y` denotes the lambda
+argument even if the codebase already contains a definition called `y`.
+The parser gives quoted binders template-local names. A helper like
+`wrap z = [| x -> ${z} |]` can introduce its own `x` without capturing
+the caller's `x` in `[| x -> ${wrap [| x |]} |]`. Compilation restores
+readable binder names after composition and rejects open terms.
+
+Binder identities belong to templates. If a generator nests two copies
+of the same template around a use of the same binder, the syntax cannot
+tell which invocation supplied the variable. Checking, running or storing
+that syntax returns `Left`. Use distinct templates for those binders.
+
+Other names must resolve uniquely in the codebase. Use `meta.ABT.Var`
+to construct open syntax explicitly. Hand-built syntax uses names for
+binding, so its author is responsible for avoiding accidental capture.
+
+The parser rejects unsupported expressions, including type annotations
+inside quotes. Ordinary expressions inside splices can use annotations.
 
 ### Splice — `${ e }`
 
@@ -68,13 +84,14 @@ to call back into the runtime.
 | Builtin              | Type                                                                                  |
 |----------------------|---------------------------------------------------------------------------------------|
 | `Meta.decompile`     | `a -> {IO} meta.Term meta.TermF`                                                       |
-| `Meta.typecheck`     | `meta.Term meta.TermF -> {IO} Either Text (meta.Term meta.TypeF, Link.Term)`           |
+| `Meta.typecheck`     | `meta.Term meta.TermF -> {IO} Either Text (meta.Term meta.TypeF)`                      |
+| `Meta.run`           | `meta.Term meta.TermF -> {IO} Either Text (meta.Term meta.TermF)`                       |
 | `Meta.eval`          | `Link.Term -> {IO} Either Text (meta.Term meta.TermF)`                                 |
 | `Meta.load`          | `Link.Term -> {IO} Optional (meta.Term meta.TermF)`                                    |
 | `Meta.store`         | `meta.Term meta.TermF -> {IO} Either Text Link.Term`                                   |
 | `Meta.dataDeclShape` | `meta.Reference -> {IO} Optional [(meta.ConstructorReference, [meta.Term meta.TypeF])]`|
 | `Meta.linkRef`       | `Link.Term -> meta.Reference`                                                          |
-| `Meta.splice`        | `forall a. a -> a` (identity — splice round-trip marker)                               |
+| `Meta.splice`        | `meta.Term meta.TermF -> meta.Term meta.TermF` (splice marker)                               |
 | `Meta.aliasTerm`     | `Link.Term -> Text -> {IO} ()`                                                         |
 | `Meta.aliasType`     | `Link.Type -> Text -> {IO} ()`                                                         |
 | `Meta.deleteTerm`    | `Text -> {IO} ()`                                                                      |
@@ -82,20 +99,15 @@ to call back into the runtime.
 | `Meta.lookup`        | `Text -> {IO} Optional Link.Term`                                                      |
 | `Meta.dependents`    | `Link.Term -> {IO} [Link.Term]`                                                        |
 
-`Meta.decompile` lifts a runtime value to its AST. `Meta.store`
-typechecks an AST, hashes the result, and writes it to the
-codebase, returning the new `Link.Term`. `Meta.load` retrieves the
-stored source.
+`Meta.store` uses the same typed component hashing as `add`. `Meta.load`
+retrieves the stored source. `Meta.typecheck` and `Meta.run` never
+expose a runtime-only reference as a `Link.Term`.
 
-`Meta.eval` evaluates a term in the runtime cache. A `Link.Term`
-doesn't carry a result type, so the caller gets syntax and can inspect
-it by pattern matching. For example, to run a generated function `f` on
-`2`, typecheck `[| ${f} 2 |]`, evaluate the returned link, and match
-the resulting literal. This lets the typechecker check the application
-even when the function was built at runtime. See the
+To apply a generated function `f` to `2`, use `Meta.run [| ${f} 2 |]`
+and match the resulting syntax. See the
 [staged power example](../unison-src/transcripts/meta-quote-run.md).
-A constructor link, a cache miss, or a decompiler error yields `Left`.
-Evaluation can still raise runtime exceptions.
+`Meta.eval` returns `Left` for a constructor, a cache miss, or a
+decompiler error. Evaluation can still raise runtime exceptions.
 
 `Meta.dataDeclShape` introspects a data type's constructors and
 field types — the substrate for type-shape-driven derivers like
@@ -103,12 +115,16 @@ field types — the substrate for type-shape-driven derivers like
 `Link.Term`, useful for embedding hash-addressed references inside
 quoted code.
 
-The `aliasTerm`/`aliasType`/`deleteTerm`/`moveTerm`/`lookup`/
-`dependents` builtins are UCM's analogous commands available from
-inside `{IO}`. Mutating calls queue actions during evaluation and
-are applied via the standard branch-mutation machinery once the
-program returns to the CLI, so SQLite/LSP/check-and-set behave
-identically to the equivalent typed-in UCM command.
+`Meta.lookup` reads a snapshot taken at the start of evaluation.
+`Meta.dependents` queries the codebase. Namespace changes are queued
+until evaluation succeeds. UCM then checks and applies them in order.
+A rejected edit stops the queue and reports an error in UCM. Earlier
+successful edits remain in place. A runtime exception discards the
+queue. Returning an application-level `Left` counts as a normal return.
+
+Aliases require a stored definition or builtin and an unused destination.
+Moves use `move.term` checks. `Meta.deleteTerm` refuses to leave unnamed
+dependencies and never opens an interactive repair branch.
 
 For the opposite direction of `dependents` — "what does this
 *depend on*" — use the existing `Code.dependencies` builtin on a
@@ -165,6 +181,7 @@ A reading order, easiest to most demanding:
 |---------------------------------------|-------------------------------------------------------------|
 | `meta-tour.md`                        | Whirlwind tour through the whole API.                       |
 | `meta-quote.md`                       | Basic quoting, splicing, free-var handling.                 |
+| `meta-quote-run.md`                   | One-shot evaluation, scope and ambiguous binder errors.      |
 | `meta-quote-match.md`                 | Pattern matching inside quotes.                             |
 | `meta-quote-let.md`                   | `let`, `let rec`, `if`, `handle` inside quotes.             |
 | `meta-quote-power.md`                 | Oleg-style staged `power` — cross-stage variable binding.   |
@@ -179,9 +196,7 @@ A reading order, easiest to most demanding:
 - **Typed `Code a` wrapper.** Everything is `meta.Term meta.TermF`;
   a typed quotation layer (à la Scala 3 / MetaOCaml) is future work
   that could be built on top.
-- **Auto-lift / cross-stage persistence.** Splices are always
-  explicit. The free-var-in-quote → `meta.ABT.Var` rule covers the
-  common staging-by-name case but isn't a substitute.
+- **Auto-lift / cross-stage persistence.** Splices are explicit.
 
 The pinned meta types predate anonymous records. Quoting an anonymous
 record, update, or pattern is unsupported. Named data declarations and
@@ -195,7 +210,7 @@ their constructors continue to use the existing declaration API.
   value → `meta.Term` value (the `Meta.decompile` substrate).
 - `unison-runtime/ucm/Unison/Runtime/MetaCompile.hs` — `meta.Term`
   value → real `Term` AST + typechecker dispatch (the
-  `Meta.typecheck` / `Meta.store` substrate).
+  `Meta.typecheck` / `Meta.run` / `Meta.store` substrate).
 - `unison-runtime/ucm/Unison/Runtime/Interface.hs` — runtime
   installers for the `Meta.*` builtins (search for `metaTC`,
   `metaStoreF`, `metaAliasTermF`, etc.).

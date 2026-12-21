@@ -561,8 +561,7 @@ instance Tag Prim1 where
   tag2word SPEC = 66
   tag2word RTIR = 67
   tag2word MDCM = 68
-  tag2word MTYC = 69
-  -- Reject old bytecode that expects the unchecked result (tag 70).
+  -- Reject old bytecode expecting temporary links (69) or unchecked results (70).
   tag2word MLOD = 71
   tag2word MSTR = 72
   tag2word MDDS = 73
@@ -571,6 +570,8 @@ instance Tag Prim1 where
   tag2word MLKP = 76
   tag2word MDPS = 77
   tag2word MEVL = 78
+  tag2word MTYC = 79
+  tag2word MRUN = 80
 
   word2tag 0 = pure DECI
   word2tag 1 = pure DECN
@@ -642,7 +643,6 @@ instance Tag Prim1 where
   word2tag 66 = pure SPEC
   word2tag 67 = pure RTIR
   word2tag 68 = pure MDCM
-  word2tag 69 = pure MTYC
   word2tag 71 = pure MLOD
   word2tag 72 = pure MSTR
   word2tag 73 = pure MDDS
@@ -651,6 +651,8 @@ instance Tag Prim1 where
   word2tag 76 = pure MLKP
   word2tag 77 = pure MDPS
   word2tag 78 = pure MEVL
+  word2tag 79 = pure MTYC
+  word2tag 80 = pure MRUN
   word2tag n = unknownTag "Prim1" n
 
 instance Tag Prim2 where

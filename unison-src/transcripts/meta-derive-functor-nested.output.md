@@ -457,7 +457,7 @@ scratch/main> add
 
 scratch/main> run storeFunctorSearch
 
-  Right (termLink #30iqh0fhqm)
+  Right (termLink #89q92ri8ao)
 ```
 
 ## Alias the derived instance, mark it `given`, and use it
@@ -468,7 +468,7 @@ inspect it, mark it `given` so it participates in `Functor f`
 resolution, and exercise it on a nested `Search` value.
 
 ``` ucm
-scratch/main> alias.term #30iqh0fhqm Functor.search
+scratch/main> alias.term #89q92ri8ao Functor.search
 
   Done.
 

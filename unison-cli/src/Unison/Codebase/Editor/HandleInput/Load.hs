@@ -16,7 +16,7 @@ where
 import Control.Lens ((.=), (?=))
 import Control.Monad.Reader (ask)
 import Control.Monad.State.Strict qualified as State
-import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Merge.Strict qualified as Map
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -696,18 +696,19 @@ evalUnisonFile mode ppe unisonFile args = do
     -- not visible.
     pp <- Cli.getCurrentProjectPath
     branch0 <- Cli.getBranch0FromProjectPath pp
-    let metaCb :: Runtime.MetaCallbacks Symbol
+    let enqueue action = atomicModifyIORef' pendingActions (\xs -> (action : xs, ()))
+        metaCb :: Runtime.MetaCallbacks Symbol
         metaCb =
           Runtime.MetaCallbacks
             { Runtime.metaPutTerm = metaPut,
               Runtime.metaAliasTerm = \ref name ->
-                modifyIORef pendingActions (Runtime.MAliasTerm ref name :),
+                enqueue (Runtime.MAliasTerm ref name),
               Runtime.metaAliasType = \ref name ->
-                modifyIORef pendingActions (Runtime.MAliasType ref name :),
+                enqueue (Runtime.MAliasType ref name),
               Runtime.metaDeleteTerm = \name ->
-                modifyIORef pendingActions (Runtime.MDeleteTerm name :),
+                enqueue (Runtime.MDeleteTerm name),
               Runtime.metaMoveTerm = \old new ->
-                modifyIORef pendingActions (Runtime.MMoveTerm old new :),
+                enqueue (Runtime.MMoveTerm old new),
               Runtime.metaLookupTerm = RuntimeUtils.lookupTermInBranch branch0,
               Runtime.metaDependents = RuntimeUtils.dependentsOfRef env.codebase
             }

@@ -182,6 +182,7 @@ data POp
   | MDCM -- Meta.decompile
   | MTYC -- Meta.typecheck
   | MEVL -- Meta.eval
+  | MRUN -- Meta.run
   | MLOD -- Meta.load
   | MSTR -- Meta.store
   | MDDS -- Meta.dataDeclShape
@@ -365,7 +366,8 @@ opKind op = case op of
   MKCB -> EffectfulOp
   MDCM -> EffectfulOp
   MTYC -> EffectfulOp
-  MEVL -> EffectfulOp
+  MEVL -> CallingOp
+  MRUN -> CallingOp
   MLOD -> EffectfulOp
   MSTR -> EffectfulOp
   MDDS -> EffectfulOp
@@ -534,8 +536,7 @@ pOpCode op = case op of
   SPEC -> 152
   RTIR -> 153
   MDCM -> 154
-  MTYC -> 155
-  -- 156 was the prototype returning an unchecked value.
+  -- 155 returned a temporary link and 156 returned an unchecked value.
   MLOD -> 157
   MSTR -> 158
   MDDS -> 159
@@ -547,6 +548,8 @@ pOpCode op = case op of
   MLKP -> 165
   MDPS -> 166
   MEVL -> 167
+  MTYC -> 168
+  MRUN -> 169
 
 pOpAssoc :: [(POp, Word16)]
 pOpAssoc = map (\op -> (op, pOpCode op)) [minBound .. maxBound]

@@ -62,3 +62,52 @@ scratch/main> run roundTrip
 
   Right true
 ```
+
+## Ordinary and generated definitions agree
+
+``` unison
+ordinary : Nat
+ordinary = 42
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + ordinary : Nat
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> add
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
+  Done.
+```
+
+``` unison
+sameDefinition : '{IO} Either Text Boolean
+sameDefinition _ = match Meta.store [| 42 |] with
+  Left e -> Left e
+  Right link -> match Meta.load link with
+    None -> Left "missing stored source"
+    Some source -> match Meta.store source with
+      Left e -> Left e
+      Right again -> Right (Meta.lookup "ordinary" == Some link && link == again)
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + sameDefinition : '{IO} Either Text Boolean
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> run sameDefinition
+
+  Right true
+```

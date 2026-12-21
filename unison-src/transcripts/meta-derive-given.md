@@ -70,7 +70,7 @@ The hash printed above is now in the codebase. Bring it under the
 name `Show.nat` and mark it as a given.
 
 ```ucm
-scratch/main> alias.term #am6f54si49 Show.nat
+scratch/main> alias.term #ot2uv9o6ts Show.nat
 scratch/main> view Show.nat
 scratch/main> mark.given Show.nat
 scratch/main> givens

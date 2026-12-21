@@ -27,7 +27,7 @@ import Unison.Util.Pretty qualified as Pretty
 test :: Test ()
 test =
   scope "implicit-file-printing" $
-    let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+    let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
         check source = case runIdentity (Parsers.parseFile "roundtrip.u" source parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
           Left err -> crash (source <> "\n" <> show err)
           Right file ->

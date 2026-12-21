@@ -64,7 +64,7 @@ the quoted code evaluates as expected — `countdown 3 = 3 + 2 + 1 + 0
 = 6`:
 
 ```ucm
-scratch/main> alias.term #g5nqq4oii7 countDown3
+scratch/main> alias.term #trbjhmuq6s countDown3
 scratch/main> view countDown3
 ```
 
@@ -82,7 +82,7 @@ scratch/main> run runIt
 
 ```unison
 qIf : meta.Term meta.TermF
-qIf = [| n -> if n Nat.> 0 then "positive" else "zero" |]
+qIf = [| n -> if Nat.gt n 0 then "positive" else "zero" |]
 
 qBool : meta.Term meta.TermF
 qBool = [| x y -> x && (y || false) |]

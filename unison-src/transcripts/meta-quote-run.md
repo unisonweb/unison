@@ -1,26 +1,18 @@
 # Run a quote directly, no codebase write
 
-`Meta.store` persists a meta.Term back to the codebase, which is great
-when you want a permanent name for the rewritten code — but it isn't
-the only way to evaluate a quote. `Meta.typecheck` already does the
-two things `Meta.eval` needs: it typechecks the meta.Term against the
-codebase **and** runs `prepareEvaluation`, returning a `Link.Term`
-that's already registered in the runtime cache. Piping that link
-straight into `Meta.eval` evaluates the quote without any codebase
-write.
+`Meta.run` checks and evaluates syntax and returns the result as syntax.
+The prepared code stays in the runtime. No temporary link can escape to
+a namespace command.
 
 ```ucm :hide
 scratch/main> builtins.mergeio
 ```
 
-A reusable wrapper: typecheck-then-eval, returning `Either` to surface
-typecheck failures.
+Give the codebase an unrelated definition named `y` before parsing the
+generator. The inner quote should still use the outer lambda's argument.
 
 ```unison
-Meta.run : meta.Term meta.TermF -> {IO} Either Text (meta.Term meta.TermF)
-Meta.run mt = match Meta.typecheck mt with
-  Left e -> Left e
-  Right (_ty, link) -> Meta.eval link
+y = 3
 ```
 
 ```ucm
@@ -62,12 +54,68 @@ and no new hash committed to the codebase. The quote lives only as a
 runtime value, useful when the result is throwaway (a JIT-style code
 generator, a one-shot rewrite check, a REPL evaluator).
 
-The codebase comparison:
+| Operation | Result |
+|-----------|--------|
+| `Meta.typecheck mt` | Check the term and return its type as syntax. |
+| `Meta.run mt` | Check and evaluate the term, returning syntax. |
+| `Meta.store mt` | Persist the typed definition and return a `Link.Term`. |
+| `Meta.eval link` | Evaluate a cached link and return syntax. |
 
-| Step | Effect |
-|------|--------|
-| `Meta.typecheck mt` | typechecks against the codebase; **registers** the compiled term in the runtime's combinator cache; returns `(meta.Term TypeF, Link.Term)` |
-| `Meta.store mt` | same as above **plus** computes the canonical hash and writes `(Reference.Id, Term, Type)` to the SQLite codebase |
-| `Meta.eval link` | evaluates a cached term and returns its result as syntax in `Right` |
+A checked type cannot be aliased as if it were a stored definition.
 
-So `Meta.run = typecheck + eval` reuses what's already there.
+```unison :error
+aliasTemporary : '{IO} ()
+aliasTemporary _ = match Meta.typecheck [| 127 Nat.+ 31 |] with
+  Left _ -> ()
+  Right checked -> Meta.aliasTerm checked "temporary"
+```
+
+A failed check returns `Left` without evaluating anything.
+
+```unison
+rejectBadApplication : '{IO} Boolean
+rejectBadApplication _ = match Meta.run [| 1 2 |] with
+  Left _ -> true
+  Right _ -> false
+```
+
+```ucm
+scratch/main> run rejectBadApplication
+```
+
+A helper can introduce its own `x` without capturing the `x` supplied
+by its caller. The generated function returns its first argument.
+
+```unison
+wrap : meta.Term meta.TermF -> meta.Term meta.TermF
+wrap z = [| x -> ${z} |]
+
+firstArgument = [| x -> ${wrap [| x |]} |]
+
+testCapture : '{IO} Either Text (meta.Term meta.TermF)
+testCapture _ = Meta.run [| ${firstArgument} 7 9 |]
+```
+
+```ucm
+scratch/main> run testCapture
+```
+
+Nesting two invocations of one template can make a reference ambiguous.
+An error is safer than silently choosing the second argument.
+
+```unison
+gen : (meta.Term meta.TermF -> meta.Term meta.TermF) -> meta.Term meta.TermF
+gen k = [| x -> ${k [| x |]} |]
+
+pickFirst = gen (z -> gen (_ -> z))
+checkFirst : '{IO} Either Text (meta.Term meta.TermF)
+checkFirst _ = Meta.run [| ${pickFirst} 7 9 |]
+
+shadow : '{IO} Either Text (meta.Term meta.TermF)
+shadow _ = Meta.run [| (x -> x -> x -> x -> x) 1 2 3 4 |]
+```
+
+```ucm
+scratch/main> run checkFirst
+scratch/main> run shadow
+```

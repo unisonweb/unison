@@ -2718,21 +2718,24 @@ toQuotedSource ppe = unwrapTermNode
       App' (App' (Constructor' cr) _frees) abt
         | ctorNameEndsWith ppe "meta.Term.Term" cr CT.Data ->
             unwrapAbt abt
-      App' (Ref' (Reference.Builtin "Meta.splice")) inner ->
+      App' (Ref' (Reference.Builtin "Meta.splice.v2")) inner ->
         Just (app a (var a (Var.named "$ meta splice $")) inner)
       _ -> Nothing
+
+    -- The suffix separates binders during composition but is not source syntax.
+    binder = Var.named . fst . Text.breakOn " $quote$ "
 
     -- @meta.ABT.{Var, Abs, Cycle, Tm}@
     unwrapAbt tm = case tm of
       App' (Constructor' cr) (App' (Constructor' nc) (Text' name))
         | ctorNameEndsWith ppe "meta.ABT.Var" cr CT.Data,
           ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data ->
-            Just (var a (Var.named name))
+            Just (var a (binder name))
       App' (App' (Constructor' cr) (App' (Constructor' nc) (Text' name))) body
         | ctorNameEndsWith ppe "meta.ABT.Abs" cr CT.Data,
           ctorNameEndsWith ppe "meta.Name.Name" nc CT.Data -> do
             body' <- unwrapTermNode body
-            Just (lam a (a, Var.named name) body')
+            Just (lam a (a, binder name) body')
       App' (Constructor' cr) inner
         | ctorNameEndsWith ppe "meta.ABT.Cycle" cr CT.Data ->
             -- A Cycle wrapping an Abs chain over a TermF.LetRec is a
@@ -2741,7 +2744,7 @@ toQuotedSource ppe = unwrapTermNode
             case peelLetRec inner of
               Just (binders, bindings, body) ->
                 let inner' = ABT.tm' a (LetRec False bindings body)
-                    wrap n acc = ABT.abs' a (Var.named n) acc
+                    wrap n acc = ABT.abs' a (binder n) acc
                  in Just (ABT.cycle' a (foldr wrap inner' binders))
               Nothing -> unwrapTermNode inner
       App' (Constructor' cr) tf
@@ -2812,7 +2815,7 @@ toQuotedSource ppe = unwrapTermNode
             case binders of
               [name] ->
                 Just
-                  (ABT.tm' a (Let False binding (ABT.abs' a (Var.named name) body)))
+                  (ABT.tm' a (Let False binding (ABT.abs' a (binder name) body)))
               _ -> Nothing
       -- @meta.TermF.If c t f@
       App' (App' (App' (Constructor' cr) c) th) el
@@ -2859,7 +2862,7 @@ toQuotedSource ppe = unwrapTermNode
             pat <- unwrapPattern patTm
             let (bodyBinders, bodyInner) = peelMetaAbs bodyTm
             body' <- unwrapTermNode bodyInner
-            let bodyVs = (\n -> (a, Var.named n)) <$> bodyBinders
+            let bodyVs = (\n -> (a, binder n)) <$> bodyBinders
                 bodyWrapped = ABT.absChain' bodyVs body'
             guard' <- unwrapGuard guardTm
             Just (MatchCase pat guard' bodyWrapped)
@@ -2873,7 +2876,7 @@ toQuotedSource ppe = unwrapTermNode
         | ctorNameEndsWith ppe "Optional.Some" cr CT.Data -> do
             let (binders, gInner) = peelMetaAbs inner
             g <- unwrapTermNode gInner
-            let vs = (\n -> (a, Var.named n)) <$> binders
+            let vs = (\n -> (a, binder n)) <$> binders
             Just (Just (ABT.absChain' vs g))
       _ -> Nothing
 

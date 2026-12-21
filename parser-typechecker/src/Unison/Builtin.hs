@@ -388,13 +388,8 @@ typeOf a f r = maybe a f (Map.lookup r termRefTypes)
 builtinsSrc :: [BuiltinDSL]
 builtinsSrc =
   [ B "Any.unsafeExtract" $ forall1 "a" (\a -> anyt --> a),
-    -- The @Meta.splice@ builtin. Type @forall a. a -> a@ — runtime
-    -- identity. Inserted by the parser to wrap every @${ ... }@
-    -- splice inside a @[| ... |]@ quote so that the printer can
-    -- round-trip the splice marker back to @${ ... }@ source form.
-    -- (At runtime the wrapping is invisible: it just returns its
-    -- argument unchanged.)
-    B "Meta.splice" $ forall1 "a" (\a -> a --> a),
+    -- Keep splice markers for the printer and check even a quote consisting of a single splice.
+    B "Meta.splice.v2" $ metaSyntax --> metaSyntax,
     B "Int.+" $ int --> int --> int,
     B "Int.-" $ int --> int --> int,
     B "Int.*" $ int --> int --> int,
@@ -667,19 +662,10 @@ builtinsSrc =
     B "runtime.ir" $ forall1 "a" (\a -> a --> text),
     B "Meta.decompile" $
       forall1 "a" (\a -> a --> io (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
-    B "Meta.typecheck" $
-      Type.app () (Type.metaTerm ()) (Type.metaTermF ())
-        --> io
-          ( eithert
-              text
-              ( tuple
-                  [ Type.app () (Type.metaTerm ()) (Type.metaTypeF ()),
-                    termLink
-                  ]
-              )
-          ),
+    B "Meta.typecheck.v2" $ metaSyntax --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTypeF ()))),
+    B "Meta.run" $ metaSyntax --> io (eithert text metaSyntax),
     -- A Link.Term carries no result type. Never expose the linked value
-    -- at a type chosen by the caller, even for freshly typechecked links.
+    -- at a type chosen by the caller.
     B "Meta.eval.v2" $
       termLink --> io (eithert text (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))),
     B "Meta.load" $
@@ -1859,6 +1845,9 @@ code = Type.code ()
 value = Type.value ()
 
 termLink = Type.termLink ()
+
+metaSyntax :: Type
+metaSyntax = Type.app () (Type.metaTerm ()) (Type.metaTermF ())
 
 typeLink = Type.typeLink ()
 

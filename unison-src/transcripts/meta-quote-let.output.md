@@ -58,7 +58,7 @@ scratch/main> view qLet
 
 scratch/main> run storeLet
 
-  Right (termLink #voae3dba95)
+  Right (termLink #hcftu89tk5)
 ```
 
 ## Recursive let
@@ -110,14 +110,14 @@ scratch/main> view qLetRec
 
 scratch/main> run storeLetRec
 
-  Right (termLink #g5nqq4oii7)
+  Right (termLink #trbjhmuq6s)
 ```
 
 Aliasing the stored term and `run`ning it through a wrapper confirms
 the quoted code evaluates as expected — `countdown 3 = 3 + 2 + 1 + 0 = 6`:
 
 ``` ucm
-scratch/main> alias.term #g5nqq4oii7 countDown3
+scratch/main> alias.term #trbjhmuq6s countDown3
 
   Done.
 
@@ -161,7 +161,7 @@ scratch/main> run runIt
 
 ``` unison
 qIf : meta.Term meta.TermF
-qIf = [| n -> if n Nat.> 0 then "positive" else "zero" |]
+qIf = [| n -> if Nat.gt n 0 then "positive" else "zero" |]
 
 qBool : meta.Term meta.TermF
 qBool = [| x y -> x && (y || false) |]

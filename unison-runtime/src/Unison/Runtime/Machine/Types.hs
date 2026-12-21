@@ -276,13 +276,10 @@ data MetaCallbacksRT = MetaCallbacksRT
     -- specifically so the lookup tables can be re-read on each call;
     -- baseCCache supplies a stub that errors if no installer ran.
     metaDecompile :: Val -> IO Val,
-    -- | How Meta.typecheck (MTYC) processes a meta.Term meta.TermF
-    -- closure into an Either Text (Term TypeF, Code) closure.
-    -- Overridden at evaluation start so the implementation can use
-    -- the EvalCtx-level data spec and float remap state when
-    -- compiling the typechecked Term into runnable Code. baseCCache
-    -- supplies a stub.
+    -- | Return the inferred type as syntax, without preparing code.
     metaTypecheck :: Val -> IO Val,
+    -- | The prepared reference never escapes to Unison as a Link.Term.
+    metaPrepare :: Val -> IO (Either Data.Text.Text Reference),
     -- | Reify the result of MEVL as Either Text (meta.Term meta.TermF).
     metaEval :: Either Data.Text.Text Val -> IO Val,
     -- | How Meta.load (MLOD) resolves a Link.Term closure into
@@ -337,6 +334,7 @@ noMetaCallbacks =
   MetaCallbacksRT
     { metaDecompile = unary "Meta.decompile",
       metaTypecheck = unary "Meta.typecheck",
+      metaPrepare = unary "Meta.run",
       metaEval = unary "Meta.eval",
       metaLoad = unary "Meta.load",
       metaStore = unary "Meta.store",

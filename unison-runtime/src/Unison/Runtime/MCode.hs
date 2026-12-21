@@ -578,6 +578,7 @@ data Prim1
     MDCM -- Meta.decompile
   | MTYC -- Meta.typecheck
   | MEVL -- Meta.eval
+  | MRUN -- Meta.run
   | MLOD -- Meta.load
   | MSTR -- Meta.store
   | MDDS -- Meta.dataDeclShape
@@ -2725,6 +2726,7 @@ emitPOp ANF.TIKR = emitP1 TIKR
 emitPOp ANF.MDCM = emitP1 MDCM
 emitPOp ANF.MTYC = emitP1 MTYC
 emitPOp ANF.MEVL = emitP1 MEVL
+emitPOp ANF.MRUN = emitP1 MRUN
 emitPOp ANF.MLOD = emitP1 MLOD
 emitPOp ANF.MSTR = emitP1 MSTR
 emitPOp ANF.MDDS = emitP1 MDDS

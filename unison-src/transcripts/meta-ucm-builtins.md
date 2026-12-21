@@ -1,9 +1,6 @@
 # UCM-as-builtins — namespace mutation from inside `{IO}`
 
-Five builtins let macros do everything UCM's `alias.term`/`alias.type`/
-`delete.term`/`move.term`/`lookup` commands do, from inside an
-ordinary `'{IO}` program. Plus `Meta.dependents` for analysis. No
-round-trips through the UCM prompt; the macro is the whole story.
+A metaprogram can query the codebase and queue namespace edits in `{IO}`.
 
 | Builtin           | Type                                       |
 |-------------------|--------------------------------------------|
@@ -14,11 +11,9 @@ round-trips through the UCM prompt; the macro is the whole story.
 | `Meta.lookup`     | `Text -> {IO} Optional Link.Term`          |
 | `Meta.dependents` | `Link.Term -> {IO} [Link.Term]`            |
 
-Mutating calls queue actions during evaluation and are applied via
-the standard branch-mutation machinery after the runtime returns,
-so SQLite/LSP/check-and-set behave exactly as if the user had typed
-the equivalent UCM command. Read-only calls (`lookup`,
-`dependents`) hit the branch snapshot/codebase directly.
+UCM checks and applies queued edits in order after evaluation succeeds.
+An invalid edit stops the queue. Earlier successful edits remain in place.
+`Meta.lookup` reads the initial namespace snapshot.
 
 There is no `Meta.dependencies` because the existing
 `Code.dependencies : Code -> [Link.Term]` already covers the
@@ -163,4 +158,44 @@ scratch/main> run failAfterMove
 
 ```ucm
 scratch/main> view twice
+```
+
+## Rejected edits preserve the original names
+
+```unison
+moveOntoSeed : '{IO} ()
+moveOntoSeed _ = Meta.moveTerm "twice" "seed"
+
+aliasOntoSeed : '{IO} ()
+aliasOntoSeed _ = Meta.aliasTerm (termLink twice) "seed"
+
+deleteSeed : '{IO} ()
+deleteSeed _ = Meta.deleteTerm "seed"
+
+missingSource : '{IO} ()
+missingSource _ = Meta.moveTerm "absentSource" "newTarget"
+```
+
+```ucm
+scratch/main> add
+```
+
+```ucm :error
+scratch/main> run moveOntoSeed
+```
+
+```ucm :error
+scratch/main> run aliasOntoSeed
+```
+
+```ucm :error
+scratch/main> run deleteSeed
+```
+
+```ucm :error
+scratch/main> run missingSource
+```
+
+```ucm
+scratch/main> view seed twice
 ```

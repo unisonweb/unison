@@ -24,7 +24,7 @@ import Unison.Var qualified as Var
 
 test :: Test ()
 test =
-  let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing mempty True
+  let parser = Parser.ParsingEnv mempty (const (pure Nothing)) Builtin.names Nothing False mempty True
       parse source = either (crash . show) pure (runIdentity (Parsers.parseFile "rewrite.u" source parser) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann))
       ppe = PPE.makePPE (PPE.hqNamer 10 Builtin.names) PPE.dontSuffixify
       render file = either (crash . show) (pure . Text.unpack . Pretty.toPlain 80) (Printer.render (PPED.PrettyPrintEnvDecl ppe ppe) file)

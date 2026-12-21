@@ -65,7 +65,7 @@ scratch/main> view classify
 ```unison
 withGuard : meta.Term meta.TermF
 withGuard = [| n -> match n with
-                      m | m Nat.> 10 -> "big"
+                      m | Nat.gt m 10 -> "big"
                       _ -> "small" |]
 
 reuseScrut : meta.Term meta.TermF
@@ -130,6 +130,6 @@ match — the `[| match ${optExpr} with ... |]` template, with the
 splice slots filled in, has produced an ordinary Unison program:
 
 ```ucm
-scratch/main> alias.term #rqpca9c9tk derived
+scratch/main> alias.term #kf5u9i38v6 derived
 scratch/main> view derived
 ```

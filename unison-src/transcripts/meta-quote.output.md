@@ -70,7 +70,10 @@ produced a natural number literal.
 
 ``` unison
 evalNat : Link.Term ->{IO} Either Text Nat
-evalNat link = match Meta.eval link with
+evalNat link = readNat (Meta.eval link)
+
+readNat : Either Text (meta.Term meta.TermF) -> Either Text Nat
+readNat result = match result with
   Left e -> Left e
   Right (meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n)))) -> Right n
   Right _ -> Left "Expected a Nat literal"
@@ -85,6 +88,7 @@ runQuoted _ = match Meta.store fortyTwo with
   Loading changes detected in scratch.u.
 
   + evalNat   : Link.Term ->{IO} Either Text Nat
+  + readNat   : Either Text (meta.Term TermF) -> Either Text Nat
   + runQuoted : '{IO} Either Text Nat
 
   Run `update` to apply these changes to your codebase.
@@ -177,9 +181,7 @@ runId _ = match Meta.store idQuoted with
   Left e -> Left e
   Right link -> match Meta.eval link with
     Left e -> Left e
-    Right identity -> match Meta.typecheck [| ${identity} 7 |] with
-      Left e -> Left e
-      Right (_, applied) -> evalNat applied
+    Right identity -> readNat (Meta.run [| ${identity} 7 |])
 ```
 
 ``` ucm :added-by-ucm
@@ -231,13 +233,11 @@ uncheckedSuccess link = Meta.eval link
       2 | uncheckedSuccess link = Meta.eval link
 ```
 
-A valid link to a text literal reaches the fallback in `evalNat`.
+A text literal reaches the fallback in `readNat`.
 
 ``` unison
 wrongLiteral : '{IO} Either Text Nat
-wrongLiteral _ = match Meta.typecheck [| "hello" |] with
-  Left e -> Left e
-  Right (_, link) -> evalNat link
+wrongLiteral _ = readNat (Meta.run [| "hello" |])
 ```
 
 ``` ucm :added-by-ucm
@@ -287,7 +287,7 @@ unsupported = [| { x: 3 } |]
   Loading changes detected in scratch.u.
 
   The parser failed with this message:
-  The meta schema does not support anonymous records.
+  Unsupported expression inside quote.
 ```
 
 ``` unison :error
@@ -300,5 +300,57 @@ unsupportedPattern = [| r -> match r with
   Loading changes detected in scratch.u.
 
   The parser failed with this message:
-  The meta schema does not support anonymous records.
+  The meta schema does not support anonymous record patterns.
+```
+
+## Quotes always produce syntax
+
+Unsupported nodes must never return an ordinary expression, even inside an application.
+
+``` unison :error
+annotated = [| (42 : Nat) |]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  The parser failed with this message:
+  Type annotations are not supported inside quotes.
+```
+
+``` unison :error
+nestedAnnotation = [| 1 Nat.+ (2 : Nat) |]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  The parser failed with this message:
+  Type annotations are not supported inside quotes.
+```
+
+``` unison :error
+invalidSplice = [| ${42} |]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  The 1st argument to `splice`
+
+            has type:  Nat
+      but I expected:  meta.Term TermF
+
+      1 | invalidSplice = [| ${42} |]
+```
+
+``` unison :error
+unknownName = [| missingQuotedDefinition |]
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  The parser failed with this message:
+  Unknown or ambiguous name in quote: missingQuotedDefinition
 ```

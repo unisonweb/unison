@@ -117,14 +117,14 @@ scratch/main> add
 
 scratch/main> run storeIt
 
-  Right (termLink #vbh2muhdpi)
+  Right (termLink #tr2uqdhmjb)
 ```
 
 Alias the stored term and view it — the macro is fully expanded
 into ordinary Unison:
 
 ``` ucm
-scratch/main> alias.term #vbh2muhdpi derived
+scratch/main> alias.term #tr2uqdhmjb derived
 
   Done.
 
@@ -217,7 +217,7 @@ scratch/main> view countdownAst
 
 scratch/main> run storeCountdown
 
-  Right (termLink #5ji183lo3f)
+  Right (termLink #umj8kc44ik)
 ```
 
 ## 6\. End-to-end: derive Functor for a recursive type

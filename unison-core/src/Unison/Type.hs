@@ -837,15 +837,11 @@ existentializeArrows newVar t = ABT.visit go t
           needsEffect = case b of
             Effect1' _ _ -> False
             ImplicitArrow' _ _ -> False
-            ForallNamed' _ _ -> False
             _ -> True
       es <- if needsEffect then (: []) <$> newVar else pure []
       a <- existentializeArrows newVar a
       b <- existentializeArrows newVar b
       pure $ implicitArrow ann a (if needsEffect then effect ann (var ann <$> es) b else b)
-    -- A nested forall is an explicit higher-rank annotation. Fresh
-    -- effect variables in its body could escape its quantifier.
-    go t@(ForallNamed' _ _) = Just (pure t)
     go _ = Nothing
 
 purifyArrows :: (Ord v) => Type v a -> Type v a

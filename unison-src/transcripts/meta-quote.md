@@ -40,7 +40,10 @@ produced a natural number literal.
 
 ```unison
 evalNat : Link.Term ->{IO} Either Text Nat
-evalNat link = match Meta.eval link with
+evalNat link = readNat (Meta.eval link)
+
+readNat : Either Text (meta.Term meta.TermF) -> Either Text Nat
+readNat result = match result with
   Left e -> Left e
   Right (meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n)))) -> Right n
   Right _ -> Left "Expected a Nat literal"
@@ -94,9 +97,7 @@ runId _ = match Meta.store idQuoted with
   Left e -> Left e
   Right link -> match Meta.eval link with
     Left e -> Left e
-    Right identity -> match Meta.typecheck [| ${identity} 7 |] with
-      Left e -> Left e
-      Right (_, applied) -> evalNat applied
+    Right identity -> readNat (Meta.run [| ${identity} 7 |])
 ```
 
 ```ucm
@@ -118,13 +119,11 @@ uncheckedSuccess : Link.Term ->{IO} Either Text Text
 uncheckedSuccess link = Meta.eval link
 ```
 
-A valid link to a text literal reaches the fallback in `evalNat`.
+A text literal reaches the fallback in `readNat`.
 
 ```unison
 wrongLiteral : '{IO} Either Text Nat
-wrongLiteral _ = match Meta.typecheck [| "hello" |] with
-  Left e -> Left e
-  Right (_, link) -> evalNat link
+wrongLiteral _ = readNat (Meta.run [| "hello" |])
 ```
 
 ```ucm
@@ -154,4 +153,24 @@ unsupported = [| { x: 3 } |]
 unsupportedPattern = [| r -> match r with
   { x: v } -> v
   |]
+```
+
+## Quotes always produce syntax
+
+Unsupported nodes must never return an ordinary expression, even inside an application.
+
+```unison :error
+annotated = [| (42 : Nat) |]
+```
+
+```unison :error
+nestedAnnotation = [| 1 Nat.+ (2 : Nat) |]
+```
+
+```unison :error
+invalidSplice = [| ${42} |]
+```
+
+```unison :error
+unknownName = [| missingQuotedDefinition |]
 ```

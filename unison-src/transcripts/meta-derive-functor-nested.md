@@ -309,7 +309,7 @@ inspect it, mark it `given` so it participates in `Functor f`
 resolution, and exercise it on a nested `Search` value.
 
 ```ucm
-scratch/main> alias.term #30iqh0fhqm Functor.search
+scratch/main> alias.term #89q92ri8ao Functor.search
 scratch/main> view Functor.search
 scratch/main> mark.given Functor.search
 ```

@@ -16,7 +16,7 @@ import Unison.Var qualified as Var
 
 test :: Test ()
 test =
-  let env enabled = Parser.ParsingEnv mempty (const (pure Nothing)) mempty Nothing mempty enabled
+  let env enabled = Parser.ParsingEnv mempty (const (pure Nothing)) mempty Nothing False mempty enabled
       parse enabled source = runIdentity (Parser.run (Parser.root Parser.term) source (env enabled)) :: Either (Parser.Err Symbol) (Term.Term Symbol Ann)
       binding source = runIdentity (Parser.run (Parser.root Parser.binding) source (env True)) :: Either (Parser.Err Symbol) ((Ann, Symbol), Term.Term Symbol Ann)
       inspect enabled source action = either (crash . show) action (parse enabled source)

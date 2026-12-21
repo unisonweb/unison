@@ -71,11 +71,8 @@ scratch/main> view power
       else [| ${x} Nat.* ${power (Nat.drop n 1) x} |]
 ```
 
-Build the AST of `\y -> y^7`. The outer `[| y -> ... |]` introduces a
-HOAS-bound `y`; the inner `[| y |]` inside the splice refers back to
-that binder by name. `power 7 [| y |]` unrolls to
-`y * (y * (square (square y)))` — three multiplications plus one
-top-level multiply, instead of the naive seven.
+The inner `[| y |]` refers to the binder introduced by the surrounding
+quote. The call to `power` builds the body of the generated function.
 
 ``` unison
 power7 : meta.Term meta.TermF

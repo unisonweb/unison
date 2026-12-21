@@ -80,7 +80,7 @@ scratch/main> add
 
 scratch/main> run runOpt
 
-  Right (termLink #panfc5kal7)
+  Right (termLink #9a9cmb67pd)
 ```
 
 ## Cases shorthand — literal patterns and wildcards
@@ -126,7 +126,7 @@ scratch/main> view classify
 ``` unison
 withGuard : meta.Term meta.TermF
 withGuard = [| n -> match n with
-                      m | m Nat.> 10 -> "big"
+                      m | Nat.gt m 10 -> "big"
                       _ -> "small" |]
 
 reuseScrut : meta.Term meta.TermF
@@ -256,7 +256,7 @@ scratch/main> add
 
 scratch/main> run storeDefault
 
-  Right (termLink #rqpca9c9tk)
+  Right (termLink #kf5u9i38v6)
 ```
 
 Aliasing the stored term and viewing it shows the fully expanded
@@ -264,7 +264,7 @@ match — the `[| match ${optExpr} with ... |]` template, with the
 splice slots filled in, has produced an ordinary Unison program:
 
 ``` ucm
-scratch/main> alias.term #rqpca9c9tk derived
+scratch/main> alias.term #kf5u9i38v6 derived
 
   Done.
 

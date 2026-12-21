@@ -224,6 +224,7 @@ makeMergeblob sourceMarks hydrate loadDependents loadLibdepsNames loadTypeLookup
                        in \name -> Identity (Map.lookup name guids),
                     names = Names.fromUnconflicted unconflictedDefns <> libdepsNames.new,
                     maybeNamespace = Nothing,
+                    insideQuote = False,
                     localNamespacePrefixedTypesAndConstructors = mempty,
                     allowImplicitSyntax = isJust sourceMarks
                   }

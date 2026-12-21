@@ -505,6 +505,7 @@ data Output
   | FailedToFetchLatestReleaseOfBase
   | HappyCoding
   | ProjectHasNoReleases ProjectName
+  | MetaDeleteInUse
   | DeleteFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure2 !ScratchFileHandoff
@@ -676,6 +677,7 @@ isNumberedFailureForMcp o = isNumberedFailure o && not (isEmptyDiff o)
 
 isFailure :: Output -> Bool
 isFailure o = case o of
+  MetaDeleteInUse -> True
   DeleteFailure {} -> True
   UpdateTypecheckingFailure {} -> True
   UpdateTypecheckingFailure2 {} -> True

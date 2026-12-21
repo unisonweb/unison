@@ -456,11 +456,6 @@ exec env henv !_activeThreads !stk !k _ (Prim1 MDCM i) = do
 exec env henv !_activeThreads !stk !k _ (Prim1 MTYC i) = do
   v <- peekOff stk i
   stk <- bump stk
-  -- Dispatch to the metaTypecheck function installed on the CCache.
-  -- At evaluation time, 'Unison.Runtime.Interface' overrides this
-  -- with an EvalCtx-aware version that compiles the typechecked
-  -- term into runnable Code via prepareEvaluation; baseCCache
-  -- supplies a stub that errors if no installer ran.
   poke stk =<< metaTypecheck (metaCallbacks env) v
   pure (False, henv, stk, k)
 exec env henv !_activeThreads !stk !k _ (Prim1 MLOD i) = do
@@ -509,11 +504,16 @@ exec env henv !_activeThreads !stk !k _ (Prim1 MDPS i) = do
   stk <- bump stk
   poke stk =<< metaDependents (metaCallbacks env) v
   pure (False, henv, stk, k)
-exec env henv !activeThreads !stk !k _ (Prim1 MEVL i) = do
-  referent <- peekOffBi @Referent stk i
-  result <- case referent of
-    Con' {} -> pure (Left "Meta.eval: expected a term link, got a constructor")
-    Ref' ref -> do
+exec env henv !activeThreads !stk !k _ (Prim1 op i) | op == MEVL || op == MRUN = do
+  target <- case op of
+    MRUN -> peekOff stk i >>= metaPrepare (metaCallbacks env)
+    _ ->
+      peekOffBi @Referent stk i >>= \case
+        Con' {} -> pure (Left "Meta.eval: expected a term link, got a constructor")
+        Ref' ref -> pure (Right ref)
+  result <- case target of
+    Left err -> pure (Left err)
+    Right ref -> do
       rtm <- readTVarIO (refTm env)
       case M.lookup ref rtm of
         Nothing -> pure (Left "Meta.eval: term is not in the runtime cache")
