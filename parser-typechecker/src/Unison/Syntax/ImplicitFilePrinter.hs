@@ -1,5 +1,5 @@
 -- | Canonical source for definitions which have already been elaborated.
-module Unison.Syntax.ImplicitFilePrinter (renderDefns) where
+module Unison.Syntax.ImplicitFilePrinter (renderDefns, renderDefnsWithTestNames) where
 
 import Control.Monad.Writer (WriterT (..), runWriter, runWriterT)
 import Data.Map.Strict qualified as Map
@@ -39,7 +39,24 @@ renderDefns ::
   Set Name ->
   DefnsF (Map Name) (Term v a, Type v a) (TypeReferenceId, Decl v a) ->
   Either Name (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
-renderDefns givens classes constructors ppe needsGuid defns = do
+renderDefns givens classes constructors ppe needsGuid defns =
+  let tests = Map.keysSet (Map.filter (Typechecker.isEqual (Builtin.testResultListType mempty) . snd) defns.terms)
+   in renderDefnsWithTestNames tests givens classes constructors ppe needsGuid defns
+
+-- | Checked files know which bindings are test watches. A term whose type is
+-- [Test.Result] alone must not be converted into a test watch during printing.
+renderDefnsWithTestNames ::
+  forall v a.
+  (Var v, Monoid a) =>
+  Set Name ->
+  Set Name ->
+  Set Name ->
+  DeclNameLookup ->
+  PrettyPrintEnvDecl ->
+  Set Name ->
+  DefnsF (Map Name) (Term v a, Type v a) (TypeReferenceId, Decl v a) ->
+  Either Name (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
+renderDefnsWithTestNames tests givens classes constructors ppe needsGuid defns = do
   (types, accessors) <- runWriterT (Map.traverseWithKey renderType defns.types)
   pure Defns {types, terms = Map.mapMaybeWithKey (renderTerm accessors) defns.terms}
   where
@@ -57,7 +74,7 @@ renderDefns givens classes constructors ppe needsGuid defns = do
     renderTerm accessors name (body, typ) = do
       guard (Set.notMember name accessors)
       let marked = Set.member name givens
-          isTest = not marked && Typechecker.isEqual (Builtin.testResultListType mempty) typ
+          isTest = not marked && Set.member name tests
           printer
             | isTest = TermPrinter.prettyBindingExplicitWithoutTypeSignature
             | marked = TermPrinter.prettyGivenBindingExplicit
