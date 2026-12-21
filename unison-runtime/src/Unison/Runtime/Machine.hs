@@ -442,6 +442,97 @@ exec env henv !_activeThreads !stk !k _ (Prim1 RTIR i) = do
   stk <- bump stk
   pokeBi stk ir
   pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MDCM i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  -- Dispatch to the metaDecompile function installed on the
+  -- 'CCache'. At evaluation time, 'Unison.Runtime.Interface'
+  -- overrides this with an EvalCtx-aware version that re-reads
+  -- combRefs + decompTm on each call (so closures freshly compiled
+  -- by the watched expression itself also expand correctly);
+  -- 'baseCCache' supplies a stub that errors if no installer ran.
+  poke stk =<< metaDecompile (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MTYC i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  -- Dispatch to the metaTypecheck function installed on the CCache.
+  -- At evaluation time, 'Unison.Runtime.Interface' overrides this
+  -- with an EvalCtx-aware version that compiles the typechecked
+  -- term into runnable Code via prepareEvaluation; baseCCache
+  -- supplies a stub that errors if no installer ran.
+  poke stk =<< metaTypecheck (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MLOD i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  -- Dispatch to the metaLoad function installed on the CCache.
+  -- 'Unison.Runtime.Interface' installs an implementation that
+  -- looks up the referenced term in the runtime's CodeLookup and
+  -- packages the source-level Term as a meta.Term meta.TermF Val
+  -- via 'MetaDecompile.convertTerm'.
+  poke stk =<< metaLoad (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MSTR i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  -- Dispatch to the metaStore function installed on the CCache.
+  -- 'Unison.Runtime.Interface' installs an implementation that
+  -- decodes the meta.Term, typechecks it, hashes it, and persists
+  -- it via the MetaPutTerm callback the caller wired up; baseCCache
+  -- supplies a stub that errors.
+  poke stk =<< metaStore (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MDDS i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  -- Dispatch to metaDataDeclShape installed on the CCache.
+  poke stk =<< metaDataDeclShape (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MLNR i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk =<< metaLinkRef (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MDTM i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk =<< metaDeleteTerm (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MLKP i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk =<< metaLookup (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim1 MDPS i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk =<< metaDependents (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec env henv !activeThreads !stk !k _ (Prim1 MEVL i) = do
+  referent <- peekOffBi @Referent stk i
+  result <- case referent of
+    Con' {} -> pure (Left "Meta.eval: expected a term link, got a constructor")
+    Ref' ref -> do
+      rtm <- readTVarIO (refTm env)
+      case M.lookup ref rtm of
+        Nothing -> pure (Left "Meta.eval: term is not in the runtime cache")
+        Just w -> do
+          cmbs <- readTVarIO (combs env)
+          let entryCix = CIx ref w 0
+          case unRComb $ rCombSection cmbs entryCix of
+            CachedVal _ val -> pure (Right val)
+            Comb (LamI 0 _ _ _) _ -> do
+              captured <- newIORef (Left "Meta.eval: no result")
+              let hook xstk = boxSlot (packXStack xstk) 0 >>= writeIORef captured . Right
+              apply0 (Just hook) env activeThreads w
+              readIORef captured
+            -- Reify a function without calling it with missing arguments.
+            Comb entryComb _ ->
+              pure (Right (BoxedVal $ PAp entryCix entryComb nullSeg))
+  stk <- bump stk
+  poke stk =<< metaEval (metaCallbacks env) result
+  pure (False, henv, stk, k)
 exec env henv !_activeThreads !stk !k _ (Prim1 op i) = do
   stk <- prim1 env stk op i
   pure (False, henv, stk, k)
@@ -472,6 +563,25 @@ exec env henv !_activeThreads !stk !k _ (Prim2 TRCE i j)
           putStrLn "partial decompilation:\n"
           putStrLn pre
       pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim2 MATM i j) = do
+  v1 <- peekOff stk i
+  v2 <- peekOff stk j
+  stk <- bump stk
+  -- Dispatch to metaAliasTerm installed on the CCache.
+  poke stk =<< metaAliasTerm (metaCallbacks env) v1 v2
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim2 MATY i j) = do
+  v1 <- peekOff stk i
+  v2 <- peekOff stk j
+  stk <- bump stk
+  poke stk =<< metaAliasType (metaCallbacks env) v1 v2
+  pure (False, henv, stk, k)
+exec env henv !_activeThreads !stk !k _ (Prim2 MMTM i j) = do
+  v1 <- peekOff stk i
+  v2 <- peekOff stk j
+  stk <- bump stk
+  poke stk =<< metaMoveTerm (metaCallbacks env) v1 v2
+  pure (False, henv, stk, k)
 exec env henv !_trackThreads !stk !k _ (Prim2 op i j) = do
   stk <- primxx env stk op i j
   pure (False, henv, stk, k)

@@ -19,6 +19,7 @@ import Unison.Test.Runtime.LoopFunctions qualified as LoopFunctions
 import Unison.Test.Runtime.MCode qualified as MCode
 import Unison.Test.Runtime.MCode.Serialization qualified as MCode.Serialization
 import Unison.Test.Runtime.MCode.Wide qualified as MCode.Wide
+import Unison.Test.Runtime.MetaSource qualified as MetaSource
 import Unison.Test.Runtime.Numeric qualified as Numeric
 import Unison.Test.Runtime.Process qualified as Process
 import Unison.Test.Runtime.Signal qualified as Signal
@@ -38,6 +39,7 @@ test =
       MCode.Serialization.test,
       MCode.Wide.test,
       Numeric.test,
+      MetaSource.test,
       P256.test,
       Rsa.test,
       Arrays.test,

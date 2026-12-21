@@ -74,6 +74,7 @@ import Unison.Runtime.Machine
     refLookup,
     resolveSection,
   )
+import Unison.Runtime.Machine.Types (noMetaCallbacks)
 import Unison.Runtime.Serialize as SER
 import Unison.Runtime.Serialize.Get
 import Unison.Runtime.Stack
@@ -293,7 +294,7 @@ restoreCache debugText jit sandboxed (SCache cs crs bns cacheableCombs opt _ ftm
       combs :: EnumMap Word64 (RCombs Val)
       combs = resolveCombs Nothing unresolvedCombs
   cc <-
-    CCache sandboxed (const debugText) plainIR ()
+    CCache sandboxed (const debugText) plainIR noMetaCallbacks ()
       <$> newTVarIO srcCombs
       <*> newTVarIO combs
       <*> newTVarIO (crs <> builtinTermBackref)

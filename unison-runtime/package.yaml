@@ -188,12 +188,14 @@ library:
     - unison-codebase-sqlite
     - unison-core
     - unison-core1
+    - unison-hash
     - unison-parser-typechecker
     - unison-prelude
     - unison-pretty-printer
     - unison-syntax
     - unison-util-bytes
     - unison-util-recursion
+    - unison-util-rope
     - unliftio
     - vector
 

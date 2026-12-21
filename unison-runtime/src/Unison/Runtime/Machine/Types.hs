@@ -210,6 +210,7 @@ data CCache prof = CCache
     -- them; ucm installs the printer of `ir.optimized`, with the
     -- codebase's names, in place of this plain one ('plainIR')
     irPrinter :: IRPrinter,
+    metaCallbacks :: MetaCallbacksRT,
     profiler :: !prof,
     -- Combinators in their original form, where they're easier to serialize into SCache
     srcCombs :: TVar (EnumMap Word64 Combs),
@@ -265,6 +266,93 @@ refNumTm cc r =
     (M.lookup r -> Just w) -> pure w
     _ -> Exception.die [] $ "refNumTm: unknown reference: " ++ show r
 
+-- | The CLI installs these callbacks only for a live UCM evaluation.
+data MetaCallbacksRT = MetaCallbacksRT
+  { -- | How Meta.decompile (MDCM) renders a runtime value into a
+    -- meta.Term meta.TermF closure. Overridden at evaluation start
+    -- in "Unison.Runtime.Interface" with an EvalCtx-aware version
+    -- that re-reads combRefs/decompTm so freshly-compiled lambdas
+    -- in the watched expression also expand correctly. Lives in IO
+    -- specifically so the lookup tables can be re-read on each call;
+    -- baseCCache supplies a stub that errors if no installer ran.
+    metaDecompile :: Val -> IO Val,
+    -- | How Meta.typecheck (MTYC) processes a meta.Term meta.TermF
+    -- closure into an Either Text (Term TypeF, Code) closure.
+    -- Overridden at evaluation start so the implementation can use
+    -- the EvalCtx-level data spec and float remap state when
+    -- compiling the typechecked Term into runnable Code. baseCCache
+    -- supplies a stub.
+    metaTypecheck :: Val -> IO Val,
+    -- | Reify the result of MEVL as Either Text (meta.Term meta.TermF).
+    metaEval :: Either Data.Text.Text Val -> IO Val,
+    -- | How Meta.load (MLOD) resolves a Link.Term closure into
+    -- Optional (meta.Term meta.TermF) by looking up the term's
+    -- source in the codebase via the runtime's CodeLookup. The
+    -- installer in "Unison.Runtime.Interface" closes over the live
+    -- CodeLookup at evaluation start; baseCCache supplies a stub.
+    metaLoad :: Val -> IO Val,
+    -- | How Meta.store (MSTR) decodes a meta.Term meta.TermF
+    -- closure into a source-level Term, typechecks it, hashes it,
+    -- and persists the resulting (Reference.Id, Term, Type) triple
+    -- to the codebase via a 'MetaPutTerm' callback closed over by
+    -- the installer. Returns Either Text Link.Term: Left if decode/
+    -- typecheck fails or no codebase is wired up, Right with the
+    -- hash-addressed Link.Term on success.
+    metaStore :: Val -> IO Val,
+    -- | How Meta.dataDeclShape (MDDS) decodes a meta.Reference Val
+    -- (the type reference), looks up the type declaration via the
+    -- runtime's CodeLookup, and returns Optional (List (meta.
+    -- ConstructorReference, Nat)) — one entry per constructor with
+    -- its field arity. baseCCache supplies a stub.
+    metaDataDeclShape :: Val -> IO Val,
+    -- | How Meta.linkRef (MLNR) extracts the underlying Reference
+    -- from a Link.Term and encodes it as a meta.Reference value.
+    -- This is a pure decode + re-encode; no codebase access.
+    metaLinkRef :: Val -> IO Val,
+    -- | How Meta.alias.term (MATM) hands its (Link.Term, Text) pair
+    -- back to the driving CLI. The installer in "Interface.hs"
+    -- closes over an IORef-based action queue at evaluation start;
+    -- baseCCache supplies a stub.
+    metaAliasTerm :: Val -> Val -> IO Val,
+    -- | How Meta.alias.type (MATY) hands its (Link.Type, Text) pair
+    -- back to the driving CLI. Same queue-driven semantics as
+    -- metaAliasTerm.
+    metaAliasType :: Val -> Val -> IO Val,
+    -- | How Meta.delete.term (MDTM) hands its name Text back to the
+    -- driving CLI.
+    metaDeleteTerm :: Val -> IO Val,
+    -- | How Meta.move.term (MMTM) hands its (old, new) name pair
+    -- back to the driving CLI.
+    metaMoveTerm :: Val -> Val -> IO Val,
+    -- | How Meta.lookup (MLKP) resolves a Text name to an
+    -- @Optional Link.Term@.
+    metaLookup :: Val -> IO Val,
+    -- | How Meta.dependents (MDPS) returns the references that
+    -- directly depend on the given Link.Term.
+    metaDependents :: Val -> IO Val
+  }
+
+noMetaCallbacks :: MetaCallbacksRT
+noMetaCallbacks =
+  MetaCallbacksRT
+    { metaDecompile = unary "Meta.decompile",
+      metaTypecheck = unary "Meta.typecheck",
+      metaEval = unary "Meta.eval",
+      metaLoad = unary "Meta.load",
+      metaStore = unary "Meta.store",
+      metaDataDeclShape = unary "Meta.dataDeclShape",
+      metaLinkRef = unary "Meta.linkRef",
+      metaAliasTerm = _binary "Meta.aliasTerm",
+      metaAliasType = _binary "Meta.aliasType",
+      metaDeleteTerm = unary "Meta.deleteTerm",
+      metaMoveTerm = _binary "Meta.moveTerm",
+      metaLookup = unary "Meta.lookup",
+      metaDependents = unary "Meta.dependents"
+    }
+  where
+    unary name _ = fail (name <> " requires a live UCM evaluation")
+    _binary name _ _ = fail (name <> " requires a live UCM evaluation")
+
 -- | How many native code cells a fresh cache starts with. Each is 16 bytes.
 initialNativeCells :: Int
 initialNativeCells = 16384
@@ -284,7 +372,7 @@ baseCCache jit sandboxed = do
         snd (attachNativeCells cells uncelled)
           & absurdCombs
           & resolveCombs Nothing
-  CCache sandboxed noTrace plainIR ()
+  CCache sandboxed noTrace plainIR noMetaCallbacks ()
     <$> newTVarIO srcCombs
     <*> newTVarIO combs
     <*> newTVarIO builtinTermBackref

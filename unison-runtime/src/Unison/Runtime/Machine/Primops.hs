@@ -109,6 +109,16 @@ prim1 _env !stk LOAD _ = pure stk
 prim1 _env !stk VALU _ = pure stk
 prim1 _env !stk SPEC _ = pure stk
 prim1 _env !stk RTIR _ = pure stk
+prim1 _env !stk MDCM _ = pure stk
+prim1 _env !stk MTYC _ = pure stk
+prim1 _env !stk MEVL _ = pure stk
+prim1 _env !stk MLOD _ = pure stk
+prim1 _env !stk MSTR _ = pure stk
+prim1 _env !stk MDDS _ = pure stk
+prim1 _env !stk MLNR _ = pure stk
+prim1 _env !stk MDTM _ = pure stk
+prim1 _env !stk MLKP _ = pure stk
+prim1 _env !stk MDPS _ = pure stk
 {-# INLINE prim1 #-}
 
 -- Wrap an implementation to act on an index on two indices
@@ -206,6 +216,9 @@ primxx env stk SDBX i j = prim2wrap2 (sdbx env) stk i j
 -- handled elsewhere
 primxx _env stk THRO _ _ = pure stk
 primxx _env stk TRCE _ _ = pure stk
+primxx _env stk MATM _ _ = pure stk
+primxx _env stk MATY _ _ = pure stk
+primxx _env stk MMTM _ _ = pure stk
 {-# INLINE primxx #-}
 
 termLinkVal :: Referent -> Val

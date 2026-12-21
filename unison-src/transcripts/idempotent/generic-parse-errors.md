@@ -76,8 +76,10 @@ x = a.#abc
   * let
   * newline or semicolon
   * or
+  * quasiquote
   * quote
   * record section
+  * splice
   * termLink
   * true
   * tuple
