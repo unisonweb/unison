@@ -1,4 +1,4 @@
-# transcripts run for the partial attestation 3ae8b497ff5ee7ec18785067abed0f6d21bf38cff93839b03ef89341f1dce2ea
+# transcripts run for the partial attestation 678a04ff19a496a04ad37c25a3987043f5c40cbc750ca38597190d939358f1d8
 04a8373a249bbbe9bf334f25156e92de406e3e3ad2c0ad2bd76dfbaee96e8059 unison-src/transcripts-manual/rewrites.md
 5801b4bfddabee3def8c5741ed42acbc459b779bc9826cafe04e30ee8a999c80 unison-src/transcripts-round-trip/main.md
 2847a3e801c4e3e41028d06e4eb4fa63761660bae1a0fe279bfb305262661635 unison-src/transcripts-using-base/all-base-hashes.md
