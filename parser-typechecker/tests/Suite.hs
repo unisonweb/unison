@@ -12,6 +12,7 @@ import Unison.Test.ABT qualified as ABT
 import Unison.Test.Codebase.Branch qualified as Branch
 import Unison.Test.Codebase.Causal qualified as Causal
 import Unison.Test.Codebase.Classes qualified as Classes
+import Unison.Test.Codebase.FileMarks qualified as FileMarks
 import Unison.Test.Codebase.Givens qualified as Givens
 import Unison.Test.Codebase.Path qualified as Path
 import Unison.Test.CodebaseInit qualified as CodebaseInit
@@ -63,6 +64,7 @@ test =
       Path.test,
       Causal.test,
       Classes.test,
+      FileMarks.test,
       Givens.test,
       Referent.test,
       ABT.test,
