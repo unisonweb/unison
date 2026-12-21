@@ -119,6 +119,7 @@ import Unison.Type qualified as Type
 import Unison.Typechecker.Components (minimize')
 import Unison.Typechecker.Context.Structure (BadContext (..), Context, CtxSegment, Element (..), apply, context0, lookupAnn, lookupSolved, variable)
 import Unison.Typechecker.Context.Structure qualified as Ctx
+import Unison.Typechecker.GivenGoal qualified as GivenGoal
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.TypeVar qualified as TypeVar
@@ -552,6 +553,8 @@ data Cause v loc
   | RecordPatternMatchOnNonRecordType
       (Pattern loc {- the place we matched on the non-record -})
       (Type v loc {- The type which is not a record -})
+  | ImplicitGoalFailure loc (GivenGoal.GoalError v loc)
+  | ImplicitGivenNeedsAnnotation loc v
   deriving (Show)
 
 errorTerms :: ErrorNote v loc -> [Term v loc]

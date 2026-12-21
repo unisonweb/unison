@@ -1,3 +1,4 @@
-# transcripts run for the partial attestation fb9f9c177640e83beede929a05bf554b831032345a68ab76ca3e517137ff9a3e
+# transcripts run for the partial attestation fdebe2febc850bb414209cad19b55a617bba63be6def4c93f8fbfb13f428d6e9
 33922ef5105923288edd68785fccaa02b9ecf9c9bbd0308a2a481841612b5d73 unison-src/transcripts/idempotent/name-resolution-fuzzy.md
 b9972823ab8fa2f29a5bf6921cb064aae5c668b15b931bbc00acf70664ac32fa unison-src/transcripts/idempotent/name-resolution.md
+09a1c75c2a0c581795e2fc8915bcb3b3eea70198a1c59ed20407a25483baf5c5 unison-src/transcripts/idempotent/record-row-corners.md
