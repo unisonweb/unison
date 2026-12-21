@@ -2,6 +2,7 @@ module Unison.Syntax.DeclPrinter
   ( prettyDecl,
     prettyDeclW,
     prettyClassDeclW,
+    prettyClassDeclWithFieldsW,
     prettyDeclHeader,
     prettyDeclOrBuiltinHeader,
     getFieldAndAccessorNames,
@@ -81,12 +82,20 @@ prettyDecl ::
 prettyDecl ppe guid r hq d = fst . runWriter $ prettyDeclW ppe guid r hq d
 
 -- | Render a class only when all qualified getter names can be recovered.
--- A caller can fall back to ordinary declaration printing if names are absent.
+-- Missing names must be reported by callers that need to retain class provenance.
 prettyClassDeclW ::
   (Var v) => PrettyPrintEnvDecl -> RenderUniqueTypeGuids -> TypeReference -> HQ.HashQualified Name -> DataDeclaration v a -> Maybe (Writer (Set AccessorName) (Pretty SyntaxText))
 prettyClassDeclW ppe guid ref name decl = do
   typename <- HQ.toName name
   fields <- ClassFields.fields (PPED.unsuffixifiedPPE ppe) ref typename decl
+  prettyClassDeclWithFieldsW ppe guid ref name decl fields
+
+-- | Share rendering with parsed files, whose getters have source identities
+-- but do not yet have checked term hashes.
+prettyClassDeclWithFieldsW ::
+  (Var v) => PrettyPrintEnvDecl -> RenderUniqueTypeGuids -> TypeReference -> HQ.HashQualified Name -> DataDeclaration v a -> [(Name, Type.Type v a)] -> Maybe (Writer (Set AccessorName) (Pretty SyntaxText))
+prettyClassDeclWithFieldsW ppe guid ref name decl fields = do
+  typename <- HQ.toName name
   let suffixified = PPED.suffixifiedPPE ppe
       field (fieldName, typ) =
         P.group $
