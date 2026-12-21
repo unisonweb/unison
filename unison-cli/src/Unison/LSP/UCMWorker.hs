@@ -1,6 +1,7 @@
 module Unison.LSP.UCMWorker where
 
 import Control.Monad.Reader
+import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
@@ -33,12 +34,12 @@ ucmWorker ppedVar currentNamesVar nameSearchCacheVar currentPathVar changeSignal
   signalChanges <- Signal.subscribe changeSignal
   loop signalChanges Nothing
   where
-    loop :: STM PP.ProjectPathIds -> Maybe (Branch.Branch IO) -> Lsp a
+    loop :: STM PP.ProjectPathIds -> Maybe (Branch.Branch IO, Bool) -> Lsp a
     loop signalChanges currentBranch = do
       Env {codebase, completionsVar} <- ask
       getChanges signalChanges currentBranch >>= \case
         (_newPP, Nothing) -> loop signalChanges currentBranch
-        (newPP, Just !newBranch) -> do
+        (newPP, Just state@(!newBranch, _)) -> do
           let newBranch0 = Branch.head newBranch
           let newNames = Branch.toNames newBranch0
           hl <- liftIO $ Codebase.runTransaction codebase Codebase.hashLength
@@ -52,17 +53,19 @@ ucmWorker ppedVar currentNamesVar nameSearchCacheVar currentPathVar changeSignal
           VFS.markAllFilesDirty
           atomically do
             writeTMVar completionsVar (namesToCompletionTree newNames)
-          loop signalChanges (Just newBranch)
+          loop signalChanges (Just state)
     -- Waits for a possible change, then checks if there's actually any difference to the branches we care about.
     -- If so, returns the new branch, otherwise Nothing.
-    getChanges :: STM PP.ProjectPathIds -> Maybe (Branch.Branch IO) -> Lsp (ProjectPath, Maybe (Branch.Branch IO))
+    getChanges :: STM PP.ProjectPathIds -> Maybe (Branch.Branch IO, Bool) -> Lsp (ProjectPath, Maybe (Branch.Branch IO, Bool))
     getChanges signalChanges currentBranch = do
       Env {codebase} <- ask
       ppIds <- atomically signalChanges
       pp <- liftIO . Codebase.runTransaction codebase $ Codebase.resolveProjectPathIds ppIds
       atomically $ writeTMVar currentPathVar pp
       newBranch <- fmap (fromMaybe Branch.empty) . liftIO $ Codebase.getBranchAtProjectPath codebase pp
-      pure $ (pp, if Just newBranch == currentBranch then Nothing else Just newBranch)
+      enabled <- liftIO (Codebase.runTransaction codebase Queries.getImplicitSyntaxEnabled)
+      let newState = (newBranch, enabled)
+      pure (pp, if Just newState == currentBranch then Nothing else Just newState)
     -- This is added in stm-2.5.1, remove this if we upgrade.
     writeTMVar :: TMVar a -> a -> STM ()
     writeTMVar var a =
