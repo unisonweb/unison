@@ -1391,6 +1391,10 @@ data BaseInfo v = BaseInfo
     baseCons :: M.Map v (Built v),
     baseSources :: Sources v,
     baseLetOf :: M.Map [v] [v],
+    -- | the lets the rewrite added around calls that passed more
+    -- arguments than the function takes ('splitCalls'), by their
+    -- binders, with the extra arguments
+    baseSplits :: M.Map [v] [v],
     optLets :: EC.EnumMap Word64 [v],
     baseCut :: Maybe [v],
     baseJoin :: Bool,
@@ -1552,7 +1556,16 @@ widePadding f lay = sum [w - 1 | (i, w) <- wideVars lay, i < f]
 -- frames outward) and narrowed index from the top, or is a product the
 -- optimized code no longer holds, packed from such slots, or is dead, a
 -- slot the unoptimized code never reads there, written as unit.
-data Deopt = Deopt [BaseFrame]
+--
+-- Or the frame has no unoptimized frame at all ('Elided'): the frame of a
+-- let the rewrite added around a call that passed its function more
+-- arguments than it takes (Unison.Runtime.MCode.Explode, 'splitCalls'),
+-- which the unoptimized code makes as one call, with the extra arguments
+-- pending on the callee's frame. The slots, the extra arguments in
+-- order, then the frame's own pending arguments, are written out as
+-- pending arguments of the frame inside it (or of the continuation, when
+-- no frame is inside it).
+data Deopt = Deopt [BaseFrame] | Elided [Slot]
   deriving (Show, Eq, Ord)
 
 data BaseFrame = BaseFrame !Word64 [Slot]
@@ -1619,6 +1632,7 @@ emitCombs rns grpr grpn grpnBase (Rec grp ent) = do
                 baseCons = conLets bd,
                 baseSources = preparedSources p,
                 baseLetOf = preparedLets p,
+                baseSplits = preparedSplits p,
                 optLets = mempty,
                 baseCut = Nothing,
                 baseJoin = False,
@@ -1699,14 +1713,19 @@ preparedGroup ::
   SuperGroup Reference v ->
   [(Word64, Word64, SuperNormal Reference v, Prepared v)]
 preparedGroup b grpr (Rec grp ent) =
-  [(0, 0, ent, prepare b (setting 0) ent)]
-    ++ [(0, retIndex, ent, returnWorker b s ent) | Just s <- [batchRets b grpr]]
-    ++ [ (0, specIndex k, ent, specialise b (setting (specIndex k)) pat ent)
-       | Just pats <- [batchSpecs b grpr],
-         (k, pat) <- zip [1 ..] pats
-       ]
-    ++ [(ix, ix, lam, prepare b (setting ix) lam) | (ix, lam) <- zip ixs cmbs]
+  [ (bix, ix, lam, splitCalls b locals p)
+  | (bix, ix, lam, p) <-
+      [(0, 0, ent, prepare b (setting 0) ent)]
+        ++ [(0, retIndex, ent, returnWorker b s ent) | Just s <- [batchRets b grpr]]
+        ++ [ (0, specIndex k, ent, specialise b (setting (specIndex k)) pat ent)
+           | Just pats <- [batchSpecs b grpr],
+             (k, pat) <- zip [1 ..] pats
+           ]
+        ++ [(ix, ix, lam, prepare b (setting ix) lam) | (ix, lam) <- zip ixs cmbs]
+  ]
   where
+    -- (the group's local functions, which no frame holds)
+    locals = Set.fromList rvs
     (rvs, cmbs) = unzip grp
     ixs = map (`shiftL` 16) [1 ..]
     -- where a lambda's join points go (Unison.Runtime.MCode.Explode)
@@ -1926,34 +1945,44 @@ recordTop vs l (EM e) = EM do
 -- A table that cannot be built is a gap ('DeoptGap'), which 'emitCombs'
 -- reports, rather than a crash.
 deoptOf :: (Var v) => RefNums -> BaseInfo v -> Word64 -> [v] -> Chain v -> Emit v (Either DeoptGap (Maybe Deopt))
-deoptOf rns bi n us chain = runExceptT $ do
-  bidx <- baseOf us
-  bchain <- found ("no frames for unoptimized section " ++ show bidx) (EC.lookup bidx (baseChains bi))
-  enclosing <- case chain of
-    (_ : (Just w1, _) : _) -> case EC.lookup w1 (optLets bi) of
-      Just us1 -> Just <$> baseOf us1
-      Nothing -> gap $ "no let has section " ++ show w1
-    _ -> traverse baseOf (baseCut bi)
-  produced <- case enclosing of
-    Nothing -> pure bchain
-    Just b1
-      | any ((== Just b1) . fst) bchain -> pure (takeWhile ((/= Just b1) . fst) bchain)
-      | otherwise -> gap $ "the enclosing let's unoptimized section " ++ show b1 ++ " is not among the frames of " ++ show bidx
-  outer <- traverse (found "an outer frame without a let" . fst) (drop 1 produced)
-  let labelled = zip (bidx : outer) (map snd produced)
-      -- the section is its own unoptimized form: its own frames (those
-      -- above the enclosing let, which stands for the rest) are the
-      -- base's, under the same numbers, and the enclosing let's section
-      -- is the same section in both
-      identity =
-        bidx == n
-          && length (bsOf us) == length us
-          && produced == take (length produced) chain
-          && enclosing == case drop (length produced) chain of
-            [] -> Nothing
-            (lbl, _) : _ -> lbl
-      frame (ix, entries) = BaseFrame ix <$> traverse (slot bidx produced) entries
-  if identity then pure Nothing else Just . Deopt <$> traverse frame labelled
+deoptOf rns bi n us chain
+  -- a let the unoptimized code doesn't have: its frame is no frame there,
+  -- and the extra arguments it holds are pending arguments of the
+  -- callee's ('Elided')
+  | Just extra <- M.lookup us (baseSplits bi) =
+      runExceptT $
+        Just . Elided
+          <$> traverse
+            (\w -> maybe (gap ("an extra argument not in the frames: " ++ show w)) (pure . uncurry Copy) (optSlot w))
+            extra
+  | otherwise = runExceptT $ do
+      bidx <- baseOf us
+      bchain <- found ("no frames for unoptimized section " ++ show bidx) (EC.lookup bidx (baseChains bi))
+      enclosing <- case chain of
+        (_ : (Just w1, _) : _) -> case EC.lookup w1 (optLets bi) of
+          Just us1 -> Just <$> baseOf us1
+          Nothing -> gap $ "no let has section " ++ show w1
+        _ -> traverse baseOf (baseCut bi)
+      produced <- case enclosing of
+        Nothing -> pure bchain
+        Just b1
+          | any ((== Just b1) . fst) bchain -> pure (takeWhile ((/= Just b1) . fst) bchain)
+          | otherwise -> gap $ "the enclosing let's unoptimized section " ++ show b1 ++ " is not among the frames of " ++ show bidx
+      outer <- traverse (found "an outer frame without a let" . fst) (drop 1 produced)
+      let labelled = zip (bidx : outer) (map snd produced)
+          -- the section is its own unoptimized form: its own frames (those
+          -- above the enclosing let, which stands for the rest) are the
+          -- base's, under the same numbers, and the enclosing let's section
+          -- is the same section in both
+          identity =
+            bidx == n
+              && length (bsOf us) == length us
+              && produced == take (length produced) chain
+              && enclosing == case drop (length produced) chain of
+                [] -> Nothing
+                (lbl, _) : _ -> lbl
+          frame (ix, entries) = BaseFrame ix <$> traverse (slot bidx produced) entries
+      if identity then pure Nothing else Just . Deopt <$> traverse frame labelled
   where
     gap :: String -> ExceptT DeoptGap (Emit v) a
     gap msg = throwError ("deoptOf: " ++ msg)
@@ -3026,6 +3055,7 @@ prettyBase :: FrameLayout -> ShowS
 prettyBase lay = case baseFrames lay of
   Nothing -> id
   Just (Deopt frames) -> foldr (\(BaseFrame ix slots) r -> showString "  base " . shows ix . showString ": " . showList' slots . showString "\n" . r) id frames
+  Just (Elided slots) -> showString "  base: none, pending " . showList' slots . showString "\n"
   where
     showList' slots = showString "[" . foldr (.) id (intersperse (showString ", ") (map slot slots)) . showString "]"
     slot = \case

@@ -9,6 +9,8 @@ use Nat + - * < >= >
 
 structural ability Ask where
   ask : Nat
+  -- a request whose answer is a function
+  askFn : Nat ->{Ask} (Nat -> Nat)
 
 -- a product-return worker whose body is suspended at a request
 step : Nat -> Nat ->{Ask} (Nat, Nat)
@@ -137,6 +139,7 @@ answer : Nat -> Request {Ask} Nat -> Nat
 answer x = cases
   { r } -> r
   { Ask.ask -> k } -> handle k x with answer (x + 1)
+  { Ask.askFn n -> k } -> handle k (j -> n + j + x) with answer (x + 1)
 
 -- a handler installed inside the rewritten code, with a request to the
 -- outer handler under it: the continuation holds the handled block and
@@ -165,6 +168,8 @@ localHandled n =
       h = cases
         { r } -> r
         { Ask.ask -> k } -> handle k (i * 7) with h
+        -- (a request this shape never makes)
+        { Ask.askFn _ -> k } -> handle k (j -> j) with h
       inner = handle
                 x = Ask.ask
                 x + 1
@@ -236,7 +241,66 @@ knownPair n =
         go (a + b + x) (i + 1)
   go 0 0
 
-structural type Outcome = Done Nat | Suspended (Nat ->{Ask} Nat)
+-- calls that pass a function more arguments than it takes (Explode's
+-- splitCalls): the let around such a call has no frame in the unoptimized
+-- code, where the extra arguments are pending on the callee's frame
+askThen : Nat ->{Ask} Nat -> Nat
+askThen n =
+  m = Ask.ask
+  m2 = Ask.ask
+  m3 = Ask.ask
+  k -> n + m * 10 + m2 * 100 + m3 * 1000 + k * 10000
+
+overTail : Nat ->{Ask} Nat
+overTail n = askThen n 2
+
+overBinding : Nat ->{Ask} Nat
+overBinding n =
+  r = askThen n 2
+  r + 100000000
+
+-- three arguments to a function that takes one
+askThen3 : Nat ->{Ask} Nat -> Nat -> Nat
+askThen3 n =
+  m = Ask.ask
+  m2 = Ask.ask
+  m3 = Ask.ask
+  a b -> n + a * 10 + b * 100 + m * 1000 + m2 * 10000 + m3 * 100000
+
+overThree : Nat ->{Ask} Nat
+overThree n = askThen3 n 2 3
+
+-- a call of askThen3 with two arguments inside outerOver, itself called
+-- with two: two lets with no unoptimized frame, one inside the other
+outerOver : Nat ->{Ask} Nat -> Nat
+outerOver x = askThen3 x 5
+
+overTwice : Nat ->{Ask} Nat
+overTwice n = outerOver n 2
+
+-- outerOver called through a function value with an extra argument: it
+-- runs with a pending argument of its own under its call of askThen3
+applyTwo : (Nat ->{Ask} Nat -> Nat) -> Nat ->{Ask} Nat
+applyTwo g x = g x 7
+
+overPending : Nat ->{Ask} Nat
+overPending n = applyTwo outerOver n
+
+-- the request is the callee's tail, so the callee has no frame of its
+-- own: the extra argument is pending on the continuation itself, in a
+-- tail position and inside a let's binding (three calls, for three
+-- requests)
+askFnTail : Nat ->{Ask} Nat -> Nat
+askFnTail n = Ask.askFn n
+
+overAtTail : Nat ->{Ask} Nat
+overAtTail n =
+  a = askFnTail n 2
+  b = askFnTail (n + 1) 30
+  c = askFnTail (n + 2) 400
+  a + b * 1000 + c * 1000000
+
+structural type Outcome = Done Nat | Suspended (Nat ->{Ask} Nat) | SuspendedFn ((Nat -> Nat) ->{Ask} Nat)
 
 -- answers the first m requests with 1, 2, ... and stops at the next with its continuation
 suspendAt : Nat -> '{Ask} Nat -> Outcome
@@ -245,12 +309,14 @@ suspendAt m c =
   h j = cases
     { r } -> Done r
     { Ask.ask -> k } -> if j == m then Suspended k else handle k (j + 1) with h (j + 1)
+    { Ask.askFn n -> k } -> if j == m then SuspendedFn k else handle k (i -> n + i + j + 1) with h (j + 1)
   handle !c with h 0
 
 finish : Outcome -> Nat
 finish = cases
   Done r -> r
   Suspended k -> handle k 100 with answer 101
+  SuspendedFn k -> handle k (i -> i + 100) with answer 101
 
 shapes : [(Text, '{Ask} Nat)]
 shapes =
@@ -269,7 +335,13 @@ shapes =
     ("joinArm", '(joinArm 5)),
     ("joinInBinding", '(joinInBinding 5)),
     ("joinDefault", '(joinDefault 5)),
-    ("knownPair", '(knownPair 5)) ]
+    ("knownPair", '(knownPair 5)),
+    ("overTail", '(overTail 1)),
+    ("overBinding", '(overBinding 1)),
+    ("overThree", '(overThree 1)),
+    ("overTwice", '(overTwice 1)),
+    ("overPending", '(overPending 1)),
+    ("overAtTail", '(overAtTail 1)) ]
 
 each : [a] -> (a ->{IO, Exception} ()) ->{IO, Exception} ()
 each xs f = match xs with
@@ -283,29 +355,36 @@ main = do
   role = IO.getEnv "UNISON_CONT_ROLE"
   label = IO.getEnv "UNISON_CONT_LABEL"
   path name m s = FilePath (dir ++ "/" ++ name ++ "-" ++ Nat.toText m ++ "-" ++ s ++ ".bin")
-  resumeBytes : Bytes ->{IO, Exception} Nat
-  resumeBytes bs = match ##Value.deserialize bs with
+  -- (the continuation of a request like the one `like` stopped at)
+  resumeBytes : Outcome -> Bytes ->{IO, Exception} Nat
+  resumeBytes like bs = match ##Value.deserialize bs with
     Left err -> bug ("deserialize: " ++ err)
-    Right v -> match ##Value.load v with
-      Left missing -> bug ("load: missing " ++ Nat.toText (List.size missing))
-      Right k -> finish (Suspended k)
+    Right v -> match like with
+      SuspendedFn _ -> match ##Value.load v with
+        Left missing -> bug ("load: missing " ++ Nat.toText (List.size missing))
+        Right k -> finish (SuspendedFn k)
+      _ -> match ##Value.load v with
+        Left missing -> bug ("load: missing " ++ Nat.toText (List.size missing))
+        Right k -> finish (Suspended k)
   verdict r direct = (if r == direct then "OK" else "FAIL") ++ " " ++ Nat.toText r ++ " expected " ++ Nat.toText direct
   runShape : (Text, '{Ask} Nat) ->{IO, Exception} ()
   runShape = cases
     (name, c) ->
       runCase : Nat ->{IO, Exception} ()
       runCase m =
-        direct = finish (suspendAt m c)
+        stopped = suspendAt m c
+        direct = finish stopped
         fromSender : Text ->{IO, Exception} ()
-        fromSender s = printLine (name ++ " " ++ Nat.toText m ++ " from " ++ s ++ ": " ++ verdict (resumeBytes (readFile (path name m s))) direct)
+        fromSender s = printLine (name ++ " " ++ Nat.toText m ++ " from " ++ s ++ ": " ++ verdict (resumeBytes stopped (readFile (path name m s))) direct)
+        sent bs =
+          writeFile (path name m label) bs
+          printLine (name ++ " " ++ Nat.toText m ++ " sent by " ++ label ++ ", own round trip " ++ verdict (resumeBytes stopped bs) direct)
         if role == "send" then
-          match suspendAt m c with
+          match stopped with
             Done _ -> printLine (name ++ " " ++ Nat.toText m ++ ": FAIL, no request to suspend at")
-            Suspended k ->
-              bs = ##Value.serialize (##Value.value k)
-              writeFile (path name m label) bs
-              printLine (name ++ " " ++ Nat.toText m ++ " sent by " ++ label ++ ", own round trip " ++ verdict (resumeBytes bs) direct)
-        else each ["all", "none", "args", "returns", "known"] fromSender
+            Suspended k -> sent (##Value.serialize (##Value.value k))
+            SuspendedFn k -> sent (##Value.serialize (##Value.value k))
+        else each ["all", "none", "args", "returns", "known", "split"] fromSender
       each [0, 1, 2] runCase
   each shapes runShape
 ```

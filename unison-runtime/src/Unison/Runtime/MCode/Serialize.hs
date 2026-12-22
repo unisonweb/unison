@@ -60,8 +60,11 @@ getComb =
 
 putLayout :: FrameLayout -> Builder
 putLayout (FrameLayout wide base depth encl) =
-  putFoldable (putPair pInt pInt) wide <> putMaybe base (\(Deopt frames) -> putFoldable putBaseFrame frames) <> pInt depth <> pInt encl
+  putFoldable (putPair pInt pInt) wide <> putMaybe base putDeopt <> pInt depth <> pInt encl
   where
+    putDeopt = \case
+      Deopt frames -> BU.word8 0 <> putFoldable putBaseFrame frames
+      Elided slots -> BU.word8 1 <> putFoldable putSlot slots
     putBaseFrame (BaseFrame ix slots) = pWord ix <> putFoldable putSlot slots
     putSlot = \case
       Copy d i -> BU.word8 0 <> pInt d <> pInt i
@@ -71,8 +74,13 @@ putLayout (FrameLayout wide base depth encl) =
       SetSlot field b x -> BU.word8 4 <> putFieldRef field <> putSlot b <> putSlot x
 
 getLayout :: (PrimBase m) => Get m FrameLayout
-getLayout = FrameLayout <$> getList (getPair gInt gInt) <*> getMaybe (Deopt <$> getList getBaseFrame) <*> gInt <*> gInt
+getLayout = FrameLayout <$> getList (getPair gInt gInt) <*> getMaybe getDeopt <*> gInt <*> gInt
   where
+    getDeopt =
+      getWord8 >>= \case
+        0 -> Deopt <$> getList getBaseFrame
+        1 -> Elided <$> getList getSlot
+        t -> fail $ "getLayout: unknown deoptimization table tag: " ++ show t
     getBaseFrame = BaseFrame <$> gWord <*> getList getSlot
     getSlot =
       getWord8 >>= \case

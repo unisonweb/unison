@@ -198,7 +198,7 @@ genFrameLayout :: Gen FrameLayout
 genFrameLayout =
   FrameLayout
     <$> Gen.list (Range.linear 0 4) ((,) <$> Gen.int (Range.linear 0 10) <*> Gen.int (Range.linear 1 2))
-    <*> Gen.maybe (Deopt <$> Gen.list (Range.linear 1 3) genBaseFrame)
+    <*> Gen.maybe (Gen.choice [Deopt <$> Gen.list (Range.linear 1 3) genBaseFrame, Elided <$> Gen.list (Range.linear 1 3) genSlot])
     <*> Gen.int (Range.linear 0 20)
     <*> Gen.int (Range.linear 0 3)
   where
