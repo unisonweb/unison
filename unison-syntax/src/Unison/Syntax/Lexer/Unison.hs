@@ -447,18 +447,21 @@ doc2 = do
 -- raw provider text.
 generalizedLiteral :: P Lexeme
 generalizedLiteral = do
-  P.lookAhead prefix
-  char '$' *> pure ()
-  headName <- qualifiedName
-  _ <- lit "{{"
+  headName <- P.try generalizedHead
   body <- scanBody (1 :: Int) []
   pure $ GeneralizedLiteral headName body
   where
-    prefix = do
-      _ <- char '$'
-      _ <- qualifiedName
-      _ <- lit "{{"
-      pure ()
+    -- The opening parse, in the same idiom as `open` in the reserved
+    -- token alternatives below (a single tokenP-wrapped literal),
+    -- except that no Open token or layout block is produced,
+    -- because the body is raw provider text. The surrounding P.try
+    -- restores the input on failure so the identifier alternative
+    -- can still tokenize a `$name` that is not a literal head.
+    generalizedHead = do
+      _ <- tokenP (char '$')
+      name <- qualifiedName
+      _ <- tokenP (lit "{{")
+      pure name
     lowerStart c = wordyIdStartChar c && isLower c
     segment startPred = do
       c <- P.satisfy startPred
@@ -470,76 +473,56 @@ generalizedLiteral = do
       if null rest && not (lowerStart (case first of (c : _) -> c; [] -> '_' ))
         then fail "generalized literal head must begin with a lowercase letter"
         else pure $ first <> concat rest
-    scanBody depth accRev = do
-      two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
-      if two == Just "{{"
-        then do
-          _ <- lit "{{"
-          scanBody (depth + 1) ('{': '{' : accRev)
-        else if two == Just "}}"
-          then do
-            _ <- lit "}}"
-            if depth == 1
-              then pure $ reverse accRev
-              else scanBody (depth - 1) ('}': '}' : accRev)
-          else do
-            c <- P.anySingle
-            if depth > 1
-              then scanNested depth accRev c
-              else scanBody depth (c : accRev)
-    -- Inside a nested {{...}} region, skip Unison strings, char
-    -- literals, and comments so their braces do not affect balance.
-    scanNested depth accRev = \case
-      '"' -> do
-        (accRev', _) <- scanStringLit accRev
-        scanBody depth accRev'
-      '?' -> do
-        accRev' <- scanCharLit ('?' : accRev)
-        scanBody depth accRev'
-      '-' ->
-        case accRev of
-          ('-':_) -> scanBody depth accRev
-          _ -> do
-            two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
-            if two == Just "--"
-              then do
-                _ <- lit "--"
-                skipLineComment ('-': '-': accRev)
-                >>= \accRev' -> scanBody depth accRev'
-              else scanBody depth ('-': accRev)
-      '{' -> do
-        two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
-        if two == Just "{-"
-          then do
-            _ <- lit "{"
-            _ <- char '-'
-            skipBlockComment (1 :: Int) ('-': '{': accRev)
-              >>= \accRev' -> scanBody depth accRev'
-          else scanBody depth ('{': accRev)
-      c -> scanBody depth (c : accRev)
-    scanStringLit accRev = do
-      three <- P.optional (P.lookAhead (P.count 3 P.anySingle))
-      if three == Just "\"\"\""
-        then goTriple ('"': '"': '"': accRev)
-        else goSingle ('"': accRev)
-      where
-        goSingle acc = do
+    scanBody depth accRev =
+      (do _ <- P.try (lit "}}")
+          if depth == 1
+            then pure $ reverse accRev
+            else scanBody (depth - 1) ('}': '}' : accRev))
+        <|> (do _ <- P.try (lit "{{")
+                scanBody (depth + 1) ('{': '{' : accRev))
+        <|> nestedOpeners
+        <|> do
           c <- P.anySingle
-          case c of
-            '"' -> pure (c : acc, ())
-            '\\' -> do
-              c2 <- P.anySingle
-              goSingle (c2 : c : acc)
-            _ -> goSingle (c : acc)
-        goTriple acc = do
-          t <- P.optional (P.lookAhead (P.count 3 P.anySingle))
-          if t == Just "\"\"\""
-            then do
-              _ <- lit "\"\"\""
-              pure ('"': '"': '"': acc, ())
-            else do
-              c <- P.anySingle
-              goTriple (c : acc)
+          scanBody depth (c : accRev)
+      where
+        -- Inside a nested {{...}} region (depth > 1), where host code
+        -- conventionally appears, skip Unison strings, char literals,
+        -- and comments so their braces do not affect the balance. Each
+        -- opener is a P.try alternative tried before consuming a
+        -- single character; at the outermost level the body is raw.
+        nestedOpeners =
+          if depth > 1
+            then
+              (do _ <- P.try (lit "--")
+                  skipLineComment ('-': '-': accRev)
+                    >>= scanBody depth)
+                <|> (do _ <- P.try (lit "{-")
+                        skipBlockComment (1 :: Int) ('-': '{': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (lit "\"\"\"")
+                        goTriple ('"': '"': '"': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (lit "\"")
+                        goSingle ('"': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (char '?')
+                        scanCharLit ('?': accRev)
+                          >>= scanBody depth)
+            else fail "outermost body is raw provider text"
+    goSingle acc = do
+      c <- P.anySingle
+      case c of
+        '"' -> pure (c : acc)
+        '\\' -> do
+          c2 <- P.anySingle
+          goSingle (c2 : c : acc)
+        _ -> goSingle (c : acc)
+    goTriple acc =
+      (do _ <- P.try (lit "\"\"\"")
+          pure ('"': '"': '"': acc))
+        <|> do
+          c <- P.anySingle
+          goTriple (c : acc)
     scanCharLit accRev = do
       c <- P.anySingle
       if c == '\\'
@@ -547,27 +530,22 @@ generalizedLiteral = do
           c2 <- P.anySingle
           pure (c2 : c : accRev)
         else pure (c : accRev)
-    skipLineComment accRev = do
-      t <- P.optional (P.lookAhead P.anySingle)
-      case t of
-        Just c@'\n' -> void P.anySingle *> pure (c : accRev)
-        Just c -> void P.anySingle *> skipLineComment (c : accRev)
-        Nothing -> pure accRev
-    skipBlockComment nest accRev = do
-      two <- P.optional (P.lookAhead (P.count 2 P.anySingle))
-      if two == Just "{-"
-        then do
-          _ <- lit "{-"
-          skipBlockComment (nest + 1) ('-': '{': accRev)
-        else if two == Just "-}"
-          then do
-            _ <- lit "-}"
-            if nest == 1
-              then pure ('}': '-': accRev)
-              else skipBlockComment (nest - 1) ('}': '-': accRev)
-          else do
-            c <- P.anySingle
-            skipBlockComment nest (c : accRev)
+    skipLineComment accRev =
+      (do c <- P.anySingle
+          if c == '\n'
+            then pure (c : accRev)
+            else skipLineComment (c : accRev))
+        <|> pure accRev
+    skipBlockComment nest accRev =
+      (do _ <- P.try (lit "{-")
+          skipBlockComment (nest + 1) ('-': '{': accRev))
+        <|> (do _ <- P.try (lit "-}")
+                if nest == 1
+                  then pure ('}': '-': accRev)
+                  else skipBlockComment (nest - 1) ('}': '-': accRev))
+        <|> do
+          c <- P.anySingle
+          skipBlockComment nest (c : accRev)
 
 typeOrTerm :: (Monad m) => P.ParsecT (Token Err) String m (ReferenceType, HQ'.HashQualified Name)
 typeOrTerm = do
