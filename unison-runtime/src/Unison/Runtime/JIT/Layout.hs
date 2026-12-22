@@ -50,8 +50,8 @@ import Unison.Runtime.ANF.MurmurHash.Untyped (hash64ValueUntyped)
 import Unison.Runtime.Builtin.Decls qualified as Ty (failureRef, optionalRef, pairRef, unitRef)
 import Unison.Runtime.JIT.Loops (LoopArg (..), LoopCon (..), LoopField (..), loopArgCode, loopCons)
 import Unison.Runtime.JIT.Native.Probes (arrayInit, bytesCheck, bytesInit, bytesTest, closureInit, cmpInit, cmpTest, envInit, listCheck, listInit, listTest, loopInit, loopTest, murmurInit, murmurTest, nameTest, probeClosure, recordInit, textCheck, textInit, textTest)
-import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.JIT.Strict (Pair (..))
+import Unison.Runtime.Loop.Graph qualified as G
 import Unison.Runtime.MCode (CombIx (..), FieldRef (..), GCombInfo (..), GSection (..), RecordShape (..), mkRecordShape, noNativeCell)
 import Unison.Runtime.PrimitiveArray (MPrimArr (..), PrimArr (..), sameMPrimArr, unsafeThaw)
 import Unison.Runtime.Referenced (Referenced (Plain))
