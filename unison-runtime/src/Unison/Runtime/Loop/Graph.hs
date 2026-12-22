@@ -21,12 +21,10 @@ module Unison.Runtime.Loop.Graph
   )
 where
 
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.Primitive.Array (Array)
 import Data.Word (Word64)
-import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.PrimitiveArray (MPrimArr)
 
 data Node v = Node
@@ -268,14 +266,15 @@ opName = \case
   FlatMap {} -> "Loop.flatMap"
   Under {} -> "Loop.flatMap's loop"
 
-nextId :: IORef Word64
-nextId = unsafePerformIO (newIORef 0)
-{-# NOINLINE nextId #-}
+-- | The next node's number. The counter is the C runtime's, which
+-- compiled code makes nodes with too (cbits/jit_builtins_loops.c), so that
+-- no two nodes share a number however they were made.
+foreign import ccall unsafe "unison_loop_next_id" nextId :: IO Word64
 
 -- | A new node, with a fresh id.
 node :: Op v -> IO (Node v)
 node op = do
-  i <- atomicModifyIORef' nextId \n -> (n + 1, n)
+  i <- nextId
   pure (Node i op)
 
 -- | Where a run is: the generic path ('Unison.Runtime.Loop') runs in

@@ -42,6 +42,14 @@ when reading it:
   (`MutableByteArray.read8` and the like), `Ref.cas`, `Scope.ref`, the hashes, and the
   big-number arithmetic. (The array reads and writes, `Ref.cas`, `Scope.ref` and the untyped
   hash are native since 2026-10-05.)
+- The `Loop` builtins that make a loop's node (every one but `Loop.nats`, `Loop.readBoxed`,
+  `Loop.flatMap`'s internals and the sinks that write, `Loop.Sink.into`, `scatterWith`,
+  `collect` and `partition`) are native since 2026-12-21: a C helper makes the node
+  ([`jit_builtins_loops.c`](../../../../cbits/jit_builtins_loops.c), the table in
+  [`Loops.hs`](Loops.hs)), which took a call-out of about 100 ns before, more when the call
+  was a few functions down. `Loop.capture` is a copy. Running a loop (`Loop.runOptional`,
+  `Loop.Sink.run`) is a call-out, as it does its work in Haskell. These builtins came after
+  this list was made and are not in the tables below.
 - The `FFI.Ptr` reads and writes (`get`, `getAt`, `set`, `setAt` of every element type,
   including pointers) are native since 2026-10-11: a load or store through the address in the
   `Ptr`'s wrapper, with the conventions' sign and zero extension and truncation. Allocation,

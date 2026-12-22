@@ -26,6 +26,7 @@ import Data.IORef
 import Data.IntMap.Strict qualified as IM
 import Data.Primitive.ByteArray
 import Data.Word (Word64)
+import System.IO.Unsafe (unsafePerformIO)
 import Unison.Runtime.Loop.Graph
 import Unison.Runtime.Loop.IR.Values (columnsOf, refuse, valueV, wordsIn)
 import Unison.Runtime.MCode (CombIx, pattern LamI)
@@ -91,7 +92,10 @@ data Survey = Survey
     sShapes :: IM.IntMap VShape,
     -- | whether the given scalars are all of the graph's scalar space but
     -- the results themselves (so the run has nothing else to work out)
-    sWhole :: !Bool
+    sWhole :: !Bool,
+    -- | whether the graph has a flatMap (which "Unison.Runtime.Loop.IR.Inline"
+    -- replaces before a program is lowered)
+    sFlatMaps :: !Bool
   }
 
 key :: Node v -> Int
@@ -106,14 +110,27 @@ paramList sv = let Words a at n = sParams sv in [indexByteArray a (at + i) | i <
 -- | The shape and the values of the graph under the given results, given
 -- the scalars the run has already.
 survey :: (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Survey
-survey scalarOf sinks = attempt 16 96
+survey scalarOf sinks = readIORef room >>= \(Room pcap kcap ncap) -> attempt pcap kcap ncap
   where
-    -- (with room for so many of the run's words and of the shape's: more,
-    -- if that isn't enough)
-    attempt pcap kcap =
-      try (surveyIn pcap kcap scalarOf sinks) >>= \case
+    -- (with room for so many of the run's words, of the shape's and of
+    -- the nodes: more, if that isn't enough, and from then on)
+    attempt pcap kcap ncap =
+      try (surveyIn pcap kcap ncap scalarOf sinks) >>= \case
         Right sv -> pure sv
-        Left Full -> attempt (4 * pcap) (4 * kcap)
+        Left Full -> do
+          atomicModifyIORef' room \(Room p k n) -> (Room (max p (4 * pcap)) (max k (4 * kcap)) (max n (4 * ncap)), ())
+          attempt (4 * pcap) (4 * kcap) (4 * ncap)
+
+-- | How many of the run's words, of the shape's and of the nodes a
+-- survey's scratch array has room for.
+data Room = Room !Int !Int !Int
+
+-- | The room a survey's scratch array starts with: enough for the largest
+-- graph so far (a graph of a few nodes needs a few dozen words; the
+-- scratch array is made on every run, so it starts small)
+room :: IORef Room
+room = unsafePerformIO (newIORef (Room 8 32 16))
+{-# NOINLINE room #-}
 
 -- | A survey's scratch array has no room left.
 data Full = Full
@@ -121,25 +138,21 @@ data Full = Full
 
 instance Exception Full
 
--- | The nodes whose places a survey keeps in its scratch array (the ones
--- after them: in a map).
-seenCap :: Int
-seenCap = 64
-
-surveyIn :: Int -> Int -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Survey
-surveyIn pcap kcap scalarOf sinks = do
+surveyIn :: Int -> Int -> Int -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO Survey
+surveyIn pcap kcap ncap scalarOf sinks = do
   -- one scratch array: counts (the shape's words, the run's words), flags
-  -- (keep, whole), the number of nodes seen, then the run's words, the
-  -- shape's, and each node seen (its id, its number, its depth)
+  -- (keep, whole), the number of nodes seen, a flag (a flatMap seen), the
+  -- number of arrays; then the run's words, the shape's, and each node
+  -- seen, in the order of their numbers (its id, its number, its depth)
   let kbase = 8 + pcap
       sbase = kbase + kcap
-  sc <- newByteArray ((sbase + 3 * seenCap) * 8)
+  sc <- newByteArray ((sbase + 3 * ncap) * 8)
   let reg i (v :: Int) = writeByteArray sc i v
-  reg 0 0 >> reg 1 0 >> reg 2 1 >> reg 3 1 >> reg 4 0
+  reg 0 0 >> reg 1 0 >> reg 2 1 >> reg 3 1 >> reg 4 0 >> reg 5 0 >> reg 6 0
   cixs <- newIORef []
+  -- (the arrays, last first)
   arrs <- newIORef []
   infos <- newIORef []
-  more <- newIORef IM.empty
   shapes <- newIORef IM.empty
   let -- a word to a region (0: the shape's, 1: the run's)
       push (slot :: Int) (w :: Word64) = do
@@ -151,25 +164,24 @@ surveyIn pcap kcap scalarOf sinks = do
           else throwIO Full
       regOf i = readByteArray sc i :: IO Int
       setReg i (v :: Int) = writeByteArray sc i v
-      -- a node seen already: its number and its depth
+      -- a node seen already: its number, or -1
       seen (k :: Int) = do
         n <- regOf 4
         let go j
-              | j >= min n seenCap = if n > seenCap then fmap (\ni -> (niIndex ni, niDepth ni)) . IM.lookup k <$> readIORef more else pure Nothing
+              | j >= n = pure (-1)
               | otherwise = do
                   k' <- readByteArray sc (sbase + 3 * j)
-                  if k' == k
-                    then (\i d -> Just (i, d)) <$> readByteArray sc (sbase + 3 * j + 1) <*> readByteArray sc (sbase + 3 * j + 2)
-                    else go (j + 1)
+                  if k' == k then pure j else go (j + 1)
         go 0
+      -- the depth of the node of the given number
+      depthAt (i :: Int) = readByteArray sc (sbase + 3 * i + 2) :: IO Int
+      -- a node, as the next number
       note (k :: Int) ni = do
         n <- regOf 4
-        if n < seenCap
-          then do
-            writeByteArray sc (sbase + 3 * n) k
-            writeByteArray sc (sbase + 3 * n + 1) (niIndex ni)
-            writeByteArray sc (sbase + 3 * n + 2) (niDepth ni)
-          else modifyIORef' more (IM.insert k ni)
+        when (n >= ncap) (throwIO Full)
+        writeByteArray sc (sbase + 3 * n) k
+        writeByteArray sc (sbase + 3 * n + 1) (niIndex ni)
+        writeByteArray sc (sbase + 3 * n + 2) (niDepth ni)
         setReg 4 (n + 1)
         modifyIORef' infos ((k, ni) :)
       kpush = push 0
@@ -194,11 +206,15 @@ surveyIn pcap kcap scalarOf sinks = do
       param w = push 1 w
       nparams = regOf 1
       unkept = setReg 2 0
+      -- an array's number: the run's arrays in the order first read
       array a = do
         as <- readIORef arrs
-        case [i | (i, b) <- zip [0 ..] as, P.sameMPrimArr a b] of
-          i : _ -> pure i
-          [] -> length as <$ writeIORef arrs (as ++ [a])
+        n <- regOf 6
+        let find _ [] = Nothing
+            find j (b : bs) = if P.sameMPrimArr a b then Just j else find (j - 1) bs
+        case find (n - 1) as of
+          Just i -> pure i
+          Nothing -> n <$ (writeIORef arrs (a : as) >> setReg 6 (n + 1))
       -- a function: its code, and what it captured, as far as a loop
       -- looks into it ('Cap'): the numbers are values, which its plans
       -- take as arguments in this order; the codes of the functions it
@@ -223,18 +239,24 @@ surveyIn pcap kcap scalarOf sinks = do
       value v = case valueV v of
         Just sh | Just ws <- wordsIn sh v -> ks sh >> mapM_ param ws
         _ -> ki (-3) >> unkept
-      -- (with whether the node is a loop's lengths: an expand's argument)
+      -- a node's number (with whether the node is a loop's lengths: an
+      -- expand's argument)
       visit isLength nd = do
-        done <- seen (key nd)
-        case done of
-          Just found -> pure found
-          Nothing -> do
+        found <- seen (key nd)
+        if found >= 0
+          then pure found
+          else do
             let result = any ((== key nd) . key) sinks
-            (at, arr, baked, depth) <- case if result then Nothing else scalarOf nd of
+                noted at arr baked depth = do
+                  i <- regOf 4
+                  let !ni = NodeInfo i at arr baked depth
+                  i <$ note (key nd) ni
+            case if result then Nothing else scalarOf nd of
               Just (Just v) -> do
                 at <- nparams
-                (at, -1, Nothing, 0) <$ (ki 100 >> value v)
-              Just Nothing -> (0, -1, Nothing, 0) <$ ki 101
+                ki 100 >> value v
+                noted at (-1) Nothing 0
+              Just Nothing -> ki 101 >> noted 0 (-1) Nothing 0
               Nothing -> do
                 cs <- case nodeOp nd of
                   Expand x -> (: []) <$> visit True x
@@ -244,33 +266,41 @@ surveyIn pcap kcap scalarOf sinks = do
                   o -> mapM (visit False) (children o)
                 at <- nparams
                 (arr, baked) <- op isLength nd
-                mapM_ (ki . fst) cs
-                let depth = case (nodeOp nd, map snd cs) of
-                      (Scalar _, _) -> 0
-                      (Naturals, _) -> 1
-                      (Expand _, d : _) -> d + 1
-                      (Reduce {}, d : _) -> d - 1
-                      (Fold {}, d : _) -> d - 1
-                      (FoldLeft {}, d : _) -> d - 1
-                      (Broadcast {}, [_, d]) -> d
-                      (Spread {}, [_, d]) -> d
-                      (Write {}, _) -> 0
-                      (Scatter {}, _) -> 0
-                      (Collect {}, _) -> 0
-                      (CollectBoxed _, _) -> 0
-                      (Partition {}, _) -> 0
-                      (Unflatten {}, d : _) -> d + 1
-                      (Flatten _, d : _) -> d - 1
-                      (Parents _, d : _) -> d - 1
-                      (FlatMap {}, d : _) -> d + 1
-                      (Under {}, [dc, dl]) -> dc + dl
-                      (_, d : _) -> d
-                      (_, []) -> 0
+                mapM_ ki cs
+                -- (the depths of the first child and of the second of two)
+                d1 <- case cs of
+                  c : _ -> depthAt c
+                  [] -> pure 0
+                d2 <- case cs of
+                  [_, c] -> depthAt c
+                  _ -> pure 0
+                let has1 = not (null cs)
+                    has2 = case cs of
+                      [_, _] -> True
+                      _ -> False
+                    depth = case nodeOp nd of
+                      Scalar _ -> 0
+                      Naturals -> 1
+                      Expand _ | has1 -> d1 + 1
+                      Reduce {} | has1 -> d1 - 1
+                      Fold {} | has1 -> d1 - 1
+                      FoldLeft {} | has1 -> d1 - 1
+                      Broadcast {} | has2 -> d2
+                      Spread {} | has2 -> d2
+                      Write {} -> 0
+                      Scatter {} -> 0
+                      Collect {} -> 0
+                      CollectBoxed _ -> 0
+                      Partition {} -> 0
+                      Unflatten {} | has1 -> d1 + 1
+                      Flatten _ | has1 -> d1 - 1
+                      Parents _ | has1 -> d1 - 1
+                      FlatMap {} | has1 -> d1 + 1
+                      Under {} | has2 -> d1 + d2
+                      _ | has1 -> d1
+                      _ -> 0
                 when (depth == 0 && not result) (setReg 3 0)
-                pure (at, arr, baked, depth)
-            i <- regOf 4
-            note (key nd) (NodeInfo i at arr baked depth)
-            pure (i, depth)
+                noted at arr baked depth
       plain c = ((-1), Nothing) <$ ki c
       op isLength nd = case nodeOp nd of
         Scalar _ -> plain 1
@@ -333,14 +363,15 @@ surveyIn pcap kcap scalarOf sinks = do
         Parents _ -> plain 26
         Concat _ _ -> plain 32
         Placeholder -> plain 27
-        FlatMap {} -> plain 28
+        FlatMap {} -> setReg 5 1 >> plain 28
         Under {} -> plain 29
   is <- mapM (visit False) sinks
-  mapM_ (ki . fst) is
+  mapM_ ki is
   nk <- readByteArray sc 0
   np <- readByteArray sc 1
   keep <- readByteArray sc 2
   whole <- readByteArray sc 3
+  flatMaps <- readByteArray sc 5
   let kat = kbase
       hash !h !i
         | i == nk = pure h
@@ -351,7 +382,7 @@ surveyIn pcap kcap scalarOf sinks = do
   h <- hash (0xcbf29ce484222325 :: Word64) 0
   frozen <- unsafeFreezeByteArray sc
   cs <- readIORef cixs
-  as <- readIORef arrs
+  as <- reverse <$> readIORef arrs
   ns <- readIORef infos
   shs <- readIORef shapes
-  pure (Survey (fromIntegral h) (Words frozen kat nk) cs (Words frozen 8 np) as (IM.fromList ns) ns (keep /= (0 :: Int)) shs (whole /= (0 :: Int)))
+  pure (Survey (fromIntegral h) (Words frozen kat nk) cs (Words frozen 8 np) as (IM.fromList ns) ns (keep /= (0 :: Int)) shs (whole /= (0 :: Int)) (flatMaps /= (0 :: Int)))

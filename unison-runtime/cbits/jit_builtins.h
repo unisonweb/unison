@@ -65,6 +65,7 @@ int64_t unison_jit_text_cmp(void *x, void *y);
 int64_t unison_jit_foreign_cmp(void *x, void *y, int64_t kinds);
 void *unison_jit_char_to_text(UnisonJitCtx *ctx, int64_t c);
 void *unison_jit_text_repeat(UnisonJitCtx *ctx, int64_t n, void *text);
+void *unison_jit_loop_node(UnisonJitCtx *ctx, int64_t con, void *b0, int64_t u0, void *b1, int64_t u1, void *b2, int64_t u2, void *b3, int64_t u3, void *b4, int64_t u4);
 void *unison_jit_text_reverse(UnisonJitCtx *ctx, void *text);
 void *unison_jit_text_case(UnisonJitCtx *ctx, void *text, int64_t upper);
 void *unison_jit_text_to_utf8(UnisonJitCtx *ctx, void *text);

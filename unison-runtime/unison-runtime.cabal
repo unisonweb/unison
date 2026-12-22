@@ -17,6 +17,7 @@ extra-source-files:
     cbits/jit_builtins_bytes.c
     cbits/jit_builtins_compare.c
     cbits/jit_builtins_lists.c
+    cbits/jit_builtins_loops.c
     cbits/jit_builtins_math.c
     cbits/jit_builtins_records.c
     cbits/jit_builtins_ropes.c
@@ -186,6 +187,7 @@ library core
       Unison.Runtime.JIT.Helpers
       Unison.Runtime.JIT.Layout
       Unison.Runtime.JIT.LLVM
+      Unison.Runtime.JIT.Loops
       Unison.Runtime.JIT.Native
       Unison.Runtime.JIT.Native.Probes
       Unison.Runtime.JIT.Pool

@@ -106,6 +106,7 @@ module Unison.Runtime.MCode.Explode
   ( explodeArgsOn,
     explodeReturnsOn,
     knownConstructorOn,
+    splitCallsOn,
     rewritesOn,
     specIndex,
     retIndex,
@@ -122,6 +123,7 @@ module Unison.Runtime.MCode.Explode
     prepare,
     specialise,
     returnWorker,
+    splitCalls,
     Prepared (..),
     Join (..),
     JoinSetting (..),
@@ -177,11 +179,17 @@ explodeReturnsOn = fromMaybe True (optimizationSetting ExplodeReturns)
 knownConstructorOn :: Bool
 knownConstructorOn = fromMaybe True (optimizationSetting KnownConstructor)
 
+-- | Whether a call that passes a known function more arguments than it
+-- takes is made as two calls ('splitCalls'): on unless
+-- @UNISON_OPTIMIZATIONS@ says @-oversaturated_calls@.
+splitCallsOn :: Bool
+splitCallsOn = fromMaybe True (optimizationSetting OversaturatedCalls)
+
 -- | Whether any rewrite of the ANF is on: with none, every lambda is
 -- emitted as its unoptimized form and no section gets a deoptimization
 -- table (the emitter checks this).
 rewritesOn :: Bool
-rewritesOn = explodeArgsOn || explodeReturnsOn || knownConstructorOn
+rewritesOn = explodeArgsOn || explodeReturnsOn || knownConstructorOn || splitCallsOn
 
 -- | The combinator index of a group's k-th specialisation (k from 1): in
 -- the high bits like a local function's, with a bit no let index reaches
@@ -335,14 +343,16 @@ sourceVars = \case
 -- stands for (a let of a result's leaves, to the let of the result), and
 -- the variables the rewrite found dead wherever a frame could hold them
 -- (the let of a site 'splitJoins' rewrote, used only by the match that
--- is gone), and its join points, the k-th at 'joinIndex' k of the
--- lambda's index.
+-- is gone), its join points, the k-th at 'joinIndex' k of the lambda's
+-- index, and the lets 'splitCalls' added, by their binders, with the
+-- arguments each passes on (the unoptimized code has no let there).
 data Prepared v = Prepared
   { preparedLambda :: SuperNormal Reference v,
     preparedSources :: Sources v,
     preparedLets :: M.Map [v] [v],
     preparedDead :: Set.Set v,
-    preparedJoins :: [Join v]
+    preparedJoins :: [Join v],
+    preparedSplits :: M.Map [v] [v]
   }
 
 -- | A join point of a lambda ('splitJoins'): an arm of a match on the
@@ -743,6 +753,7 @@ specialise b js pat (Lambda ccs (TAbss vs bd0)) =
     (lets0 <> lets1)
     dead
     joins
+    M.empty
   where
     (bd, srcs0, lets0, _, _) = prepareBody b Nothing Nothing bd0
     treeSrcs = M.unions [treeSources v tree | (v, _, tree) <- trees]
@@ -764,9 +775,53 @@ specialise b js pat (Lambda ccs (TAbss vs bd0)) =
 -- shape on every path: the lambda with its tails yielding the leaves. It
 -- gets no join points: its tails are what yield the leaves.
 returnWorker :: (Var v) => Batch -> Shape -> SuperNormal Reference v -> Prepared v
-returnWorker b s (Lambda ccs (TAbss vs bd)) = Prepared (Lambda ccs (TAbss vs bd')) srcs lets Set.empty []
+returnWorker b s (Lambda ccs (TAbss vs bd)) = Prepared (Lambda ccs (TAbss vs bd')) srcs lets Set.empty [] M.empty
   where
     (bd', srcs, lets, _, _) = prepareBody b (Just s) Nothing bd
+
+-- | Each call that passes a known function more arguments than it takes,
+-- @f a b@ where @f@ takes one, made @let g = f a in g b@: two calls, the
+-- second through the closure the first gave, which compiled code makes
+-- itself, where the one call leaves it all to the interpreter (the
+-- machine applies the extra arguments as pending arguments when the
+-- function returns). In a prepared lambda and its join points, after
+-- every other rewrite, so that none of them sees the lets. The
+-- unoptimized code has no frame for such a let: while @f a@ runs, its
+-- @b@ is a pending argument of @f@'s frame, which is how the let's
+-- frame is written out ('Unison.Runtime.MCode.Deopt', 'Elided'); so a
+-- call is left as it is when an extra argument is one of the group's
+-- local functions (the given names), which no frame holds. Each new let
+-- gets a number above every other of its body's.
+splitCalls :: (Var v) => Batch -> Set.Set v -> Prepared v -> Prepared v
+splitCalls b locals p
+  | not (splitCallsOn && batchRewrites b) = p
+  | otherwise =
+      p
+        { preparedLambda = lam,
+          preparedJoins = [jn {joinLambda = jl} | (jn, jl) <- zip (preparedJoins p) jls],
+          preparedSplits = M.unions (splits : jsplits)
+        }
+  where
+    (lam, splits) = splitLambda (preparedLambda p)
+    (jls, jsplits) = unzip (map (splitLambda . joinLambda) (preparedJoins p))
+    splitLambda (Lambda ccs (TAbss vs bd)) =
+      let avoid = Set.unions (ABTN.freeVars bd : Set.fromList vs : map boundVars (universe bd))
+          top = maximum (0 : [w | TLets (Indirect w) _ _ _ _ <- universe bd])
+          (bd', (_, _, m)) = runState (go bd) (avoid, top + 1, M.empty)
+       in (Lambda ccs (TAbss vs bd'), m)
+    go tm = case tm of
+      TApp (FComb r) args
+        | Just n <- batchArity b r,
+          n > 0,
+          length args > n,
+          (own, rest) <- splitAt n args,
+          all (`Set.notMember` locals) rest -> do
+            (avoid, w, m) <- get
+            let (g, avoid') = freshVar avoid
+            put (avoid', w + 1, M.insert [g] rest m)
+            pure (TLet (Indirect w) g BX (TApp (FComb r) own) (TApp (FVar g) rest))
+      ABTN.Term _ (ABTN.Abs u body) -> ABTN.TAbs u <$> go body
+      ABTN.Term _ (ABTN.Tm f) -> ABTN.TTm <$> traverse go f
 
 -- | A tree of fresh names for an exploded argument or result: a leaf is a
 -- worker parameter (or a yielded value), a node a product whose fields are
@@ -869,7 +924,7 @@ freshVar avoid = (u, Set.insert u avoid)
 -- every lambda of a batch, so that the sites the analyses saw are the
 -- sites emitted; the analyses pass no setting and get no join points.
 prepare :: (Var v) => Batch -> Maybe (JoinSetting v) -> SuperNormal Reference v -> Prepared v
-prepare b js (Lambda ccs (TAbss vs bd)) = Prepared (Lambda ccs (TAbss vs bd')) srcs lets dead joins
+prepare b js (Lambda ccs (TAbss vs bd)) = Prepared (Lambda ccs (TAbss vs bd')) srcs lets dead joins M.empty
   where
     (bd', srcs, lets, dead, joins) = prepareBody b Nothing (joiningOf js bd M.empty) bd
 

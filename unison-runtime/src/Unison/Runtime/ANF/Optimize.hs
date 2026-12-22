@@ -243,6 +243,11 @@ inline avoid (arities, inls) n0 = memo n0 $ go (30 :: Int) n0
       arity <- Map.lookup r arities
       tweak tail bound args arity info
 
+    takesMore = \case
+      FComb _ -> True
+      FVar _ -> True
+      _ -> False
+
     don'tInline Don'tInl _ = True
     don'tInline TailInl isTail = not isTail
     don'tInline AnywhereInl _ = False
@@ -259,11 +264,15 @@ inline avoid (arities, inls) n0 = memo n0 $ go (30 :: Int) n0
       | length args == arity,
         rn <- Map.fromList (zip vs args) =
           Just $ ABTN.renamesAvoiding (avoid `Set.union` bound) rn body
-      -- oversaturated, only makes sense if body is a call
+      -- oversaturated, only makes sense if body is a call of a function,
+      -- which can take the extra arguments: of anything else (a request, a
+      -- primitive, a constructor) they would become arguments of the
+      -- operation itself
       | length args > arity,
         (pre, post) <- splitAt arity args,
         rn <- Map.fromList (zip vs pre),
-        TApp f pre <- ABTN.renamesAvoiding (avoid `Set.union` bound) rn body =
+        TApp f pre <- ABTN.renamesAvoiding (avoid `Set.union` bound) rn body,
+        takesMore f =
           Just $ TApp f (pre ++ post)
       | otherwise = Nothing
 

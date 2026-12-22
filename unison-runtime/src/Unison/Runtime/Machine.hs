@@ -1766,9 +1766,14 @@ yield !yld env henv0 !activeThreads !stk = leap
             then eval yld env henv0 activeThreads stk k cix nx
             else runNative yld env henv0 activeThreads stk k (castPtrToFunPtr native)
         else runNative yld env henv0 activeThreads stk k (castPtrToFunPtr native)
+    -- (the pending arguments the frame saved are applied the value: an
+    -- affine handler's case runs under a Local frame, so a request made
+    -- with arguments pending, as in the tail of a function applied to
+    -- more arguments than it takes, delivers its result here, and the
+    -- arguments are the result's)
     leap (Local henv asz k) = do
       stk <- restoreFrame stk 0 asz
-      yield yld env henv activeThreads stk k
+      pending henv stk k
     -- the hook reads the one value slot, so a wide value (a small
     -- constructor a handler's pure case or a callee returned unboxed) is
     -- boxed first, as a handler frame boxes it above; this is how a nested
@@ -1780,8 +1785,14 @@ yield !yld env henv0 !activeThreads !stk = leap
       f (unpackXStack stk)
     leap (Keep _ asz k) = do
       stk <- restoreFrame stk 0 asz
-      yield yld env henv0 activeThreads stk k
+      pending henv0 stk k
     leap KE = pure ()
+    -- the value on top, to the frame below, or first to the pending
+    -- arguments a frame just restored (as a yield with arguments pending
+    -- does, and as 'repush' does for a continuation that had some)
+    pending henv stk k
+      | asize stk > 0 = peek stk >>= apply yld env henv activeThreads stk k False ZArgs
+      | otherwise = yield yld env henv activeThreads stk k
 {-# INLINE yield #-}
 
 selectTextBranch ::
@@ -3326,10 +3337,10 @@ reflectValue0 placeholders cmbs bns rty rtm = goV0
             -- hashes; found 2026-11-03 on serial-test-06, whose capture
             -- frame holds a pair the rewrite had taken apart)
             let narrowed = narrowCont layout boxVal k a (deadToUnit cmbs k a slots)
-                (slots', frames) = deoptCont layout k a narrowed
+                (slots', frames, a') = deoptCont layout k a narrowed
                 baseIx (CIx r g i) = CIx r (fromMaybe g (EC.lookup g bns)) i
                 described = [case fr of ContPush f n cix -> (f, n, Just (baseIx cix)); ContMark n _ _ -> (0, n, Nothing) | fr <- frames]
-                slots'' = deadToUnitFrames cmbs True described a slots'
+                slots'' = deadToUnitFrames cmbs True described a' slots'
             ANF.Cont <$> traverse goV slots'' <*> goFrames (reverse frames)
           TextC t -> pure (ANF.BLit (ANF.Text t))
           ListC s -> ANF.BLit . ANF.List . Seq.fromList <$> traverse goV (toList s)
@@ -3858,9 +3869,13 @@ data ContFrame = ContPush Int Int CombIx | ContMark Int (EnumSet Word64) DEnv
 -- processes"), so that the continuation resumes in the unoptimized code
 -- wherever it is read: a slot is copied from the frame it names, or is
 -- a product packed from such slots; the frame's pending arguments go
--- with the last frame it becomes.
-deoptCont :: (CombIx -> FrameLayout) -> K -> Int -> [Val] -> ([Val], [ContFrame])
-deoptCont layout k a0 vs0 = (top ++ concatMap fst out, concatMap snd out)
+-- with the last frame it becomes. A frame the unoptimized code doesn't
+-- have ('Elided') becomes no frame: its slots, then its pending
+-- arguments, are pending arguments of the frame inside it, or of the
+-- continuation itself when no frame is inside it, whose count of them
+-- comes back with the slots and frames.
+deoptCont :: (CombIx -> FrameLayout) -> K -> Int -> [Val] -> ([Val], [ContFrame], Int)
+deoptCont layout k a0 vs0 = (top' ++ concatMap fst out, concatMap snd out, length top')
   where
     (top, rest) = splitAt a0 vs0
     frames = go [] k
@@ -3876,10 +3891,26 @@ deoptCont layout k a0 vs0 = (top ++ concatMap fst out, concatMap snd out)
     -- the Push frames, innermost first, which a slot is copied from
     pushes = [frame | (frame, _, Right _) <- described]
     numbered = snd (mapAccumL (\j e@(_, _, what) -> (either (const j) (const (j + 1)) what, (j, e))) (0 :: Int) described)
-    out = map render numbered
-    render (_, (_, args, Left (ps, de))) = (args, [ContMark (length args) ps de])
+    -- the frames written out, innermost first, and the continuation's own
+    -- pending arguments with what elided frames gave them
+    (top', out) = foldl place (top, []) (map render numbered)
+    place (tp, acc) = \case
+      Left given -> case unsnoc acc of
+        Nothing -> (tp ++ given, acc)
+        Just (inner, (vs, fs)) -> (tp, inner ++ [(vs ++ given, givenTo (length given) fs)])
+      Right r -> (tp, acc ++ [r])
+    -- (the last of a frame's frames takes the pending arguments)
+    givenTo n fs = case unsnoc fs of
+      Just (fs', ContPush f a cix) -> fs' ++ [ContPush f (a + n) cix]
+      Just (fs', ContMark a ps de) -> fs' ++ [ContMark (a + n) ps de]
+      Nothing -> fs
+    unsnoc xs = case reverse xs of
+      [] -> Nothing
+      x : rest -> Just (reverse rest, x)
+    render (_, (_, args, Left (ps, de))) = Right (args, [ContMark (length args) ps de])
     render (j, (frame, args, Right cix@(CIx r g _))) = case baseFrames (layout cix) of
-      Nothing -> (frame ++ args, [ContPush (length frame) (length args) cix])
+      Nothing -> Right (frame ++ args, [ContPush (length frame) (length args) cix])
+      Just (Elided sl) -> Left (map (resolve j) sl ++ args)
       Just (Deopt bfs) ->
         let n = length bfs
             one (i, BaseFrame ix sl) =
@@ -3887,7 +3918,7 @@ deoptCont layout k a0 vs0 = (top ++ concatMap fst out, concatMap snd out)
                   as = if i == n - 1 then args else []
                in (slots ++ as, ContPush (length slots) (length as) (CIx r g ix))
             rendered = map one (zip [0 ..] bfs)
-         in (concatMap fst rendered, map snd rendered)
+         in Right (concatMap fst rendered, map snd rendered)
     resolve j = \case
       Copy d i
         | Just fr <- index pushes (j + d), Just v <- index fr i -> v

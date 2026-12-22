@@ -74,6 +74,7 @@ import Unison.Runtime.JIT.Config (Config, disabled, exitCall)
 import Unison.Runtime.JIT.Exits (Exit (..))
 import Unison.Runtime.JIT.Frames (Frame (..))
 import Unison.Runtime.JIT.Layout
+import Unison.Runtime.JIT.Loops (loopCon, loopConArity)
 import Unison.Runtime.JIT.Pool
 import Unison.Runtime.JIT.Strict
 import Unison.Runtime.MCode hiding (Env)
@@ -391,6 +392,7 @@ modulePrelude =
       "declare i64 @unison_jit_foreign_cmp(ptr, ptr, i64)",
       "declare ptr @unison_jit_char_to_text(ptr, i64)",
       "declare ptr @unison_jit_text_repeat(ptr, i64, ptr)",
+      "declare ptr @unison_jit_loop_node(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64)",
       "declare ptr @unison_jit_text_reverse(ptr, ptr)",
       "declare ptr @unison_jit_text_case(ptr, ptr, i64)",
       "declare ptr @unison_jit_text_to_utf8(ptr, ptr)",
@@ -1651,7 +1653,7 @@ allocates = anyInstr $ \case
   -- the list helpers allocate, and charge the budget themselves
   Prim1 op _ -> op `elem` [VWLS, VWRS, FLTB, UCNS, USNC, ITOT, NTOT, FTOT, TTOI, TTON, TTOF, PAKT, UPKT, PAKB, UPKB, REFN, RRFC]
   Prim2 op _ _ -> op `elem` [CONS, SNOC, IDXS, CATS, TAKS, DRPS, SPLL, SPLR, CATT, TAKT, DRPT, CATB, TAKB, DRPB, IDXB, IXOT, IXOB]
-  ForeignCall _ f _ -> f `elem` (textForeign <> bytesForeign) || isJust (arrayForeign f)
+  ForeignCall _ f _ -> f `elem` (textForeign <> bytesForeign) || isJust (arrayForeign f) || isJust (loopCon f)
   Seq _ -> True
   Name {} -> True
   _ -> False
@@ -3973,7 +3975,7 @@ instrNative sw = \case
   Prim2 op _ _ -> prim2Supported op || op `elem` [REFW, EQLU, LEQU, LESU, CMPU, ANDB, IORB, CONS, SNOC, IDXS, CATS, TAKS, DRPS, SPLL, SPLR, CATT, TAKT, DRPT, EQLT, CATB, TAKB, DRPB, IDXB, IXOT, IXOB, LEQT, LEST]
   Seq _ -> True
   RefCAS {} -> True
-  ForeignCall _ f _ -> f `elem` ([MutableArray_size, MutableArray_read, MutableArray_write, ImmutableArray_size, ImmutableArray_read, Universal_murmurHashUntyped] <> textForeign <> bytesForeign) || isJust (arrayForeign f) || isJust (ptrForeign f)
+  ForeignCall _ f _ -> f `elem` ([MutableArray_size, MutableArray_read, MutableArray_write, ImmutableArray_size, ImmutableArray_read, Universal_murmurHashUntyped] <> textForeign <> bytesForeign) || isJust (arrayForeign f) || isJust (ptrForeign f) || isJust (loopCon f) || f == Loop_capture
   -- (up to four arguments; more is rare, and then it is a call-out)
   Name r _ -> case r of Dyn _ -> False; _ -> True
   -- storing an affine handler's next state (see 'genInstr'); with the
@@ -4526,6 +4528,32 @@ genInstr fe d instr sect k =
           y <- loadB (d - j)
           none <- poolValue noneIx
           listHelper d slow ("@unison_jit_bytes_index_of(ptr %ctx, ptr " <> x <> ", ptr " <> y <> ", ptr " <> none <> ", i64 " <> tshow someTag <> ", ptr " <> feTagNat fe <> ")")
+          k (d + 1)
+    -- a builtin that makes a loop's node: the C helper makes it of the
+    -- arguments (both halves of each), or declines for the call-out
+    -- (Unison.Runtime.JIT.Loops)
+    ForeignCall _ f args
+      | enabled fe "loops",
+        Just con <- loopCon f,
+        srcs <- argSources fe d args,
+        Just arity <- loopConArity con,
+        length srcs == arity -> do
+          slow <- callOutExit True fe d instr sect
+          pairs <- forM (D.toList srcs) \s -> do
+            b <- loadB s
+            u <- loadU s
+            pure ("ptr " <> b <> ", i64 " <> u)
+          let padded = take 5 (pairs ++ repeat "ptr null, i64 0")
+          listHelper d slow ("@unison_jit_loop_node(ptr %ctx, i64 " <> tshow con <> ", " <> intercalateT ", " (D.fromList padded) <> ")")
+          k (d + 1)
+    -- (the marker is only in the type: the same loop)
+    ForeignCall _ Loop_capture args
+      | enabled fe "loops",
+        s :<| Empty <- argSources fe d args -> do
+          u <- loadU s
+          b <- loadB s
+          storeU (d + 1) u
+          storeB (d + 1) b
           k (d + 1)
     ForeignCall _ Text_repeat args
       | enabled fe "text",

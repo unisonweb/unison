@@ -178,15 +178,26 @@ walkWhole root =
 
 walkWith :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
 walkWith whole scalarOf sinks0 =
-  -- (each flatMap's function's loop, under its loop: "IR.Inline")
-  try (inline (\nd -> case scalarOf nd of Just _ -> True; Nothing -> False) sinks0) >>= \case
-    Left Refused -> do
-      when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks0)))
+  -- (the graph as it is, surveyed: when it has no flatMap, inlining
+  -- would give the same nodes, so the survey is the one the run uses)
+  try (survey scalarOf sinks0) >>= \case
+    Left Refused -> refusedOf sinks0
+    Right sv0
+      | not (sFlatMaps sv0) -> walkInlined whole scalarOf sinks0 sv0
+      | otherwise ->
+          -- (each flatMap's function's loop, under its loop: "IR.Inline")
+          try (inline (\nd -> case scalarOf nd of Just _ -> True; Nothing -> False) sinks0 >>= \sinks -> (sinks,) <$> survey scalarOf sinks) >>= \case
+            Left Refused -> refusedOf sinks0
+            Right (sinks, sv) -> walkInlined whole scalarOf sinks sv
+  where
+    refusedOf sinks = do
+      when trace (hPutStrLn stderr ("loop ir: refused " ++ unwords (map (opName . nodeOp) sinks)))
       pure Nothing
-    Right sinks -> walkInlined whole scalarOf sinks
 
-walkInlined :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> IO (Maybe [Result])
-walkInlined whole scalarOf sinks =
+-- | The run of the given results, of graphs with no flatMap, and the survey
+-- of those graphs.
+walkInlined :: Bool -> (Node Val -> Maybe (Maybe Val)) -> [Node Val] -> Survey -> IO (Maybe [Result])
+walkInlined whole scalarOf sinks sv0 =
   try (go False True) >>= \case
     Right rs -> pure (Just rs)
     -- an alignWith of loops of different shapes: the program that takes
@@ -205,7 +216,8 @@ walkInlined whole scalarOf sinks =
       nd : rest
         | IM.member (fromIntegral (nodeId nd)) seen -> reach seen rest
         | otherwise -> reach (IM.insert (fromIntegral (nodeId nd)) nd seen) (children (nodeOp nd) ++ rest)
-    go aligned guarded = survey scalarOf sinks >>= \sv -> goIn sv aligned guarded
+    -- (a survey doesn't depend on how the program is lowered)
+    go aligned guarded = goIn sv0 aligned guarded
     goIn sv aligned guarded = do
       let keptHere = case (aligned, guarded) of
             (False, True) -> kept

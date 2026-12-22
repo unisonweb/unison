@@ -63,6 +63,13 @@ data Optimization
     -- planner reads the function's own code, and a function that calls
     -- another runs on the loops' generic path
     LoopFunctions
+  | -- | @oversaturated_calls@: a call that passes a known function more
+    -- arguments than it takes is made as two calls, the function's with its
+    -- own arguments and then what it gave with the rest, which compiled
+    -- code makes itself (Unison.Runtime.MCode.Explode, 'splitCalls'); on by
+    -- default. Off, the machine applies the rest when the function
+    -- returns, which compiled code leaves to the interpreter
+    OversaturatedCalls
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 optimizationName :: Optimization -> String
@@ -74,6 +81,7 @@ optimizationName = \case
   Replacements -> "replacements"
   Kernels -> "kernels"
   LoopFunctions -> "loop_functions"
+  OversaturatedCalls -> "oversaturated_calls"
 
 -- | What @UNISON_OPTIMIZATIONS@ says about one optimization: 'Nothing'
 -- when it is not mentioned, so the default applies.

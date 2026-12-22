@@ -1113,9 +1113,9 @@ declareForeigns = do
   declareForeign Tracked 2 IO_getSomeBytes_impl_v1
   declareForeign Tracked 2 IO_putBytes_impl_v3
 
-  declareForeign Tracked 2 IO_fillBuf_impl_v1
+  declareForeign Tracked 3 IO_fillBuf_impl_v1
   declareForeign Tracked 3 IO_putBuf_impl_v1
-  declareForeign Tracked 2 IO_getBufSome_impl_v1
+  declareForeign Tracked 3 IO_getBufSome_impl_v1
 
   declareForeign Tracked 0 IO_systemTime_impl_v3
 
