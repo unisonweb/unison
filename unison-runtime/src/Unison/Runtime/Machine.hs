@@ -1766,9 +1766,14 @@ yield !yld env henv0 !activeThreads !stk = leap
             then eval yld env henv0 activeThreads stk k cix nx
             else runNative yld env henv0 activeThreads stk k (castPtrToFunPtr native)
         else runNative yld env henv0 activeThreads stk k (castPtrToFunPtr native)
+    -- (the pending arguments the frame saved are applied the value: an
+    -- affine handler's case runs under a Local frame, so a request made
+    -- with arguments pending, as in the tail of a function applied to
+    -- more arguments than it takes, delivers its result here, and the
+    -- arguments are the result's)
     leap (Local henv asz k) = do
       stk <- restoreFrame stk 0 asz
-      yield yld env henv activeThreads stk k
+      pending henv stk k
     -- the hook reads the one value slot, so a wide value (a small
     -- constructor a handler's pure case or a callee returned unboxed) is
     -- boxed first, as a handler frame boxes it above; this is how a nested
@@ -1780,8 +1785,14 @@ yield !yld env henv0 !activeThreads !stk = leap
       f (unpackXStack stk)
     leap (Keep _ asz k) = do
       stk <- restoreFrame stk 0 asz
-      yield yld env henv0 activeThreads stk k
+      pending henv0 stk k
     leap KE = pure ()
+    -- the value on top, to the frame below, or first to the pending
+    -- arguments a frame just restored (as a yield with arguments pending
+    -- does, and as 'repush' does for a continuation that had some)
+    pending henv stk k
+      | asize stk > 0 = peek stk >>= apply yld env henv activeThreads stk k False ZArgs
+      | otherwise = yield yld env henv activeThreads stk k
 {-# INLINE yield #-}
 
 selectTextBranch ::
