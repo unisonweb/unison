@@ -37,3 +37,36 @@ viaVar g x = g x 2
 > answered do f1 1 2
 > answered do viaVar f1 1
 ```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + structural ability A1
+
+  + answered : '{A1} Nat -> Nat
+  + f1       : Nat ->{A1} Nat -> Nat
+  + run1     : '{A1} Nat -> Text
+  + viaVar   : (Nat ->{A1} Nat -> Nat) -> Nat ->{A1} Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    20 | > run1 do f1 1 2
+           ⧩
+           "asked 1"
+
+    21 | > run1 do (f1 1) 2
+           ⧩
+           "asked 1"
+
+    22 | > run1 do viaVar f1 1
+           ⧩
+           "asked 1"
+
+    23 | > answered do f1 1 2
+           ⧩
+           21
+
+    24 | > answered do viaVar f1 1
+           ⧩
+           21
+```

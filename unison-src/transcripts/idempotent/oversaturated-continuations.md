@@ -146,7 +146,48 @@ tests = do
     check "a handler inside" do withOther 1 2 ]
 ```
 
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + structural ability Ask
+  + structural ability Other
+  + structural type Outcome
+
+  + answer       : Nat -> Request {Ask} r -> r
+  + applyTwo     : (Nat ->{Ask} Nat -> Nat) -> Nat ->{Ask} Nat
+  + askAtTail    : Nat ->{Ask} Nat -> Nat
+  + askInLet     : Nat ->{Ask} Nat -> Nat
+  + check        : Text -> '{Ask} Nat ->{IO} Text
+  + finish       : Outcome -> Nat
+  + inner        : Nat ->{Ask} Nat -> Nat -> Nat
+  + joinWith     : Text -> [Text] -> Text
+  + outer        : Nat ->{Ask} Nat -> Nat
+  + roundTripped : Outcome ->{IO} Either Text Outcome
+  + sum3         : Nat ->{Ask} Nat -> Nat -> Nat
+  + suspendAt    : Nat -> '{Ask} Nat -> Outcome
+  + tests        : '{IO} [Text]
+  + withOther    : Nat ->{Ask} Nat -> Nat
+
+  Run `update` to apply these changes to your codebase.
+```
+
 ``` ucm
 scratch/main> update
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
+  Done.
+
 scratch/main> run tests
+
+  [ "tail: 13101, 12011, done 2211"
+  , "binding: 1013101, 1012011, done 1002211"
+  , "request at the tail: 102, done 4, done 4"
+  , "request at the tail, in a binding: 133102, 130004, done 34004"
+  , "three arguments: 100321, done 1321, done 1321"
+  , "two calls: 1110251, 1001251, done 21251"
+  , "pending arguments of its own: 1110751, 1001751, done 21751"
+  , "a handler inside: 3301, done 2311, done 2311"
+  ]
 ```

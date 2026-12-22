@@ -30,6 +30,11 @@ to `2`.
 
 ``` ucm
 scratch/main> ir.optimized addTwo
+
+  addTwo x =
+    v1 = 2
+    eta1 = addTo x
+    eta1 v1
 ```
 
 The results are those of applying the function to every argument at once, whatever the first
@@ -87,4 +92,49 @@ countDown n = if Nat.eq n 0 then 0 else step n (Nat.drop n 1)
 > both do pick 3 4
 > (catchE do boom 1 2, catchE do boom 9 2)
 > countDown 100000
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + structural ability Ask
+  + structural ability Choose
+
+  + answer    : Nat -> '{Ask} a -> a
+  + askThen   : Nat ->{Ask} Nat -> Nat
+  + boom      : Nat ->{Exception} Nat -> Nat
+  + both      : '{Choose} Nat -> Nat
+  + catchE    : '{Exception} a -> Either Failure a
+  + countDown : Nat -> Nat
+  + pick      : Nat ->{Choose} Nat -> Nat
+  + step      : Nat -> Nat -> Nat
+  + sum3      : Nat -> Nat -> Nat -> Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    45 | > addTwo 3
+           ⧩
+           8
+
+    46 | > sum3 1 2 3
+           ⧩
+           6
+
+    47 | > answer 10 do askThen 1 2
+           ⧩
+           13
+
+    48 | > both do pick 3 4
+           ⧩
+           19
+
+    49 | > (catchE do boom 1 2, catchE do boom 9 2)
+           ⧩
+           ( Right 3
+           , Left (Failure (typeLink Nat) "too big" (Any 9))
+           )
+
+    50 | > countDown 100000
+           ⧩
+           0
 ```

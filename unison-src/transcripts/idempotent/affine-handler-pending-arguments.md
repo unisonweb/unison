@@ -53,3 +53,30 @@ once = cases
 > (handle inTail() with deep, handle inBinding() with deep)
 > (handle inTail() with once, handle inBinding() with once)
 ```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + structural ability Ask
+
+  + abort     : Request {Ask} Nat -> Nat
+  + deep      : Request {Ask} Nat -> Nat
+  + f         : Nat ->{Ask} Nat -> Nat
+  + inBinding : '{Ask} Nat
+  + inTail    : '{Ask} Nat
+  + once      : Request {Ask} Nat -> Nat
+
+  Run `update` to apply these changes to your codebase.
+
+    36 | > (handle inTail() with abort, handle inBinding() with abort)
+           ⧩
+           (77, 77)
+
+    37 | > (handle inTail() with deep, handle inBinding() with deep)
+           ⧩
+           (3, 1003)
+
+    38 | > (handle inTail() with once, handle inBinding() with once)
+           ⧩
+           (3, 1003)
+```
