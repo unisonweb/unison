@@ -1199,13 +1199,13 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
         bindings <- traverse (go allBound . snd) bs
         inner <- go allBound body
         let recBody = node "LetRec" [Term.list a bindings, inner]
-        pure (foldr (const mcycle) recBody vs)
+        pure (mcycle (foldr bind recBody vs))
       Term.If' c thn els ->
         node "If" <$> sequence [go bound c, go bound thn, go bound els]
       Term.And' x y ->
-        node "If" <$> sequence [go bound x, go bound y, pure (Term.boolean a False)]
+        node "If" <$> sequence [go bound x, go bound y, pure (node "Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a False)])]
       Term.Or' x y ->
-        node "If" <$> sequence [go bound x, go bound y, pure (Term.boolean a True)]
+        node "If" <$> sequence [go bound x, go bound y, pure (node "Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a True)])]
       Term.Handle' h body ->
         node "Handle" <$> sequence [go bound h, go bound body]
       Term.List' xs -> do

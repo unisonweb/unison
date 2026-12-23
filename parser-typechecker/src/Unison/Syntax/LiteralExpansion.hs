@@ -187,7 +187,7 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquations body of
       (err : _) -> pure (Left err)
       [] -> do
         let antiqs = [(Text.pack ph, tm) | (ph, Right tm) <- parsedAntiqs]
-        templateResult <- Parsers.parseTerm (Text.unpack templateText) penv
+        templateResult <- Parsers.parseTerm (Text.unpack templateText) penv {Parser.insideQuote = True}
         case templateResult of
           Left perr ->
             pure . Left $ headDesc <> ": could not parse $unison template: " <> tshow perr
@@ -258,12 +258,17 @@ go mode input outRev bufRev antiqsRev counter = case (mode, input) of
           MTop
             | startsWith "{{" input ->
                 let placeholder = "literalantiq" <> show counter
-                 in go (MAntiq 1) (drop 2 input) (' ' : reverse placeholder ++ ' ' : outRev) [] ((placeholder, "") : antiqsRev) (counter + 1)
+                    separation
+                      | all (== ' ') (takeWhile (/= '\n') outRev) = ""
+                      | otherwise = " "
+                 in go (MAntiq 1) (drop 2 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "") : antiqsRev) (counter + 1)
+            | c == '?' -> case rest of
+                (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go MTop rest2 out' buf' antiqsRev counter
+                [] -> let (out', buf') = emit c in adv MTop out' buf' antiqsRev counter
             | startsWith "\"\"\"" input ->
                 let (out', buf') = emitStr "\"\"\""
                  in go (MTriple MTop) (drop 3 input) out' buf' antiqsRev counter
             | c == '"' -> let (out', buf') = emit c in adv (MStr MTop) out' buf' antiqsRev counter
-            | c == '\'' -> let (out', buf') = emit c in adv (MChar MTop) out' buf' antiqsRev counter
             | startsWith "--" input -> let (out', buf') = emitStr "--" in go (MLineComment MTop) (drop 2 input) out' buf' antiqsRev counter
             | startsWith "{-" input -> let (out', buf') = emitStr "{-" in go (MBlockComment 1 MTop) (drop 2 input) out' buf' antiqsRev counter
             | otherwise -> let (out', buf') = emit c in adv MTop out' buf' antiqsRev counter
@@ -278,10 +283,12 @@ go mode input outRev bufRev antiqsRev counter = case (mode, input) of
                           [] -> (("", ""), [])
                      in go MTop (drop 2 input) outRev [] ((placeholder, bufRev) : antiqs') counter
                   else let (out', buf') = emitStr "}}" in go (MAntiq (depth - 1)) (drop 2 input) out' buf' antiqsRev counter
+            | c == '?' -> case rest of
+                (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go (MAntiq depth) rest2 out' buf' antiqsRev counter
+                [] -> let (out', buf') = emit c in adv (MAntiq depth) out' buf' antiqsRev counter
             | startsWith "\"\"\"" input ->
                 let (out', buf') = emitStr "\"\"\"" in go (MTriple (MAntiq depth)) (drop 3 input) out' buf' antiqsRev counter
             | c == '"' -> let (out', buf') = emit c in adv (MStr (MAntiq depth)) out' buf' antiqsRev counter
-            | c == '\'' -> let (out', buf') = emit c in adv (MChar (MAntiq depth)) out' buf' antiqsRev counter
             | startsWith "--" input -> let (out', buf') = emitStr "--" in go (MLineComment (MAntiq depth)) (drop 2 input) out' buf' antiqsRev counter
             | startsWith "{-" input -> let (out', buf') = emitStr "{-" in go (MBlockComment 1 (MAntiq depth)) (drop 2 input) out' buf' antiqsRev counter
             | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
