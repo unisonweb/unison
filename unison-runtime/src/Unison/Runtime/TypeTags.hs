@@ -62,8 +62,6 @@ module Unison.Runtime.TypeTags
     loopStepSkipTag,
     loopStepLastTag,
     loopStepStopTag,
-    metaTermFSplicedTag,
-    metaSegmentTag,
   )
 where
 
@@ -73,7 +71,6 @@ import Data.Map qualified as Map
 import U.Codebase.Reference (Reference)
 import Unison.Prelude
 import Unison.Runtime.Builtin.Decls qualified as Ty
-import Unison.Runtime.MetaSource qualified as Meta
 import Unison.Runtime.Builtin.Types (anyTypeNumber, booleanTypeNumber, builtinTypeNumbering)
 import Unison.Runtime.InternalError (internalBug)
 import Unison.Type qualified as Ty
@@ -400,12 +397,3 @@ loopStepEmitTag, loopStepSkipTag, loopStepLastTag, loopStepStopTag :: PackedTag
       (e, s, l, t)
   | otherwise = internalBug [] "missing Loop.Step tags"
 
-metaSegmentTag :: PackedTag
-metaSegmentTag
-  | [t] <- mkTags "segment tags" Meta.segmentRef [Meta.segmentCtorId] = t
-  | otherwise = internalBug [] "missing literal.Segment tag"
-
-metaTermFSplicedTag :: PackedTag
-metaTermFSplicedTag
-  | [t] <- mkTags "meta TermF.Spliced tags" Meta.termFRef [Meta.termFSplicedId] = t
-  | otherwise = internalBug [] "missing meta TermF.Spliced tag"

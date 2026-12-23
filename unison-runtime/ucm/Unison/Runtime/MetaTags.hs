@@ -216,7 +216,8 @@ metaTermFAppTag,
   metaTermFRecordSetBlockTag,
   metaTermFListTag,
   metaTermFTermLinkTag,
-  metaTermFTypeLinkTag ::
+  metaTermFTypeLinkTag,
+  metaTermFSplicedTag ::
     PackedTag
 ( metaTermFAppTag,
   metaTermFLamTag,
@@ -235,9 +236,10 @@ metaTermFAppTag,
   metaTermFRecordSetBlockTag,
   metaTermFListTag,
   metaTermFTermLinkTag,
-  metaTermFTypeLinkTag
+  metaTermFTypeLinkTag,
+  metaTermFSplicedTag
   )
-    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r] <-
+    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s] <-
         mkTags
           "meta TermF tags"
           Meta.termFRef
@@ -258,10 +260,16 @@ metaTermFAppTag,
             Meta.termFRecordSetBlockId,
             Meta.termFListId,
             Meta.termFTermLinkId,
-            Meta.termFTypeLinkId
+            Meta.termFTypeLinkId,
+            Meta.termFSplicedId
           ] =
-        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r)
+        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s)
     | otherwise = internalBug [] "missing meta TermF tags"
+
+metaSegmentTag :: PackedTag
+metaSegmentTag
+  | [t] <- mkTags "segment tags" Meta.segmentRef [Meta.segmentCtorId] = t
+  | otherwise = internalBug [] "missing literal.Segment tag"
 
 metaTypeFArrowTag,
   metaTypeFImplicitArrowTag,

@@ -56,7 +56,7 @@ expandLiteralsInFile ::
   UnisonFile v Ann ->
   IO (Either Text (UnisonFile v Ann))
 expandLiteralsInFile penv executor uf = case uf of
-  UnisonFileId fn ds es terms watches gbs cbs -> do
+  UnisonFileId fn ds es terms watches -> do
     termsResult <- goTerms (Map.toList terms) Map.empty
     case termsResult of
       Left err -> pure (Left err)
@@ -64,7 +64,7 @@ expandLiteralsInFile penv executor uf = case uf of
         watchesResult <- goWatches (Map.toList watches) Map.empty
         pure $ case watchesResult of
           Left err -> Left err
-          Right watches' -> Right (UnisonFileId fn ds es terms' watches' gbs cbs)
+          Right watches' -> Right (UnisonFileId fn ds es terms' watches')
   where
     goTerms [] acc = pure (Right acc)
     goTerms ((name, (a, tm)) : rest) acc = do
@@ -303,6 +303,20 @@ mapTermM step tm = do
       Term.LetRec isTop bs body -> rebuild2 (Term.LetRec isTop) bs body
       Term.Let isTop bnd body -> rebuild (Term.Let isTop) bnd body
       Term.Match scrut cases -> rebuildMatch scrut cases
+      Term.Record fields -> do
+        results <- traverse (\(k, tm) -> (k,) <$> mapTermM step tm) (Map.toList fields)
+        pure $ case traverse (\(k, r) -> (k,) <$> r) results of
+          Left err -> Left err
+          Right kts' -> Right (Term.Record (Map.fromList kts'))
+      Term.RecordSet fname target value -> rebuild (Term.RecordSet fname) target value
+      Term.RecordSetBlock path fields target -> do
+        fieldResults <- traverse (\(k, tm) -> (k,) <$> mapTermM step tm) fields
+        targetResult <- mapTermM step target
+        pure $ case traverse (\(k, r) -> (k,) <$> r) fieldResults of
+          Left err -> Left err
+          Right fields' -> case targetResult of
+            Left err -> Left err
+            Right target' -> Right (Term.RecordSetBlock path fields' target')
       Term.TermLink r -> pure (Right (Term.TermLink r))
       Term.TypeLink r -> pure (Right (Term.TypeLink r))
     rebuild ::

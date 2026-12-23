@@ -88,9 +88,7 @@ fmtParseChars chars offset =
             else FmtLit (Text.fromCharList [c1]) +: fmtParseChars (c2 +: rest2) (offset Nat.+ 1)
 
 fmtEmptyFrees : Set meta.Name
-fmtEmptyFrees =
-  match [| 1 |] with
-    meta.Term.Term frees _abt -> frees
+fmtEmptyFrees = Set.Set Map.Tip
 
 fmtTextRef : meta.Reference
 fmtTextRef = meta.Reference.ReferenceBuiltin "Text"

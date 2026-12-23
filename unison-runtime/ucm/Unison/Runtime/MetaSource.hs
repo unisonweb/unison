@@ -515,6 +515,7 @@ Builder.mapLayer go layer =
     TermF.RecordSetBlock path fields r -> TermF.RecordSetBlock path (Builder.mapList field fields) (go r)
     TermF.TermLink l -> TermF.TermLink l
     TermF.TypeLink l -> TermF.TypeLink l
+    TermF.Spliced seg ty -> TermF.Spliced seg ty
 
 Builder.reify : [(Builder.Key, Text)] -> Builder ->{Scope s, Builder.Invalid} Term TermF
 Builder.reify env = cases

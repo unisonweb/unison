@@ -575,8 +575,18 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
   (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text unisonFile0
   -- set that the file at least parsed (but didn't typecheck)
   State.modify' (& #latestTypecheckedFile .~ Just (Left unisonFile))
+  let expansionPenv =
+        Parser.ParsingEnv
+          { uniqueNames = parsingEnv.uniqueNames,
+            uniqueTypeGuid = \_ -> pure Nothing,
+            names = parsingEnv.names,
+            maybeNamespace = parsingEnv.maybeNamespace,
+            insideQuote = parsingEnv.insideQuote,
+            localNamespacePrefixedTypesAndConstructors = parsingEnv.localNamespacePrefixedTypesAndConstructors,
+            allowImplicitSyntax = parsingEnv.allowImplicitSyntax
+          }
   unisonFile <-
-    liftIO (runLiteralExpansion envForExpansion names parsingEnv unisonFile)
+    liftIO (runLiteralExpansion envForExpansion names expansionPenv unisonFile)
       >>= \case
         Left err -> Cli.returnEarly (Output.LiteralExpansionFailure err)
         Right expandedFile -> pure expandedFile
