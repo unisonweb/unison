@@ -5199,6 +5199,7 @@ shift r = ((r@x.set r@y)@y.set r@z)@z.set r@x
   + getN         : {n: Nat} -> Nat
   + insertSorted : a -> [a] -> [a]
   + mapList      : (a ->{g} b) -> [a] ->{g} [b]
+      (also named builtin.meta.Builder.mapList)
   + mkPair       : Nat -> Text -> {n: Nat, s: Text}
   + nested       : Nat -> {inner: {x: Nat, y: Nat}, name: Text}
   + pointY       : Point -> Nat

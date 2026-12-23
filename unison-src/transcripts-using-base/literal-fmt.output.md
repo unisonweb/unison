@@ -113,18 +113,7 @@ fmtHoleTerm start end expected =
 
 fmtAppendTerm : meta.Term meta.TermF -> meta.Term meta.TermF -> meta.Term meta.TermF
 fmtAppendTerm l r =
-  meta.Term.Term fmtEmptyFrees
-    (meta.ABT.Tm
-      (meta.TermF.App
-         (meta.Term.Term fmtEmptyFrees
-            (meta.ABT.Tm
-               (meta.TermF.App
-                  (meta.Term.Term fmtEmptyFrees
-                     (meta.ABT.Tm
-                        (meta.TermF.Ref
-                           (meta.Reference.ReferenceBuiltin "Text.++"))))
-                  l)))
-         r))
+  $unison{{ (Text.++) {{l}} {{r}} }}
 
 fmtProto : [FmtPart] -> meta.Term meta.TermF
 fmtProto parts =
@@ -138,14 +127,7 @@ fmtProto parts =
 
 fmtNatToTextTerm : meta.Term meta.TermF -> meta.Term meta.TermF
 fmtNatToTextTerm tm =
-  meta.Term.Term fmtEmptyFrees
-    (meta.ABT.Tm
-       (meta.TermF.App
-          (meta.Term.Term fmtEmptyFrees
-             (meta.ABT.Tm
-                (meta.TermF.Ref
-                   (meta.Reference.ReferenceBuiltin "Nat.toText"))))
-          tm))
+  $unison{{ Nat.toText {{tm}} }}
 
 fmtExpand : Text -> {Exception} meta.Term meta.TermF
 fmtExpand body = fmtProto (fmtParseChars (Text.toCharList body) 0)

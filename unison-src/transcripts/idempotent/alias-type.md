@@ -12,7 +12,7 @@ scratch/main> alias.type lib.builtins.Nat Foo
 scratch/main> ls .
 
   1. Foo  (builtin type)
-  2. lib. (1122 terms, 141 types)
+  2. lib. (1126 terms, 143 types)
 ```
 
 It won't create a conflicted name, though.
@@ -29,7 +29,7 @@ scratch/main> alias.type lib.builtins.Int Foo
 scratch/main> ls .
 
   1. Foo  (builtin type)
-  2. lib. (1122 terms, 141 types)
+  2. lib. (1126 terms, 143 types)
 ```
 
 You can use `debug.alias.type.force` for that.
@@ -43,7 +43,7 @@ scratch/main> ls .
 
   1. Foo  (builtin type)
   2. Foo  (builtin type)
-  3. lib. (1122 terms, 141 types)
+  3. lib. (1126 terms, 143 types)
 ```
 
 ``` ucm :hide
