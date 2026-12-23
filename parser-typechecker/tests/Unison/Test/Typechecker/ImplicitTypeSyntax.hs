@@ -42,6 +42,12 @@ test =
               case parse True "a => b => c" of
                 Right parsed -> expectEqual (void parsed) (implicit a (implicit b c))
                 Left err -> crash (show err),
+            scope "qualified-computation-roundtrip" $
+              roundtrip (implicit a (Type.effect () [b] c)),
+            scope "explicit-pure-qualified-result" $
+              case parse True "a => {} b" of
+                Right parsed -> expectEqual (void parsed) (implicit a (Type.effect () [] b))
+                Left err -> crash (show err),
             scope "ordinary-types-unchanged" $
               for_ ["a -> b", "(a, b)", "a", "forall a. a -> a"] \source ->
                 expectEqual (void <$> parse True source) (void <$> parse False source),
