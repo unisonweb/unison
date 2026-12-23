@@ -478,6 +478,9 @@ getType getReference = getABT getSymbol getUnit go
         6 -> Type.Forall <$> getChild
         7 -> Type.IntroOuter <$> getChild
         8 -> Type.Record <$> getRecordTail getChild <*> (Map.fromList <$> getList (getPair getText getChild))
+        -- Tag for implicit arrows. Distinct from the regular 'Arrow'
+        -- tag (1).
+        9 -> Type.ImplicitArrow <$> getChild <*> getChild
         tag -> unknownTag "getType" tag
     getKind :: (MonadGet m) => m Kind
     getKind =
@@ -1155,6 +1158,9 @@ putType putReference putVar = putABT putVar putUnit go
       Type.Forall body -> putWord8 6 *> putChild body
       Type.IntroOuter body -> putWord8 7 *> putChild body
       Type.Record fb fields -> putWord8 8 *> putRecordTail putChild fb *> putFoldable (\(l, t) -> putText l *> putChild t) (Map.toAscList fields)
+      -- Tag for implicit arrows. Distinct from the regular 'Arrow'
+      -- tag (1).
+      Type.ImplicitArrow i o -> putWord8 9 *> putChild i *> putChild o
     putKind :: (MonadPut m) => Kind -> m ()
     putKind k = case k of
       Kind.Star -> putWord8 0
