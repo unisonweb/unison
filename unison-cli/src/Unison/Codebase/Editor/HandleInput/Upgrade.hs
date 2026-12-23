@@ -36,6 +36,7 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Editor.HandleInput.Branch (CreateFrom (..))
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
 import Unison.Codebase.Editor.HandleInput.Update2 (typecheckedUnisonFileToBranchUpdates)
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath qualified as PP
@@ -225,7 +226,7 @@ handleUpgrade1 namePairs = do
               ( unconflictedView.defns
                   & NamesUtils.byName
                   & subtractDependents dependentsRefs
-                  & Branch.fromUnconflictedDefns
+                  & NamespaceMarks.rebuild currentNamespace0
                   & Branch.setLibdeps
                     (Branch.getAt0 (Path.singleton NameSegment.libSegment) currentNamespaceSansOlds0)
                   & (`Branch.cons` currentNamespace)
