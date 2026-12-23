@@ -242,7 +242,10 @@ lookupFramedArray getA index = do
       Just <$> getA
 
 lengthFramedArray :: (MonadGet m) => m Word64
-lengthFramedArray = (\offsetsLen -> offsetsLen - 1) <$> getVarInt
+lengthFramedArray = do
+  offsetsLen <- getVarInt
+  when (offsetsLen == 0) $ fail "Missing final framed array offset"
+  pure (offsetsLen - 1)
 
 unsafeFramedArrayLookup :: (MonadGet m) => m a -> Int -> m a
 unsafeFramedArrayLookup getA index = do

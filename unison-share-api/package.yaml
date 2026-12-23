@@ -92,7 +92,10 @@ tests:
       - text
       - unison-hash
       - unison-prelude
+      - unison-codebase
       - unison-codebase-sqlite
+      - unison-core
+      - unison-util-serialization
       - unison-pretty-printer
       - vector
 

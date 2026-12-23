@@ -44,6 +44,8 @@ handleSignature hqNames = do
           let namePretty = P.syntaxToColor (NP.prettyHashQualified name)
               typePretty = TypePrinter.pretty suffixifiedPPE typ
            in namePretty <> P.newline <> P.indentN 2 (P.text ": " <> typePretty)
+        SR'.Ta name _ _ _ ->
+          P.syntaxToColor (NP.prettyHashQualified name) <> P.newline <> P.indentN 2 (P.lit "(type alias)")
         SR'.Tp' (SR'.TypeResult' name _ r _) ->
           let namePretty = P.syntaxToColor (NP.prettyHashQualified name)
               tag = case r of

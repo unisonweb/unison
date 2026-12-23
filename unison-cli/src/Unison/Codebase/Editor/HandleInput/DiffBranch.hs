@@ -35,7 +35,6 @@ import Unison.Codebase.Editor.Input (DiffBranchArg (..))
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.ShortCausalHash qualified as ShortCausalHash
-import Unison.DataDeclaration (Decl, DeclOrBuiltin)
 import Unison.DeclCoherencyCheck (asOneRandomIncoherentDeclReason)
 import Unison.DeclNameLookup (DeclNameLookup)
 import Unison.Merge qualified as Merge
@@ -44,6 +43,8 @@ import Unison.Merge.Diffblob qualified as Merge
 import Unison.Merge.ThreeWay qualified as Merge.ThreeWay
 import Unison.Merge.TwoOrThreeWay qualified as Merge.TwoOrThreeWay
 import Unison.Merge.TwoWay qualified as Merge.TwoWay
+import Unison.Merge.TypeDefinition (TypeDefinition, TypeDefinitionOrBuiltin)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Merge.Updated qualified as Merge.Updated
 import Unison.Name (Name)
 import Unison.NameSegment (NameSegment)
@@ -60,7 +61,6 @@ import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Sqlite qualified as Sqlite
 import Unison.Symbol (Symbol)
-import Unison.Syntax.FilePrinter qualified as FilePrinter
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.NamePrinter qualified as NamePrinter
 import Unison.Term (Term)
@@ -154,7 +154,7 @@ handleDiffBranch aliceArg bobArg = do
               Codebase.getBranchPartialDeclNameLookup env.codebase (Branch.namespaceHash lcaNamespace) lcaDefns
             Merge.makeDiffblob
               Merge.emptyDiffblobLog
-              (UpdateUtils.hydrateRefs env.codebase . fold)
+              (UpdateUtils.hydrateMergeRefs env.codebase . fold)
               (\_ -> pure (Branch.toNames <$> namespaces0'))
               (Merge.TwoOrThreeWay.toThreeWay lcaDefns defns)
               (view Branch.libdeps_ <$> namespaces0')
@@ -164,7 +164,7 @@ handleDiffBranch aliceArg bobArg = do
                 f x =
                   Merge.Updated x.alice x.bob
              in Merge.makeFastForwardDiffblob
-                  (UpdateUtils.hydrateRefs env.codebase . Merge.Updated.fold)
+                  (UpdateUtils.hydrateMergeRefs env.codebase . Merge.Updated.fold)
                   (\_ -> pure (Merge.Updated.map Branch.toNames (f namespaces0)))
                   (f defns)
                   (Merge.Updated.map (view Branch.libdeps_) (f namespaces0))
@@ -223,13 +223,13 @@ handleDiffBranch aliceArg bobArg = do
   -- Hydrate those unhydrated defns
   newlyHydratedDefns <-
     Cli.runTransaction do
-      UpdateUtils.hydrateRefs env.codebase unhydratedDefns
+      UpdateUtils.hydrateMergeRefs env.codebase unhydratedDefns
 
   -- Make the full set of hydrated defns
   let hydratedDefns ::
         Defns
           (Map TermReferenceId (Term Symbol Ann, Type Symbol Ann))
-          (Map TypeReferenceId (Decl Symbol Ann))
+          (Map TypeReferenceId (TypeDefinition Symbol Ann))
       hydratedDefns =
         newlyHydratedDefns <> diffblob.hydratedNarrowedDefns
 
@@ -348,8 +348,8 @@ handleDiffBranch aliceArg bobArg = do
 
         pure (Just (difftool, exitCode))
 
-  let typeRefToDeclOrBuiltin :: TypeReference -> DeclOrBuiltin Symbol Ann
-      typeRefToDeclOrBuiltin = \case
+  let typeRefToDefinition :: TypeReference -> TypeDefinitionOrBuiltin Symbol Ann
+      typeRefToDefinition = \case
         Reference.DerivedId refId -> NotBuiltin (hydratedDefns.types Map.! refId)
         Reference.Builtin builtin -> Builtin (Builtin.expectBuiltinConstructorType builtin)
 
@@ -360,26 +360,26 @@ handleDiffBranch aliceArg bobArg = do
 
   let newTypes ::
         DefnsF3 (Map Name) Merge.DiffOp Merge.Synhashed Referent TypeReference ->
-        Map Name (DeclOrBuiltin Symbol Ann)
+        Map Name (TypeDefinitionOrBuiltin Symbol Ann)
       newTypes defns =
         defns.types & Map.mapMaybe \case
-          Merge.DiffOp'Add ref -> Just (typeRefToDeclOrBuiltin ref.value)
+          Merge.DiffOp'Add ref -> Just (typeRefToDefinition ref.value)
           _ -> Nothing
 
   let updatedTypes ::
         DefnsF3 (Map Name) Merge.DiffOp Merge.Synhashed Referent TypeReference ->
-        Map Name (DeclOrBuiltin Symbol Ann)
+        Map Name (TypeDefinitionOrBuiltin Symbol Ann)
       updatedTypes defns =
         defns.types & Map.mapMaybe \case
-          Merge.DiffOp'Update refs -> Just (typeRefToDeclOrBuiltin refs.new.value)
+          Merge.DiffOp'Update refs -> Just (typeRefToDefinition refs.new.value)
           _ -> Nothing
 
   let deletedTypes ::
         DefnsF3 (Map Name) Merge.DiffOp Merge.Synhashed Referent TypeReference ->
-        Map Name (DeclOrBuiltin Symbol Ann)
+        Map Name (TypeDefinitionOrBuiltin Symbol Ann)
       deletedTypes defns =
         defns.types & Map.mapMaybe \case
-          Merge.DiffOp'Delete ref -> Just (typeRefToDeclOrBuiltin ref.value)
+          Merge.DiffOp'Delete ref -> Just (typeRefToDefinition ref.value)
           _ -> Nothing
 
   let newTerms ::
@@ -413,9 +413,9 @@ handleDiffBranch aliceArg bobArg = do
                 Map Name (Type Symbol Ann),
                 Map Name (Type Symbol Ann)
               )
-              ( Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann)
+              ( Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann)
               )
           )
       diffs =
@@ -460,7 +460,7 @@ renderUnisonFile ::
   Map NameSegment (Maybe CausalHash) ->
   UnconflictedLocalDefnsView ->
   DefnsF (Map Name) Text Text ->
-  Defns (Map TermReferenceId (Term v a, Type v a)) (Map TypeReferenceId (Decl v a)) ->
+  Defns (Map TermReferenceId (Term v a, Type v a)) (Map TypeReferenceId (TypeDefinition v a)) ->
   Text
 renderUnisonFile declNameLookup namespace libdeps defns builtinDefns hydratedDefns =
   let renderedLibdeps :: Pretty ColorText
@@ -489,7 +489,7 @@ renderUnisonFile declNameLookup namespace libdeps defns builtinDefns hydratedDef
 
       nonBuiltinDefns :: DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
       nonBuiltinDefns =
-        FilePrinter.renderDefnsForUnisonFile
+        TypeDefinition.renderDefns
           declNameLookup
           (Branch.toPrettyPrintEnvDecl 10 namespace)
           Set.empty

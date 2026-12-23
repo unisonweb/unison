@@ -55,50 +55,52 @@ desugarPattern ::
   ([v] -> m (GrdTree (PmGrd vt v loc) loc)) ->
   [v] ->
   m (GrdTree (PmGrd vt v loc) loc)
-desugarPattern typ v0 pat k vs = case pat of
-  Unbound _ -> k vs
-  Var _ -> k (v0 : vs)
-  Boolean _ x -> Grd (PmLit v0 $ PmLit.Boolean x) <$> k vs
-  Int _ x -> Grd (PmLit v0 $ PmLit.Int x) <$> k vs
-  Nat _ x -> Grd (PmLit v0 $ PmLit.Nat x) <$> k vs
-  Float _ x -> Grd (PmLit v0 $ PmLit.Float x) <$> k vs
-  Text _ x -> Grd (PmLit v0 $ PmLit.Text x) <$> k vs
-  Char _ x -> Grd (PmLit v0 $ PmLit.Char x) <$> k vs
-  Bytes _ x -> Grd (PmLit v0 $ PmLit.Bytes x) <$> k vs
-  Constructor _loc consRef pats -> do
-    contyps <- getConstructorVarTypes typ consRef
-    patvars <- assignFreshPatternVars pats
-    let c = PmCon v0 consRef convars
-        convars :: [(v, Type vt loc)]
-        convars = map (\(v, _, t) -> (v, t)) tpatvars
-        tpatvars = zipWith (\(v, p) t -> (v, p, t)) patvars contyps
-    rest <- foldr (\(v, pat, t) b -> desugarPattern t v pat b) k tpatvars vs
-    pure (Grd c rest)
-  RecordLiteral _loc fields
-    | Type.Record' _fb typeFields <- Type.stripIntroOuters typ -> handleRecord typ typeFields v0 k fields vs
-    -- The typechecker rejects a record pattern whose scrutinee isn't a record,
-    -- so reaching this means the two disagree.
-    | otherwise ->
-        error $
-          "impossible: desugarPattern: record pattern against a non-record type: " <> show typ
-  As _ rest -> desugarPattern typ v0 rest k (v0 : vs)
-  EffectPure _ resume -> do
-    v <- fresh
-    let rt = case typ of
-          Type.Apps' (Type.Ref' r) [_et, ret] | r == Type.effectRef -> ret
-          _ -> error "impossible: pattern EffectPure doesn't correspond to a scrutinee of type Request?"
-    Grd (PmEffectPure v0 (v, rt)) <$> desugarPattern rt v resume k vs
-  EffectBind _loc consRef pats _resume -> do
-    contyps <- getConstructorVarTypes typ consRef
-    patvars <- assignFreshPatternVars pats
-    let c = PmEffect v0 consRef convars
-        convars :: [(v, Type vt loc)]
-        convars = map (\(v, _, t) -> (v, t)) tpatvars
-        tpatvars = zipWith (\(v, p) t -> (v, p, t)) patvars contyps
-    rest <- foldr (\(v, pat, t) b -> desugarPattern t v pat b) k tpatvars vs
-    pure (Grd c rest)
-  SequenceLiteral {} -> handleSequence typ v0 pat k vs
-  SequenceOp {} -> handleSequence typ v0 pat k vs
+desugarPattern typ v0 pat k vs = do
+  typ <- expandTypeHead typ
+  case pat of
+    Unbound _ -> k vs
+    Var _ -> k (v0 : vs)
+    Boolean _ x -> Grd (PmLit v0 $ PmLit.Boolean x) <$> k vs
+    Int _ x -> Grd (PmLit v0 $ PmLit.Int x) <$> k vs
+    Nat _ x -> Grd (PmLit v0 $ PmLit.Nat x) <$> k vs
+    Float _ x -> Grd (PmLit v0 $ PmLit.Float x) <$> k vs
+    Text _ x -> Grd (PmLit v0 $ PmLit.Text x) <$> k vs
+    Char _ x -> Grd (PmLit v0 $ PmLit.Char x) <$> k vs
+    Bytes _ x -> Grd (PmLit v0 $ PmLit.Bytes x) <$> k vs
+    Constructor _loc consRef pats -> do
+      contyps <- getConstructorVarTypes typ consRef
+      patvars <- assignFreshPatternVars pats
+      let c = PmCon v0 consRef convars
+          convars :: [(v, Type vt loc)]
+          convars = map (\(v, _, t) -> (v, t)) tpatvars
+          tpatvars = zipWith (\(v, p) t -> (v, p, t)) patvars contyps
+      rest <- foldr (\(v, pat, t) b -> desugarPattern t v pat b) k tpatvars vs
+      pure (Grd c rest)
+    RecordLiteral _loc fields
+      | Type.Record' _fb typeFields <- Type.stripIntroOuters typ -> handleRecord typ typeFields v0 k fields vs
+      -- The typechecker rejects a record pattern whose scrutinee isn't a record,
+      -- so reaching this means the two disagree.
+      | otherwise ->
+          error $
+            "impossible: desugarPattern: record pattern against a non-record type: " <> show typ
+    As _ rest -> desugarPattern typ v0 rest k (v0 : vs)
+    EffectPure _ resume -> do
+      v <- fresh
+      let rt = case typ of
+            Type.Apps' (Type.Ref' r) [_et, ret] | r == Type.effectRef -> ret
+            _ -> error "impossible: pattern EffectPure doesn't correspond to a scrutinee of type Request?"
+      Grd (PmEffectPure v0 (v, rt)) <$> desugarPattern rt v resume k vs
+    EffectBind _loc consRef pats _resume -> do
+      contyps <- getConstructorVarTypes typ consRef
+      patvars <- assignFreshPatternVars pats
+      let c = PmEffect v0 consRef convars
+          convars :: [(v, Type vt loc)]
+          convars = map (\(v, _, t) -> (v, t)) tpatvars
+          tpatvars = zipWith (\(v, p) t -> (v, p, t)) patvars contyps
+      rest <- foldr (\(v, pat, t) b -> desugarPattern t v pat b) k tpatvars vs
+      pure (Grd c rest)
+    SequenceLiteral {} -> handleSequence typ v0 pat k vs
+    SequenceOp {} -> handleSequence typ v0 pat k vs
 
 handleRecord ::
   forall v vt loc m.

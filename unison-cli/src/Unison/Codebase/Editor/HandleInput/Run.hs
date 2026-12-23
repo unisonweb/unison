@@ -123,7 +123,8 @@ getTerm mainName =
           [(v, _, tm, ty)] -> do
             env <- ask
             let mainType = Runtime.mainType env.runtime
-            when (not (Typechecker.fitsScheme ty (Runtime.mainType env.runtime))) do
+            tl <- typeLookupFor (Just uf) ty
+            when (not (Typechecker.fitsSchemeWithTypeLookup tl ty mainType)) do
               names <- Cli.currentNames
               let pped = PPED.makePPED (PPE.hqNamer 10 names) (PPE.suffixifyByHash names)
               let ppe = pped.suffixifiedPPE
@@ -142,13 +143,17 @@ getTerm mainName =
 
       doSynthesizeForce :: Maybe (TypecheckedUnisonFile Symbol Ann) -> Type Symbol Ann -> Cli (Type Symbol Ann)
       doSynthesizeForce mayTuf ty = do
+        tl <- typeLookupFor mayTuf ty
+        pure (synthesizeForce tl ty)
+
+      typeLookupFor mayTuf ty = do
         env <- ask
         let ufDeps = maybe mempty UF.externalTypeDependencies mayTuf
         tlCodebase <-
           Cli.runTransaction $
             Codebase.typeLookupForDependencies env.codebase Defns {terms = Set.empty, types = Type.dependencies ty <> ufDeps}
         let tlTuf = Monoid.fromMaybe (fmap UF.typecheckedToTypeLookup mayTuf)
-        pure (synthesizeForce (tlTuf <> tlCodebase) ty)
+        pure (tlTuf <> tlCodebase)
    in Cli.getLatestTypecheckedFile >>= \case
         Nothing -> getFromCodebase
         Just uf -> getFromFile uf
@@ -158,13 +163,14 @@ getTerm mainName =
 createWatcherFile :: Symbol -> Term Symbol Ann -> Type Symbol Ann -> Cli (TypecheckedUnisonFile Symbol Ann)
 createWatcherFile v tm typ =
   Cli.getLatestTypecheckedFile >>= \case
-    Nothing -> pure (UF.typecheckedUnisonFile mempty mempty mempty [(magicMainWatcherString, [(v, External, tm, typ)])])
+    Nothing -> pure (UF.typecheckedUnisonFile mempty mempty mempty mempty [(magicMainWatcherString, [(v, External, tm, typ)])])
     Just uf ->
       let v2 = Var.freshIn (Set.fromList [v]) v
        in pure $
             UF.typecheckedUnisonFile
               (UF.dataDeclarationsId' uf)
               (UF.effectDeclarationsId' uf)
+              (UF.typeAliasesId' uf)
               (UF.topLevelComponents' uf)
               -- what about main's component? we have dropped them if they existed.
               [(magicMainWatcherString, [(v2, External, tm, typ)])]

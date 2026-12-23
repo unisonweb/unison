@@ -2,6 +2,7 @@ module Unison.Test.Syntax.FileParser where
 
 import Data.Functor.Identity (Identity (..))
 import Data.List (uncons)
+import Data.Map qualified as Map
 import Data.Set (elems)
 import Data.Text qualified as Text
 import EasyTest
@@ -14,7 +15,9 @@ import Unison.Syntax.FileParser (file)
 import Unison.Syntax.Parser qualified as P
 import Unison.Test.Common qualified as Common
 import Unison.UnisonFile (UnisonFile)
+import Unison.UnisonFile qualified as UF
 import Unison.Var (Var)
+import Unison.Var qualified as Var
 
 test1 :: Test ()
 test1 =
@@ -62,6 +65,11 @@ test =
       signatureNeedsAccompanyingBodyTest,
       emptyBlockTest,
       expectedBlockOpenTest,
+      typeAliasExpandsInDataDeclTest,
+      typeAliasExpandsInTermSignatureTest,
+      abilityRowAliasTest,
+      recordAliasDeclarationTest,
+      typeAliasCycleTest,
       patternInFunctionDeclarationTest,
       patternInFunctionDeclarationWithTypeSigTest
     ]
@@ -118,6 +126,51 @@ expectedBlockOpenTest =
       P.ExpectedBlockOpen _ _ -> ok
       _ -> crash "Error wasn't ExpectedBlockOpen"
 
+-- | A @type alias@ used inside a data declaration constructor type expands
+-- correctly and the file parses without error.
+typeAliasExpandsInDataDeclTest :: Test ()
+typeAliasExpandsInDataDeclTest =
+  scope "typeAliasExpandsInDataDeclTest" . parses $
+    unlines
+      [ "type alias Endo a = a -> a",
+        "type Box = Box (Endo Nat)"
+      ]
+
+-- | A @type alias@ used inside a term type signature expands correctly.
+typeAliasExpandsInTermSignatureTest :: Test ()
+typeAliasExpandsInTermSignatureTest =
+  scope "typeAliasExpandsInTermSignatureTest" . parses $
+    unlines
+      [ "type alias Endo a = a -> a",
+        "f : Endo Nat",
+        "f x = x"
+      ]
+
+-- | An ability-row alias splices its body into surrounding @Effects@ lists.
+abilityRowAliasTest :: Test ()
+abilityRowAliasTest =
+  scope "abilityRowAliasTest" . parses $
+    unlines
+      [ "structural ability Foo where foo : ()",
+        "structural ability Bar where bar : ()",
+        "type alias Web = {Foo, Bar}",
+        "f : Nat ->{Web} Nat",
+        "f x = x"
+      ]
+
+-- | Mutually-recursive aliases are rejected with 'TypeAliasCycle'.
+typeAliasCycleTest :: Test ()
+typeAliasCycleTest =
+  scope "typeAliasCycleTest" $
+    expectFileParseFailure
+      (unlines ["type alias A = B", "type alias B = A"])
+      expectation
+  where
+    expectation :: (Var e) => P.Error e -> Test ()
+    expectation e = case e of
+      P.TypeAliasCycle {} -> ok
+      _ -> crash "Error wasn't TypeAliasCycle"
+
 patternInFunctionDeclarationTest :: Test ()
 patternInFunctionDeclarationTest =
   scope "patternInFunctionDeclarationTest" $
@@ -145,3 +198,21 @@ parses s = scope s $ do
         unsafeGetRightFrom s . runIdentity $
           P.run (P.rootFile file) s Common.parsingEnv
   pure p >> ok
+
+-- A successful parse alone is insufficient: before backtracking the effect
+-- list alternative, this silently became a data declaration named "alias".
+recordAliasDeclarationTest :: Test ()
+recordAliasDeclarationTest =
+  scope "recordAliasDeclaration" . tests $
+    [ scope label $ do
+        case runIdentity (P.run (P.rootFile file) source Common.parsingEnv) of
+          Left err -> crash (show err)
+          Right parsed -> do
+            expect (Map.member (Var.named "Point" :: Symbol) (UF.typeAliasesId parsed))
+            expect (Map.null (UF.dataDeclarationsId parsed))
+    | (label, source) <-
+        [ ("record", "type alias Point = {x: Nat, y: Nat}"),
+          ("parenthesized-record", "type alias Point = ({x: Nat, y: Nat})"),
+          ("ability-row", "type alias Point = {IO}")
+        ]
+    ]

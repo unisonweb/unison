@@ -30,6 +30,12 @@ module U.Codebase.Sqlite.Operations
     expectDeclNumConstructors,
     expectDeclTypeById,
 
+    -- * type aliases
+    Q.saveTypeAlias,
+    loadTypeAliasByReference,
+    expectTypeAliasByReference,
+    isTypeAliasReference,
+
     -- * terms/decls
     getCycleLen,
 
@@ -178,10 +184,12 @@ import U.Codebase.Sqlite.Referent qualified as S.Referent
 import U.Codebase.Sqlite.Serialization qualified as S
 import U.Codebase.Sqlite.Symbol (Symbol)
 import U.Codebase.Sqlite.Term.Format qualified as S.Term
+import U.Codebase.Sqlite.TypeAlias.Format qualified as S.TypeAlias
 import U.Codebase.Term qualified as C
 import U.Codebase.Term qualified as C.Term
 import U.Codebase.TermEdit qualified as C
 import U.Codebase.TermEdit qualified as C.TermEdit
+import U.Codebase.TypeAlias qualified as C.TypeAlias
 import U.Codebase.TypeEdit qualified as C
 import U.Codebase.TypeEdit qualified as C.TypeEdit
 import U.Codebase.WatchKind (WatchKind)
@@ -388,14 +396,8 @@ getCycleLen :: H.Hash -> Transaction (Maybe Word64)
 getCycleLen h = do
   when debug $ traceM $ "\ngetCycleLen " ++ (Text.unpack . Base32Hex.toText $ H.toBase32Hex h)
   runMaybeT do
-    -- actually want Nothing in case of non term/decl component hash
     oid <- MaybeT (Q.loadObjectIdForAnyHash h)
-    -- todo: decodeComponentLengthOnly is unintentionally a hack that relies on
-    -- the fact the two things that references can refer to (term and decl
-    -- components) have the same basic serialized structure: first a format
-    -- byte that is always 0 for now, followed by a framed array representing
-    -- the strongly-connected component. :grimace:
-    lift (Q.expectObject oid decodeComponentLengthOnly)
+    MaybeT (Q.expectObjectWithType oid decodeComponentLengthOnly)
 
 -- | Get the 'C.DeclType.DeclType' of a 'C.Reference.Id'.
 expectDeclTypeById :: C.Reference.Id -> Transaction C.Decl.DeclType
@@ -405,8 +407,9 @@ expectDeclTypeById =
 componentByObjectId :: Db.ObjectId -> Transaction [S.Reference.Id]
 componentByObjectId id = do
   when debug . traceM $ "Operations.componentByObjectId " ++ show id
-  len <- Q.expectObject id decodeComponentLengthOnly
-  pure [C.Reference.Id id i | i <- [0 .. len - 1]]
+  Q.expectObjectWithType id decodeComponentLengthOnly >>= \case
+    Nothing -> pure []
+    Just len -> pure [C.Reference.Id id i | i <- [0 .. len - 1]]
 
 -- * Codebase operations
 
@@ -505,6 +508,39 @@ expectDeclNumConstructors :: C.Reference.Id -> Transaction Int
 expectDeclNumConstructors (C.Reference.Id h i) = do
   oid <- Q.expectObjectIdForPrimaryHash h
   Q.expectDeclObject oid (decodeDeclElementNumConstructors i)
+
+-- * Type aliases
+
+loadTypeAliasByReference :: C.Reference.Id -> MaybeT Transaction (C.TypeAlias.TypeAlias Symbol)
+loadTypeAliasByReference (C.Reference.Id h _i) = do
+  oid <- MaybeT (Q.loadObjectIdForPrimaryHash h)
+  S.TypeAlias.TypeAlias localIds entry <- MaybeT (Q.loadTypeAliasObject oid decodeTypeAliasFormat)
+  lift (Q.s2cTypeAlias localIds entry)
+
+expectTypeAliasByReference :: C.Reference.Id -> Transaction (C.TypeAlias.TypeAlias Symbol)
+expectTypeAliasByReference (C.Reference.Id h _i) = do
+  oid <- Q.expectObjectIdForPrimaryHash h
+  S.TypeAlias.TypeAlias localIds entry <- Q.expectTypeAliasObject oid decodeTypeAliasFormat
+  Q.s2cTypeAlias localIds entry
+
+-- | Determine whether a reference points to a type alias entry in the
+-- codebase (as opposed to a regular data\/effect decl).
+isTypeAliasReference :: C.Reference -> Transaction Bool
+isTypeAliasReference = \case
+  C.Reference.ReferenceBuiltin _ -> pure False
+  C.Reference.ReferenceDerived (C.Reference.Id h _) -> do
+    Q.loadObjectIdForPrimaryHash h >>= \case
+      Nothing -> pure False
+      Just oid ->
+        Q.expectObjectWithType
+          oid
+          (\typ _bytes -> Right @CheckFailure (typ == ObjectType.TypeAliasComponent))
+
+-- | A trivial 'SqliteExceptionReason' used only as the @Left@ slot of
+-- 'expectObjectWithType' callbacks that cannot actually fail.
+data CheckFailure = CheckFailure
+  deriving stock (Show)
+  deriving anyclass (SqliteExceptionReason, Exception)
 
 -- * Branch transformation
 
@@ -1169,10 +1205,15 @@ transitiveDependentsGraphWithinScope isBuiltinType scope0 query0
               case (dependentType, dependencyType) of
                 (ObjectType.TermComponent, Just ObjectType.TermComponent) -> TermDependsOnTerm
                 (ObjectType.TermComponent, Just ObjectType.DeclComponent) -> TermDependsOnType
+                (ObjectType.TermComponent, Just ObjectType.TypeAliasComponent) -> TermDependsOnType
                 (ObjectType.TermComponent, Nothing) | isBuiltinType dependency -> TermDependsOnType
                 (ObjectType.TermComponent, Nothing) -> TermDependsOnTerm
                 (ObjectType.DeclComponent, Just ObjectType.DeclComponent) -> TypeDependsOnType
+                (ObjectType.DeclComponent, Just ObjectType.TypeAliasComponent) -> TypeDependsOnType
                 (ObjectType.DeclComponent, Nothing) | isBuiltinType dependency -> TypeDependsOnType
+                (ObjectType.TypeAliasComponent, Just ObjectType.DeclComponent) -> TypeDependsOnType
+                (ObjectType.TypeAliasComponent, Just ObjectType.TypeAliasComponent) -> TypeDependsOnType
+                (ObjectType.TypeAliasComponent, Nothing) | isBuiltinType dependency -> TypeDependsOnType
                 (ObjectType.TermComponent, Just _) -> error ("term depends on " ++ show dependency)
                 (ObjectType.DeclComponent, Just _) -> error ("type depends on " ++ show dependency)
                 (ty, _) -> error ("dependent is " ++ show ty)

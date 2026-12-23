@@ -52,6 +52,7 @@ import Unison.HashQualified as HQ
 import Unison.Hashable qualified as H
 import Unison.Kind qualified as K
 import Unison.Merge.Synhashed (Synhashed (..))
+import Unison.Merge.TypeDefinition (TypeDefinition (..))
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.Parser.Ann (Ann)
@@ -69,6 +70,7 @@ import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
+import Unison.TypeAlias (TypeAlias (..))
 import Unison.Util.Bytes qualified as Bytes
 import Unison.Util.Defns (Defns (..), DefnsF, DefnsF2)
 import Unison.Util.Map qualified as Map
@@ -81,7 +83,7 @@ synhashLcaDefns ::
   PrettyPrintEnv ->
   PartialDeclNameLookup ->
   DefnsF (Map Name) Referent TypeReference ->
-  Defns (Map TermReferenceId term) (Map TypeReferenceId (Decl Symbol Ann)) ->
+  Defns (Map TermReferenceId term) (Map TypeReferenceId (TypeDefinition Symbol Ann)) ->
   DefnsF2 (Map Name) Synhashed Referent TypeReference
 synhashLcaDefns toTerm ppe declNameLookup defns hydratedDefns =
   synhashDefnsWith hashReferent hashType defns
@@ -113,7 +115,7 @@ synhashDefns ::
   (HasCallStack) =>
   (term -> Term Symbol Ann) ->
   PrettyPrintEnv ->
-  Defns (Map TermReferenceId term) (Map TypeReferenceId (Decl Symbol Ann)) ->
+  Defns (Map TermReferenceId term) (Map TypeReferenceId (TypeDefinition Symbol Ann)) ->
   DeclNameLookup ->
   DefnsF (Map Name) Referent TypeReference ->
   DefnsF2 (Map Name) Synhashed Referent TypeReference
@@ -171,16 +173,15 @@ synhashTermReference toTerm ppe termsById = \case
 setConstructorNamesAndSynhashDerivedDecl ::
   (HasCallStack) =>
   PrettyPrintEnv ->
-  Map TypeReferenceId (Decl Symbol Ann) ->
+  Map TypeReferenceId (TypeDefinition Symbol Ann) ->
   [Name] ->
   Name ->
   TypeReferenceId ->
   Hash
 setConstructorNamesAndSynhashDerivedDecl ppe declsById names name ref =
-  declsById
-    & Map.lookupJust ref
-    & DataDeclaration.setConstructorNames (map Name.toVar names)
-    & synhashDerivedDecl ppe name
+  case Map.lookupJust ref declsById of
+    Declaration decl -> synhashDerivedDecl ppe name (DataDeclaration.setConstructorNames (map Name.toVar names) decl)
+    Alias alias -> H.accumulate (isNotBuiltinTag : H.Tag 2 : hashLengthToken alias.paramNames : hashTypeTokens ppe alias.paramNames alias.body)
 
 type Token = H.Token Hash
 

@@ -45,6 +45,7 @@ import Unison.Symbol (Symbol)
 import Unison.Syntax.HashQualified qualified as HQ (toText)
 import Unison.Term (Term)
 import Unison.Type (Type)
+import Unison.TypeAlias (TypeAlias)
 import Unison.Util.Map qualified as Map
 import Unison.Util.Pretty (Width)
 
@@ -82,7 +83,7 @@ prettyDefinitionsForHQName perspective shallowRoot renderWidth suffixifyBindings
   (localNamesOnly, unbiasedPPED) <- namesAtPathFromRootBranchHash codebase shallowRoot $ Path.unabsolute namesRoot
   let pped = PPED.biasTo biases unbiasedPPED
   let nameSearch = makeNameSearch hqLength localNamesOnly
-  (DefinitionResults terms types misses) <- liftIO $ Codebase.runTransaction codebase do
+  (DefinitionResults terms types typeAliases misses) <- liftIO $ Codebase.runTransaction codebase do
     definitionsByName codebase nameSearch DontIncludeCycles Names.ExactName (Set.singleton query)
   let width = mayDefaultWidth renderWidth
   let docResults :: Name -> IO [(HashQualifiedName, UnisonHash, Doc.Doc)]
@@ -93,8 +94,11 @@ prettyDefinitionsForHQName perspective shallowRoot renderWidth suffixifyBindings
           <&> fmap \(hqn, h, doc, _errs) -> (hqn, h, doc)
 
   let fqnPPE = PPED.unsuffixifiedPPE pped
+  let renderedTypes =
+        typesToSyntaxOf suffixifyBindings width pped (Map.asList_ . traversed) types
+          <> Map.mapWithKey (typeAliasToSyntax suffixifyBindings width pped) typeAliases
   typeDefinitions <-
-    ifor (typesToSyntaxOf suffixifyBindings width pped (Map.asList_ . traversed) types) \ref tp -> do
+    ifor renderedTypes \ref tp -> do
       let hqTypeName = PPE.typeNameOrHashOnly fqnPPE ref
       docs <- liftIO $ (maybe (pure []) docResults (HQ.toName hqTypeName))
       mkTypeDefinition codebase pped width ref docs tp
@@ -148,11 +152,15 @@ termDefinitionByName codebase pped nameSearch width rt name = runMaybeT $ do
   lift $ Backend.mkTermDefinition codebase biasedPPED width ref renderedDocs syntaxDO
 
 -- | Find the type referenced by the given name and return a display object for it.
-typeDisplayObjectByName :: Codebase m Symbol Ann -> NameSearch Sqlite.Transaction -> Name -> Sqlite.Transaction (Maybe (TypeReference, DisplayObject () (DD.Decl Symbol Ann)))
+typeDisplayObjectByName :: Codebase m Symbol Ann -> NameSearch Sqlite.Transaction -> Name -> Sqlite.Transaction (Maybe (TypeReference, Either (DisplayObject () (DD.Decl Symbol Ann)) (DisplayObject () (TypeAlias Symbol Ann))))
 typeDisplayObjectByName codebase nameSearch name = runMaybeT do
   refs <- lift $ NameSearch.lookupRelativeHQRefs' (NS.typeSearch nameSearch) NS.ExactName (HQ'.NameOnly name)
   ref <- fmap NESet.findMin . hoistMaybe $ NESet.nonEmptySet refs
-  fmap (ref,) . lift $ Backend.displayType codebase ref
+  obj <- MaybeT $ do
+    Backend.displayType codebase ref >>= \case
+      Just decl -> pure (Just (Left decl))
+      Nothing -> fmap Right <$> Backend.displayTypeAlias codebase ref
+  pure (ref, obj)
 
 typeDefinitionByName ::
   Codebase IO Symbol Ann ->
@@ -173,5 +181,9 @@ typeDefinitionByName codebase pped nameSearch width rt name = runMaybeT $ do
       renderDocRefs pped width codebase rt docRefs
         -- local server currently ignores doc eval errors
         <&> fmap \(hqn, h, doc, _errs) -> (hqn, h, doc)
-  let (_ref, syntaxDO) = Backend.typesToSyntaxOf (Suffixify False) width pped id (ref, displayObject)
+  let syntaxDO =
+        either
+          (Backend.typeToSyntax (Suffixify False) width pped ref)
+          (Backend.typeAliasToSyntax (Suffixify False) width pped ref)
+          displayObject
   lift $ Backend.mkTypeDefinition codebase biasedPPED width ref renderedDocs syntaxDO

@@ -19,6 +19,7 @@ import Data.Map qualified as Map
 import Data.Sequence (pattern Empty)
 import Data.Set qualified as Set
 import Unison.ConstructorReference (ConstructorReference)
+import Unison.PatternMatchCoverage.Class (Pmc (..))
 import Unison.PatternMatchCoverage.Constraint
 import Unison.PatternMatchCoverage.EffectHandler
 import Unison.PatternMatchCoverage.IntervalSet (IntervalSet)
@@ -159,8 +160,8 @@ data ConstraintUpdate a
 -- | Install a new variable into the constraint map. Throws an error
 -- if the variable already exists in the map.
 declVar ::
-  forall vt v loc.
-  (Var v) =>
+  forall vt v loc m.
+  (Pmc vt v loc m) =>
   -- | new variable to install
   v ->
   -- | type of variable
@@ -169,14 +170,17 @@ declVar ::
   (VarInfo vt v loc -> VarInfo vt v loc) ->
   -- | Normalized constraints to install the variable into
   NormalizedConstraints vt v loc ->
-  NormalizedConstraints vt v loc
-declVar v t f nc@NormalizedConstraints {constraintMap} =
-  nc {constraintMap = UFMap.alter v nothing just constraintMap}
-  where
-    nothing =
-      let !vi = f (mkVarInfo v t)
-       in Just vi
-    just _ _ _ = error ("attempted to declare: " <> show v <> " but it already exists")
+  m (NormalizedConstraints vt v loc)
+declVar v t f nc@NormalizedConstraints {constraintMap} = do
+  -- Classification must agree with constructor lookup, including for aliases
+  -- of primitives, lists, and records. Expand only this variable's type head:
+  -- recursively expanding unused fields can make small alias chains enormous.
+  t <- expandTypeHead t
+  let nothing =
+        let !vi = f (mkVarInfo v t)
+         in Just vi
+      just _ _ _ = error ("attempted to declare: " <> show v <> " but it already exists")
+  pure nc {constraintMap = UFMap.alter v nothing just constraintMap}
 
 mkVarInfo :: forall vt v loc. v -> Type vt loc -> VarInfo vt v loc
 mkVarInfo v t =

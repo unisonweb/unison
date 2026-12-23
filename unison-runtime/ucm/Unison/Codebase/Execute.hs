@@ -37,6 +37,8 @@ import Unison.Runtime (Error (UnstructuredError), Runtime)
 import Unison.Runtime.IOSource qualified as IOSource
 import Unison.Symbol (Symbol)
 import Unison.Syntax.HashQualified qualified as HQ (toText)
+import Unison.Type qualified as Type
+import Unison.Util.Defns (Defns (..))
 import Unison.Util.Monoid (intercalateMap)
 
 execute :: Codebase.Codebase IO Symbol Ann -> Runtime Symbol -> PP.ProjectPathNames -> IO (Either Error ())
@@ -54,13 +56,14 @@ execute codebase runtime mainPath =
       fmap (Branch.toNames . Branch.head) . liftIO $
         Codebase.expectProjectBranchRoot codebase project.projectId branch.branchId
     let loadTypeOfTerm = Codebase.getTypeOfTerm codebase
+    let loadTypeLookup ty = Codebase.typeLookupForDependencies codebase (Defns mempty (Type.dependencies ty))
     let mainType = Runtime.mainType runtime
     mainName <- case Path.toName (mainPath ^. PP.path_) of
       Just n -> pure (HQ.NameOnly n)
       Nothing ->
         throwError . UnstructuredError $ "Path must lead to an executable term: " <> Path.toText (PP.path mainPath)
 
-    mt <- liftIO $ Codebase.runTransaction codebase $ getMainTerm loadTypeOfTerm projectRootNames mainName mainType
+    mt <- liftIO $ Codebase.runTransaction codebase $ getMainTerm loadTypeOfTerm loadTypeLookup projectRootNames mainName mainType
     case mt of
       MainTerm.NotFound -> throwError . UnstructuredError $ "Not found: " <> HQ.toText mainName
       MainTerm.BadType ss ->

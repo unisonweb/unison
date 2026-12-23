@@ -30,8 +30,8 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Unison.Codebase.Editor.SlurpComponent (SlurpComponent (..))
 import Unison.Codebase.Editor.SlurpComponent qualified as SC
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.Merge (Updated)
+import Unison.Merge.TypeDefinition (TypeDefinitionOrBuiltin)
 import Unison.Name (Name)
 import Unison.Parser.Ann (Ann)
 import Unison.Prelude
@@ -315,11 +315,12 @@ filterUnisonFile
       fileNamespace'
       dataDeclarations'
       effectDeclarations'
+      typeAliases'
       topLevelComponents'
       watchComponents
       hashTerms
     ) =
-    UF.TypecheckedUnisonFileId fileNamespace' datas effects tlcs watches hashTerms'
+    UF.TypecheckedUnisonFileId fileNamespace' datas effects typeAliases' tlcs watches hashTerms'
     where
       keep = adds
       keepTerms = SC.terms keep
@@ -338,7 +339,7 @@ data TermSlurp
   | TermSlurp'Unchanged
 
 data TypeSlurp
-  = TypeSlurp'Add !(DeclOrBuiltin Symbol Ann)
-  | TypeSlurp'Delete !(DeclOrBuiltin Symbol Ann)
-  | TypeSlurp'Update !(Updated (DeclOrBuiltin Symbol Ann))
+  = TypeSlurp'Add !(TypeDefinitionOrBuiltin Symbol Ann)
+  | TypeSlurp'Delete !(TypeDefinitionOrBuiltin Symbol Ann)
+  | TypeSlurp'Update !(Updated (TypeDefinitionOrBuiltin Symbol Ann))
   | TypeSlurp'Unchanged

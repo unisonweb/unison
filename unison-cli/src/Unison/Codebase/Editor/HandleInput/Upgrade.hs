@@ -29,7 +29,7 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
 import Unison.Cli.ProjectUtils qualified as Cli
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
+import Unison.Cli.UpdateUtils (getNamespaceDependentsOf, hydrateMergeRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -43,6 +43,7 @@ import Unison.CommandLine.InputPatterns qualified as InputPatterns
 import Unison.DeclCoherencyCheck qualified as DeclCoherencyCheck
 import Unison.DeclNameLookup (DeclNameLookup (..))
 import Unison.HashQualifiedPrime qualified as HQ'
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.NameSegment (NameSegment)
@@ -60,7 +61,6 @@ import Unison.Reference (TermReference, TermReferenceId, TypeReference, TypeRefe
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Sqlite (Transaction)
-import Unison.Syntax.FilePrinter (renderDefnsForUnisonFile)
 import Unison.Syntax.NameSegment qualified as NameSegment (toEscapedText)
 import Unison.UnconflictedLocalDefnsView qualified
 import Unison.Util.Alphabetical (sortAlphabeticallyOn)
@@ -185,7 +185,7 @@ handleUpgrade1 namePairs = do
             bimap Map.elemsSet Map.elemsSet dependents
 
       hydratedDependents0 <-
-        hydrateRefs env.codebase dependentsRefs
+        hydrateMergeRefs env.codebase dependentsRefs
 
       let hydratedDependents1 =
             nameHydratedRefIds dependents hydratedDependents0
@@ -194,7 +194,7 @@ handleUpgrade1 namePairs = do
 
   let prettyUnisonFile =
         makePrettyUnisonFile $
-          renderDefnsForUnisonFile
+          TypeDefinition.renderDefns
             declNameLookup
             ( PPED.leftBiased
                 [ makeOldDepPPE upgradeInfos currentDeepDefnsSansOlds,

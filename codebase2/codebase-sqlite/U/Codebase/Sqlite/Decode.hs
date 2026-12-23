@@ -14,10 +14,12 @@ module U.Codebase.Sqlite.Decode
     decodeSyncPatchFormat,
     decodeSyncTermFormat,
     decodeSyncTermAndType,
+    decodeSyncTypeAliasFormat,
     decodeTermElementDiscardingTerm,
     decodeTermElementDiscardingType,
     decodeTermElementWithType,
     decodeTermFormat,
+    decodeTypeAliasFormat,
 
     -- * @temp_entity.blob@
     decodeTempCausalFormat,
@@ -25,6 +27,7 @@ module U.Codebase.Sqlite.Decode
     decodeTempNamespaceFormat,
     decodeTempPatchFormat,
     decodeTempTermFormat,
+    decodeTempTypeAliasFormat,
 
     -- * @watch_result.result@
     decodeWatchResultFormat,
@@ -32,6 +35,10 @@ module U.Codebase.Sqlite.Decode
     -- * unsyncs
     unsyncTermComponent,
     unsyncDeclComponent,
+    unsyncTypeAliasFormat,
+
+    -- * helpers
+    decodeTypeAliasEntry,
   )
 where
 
@@ -41,11 +48,13 @@ import U.Codebase.Reference qualified as C.Reference
 import U.Codebase.Sqlite.Branch.Format qualified as NamespaceFormat
 import U.Codebase.Sqlite.Decl.Format qualified as DeclFormat
 import U.Codebase.Sqlite.LocalIds (LocalIds)
+import U.Codebase.Sqlite.ObjectType qualified as ObjectType
 import U.Codebase.Sqlite.Patch.Format qualified as PatchFormat
 import U.Codebase.Sqlite.Serialization as Serialization
 import U.Codebase.Sqlite.Symbol (Symbol)
 import U.Codebase.Sqlite.TempEntity qualified as TempEntity
 import U.Codebase.Sqlite.Term.Format qualified as TermFormat
+import U.Codebase.Sqlite.TypeAlias.Format qualified as TypeAliasFormat
 import U.Util.Serialization (Get)
 import U.Util.Serialization qualified as Serialization (lengthFramedArray)
 import Unison.Prelude
@@ -73,9 +82,22 @@ decodeBranchFormat :: ByteString -> Either DecodeError NamespaceFormat.BranchFor
 decodeBranchFormat =
   getFromBytesOr "getBranchFormat" Serialization.getBranchFormat
 
-decodeComponentLengthOnly :: ByteString -> Either DecodeError Word64
-decodeComponentLengthOnly =
-  getFromBytesOr "lengthFramedArray" (Get.skip 1 >> Serialization.lengthFramedArray)
+-- Aliases are acyclic singletons. Their format byte is followed by local
+-- IDs, so reading a framed array here would interpret those IDs as offsets.
+decodeComponentLengthOnly :: ObjectType.ObjectType -> ByteString -> Either DecodeError (Maybe Word64)
+decodeComponentLengthOnly = \case
+  ObjectType.TypeAliasComponent -> const (Right (Just 1))
+  ObjectType.TermComponent -> framed
+  ObjectType.DeclComponent -> framed
+  ObjectType.Namespace -> const (Right Nothing)
+  ObjectType.Patch -> const (Right Nothing)
+  where
+    framed :: ByteString -> Either DecodeError (Maybe Word64)
+    framed = getFromBytesOr "lengthFramedArray" do
+      Get.skip 1
+      len <- Serialization.lengthFramedArray
+      when (len == 0) $ fail "Empty component"
+      pure (Just len)
 
 decodeDeclElement :: Word64 -> ByteString -> Either DecodeError (LocalIds, DeclFormat.Decl Symbol)
 decodeDeclElement i =
@@ -125,6 +147,14 @@ decodeTermFormat :: ByteString -> Either DecodeError TermFormat.TermFormat
 decodeTermFormat =
   getFromBytesOr "getTermFormat" Serialization.getTermFormat
 
+decodeTypeAliasFormat :: ByteString -> Either DecodeError TypeAliasFormat.TypeAliasFormat
+decodeTypeAliasFormat =
+  getFromBytesOr "getTypeAliasFormat" Serialization.getTypeAliasFormat
+
+decodeSyncTypeAliasFormat :: ByteString -> Either DecodeError TypeAliasFormat.SyncTypeAliasFormat
+decodeSyncTypeAliasFormat =
+  getFromBytesOr "decomposeTypeAliasFormat" Serialization.decomposeTypeAliasFormat
+
 decodeTermElementDiscardingTerm :: C.Reference.Pos -> ByteString -> Either DecodeError (LocalIds, TermFormat.Type)
 decodeTermElementDiscardingTerm i =
   getFromBytesOr ("lookupTermElementDiscardingTerm " <> tShow i) (Serialization.lookupTermElementDiscardingTerm i)
@@ -163,6 +193,10 @@ decodeTempTermFormat :: ByteString -> Either DecodeError TempEntity.TempTermForm
 decodeTempTermFormat =
   getFromBytesOr "getTempTermFormat" Serialization.getTempTermFormat
 
+decodeTempTypeAliasFormat :: ByteString -> Either DecodeError TempEntity.TempTypeAliasFormat
+decodeTempTypeAliasFormat =
+  getFromBytesOr "getTempTypeAliasFormat" Serialization.getTempTypeAliasFormat
+
 ------------------------------------------------------------------------------------------------------------------------
 -- watch_result.result
 
@@ -186,3 +220,14 @@ unsyncDeclComponent (DeclFormat.SyncLocallyIndexedComponent decls) = do
         decl <- decodeDecl bs
         pure (localIds, decl)
   DeclFormat.LocallyIndexedComponent <$> traverse phi decls
+
+unsyncTypeAliasFormat ::
+  TypeAliasFormat.SyncTypeAliasFormat' t d ->
+  Either DecodeError (TypeAliasFormat.TypeAliasFormat' t d)
+unsyncTypeAliasFormat (TypeAliasFormat.SyncTypeAlias localIds bs) = do
+  entry <- decodeTypeAliasEntry bs
+  pure (TypeAliasFormat.TypeAlias localIds entry)
+
+decodeTypeAliasEntry :: ByteString -> Either DecodeError TypeAliasFormat.TypeAlias
+decodeTypeAliasEntry =
+  getFromBytesOr "getTypeAliasEntry" Serialization.getTypeAliasEntry

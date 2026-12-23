@@ -1,14 +1,16 @@
 module Unison.Typechecker.Variance where
 
 import Control.Monad.State.Strict
+import Data.Either (isLeft)
 import Data.Foldable (traverse_)
-import Data.Graph (flattenSCC, stronglyConnComp)
+import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.DataDeclaration
 import Unison.Reference
 import Unison.Type
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker.TypeLookup (TypeLookup (..))
 import Unison.Var (Var, freshIn)
 
@@ -87,7 +89,8 @@ collectVariance prev group = descend Positive
           h Inv t = descend Exact t
       Ann' t _ -> descend pol t
       Effects' ts -> combine $ map (descend pol) ts
-      ForallsNamed' _ t -> descend pol t
+      ForallsNamed' vs t -> Map.withoutKeys (descend pol t) (Set.fromList vs)
+      Record' rest fields -> combine (fmap (descend pol) (foldr (:) [] rest <> Map.elems fields))
       IntroOuterNamed' _ t -> descend pol t
       Var' v -> Map.singleton v [pol]
       _ -> Map.empty
@@ -197,4 +200,27 @@ inferDeclVariances boot (Map.toList -> rdds) =
 
 fromTypeLookup ::
   (Var v, Show a) => TypeLookup v a -> Map Reference [Variance]
-fromTypeLookup = inferDeclVariances defaultVariances . dataDecls
+fromTypeLookup tl = execState (traverse_ infer (stronglyConnComp entries)) defaultVariances
+  where
+    definitionsByRef = Map.union (Left <$> dataDecls tl) (Right <$> typeAliases tl)
+    entries = [(entry, ref, Set.toList (either typeDependencies TypeAlias.dependencies definition)) | entry@(ref, definition) <- Map.toList definitionsByRef]
+    infer (AcyclicSCC (ref, Right alias)) = modify (\known -> Map.insert ref (aliasVariances known alias) known)
+    infer component = do
+      let groupDefinitions = flattenSCC component
+      known <- get
+      let inferred
+            | all (isLeft . snd) groupDefinitions = inferDeclGroupVariance known (Map.fromList [(ref, decl) | (ref, Left decl) <- groupDefinitions])
+            -- Source checking rejects cycles containing aliases. Be conservative
+            -- for incomplete or malformed lookups instead of expanding a cycle.
+            | otherwise = Map.fromList [(ref, replicate (length (either bound TypeAlias.paramNames definition)) Inv) | (ref, definition) <- groupDefinitions]
+      put (Map.union known inferred)
+
+-- Analyze each alias once in dependency order, without expanding its body at
+-- each use site. A compact alias graph must not become an exponential tree.
+aliasVariances :: (Var v) => Map Reference [Variance] -> TypeAlias.TypeAlias v a -> [Variance]
+aliasVariances known alias = snd (foldr parameter (Set.empty, []) (TypeAlias.paramNames alias))
+  where
+    inferred = solve (collectVariance known Map.empty (TypeAlias.body alias))
+    parameter v (seen, variances) =
+      let variance = if Set.member v seen then Any else Map.findWithDefault Any v inferred
+       in (Set.insert v seen, variance : variances)

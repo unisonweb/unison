@@ -89,7 +89,6 @@ import Unison.CommandLine.InputPatterns qualified as IP
 import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.ConstructorType qualified as CT
 import Unison.Core.Project (ProjectBranchName (UnsafeProjectBranchName))
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DD
 import Unison.DeclCoherencyCheck (IncoherentDeclReason (..))
 import Unison.Hash qualified as Hash
@@ -103,6 +102,8 @@ import Unison.Lexer.Pos (Pos (..))
 import Unison.Merge (GUpdated (..), TwoWay (..))
 import Unison.Merge qualified as Merge
 import Unison.Merge.DiffOp qualified as Merge.DiffOp
+import Unison.Merge.TypeDefinition (TypeDefinitionOrBuiltin)
+import Unison.Merge.TypeDefinition qualified as TypeDefinition
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.NameSegment (NameSegment)
@@ -146,7 +147,7 @@ import Unison.Sync.Types qualified as Share
 import Unison.SyncV2.Types qualified as SyncV2
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.HashQualified qualified as HQ (toText, unsafeFromVar)
-import Unison.Syntax.Name qualified as Name (toText)
+import Unison.Syntax.Name qualified as Name (toText, unsafeParseVar)
 import Unison.Syntax.NamePrinter
   ( prettyHashQualified,
     prettyHashQualified',
@@ -164,6 +165,7 @@ import Unison.Syntax.TypePrinter qualified as TypePrinter
 import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typed (Typed (..))
 import Unison.Util.Alphabetical (sortAlphabetically, sortAlphabeticallyOn)
 import Unison.Util.Conflicted (Conflicted (..))
@@ -1178,10 +1180,10 @@ notifyUser dir issueFn = \case
         <> P.group (P.commas (P.syntaxToColor . prettyName <$> names) <> ".")
         <> " They use what this file redefines, so they are part of the file now, and `update` saves them rebuilt on the new definition."
         <> (if written then " A comment above them in the file says so; change them if the new definition doesn't fit the way they use it." else "")
-  Typechecked oldPpe newPpe slurpEntries aliases isMergeBranch -> do
-    let newTypes0 :: [(Name, DeclOrBuiltin Symbol Ann)]
-        updatedTypes0 :: [(Name, DeclOrBuiltin Symbol Ann, DeclOrBuiltin Symbol Ann)]
-        deletedTypes0 :: [(Name, DeclOrBuiltin Symbol Ann)]
+  Typechecked oldPpe newPpe slurpEntries fileAliases aliases isMergeBranch -> do
+    let newTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
+        updatedTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann, TypeDefinitionOrBuiltin Symbol Ann)]
+        deletedTypes0 :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         numUnchangedTypes :: Int
         (newTypes0, updatedTypes0, deletedTypes0, numUnchangedTypes) =
           Map.foldlWithKey'
@@ -1194,11 +1196,11 @@ notifyUser dir issueFn = \case
             ([], [], [], 0)
             slurpEntries.types
 
-    let newTypes :: [(Name, DeclOrBuiltin Symbol Ann)]
+    let newTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         newTypes = sortAlphabeticallyOn (view _1) newTypes0
-        updatedTypes :: [(Name, DeclOrBuiltin Symbol Ann, DeclOrBuiltin Symbol Ann)]
+        updatedTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann, TypeDefinitionOrBuiltin Symbol Ann)]
         updatedTypes = sortAlphabeticallyOn (view _1) updatedTypes0
-        deletedTypes :: [(Name, DeclOrBuiltin Symbol Ann)]
+        deletedTypes :: [(Name, TypeDefinitionOrBuiltin Symbol Ann)]
         deletedTypes = sortAlphabeticallyOn (view _1) deletedTypes0
 
     let toAliases :: Referent -> [Name]
@@ -1228,19 +1230,37 @@ notifyUser dir issueFn = \case
         deletedTerms :: [(Name, Type Symbol Ann, [Name])]
         deletedTerms = sortAlphabeticallyOn (view _1) deletedTerms0
 
-    let existAdds = not (List.null newTypes && List.null newTerms)
+    let newAliases :: [(Name, TypeAlias.TypeAlias Symbol Ann)]
+        newAliases =
+          fileAliases
+            & Map.toList
+            & map (\(v, ta) -> (Name.unsafeParseVar v, ta))
+            & sortAlphabeticallyOn (view _1)
+
+    let existAdds = not (List.null newTypes && List.null newTerms && List.null newAliases)
         existUpdates = not (List.null updatedTypes && List.null updatedTerms)
         existDeletes = not (List.null deletedTypes && List.null deletedTerms)
         existChanges = existAdds || existUpdates || existDeletes
 
-    let renderType :: Name -> DeclOrBuiltin Symbol Ann -> Pretty
+    let renderType :: Name -> TypeDefinitionOrBuiltin Symbol Ann -> Pretty
         renderType name decl =
           P.syntaxToColor
-            (DeclPrinter.prettyDeclOrBuiltinHeader DeclPrinter.RenderUniqueTypeGuids'No (HQ.fromName name) decl)
+            (TypeDefinition.prettyHeader DeclPrinter.RenderUniqueTypeGuids'No (HQ.fromName name) decl)
 
     let renderTerm :: PPE.PrettyPrintEnv -> (Pretty -> Pretty) -> Name -> Type Symbol Ann -> (Pretty, Pretty)
         renderTerm ppe colored name ty =
           (colored (prettyNameParens name), ": " <> P.indentNAfterNewline 2 (TypePrinter.pretty ppe ty))
+
+    let pped :: PPED.PrettyPrintEnvDecl
+        pped = PPED.PrettyPrintEnvDecl newPpe newPpe
+    let renderAlias :: Name -> TypeAlias.TypeAlias Symbol Ann -> Pretty
+        renderAlias name ta =
+          P.syntaxToColor
+            (DeclPrinter.prettyTypeAlias pped (HQ.fromName name) ta)
+
+    let renderedNewAliases :: Pretty
+        renderedNewAliases =
+          P.lines (map (\(name, ta) -> P.green ("+ " <> renderAlias name ta)) newAliases)
 
     let renderedNewTypes :: Pretty
         renderedNewTypes =
@@ -1317,7 +1337,8 @@ notifyUser dir issueFn = \case
           P.sepNonEmpty
             "\n\n"
             [ P.linesNonEmpty
-                [ renderedNewTypes,
+                [ renderedNewAliases,
+                  renderedNewTypes,
                   renderedUpdatedTypes,
                   renderedDeletedTypes
                 ],
@@ -2693,9 +2714,9 @@ notifyUser dir issueFn = \case
                 Map Name (Type Symbol Ann),
                 Map Name (Type Symbol Ann)
               )
-              ( Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann),
-                Map Name (DeclOrBuiltin Symbol Ann)
+              ( Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann),
+                Map Name (TypeDefinitionOrBuiltin Symbol Ann)
               )
           ) ->
           Pretty
@@ -2749,7 +2770,7 @@ notifyUser dir issueFn = \case
                     )
                   & renderLibdeps colorDelete
 
-          let renderTypes :: (Pretty -> Pretty) -> Map Name (DeclOrBuiltin Symbol Ann) -> Pretty
+          let renderTypes :: (Pretty -> Pretty) -> Map Name (TypeDefinitionOrBuiltin Symbol Ann) -> Pretty
               renderTypes colored types =
                 types
                   & Map.toList
@@ -2758,7 +2779,7 @@ notifyUser dir issueFn = \case
                     ( \(name, decl) ->
                         colored $
                           P.syntaxToColor $
-                            DeclPrinter.prettyDeclOrBuiltinHeader
+                            TypeDefinition.prettyHeader
                               DeclPrinter.RenderUniqueTypeGuids'No
                               (HQ.fromName name)
                               decl
@@ -3323,6 +3344,7 @@ prettyEntityValidationFailure = \case
       Share.NamespaceType -> "namespace"
       Share.NamespaceDiffType -> "namespace diff"
       Share.CausalType -> "causal"
+      Share.TypeAliasComponentType -> "type alias component"
 
 prettyTransportError :: Share.CodeserverTransportError -> Pretty
 prettyTransportError = \case
@@ -3379,6 +3401,7 @@ prettyEntityType = \case
   Share.NamespaceType -> "namespace"
   Share.NamespaceDiffType -> "namespace diff"
   Share.CausalType -> "causal"
+  Share.TypeAliasComponentType -> "type alias component"
 
 invalidRepoInfo :: Text -> Share.RepoInfo -> Pretty
 invalidRepoInfo err repoInfo =

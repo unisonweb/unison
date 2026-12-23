@@ -32,6 +32,8 @@ import Unison.Referent (Referent, pattern Con, pattern Ref)
 import Unison.Symbol (Symbol)
 import Unison.Term (Term)
 import Unison.Type (Type)
+import Unison.Type qualified as Type
+import Unison.Util.Defns (Defns (..))
 import Prelude hiding (unzip)
 
 lookupTerm :: HQ.HashQualified Name -> Names -> [Referent]
@@ -95,6 +97,7 @@ resolveMainRef what mainName = do
   mainTermResult <-
     MainTerm.getMainTerm
       (liftIO . Codebase.runTransaction codebase . Codebase.getTypeOfTerm codebase)
+      (\ty -> liftIO . Codebase.runTransaction codebase $ Codebase.typeLookupForDependencies codebase (Defns mempty (Type.dependencies ty)))
       names
       mainName
       mainType

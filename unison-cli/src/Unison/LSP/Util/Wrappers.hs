@@ -44,7 +44,7 @@ editDefinitionByFQN fileURI fqn = do
     Left err -> throwError err
     Right parsedFQN -> do
       pure parsedFQN
-  Backend.DefinitionResults {termResults, typeResults} <- liftIO $ do
+  Backend.DefinitionResults {termResults, typeResults, typeAliasResults} <- liftIO $ do
     Codebase.runTransaction codebase $ Backend.definitionsByName codebase nameSearch Backend.IncludeCycles Names.ExactName (Set.singleton (HQ.NameOnly parsedFQN))
   pped <- currentPPED
   toIO <- lift $ askRunInIO
@@ -59,5 +59,5 @@ editDefinitionByFQN fileURI fqn = do
         void $ sendRequest Msg.SMethod_WorkspaceApplyEdit params $ \case
           Left err -> Debug.debugM Debug.LSP "Error applying workspace edit" err
           Right _ -> pure ()
-  numRendered <- renderToFile codebase (const True) appendText mayUnisonFile fp WithinFold pped termResults typeResults
+  numRendered <- renderToFile codebase (const True) appendText mayUnisonFile fp WithinFold pped termResults typeResults typeAliasResults
   pure (numRendered > 0)

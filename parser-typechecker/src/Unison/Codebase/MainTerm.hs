@@ -30,6 +30,7 @@ import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
+import Unison.Typechecker.TypeLookup (TypeLookup)
 import Unison.Util.Relation qualified as Relation
 import Unison.Var (Var)
 import Unison.Var qualified as Var
@@ -49,11 +50,12 @@ data MainTerm v
 getMainTerm ::
   (Monad m, Var v) =>
   (Reference -> m (Maybe (Type v Ann))) ->
+  (Type v Ann -> m (TypeLookup v Ann)) ->
   Names.Names ->
   HQ.HashQualified Name ->
   Type.Type v Ann ->
   m (MainTerm v)
-getMainTerm loadTypeOfTerm parseNames mainName mainType = do
+getMainTerm loadTypeOfTerm loadTypeLookup parseNames mainName mainType = do
   -- Get all terms and constructors referred to by that name
   let allReferents :: [(Name, Referent)]
       allReferents =
@@ -75,11 +77,13 @@ getMainTerm loadTypeOfTerm parseNames mainName mainType = do
       _ -> pure Nothing
 
   -- Keep only the terms that are of the right 'main' type
-  let allTermReferencesThatCouldBeRun :: [(Name, TermReference, Type v Ann)]
-      allTermReferencesThatCouldBeRun =
-        filter
-          (\(_, _, ty) -> Typechecker.fitsScheme ty mainType)
-          allTermReferences
+  allTermReferencesThatCouldBeRun <-
+    filterM
+      ( \(_, _, ty) -> do
+          tl <- loadTypeLookup ty
+          pure (Typechecker.fitsSchemeWithTypeLookup tl ty mainType)
+      )
+      allTermReferences
 
   pure case allTermReferencesThatCouldBeRun of
     [(name, ref, ty)] ->

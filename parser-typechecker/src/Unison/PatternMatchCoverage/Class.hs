@@ -20,6 +20,10 @@ import Unison.Var (Var)
 -- | A typeclass for the queries required to perform pattern match
 -- coverage checking.
 class (Ord loc, Var vt, Var v, MonadFix m) => Pmc vt v loc m | m -> vt v loc where
+  -- | Expand aliases at the head, including beneath leading quantifiers.
+  -- Nested fields are expanded only when coverage reaches them.
+  expandTypeHead :: Type vt loc -> m (Type vt loc)
+
   -- | Get the constructors of a type
   getConstructors :: Type vt loc -> m (EnumeratedConstructors vt v loc)
 

@@ -51,10 +51,10 @@ import Unison.Codebase.ProjectPath (ProjectPathG (..))
 import Unison.Codebase.Runtime qualified as Runtime
 import Unison.Codebase.Runtime.Profile (ProfileSpec (NoProf))
 import Unison.ConstructorReference (ConstructorReference, GConstructorReference (..))
-import Unison.DataDeclaration (DeclOrBuiltin)
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.FileParsers qualified as FileParsers
 import Unison.Merge (GUpdated (..))
+import Unison.Merge.TypeDefinition (TypeDefinition (..), TypeDefinitionOrBuiltin)
 import Unison.Name (Name)
 import Unison.Names (Names (..))
 import Unison.Names qualified as Names
@@ -79,6 +79,7 @@ import Unison.Syntax.Parser qualified as Parser
 import Unison.Term (Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
+import Unison.TypeAlias qualified as TypeAlias
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.TypeError qualified as TypeError
 import Unison.Typed (Typed (..))
@@ -197,7 +198,8 @@ loadUnisonFile sourceName text = do
       aliases =
         getTermAliases existingTerms slurpEntries.terms
 
-  Cli.respond (Output.Typechecked oldPpe newPpe slurpEntries aliases pp.branch.isMerge)
+  let fileAliases = snd <$> UF.typeAliasesId' unisonFile
+  Cli.respond (Output.Typechecked oldPpe newPpe slurpEntries fileAliases aliases pp.branch.isMerge)
 
   when (not . null $ UF.watchComponents unisonFile) do
     Timing.time "evaluating watches" do
@@ -301,6 +303,28 @@ slurpTerms codebase unisonFile isUpdate =
             Var.UnnamedWatch _ _ -> Map.insert (Name.unsafeParseVar var) ty acc
             _ -> acc
 
+-- | Type aliases live in the same namespace slot as data\/effect decls but
+-- their bodies are 'TypeAlias' values, not 'Decl' values. New aliases are
+-- surfaced via a parallel path in 'OutputMessages', using @typeAliasesId'@,
+-- so omit them from the type-slurp display to avoid showing them twice.
+-- The old side remains alias-aware when an alias becomes a declaration.
+aliasRefs :: TypecheckedUnisonFile Symbol Ann -> Set TypeReference
+aliasRefs unisonFile =
+  UF.typeAliasesId' unisonFile
+    & Map.elems
+    & map (Reference.DerivedId . fst)
+    & Set.fromList
+
+withoutAliases ::
+  TypecheckedUnisonFile Symbol Ann ->
+  Map Name (Set TypeReference) ->
+  Map Name (Set TypeReference)
+withoutAliases uf =
+  let as = aliasRefs uf
+   in Map.mapMaybe \refs ->
+        let filtered = Set.difference refs as
+         in if Set.null filtered then Nothing else Just filtered
+
 slurpTypes ::
   Codebase m Symbol Ann ->
   TypecheckedUnisonFile Symbol Ann ->
@@ -308,20 +332,30 @@ slurpTypes ::
   Map Name (Set TypeReference) ->
   Map Name (Set TypeReference) ->
   Sqlite.Transaction (Map Name TypeSlurp)
-slurpTypes codebase unisonFile isUpdate =
+slurpTypes codebase unisonFile isUpdate oldTypes newTypes =
+  slurpTypesImpl codebase unisonFile isUpdate oldTypes (withoutAliases unisonFile newTypes)
+
+slurpTypesImpl ::
+  Codebase m Symbol Ann ->
+  TypecheckedUnisonFile Symbol Ann ->
+  Bool ->
+  Map Name (Set TypeReference) ->
+  Map Name (Set TypeReference) ->
+  Sqlite.Transaction (Map Name TypeSlurp)
+slurpTypesImpl codebase unisonFile isUpdate =
   Map.mergeA
     ( if isUpdate
-        then Map.traverseMissing \_ -> fmap TypeSlurp'Delete . getOldDecl . Set.findMin
+        then Map.traverseMissing \_ -> fmap TypeSlurp'Delete . getOldType . Set.findMin
         else Map.dropMissing
     )
-    (Map.traverseMissing \name -> fmap TypeSlurp'Add . getNewDecl name . Set.findMin)
+    (Map.traverseMissing \name -> fmap TypeSlurp'Add . getNewType name . Set.findMin)
     ( Map.zipWithMaybeAMatched \name oldRefs newRefs ->
         let oldRef = Set.findMin oldRefs
             newRef = Set.findMin newRefs
          in if oldRef /= newRef
               then fmap Just do
-                oldDecl <- getOldDecl oldRef
-                newDecl <- getNewDecl name newRef
+                oldDecl <- getOldType oldRef
+                newDecl <- getNewType name newRef
                 pure (TypeSlurp'Update (Updated oldDecl newDecl))
               else
                 pure
@@ -332,16 +366,19 @@ slurpTypes codebase unisonFile isUpdate =
                     else Just TypeSlurp'Unchanged
     )
   where
-    getOldDecl :: TypeReference -> Sqlite.Transaction (DeclOrBuiltin Symbol Ann)
-    getOldDecl = \case
-      Reference.DerivedId ref -> NotBuiltin <$> Codebase.unsafeGetTypeDeclaration codebase ref
+    getOldType :: TypeReference -> Sqlite.Transaction (TypeDefinitionOrBuiltin Symbol Ann)
+    getOldType = \case
+      Reference.DerivedId ref ->
+        Codebase.getTypeAlias codebase ref >>= \case
+          Just alias -> pure (NotBuiltin (Alias alias))
+          Nothing -> NotBuiltin . Declaration <$> Codebase.unsafeGetTypeDeclaration codebase ref
       Reference.Builtin builtin -> pure (Builtin (Builtin.expectBuiltinConstructorType builtin))
-    getNewDecl :: Name -> TypeReference -> Sqlite.Transaction (DeclOrBuiltin Symbol Ann)
-    getNewDecl name = \case
+    getNewType :: Name -> TypeReference -> Sqlite.Transaction (TypeDefinitionOrBuiltin Symbol Ann)
+    getNewType name = \case
       Reference.DerivedId ref ->
         case UF.lookupDecl (Name.toVar name) unisonFile of
-          Just (_, decl) -> pure (NotBuiltin decl)
-          Nothing -> NotBuiltin <$> Codebase.unsafeGetTypeDeclaration codebase ref
+          Just (_, decl) -> pure (NotBuiltin (Declaration decl))
+          Nothing -> getOldType (Reference.DerivedId ref)
       Reference.Builtin builtin -> pure (Builtin (Builtin.expectBuiltinConstructorType builtin))
 
 getTermAliases :: Relation Name Referent -> Map Name TermSlurp -> Map Referent (NESet Name)
@@ -500,7 +537,7 @@ typeErrorLine note =
 pulledInDefinitions :: Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
 pulledInDefinitions codebase names uf = do
   let fileTermNames = Set.map Name.unsafeParseVar (UFN.toTermAndWatchNames uf)
-      fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf))
+      fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf) <> Map.keysSet (UF.typeAliasesId uf))
       redefined =
         Defns
           { terms = foldMap (Names.refTermsNamed names) fileTermNames,
@@ -513,7 +550,7 @@ pulledInDefinitions codebase names uf = do
             Defns
               (Set.fromList [id | Referent.Ref ref <- Set.toList (Relation.ran names.terms), Just id <- [Reference.toId ref]])
               (Set.fromList (mapMaybe Reference.toId (Set.toList (Relation.ran names.types))))
-      (pulledNames, types, terms) <-
+      (pulledNames, types, terms, aliases) <-
         Codebase.runTransaction codebase do
           dependents <- Operations.transitiveDependentsWithinScope scope redefined
           let -- The dependents that the file doesn't define itself (its own version of a dependent is the one to use).
@@ -529,8 +566,12 @@ pulledInDefinitions codebase names uf = do
                 termDeps <- for (Set.toList acc.terms) \ref ->
                   maybe mempty Term.dependencies <$> maybe (pure Nothing) (Codebase.getTerm codebase) (Reference.toId ref)
                 typeDeps <- for (Set.toList acc.types) \ref ->
-                  maybe mempty (Defns Set.empty . DataDeclaration.typeDependencies . DataDeclaration.asDataDecl)
-                    <$> maybe (pure Nothing) (Codebase.getTypeDeclaration codebase) (Reference.toId ref)
+                  case Reference.toId ref of
+                    Nothing -> pure mempty
+                    Just refId ->
+                      Codebase.getTypeDeclaration codebase refId >>= \case
+                        Just decl -> pure (Defns Set.empty (DataDeclaration.typeDependencies (DataDeclaration.asDataDecl decl)))
+                        Nothing -> maybe mempty (Defns Set.empty . TypeAlias.dependencies) <$> Codebase.getTypeAlias codebase refId
                 let more = fold termDeps <> fold typeDeps
                     acc' =
                       Defns
@@ -543,13 +584,13 @@ pulledInDefinitions codebase names uf = do
                   { terms = Relation.restrictDom (Set.map Referent.Ref pulled.terms) (Relation.swap names.terms) & Relation.swap,
                     types = Relation.restrictDom pulled.types (Relation.swap names.types) & Relation.swap
                   }
-          (types, terms) <- getNamesForEdit codebase ppe pulledNames
-          pure (Set.toList (Relation.dom pulledNames.terms <> Relation.dom pulledNames.types), types, terms)
+          (types, terms, aliases) <- getNamesForEdit codebase ppe pulledNames
+          pure (Set.toList (Relation.dom pulledNames.terms <> Relation.dom pulledNames.types), types, terms, aliases)
       if null pulledNames
         then pure Nothing
         else do
           rendered <- newIORef Nothing
-          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
+          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types aliases
           let redefinedNames =
                 Set.toList (Set.filter (not . Set.null . Names.refTermsNamed names) fileTermNames)
                   <> Set.toList (Set.filter (not . Set.null . Names.typesNamed names) fileTypeNames)

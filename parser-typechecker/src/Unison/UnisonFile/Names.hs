@@ -31,10 +31,12 @@ import Unison.Var (Var)
 import Unison.WatchKind qualified as WK
 
 toNames :: (Var v) => UnisonFile v a -> Names
-toNames uf = datas <> effects
+toNames uf = datas <> effects <> aliases
   where
     datas = foldMap (DD.Names.dataDeclToNames' Name.unsafeParseVar) (Map.toList (UF.dataDeclarationsId uf))
     effects = foldMap (DD.Names.effectDeclToNames' Name.unsafeParseVar) (Map.toList (UF.effectDeclarationsId uf))
+
+    aliases = Names mempty $ Relation.fromList [(Name.unsafeParseVar v, Reference.DerivedId ref) | (v, (ref, _)) <- Map.toList (UF.typeAliasesId uf)]
 
 -- | The set of all term and test watch names. No constructors.
 toTermAndWatchNames :: (Var v) => UnisonFile v a -> Set v
@@ -63,6 +65,7 @@ typecheckedToNames uf = Names (terms <> ctors) types
             Map.toList $
               fmap fst (UF.dataDeclarations' uf)
                 <> fmap fst (UF.effectDeclarations' uf)
+                <> fmap (Reference.DerivedId . fst) (UF.typeAliasesId' uf)
         ]
     ctors =
       Relation.fromMap

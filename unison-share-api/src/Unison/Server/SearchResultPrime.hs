@@ -17,6 +17,8 @@ import Unison.Reference (Reference)
 import Unison.Referent (Referent)
 import Unison.Type (Type)
 import Unison.Type qualified as Type
+import Unison.TypeAlias (TypeAlias)
+import Unison.TypeAlias qualified as TypeAlias
 
 data SearchResult' v a
   = Tm' (TermResult' v a)
@@ -37,6 +39,11 @@ data TypeResult' v a
       (DisplayObject () (Decl v a))
       Reference
       (Set (HQ'.HashQualified Name))
+  | TypeAliasResult'
+      (HQ.HashQualified Name)
+      (TypeAlias v a)
+      Reference
+      (Set (HQ'.HashQualified Name))
   deriving (Eq, Show)
 
 pattern Tm ::
@@ -55,11 +62,19 @@ pattern Tp ::
   SearchResult' v a
 pattern Tp n t r as = Tp' (TypeResult' n t r as)
 
+pattern Ta ::
+  HQ.HashQualified Name ->
+  TypeAlias v a ->
+  Reference ->
+  Set (HQ'.HashQualified Name) ->
+  SearchResult' v a
+pattern Ta n t r as = Tp' (TypeAliasResult' n t r as)
+
 tmReferent :: SearchResult' v a -> Maybe Referent
 tmReferent = \case Tm _ _ r _ -> Just r; _ -> Nothing
 
 tpReference :: SearchResult' v a -> Maybe Reference
-tpReference = \case Tp _ _ r _ -> Just r; _ -> Nothing
+tpReference = \case Tp _ _ r _ -> Just r; Ta _ _ r _ -> Just r; _ -> Nothing
 
 foldResult' :: (TermResult' v a -> b) -> (TypeResult' v a -> b) -> SearchResult' v a -> b
 foldResult' f g = \case
@@ -75,3 +90,5 @@ labeledDependencies = \case
     Set.insert (LD.referent r) $ maybe mempty (Set.map LD.typeRef . Type.dependencies) t
   Tp' (TypeResult' _ d r _) ->
     maybe mempty (DD.labeledDeclDependenciesIncludingSelf r) (DT.toMaybe d)
+  Tp' (TypeAliasResult' _ alias r _) ->
+    Set.insert (LD.typeRef r) (Set.map LD.typeRef (TypeAlias.dependencies alias))
