@@ -6,6 +6,7 @@ import System.IO
 import System.IO.CodePage (withCP65001)
 import Unison.Test.ClearCache qualified as ClearCache
 import Unison.Test.Cli.DefinitionPrinting qualified as Cli.DefinitionPrinting
+import Unison.Test.Cli.Implicits qualified as Cli.Implicits
 import Unison.Test.Cli.Monad qualified as Cli.Monad
 import Unison.Test.Cli.NamespaceMarks qualified as Cli.NamespaceMarks
 import Unison.Test.LSP qualified as LSP
@@ -23,6 +24,7 @@ test =
       LSP.test,
       ClearCache.test,
       Cli.DefinitionPrinting.test,
+      Cli.Implicits.test,
       Cli.Monad.test,
       Cli.NamespaceMarks.test,
       MCP.test,
