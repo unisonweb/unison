@@ -43,9 +43,9 @@ scratch/main> view greeting
       (Set Tip) (Tm (TermF.Lit (LitText "hello, world")))
 ```
 
-## 2\. Antiquations — `{{ e }}`
+## 2\. Antiquotations — `{{ e }}`
 
-An antiquation plugs a `meta.Term` value into the surrounding
+An antiquotation plugs a `meta.Term` value into the surrounding
 template. The classic macro: `withDefault` builds a `match` that
 unpacks an `Optional` with a fallback.
 

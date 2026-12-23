@@ -404,7 +404,7 @@ scratch/main> run rejectForeign
 ```
 
 Pattern and local binders also keep their meaning through
-antiquations, provided each nesting level uses a distinct binder
+antiquotations, provided each nesting level uses a distinct binder
 name. The guard and body share the pattern binding, and the outer
 variable survives the nested generator.
 

@@ -67,7 +67,7 @@ The compiler desugars a `$unison` template body into `meta.*`
 construction code. A binder in generated code and a host variable of
 the same name are independent. For example,
 `wrap x = $unison{{ y -> {{x}} }}` returns a function whose result is
-the supplied expression: the antiquated `x` (a `meta.Term` value) is
+the supplied expression: the antiquoted `x` (a `meta.Term` value) is
 spliced under the quoted binder `y`. `$unison{{ x -> x }}` generates
 the identity function.
 
@@ -82,18 +82,18 @@ k }` / `{ x }`).
 
 Plain identifiers in a template denote template binders or codebase
 references, never provider locals; provider values enter a template
-only through antiquations (below). Other names must resolve uniquely
+only through antiquotations (below). Other names must resolve uniquely
 in the codebase. Use `meta.ABT.Var` to construct open syntax
 explicitly. Hand-built syntax uses names for binding, so its author
 is responsible for avoiding accidental capture.
 
 The desugarer rejects unsupported expressions. Type annotations in a
 template are dropped (they have no meaning inside a term value);
-ordinary expressions inside antiquations can use annotations.
+ordinary expressions inside antiquotations can use annotations.
 
 ### Antiquotation — `{{ e }}`
 
-An antiquation inserts a computed `meta.Term meta.TermF` value. Its
+An antiquotation inserts a computed `meta.Term meta.TermF` value. Its
 argument is ordinary Unison code evaluated afresh on each use of the
 surrounding template, so it may compute or fail like any provider
 expression; a failure is that use's expansion failure. There is no

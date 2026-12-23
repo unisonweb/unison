@@ -1,7 +1,7 @@
 # Quasiquotation via `$unison` (literal-mtl migration of `meta-quote.md`)
 
 `$unison{{ e }}` produces a `meta.Term meta.TermF` value for the AST
-of `e`. `{{ x }}` inside a template antiquates a `meta.Term` value
+of `e`. `{{ x }}` inside a template antiquotes a `meta.Term` value
 into the quoted expression at that position. This transcript is the
 `$unison` counterpart of `meta-quote.md`; divergences from the
 Builder surface are called out where they arise.
@@ -286,7 +286,7 @@ For record literals, patterns and updates see [anonymous records](literal-mtl-qu
 
 ## Templates always produce syntax
 
-Antiquations and plain identifiers are still checked: an antiquated
+Antiquotations and plain identifiers are still checked: an antiquoted
 value must be a `meta.Term`, and a plain name must resolve.
 
 Type annotations inside a template are dropped by the desugarer

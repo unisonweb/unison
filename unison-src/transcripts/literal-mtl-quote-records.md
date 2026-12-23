@@ -9,7 +9,7 @@ record, and the other fields survive. The pattern names the fields
 in reverse order. Its guard and the antiquoted variable term in its
 body must agree about which variable is which (a nested template
 cannot refer to the outer template's pattern binder, so the body
-antiquates an explicit `meta.ABT.Var` term).
+antiquotes an explicit `meta.ABT.Var` term).
 
 ```unison
 point x = $unison{{ { p: { x: {{x}}, y: 9 }, color: "red" } }}

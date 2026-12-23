@@ -1131,9 +1131,9 @@ metaLit a ctor payload =
 -- @meta.ABT.Var@ nodes; other free variables must resolve uniquely
 -- in the client names as codebase references (Q28: plain
 -- identifiers denote template binders or codebase references,
--- never provider locals). Antiquation placeholders, supplied by
+-- never provider locals). Antiquotation placeholders, supplied by
 -- the caller as placeholder-name\/provider-term pairs, are
--- replaced by the antiquated provider expressions themselves.
+-- replaced by the antiquoted provider expressions themselves.
 desugarUnisonTemplate ::
   forall v. (Var v) =>
   Names ->

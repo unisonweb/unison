@@ -3,7 +3,7 @@
 Stage 2 of the TLM prototype: quasiquotation as the ordinary
 notation `$unison` at proto-expansion type. The compiler desugars
 `$unison{{...}}` template bodies into `meta.Term meta.TermF`
-construction terms; `{{...}}` antiquations embed computed
+construction terms; `{{...}}` antiquotations embed computed
 `meta.Term` values; plain identifiers denote template binders or
 codebase references.
 
@@ -43,7 +43,7 @@ adder2 = cases
 scratch/main> add
 ```
 
-Templates with antiquated computed pieces build the handler's
+Templates with antiquoted computed pieces build the handler's
 proto-expansion:
 
 ```unison

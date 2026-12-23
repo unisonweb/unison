@@ -96,7 +96,7 @@ scratch/main> view firstOrZero
 
 ## Antiquoting into a match — `{{ ... }}`
 
-The scrutinee and case bodies are expression positions, so `{{ ... }}` antiquations
+The scrutinee and case bodies are expression positions, so `{{ ... }}` antiquotations
 slots in naturally. (Pattern positions don't have an expression
 there to splice into.) A useful pattern: a `withDefault` macro that
 takes a default value and an Optional-producing expression, and
@@ -126,7 +126,7 @@ scratch/main> run storeDefault
 
 Aliasing the stored term and viewing it shows the fully expanded
 match — the `$unison{{ match {{optExpr}} with ... }}` template, with the
-antiquation slots filled in, has produced an ordinary Unison program:
+antiquotation slots filled in, has produced an ordinary Unison program:
 
 ```ucm
 scratch/main> alias.term #kf5u9i38v6 derived

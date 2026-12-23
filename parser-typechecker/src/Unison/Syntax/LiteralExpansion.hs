@@ -167,10 +167,10 @@ formDescription headName = "$" <> headName <> "{{...}}"
 
 
 -- | Desugar a @$unison{{...}}@ form body (prototype/tlm stage 2):
--- split the body into template text and @{{...}}@ antiquations,
+-- split the body into template text and @{{...}}@ antiquotations,
 -- parse both with the client parsing environment, and rewrite the
 -- template into a @meta.Term meta.TermF@ construction expression
--- with the antiquated provider terms substituted in. The returned
+-- with the antiquoted provider terms substituted in. The returned
 -- term is ordinary provider code computing the proto-expansion.
 desugarUnisonBody ::
   forall v. (Var v) =>
@@ -179,7 +179,7 @@ desugarUnisonBody ::
   Text ->
   Text ->
   IO (Either Text (Term v Ann))
-desugarUnisonBody penv ann headDesc body = case splitAntiquations body of
+desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
   Left err -> pure (Left (headDesc <> ": " <> err))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
@@ -199,18 +199,18 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquations body of
     parseAntiq (placeholder, sourceText) = do
       parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
       pure (placeholder, case parsed of
-        Left perr -> Left $ headDesc <> ": could not parse antiquation {{" <> sourceText <> "}}: " <> tshow perr
+        Left perr -> Left $ headDesc <> ": could not parse antiquotation {{" <> sourceText <> "}}: " <> tshow perr
         Right tm -> Right tm)
 
--- | Split a @$unison@ template body at its @{{...}}@ antiquations,
--- replacing each antiquation (delimiters included) with a unique
+-- | Split a @$unison@ template body at its @{{...}}@ antiquotations,
+-- replacing each antiquotation (delimiters included) with a unique
 -- placeholder identifier and returning the substituted template
--- text plus @(placeholder, antiquation source)@ pairs. Lexical
+-- text plus @(placeholder, antiquotation source)@ pairs. Lexical
 -- states for strings, character literals, and comments are tracked
--- both at template level and inside antiquations, so braces in
--- literals do not count as antiquation delimiters.
-splitAntiquations :: Text -> Either Text (Text, [(String, Text)])
-splitAntiquations body
+-- both at template level and inside antiquotations, so braces in
+-- literals do not count as antiquotation delimiters.
+splitAntiquotations :: Text -> Either Text (Text, [(String, Text)])
+splitAntiquotations body
   | "literalantiq" `Text.isInfixOf` body =
       Left "template already uses the reserved literalantiq prefix"
   | otherwise = case go MTop (Text.unpack body) [] [] [] 0 of
@@ -249,7 +249,7 @@ go ::
 go mode input outRev bufRev antiqsRev counter = case (mode, input) of
   (_, []) -> case mode of
     MTop -> Right (outRev, antiqsRev, bufRev, "", counter)
-    _ -> Left "unterminated antiquation, string, character literal, or comment in $unison template"
+    _ -> Left "unterminated antiquotation, string, character literal, or comment in $unison template"
   (_, c : rest) ->
     let emit ch = if inAntiq mode then (outRev, ch : bufRev) else (ch : outRev, bufRev)
         emitStr str = if inAntiq mode then (outRev, reverse str ++ bufRev) else (reverse str ++ outRev, bufRev)
