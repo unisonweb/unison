@@ -19,6 +19,7 @@ import Data.Text qualified as Text
 import System.Directory qualified as Directory
 import System.FilePath (takeExtension)
 import Unison.Builtin.Decls qualified as DD
+import Unison.Cli.Dialect (getActiveDialect)
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
@@ -40,7 +41,6 @@ import Unison.NameSegment qualified as NameSegment
 import Unison.Names qualified as Names
 import Unison.NamesWithHistory qualified as Names
 import Unison.Parser.Ann (Ann)
-import Unison.Parsers qualified as Parsers
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
@@ -51,9 +51,10 @@ import Unison.Referent qualified as Referent
 import Unison.Server.Backend qualified as Backend
 import Unison.Server.NameSearch.FromNames qualified as NameSearch
 import Unison.Symbol (Symbol)
+import Unison.Syntax.Dialect (PrintDialect (..))
+import Unison.Syntax.Dialect qualified as Dialect
 import Unison.Syntax.Name qualified as Name (toVar)
 import Unison.Syntax.NamePrinter (SyntaxText)
-import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
 import Unison.UnisonFile qualified as UnisonFile
@@ -151,6 +152,8 @@ showDefinitions ::
   Cli ()
 showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
   Cli.Env {codebase, writeSource} <- ask
+  dialect <- getActiveDialect
+  let pd = Dialect.printDialect dialect
   outputPath <- getOutputPath
   -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
   case outputLoc of
@@ -161,15 +164,15 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
     _ -> pure ()
   case outputPath of
     _ | null terms && null types -> pure ()
-    Nothing -> renderToConsole nameInOriginalQuery pped terms types
+    Nothing -> renderToConsole pd nameInOriginalQuery pped terms types
     Just (fp, relToFold) -> do
       mayTF <- use #latestTypecheckedFile
       -- The definitions to leave out are the ones the file already has. For a file named on the command line
       -- (`edit.to`), that is the file itself, whether or not it was the last one loaded.
       alreadyInFile <- case outputLoc of
-        FileLocation path _ -> maybe mayTF (Just . Left) <$> parseExistingFile path
+        FileLocation path _ -> maybe mayTF (Just . Left) <$> parseExistingFile dialect path
         _ -> pure mayTF
-      numRendered <- renderToFile codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
+      numRendered <- renderToFile pd codebase nameInOriginalQuery writeSource alreadyInFile fp relToFold pped terms types
 
       when (numRendered > 0) do
         -- We set latestFile to be programmatically generated, if we
@@ -181,15 +184,15 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
   when (not (null misses)) (Cli.respond (SearchTermsNotFound misses))
   where
     -- The file at the path, parsed, if it exists and parses (a file in mid-edit may not: then nothing is known about it).
-    parseExistingFile :: FilePath -> Cli (Maybe (UnisonFile.UnisonFile Symbol Ann))
-    parseExistingFile path = do
+    parseExistingFile :: Dialect.Dialect -> FilePath -> Cli (Maybe (UnisonFile.UnisonFile Symbol Ann))
+    parseExistingFile dialect path = do
       Cli.Env {loadSource} <- ask
       liftIO (loadSource (Text.pack path)) >>= \case
         Cli.LoadSuccess text -> do
           currentBranch <- Cli.getCurrentBranch0
           pp <- Cli.getCurrentProjectPath
           parsingEnv <- Cli.makeParsingEnv pp (Branch.toNames currentBranch)
-          either (const Nothing) Just <$> Cli.runTransaction (Parsers.parseFile path (Text.unpack text) parsingEnv)
+          either (const Nothing) Just <$> Cli.runTransaction (Dialect.parseFile dialect path (Text.unpack text) parsingEnv)
         _ -> pure Nothing
 
     -- Get the file path to send the definition(s) to. `Nothing` means the terminal.
@@ -205,6 +208,7 @@ showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
             Just (path, _) -> Just (path, relToFold)
 
 renderCodePretty ::
+  PrintDialect ->
   (HQ.HashQualified Name -> Bool) ->
   PPED.PrettyPrintEnvDecl ->
   Bool ->
@@ -214,7 +218,7 @@ renderCodePretty ::
   Defns (Set Symbol) (Set Symbol) ->
   -- Result is Nothing if nothing was rendered
   Maybe (Pretty Pretty.ColorText, Int)
-renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types excludeNames =
+renderCodePretty pd nameInOriginalQuery pped isSourceFile isTest terms types excludeNames =
   let -- Associate each term and type with their best unsuffixified name
       namedTerms :: Map (HQ.HashQualified Name) (TermReference, DisplayObject (Type Symbol Ann) (Term Symbol Ann))
       namedTerms =
@@ -243,7 +247,7 @@ renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types exclud
         name <- HQ.asNameOnly hqName
         (_, DisplayObject.UserObject docTerm) <-
           Map.lookup (HQ.NameOnly (Name.snoc name NameSegment.docSegment)) docNamedTerms
-        TermPrinter.prettyDoc2 pped.suffixifiedPPE docTerm
+        pdPrettyDoc2 pd pped.suffixifiedPPE docTerm
 
       -- For each of the not-doc terms, e.g. foo.bar, pair with its doc, i.e. foo.bar.doc (if it's there)
       termsWithMaybeDocs ::
@@ -322,7 +326,7 @@ renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types exclud
           & List.sortBy (\(n0, _) (n1, _) -> Name.compareAlphabetical n0 n1)
           & map \(name, ((ref, typ), maybeDoc)) ->
             maybe mempty (<> Pretty.newline) maybeDoc
-              <> Pretty.prettyType pped (name, ref, typ)
+              <> Pretty.prettyType pd pped (name, ref, typ)
 
       prettyTerms :: [Pretty SyntaxText]
       prettyTerms =
@@ -331,17 +335,18 @@ renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types exclud
           & List.sortBy (\(n0, _) (n1, _) -> Name.compareAlphabetical n0 n1)
           & map \(name, ((ref, term), maybeDoc)) ->
             maybe mempty (<> Pretty.newline) maybeDoc
-              <> Pretty.prettyTerm pped isSourceFile (maybe False isTest (Reference.toId ref)) (name, ref, term)
+              <> Pretty.prettyTerm pd pped isSourceFile (maybe False isTest (Reference.toId ref)) (name, ref, term)
    in NEL.nonEmpty (prettyTypes ++ prettyTerms)
         $> (Pretty.syntaxToColor (Pretty.sep "\n\n" (prettyTypes ++ prettyTerms)), length prettyTerms + length prettyTypes)
 
 renderToConsole ::
+  PrintDialect ->
   (HQ.HashQualified Name -> Bool) ->
   PPED.PrettyPrintEnvDecl ->
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
   Cli ()
-renderToConsole nameInOriginalQuery pped terms types = do
+renderToConsole pd nameInOriginalQuery pped terms types = do
   -- If we're writing to console we don't add test-watch syntax
   let isTest _ = False
   let isSourceFile = False
@@ -349,6 +354,7 @@ renderToConsole nameInOriginalQuery pped terms types = do
   let renderedCodePretty =
         fst
           <$> renderCodePretty
+            pd
             nameInOriginalQuery
             pped
             isSourceFile
@@ -363,6 +369,7 @@ renderToConsole nameInOriginalQuery pped terms types = do
 -- Definitions can be obtained via definitionsByName
 renderToFile ::
   (MonadIO m, Monoid a) =>
+  PrintDialect ->
   Codebase IO Symbol a ->
   (HQ.HashQualified Name -> Bool) ->
   (Text -> Text -> Bool -> IO ()) ->
@@ -373,7 +380,7 @@ renderToFile ::
   Map TermReference (DisplayObject (Type Symbol Ann) (Term Symbol Ann)) ->
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
   (m Int)
-renderToFile codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types = do
+renderToFile pd codebase nameInOriginalQuery writeSource mayTF fp relToFold pped terms types = do
   -- Of all the names we were asked to show, if this is a `WithinFold` showing, then exclude the ones that are
   -- already bound in the file
   let excludeNames =
@@ -406,7 +413,7 @@ renderToFile codebase nameInOriginalQuery writeSource mayTF fp relToFold pped te
         (Map.keysSet terms & Set.mapMaybe Reference.toId)
   let isTest r = Set.member r testRefs
   let isSourceFile = True
-  let mayRenderedCodePretty = renderCodePretty nameInOriginalQuery pped isSourceFile isTest terms types excludeNames
+  let mayRenderedCodePretty = renderCodePretty pd nameInOriginalQuery pped isSourceFile isTest terms types excludeNames
   case mayRenderedCodePretty of
     Just (renderedCodePretty, numRendered) -> do
       let (renderedCodeText) = Pretty.toPlain 80 renderedCodePretty
