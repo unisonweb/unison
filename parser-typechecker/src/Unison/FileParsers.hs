@@ -4,6 +4,7 @@ module Unison.FileParsers
     computeTypecheckingEnvironmentWithGivens,
     synthesizeFile,
     synthesizeFileWithGivens,
+    synthesizeFileInNamespace,
   )
 where
 
@@ -38,6 +39,7 @@ import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Result (CompilerBug (..), Note (..), ResultT, pattern Result)
 import Unison.Result qualified as Result
+import Unison.Syntax.Lexer (Pos (..))
 import Unison.Syntax.Name qualified as Name (toText, unsafeParseText, unsafeParseVar)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Term qualified as Term
@@ -47,6 +49,7 @@ import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.Extractor (RedundantTypeAnnotation)
 import Unison.Typechecker.GivenElaboration qualified as GivenElaboration
 import Unison.Typechecker.GivenFinish qualified as GivenFinish
+import Unison.Typechecker.GivenGoal qualified as GivenGoal
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.Variance qualified as Variance
@@ -104,6 +107,25 @@ computeTypecheckingEnvironmentWithGivens tdnr abilities load names uf = do
       missing = references `Set.difference` Map.keysSet types
       pool = [Given.givenFromType (Given.Global ref) Given.Ambient typ | ref <- Set.toList references, Just typ <- [Map.lookup ref types]]
   pure (if Set.null missing then Right (env, pool) else Left missing)
+
+-- | Load the complete namespace pool, elaborate, and verify through one entry
+-- point. Missing marked types are a located error, never a partial search pool.
+synthesizeFileInNamespace ::
+  (Var v, Monad m) =>
+  ShouldUseTndr m ->
+  [Type v] ->
+  (DefnsF Set TermReference TypeReference -> m (TL.TypeLookup v Ann)) ->
+  Map TermReference (Set Name) ->
+  UnisonFile v ->
+  m (Result.Result (Seq (Note v Ann)) (UF.TypecheckedUnisonFile v Ann))
+synthesizeFileInNamespace tdnr abilities load names file = do
+  prepared <- computeTypecheckingEnvironmentWithGivens tdnr abilities load names file
+  pure $ case prepared of
+    Right (env, pool) -> synthesizeFileWithGivens env pool file
+    Left missing ->
+      let location = Ann.Ann (Pos 1 1) (Pos 1 1)
+          problem = Context.ImplicitGoalFailure location (GivenGoal.MissingGivenTypes missing)
+       in Result.makeResult (Seq.singleton (TypeError (Context.ErrorNote problem mempty))) Nothing
 
 -- | Compute a typechecking environment, given:
 --
