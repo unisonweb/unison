@@ -7,7 +7,7 @@ module Unison.Codebase.Editor.HandleInput.Update2
   )
 where
 
-import Control.Lens (mapped, (.=), (?=), _3)
+import Control.Lens (mapped, (.=), (?=))
 import Control.Monad.Reader.Class (ask)
 import Data.Bifoldable (bifoldMap)
 import Data.Map qualified as Map
@@ -208,7 +208,8 @@ handleUpdate2 = do
             pure (dependents1, dependentsRefs, hydratedDependents1)
 
         -- How the file and its dependents are printed for typechecking, by the frontier and the slow path alike
-        let ppe = makePPE 10 namesIncludingLibdeps (UF.typecheckedToNames tuf) dependents
+        let (filePPE, dependentsPPE) =
+              makePPEs 10 namesIncludingLibdeps unconflictedView.names (UF.typecheckedToNames tuf) dependents
 
         -- The GUID of each unique type the file defines. A new one would get another GUID each time the file is printed
         -- and parsed, and the file's terms refer to the type they were loaded with.
@@ -230,10 +231,10 @@ handleUpdate2 = do
                       }
               let prettyUnisonFile =
                     makePrettyUnisonFile
-                      (Pretty.prettyUnisonFile ppe (UF.discardTypes tuf))
+                      (Pretty.prettyUnisonFile filePPE (UF.discardTypes tuf))
                       ( renderDefnsForUnisonFile
                           declNameLookup
-                          ppe
+                          dependentsPPE
                           Set.empty
                           (Defns (snd <$> Map.restrictKeys hydratedDependents.terms names) hydratedDependents.types)
                       )
@@ -342,10 +343,10 @@ handleUpdate2 = do
 
               let prettyUnisonFile =
                     makePrettyUnisonFile
-                      (Pretty.prettyUnisonFile ppe (UF.discardTypes tuf))
+                      (Pretty.prettyUnisonFile filePPE (UF.discardTypes tuf))
                       ( renderDefnsForUnisonFile
                           declNameLookup
-                          ppe
+                          dependentsPPE
                           Set.empty
                           (over (#terms . mapped) snd hydratedDependents)
                       )
@@ -831,9 +832,13 @@ parseAndTypecheckRetyped retyped prettyUnisonFile parsingEnv
 -- an updated type is typechecked again instead). A type link takes the type's new reference, as the parser resolves it
 -- to the type printed into the file.
 --
+-- A new reference can also be the old reference of something else (when two structural types trade definitions, say), so
+-- each reference is replaced once. A dependent in @typechecked@ got its new references when it was parsed, and only
+-- refers to the other dependents by their old ones. The file's own terms refer to nothing that is substituted. Its types
+-- are taken from @file@ too: printing one that is equal to another type can name its constructors after the other's.
+--
 -- Returns 'Nothing' when a substitution would still be captured by a local variable. That is a safety check:
--- 'planPropagation' has the dependents where it could happen printed, and the file's own terms refer to nothing that is
--- substituted.
+-- 'planPropagation' has the dependents where it could happen printed.
 substituteDependents ::
   TypecheckedUnisonFile Symbol Ann ->
   TypecheckedUnisonFile Symbol Ann ->
@@ -843,13 +848,14 @@ substituteDependents ::
   Map Name (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) ->
   Maybe (TypecheckedUnisonFile Symbol Ann)
 substituteDependents file declFile updated typeUpdates typechecked dependents = do
-  let replacements = substitutions updated dependents
-
-  let replaceTerms :: Term Symbol Ann -> Term Symbol Ann
-      replaceTerms =
-        ABT.visitPure \case
-          term@(Term.Ref' (Reference.DerivedId ref)) -> Term.var (ABT.annotation term) <$> Map.lookup ref replacements
-          _ -> Nothing
+  let replaceTerms :: Map TermReferenceId Symbol -> Term Symbol Ann -> Maybe (Term Symbol Ann)
+      replaceTerms replacements term = do
+        guard (Set.null (capturedIn replacements term))
+        pure $
+          term & ABT.visitPure \case
+            subterm@(Term.Ref' (Reference.DerivedId ref)) ->
+              Term.var (ABT.annotation subterm) <$> Map.lookup ref replacements
+            _ -> Nothing
 
   -- Annotations and type links inside a term name types, which take their new references, as the parser resolves them
   -- to the types printed into the file
@@ -860,25 +866,23 @@ substituteDependents file declFile updated typeUpdates typechecked dependents = 
           Term.TypeLink ref -> Term.TypeLink (Map.findWithDefault ref ref typeUpdates)
           other -> other
 
-  let dependentBindings :: [[(Symbol, Ann, Term Symbol Ann, Type Symbol Ann)]]
-      dependentBindings =
-        [ [(Name.toVar name, ABT.annotation term, term, retypeWith typeUpdates typ)]
-        | (name, (_, stored)) <- Map.toList dependents,
-          let (term, typ) = Map.findWithDefault stored name typechecked
-        ]
+  let stored = substitutions updated dependents
+  let toDependents = substitutions Map.empty dependents
 
-  let everyTerm =
-        [term | (_, _, term, _) <- concat dependentBindings ++ concat (UF.topLevelComponents' file)]
-          ++ [term | (_, terms) <- UF.watchComponents file, (_, _, term, _) <- terms]
-  guard (all (Set.null . capturedIn replacements) everyTerm)
+  dependentBindings <-
+    for (Map.toList dependents) \(name, (_, (storedTerm, storedType))) -> do
+      (term, typ) <-
+        case Map.lookup name typechecked of
+          Just (term, typ) -> (,typ) <$> replaceTerms toDependents term
+          Nothing -> (,retypeWith typeUpdates storedType) <$> replaceTerms stored (replaceTypes storedTerm)
+      pure [(Name.toVar name, ABT.annotation term, term, typ)]
 
-  let replaceIn = map (over _3 (replaceTerms . replaceTypes))
   pure $
     UF.typecheckedUnisonFile
-      (UF.dataDeclarationsId' declFile)
-      (UF.effectDeclarationsId' declFile)
-      (map replaceIn (UF.topLevelComponents' file ++ dependentBindings))
-      (map (second replaceIn) (UF.watchComponents file))
+      (UF.dataDeclarationsId' file <> UF.dataDeclarationsId' declFile)
+      (UF.effectDeclarationsId' file <> UF.effectDeclarationsId' declFile)
+      (UF.topLevelComponents' file ++ dependentBindings)
+      (UF.watchComponents file)
 
 makePrettyUnisonFile :: Pretty ColorText -> DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText) -> Pretty ColorText
 makePrettyUnisonFile originalFile dependents =
@@ -992,16 +996,44 @@ typecheckedUnisonFileToBranchUpdates abort getConstructors tuf = do
 --     However, the following file will not fail to parse, if `one.foo` and `two.foo` are aliases in the codebase:
 --
 --       hey = foo + foo
-makePPE ::
+--
+--   * An old reference isn't always something the file leaves behind. In
+--
+--       n = 2 -- was 1
+--       m = 3 -- was 2
+--
+--     the old `m` is the new `n`. A dependent of `m` has to be printed with the name `m`, which is what it refers to,
+--     while the file itself has to be printed with its own names. So there are two PPEs: one for the file, and one for
+--     its dependents, which prefers the names that replaced definitions have in the namespace.
+makePPEs ::
   Int ->
   Names ->
   Names ->
+  Names ->
   DefnsF (Map Name) TermReferenceId TypeReferenceId ->
-  PrettyPrintEnvDecl
-makePPE hashLen namespaceNames initialFileNames dependents =
-  PPED.leftBiased
-    [ let names = initialFileNames <> Names.fromUnconflictedReferenceIds dependents
-       in PPED.makePPED (PPE.namer names) (PPE.suffixifyByName (Names.shadowing names namespaceNames)),
+  (PrettyPrintEnvDecl, PrettyPrintEnvDecl)
+makePPEs hashLen namespaceNames localNames initialFileNames dependents =
+  ( makePPE initialFileNames,
+    makePPE (Names.preferring (replacedNames localNames initialFileNames dependents) initialFileNames)
+  )
+  where
+    makePPE :: Names -> PrettyPrintEnvDecl
+    makePPE names =
+      PPED.leftBiased
+        [ PPED.makePPED (PPE.namer (names <> dependentsNames)) suffixifyFileName,
+          namespacePPE
+        ]
+
+    dependentsNames :: Names
+    dependentsNames =
+      Names.fromUnconflictedReferenceIds dependents
+
+    suffixifyFileName :: PPE.Suffixifier
+    suffixifyFileName =
+      PPE.suffixifyByName (Names.shadowing (initialFileNames <> dependentsNames) namespaceNames)
+
+    namespacePPE :: PrettyPrintEnvDecl
+    namespacePPE =
       PPED.makePPED
         (PPE.hqNamer hashLen namespaceNames)
         -- We don't want to over-suffixify for a reference in the namespace. For example, say we have "foo.bar" in the
@@ -1011,4 +1043,44 @@ makePPE hashLen namespaceNames initialFileNames dependents =
         -- So, we use `shadowing`, which starts with the LHS names (the namespace), and adds to it names from the
         -- RHS (the initial file names, i.e. what was originally saved) that don't already exist in the LHS.
         (PPE.suffixifyByHash (Names.shadowing namespaceNames initialFileNames))
-    ]
+
+-- | @replacedNames localNames fileNames dependents@ gives the names in the namespace (outside of `lib`) of each
+-- definition that the file replaces, with the reference it had there.
+--
+-- This leaves out a definition that the file also has under a name it doesn't change, and one that is a dependent too
+-- (under another name), since those are printed with that name. It also leaves out builtins, which a namespace may have
+-- its own names for: updating one of those doesn't mean replacing every use of the builtin. And it leaves out a
+-- constructor whose name the file gives to a term, as when it becomes a smart constructor: a pattern can't use a term,
+-- so the constructor is printed with its new name.
+replacedNames :: Names -> Names -> DefnsF (Map Name) TermReferenceId TypeReferenceId -> Names
+replacedNames localNames fileNames dependents =
+  Names
+    { terms =
+        replaced
+          Referent.toReference
+          (\old new -> isJust (Referent.toTermReference old) || isNothing (Referent.toTermReference new))
+          (Referent.fromTermReferenceId <$> dependents.terms)
+          localNames.terms
+          fileNames.terms,
+      types = replaced id (\_ _ -> True) (Reference.fromId <$> dependents.types) localNames.types fileNames.types
+    }
+  where
+    replaced ::
+      (Ord ref) =>
+      (ref -> Reference.Reference) ->
+      (ref -> ref -> Bool) ->
+      Map Name ref ->
+      Relation Name ref ->
+      Relation Name ref ->
+      Relation Name ref
+    replaced toReference canReplace dependents local file =
+      Relation.fromList
+        [ (name, ref)
+        | ref <- Set.toList (Relation.ran (Relation.restrictDom (Relation.dom file) local) `Set.difference` kept),
+          isJust (Reference.toId (toReference ref)),
+          name <- Set.toList (Relation.lookupRan ref local),
+          all (canReplace ref) (Relation.lookupDom name file)
+        ]
+      where
+        kept =
+          Set.fromList ([ref | (name, ref) <- Relation.toList file, Relation.member name ref local] ++ Map.elems dependents)
