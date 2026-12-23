@@ -142,6 +142,7 @@ tests:
       - unison-runtime
       - unison-syntax
       - unison-util-recursion
+      - unison-util-relation
       - unliftio
     main: Main.hs
     source-dirs: tests
