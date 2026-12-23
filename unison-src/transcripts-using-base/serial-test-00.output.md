@@ -68,38 +68,21 @@ mkTestCase = do
   saveTestCase (Some 5) "case-00" "v5" f tup
 ```
 
-``` ucm :added-by-ucm
-  Loading changes detected in scratch.u.
+🛑
 
-  + structural type Tree a
+The transcript failed due to an error in the stanza above. The error is:
 
-  + evaluate   : (Tree Nat -> Nat)
-                 -> (Tree Text -> Text)
-                 -> (Tree Nat, Tree Nat, Tree Nat, Tree Text)
-                 -> Text
-  + foldMap    : r
-                 -> (r ->{g2} r ->{g1} r)
-                 -> (a ->{g} r)
-                 -> Tree a
-                 ->{g, g1, g2} r
-  + mkTestCase : '{IO, Exception} ()
-  + tree0      : Tree Nat
-  + tree1      : Tree Nat
-  + tree2      : Tree Nat
-  + tree3      : Tree Text
+``` 
 
-  Run `update` to apply these changes to your codebase.
-```
-
-``` ucm
-> add
-
-  Okay, I'm searching the branch for code that needs to be
-  updated...
-
-  Done.
-
-> run mkTestCase
-
-  ()
+  ❓
+  
+  I couldn't resolve any of these names:
+  
+      7 |     Node l x r -> m (walk l) (m (f x) (walk r))
+  
+  
+  Name   Type          Suggestions
+                       
+  Node   constructor   Tree.Node
+                       builtin.meta.Builder.Node
 ```

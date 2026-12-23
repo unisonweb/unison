@@ -37,19 +37,19 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #3ffj7ku0bf
+  ⊙ 1. #8fk41fli34
 
     + Adds / updates:
     
       def
 
-  ⊙ 2. #6urotodbiv
+  ⊙ 2. #2ood5jigko
 
     + Adds / updates:
     
       def
 
-  □ 3. #fj9pt99v3l (start of history)
+  □ 3. #tfua534fat (start of history)
 
 scratch/main> reset 2
 
@@ -65,13 +65,13 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #6urotodbiv
+  ⊙ 1. #2ood5jigko
 
     + Adds / updates:
     
       def
 
-  □ 2. #fj9pt99v3l (start of history)
+  □ 2. #tfua534fat (start of history)
 ```
 
 Can reset to a value from reflog by number.
@@ -87,10 +87,10 @@ scratch/main> reflog
        history.
 
        Branch         Hash          Description
-  1.   scratch/main   #6urotodbiv   reset 6urotodbivbg4g94onpbb6a1r9uaju4m55k161up8p8lbn0h8jud21...
-  2.   scratch/main   #3ffj7ku0bf   update
-  3.   scratch/main   #6urotodbiv   update
-  4.   scratch/main   #fj9pt99v3l   builtins.merge
+  1.   scratch/main   #2ood5jigko   reset 2ood5jigkofpka8t0pcll3tat3hh892c68fs4egvgtn62q3d5j0ces...
+  2.   scratch/main   #8fk41fli34   update
+  3.   scratch/main   #2ood5jigko   update
+  4.   scratch/main   #tfua534fat   builtins.merge
   5.   scratch/main   #sg60bvjo91   Project Created
 
 -- Reset the current branch to the first history element
@@ -109,19 +109,19 @@ scratch/main> history
   Note: The most recent namespace hash is immediately below this
         message.
 
-  ⊙ 1. #3ffj7ku0bf
+  ⊙ 1. #8fk41fli34
 
     + Adds / updates:
     
       def
 
-  ⊙ 2. #6urotodbiv
+  ⊙ 2. #2ood5jigko
 
     + Adds / updates:
     
       def
 
-  □ 3. #fj9pt99v3l (start of history)
+  □ 3. #tfua534fat (start of history)
 ```
 
 # reset branch
