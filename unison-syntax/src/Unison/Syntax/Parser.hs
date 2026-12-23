@@ -297,7 +297,7 @@ rootFile p = p <* P.eof
 
 run' :: (Monad m, Ord v) => P v m a -> String -> String -> ParsingEnv m -> m (Either (Err v) a)
 run' p s name env =
-  let lex = bool id (traceWith L.debugPreParse) debug . L.preParse $ L.lexer name s
+  let lex = bool id (traceWith L.debugPreParse) debug . L.preParse $ L.lexerWithClasses (allowImplicitSyntax env) name s
       pTraced = traceRemainingTokens "parser receives" *> p
    in runReaderT (runParserT pTraced name . Input $ toList lex) env <&> \case
         Left err -> Left (Nel.head (P.bundleErrors err))
