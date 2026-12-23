@@ -1,5 +1,5 @@
 -- | Validate explicit dictionary passing before accepting elaborated bindings.
-module Unison.Typechecker.GivenCore (lowerType, verifyBindings) where
+module Unison.Typechecker.GivenCore (lowerType, verifyBindings, verifyBindingsWith) where
 
 import Unison.Codebase.BuiltinAnnotation (BuiltinAnnotation)
 import Unison.DataDeclaration qualified as DD
@@ -29,11 +29,21 @@ verifyBindings ::
   TL.TypeLookup v loc ->
   [(v, loc, Term v loc, Type v loc)] ->
   Context.Result v loc ()
-verifyBindings ppe abilities lookup bindings =
+verifyBindings = verifyBindingsWith Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled
+
+verifyBindingsWith ::
+  (Var v, BuiltinAnnotation loc, Ord loc, Show loc, Monoid loc) =>
+  Context.PatternMatchCoverageCheckAndKindInferenceSwitch ->
+  PrettyPrintEnv ->
+  [Type v loc] ->
+  TL.TypeLookup v loc ->
+  [(v, loc, Term v loc, Type v loc)] ->
+  Context.Result v loc ()
+verifyBindingsWith coverage ppe abilities lookup bindings =
   ()
     <$ Context.synthesizeClosed
       ppe
-      Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled
+      coverage
       (Variance.fromTypeLookup loweredLookup)
       (TypeVar.liftType . lowerType <$> abilities)
       loweredLookup
