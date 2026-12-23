@@ -80,7 +80,8 @@ unsafeParseFileBuiltinsOnly =
         uniqueTypeGuid = \_ -> pure Nothing,
         names = Builtin.names,
         maybeNamespace = Nothing,
-        localNamespacePrefixedTypesAndConstructors = mempty
+        localNamespacePrefixedTypesAndConstructors = mempty,
+        allowImplicitSyntax = False
       }
 
 unsafeParseFile :: (Monad m) => String -> Parser.ParsingEnv m -> m (UnisonFile Symbol Ann)
