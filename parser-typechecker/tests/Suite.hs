@@ -21,6 +21,7 @@ import Unison.Test.Codebase.Path qualified as Path
 import Unison.Test.CodebaseInit qualified as CodebaseInit
 import Unison.Test.DataDeclaration qualified as DataDeclaration
 import Unison.Test.GivenBindingPrinting qualified as GivenBindingPrinting
+import Unison.Test.ImplicitFilePrinting qualified as ImplicitFilePrinting
 import Unison.Test.PrintError qualified as PrintError
 import Unison.Test.Referent qualified as Referent
 import Unison.Test.Syntax.FileParser qualified as FileParser
@@ -68,6 +69,7 @@ test =
       DataDeclaration.test,
       PrintError.test,
       GivenBindingPrinting.test,
+      ImplicitFilePrinting.test,
       Relation.test,
       Path.test,
       Causal.test,
