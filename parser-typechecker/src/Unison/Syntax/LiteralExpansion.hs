@@ -18,6 +18,8 @@
 -- provider-constructed sentinels also expand, to a fixpoint.
 module Unison.Syntax.LiteralExpansion
   ( Executor,
+    ExpansionResult (..),
+    desugarUnisonBody,
     expandLiteralsInFile,
     expandLiteralsInTerm,
   )
@@ -35,7 +37,7 @@ import Unison.Parsers qualified as Parsers
 import Unison.Prelude
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..), protoFreeVars, protoSplices)
 import Unison.Syntax.Parser qualified as Parser
-import Unison.Syntax.TermParser (literalFormVarName)
+import Unison.Syntax.TermParser (desugarUnisonTemplate, literalFormVarName)
 import Unison.Term (MatchCase (..), Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
@@ -44,10 +46,18 @@ import Unison.Util.Bytes qualified as Bytes
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
+-- | The result of expanding one literal form through the executor:
+-- either an ordinary proto-expansion (with the handler's declared
+-- result type), or a complete replacement term produced directly
+-- by the executor (the @$unison@ desugaring route, Q48).
+data ExpansionResult v
+  = ProtoExpansion (ProtoTerm v ()) (Type v ())
+  | UnisonTemplate (Term v Ann)
+
 -- | Invoke the notation handler named by the head text with the
 -- verbatim body text; returns the decoded proto-expansion and the
 -- handler's declared result type.
-type Executor v = Text -> Text -> IO (Either Text (ProtoTerm v (), Type v ()))
+type Executor v = Ann -> Text -> Text -> IO (Either Text (ExpansionResult v))
 
 expandLiteralsInFile ::
   (Var v) =>
@@ -112,11 +122,12 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
         expandForm (ABT.annotation tm) headName body
       Nothing -> pure (Right tm)
     expandForm ann headName body = do
-      execResult <- executor headName body
+      execResult <- executor ann headName body
       case execResult of
         Left err -> pure (Left (formDescription headName <> ": " <> err))
-        Right (proto, declaredTy) ->
+        Right (ProtoExpansion proto declaredTy) ->
           validateAndExpand ann headName body proto declaredTy
+        Right (UnisonTemplate template) -> pure (Right template)
     validateAndExpand :: Ann -> Text -> Text -> ProtoTerm v () -> Type v () -> IO (Either Text (Term v Ann))
     validateAndExpand ann headName body proto declaredTy = do
       case validateSegments headName body proto of
@@ -153,6 +164,156 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
                   go ((placeholderVar start end, Term.ann ann expanded (typeWithAnn expectedTy ann)) : acc) rest
 formDescription :: Text -> Text
 formDescription headName = "$" <> headName <> "{{...}}"
+
+
+-- | Desugar a @$unison{{...}}@ form body (prototype/tlm stage 2):
+-- split the body into template text and @{{...}}@ antiquations,
+-- parse both with the client parsing environment, and rewrite the
+-- template into a @meta.Term meta.TermF@ construction expression
+-- with the antiquated provider terms substituted in. The returned
+-- term is ordinary provider code computing the proto-expansion.
+desugarUnisonBody ::
+  forall v. (Var v) =>
+  Parser.ParsingEnv IO ->
+  Ann ->
+  Text ->
+  Text ->
+  IO (Either Text (Term v Ann))
+desugarUnisonBody penv ann headDesc body = case splitAntiquations body of
+  Left err -> pure (Left (headDesc <> ": " <> err))
+  Right (templateText, antiqSources) -> do
+    parsedAntiqs <- traverse parseAntiq antiqSources
+    case [err | (_, Left err) <- parsedAntiqs] of
+      (err : _) -> pure (Left err)
+      [] -> do
+        let antiqs = [(Text.pack ph, tm) | (ph, Right tm) <- parsedAntiqs]
+        templateResult <- Parsers.parseTerm (Text.unpack templateText) penv
+        case templateResult of
+          Left perr ->
+            pure . Left $ headDesc <> ": could not parse $unison template: " <> tshow perr
+          Right template ->
+            case desugarUnisonTemplate penv.names ann antiqs template of
+            Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
+            Right construction -> pure (Right construction)
+  where
+    parseAntiq (placeholder, sourceText) = do
+      parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
+      pure (placeholder, case parsed of
+        Left perr -> Left $ headDesc <> ": could not parse antiquation {{" <> sourceText <> "}}: " <> tshow perr
+        Right tm -> Right tm)
+
+-- | Split a @$unison@ template body at its @{{...}}@ antiquations,
+-- replacing each antiquation (delimiters included) with a unique
+-- placeholder identifier and returning the substituted template
+-- text plus @(placeholder, antiquation source)@ pairs. Lexical
+-- states for strings, character literals, and comments are tracked
+-- both at template level and inside antiquations, so braces in
+-- literals do not count as antiquation delimiters.
+splitAntiquations :: Text -> Either Text (Text, [(String, Text)])
+splitAntiquations body
+  | "literalantiq" `Text.isInfixOf` body =
+      Left "template already uses the reserved literalantiq prefix"
+  | otherwise = case go MTop (Text.unpack body) [] [] [] 0 of
+      Left err -> Left err
+      Right (outRev, antiqsRev, _, _, _) ->
+        Right (Text.pack (reverse outRev), [(ph, Text.pack (reverse src)) | (ph, src) <- reverse antiqsRev])
+
+data ScanMode
+  = MTop
+  | MAntiq Int
+  | MStr ScanMode
+  | MTriple ScanMode
+  | MChar ScanMode
+  | MLineComment ScanMode
+  | MBlockComment Int ScanMode
+
+inAntiq :: ScanMode -> Bool
+inAntiq (MAntiq _) = True
+inAntiq (MStr ret) = inAntiq ret
+inAntiq (MTriple ret) = inAntiq ret
+inAntiq (MChar ret) = inAntiq ret
+inAntiq (MLineComment ret) = inAntiq ret
+inAntiq (MBlockComment _ ret) = inAntiq ret
+inAntiq MTop = False
+
+-- go mode remaining outRev antiqBufRev antiqsRev counter
+-- antiqsRev entries are (placeholder, sourceRev)
+go ::
+  ScanMode ->
+  String ->
+  String ->
+  String ->
+  [(String, String)] ->
+  Int ->
+  Either Text (String, [(String, String)], String, String, Int)
+go mode input outRev bufRev antiqsRev counter = case (mode, input) of
+  (_, []) -> case mode of
+    MTop -> Right (outRev, antiqsRev, bufRev, "", counter)
+    _ -> Left "unterminated antiquation, string, character literal, or comment in $unison template"
+  (_, c : rest) ->
+    let emit ch = if inAntiq mode then (outRev, ch : bufRev) else (ch : outRev, bufRev)
+        emitStr str = if inAntiq mode then (outRev, reverse str ++ bufRev) else (reverse str ++ outRev, bufRev)
+        adv mode' out' buf' antiqs' counter' = go mode' rest out' buf' antiqs' counter'
+     in case mode of
+          MTop
+            | startsWith "{{" input ->
+                let placeholder = "literalantiq" <> show counter
+                 in go (MAntiq 1) (drop 2 input) (' ' : reverse placeholder ++ ' ' : outRev) [] ((placeholder, "") : antiqsRev) (counter + 1)
+            | startsWith "\"\"\"" input ->
+                let (out', buf') = emitStr "\"\"\""
+                 in go (MTriple MTop) (drop 3 input) out' buf' antiqsRev counter
+            | c == '"' -> let (out', buf') = emit c in adv (MStr MTop) out' buf' antiqsRev counter
+            | c == '\'' -> let (out', buf') = emit c in adv (MChar MTop) out' buf' antiqsRev counter
+            | startsWith "--" input -> let (out', buf') = emitStr "--" in go (MLineComment MTop) (drop 2 input) out' buf' antiqsRev counter
+            | startsWith "{-" input -> let (out', buf') = emitStr "{-" in go (MBlockComment 1 MTop) (drop 2 input) out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv MTop out' buf' antiqsRev counter
+          MAntiq depth
+            | startsWith "{{" input ->
+                let (out', buf') = emitStr "{{" in go (MAntiq (depth + 1)) (drop 2 input) out' buf' antiqsRev counter
+            | startsWith "}}" input ->
+                if depth <= 1
+                  then
+                    let ((placeholder, _), antiqs') = case antiqsRev of
+                          (latest : restAntiqs) -> (latest, restAntiqs)
+                          [] -> (("", ""), [])
+                     in go MTop (drop 2 input) outRev [] ((placeholder, bufRev) : antiqs') counter
+                  else let (out', buf') = emitStr "}}" in go (MAntiq (depth - 1)) (drop 2 input) out' buf' antiqsRev counter
+            | startsWith "\"\"\"" input ->
+                let (out', buf') = emitStr "\"\"\"" in go (MTriple (MAntiq depth)) (drop 3 input) out' buf' antiqsRev counter
+            | c == '"' -> let (out', buf') = emit c in adv (MStr (MAntiq depth)) out' buf' antiqsRev counter
+            | c == '\'' -> let (out', buf') = emit c in adv (MChar (MAntiq depth)) out' buf' antiqsRev counter
+            | startsWith "--" input -> let (out', buf') = emitStr "--" in go (MLineComment (MAntiq depth)) (drop 2 input) out' buf' antiqsRev counter
+            | startsWith "{-" input -> let (out', buf') = emitStr "{-" in go (MBlockComment 1 (MAntiq depth)) (drop 2 input) out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+          MStr ret
+            | c == '\\' -> case rest of
+                (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go (MStr ret) rest2 out' buf' antiqsRev counter
+                [] -> let (out', buf') = emit c in adv (MStr ret) out' buf' antiqsRev counter
+            | c == '"' -> let (out', buf') = emit c in adv ret out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+          MTriple ret
+            | startsWith "\"\"\"" input -> let (out', buf') = emitStr "\"\"\"" in go ret (drop 3 input) out' buf' antiqsRev counter
+            | c == '\\' -> case rest of
+                (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go (MTriple ret) rest2 out' buf' antiqsRev counter
+                [] -> let (out', buf') = emit c in adv (MTriple ret) out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+          MChar ret
+            | c == '\\' -> case rest of
+                (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go (MChar ret) rest2 out' buf' antiqsRev counter
+                [] -> let (out', buf') = emit c in adv (MChar ret) out' buf' antiqsRev counter
+            | c == '\'' -> let (out', buf') = emit c in adv ret out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+          MLineComment ret
+            | c == '\n' -> let (out', buf') = emit c in adv ret out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+          MBlockComment depth ret
+            | startsWith "{-" input -> let (out', buf') = emitStr "{-" in go (MBlockComment (depth + 1) ret) (drop 2 input) out' buf' antiqsRev counter
+            | startsWith "-}" input ->
+                let (out', buf') = emitStr "-}"
+                 in if depth <= 1 then go ret (drop 2 input) out' buf' antiqsRev counter else go (MBlockComment (depth - 1) ret) (drop 2 input) out' buf' antiqsRev counter
+            | otherwise -> let (out', buf') = emit c in adv mode out' buf' antiqsRev counter
+  where
+    startsWith prefix str = prefix `List.isPrefixOf` str
 
 placeholderVar :: (Var v) => Int -> Int -> v
 placeholderVar start end =

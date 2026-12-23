@@ -719,6 +719,23 @@ builtinsSrc =
       -- (For *dependencies* in the other direction, use the existing
       -- builtin @Code.dependencies@ on the cached Code.)
       termLink --> io (list termLink),
+    -- The $unison quasiquotation notation handler (prototype/tlm
+    -- stage 2). Literal forms headed by a reference to this builtin
+    -- (or to a simple alias of it) are intercepted by the literal
+    -- expansion pass and desugared by the compiler (Q48 in
+    -- tlm/decisions.md), so this definition is never executed as
+    -- an ordinary handler; it exists so the name resolves and the
+    -- notation has the handler type at proto-expansion type.
+    B "unison" $
+      forall2 "a" "g" $ \a g ->
+        Type.apps
+          (Type.effectType ())
+          [ ((),
+              Type.app () (Type.literalAbility ()) (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))
+            ),
+            ((), a)
+          ]
+          --> Type.effect1 () (Type.effects () [g, DD.exceptionType ()]) a,
     B "unsafe.coerceAbilities" $
       forall4 "a" "b" "e1" "e2" $ \a b e1 e2 ->
         (a --> Type.effect1 () e1 b) --> (a --> Type.effect1 () e2 b),

@@ -576,6 +576,14 @@ specialize =
 
 -- specialize.boundary f x: f x, a call the specializer keeps as a call;
 -- the optimizer inlines it away everywhere else
+-- | Placeholder runtime for the @$unison@ notation builtin
+-- (prototype/tlm stage 2): literal forms headed by it are
+-- intercepted and desugared by the compiler, so it is never
+-- applied; the identity lambda merely lets the builtin be cached
+-- when a stored alias references it.
+unisonNotation :: SuperNormal ref Symbol
+unisonNotation = unop0 0 $ \[x] -> TVar x
+
 specialize'boundary :: SuperNormal ref Symbol
 specialize'boundary = binop0 0 $ \[f, x] -> TApp (FVar f) [x]
 
@@ -947,6 +955,7 @@ builtinLookup =
         ("Meta.moveTerm", (Tracked, meta'move'term)),
         ("Meta.lookup", (Tracked, meta'lookup)),
         ("Meta.dependents", (Tracked, meta'dependents)),
+        ("unison", (Untracked, unisonNotation)),
         ("unsafe.coerceAbilities", (Untracked, poly'coerce)),
         ("Char.toNat", (Untracked, coerceType NatTag)),
         ("Char.fromNat", (Untracked, coerceType CharTag)),

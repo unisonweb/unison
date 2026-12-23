@@ -38,7 +38,7 @@ import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralExpansion (Executor, expandLiteralsInFile)
+import Unison.Syntax.LiteralExpansion (Executor, ExpansionResult (..), desugarUnisonBody, expandLiteralsInFile)
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..))
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Name qualified as SyntaxName
@@ -63,10 +63,59 @@ runLiteralExpansion env names penv uf =
   expandLiteralsInFile penv executor uf
   where
     executor :: Executor Symbol
-    executor headName body = do
-      case resolveHead names uf headName of
-        Left err -> pure (Left err)
-        Right handlerRef -> runHandler env handlerRef headName body
+    executor ann headName body = do
+      isUnison <- routesUnisonTemplate env names uf headName
+      if isUnison
+        then do
+          result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
+          pure (UnisonTemplate <$> result)
+        else case resolveHead names uf headName of
+          Left err -> pure (Left err)
+          Right handlerRef -> do
+            result <- runHandler env handlerRef headName body
+            pure ((\(proto, declaredTy) -> ProtoExpansion proto declaredTy) <$> result)
+
+
+-- | Whether a literal head routes to the @$unison@ desugaring
+-- (prototype/tlm stage 2, Q48): the head resolves to the builtin
+-- @@unison@ handler definition, or to a simple alias of it (a
+-- same-file definition whose body is the builtin, or a codebase
+-- definition whose term is a reference to it).
+routesUnisonTemplate :: Env -> Names -> UnisonFile Symbol Ann -> Text -> IO Bool
+routesUnisonTemplate env names uf headName
+  | fileAlias = pure True
+  | otherwise = case resolvedRef of
+      Nothing -> pure False
+      Just r
+        | r == Reference.Builtin "unison" -> pure True
+        | otherwise -> case r of
+            Reference.DerivedId rid -> do
+              mTerm <- Codebase.runTransaction env.codebase (Codebase.getTerm env.codebase rid)
+              pure case mTerm of
+                Just tm -> isUnisonRefTerm tm
+                Nothing -> False
+            _ -> pure False
+  where
+    fileAlias = case Map.lookup (Var.named headName) (UF.terms uf) of
+      Just (_, tm) -> isUnisonAliasTerm tm
+      Nothing -> False
+    resolvedRef = case SyntaxName.parseText headName of
+      Nothing -> Nothing
+      Just parsedName ->
+        case NamesWithHistory.lookupHQTerm NamesWithHistory.IncludeSuffixes (HQ.NameOnly parsedName) shadowedNames of
+          refs
+            | Set.size refs == 1 -> case Set.findMin refs of
+                Referent.Ref r -> Just r
+                Referent.Con _ _ -> Nothing
+            | otherwise -> Nothing
+    shadowedNames = Names.shadowing (UFNames.toNames uf) names
+    isUnisonRefTerm tm = case tm of
+      Term.Ref' r -> r == Reference.Builtin "unison"
+      _ -> False
+    isUnisonAliasTerm tm = case tm of
+      Term.Var' v -> Var.name v == "unison"
+      Term.Ref' r -> r == Reference.Builtin "unison"
+      _ -> False
 
 resolveHead :: Names -> UnisonFile Symbol Ann -> Text -> Either Text Referent
 resolveHead names uf headName
@@ -117,10 +166,13 @@ declaredResultType ty = go ty
         Type.Apps' (Type.Ref' r) [abilitiesTy, _result]
           | r == Type.effectRef ->
               case findLiteralResultType (Type.flattenEffects abilitiesTy) of
-                Just resultTy -> Right (ABT.amap (const ()) resultTy)
+                Just resultTy -> Right (generalize (ABT.amap (const ()) resultTy))
                 Nothing -> notHandler
         _ -> notHandler
       _ -> notHandler
+    generalize ty = case Set.toList (ABT.freeVars ty) of
+      [] -> ty
+      vs -> Type.foralls () vs ty
     findLiteralResultType [] = Nothing
     findLiteralResultType (ty : rest) = case ty of
       Type.App' (Type.Ref' r) resultTy

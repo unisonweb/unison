@@ -2,7 +2,8 @@
 {-# LANGUAGE PartialTypeSignatures #-}
 
 module Unison.Syntax.TermParser
-  ( binding,
+  ( desugarUnisonTemplate,
+    binding,
     blockTerm,
     doc2Block,
     literalFormVarName,
@@ -1120,6 +1121,139 @@ metaSeqOp a = \case
 metaLit :: forall v. (Var v) => Ann -> String -> Term v Ann -> Term v Ann
 metaLit a ctor payload =
   Term.app a (Term.var a (Var.nameds ("meta." <> ctor))) payload
+
+
+-- | Desugar a @$unison{{...}}@ template (prototype/tlm stage 2,
+-- Q48): the host term parsed from the template body is rewritten
+-- into a @meta.Term meta.TermF@ construction expression, mirroring
+-- 'desugarQuote' but targeting @meta.Term@ directly rather than
+-- the @meta.Builder@ route. Bound template variables become
+-- @meta.ABT.Var@ nodes; other free variables must resolve uniquely
+-- in the client names as codebase references (Q28: plain
+-- identifiers denote template binders or codebase references,
+-- never provider locals). Antiquation placeholders, supplied by
+-- the caller as placeholder-name\/provider-term pairs, are
+-- replaced by the antiquated provider expressions themselves.
+desugarUnisonTemplate ::
+  forall v. (Var v) =>
+  Names ->
+  Ann ->
+  [(Text, Term v Ann)] ->
+  Term v Ann ->
+  Either String (Term v Ann)
+desugarUnisonTemplate ns a antiqs source = go Set.empty source
+  where
+    var' n = Term.var a (Var.nameds n)
+    emptyFrees = Term.apps' (var' "Set.Set") [var' "Map.Tip"]
+    metaName n = Term.apps' (var' "meta.Name.Name") [Term.text a n]
+    mterm abt = Term.apps' (var' "meta.Term.Term") [emptyFrees, abt]
+    mvar n = mterm (Term.apps' (var' "meta.ABT.Var") [metaName n])
+    mabs n inner = mterm (Term.apps' (var' "meta.ABT.Abs") [metaName n, inner])
+    mcycle inner = mterm (Term.apps' (var' "meta.ABT.Cycle") [inner])
+    node ctor args =
+      mterm (Term.apps' (var' "meta.ABT.Tm") [Term.apps' (var' ("meta.TermF." <> ctor)) args])
+    bind v inner = mabs (Var.name v) inner
+
+    go :: Set v -> Term v Ann -> Either String (Term v Ann)
+    go bound t = case t of
+      Term.Var' v
+        | Just antiq <- lookup (Var.name v) antiqs -> pure antiq
+        | Set.member v bound -> pure (mvar (Var.name v))
+        | otherwise -> case resolveFreeVar v of
+            Just (Referent.Ref r) -> pure $ node "Ref" [metaReference a r]
+            Just (Referent.Con (ConstructorReference r cid) CT.Data) ->
+              pure $ node "Constructor" [metaCtorRef a r (fromIntegral cid)]
+            Just (Referent.Con (ConstructorReference r cid) CT.Effect) ->
+              pure $ node "Request" [metaCtorRef a r (fromIntegral cid)]
+            Nothing -> Left ("Unknown or ambiguous name in $unison template: " <> Var.nameStr v)
+      Term.Ref' r ->
+        pure $ node "Ref" [metaReference a r]
+      Term.Constructor' (ConstructorReference r cid) ->
+        pure $ node "Constructor" [metaCtorRef a r (fromIntegral cid)]
+      Term.Request' (ConstructorReference r cid) ->
+        pure $ node "Request" [metaCtorRef a r (fromIntegral cid)]
+      Term.App' f x ->
+        node "App" <$> sequence [go bound f, go bound x]
+      Term.LamNamed' v body -> do
+        inner <- go (Set.insert v bound) body
+        pure $ node "Lam" [bind v inner]
+      Term.Nat' n ->
+        pure $ node "Lit" [metaLit a "Literal.LitNat" (Term.nat a n)]
+      Term.Int' i ->
+        pure $ node "Lit" [metaLit a "Literal.LitInt" (Term.int a i)]
+      Term.Float' f ->
+        pure $ node "Lit" [metaLit a "Literal.LitFloat" (Term.float a f)]
+      Term.Boolean' b ->
+        pure $ node "Lit" [metaLit a "Literal.LitBoolean" (Term.boolean a b)]
+      Term.Text' txt ->
+        pure $ node "Lit" [metaLit a "Literal.LitText" (Term.text a txt)]
+      Term.Char' c ->
+        pure $ node "Lit" [metaLit a "Literal.LitChar" (Term.char a c)]
+      Term.Let1Named' v binding body -> do
+        bindingDes <- go bound binding
+        inner <- go (Set.insert v bound) body
+        pure $ node "Let" [bindingDes, bind v inner]
+      Term.LetRecNamed' bs body -> do
+        let vs = fst <$> bs
+            allBound = bound <> Set.fromList vs
+        bindings <- traverse (go allBound . snd) bs
+        inner <- go allBound body
+        let recBody = node "LetRec" [Term.list a bindings, inner]
+        pure (foldr (const mcycle) recBody vs)
+      Term.If' c thn els ->
+        node "If" <$> sequence [go bound c, go bound thn, go bound els]
+      Term.And' x y ->
+        node "If" <$> sequence [go bound x, go bound y, pure (Term.boolean a False)]
+      Term.Or' x y ->
+        node "If" <$> sequence [go bound x, go bound y, pure (Term.boolean a True)]
+      Term.Handle' h body ->
+        node "Handle" <$> sequence [go bound h, go bound body]
+      Term.List' xs -> do
+        elems <- traverse (go bound) (Foldable.toList xs)
+        pure $ node "List" [Term.list a elems]
+      Term.Record' fields -> do
+        values <- traverse (go bound) fields
+        pure $ node "Record" [metaFields a (Map.toAscList values)]
+      Term.RecordSet' field r value -> do
+        target <- go bound r
+        replacement <- go bound value
+        pure $ node "RecordSet" [Term.text a field, target, replacement]
+      Term.RecordSetBlock' path fields r -> do
+        let update value = case ABT.out value of
+              ABT.Abs v body -> bind v <$> go (Set.insert v bound) body
+              _ -> Left "Missing record update binder."
+        updates <- traverse (traverse update) fields
+        target <- go bound r
+        pure $ node "RecordSetBlock" [Term.list a (Term.text a <$> path), metaFields a updates, target]
+      Term.Match' scrut cases -> do
+        scrutDes <- go bound scrut
+        caseTerms <- traverse (lowerCase bound) cases
+        pure $ node "Match" [scrutDes, Term.list a caseTerms]
+      Term.Ann' inner _ty -> go bound inner
+      _ -> Left "Unsupported expression inside $unison template."
+
+    lowerCase bnd (Term.MatchCase pat guardOpt body) = do
+      let lowerBranch branch = do
+            let (binders, inner) = ABT.unabsA branch
+                vs = snd <$> binders
+                extended = bnd <> Set.fromList vs
+            desugared <- go extended inner
+            pure $ foldr bind desugared vs
+      bodyAbs <- lowerBranch body
+      guardTm <- case guardOpt of
+        Nothing -> pure (var' "Optional.None")
+        Just g -> Term.app a (var' "Optional.Some") <$> lowerBranch g
+      pure $
+        Term.apps'
+          (var' "meta.MatchCase.MatchCase")
+          [metaPattern a pat, guardTm, bodyAbs]
+
+    resolveFreeVar :: v -> Maybe Referent
+    resolveFreeVar v = case Name.parseText (Var.name v) of
+      Nothing -> Nothing
+      Just name ->
+        let hits = Names.lookupHQTerm Names.IncludeSuffixes (HQ.NameOnly name) ns
+         in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
 
 -- | The name of the parser sentinel variable heading a generalized
 -- literal form term (prototype/tlm): the application
