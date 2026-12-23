@@ -103,14 +103,20 @@ template or codebase references (Q28). The generated-lambda argument
 is therefore passed to `power` as an explicit `meta.ABT.Var` term:
 
 ``` unison
+varTerm : Text -> meta.Term meta.TermF
+varTerm nm =
+  meta.Term.Term (Set.Set Map.Tip)
+    (meta.ABT.Var (meta.Name.Name nm))
+
 power7 : meta.Term meta.TermF
-power7 = $unison{{ y -> {{power 7 (meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Var (meta.Name.Name "y")))}} }}
+power7 = $unison{{ y -> {{power 7 (varTerm "y")}} }}
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + power7 : meta.Term TermF
+  + power7  : meta.Term TermF
+  + varTerm : Text -> meta.Term TermF
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -133,10 +139,7 @@ scratch/main> view power7
       (Tm
         (Lam
           (Term
-            (Set Tip)
-            (Abs
-              (Name "y")
-              (power 7 (Term (Set Tip) (ABT.Var (Name "y"))))))))
+            (Set Tip) (Abs (Name "y") (power 7 (varTerm "y"))))))
 ```
 
 Antiquote the argument into the application before compiling it.

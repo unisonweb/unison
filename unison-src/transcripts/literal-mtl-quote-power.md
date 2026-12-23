@@ -52,8 +52,13 @@ template or codebase references (Q28). The generated-lambda argument
 is therefore passed to `power` as an explicit `meta.ABT.Var` term:
 
 ```unison
+varTerm : Text -> meta.Term meta.TermF
+varTerm nm =
+  meta.Term.Term (Set.Set Map.Tip)
+    (meta.ABT.Var (meta.Name.Name nm))
+
 power7 : meta.Term meta.TermF
-power7 = $unison{{ y -> {{power 7 (meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Var (meta.Name.Name "y")))}} }}
+power7 = $unison{{ y -> {{power 7 (varTerm "y")}} }}
 ```
 
 ```ucm

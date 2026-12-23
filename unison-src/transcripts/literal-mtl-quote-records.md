@@ -12,10 +12,15 @@ cannot refer to the outer template's pattern binder, so the body
 antiquotes an explicit `meta.ABT.Var` term).
 
 ```unison
+varTerm : Text -> meta.Term meta.TermF
+varTerm nm =
+  meta.Term.Term (Set.Set Map.Tip)
+    (meta.ABT.Var (meta.Name.Name nm))
+
 point x = $unison{{ { p: { x: {{x}}, y: 9 }, color: "red" } }}
 swap = $unison{{ r -> r@p@{ y: @x, x: @y } }}
 readSwapped = $unison{{ r -> match r with
-  { p: { y: b, x: a }, color: "red" } | Nat.gt a b -> {{meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Var (meta.Name.Name "b"))}}
+  { p: { y: b, x: a }, color: "red" } | Nat.gt a b -> {{varTerm "b"}}
   _ -> 0 }}
 
 result = $unison{{ {{readSwapped}} ({{swap}} {{point $unison{{ 4 }}}}) }}
@@ -140,9 +145,6 @@ duplicates _ =
 unsorted : '{IO} Boolean
 unsorted _ =
   pat = meta.Pattern.PRecord [("z", meta.Pattern.PVar), ("a", meta.Pattern.PVar)]
-  varTerm nm =
-    meta.Term.Term (Set.Set Map.Tip)
-      (meta.ABT.Var (meta.Name.Name nm))
   body =
     meta.Term.Term (Set.Set Map.Tip)
       (meta.ABT.Abs (meta.Name.Name "z")
