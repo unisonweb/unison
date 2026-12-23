@@ -264,6 +264,7 @@ data Output
   | MarkedGiven (HQ'.HashQualified Name)
   | UnmarkedGiven (HQ'.HashQualified Name)
   | NotMarkedGiven (HQ'.HashQualified Name)
+  | ListGivens Int [(Name, Referent)]
   | AlreadyMarkedGiven (HQ'.HashQualified Name)
   | GivenConstructorUnsupported (HQ'.HashQualified Name)
   | TermNotFound (HQ'.HashQualified (Path.Split Path'))
@@ -715,6 +716,7 @@ isFailure o = case o of
   MarkedGiven {} -> False
   UnmarkedGiven {} -> False
   NotMarkedGiven {} -> False
+  ListGivens {} -> False
   AlreadyMarkedGiven {} -> False
   GivenConstructorUnsupported {} -> True
   TermNotFound {} -> True
