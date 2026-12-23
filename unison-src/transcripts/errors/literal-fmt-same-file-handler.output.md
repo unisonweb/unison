@@ -7,9 +7,9 @@ scratch/main> builtins.mergeio
 ``` unison
 miniFrees : Set meta.Name
 miniFrees =
-  match meta.Builder.toTerm [| 1 |] with
-    Right (meta.Term.Term frees _abt) -> frees
-    Left _ -> fmtEmptyFrees
+  match $unison{{ 1 }} with
+    meta.Term.Term frees _abt -> frees
+    _ -> Set.Set Map.Tip
 
 mini : Request {abilities.Literal Text} a -> {Exception} a
 mini = cases
