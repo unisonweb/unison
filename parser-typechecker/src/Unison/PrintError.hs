@@ -817,7 +817,7 @@ renderTypeError e env src = case e of
   UnguardedLetRecCycle vs locs _ ->
     mconcat
       [ "These definitions depend on each other cyclically but aren't guarded ",
-        "by a lambda: " <> intercalateMap ", " renderVar vs,
+        "by a lambda: " <> intercalateMap ", " (renderVar . Var.reset) vs,
         "\n",
         showSourceMaybes src [(,ErrorSite) <$> rangeForAnnotated loc | loc <- locs]
       ]

@@ -170,7 +170,7 @@ ex n =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  These definitions depend on each other cyclically but aren't guarded by a lambda: pong8
+  These definitions depend on each other cyclically but aren't guarded by a lambda: pong
       2 |   pong = ping + 1
       3 |   ping = 42
 ```
@@ -186,7 +186,7 @@ ex n =
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  These definitions depend on each other cyclically but aren't guarded by a lambda: loop8
+  These definitions depend on each other cyclically but aren't guarded by a lambda: loop
       2 |   loop = loop
 ```
 
