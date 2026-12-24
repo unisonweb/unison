@@ -62,38 +62,14 @@ scratch/main> view power
   power n x =
     use Nat /
     use TermF App Ref
+    use literal mark
     use meta.Term Term
-    if n == 0 then Term (Set Tip) (Tm (TermF.Lit (LitNat 1)))
+    if n == 0 then $unison{{1}}
     else
       if Nat.mod n 2 == 0 then
         half = power (n / 2) x
-        Term
-          (Set Tip)
-          (Tm
-            (App
-              (Term
-                (Set Tip)
-                (Tm
-                  (App
-                    (Term
-                      (Set Tip)
-                      (Tm (Ref (ReferenceBuiltin "Nat.*"))))
-                    half)))
-              half))
-      else
-        Term
-          (Set Tip)
-          (Tm
-            (App
-              (Term
-                (Set Tip)
-                (Tm
-                  (App
-                    (Term
-                      (Set Tip)
-                      (Tm (Ref (ReferenceBuiltin "Nat.*"))))
-                    x)))
-              (power (Nat.drop n 1) x)))
+        $unison{{{{half}} Nat.* {{half}}}}
+      else $unison{{{{x}} Nat.* {{power (Nat.drop n 1) x}}}}
 ```
 
 Unlike `meta.Builder` HOAS, a `$unison` template binder cannot be
@@ -134,12 +110,7 @@ scratch/main> view power7
   power7 : meta.Term TermF
   power7 =
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip) (Abs (Name "y") (power 7 (varTerm "y"))))))
+    $unison{{y -> {{power 7 (varTerm "y")}}}}
 ```
 
 Antiquote the argument into the application before compiling it.

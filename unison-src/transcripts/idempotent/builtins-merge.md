@@ -112,15 +112,16 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   103. bug                    (a -> b)
   104. crypto.                (22 terms, 2 types)
   105. io2.                   (162 terms, 33 types)
-  106. metadata.              (2 terms)
-  107. runtime.               (1 term)
-  108. specialize             ((a ->{g} b) -> a ->{g} b)
-  109. specialize.            (1 term)
-  110. todo                   (a -> b)
-  111. unison                 (Request
-                                (#f9gst6268a
+  106. literal.               (2 terms)
+  107. metadata.              (2 terms)
+  108. runtime.               (1 term)
+  109. specialize             ((a ->{g} b) -> a ->{g} b)
+  110. specialize.            (1 term)
+  111. todo                   (a -> b)
+  112. unison                 (Request
+                                (#ktfdbjsnj4
                                   (#mk73ln9u11 #v2fj29kcdj))
                                 a
                               ->{Exception} a)
-  112. unsafe.                (1 term)
+  113. unsafe.                (1 term)
 ```

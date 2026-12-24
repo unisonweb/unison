@@ -20,22 +20,28 @@ plusOne t = $unison{{ (Nat.+) {{t}} 1 }}
 
 adder : Request {abilities.Literal Nat} a -> {Exception} a
 adder = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k (plusOne two)) with adder
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with adder
   { a } -> a
 
 inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
 inc = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k $unison{{ x -> (Nat.+) x 1 }}) with inc
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with inc
   { a } -> a
 
 codebaseAlias = unison
 
 adder2 : Request {abilities.Literal Nat} a -> {Exception} a
 adder2 = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k $codebaseAlias{{ (Nat.+) 40 2 }}) with adder2
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with adder2
   { a } -> a
 ```
 
@@ -138,4 +144,43 @@ aliasTest = $myq{{ 7 }}
     6 | > match aliasTest with
           ⧩
           "lit"
+```
+
+`$unison` definitions print back as templates (stage 2b printer
+recovery), with antiquotations restored at splice markers:
+
+``` unison
+idQ : meta.Term meta.TermF
+idQ = $unison{{ x -> x }}
+
+withArg : meta.Term meta.TermF
+withArg = $unison{{ {{plusOne two}} }}
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + idQ     : meta.Term TermF
+  + withArg : meta.Term TermF
+
+  Run `update` to apply these changes to your codebase.
+```
+
+``` ucm
+scratch/main> add
+
+  Okay, I'm searching the branch for code that needs to be
+  updated...
+
+  Done.
+
+scratch/main> view idQ withArg
+
+  idQ : meta.Term TermF
+  idQ =
+    use meta.Term Term
+    $unison{{x -> x}}
+
+  withArg : meta.Term TermF
+  withArg = $unison{{{{plusOne two}}}}
 ```

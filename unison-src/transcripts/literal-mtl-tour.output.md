@@ -38,9 +38,7 @@ scratch/main> add
 scratch/main> view greeting
 
   greeting : meta.Term TermF
-  greeting =
-    meta.Term.Term
-      (Set Tip) (Tm (TermF.Lit (LitText "hello, world")))
+  greeting = $unison{{"hello, world"}}
 ```
 
 ## 2\. Antiquotations — `{{ e }}`
@@ -87,24 +85,9 @@ scratch/main> view useDefault
   useDefault : meta.Term TermF
   useDefault =
     use TermF Lit
+    use literal mark
     use meta.Term Term
-    withDefault
-      (Term (Set Tip) (Tm (Lit (LitNat 0))))
-      (Term
-        (Set Tip)
-        (Tm
-          (TermF.App
-            (Term
-              (Set Tip)
-              (Tm
-                (Constructor
-                  (ConstructorReference
-                    (ReferenceDerived
-                      (Hash
-                        0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                      0)
-                    0))))
-            (Term (Set Tip) (Tm (Lit (LitNat 42)))))))
+    withDefault $unison{{0}} $unison{{Some 42}}
 ```
 
 ## 3\. Storing into the codebase — `Meta.store`
@@ -258,114 +241,120 @@ scratch/main> view countdownAst
     use ABT Var
     use TermF App Lit Ref
     use meta.Term Term
-    Term
-      (Set Tip)
-      (ABT.Cycle
-        (Term
-          (Set Tip)
-          (Abs
-            (Name "countdown")
-            (Term
-              (Set Tip)
-              (Tm
-                (LetRec
-                  [ Term
+    literal.mark
+      (Term
+        (Set Tip)
+        (ABT.Cycle
+          (Term
+            (Set Tip)
+            (Abs
+              (Name "countdown")
+              (Term
+                (Set Tip)
+                (Tm
+                  (LetRec
+                    [ Term
+                        (Set Tip)
+                        (Tm
+                          (Lam
+                            (Term
+                              (Set Tip)
+                              (Abs
+                                (Name "n")
+                                (Term
+                                  (Set Tip)
+                                  (Tm
+                                    (If
+                                      (Term
+                                        (Set Tip)
+                                        (Tm
+                                          (App
+                                            (Term
+                                              (Set Tip)
+                                              (Tm
+                                                (App
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Tm
+                                                      (Ref
+                                                        (ReferenceBuiltin
+                                                          "Universal.=="))))
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Var
+                                                      (Name "n"))))))
+                                            (Term
+                                              (Set Tip)
+                                              (Tm
+                                                (Lit (LitNat 0)))))))
+                                      (Term
+                                        (Set Tip)
+                                        (Tm (Lit (LitNat 0))))
+                                      (Term
+                                        (Set Tip)
+                                        (Tm
+                                          (App
+                                            (Term
+                                              (Set Tip)
+                                              (Tm
+                                                (App
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Tm
+                                                      (Ref
+                                                        (ReferenceBuiltin
+                                                          "Nat.+"))))
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Var
+                                                      (Name "n"))))))
+                                            (Term
+                                              (Set Tip)
+                                              (Tm
+                                                (App
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Var
+                                                      (Name
+                                                        "countdown")))
+                                                  (Term
+                                                    (Set Tip)
+                                                    (Tm
+                                                      (App
+                                                        (Term
+                                                          (Set
+                                                            Tip)
+                                                          (Tm
+                                                            (App
+                                                              (Term
+                                                                (Set
+                                                                  Tip)
+                                                                (Tm
+                                                                  (Ref
+                                                                    (ReferenceBuiltin
+                                                                      "Nat.drop"))))
+                                                              (Term
+                                                                (Set
+                                                                  Tip)
+                                                                (Var
+                                                                  (Name
+                                                                    "n"))))))
+                                                        (Term
+                                                          (Set
+                                                            Tip)
+                                                          (Tm
+                                                            (Lit
+                                                              (LitNat
+                                                                1))))))))))))))))))))
+                    ]
+                    (Term
                       (Set Tip)
                       (Tm
-                        (Lam
+                        (App
                           (Term
-                            (Set Tip)
-                            (Abs
-                              (Name "n")
-                              (Term
-                                (Set Tip)
-                                (Tm
-                                  (If
-                                    (Term
-                                      (Set Tip)
-                                      (Tm
-                                        (App
-                                          (Term
-                                            (Set Tip)
-                                            (Tm
-                                              (App
-                                                (Term
-                                                  (Set Tip)
-                                                  (Tm
-                                                    (Ref
-                                                      (ReferenceBuiltin
-                                                        "Universal.=="))))
-                                                (Term
-                                                  (Set Tip)
-                                                  (Var
-                                                    (Name "n"))))))
-                                          (Term
-                                            (Set Tip)
-                                            (Tm (Lit (LitNat 0)))))))
-                                    (Term
-                                      (Set Tip)
-                                      (Tm (Lit (LitNat 0))))
-                                    (Term
-                                      (Set Tip)
-                                      (Tm
-                                        (App
-                                          (Term
-                                            (Set Tip)
-                                            (Tm
-                                              (App
-                                                (Term
-                                                  (Set Tip)
-                                                  (Tm
-                                                    (Ref
-                                                      (ReferenceBuiltin
-                                                        "Nat.+"))))
-                                                (Term
-                                                  (Set Tip)
-                                                  (Var
-                                                    (Name "n"))))))
-                                          (Term
-                                            (Set Tip)
-                                            (Tm
-                                              (App
-                                                (Term
-                                                  (Set Tip)
-                                                  (Var
-                                                    (Name
-                                                      "countdown")))
-                                                (Term
-                                                  (Set Tip)
-                                                  (Tm
-                                                    (App
-                                                      (Term
-                                                        (Set Tip)
-                                                        (Tm
-                                                          (App
-                                                            (Term
-                                                              (Set
-                                                                Tip)
-                                                              (Tm
-                                                                (Ref
-                                                                  (ReferenceBuiltin
-                                                                    "Nat.drop"))))
-                                                            (Term
-                                                              (Set
-                                                                Tip)
-                                                              (Var
-                                                                (Name
-                                                                  "n"))))))
-                                                      (Term
-                                                        (Set Tip)
-                                                        (Tm
-                                                          (Lit
-                                                            (LitNat
-                                                              1))))))))))))))))))))
-                  ]
-                  (Term
-                    (Set Tip)
-                    (Tm
-                      (App
-                        (Term (Set Tip) (Var (Name "countdown")))
-                        (Term (Set Tip) (Tm (Lit (LitNat 5)))))))))))))
+                            (Set Tip) (Var (Name "countdown")))
+                          (Term (Set Tip) (Tm (Lit (LitNat 5))))))))))))))
+      unison
 
 scratch/main> run storeCountdown
 

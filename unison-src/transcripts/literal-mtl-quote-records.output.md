@@ -70,207 +70,34 @@ scratch/main> view point swap readSwapped getX setOne
   getX =
     use ABT Var
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "r")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (Var (Name "r")))
-                    [ MatchCase
-                        (PRecord [("x", PVar)])
-                        None
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "field")
-                            (Term (Set Tip) (Var (Name "field")))))
-                    ])))))))
+    $unison{{(@x)}}
 
   point : meta.Term TermF -> meta.Term TermF
   point x =
     use TermF Lit Record
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Record
-          [ ("color", Term (Set Tip) (Tm (Lit (LitText "red"))))
-          , ( "p"
-            , Term
-                (Set Tip)
-                (Tm
-                  (Record
-                    [ ("x", x)
-                    , ( "y"
-                      , Term (Set Tip) (Tm (Lit (LitNat 9)))
-                      )
-                    ]))
-            )
-          ]))
+    $unison{{{color: "red", p: {x: {{x}}, y: 9}}}}
 
   readSwapped : meta.Term TermF
   readSwapped =
     use ABT Var
     use TermF App
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "r")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (Var (Name "r")))
-                    [ MatchCase
-                        (PRecord
-                          [ ("color", PText "red")
-                          , ( "p"
-                            , PRecord [("x", PVar), ("y", PVar)]
-                            )
-                          ])
-                        (Some
-                          (Term
-                            (Set Tip)
-                            (Abs
-                              (Name "a")
-                              (Term
-                                (Set Tip)
-                                (Abs
-                                  (Name "b")
-                                  (Term
-                                    (Set Tip)
-                                    (Tm
-                                      (App
-                                        (Term
-                                          (Set Tip)
-                                          (Tm
-                                            (App
-                                              (Term
-                                                (Set Tip)
-                                                (Tm
-                                                  (TermF.Ref
-                                                    (ReferenceBuiltin
-                                                      "Nat.>"))))
-                                              (Term
-                                                (Set Tip)
-                                                (Var (Name "a"))))))
-                                        (Term
-                                          (Set Tip)
-                                          (Var (Name "b")))))))))))
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "a")
-                            (Term
-                              (Set Tip)
-                              (Abs (Name "b") (varTerm "b")))))
-                    , MatchCase
-                        PUnbound
-                        None
-                        (Term
-                          (Set Tip) (Tm (TermF.Lit (LitNat 0))))
-                    ])))))))
+    $unison{{cases
+      {color: "red", p: {x: a, y: b}}| a Nat.> b  ->
+        {{varTerm "b"}}
+      _ -> 0}}
 
   setOne : meta.Term TermF
   setOne =
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "r")
-              (Term
-                (Set Tip)
-                (Tm
-                  (RecordSet
-                    "x"
-                    (Term (Set Tip) (ABT.Var (Name "r")))
-                    (Term (Set Tip) (Tm (TermF.Lit (LitNat 7)))))))))))
+    $unison{{r -> r@x.set 7}}
 
   swap : meta.Term TermF
   swap =
     use ABT Var
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "r")
-              (Term
-                (Set Tip)
-                (Tm
-                  (RecordSetBlock
-                    ["p"]
-                    [ ( "y"
-                      , Term
-                          (Set Tip)
-                          (Abs
-                            (Name "recordSetTarget")
-                            (Term
-                              (Set Tip)
-                              (Tm
-                                (Match
-                                  (Term
-                                    (Set Tip)
-                                    (Var
-                                      (Name "recordSetTarget")))
-                                  [ MatchCase
-                                      (PRecord [("x", PVar)])
-                                      None
-                                      (Term
-                                        (Set Tip)
-                                        (Abs
-                                          (Name "field")
-                                          (Term
-                                            (Set Tip)
-                                            (Var (Name "field")))))
-                                  ]))))
-                      )
-                    , ( "x"
-                      , Term
-                          (Set Tip)
-                          (Abs
-                            (Name "recordSetTarget")
-                            (Term
-                              (Set Tip)
-                              (Tm
-                                (Match
-                                  (Term
-                                    (Set Tip)
-                                    (Var
-                                      (Name "recordSetTarget")))
-                                  [ MatchCase
-                                      (PRecord [("y", PVar)])
-                                      None
-                                      (Term
-                                        (Set Tip)
-                                        (Abs
-                                          (Name "field")
-                                          (Term
-                                            (Set Tip)
-                                            (Var (Name "field")))))
-                                  ]))))
-                      )
-                    ]
-                    (Term (Set Tip) (Var (Name "r"))))))))))
+    $unison{{r -> r@p@{y: @x, x: @y}}}
 
 scratch/main> run runMatch
 

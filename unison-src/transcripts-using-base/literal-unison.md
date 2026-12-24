@@ -20,22 +20,28 @@ plusOne t = $unison{{ (Nat.+) {{t}} 1 }}
 
 adder : Request {abilities.Literal Nat} a -> {Exception} a
 adder = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k (plusOne two)) with adder
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with adder
   { a } -> a
 
 inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
 inc = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k $unison{{ x -> (Nat.+) x 1 }}) with inc
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with inc
   { a } -> a
 
 codebaseAlias = unison
 
 adder2 : Request {abilities.Literal Nat} a -> {Exception} a
 adder2 = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     handle (k $codebaseAlias{{ (Nat.+) 40 2 }}) with adder2
+  { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with adder2
   { a } -> a
 ```
 
@@ -74,4 +80,20 @@ aliasTest = $myq{{ 7 }}
 > match aliasTest with
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit _)) -> "lit"
     _ -> "other"
+```
+
+`$unison` definitions print back as templates (stage 2b printer
+recovery), with antiquotations restored at splice markers:
+
+```unison
+idQ : meta.Term meta.TermF
+idQ = $unison{{ x -> x }}
+
+withArg : meta.Term meta.TermF
+withArg = $unison{{ {{plusOne two}} }}
+```
+
+```ucm
+scratch/main> add
+scratch/main> view idQ withArg
 ```

@@ -13,8 +13,9 @@ miniFrees =
 
 mini : Request {abilities.Literal Text} a -> {Exception} a
 mini = cases
-  { abilities.Literal.expression _body -> k } ->
+  { abilities.Literal.parseExpression _body -> k } ->
     k (meta.Term.Term miniFrees (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText "mini"))))
+  { abilities.Literal.formatExpression _term -> k } -> k None
   { a } -> a
 
 > $mini{{anything}}

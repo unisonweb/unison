@@ -36,8 +36,7 @@ scratch/main> add
 scratch/main> view fortyTwo
 
   fortyTwo : meta.Term TermF
-  fortyTwo =
-    meta.Term.Term (Set Tip) (Tm (TermF.Lit (LitNat 42)))
+  fortyTwo = $unison{{42}}
 ```
 
 Antiquote an existing term — `$unison{{ {{fortyTwo}} }}` is just
@@ -134,9 +133,7 @@ scratch/main> add
 scratch/main> view plusRef
 
   plusRef : meta.Term TermF
-  plusRef =
-    meta.Term.Term
-      (Set Tip) (Tm (TermF.Ref (ReferenceBuiltin "Nat.+")))
+  plusRef = $unison{{(Nat.+)}}
 ```
 
 The quote binds `x` with a host lambda. Reification introduces the
@@ -168,14 +165,7 @@ scratch/main> view idQuoted
   idQuoted : meta.Term TermF
   idQuoted =
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "x") (Term (Set Tip) (ABT.Var (Name "x")))))))
+    $unison{{x -> x}}
 ```
 
 Evaluate the identity function itself, then antiquote the resulting
@@ -329,6 +319,7 @@ invalidSplice = $unison{{ {{42}} }}
   where I expected to find:  meta.Term TermF
 
       1 | invalidSplice : meta.Term meta.TermF
+      2 | invalidSplice = $unison{{ {{42}} }}
 
     from right here:
 

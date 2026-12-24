@@ -127,10 +127,196 @@ fmtNatToTextTerm tm =
 fmtExpand : Text -> {Exception} meta.Term meta.TermF
 fmtExpand body = fmtProto (fmtParseChars (Text.toCharList body) 0)
 
+fmtEscapeChars : [Char] -> [Char]
+fmtEscapeChars chars =
+  match chars with
+    [] -> []
+    c +: rest ->
+      if (Universal.==) (Char.toNat c) 37 then ?% +: (?% +: fmtEscapeChars rest)
+      else c +: fmtEscapeChars rest
+
+fmtEscapePercent : Text -> Text
+fmtEscapePercent t =
+  Text.fromCharList (fmtEscapeChars (Text.toCharList t))
+
+fmtIsRefBuiltin : Text -> meta.Term meta.TermF -> Boolean
+fmtIsRefBuiltin expected term =
+  match term with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ref (meta.Reference.ReferenceBuiltin name))) ->
+      (Universal.==) name expected
+    _ -> false
+
+fmtAppParts : meta.Term meta.TermF -> Optional (meta.Term meta.TermF, meta.Term meta.TermF)
+fmtAppParts term =
+  match term with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.App f x)) -> Some (f, x)
+    _ -> None
+
+fmtDiv16 : Nat -> Nat
+fmtDiv16 n =
+  match n with
+    0 -> 0
+    1 -> 0
+    2 -> 0
+    3 -> 0
+    4 -> 0
+    5 -> 0
+    6 -> 0
+    7 -> 0
+    8 -> 0
+    9 -> 0
+    10 -> 0
+    11 -> 0
+    12 -> 0
+    13 -> 0
+    14 -> 0
+    15 -> 0
+    _ -> 1 + fmtDiv16 (Nat.drop n 16)
+
+fmtMod16 : Nat -> Nat
+fmtMod16 n =
+  if (Universal.==) (fmtDiv16 n) 0 then n
+  else fmtMod16 (Nat.drop n 16)
+
+fmtHexDigit : Nat -> Text
+fmtHexDigit d =
+  match d with
+    0 -> "0"
+    1 -> "1"
+    2 -> "2"
+    3 -> "3"
+    4 -> "4"
+    5 -> "5"
+    6 -> "6"
+    7 -> "7"
+    8 -> "8"
+    9 -> "9"
+    10 -> "a"
+    11 -> "b"
+    12 -> "c"
+    13 -> "d"
+    14 -> "e"
+    15 -> "f"
+    _ -> "0"
+
+fmtHexBytes : [Nat] -> Text
+fmtHexBytes ns =
+  match ns with
+    [] -> ""
+    n +: rest -> fmtHexDigit (fmtDiv16 n) ++ fmtHexDigit (fmtMod16 n) ++ fmtHexBytes rest
+
+fmtHashText : meta.Hash -> Text
+fmtHashText hash =
+  match hash with
+    meta.Hash.Hash bytes -> fmtHexBytes (Bytes.toList bytes)
+
+fmtUnparseLit : meta.Literal -> Optional Text
+fmtUnparseLit lit =
+  match lit with
+    meta.Literal.LitNat n -> Some (Nat.toText n)
+    meta.Literal.LitText t -> Some ("\"" ++ t ++ "\"")
+    meta.Literal.LitBoolean b -> if b then Some "true" else Some "false"
+    meta.Literal.LitChar c -> Some ("?" ++ Text.fromCharList [c])
+    _ -> None
+
+fmtUnparseTerm : meta.Term meta.TermF -> Optional Text
+fmtUnparseTerm term =
+  match term with
+    meta.Term.Term _ (meta.ABT.Var (meta.Name.Name n)) -> Some n
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ref (meta.Reference.ReferenceBuiltin name))) -> Some name
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ref (meta.Reference.ReferenceDerived hash _ix))) ->
+      Some ("#" ++ fmtHashText hash)
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann tm _ty)) -> fmtUnparseTerm tm
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit lit)) -> fmtUnparseLit lit
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.App f x)) ->
+      match fmtUnparseTerm f with
+        Some fs ->
+          match fmtAppParts f with
+            Some _ ->
+              match fmtUnparseTerm x with
+                Some xs -> Some ("(" ++ fs ++ ") " ++ xs)
+                None -> None
+            None ->
+              match fmtUnparseTerm x with
+                Some xs -> Some (fs ++ " " ++ xs)
+                None -> None
+        None -> None
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lam (meta.Term.Term _ (meta.ABT.Abs (meta.Name.Name n) body)))) ->
+      match fmtUnparseTerm body with
+        Some b -> Some (n ++ " -> " ++ b)
+        None -> None
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.If c t e)) ->
+      match fmtUnparseTerm c with
+        Some cs ->
+          match fmtUnparseTerm t with
+            Some ts ->
+              match fmtUnparseTerm e with
+                Some es -> Some ("if " ++ cs ++ " then " ++ ts ++ " else " ++ es)
+                None -> None
+            None -> None
+        None -> None
+    _ -> None
+
+fmtAsAppend : meta.Term meta.TermF -> Optional (meta.Term meta.TermF, meta.Term meta.TermF)
+fmtAsAppend term =
+  match fmtAppParts term with
+    Some (f, x) ->
+      match fmtAppParts f with
+        Some (refTerm, left) ->
+          if fmtIsRefBuiltin "Text.++" refTerm then Some (left, x) else None
+        None -> None
+    None -> None
+
+fmtFormatNatHole : meta.Term meta.TermF -> Optional Text
+fmtFormatNatHole term =
+  match fmtAppParts term with
+    Some (f, x) ->
+      match fmtAppParts f with
+        Some (refTerm, hole) ->
+          if fmtIsRefBuiltin "Nat.toText" refTerm then
+            match fmtUnparseTerm hole with
+              Some src -> Some ("%i{{" ++ src ++ "}}")
+              None -> None
+          else None
+        None -> None
+    None -> None
+
+fmtFormatTerm : meta.Term meta.TermF -> Optional Text
+fmtFormatTerm term =
+  match fmtAsAppend term with
+    Some (left, right) ->
+      match fmtFormatTerm left with
+        Some l ->
+          match fmtFormatTerm right with
+            Some r -> Some (l ++ r)
+            None -> None
+        None -> None
+    None ->
+      match term with
+        meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText t))) ->
+          Some (fmtEscapePercent t)
+        meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann tm _ty)) -> fmtFormatTerm tm
+        _ ->
+          match fmtFormatNatHole term with
+            Some s -> Some s
+            None ->
+              match fmtUnparseTerm term with
+                Some src -> Some ("%s{{" ++ src ++ "}}")
+                None -> None
+
+fmtFormat : meta.Term meta.TermF -> Optional Text
+fmtFormat term =
+  match term with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText t))) ->
+      Some (fmtEscapePercent t)
+    _ -> fmtFormatTerm term
+
 fmt : Request {abilities.Literal Text} a -> {Exception} a
 fmt = cases
-  { abilities.Literal.expression body -> k } ->
+  { abilities.Literal.parseExpression body -> k } ->
     handle (k (fmtExpand body)) with fmt
+  { abilities.Literal.formatExpression term -> k } ->
+    handle (k (fmtFormat term)) with fmt
   { a } -> a
 
 name : Text

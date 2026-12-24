@@ -49,65 +49,9 @@ scratch/main> view opt
   opt =
     use TermF App Lit
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Match
-          (Term
-            (Set Tip)
-            (Tm
-              (App
-                (Term
-                  (Set Tip)
-                  (Tm
-                    (Constructor
-                      (ConstructorReference
-                        (ReferenceDerived
-                          (Hash
-                            0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                          0)
-                        0))))
-                (Term (Set Tip) (Tm (Lit (LitNat 41)))))))
-          [ MatchCase
-              (PConstructor
-                (ReferenceDerived
-                  (Hash
-                    0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                  0)
-                1
-                [])
-              None
-              (Term (Set Tip) (Tm (Lit (LitNat 0))))
-          , MatchCase
-              (PConstructor
-                (ReferenceDerived
-                  (Hash
-                    0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                  0)
-                0
-                [PVar])
-              None
-              (Term
-                (Set Tip)
-                (Abs
-                  (Name "y")
-                  (Term
-                    (Set Tip)
-                    (Tm
-                      (App
-                        (Term
-                          (Set Tip)
-                          (Tm
-                            (App
-                              (Term
-                                (Set Tip)
-                                (Tm
-                                  (TermF.Ref
-                                    (ReferenceBuiltin "Nat.+"))))
-                              (Term
-                                (Set Tip) (ABT.Var (Name "y"))))))
-                        (Term (Set Tip) (Tm (Lit (LitNat 1)))))))))
-          ]))
+    $unison{{match Some 41 with
+      None   -> 0
+      Some y -> y Nat.+ 1}}
 ```
 
 The quoted term typechecks and stores as a real `Link.Term`:
@@ -170,35 +114,10 @@ scratch/main> view classify
   classify =
     use TermF Lit
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "n")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (ABT.Var (Name "n")))
-                    [ MatchCase
-                        (PNat 0)
-                        None
-                        (Term
-                          (Set Tip) (Tm (Lit (LitText "zero"))))
-                    , MatchCase
-                        (PNat 1)
-                        None
-                        (Term
-                          (Set Tip) (Tm (Lit (LitText "one"))))
-                    , MatchCase
-                        PUnbound
-                        None
-                        (Term
-                          (Set Tip) (Tm (Lit (LitText "many"))))
-                    ])))))))
+    $unison{{cases
+      0 -> "zero"
+      1 -> "one"
+      _ -> "many"}}
 ```
 
 ## Guards and `As` patterns
@@ -239,59 +158,9 @@ scratch/main> view withGuard
     use ABT Var
     use TermF App Lit
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "n")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (Var (Name "n")))
-                    [ MatchCase
-                        PVar
-                        (Some
-                          (Term
-                            (Set Tip)
-                            (Abs
-                              (Name "m")
-                              (Term
-                                (Set Tip)
-                                (Tm
-                                  (App
-                                    (Term
-                                      (Set Tip)
-                                      (Tm
-                                        (App
-                                          (Term
-                                            (Set Tip)
-                                            (Tm
-                                              (TermF.Ref
-                                                (ReferenceBuiltin
-                                                  "Nat.>"))))
-                                          (Term
-                                            (Set Tip)
-                                            (Var (Name "m"))))))
-                                    (Term
-                                      (Set Tip)
-                                      (Tm (Lit (LitNat 10))))))))))
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "m")
-                            (Term
-                              (Set Tip)
-                              (Tm (Lit (LitText "big"))))))
-                    , MatchCase
-                        PUnbound
-                        None
-                        (Term
-                          (Set Tip) (Tm (Lit (LitText "small"))))
-                    ])))))))
+    $unison{{cases
+      m | m Nat.> 10 -> "big"
+      _ -> "small"}}
 
 scratch/main> view reuseScrut
 
@@ -299,48 +168,9 @@ scratch/main> view reuseScrut
   reuseScrut =
     use ABT Var
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "x")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (Var (Name "x")))
-                    [ MatchCase
-                        (PAs
-                          (PConstructor
-                            (ReferenceDerived
-                              (Hash
-                                0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                              0)
-                            0
-                            [PUnbound]))
-                        None
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "m")
-                            (Term (Set Tip) (Var (Name "m")))))
-                    , MatchCase
-                        PUnbound
-                        None
-                        (Term
-                          (Set Tip)
-                          (Tm
-                            (Constructor
-                              (ConstructorReference
-                                (ReferenceDerived
-                                  (Hash
-                                    0xsbcb792e380d19382383e4e47d35ada354d8ed7ce7c874e58ed8d80d949b3fd290aa3095feefaae60e2afefb7dc78c8f0eb72bf074eb150ae59afa71eb705caf2)
-                                  0)
-                                1))))
-                    ])))))))
+    $unison{{cases
+      m@(Some _) -> m
+      _          -> None}}
 ```
 
 ## Sequence patterns
@@ -375,41 +205,10 @@ scratch/main> view firstOrZero
   firstOrZero =
     use ABT Var
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam
-          (Term
-            (Set Tip)
-            (Abs
-              (Name "xs")
-              (Term
-                (Set Tip)
-                (Tm
-                  (Match
-                    (Term (Set Tip) (Var (Name "xs")))
-                    [ MatchCase
-                        (PSequenceLiteral [])
-                        None
-                        (Term
-                          (Set Tip) (Tm (TermF.Lit (LitNat 0))))
-                    , MatchCase
-                        (PSequenceOp PVar PCons PUnbound)
-                        None
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "h")
-                            (Term (Set Tip) (Var (Name "h")))))
-                    , MatchCase
-                        (PSequenceOp PUnbound PSnoc PVar)
-                        None
-                        (Term
-                          (Set Tip)
-                          (Abs
-                            (Name "z")
-                            (Term (Set Tip) (Var (Name "z")))))
-                    ])))))))
+    $unison{{cases
+      []     -> 0
+      h +: _ -> h
+      _ :+ z -> z}}
 ```
 
 ## Antiquoting into a match — `{{ ... }}`

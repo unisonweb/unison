@@ -239,10 +239,7 @@ scratch/main> view genX
     ->{g} meta.Term TermF
   genX k =
     use meta.Term Term
-    Term
-      (Set Tip)
-      (Tm
-        (Lam (Term (Set Tip) (Abs (Name "x") (k (varTerm "x"))))))
+    $unison{{x -> {{k (varTerm "x")}}}}
 
 scratch/main> run checkFirst
 
