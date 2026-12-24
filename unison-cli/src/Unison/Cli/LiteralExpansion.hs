@@ -4,6 +4,7 @@
 -- their proto-expansion results.
 module Unison.Cli.LiteralExpansion
   ( runLiteralExpansion,
+    runLiteralFormat,
   )
 where
 
@@ -38,7 +39,7 @@ import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralExpansion (Executor, ExpansionResult (..), desugarUnisonBody, expandLiteralsInFile)
+import Unison.Syntax.LiteralExpansion (Executor (..), ExpansionResult (..), desugarUnisonBody, expandLiteralsInFile)
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..))
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Name qualified as SyntaxName
@@ -63,17 +64,22 @@ runLiteralExpansion env names penv uf =
   expandLiteralsInFile penv executor uf
   where
     executor :: Executor Symbol
-    executor ann headName body = do
-      isUnison <- routesUnisonTemplate env names uf headName
-      if isUnison
-        then do
-          result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
-          pure (UnisonTemplate <$> result)
-        else case resolveHead names uf headName of
-          Left err -> pure (Left err)
-          Right handlerRef -> do
-            result <- runHandler env handlerRef headName body
-            pure ((\(proto, declaredTy) -> ProtoExpansion proto declaredTy) <$> result)
+    executor =
+      Executor
+        { runExpansion = \ann headName body -> do
+            isUnison <- routesUnisonTemplate env names uf headName
+            if isUnison
+              then do
+                result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
+                pure (UnisonTemplate <$> result)
+              else case resolveHead names uf headName of
+                Left err -> pure (Left err)
+                Right handlerRef -> do
+                  result <- runHandler env handlerRef headName body
+                  pure ((\(ref, proto, declaredTy) -> ProtoExpansion ref proto declaredTy) <$> result)
+        , runFormat = runFormatForHandler env
+        , runParseBody = runParseBodyForHandler env
+        }
 
 
 -- | Whether a literal head routes to the @$unison@ desugaring
@@ -139,7 +145,7 @@ resolveHead names uf headName
     fileTermNames = [Var.name v | v <- Map.keys (UF.terms uf)]
     shadowedNames = Names.shadowing (UFNames.toNames uf) names
 
-runHandler :: Env -> Referent -> Text -> Text -> IO (Either Text (ProtoTerm Symbol (), Type Symbol ()))
+runHandler :: Env -> Referent -> Text -> Text -> IO (Either Text (Reference, ProtoTerm Symbol (), Type Symbol ()))
 runHandler env handlerRef headName body = case handlerRef of
   Referent.Ref termRef -> do
     mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
@@ -147,7 +153,9 @@ runHandler env handlerRef headName body = case handlerRef of
       Nothing -> pure (Left (headDescription <> ": handler has no known type"))
       Just ty -> case declaredResultType ty of
         Left err -> pure (Left (headDescription <> ": " <> err))
-        Right declaredTy -> evaluateHandler env termRef declaredTy body
+        Right declaredTy -> do
+          result <- evaluateHandler env termRef declaredTy body
+          pure ((\(proto, ty') -> (termRef, proto, ty')) <$> result)
   Referent.Con _ _ -> pure (Left (headDescription <> ": notation head is not a term handler"))
   where
     headDescription = "$" <> headName <> "{{...}}"
@@ -181,19 +189,314 @@ declaredResultType ty = go ty
 
 evaluateHandler :: Env -> Reference -> Type Symbol () -> Text -> IO (Either Text (ProtoTerm Symbol (), Type Symbol ()))
 evaluateHandler env termRef declaredTy body = do
-    let requestTerm =
-          Term.app ()
-            (Term.request () (GConstructorReference.ConstructorReference MetaSource.literalAbilityRef 0))
-            (Term.text () body)
-        appTerm = Term.handle () (Term.ref () termRef) requestTerm
-        codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
-    result <- Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime appTerm
-    case result of
-      Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
-      Right (_response, resultTerm) -> do
-        pure $ case decodeProtoFromTerm resultTerm of
-          Left err -> Left err
-          Right proto -> Right (proto, declaredTy)
+  result <- evaluateLiteralRequest env termRef 0 (Term.text () body)
+  pure $ case result >>= decodeProtoFromTerm of
+    Left err -> Left err
+    Right proto -> Right (proto, declaredTy)
+
+-- | Evaluate `handle handler (request Literal.<ctor> arg)` with
+-- the sandboxed runtime, returning the decompiled result term.
+evaluateLiteralRequest :: Env -> Reference -> Word64 -> Term Symbol () -> IO (Either Text (Term Symbol ()))
+evaluateLiteralRequest env termRef ctorIx argTerm = do
+  let requestTerm =
+        Term.app ()
+          (Term.request () (GConstructorReference.ConstructorReference MetaSource.literalAbilityRef ctorIx))
+          argTerm
+      appTerm = Term.handle () (Term.ref () termRef) requestTerm
+      codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
+  result <- Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime appTerm
+  case result of
+    Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
+    Right (_response, resultTerm) -> pure (Right resultTerm)
+
+-- | Run a handler's @formatExpression@ (constructor 1) on a final
+-- expansion, encoding the expansion as a @meta.Term meta.TermF@
+-- value term for the request argument (stage 2b, Q62/Q63).
+-- Also used at print time to recompute literal bodies (Q61).
+runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either Text (Maybe Text))
+runLiteralFormat = runFormatForHandler
+
+runFormatForHandler :: Env -> Reference -> Term Symbol Ann -> IO (Either Text (Maybe Text))
+runFormatForHandler env handlerRef finalTerm = case encodeMetaTermValue (Term.amap (const ()) finalTerm) of
+  Left err -> pure (Left err)
+  Right argTerm -> do
+    result <- evaluateLiteralRequest env handlerRef 1 argTerm
+    pure (result >>= decodeOptionalTextFromTerm)
+
+runParseBodyForHandler :: Env -> Reference -> Text -> IO (Either Text (ProtoTerm Symbol ()))
+runParseBodyForHandler env handlerRef body = do
+  result <- evaluateLiteralRequest env handlerRef 0 (Term.text () body)
+  pure (result >>= decodeProtoFromTerm)
+
+decodeOptionalTextFromTerm :: Term Symbol () -> Either Text (Maybe Text)
+decodeOptionalTextFromTerm tm = decodeOptionalFromTerm asTextTerm tm
+
+-- ---------------------------------------------------------------
+-- Encode an internal term as a @meta.Term meta.TermF@ value term
+-- (stage 2b): constructor applications of the pinned meta types,
+-- mirroring the shapes the decoders below expect, for use as the
+-- @formatExpression@ request argument.
+-- ---------------------------------------------------------------
+
+metaCtorApp :: Reference -> Word64 -> [Term Symbol ()] -> Term Symbol ()
+metaCtorApp ref cid args =
+  foldl (Term.app ()) (Term.constructor () (GConstructorReference.ConstructorReference ref cid)) args
+
+metaNameTerm :: Text -> Term Symbol ()
+metaNameTerm t = metaCtorApp MetaSource.nameRef MetaSource.nameNameId [Term.text () t]
+
+emptyNameSetTerm :: Term Symbol ()
+emptyNameSetTerm =
+  metaCtorApp (Reference.Builtin "Set") 0
+    [metaCtorApp (Reference.Builtin "Map") 0 []]
+
+bytesTerm :: Bytes.Bytes -> Term Symbol ()
+bytesTerm bs =
+  Term.app () (Term.ref () (Reference.Builtin "Bytes.fromList"))
+    (Term.list () (map (\w -> Term.nat () (fromIntegral w)) (Bytes.toWord8s bs)))
+
+encodeMetaTermValue :: Term Symbol () -> Either Text (Term Symbol ())
+encodeMetaTermValue tm = do
+  abt <- encodeMetaAbt tm
+  pure (metaCtorApp MetaSource.termRef MetaSource.termTermId [emptyNameSetTerm, abt])
+
+encodeMetaAbt :: Term Symbol () -> Either Text (Term Symbol ())
+encodeMetaAbt tm = case ABT.out tm of
+  ABT.Var v -> pure (metaCtorApp MetaSource.abtRef MetaSource.abtVarId [metaNameTerm (Var.name v)])
+  ABT.Abs v body -> do
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtAbsId [metaNameTerm (Var.name v), bodyTm])
+  ABT.Cycle body -> do
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtCycleId [bodyTm])
+  ABT.Tm f -> do
+    fTm <- encodeMetaF f
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtTmId [fTm])
+
+pairTerm :: Term Symbol () -> Term Symbol () -> Term Symbol ()
+pairTerm x y = metaCtorApp (Reference.Builtin "Pair") 0 [x, y]
+
+encodeFieldList :: Map.Map Text (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeFieldList fields = do
+  pairs <- traverse (\(name, tm) -> pairTerm (Term.text () name) <$> encodeMetaTermValue tm) (Map.toAscList fields)
+  pure (Term.list () pairs)
+
+encodeMetaF :: Term.F Symbol () () (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaF f = case f of
+  Term.App tf tx -> do
+    fTm <- encodeMetaTermValue tf
+    xTm <- encodeMetaTermValue tx
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFAppId [fTm, xTm])
+  Term.Lam body -> do
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLamId [bodyTm])
+  Term.Let _isTop bnd body -> do
+    bndTm <- encodeMetaTermValue bnd
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLetId [bndTm, bodyTm])
+  Term.LetRec _isTop bindings body -> do
+    bindingTms <- traverse encodeMetaTermValue bindings
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLetRecId [Term.list () bindingTms, bodyTm])
+  Term.If c t e -> do
+    cTm <- encodeMetaTermValue c
+    tTm <- encodeMetaTermValue t
+    eTm <- encodeMetaTermValue e
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFIfId [cTm, tTm, eTm])
+  Term.And a b -> do
+    aTm <- encodeMetaTermValue a
+    bTm <- encodeMetaTermValue b
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFIfId [aTm, bTm, metaLitTerm (MetaSource.litBooleanId, Term.boolean () False)])
+  Term.Or a b -> do
+    aTm <- encodeMetaTermValue a
+    bTm <- encodeMetaTermValue b
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFIfId [aTm, metaLitTerm (MetaSource.litBooleanId, Term.boolean () True), bTm])
+  Term.Match scrut cases -> do
+    scrutTm <- encodeMetaTermValue scrut
+    caseTms <- traverse encodeMetaMatchCase cases
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFMatchId [scrutTm, Term.list () caseTms])
+  Term.Handle h body -> do
+    hTm <- encodeMetaTermValue h
+    bodyTm <- encodeMetaTermValue body
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFHandleId [hTm, bodyTm])
+  Term.Ann tm ty -> do
+    tmTm <- encodeMetaTermValue tm
+    tyTm <- encodeMetaTypeValue ty
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFAnnId [tmTm, tyTm])
+  Term.List xs -> do
+    xTms <- traverse encodeMetaTermValue (toList xs)
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFListId [Term.list () xTms])
+  Term.Ref r ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFRefId [encodeMetaReference r])
+  Term.Constructor cr ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFConstructorId [encodeMetaCtorRef cr])
+  Term.Request cr ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFRequestId [encodeMetaCtorRef cr])
+  Term.Int n ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litIntId, Term.int () n)])
+  Term.Nat n ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litNatId, Term.nat () n)])
+  Term.Float n ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litFloatId, Term.float () n)])
+  Term.Boolean b ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litBooleanId, Term.boolean () b)])
+  Term.Text t ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litTextId, Term.text () t)])
+  Term.Char c ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litCharId, Term.char () c)])
+  Term.Blank _ ->
+    Left "cannot encode Blank in a meta term"
+  Term.TermLink r ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFTermLinkId [encodeMetaReferent r])
+  Term.TypeLink r ->
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFTypeLinkId [encodeMetaReference r])
+  Term.Record fields -> do
+    fieldsTm <- encodeFieldList fields
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFRecordId [fieldsTm])
+  Term.RecordSet field target value -> do
+    targetTm <- encodeMetaTermValue target
+    valueTm <- encodeMetaTermValue value
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFRecordSetId [Term.text () field, targetTm, valueTm])
+  Term.RecordSetBlock path fields target -> do
+    fieldTms <- traverse (\(name, tm) -> pairTerm (Term.text () name) <$> encodeMetaTermValue tm) fields
+    targetTm <- encodeMetaTermValue target
+    pure (metaCtorApp MetaSource.termFRef MetaSource.termFRecordSetBlockId [Term.list () (map (Term.text ()) path), Term.list () fieldTms, targetTm])
+
+metaLitTerm :: (Word64, Term Symbol ()) -> Term Symbol ()
+metaLitTerm (cid, payload) = metaCtorApp MetaSource.literalRef cid [payload]
+
+encodeMetaMatchCase :: Term.MatchCase () (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaMatchCase mc = do
+  patTm <- encodeMetaPattern mc.matchPattern
+  guardTm <- encodeMetaOptional encodeMetaTermValue mc.matchGuard
+  bodyTm <- encodeMetaTermValue mc.matchBody
+  pure (metaCtorApp MetaSource.matchCaseRef MetaSource.matchCaseCtorId [patTm, guardTm, bodyTm])
+
+encodeMetaOptional :: (a -> Either Text (Term Symbol ())) -> Maybe a -> Either Text (Term Symbol ())
+encodeMetaOptional _ Nothing = pure (metaCtorApp DD.optionalRef DD.noneId [])
+encodeMetaOptional f (Just x) = do
+  xTm <- f x
+  pure (metaCtorApp DD.optionalRef DD.someId [xTm])
+
+encodeMetaPattern :: Pattern () -> Either Text (Term Symbol ())
+encodeMetaPattern pat = case pat of
+  Pat.Unbound _ -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPUnboundId [])
+  Pat.Var _ -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPVarId [])
+  Pat.Boolean _ b -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPBooleanId [Term.boolean () b])
+  Pat.Int _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPIntId [Term.int () n])
+  Pat.Nat _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPNatId [Term.nat () n])
+  Pat.Float _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPFloatId [Term.float () n])
+  Pat.Text _ t -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPTextId [Term.text () t])
+  Pat.Char _ c -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPCharId [Term.char () c])
+  Pat.Bytes _ bs -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPBytesId [bytesTerm bs])
+  Pat.Constructor _ (GConstructorReference.ConstructorReference ref ix) pats -> do
+    patTms <- traverse encodeMetaPattern pats
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPConstructorId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms])
+  Pat.As _ p -> do
+    pTm <- encodeMetaPattern p
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPAsId [pTm])
+  Pat.EffectPure _ p -> do
+    pTm <- encodeMetaPattern p
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPEffectPureId [pTm])
+  Pat.EffectBind _ (GConstructorReference.ConstructorReference ref ix) pats cont -> do
+    patTms <- traverse encodeMetaPattern pats
+    contTm <- encodeMetaPattern cont
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPEffectBindId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms, contTm])
+  Pat.SequenceLiteral _ pats -> do
+    patTms <- traverse encodeMetaPattern pats
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceLiteralId [Term.list () patTms])
+  Pat.SequenceOp _ l op r -> do
+    lTm <- encodeMetaPattern l
+    rTm <- encodeMetaPattern r
+    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceOpId [lTm, encodeMetaSeqOp op, rTm])
+  Pat.RecordLiteral _ _ ->
+    Left "cannot encode record literal patterns in a meta term"
+
+encodeMetaSeqOp :: Pat.SeqOp -> Term Symbol ()
+encodeMetaSeqOp Pat.Cons = metaCtorApp MetaSource.seqOpRef MetaSource.seqOpPConsId []
+encodeMetaSeqOp Pat.Snoc = metaCtorApp MetaSource.seqOpRef MetaSource.seqOpPSnocId []
+encodeMetaSeqOp Pat.Concat = metaCtorApp MetaSource.seqOpRef MetaSource.seqOpPConcatId []
+
+encodeMetaReference :: Reference -> Term Symbol ()
+encodeMetaReference (Reference.Builtin name) =
+  metaCtorApp MetaSource.referenceRef MetaSource.referenceBuiltinId [Term.text () name]
+encodeMetaReference (Reference.DerivedId (Reference.Id h ix)) =
+  metaCtorApp MetaSource.referenceRef MetaSource.referenceDerivedId [encodeMetaHash h, Term.nat () (fromIntegral ix)]
+
+encodeMetaHash :: Hash.Hash -> Term Symbol ()
+encodeMetaHash h =
+  metaCtorApp MetaSource.hashRef MetaSource.hashHashId [bytesTerm (Bytes.fromByteString (Hash.toByteString h))]
+
+encodeMetaCtorRef :: GConstructorReference Reference -> Term Symbol ()
+encodeMetaCtorRef (GConstructorReference.ConstructorReference ref ix) =
+  metaCtorApp MetaSource.constructorReferenceRef MetaSource.constructorReferenceCtorId [encodeMetaReference ref, Term.nat () (fromIntegral ix)]
+
+encodeMetaReferent :: Referent -> Term Symbol ()
+encodeMetaReferent (Referent.Ref r) =
+  metaCtorApp MetaSource.referentRef MetaSource.referentRefRefId [encodeMetaReference r]
+encodeMetaReferent (Referent.Con cr _ct) =
+  metaCtorApp MetaSource.referentRef MetaSource.referentRefConId [encodeMetaCtorRef cr]
+
+encodeMetaTypeValue :: Type Symbol () -> Either Text (Term Symbol ())
+encodeMetaTypeValue ty = do
+  abt <- encodeMetaTypeAbt ty
+  pure (metaCtorApp MetaSource.termRef MetaSource.termTermId [emptyNameSetTerm, abt])
+
+encodeMetaTypeAbt :: Type Symbol () -> Either Text (Term Symbol ())
+encodeMetaTypeAbt ty = case ABT.out ty of
+  ABT.Var v -> pure (metaCtorApp MetaSource.abtRef MetaSource.abtVarId [metaNameTerm (Var.name v)])
+  ABT.Abs v body -> do
+    bodyTm <- encodeMetaTypeValue body
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtAbsId [metaNameTerm (Var.name v), bodyTm])
+  ABT.Cycle body -> do
+    bodyTm <- encodeMetaTypeValue body
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtCycleId [bodyTm])
+  ABT.Tm tf -> do
+    fTm <- encodeMetaTypeF tf
+    pure (metaCtorApp MetaSource.abtRef MetaSource.abtTmId [fTm])
+
+encodeMetaTypeF :: Type.F (Type Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaTypeF tf = case tf of
+  Type.App f x -> do
+    fTm <- encodeMetaTypeValue f
+    xTm <- encodeMetaTypeValue x
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFAppId [fTm, xTm])
+  Type.Arrow a b -> do
+    aTm <- encodeMetaTypeValue a
+    bTm <- encodeMetaTypeValue b
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFArrowId [aTm, bTm])
+  Type.ImplicitArrow a b -> do
+    aTm <- encodeMetaTypeValue a
+    bTm <- encodeMetaTypeValue b
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFImplicitArrowId [aTm, bTm])
+  Type.Effect a b -> do
+    aTm <- encodeMetaTypeValue a
+    bTm <- encodeMetaTypeValue b
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFEffectId [aTm, bTm])
+  Type.Record row fields -> do
+    rowTm <- case row of
+      Type.HasExtraFields t -> encodeMetaOptional encodeMetaTypeValue (Just t)
+      Type.NoExtraFields -> encodeMetaOptional encodeMetaTypeValue Nothing
+    fieldTms <- traverse (\(name, tm) -> pairTerm (Term.text () name) <$> encodeMetaTypeValue tm) (Map.toAscList fields)
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFRecordId [rowTm, Term.list () fieldTms])
+  Type.Effects es -> do
+    eTms <- traverse encodeMetaTypeValue (toList es)
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFEffectsId [Term.list () eTms])
+  Type.Forall body -> do
+    bodyTm <- encodeMetaTypeValue body
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFForallId [bodyTm])
+  Type.IntroOuter body -> do
+    bodyTm <- encodeMetaTypeValue body
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFIntroOuterId [bodyTm])
+  Type.Ref r ->
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFRefId [encodeMetaReference r])
+  Type.Ann ty kind -> do
+    tyTm <- encodeMetaTypeValue ty
+    pure (metaCtorApp MetaSource.typeFRef MetaSource.typeFAnnId [tyTm, encodeMetaKind kind])
+
+encodeMetaKind :: Kind.Kind -> Term Symbol ()
+encodeMetaKind Kind.Star = metaCtorApp MetaSource.kindRef MetaSource.kindKStarId []
+encodeMetaKind (Kind.Arrow a b) = metaCtorApp MetaSource.kindRef MetaSource.kindKArrowId [encodeMetaKind a, encodeMetaKind b]
 
 -- ---------------------------------------------------------------
 -- Decode a decompiled proto-expansion value term

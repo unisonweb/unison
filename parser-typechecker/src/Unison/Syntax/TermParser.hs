@@ -1157,7 +1157,11 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
     go :: Set v -> Term v Ann -> Either String (Term v Ann)
     go bound t = case t of
       Term.Var' v
-        | Just antiq <- lookup (Var.name v) antiqs -> pure antiq
+        | Just antiq <- lookup (Var.name v) antiqs ->
+            -- Wrap in the @literal.splice@ identity so the printer
+            -- can recover antiquotation boundaries when rendering
+            -- @$unison@ templates back from construction code.
+            pure (Term.app a (Term.ref a (Reference.Builtin "literal.splice")) antiq)
         | Set.member v bound -> pure (mvar (Var.name v))
         | otherwise -> case resolveFreeVar v of
             Just (Referent.Ref r) -> pure $ node "Ref" [metaReference a r]

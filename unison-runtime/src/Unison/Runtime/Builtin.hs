@@ -584,6 +584,11 @@ specialize =
 unisonNotation :: SuperNormal ref Symbol
 unisonNotation = unop0 0 $ \[x] -> TVar x
 
+-- | Runtime identity for @literal.mark@: returns the expansion,
+-- ignoring the handler reference argument.
+literal'mark :: SuperNormal ref Symbol
+literal'mark = binop0 0 $ \[x, _] -> TVar x
+
 specialize'boundary :: SuperNormal ref Symbol
 specialize'boundary = binop0 0 $ \[f, x] -> TApp (FVar f) [x]
 
@@ -956,6 +961,8 @@ builtinLookup =
         ("Meta.lookup", (Tracked, meta'lookup)),
         ("Meta.dependents", (Tracked, meta'dependents)),
         ("unison", (Untracked, unisonNotation)),
+        ("literal.mark", (Untracked, literal'mark)),
+        ("literal.splice", (Untracked, unisonNotation)),
         ("unsafe.coerceAbilities", (Untracked, poly'coerce)),
         ("Char.toNat", (Untracked, coerceType NatTag)),
         ("Char.fromNat", (Untracked, coerceType CharTag)),

@@ -736,6 +736,17 @@ builtinsSrc =
             ((), a)
           ]
           --> Type.effect1 () (Type.effects () [g, DD.exceptionType ()]) a,
+    -- Identity marker applications inserted by the literal
+    -- expansion pass (stage 2b, tlm/decisions.md): @literal.mark@
+    -- wraps a stored expansion together with its provider
+    -- handler reference so provenance travels in the term, and
+    -- @literal.splice@ wraps antiquated subterms inside
+    -- @$unison@ construction code so the printer can recover
+    -- antiquation boundaries. Both are identity at runtime.
+    B "literal.mark" $
+      forall2 "a" "b" $ \a b -> Type.arrow () b (Type.arrow () a b),
+    B "literal.splice" $
+      forall1 "a" $ \a -> Type.arrow () a a,
     B "unsafe.coerceAbilities" $
       forall4 "a" "b" "e1" "e2" $ \a b e1 e2 ->
         (a --> Type.effect1 () e1 b) --> (a --> Type.effect1 () e2 b),

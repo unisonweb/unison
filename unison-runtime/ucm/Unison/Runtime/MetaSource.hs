@@ -136,7 +136,7 @@ typeFRef = typeNamed "TypeF"
 
 -- | Typed-literal-notation additions (prototype/tlm): the segment
 -- type carried by splice references, and the `Literal` ability
--- whose `expression` operation a notation handler implements.
+-- whose `parseExpression` operation a notation handler implements.
 segmentRef :: R.Reference
 segmentRef = typeNamed "literal.Segment"
 
@@ -569,6 +569,7 @@ Builder.typecheck code = match Builder.toTerm code with
   Left e -> Left e
   Right t -> Meta.typecheck t
 unique[dk2sontxtqv7a5atmyh9y9ap3q70zq5j] ability abilities.Literal t where
-  expression : Text -> {abilities.Literal t} Term TermF
+  parseExpression : Text -> {abilities.Literal t} Term TermF
+  formatExpression : Term TermF -> Optional Text
 
 |]

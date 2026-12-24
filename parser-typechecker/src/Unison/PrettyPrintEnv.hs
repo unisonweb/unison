@@ -25,6 +25,7 @@ module Unison.PrettyPrintEnv
 where
 
 import Data.Ord (Down (Down))
+import Data.Map.Strict qualified as Map
 import Data.Semigroup (Max (Max))
 import Unison.ConstructorReference (ConstructorReference)
 import Unison.ConstructorType qualified as CT
@@ -44,7 +45,12 @@ data PrettyPrintEnv = PrettyPrintEnv
   { -- names for terms, constructors, and requests; e.g. [(original name, relativized and/or suffixified pretty name)]
     termNames :: Referent -> [(HQ'.HashQualified Name, HQ'.HashQualified Name)],
     -- names for types; e.g. [(original name, possibly suffixified name)]
-    typeNames :: Reference -> [(HQ'.HashQualified Name, HQ'.HashQualified Name)]
+    typeNames :: Reference -> [(HQ'.HashQualified Name, HQ'.HashQualified Name)],
+    -- Stage 2b literal printing: formatted literal bodies keyed by
+    -- canonical marker-term keys (see TermPrinter.literalMarkerKey),
+    -- computed by the hosting command (@view@) via provider
+    -- @formatExpression@ runs; empty in most printing contexts.
+    literalFormats :: Map.Map Text Text
   }
   deriving stock (Generic)
 
@@ -108,6 +114,7 @@ addFallback primary fallback =
               then typeNames fallback r
               else primaryNames
     )
+    (Map.union (literalFormats primary) (literalFormats fallback))
 
 -- | Finds names from both PPEs, if left unbiased the name from the left ppe is preferred.
 --
@@ -124,6 +131,7 @@ union e1 e2 =
   PrettyPrintEnv
     (\r -> termNames e1 r ++ termNames e2 r)
     (\r -> typeNames e1 r ++ typeNames e2 r)
+    (Map.union (literalFormats e1) (literalFormats e2))
 
 -- todo: these need to be a dynamic length, but we need additional info
 todoHashLength :: Int
@@ -154,7 +162,7 @@ patternName env r =
     Nothing -> HQ.take todoHashLength $ HQ.fromPattern r
 
 empty :: PrettyPrintEnv
-empty = PrettyPrintEnv mempty mempty
+empty = PrettyPrintEnv mempty mempty Map.empty
 
 instance Semigroup PrettyPrintEnv where
   (<>) = union
@@ -166,7 +174,7 @@ instance Monoid PrettyPrintEnv where
 --
 -- Results are sorted according to the longest common prefix found against ANY target.
 biasTo :: [Name] -> PrettyPrintEnv -> PrettyPrintEnv
-biasTo targets PrettyPrintEnv {termNames, typeNames} =
+biasTo targets ppe@PrettyPrintEnv {termNames, typeNames} =
   PrettyPrintEnv
     { termNames = \r ->
         r
@@ -175,7 +183,8 @@ biasTo targets PrettyPrintEnv {termNames, typeNames} =
       typeNames = \r ->
         r
           & typeNames
-          & prioritizeBias targets
+          & prioritizeBias targets,
+      literalFormats = literalFormats ppe
     }
 
 -- | Prefer names which share a common prefix with any provided target.

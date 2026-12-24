@@ -17,7 +17,7 @@
 -- recursively, and the whole converted expansion is re-scanned so
 -- provider-constructed sentinels also expand, to a fixpoint.
 module Unison.Syntax.LiteralExpansion
-  ( Executor,
+  ( Executor (..),
     ExpansionResult (..),
     desugarUnisonBody,
     expandLiteralsInFile,
@@ -35,6 +35,8 @@ import Unison.ABT qualified as ABT
 import Unison.Parser.Ann (Ann)
 import Unison.Parsers qualified as Parsers
 import Unison.Prelude
+import Unison.Reference (Reference)
+import Unison.Reference qualified as Reference
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..), protoFreeVars, protoSplices)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.TermParser (desugarUnisonTemplate, literalFormVarName)
@@ -51,13 +53,19 @@ import Unison.Var qualified as Var
 -- result type), or a complete replacement term produced directly
 -- by the executor (the @$unison@ desugaring route, Q48).
 data ExpansionResult v
-  = ProtoExpansion (ProtoTerm v ()) (Type v ())
+  = ProtoExpansion Reference (ProtoTerm v ()) (Type v ())
   | UnisonTemplate (Term v Ann)
 
--- | Invoke the notation handler named by the head text with the
--- verbatim body text; returns the decoded proto-expansion and the
--- handler's declared result type.
-type Executor v = Ann -> Text -> Text -> IO (Either Text (ExpansionResult v))
+-- | Operations the expansion pass needs from the hosting
+-- environment: run a notation handler for one literal form;
+-- run a handler's @formatExpression@ on a final expansion
+-- (stage 2b round-trip check, Q63); and re-run a handler's
+-- @parseExpression@ on formatted body text.
+data Executor v = Executor
+  { runExpansion :: Ann -> Text -> Text -> IO (Either Text (ExpansionResult v))
+  , runFormat :: Reference -> Term v Ann -> IO (Either Text (Maybe Text))
+  , runParseBody :: Reference -> Text -> IO (Either Text (ProtoTerm v ()))
+  }
 
 expandLiteralsInFile ::
   (Var v) =>
@@ -122,14 +130,15 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
         expandForm (ABT.annotation tm) headName body
       Nothing -> pure (Right tm)
     expandForm ann headName body = do
-      execResult <- executor ann headName body
+      execResult <- runExpansion executor ann headName body
       case execResult of
         Left err -> pure (Left (formDescription headName <> ": " <> err))
-        Right (ProtoExpansion proto declaredTy) ->
-          validateAndExpand ann headName body proto declaredTy
-        Right (UnisonTemplate template) -> pure (Right template)
-    validateAndExpand :: Ann -> Text -> Text -> ProtoTerm v () -> Type v () -> IO (Either Text (Term v Ann))
-    validateAndExpand ann headName body proto declaredTy = do
+        Right (ProtoExpansion handlerRef proto declaredTy) ->
+          validateAndExpand ann headName body handlerRef proto declaredTy
+        Right (UnisonTemplate template) ->
+          pure (Right (markTerm ann (Reference.Builtin "unison") template))
+    validateAndExpand :: Ann -> Text -> Text -> Reference -> ProtoTerm v () -> Type v () -> IO (Either Text (Term v Ann))
+    validateAndExpand ann headName body handlerRef proto declaredTy = do
       case validateSegments headName body proto of
         Left err -> pure (Left err)
         Right () -> case validateClosed headName proto of
@@ -139,7 +148,37 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
             case spliceResult of
               Left err -> pure (Left err)
               Right replacements -> do
-                pure (Right (Term.ann ann (ABT.substs replacements (convertProto ann proto)) (typeWithAnn declaredTy ann)))
+                let finalExpansion = ABT.substs replacements (convertProto ann proto)
+                marked <- roundtripMarker ann headName handlerRef finalExpansion
+                pure (Right (Term.ann ann marked (typeWithAnn declaredTy ann)))
+    -- Stage 2b (Q60/Q63): run the handler's formatter on the final
+    -- expansion and re-parse its output; only a body that
+    -- round-trips to the same final expansion (modulo annotations)
+    -- earns a provenance marker. Any failure leaves the plain
+    -- expansion, so the definition still elaborates.
+    roundtripMarker :: Ann -> Text -> Reference -> Term v Ann -> IO (Term v Ann)
+    roundtripMarker ann headName handlerRef finalExpansion = do
+      formatResult <- runFormat executor handlerRef finalExpansion
+      case formatResult of
+        Right (Just bodyText) -> do
+          protoResult <- runParseBody executor handlerRef bodyText
+          case protoResult of
+            Right proto2 -> case validateSegments headName bodyText proto2 of
+              Right () -> case validateClosed headName proto2 of
+                Right () -> do
+                  spliceResult <- parseSplices ann headName bodyText (protoSplices proto2)
+                  case spliceResult of
+                    Left _err -> pure finalExpansion
+                    Right replacements2 -> do
+                      let final2 = ABT.substs replacements2 (convertProto ann proto2)
+                      pure $
+                        if Term.amap (const ()) final2 == Term.amap (const ()) finalExpansion
+                          then markTerm ann handlerRef finalExpansion
+                          else finalExpansion
+                Left _err -> pure finalExpansion
+              Left _err -> pure finalExpansion
+            Left _err -> pure finalExpansion
+        _ -> pure finalExpansion
     parseSplices ::
       Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either Text [(v, Term v Ann)])
     parseSplices ann headName body splices = go [] (List.nub splices)
@@ -162,6 +201,14 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
                 Left err -> pure (Left err)
                 Right expanded ->
                   go ((placeholderVar start end, Term.ann ann expanded (typeWithAnn expectedTy ann)) : acc) rest
+-- | Wrap an expansion in the stage 2b provenance marker:
+-- @literal.mark expansion handlerRef@, an identity application
+-- (see the @literal.mark@ builtin) carrying the provider
+-- handler's reference so provenance travels in the stored term.
+markTerm :: (Ord v) => Ann -> Reference -> Term v Ann -> Term v Ann
+markTerm ann handlerRef expansion =
+  Term.app ann (Term.app ann (Term.ref ann (Reference.Builtin "literal.mark")) expansion) (Term.ref ann handlerRef)
+
 formDescription :: Text -> Text
 formDescription headName = "$" <> headName <> "{{...}}"
 
