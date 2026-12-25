@@ -101,15 +101,11 @@ fmtTypeF r =
   meta.Term.Term fmtEmptyFrees (meta.ABT.Tm (meta.TypeF.Ref r))
 
 fmtLitTerm : Text -> meta.Term meta.TermF
-fmtLitTerm t =
-  meta.Term.Term fmtEmptyFrees
-    (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText t)))
+fmtLitTerm t = $unison{{ $s{{t}} }}
 
 fmtHoleTerm : Nat -> Nat -> meta.Term meta.TypeF -> meta.Term meta.TermF
 fmtHoleTerm start end expected =
-  meta.Term.Term fmtEmptyFrees
-    (meta.ABT.Tm
-      (meta.TermF.Spliced (meta.literal.Segment.literal.Segment start end) expected))
+  $unison{{ $spliced{{meta.literal.Segment.literal.Segment start end, expected}} }}
 
 fmtAppendTerm : meta.Term meta.TermF -> meta.Term meta.TermF -> meta.Term meta.TermF
 fmtAppendTerm l r =

@@ -2,7 +2,8 @@
 {-# LANGUAGE PartialTypeSignatures #-}
 
 module Unison.Syntax.TermParser
-  ( desugarUnisonTemplate,
+  ( AntiqPayload (..),
+    desugarUnisonTemplate,
     desugarUnisonPatternTemplate,
     parsePattern,
     binding,
@@ -1133,6 +1134,17 @@ metaLit :: forall v. (Var v) => Ann -> String -> Term v Ann -> Term v Ann
 metaLit a ctor payload =
   Term.app a (Term.var a (Var.nameds ("meta." <> ctor))) payload
 
+-- | How an antiquotation in a @$unison@ template is spliced into
+-- the desugared construction: an ordinary antiquotation plugs a
+-- computed @meta.Term@, a @$s{{...}}@ string splice plugs a
+-- computed 'Text' as a @LitText@ leaf, and a @$spliced{{...}}@
+-- splice plugs a computed @literal.Segment@ and expected-type
+-- term as a @TermF.Spliced@ node (expression templates only).
+data AntiqPayload v a
+  = AntiqTerm (Term v a)
+  | AntiqString (Term v a)
+  | AntiqSpliced (Term v a) (Term v a)
+
 
 -- | Desugar a @$unison{{...}}@ template (prototype/tlm stage 2,
 -- Q48): the host term parsed from the template body is rewritten
@@ -1149,7 +1161,7 @@ desugarUnisonTemplate ::
   forall v. (Var v) =>
   Names ->
   Ann ->
-  [(Text, Term v Ann)] ->
+  [(Text, AntiqPayload v Ann)] ->
   Term v Ann ->
   Either String (Term v Ann)
 desugarUnisonTemplate ns a antiqs source = go Set.empty source
@@ -1169,10 +1181,16 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
     go bound t = case t of
       Term.Var' v
         | Just antiq <- lookup (Var.name v) antiqs ->
-            -- Wrap in the @literal.splice@ identity so the printer
-            -- can recover antiquotation boundaries when rendering
-            -- @$unison@ templates back from construction code.
-            pure (Term.app a (Term.ref a (Reference.Builtin "literal.splice")) antiq)
+            case antiq of
+              AntiqTerm tm ->
+                -- Wrap in the @literal.splice@ identity so the printer
+                -- can recover antiquotation boundaries when rendering
+                -- @$unison@ templates back from construction code.
+                pure (Term.app a (Term.ref a (Reference.Builtin "literal.splice")) tm)
+              AntiqString tm ->
+                pure (node "Lit" [metaLit a "Literal.LitText" tm])
+              AntiqSpliced segTm tyTm ->
+                pure (node "Spliced" [segTm, tyTm])
         | Set.member v bound -> pure (mvar (Var.name v))
         | otherwise -> case resolveFreeVar v of
             Just (Referent.Ref r) -> pure $ node "Ref" [metaReference a r]

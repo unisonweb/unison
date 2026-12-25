@@ -530,6 +530,32 @@ pretty0
                         <> inner'
                         <> fmt S.ControlKeyword "}}"
                     )
+            -- @($ literal string splice $) inner@ — sentinel produced
+            -- by 'toUnisonTemplateSource' for @$s@ string splices in
+            -- @$unison@ construction code. Rendered as @$s{{ ... }}@.
+            App' (Var' v) inner
+              | Var.name v == "$ literal string splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "$s{{"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}}"
+                    )
+            -- @($ literal spliced $) seg ty@ — sentinel produced by
+            -- 'toUnisonTemplateSource' for @$spliced@ segment splices
+            -- in @$unison@ construction code. Rendered as
+            -- @$spliced{{ seg, ty }}@.
+            App' (App' (Var' v) seg) ty
+              | Var.name v == "$ literal spliced $" -> do
+                  seg' <- pretty0 (ac Bottom Normal im doc) seg
+                  ty' <- pretty0 (ac Bottom Normal im doc) ty
+                  pure
+                    ( fmt S.ControlKeyword "$spliced{{"
+                        <> seg'
+                        <> fmt S.ControlKeyword ", "
+                        <> ty'
+                        <> fmt S.ControlKeyword "}}"
+                    )
             -- Stage 2b provenance marker:
             -- @literal.mark expansion handlerRef@. For @$unison@,
             -- recover the template from construction code; for
@@ -3244,7 +3270,21 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             unwrapMetaTermNode inner
       App' (Constructor' cr) lit
         | isMeta "meta.TermF.Lit" cr ->
-            unwrapLit lit
+            case unwrapLit lit of
+              Just recovered -> Just recovered
+              Nothing -> case lit of
+                App' (Constructor' litCr) payload
+                  | isMeta "meta.Literal.LitText" litCr ->
+                      -- A non-literal @LitText@ payload can only come
+                      -- from a @$s@ string splice: keep the antiquated
+                      -- provider term as-is inside the sentinel.
+                      Just (app a (var a (Var.named "$ literal string splice $")) payload)
+                _ -> Nothing
+      App' (App' (Constructor' cr) segTm) tyTm
+        | isMeta "meta.TermF.Spliced" cr ->
+            -- Segment and expected-type components are antiquated
+            -- provider terms; keep them as-is inside the sentinel.
+            Just (app a (app a (var a (Var.named "$ literal spliced $")) segTm) tyTm)
       App' (Constructor' cr) refVal
         | isMeta "meta.TermF.Ref" cr ->
             unwrapReferenceAsVar refVal

@@ -109,3 +109,39 @@ withArg = $unison{{ {{plusOne two}} }}
 scratch/main> add
 scratch/main> view idQ withArg
 ```
+
+String splices `$s{{...}}` lift a computed `Text` into a
+`LitText` leaf, and segment splices `$spliced{{...}}` build a
+`Spliced` node from a computed segment and expected-type term.
+Both are expression-template forms only, and both print back
+through printer recovery:
+
+```unison
+greetingText : Text
+greetingText = "hi"
+
+greetQ : meta.Term meta.TermF
+greetQ = $unison{{ (Text.++) $s{{greetingText}} "!" }}
+
+seg1 : meta.literal.Segment
+seg1 = meta.literal.Segment.literal.Segment 0 4
+
+natTyQ : meta.Term meta.TypeF
+natTyQ = meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Tm (meta.TypeF.Ref (meta.Reference.ReferenceBuiltin "Nat")))
+
+splicedQ : meta.Term meta.TermF
+splicedQ = $unison{{ $spliced{{seg1, natTyQ}} }}
+
+> match greetQ with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.App _ _)) -> "app"
+    _ -> "other"
+
+> match splicedQ with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Spliced _ _)) -> "spliced"
+    _ -> "other"
+```
+
+```ucm
+scratch/main> add
+scratch/main> view greetQ splicedQ
+```

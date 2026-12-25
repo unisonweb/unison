@@ -34,6 +34,7 @@ import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
+import Unison.Builtin.Decls (pattern TupleTerm')
 import Unison.Parser.Ann (Ann)
 import Unison.Parsers qualified as Parsers
 import Unison.Prelude
@@ -43,7 +44,7 @@ import Unison.Reference (Reference)
 import Unison.Reference qualified as Reference
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoFreeVars, protoPatSplices, protoSplices, protoTermPatSplices)
 import Unison.Syntax.Parser qualified as Parser
-import Unison.Syntax.TermParser (desugarUnisonPatternTemplate, desugarUnisonTemplate, literalFormVarName)
+import Unison.Syntax.TermParser (AntiqPayload (..), desugarUnisonPatternTemplate, desugarUnisonTemplate, literalFormVarName)
 import Unison.Term (MatchCase (..), Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
@@ -417,7 +418,7 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
     case [err | (_, Left err) <- parsedAntiqs] of
       (err : _) -> pure (Left err)
       [] -> do
-        let antiqs = [(Text.pack ph, tm) | (ph, Right tm) <- parsedAntiqs]
+        let antiqs = [(Text.pack ph, payload) | (ph, Right payload) <- parsedAntiqs]
         templateResult <- Parsers.parseTerm (Text.unpack templateText) penv {Parser.insideQuote = True}
         case templateResult of
           Left perr ->
@@ -427,11 +428,20 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
             Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
             Right construction -> pure (Right construction)
   where
-    parseAntiq (placeholder, sourceText) = do
-      parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
+    parseAntiq (placeholder, sourceText, kind) = do
+      let (parseText, describe)
+            | kind == AntiqKindSpliced = ("(" <> Text.unpack sourceText <> ")", "$spliced{{...}}")
+            | kind == AntiqKindString = (Text.unpack sourceText, "$s{{...}}")
+            | otherwise = (Text.unpack sourceText, "{{...}}")
+      parsed <- Parsers.parseTerm parseText penv
       pure (placeholder, case parsed of
-        Left perr -> Left $ headDesc <> ": could not parse antiquotation {{" <> sourceText <> "}}: " <> tshow perr
-        Right tm -> Right tm)
+        Left perr -> Left $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
+        Right tm -> case kind of
+          AntiqKindString -> Right (AntiqString tm)
+          AntiqKindSpliced -> case tm of
+            TupleTerm' [segTm, tyTm] -> Right (AntiqSpliced segTm tyTm)
+            _ -> Left (headDesc <> ": $spliced{{...}} expects `segment, expectedType`, got: " <> sourceText)
+          AntiqKindTerm -> Right (AntiqTerm tm))
 
 -- | Pattern-position analogue of 'desugarUnisonBody' (stage 3,
 -- Q71): split the body at antiquations, parse the template as a
@@ -446,12 +456,15 @@ desugarUnisonBodyPattern ::
   IO (Either Text (Term v Ann))
 desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body of
   Left err -> pure (Left (headDesc <> ": " <> err))
+  Right (_, antiqSources)
+    | any (\(_, _, kind) -> kind /= AntiqKindTerm) antiqSources ->
+        pure (Left (headDesc <> ": $s{{...}} and $spliced{{...}} are not supported in $unison pattern templates"))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
-    case [err | (_, Left err) <- parsedAntiqs] of
+    case [err | (_, Left err, _) <- parsedAntiqs] of
       (err : _) -> pure (Left err)
       [] -> do
-        let antiqs = [(Text.pack ph, tm) | (ph, Right tm) <- parsedAntiqs]
+        let antiqs = [(Text.pack ph, tm) | (ph, Right tm, _) <- parsedAntiqs]
         templateResult <- Parsers.parsePattern (Text.unpack templateText) penv {Parser.insideQuote = True}
         case templateResult of
           Left perr ->
@@ -461,11 +474,11 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
               Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
               Right construction -> pure (Right construction)
   where
-    parseAntiq (placeholder, sourceText) = do
+    parseAntiq (placeholder, sourceText, _) = do
       parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
       pure (placeholder, case parsed of
         Left perr -> Left $ headDesc <> ": could not parse antiquotation {{" <> sourceText <> "}}: " <> tshow perr
-        Right tm -> Right tm)
+        Right tm -> Right tm, AntiqKindTerm)
 
 -- | Split a @$unison@ template body at its @{{...}}@ antiquotations,
 -- replacing each antiquotation (delimiters included) with a unique
@@ -474,14 +487,21 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
 -- states for strings, character literals, and comments are tracked
 -- both at template level and inside antiquotations, so braces in
 -- literals do not count as antiquotation delimiters.
-splitAntiquotations :: Text -> Either Text (Text, [(String, Text)])
+splitAntiquotations :: Text -> Either Text (Text, [(String, Text, AntiqKind)])
 splitAntiquotations body
   | "literalantiq" `Text.isInfixOf` body =
       Left "template already uses the reserved literalantiq prefix"
   | otherwise = case go MTop (Text.unpack body) [] [] [] 0 of
       Left err -> Left err
       Right (outRev, antiqsRev, _, _, _) ->
-        Right (Text.pack (reverse outRev), [(ph, Text.pack (reverse src)) | (ph, src) <- reverse antiqsRev])
+        Right (Text.pack (reverse outRev), [(ph, Text.pack (reverse src), kind) | (ph, src, kind) <- reverse antiqsRev])
+
+-- | Which flavour of antiquotation a splitter entry came from:
+-- ordinary @{{...}}@, a @$s{{...}}@ string splice, or a
+-- @$spliced{{...}}@ segment splice (expression templates only;
+-- pattern templates reject the latter two).
+data AntiqKind = AntiqKindTerm | AntiqKindString | AntiqKindSpliced
+  deriving (Eq, Show)
 
 data ScanMode
   = MTop
@@ -502,15 +522,15 @@ inAntiq (MBlockComment _ ret) = inAntiq ret
 inAntiq MTop = False
 
 -- go mode remaining outRev antiqBufRev antiqsRev counter
--- antiqsRev entries are (placeholder, sourceRev)
+-- antiqsRev entries are (placeholder, sourceRev, kind)
 go ::
   ScanMode ->
   String ->
   String ->
   String ->
-  [(String, String)] ->
+  [(String, String, AntiqKind)] ->
   Int ->
-  Either Text (String, [(String, String)], String, String, Int)
+  Either Text (String, [(String, String, AntiqKind)], String, String, Int)
 go mode input outRev bufRev antiqsRev counter = case (mode, input) of
   (_, []) -> case mode of
     MTop -> Right (outRev, antiqsRev, bufRev, "", counter)
@@ -521,12 +541,24 @@ go mode input outRev bufRev antiqsRev counter = case (mode, input) of
         adv mode' out' buf' antiqs' counter' = go mode' rest out' buf' antiqs' counter'
      in case mode of
           MTop
+            | startsWith "$spliced{{" input ->
+                let placeholder = "literalantiq" <> show counter
+                    separation
+                      | all (== ' ') (takeWhile (/= '\n') outRev) = ""
+                      | otherwise = " "
+                 in go (MAntiq 1) (drop 10 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "", AntiqKindSpliced) : antiqsRev) (counter + 1)
+            | startsWith "$s{{" input ->
+                let placeholder = "literalantiq" <> show counter
+                    separation
+                      | all (== ' ') (takeWhile (/= '\n') outRev) = ""
+                      | otherwise = " "
+                 in go (MAntiq 1) (drop 4 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "", AntiqKindString) : antiqsRev) (counter + 1)
             | startsWith "{{" input ->
                 let placeholder = "literalantiq" <> show counter
                     separation
                       | all (== ' ') (takeWhile (/= '\n') outRev) = ""
                       | otherwise = " "
-                 in go (MAntiq 1) (drop 2 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "") : antiqsRev) (counter + 1)
+                 in go (MAntiq 1) (drop 2 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "", AntiqKindTerm) : antiqsRev) (counter + 1)
             | c == '?' -> case rest of
                 (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go MTop rest2 out' buf' antiqsRev counter
                 [] -> let (out', buf') = emit c in adv MTop out' buf' antiqsRev counter
@@ -543,10 +575,10 @@ go mode input outRev bufRev antiqsRev counter = case (mode, input) of
             | startsWith "}}" input ->
                 if depth <= 1
                   then
-                    let ((placeholder, _), antiqs') = case antiqsRev of
+                    let ((placeholder, _, kind), antiqs') = case antiqsRev of
                           (latest : restAntiqs) -> (latest, restAntiqs)
-                          [] -> (("", ""), [])
-                     in go MTop (drop 2 input) outRev [] ((placeholder, bufRev) : antiqs') counter
+                          [] -> (("", "", AntiqKindTerm), [])
+                     in go MTop (drop 2 input) outRev [] ((placeholder, bufRev, kind) : antiqs') counter
                   else let (out', buf') = emitStr "}}" in go (MAntiq (depth - 1)) (drop 2 input) out' buf' antiqsRev counter
             | c == '?' -> case rest of
                 (c2 : rest2) -> let (out', buf') = emitStr [c, c2] in go (MAntiq depth) rest2 out' buf' antiqsRev counter
