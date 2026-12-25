@@ -24,6 +24,10 @@ adder = cases
     handle (k (plusOne two)) with adder
   { abilities.Literal.formatExpression _term -> k } ->
     handle (k None) with adder
+  { abilities.Literal.parsePattern _body -> k } ->
+    handle (k meta.Pattern.PUnbound) with adder
+  { abilities.Literal.formatPattern _pat -> k } ->
+    handle (k None) with adder
   { a } -> a
 
 inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
@@ -31,6 +35,10 @@ inc = cases
   { abilities.Literal.parseExpression _body -> k } ->
     handle (k $unison{{ x -> (Nat.+) x 1 }}) with inc
   { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with inc
+  { abilities.Literal.parsePattern _body -> k } ->
+    handle (k meta.Pattern.PUnbound) with inc
+  { abilities.Literal.formatPattern _pat -> k } ->
     handle (k None) with inc
   { a } -> a
 
@@ -41,6 +49,10 @@ adder2 = cases
   { abilities.Literal.parseExpression _body -> k } ->
     handle (k $codebaseAlias{{ (Nat.+) 40 2 }}) with adder2
   { abilities.Literal.formatExpression _term -> k } ->
+    handle (k None) with adder2
+  { abilities.Literal.parsePattern _body -> k } ->
+    handle (k meta.Pattern.PUnbound) with adder2
+  { abilities.Literal.formatPattern _pat -> k } ->
     handle (k None) with adder2
   { a } -> a
 ```

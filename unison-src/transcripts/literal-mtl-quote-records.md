@@ -144,7 +144,7 @@ duplicates _ =
 
 unsorted : '{IO} Boolean
 unsorted _ =
-  pat = meta.Pattern.PRecord [("z", meta.Pattern.PVar), ("a", meta.Pattern.PVar)]
+  pat = meta.Pattern.PRecord [("z", (meta.Pattern.PVar "")), ("a", (meta.Pattern.PVar ""))]
   body =
     meta.Term.Term (Set.Set Map.Tip)
       (meta.ABT.Abs (meta.Name.Name "z")

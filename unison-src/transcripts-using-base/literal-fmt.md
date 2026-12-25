@@ -322,6 +322,10 @@ fmt = cases
     handle (k (fmtExpand body)) with fmt
   { abilities.Literal.formatExpression term -> k } ->
     handle (k (fmtFormat term)) with fmt
+  { abilities.Literal.parsePattern _body -> k } ->
+    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with fmt
+  { abilities.Literal.formatPattern _pat -> k } ->
+    handle (k None) with fmt
   { a } -> a
 
 name : Text

@@ -16,6 +16,8 @@ mini = cases
   { abilities.Literal.parseExpression _body -> k } ->
     k (meta.Term.Term miniFrees (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText "mini"))))
   { abilities.Literal.formatExpression _term -> k } -> k None
+  { abilities.Literal.parsePattern _body -> k } -> k meta.Pattern.PUnbound
+  { abilities.Literal.formatPattern _pat -> k } -> k None
   { a } -> a
 
 > $mini{{anything}}
