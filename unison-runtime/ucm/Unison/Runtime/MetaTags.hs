@@ -121,7 +121,8 @@ metaPatternPUnboundTag,
   metaPatternPEffectBindTag,
   metaPatternPRecordTag,
   metaPatternPSequenceLiteralTag,
-  metaPatternPSequenceOpTag ::
+  metaPatternPSequenceOpTag,
+  metaPatternPSplicedTag ::
     PackedTag
 ( metaPatternPUnboundTag,
   metaPatternPVarTag,
@@ -138,9 +139,10 @@ metaPatternPUnboundTag,
   metaPatternPEffectBindTag,
   metaPatternPRecordTag,
   metaPatternPSequenceLiteralTag,
-  metaPatternPSequenceOpTag
+  metaPatternPSequenceOpTag,
+  metaPatternPSplicedTag
   )
-    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] <-
+    | [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q] <-
         mkTags
           "meta Pattern tags"
           Meta.patternRef
@@ -159,9 +161,10 @@ metaPatternPUnboundTag,
             Meta.patternPEffectBindId,
             Meta.patternPRecordId,
             Meta.patternPSequenceLiteralId,
-            Meta.patternPSequenceOpId
+            Meta.patternPSequenceOpId,
+            Meta.patternPSplicedId
           ] =
-        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+        (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q)
     | otherwise = internalBug [] "missing meta Pattern tags"
 
 metaKindKStarTag, metaKindKArrowTag :: PackedTag

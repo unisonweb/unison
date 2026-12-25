@@ -195,3 +195,5 @@ builtinTypeForPatternLiterals = \case
   Pattern.SequenceLiteral _ _ -> Nothing
   Pattern.SequenceOp _ _ _ _ -> Nothing
   Pattern.RecordLiteral {} -> Nothing
+  Pattern.Marked _ _ p -> builtinTypeForPatternLiterals p
+  Pattern.LiteralForm {} -> Nothing

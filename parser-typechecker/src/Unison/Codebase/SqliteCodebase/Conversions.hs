@@ -146,6 +146,8 @@ term1to2 h =
       V1.Pattern.SequenceLiteral _ ps -> V2.Term.PSequenceLiteral (goPat <$> ps)
       V1.Pattern.SequenceOp _ p op p2 ->
         V2.Term.PSequenceOp (goPat p) (goSeqOp op) (goPat p2)
+      V1.Pattern.Marked _loc r p -> V2.Term.PMarked (reference1to2 r) (goPat p)
+      V1.Pattern.LiteralForm _loc h b -> V2.Term.PLiteralForm h b
     goSeqOp = \case
       V1.Pattern.Cons -> V2.Term.PCons
       V1.Pattern.Snoc -> V2.Term.PSnoc
@@ -212,6 +214,8 @@ term2to1 h lookupCT =
             V1.Pattern.EffectBind a (V1.ConstructorReference (reference2to1 r) i) <$> traverse goPat ps <*> goPat p
           V2.Term.PSequenceLiteral ps -> V1.Pattern.SequenceLiteral a <$> traverse goPat ps
           V2.Term.PSequenceOp p1 op p2 -> V1.Pattern.SequenceOp a <$> goPat p1 <*> pure (goOp op) <*> goPat p2
+          V2.Term.PMarked r p -> V1.Pattern.Marked a (reference2to1 r) <$> goPat p
+          V2.Term.PLiteralForm h b -> pure $ V1.Pattern.LiteralForm a h b
         goOp = \case
           V2.Term.PCons -> V1.Pattern.Cons
           V2.Term.PSnoc -> V1.Pattern.Snoc

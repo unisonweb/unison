@@ -436,7 +436,7 @@ metaTermRef =
 metaTermFRef =
   Reference.Derived
     ( unsafeMetaHash
-        "v2fj29kcdj0dbl0ifbuummpvp9hs55mthiko85bajbd0v5bbk789gdqk61s5sqckj8kad34dhdgqcgq6ct2bu7j866v29o9h9ngajsg"
+        "v551o64ssp8t79vaoscoe7fhlv5lbhlgjf4lmvl9c33ojnlgnmjcpsthqpq3hphcmoj48m0dvs1t5tudreiu7vmt7a72c109al0qs8g"
     )
     0
 metaTypeFRef =
@@ -451,7 +451,7 @@ literalRef :: TypeReference
 literalRef =
   Reference.Derived
     ( unsafeMetaHash
-        "ktfdbjsnj4oqfimkb1u5i9utc4cl9ocj4ogjn7kij0tkch25nffpvauusdh3smkbq3eo6set69ju05j5rlar26utd5ohumldibic7rg"
+        "fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8"
     )
     0
 

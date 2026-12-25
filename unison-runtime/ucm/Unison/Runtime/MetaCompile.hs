@@ -62,7 +62,7 @@ import Unison.Runtime.Stack
   )
 import Unison.Runtime.TypeNumbers qualified as TN
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..))
+import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..))
 import Unison.Term (MatchCase (..), Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
@@ -223,7 +223,7 @@ decodeProtoMatchCase :: Val -> Either Text (ProtoMatchCase Symbol ())
 decodeProtoMatchCase = \case
   BoxedVal (DataC tag [pVal, gVal, bVal])
     | tag == TT.metaMatchCaseTag -> do
-        pat <- decodePattern pVal
+        pat <- decodeProtoPattern pVal
         guard <- decodeOptional decodeProtoTerm gVal
         body <- decodeProtoTerm bVal
         pure (ProtoMatchCase pat guard body)
@@ -517,8 +517,6 @@ decodePattern = \case
   BoxedVal (Enum tag)
     | tag == TT.metaPatternPUnboundTag ->
         pure (Pat.Unbound ())
-    | tag == TT.metaPatternPVarTag ->
-        pure (Pat.Var ())
   BoxedVal (Data1 tag inner)
     | TN.typeReference (Tags.typeTag tag) == Meta.patternRef ->
         if
@@ -543,9 +541,9 @@ decodePattern = \case
           | tag == TT.metaPatternPBytesTag -> do
               b <- decodeBytes inner
               pure (Pat.Bytes () b)
-          | tag == TT.metaPatternPAsTag -> do
-              p <- decodePattern inner
-              pure (Pat.As () p)
+          | tag == TT.metaPatternPVarTag -> do
+              _name <- decodeText inner
+              pure (Pat.Var ())
           | tag == TT.metaPatternPEffectPureTag -> do
               p <- decodePattern inner
               pure (Pat.EffectPure () p)
@@ -574,6 +572,10 @@ decodePattern = \case
         ps <- decodeList decodePattern psVal
         cont <- decodePattern contVal
         pure (Pat.EffectBind () (ConstructorReference r (fromIntegral cid)) ps cont)
+  BoxedVal (DataC tag [_nameVal, pVal])
+    | tag == TT.metaPatternPAsTag -> do
+        p <- decodePattern pVal
+        pure (Pat.As () p)
   BoxedVal (DataC tag [lVal, opVal, rVal])
     | tag == TT.metaPatternPSequenceOpTag -> do
         l <- decodePattern lVal
@@ -581,6 +583,80 @@ decodePattern = \case
         r <- decodePattern rVal
         pure (Pat.SequenceOp () l op r)
   v -> shapeError "meta.Pattern" v
+
+decodeProtoPattern :: Val -> Either Text (ProtoPat Symbol ())
+decodeProtoPattern = \case
+  BoxedVal (Enum tag)
+    | tag == TT.metaPatternPUnboundTag ->
+        pure PPUnbound
+  BoxedVal (Data1 tag inner)
+    | TN.typeReference (Tags.typeTag tag) == Meta.patternRef ->
+        if
+          | tag == TT.metaPatternPBooleanTag -> do
+              b <- decodeBoolean inner
+              pure (PPBoolean b)
+          | tag == TT.metaPatternPIntTag,
+            IntVal i <- inner ->
+              pure (PPInt (fromIntegral i))
+          | tag == TT.metaPatternPNatTag,
+            NatVal n <- inner ->
+              pure (PPNat n)
+          | tag == TT.metaPatternPFloatTag,
+            DoubleVal f <- inner ->
+              pure (PPFloat f)
+          | tag == TT.metaPatternPTextTag -> do
+              t <- decodeText inner
+              pure (PPText t)
+          | tag == TT.metaPatternPCharTag,
+            CharVal c <- inner ->
+              pure (PPChar c)
+          | tag == TT.metaPatternPBytesTag -> do
+              b <- decodeBytes inner
+              pure (PPBytes b)
+          | tag == TT.metaPatternPVarTag -> do
+              name <- decodeText inner
+              pure (PPVar name)
+          | tag == TT.metaPatternPEffectPureTag -> do
+              p <- decodeProtoPattern inner
+              pure (PPEffectPure p)
+          | tag == TT.metaPatternPRecordTag -> do
+              fields <- decodeFields decodeProtoPattern inner
+              pure (PPRecord fields)
+          | tag == TT.metaPatternPSequenceLiteralTag -> do
+              ps <- decodeList decodeProtoPattern inner
+              pure (PPSequenceLiteral ps)
+          | otherwise ->
+              Left ("Meta.compile: unknown Pattern Data1 tag (proto): " <> Text.pack (show tag))
+  BoxedVal (DataC tag [rVal, cidVal, psVal])
+    | tag == TT.metaPatternPConstructorTag -> do
+        r <- decodeReference rVal
+        cid <- decodeNat cidVal
+        ps <- decodeList decodeProtoPattern psVal
+        pure (PPConstructor (ConstructorReference r (fromIntegral cid)) ps)
+  BoxedVal (DataC tag [rVal, cidVal, psVal, contVal])
+    | tag == TT.metaPatternPEffectBindTag -> do
+        r <- decodeReference rVal
+        cid <- decodeNat cidVal
+        ps <- decodeList decodeProtoPattern psVal
+        cont <- decodeProtoPattern contVal
+        pure (PPEffectBind (ConstructorReference r (fromIntegral cid)) ps cont)
+  BoxedVal (DataC tag [nameVal, pVal])
+    | tag == TT.metaPatternPAsTag -> do
+        name <- decodeText nameVal
+        p <- decodeProtoPattern pVal
+        pure (PPAs name p)
+  BoxedVal (DataC tag [lVal, opVal, rVal])
+    | tag == TT.metaPatternPSequenceOpTag -> do
+        l <- decodeProtoPattern lVal
+        op <- decodeSeqOp opVal
+        r <- decodeProtoPattern rVal
+        pure (PPSequenceOp l op r)
+  BoxedVal (Data2 tag segVal tyVal)
+    | tag == TT.metaPatternPSplicedTag -> do
+        seg <- decodeSegment segVal
+        ty <- decodeMetaType tyVal
+        pure (PPSpliced seg ty)
+  v -> shapeError "meta.Pattern (proto)" v
 
 decodeSeqOp :: Val -> Either Text SeqOp
 decodeSeqOp = \case

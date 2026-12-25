@@ -2858,6 +2858,8 @@ c2xTerm saveText saveDefn tm tp =
       C.Term.PEffectBind r i bindings k -> C.Term.PEffectBind <$> bitraverse lookupText lookupDefn r <*> pure i <*> traverse goPat bindings <*> goPat k
       C.Term.PSequenceLiteral ps -> C.Term.PSequenceLiteral <$> traverse goPat ps
       C.Term.PSequenceOp l op r -> C.Term.PSequenceOp <$> goPat l <*> pure op <*> goPat r
+      C.Term.PMarked r p -> C.Term.PMarked <$> bitraverse lookupText lookupDefn r <*> goPat p
+      C.Term.PLiteralForm h b -> C.Term.PLiteralForm <$> lookupText h <*> lookupText b
 
     done :: ((S.Term.Term, Maybe S.Term.Type), (Seq Text, Seq Hash)) -> m (LocalIds' t d, S.Term.Term, Maybe S.Term.Type)
     done ((tm, tp), (localTextValues, localDefnValues)) = do

@@ -5,6 +5,7 @@
 module Unison.Cli.LiteralExpansion
   ( runLiteralExpansion,
     runLiteralFormat,
+    runLiteralPatternFormat,
   )
 where
 
@@ -39,8 +40,8 @@ import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralExpansion (Executor (..), ExpansionResult (..), desugarUnisonBody, expandLiteralsInFile)
-import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..))
+import Unison.Syntax.LiteralExpansion (Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile)
+import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoPatSplices)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Name qualified as SyntaxName
 import Unison.Term (Term)
@@ -66,20 +67,46 @@ runLiteralExpansion env names penv uf =
     executor :: Executor Symbol
     executor =
       Executor
-        { runExpansion = \ann headName body -> do
-            isUnison <- routesUnisonTemplate env names uf headName
-            if isUnison
-              then do
-                result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
-                pure (UnisonTemplate <$> result)
-              else case resolveHead names uf headName of
-                Left err -> pure (Left err)
-                Right handlerRef -> do
-                  result <- runHandler env handlerRef headName body
-                  pure ((\(ref, proto, declaredTy) -> ProtoExpansion ref proto declaredTy) <$> result)
+        { runExpansion = \ann sort headName body -> case sort of
+            ExpressionSort -> runExpansionExpression ann headName body
+            PatternSort -> runExpansionPattern ann headName body
         , runFormat = runFormatForHandler env
         , runParseBody = runParseBodyForHandler env
         }
+    runExpansionExpression ann headName body = do
+      isUnison <- routesUnisonTemplate env names uf headName
+      if isUnison
+        then do
+          result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
+          pure (UnisonTemplate <$> result)
+        else case resolveHead names uf headName of
+          Left err -> pure (Left err)
+          Right handlerRef -> do
+            result <- runHandler env handlerRef headName body
+            pure ((\(ref, proto, declaredTy) -> ProtoExpansion ref proto declaredTy) <$> result)
+    runExpansionPattern ann headName body = do
+      isUnison <- routesUnisonTemplate env names uf headName
+      if isUnison
+        then do
+          result <- desugarUnisonBodyPattern penv ann ("$" <> headName <> "{{...}}") body
+          case result of
+            Left err -> pure (Left err)
+            Right tm -> do
+              evaluated <- case resolveFreeVars (Names.shadowing (UFNames.toNames uf) names) tm of
+                Left err -> pure (Left err)
+                Right tm' -> evaluatePlainTerm env tm'
+              pure $ case evaluated of
+                Left err -> Left err
+                Right valTerm -> case decodePatternFromTerm valTerm of
+                  Left err -> Left err
+                  Right protoPat
+                    | null (protoPatSplices protoPat) -> Right (ProtoPatternExpansion (Reference.Builtin "unison") protoPat)
+                    | otherwise -> Left ("$" <> headName <> "{{...}}: $unison pattern template result contains a splice reference")
+        else case resolveHead names uf headName of
+          Left err -> pure (Left err)
+          Right handlerRef -> do
+            result <- runPatternHandler env handlerRef headName body
+            pure ((\(ref, protoPat) -> ProtoPatternExpansion ref protoPat) <$> result)
 
 
 -- | Whether a literal head routes to the @$unison@ desugaring
@@ -160,6 +187,47 @@ runHandler env handlerRef headName body = case handlerRef of
   where
     headDescription = "$" <> headName <> "{{...}}"
 
+-- | Substituting resolved references for the free variables of a
+-- @$unison@ pattern-template construction term (stage 3, Q71):
+-- the desugared code is evaluated during expansion to a
+-- @meta.Pattern@ value, so its free variables (the @meta.Pattern@
+-- constructors and closed antiquation code) must be resolved
+-- against the client names first. Antiquations referencing
+-- client locals cannot be evaluated this way and are rejected.
+resolveFreeVars :: Names -> Term Symbol Ann -> Either Text (Term Symbol Ann)
+resolveFreeVars names tm =
+  let freeVarsList = Set.toList (ABT.freeVars tm)
+      resolve v = case SyntaxName.parseText (Var.name v) of
+        Nothing -> Left v
+        Just nm ->
+          case NamesWithHistory.lookupHQTerm NamesWithHistory.IncludeSuffixes (HQ.NameOnly nm) names of
+            refs
+              | Set.size refs == 1 -> case Set.findMin refs of
+                  Referent.Ref r -> Right (Term.ref (ABT.annotation tm) r)
+                  Referent.Con cr _ct -> Right (Term.constructor (ABT.annotation tm) cr)
+              | otherwise -> Left v
+      resolved = zip freeVarsList (map resolve freeVarsList)
+   in case [v | (v, Left _) <- resolved] of
+        (v : _) -> Left ("$" <> Var.name v <> "{{...}}: unresolved variable `" <> Var.name v <> "` in $unison pattern template (antiquations must be closed provider code)")
+        [] -> Right (ABT.substs [(v, tm') | (v, Right tm') <- resolved] tm)
+
+runPatternHandler :: Env -> Referent -> Text -> Text -> IO (Either Text (Reference, ProtoPat Symbol ()))
+runPatternHandler env handlerRef headName body = case handlerRef of
+  Referent.Ref termRef -> do
+    mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
+    case mTy of
+      Nothing -> pure (Left (headDescription <> ": handler has no known type"))
+      Just ty -> case declaredResultType ty of
+        Left err -> pure (Left (headDescription <> ": " <> err))
+        Right _declaredTy -> do
+          result <- evaluateLiteralRequest env termRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
+          pure $ case result >>= decodePatternFromTerm of
+            Left err -> Left err
+            Right protoPat -> Right (termRef, protoPat)
+  Referent.Con _ _ -> pure (Left (headDescription <> ": notation head is not a term handler"))
+  where
+    headDescription = "$" <> headName <> "{{...}}"
+
 declaredResultType :: Type Symbol Ann -> Either Text (Type Symbol ())
 declaredResultType ty = go ty
   where
@@ -189,7 +257,7 @@ declaredResultType ty = go ty
 
 evaluateHandler :: Env -> Reference -> Type Symbol () -> Text -> IO (Either Text (ProtoTerm Symbol (), Type Symbol ()))
 evaluateHandler env termRef declaredTy body = do
-  result <- evaluateLiteralRequest env termRef 0 (Term.text () body)
+  result <- evaluateLiteralRequest env termRef (fromIntegral MetaSource.literalParseExpressionId) (Term.text () body)
   pure $ case result >>= decodeProtoFromTerm of
     Left err -> Left err
     Right proto -> Right (proto, declaredTy)
@@ -209,24 +277,50 @@ evaluateLiteralRequest env termRef ctorIx argTerm = do
     Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
     Right (_response, resultTerm) -> pure (Right resultTerm)
 
--- | Run a handler's @formatExpression@ (constructor 1) on a final
+-- | Evaluate a plain provider/code term with the sandboxed
+-- runtime, returning the decompiled result term (used for
+-- @$unison@ pattern templates, which compute a @meta.Pattern@
+-- value, stage 3 Q71).
+evaluatePlainTerm :: Env -> Term Symbol Ann -> IO (Either Text (Term Symbol ()))
+evaluatePlainTerm env tm = do
+  let codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
+  result <- Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime (Term.amap (const ()) tm)
+  case result of
+    Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
+    Right (_response, resultTerm) -> pure (Right resultTerm)
+
+-- | Run a handler's @formatExpression@ (constructor 2) on a final
 -- expansion, encoding the expansion as a @meta.Term meta.TermF@
 -- value term for the request argument (stage 2b, Q62/Q63).
 -- Also used at print time to recompute literal bodies (Q61).
+-- With a pattern argument, runs @formatPattern@ (constructor 3).
 runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either Text (Maybe Text))
-runLiteralFormat = runFormatForHandler
+runLiteralFormat env ref tm = runFormatForHandler env ref (Left tm)
 
-runFormatForHandler :: Env -> Reference -> Term Symbol Ann -> IO (Either Text (Maybe Text))
-runFormatForHandler env handlerRef finalTerm = case encodeMetaTermValue (Term.amap (const ()) finalTerm) of
-  Left err -> pure (Left err)
-  Right argTerm -> do
-    result <- evaluateLiteralRequest env handlerRef 1 argTerm
-    pure (result >>= decodeOptionalTextFromTerm)
+runLiteralPatternFormat :: Env -> Reference -> Pattern Ann -> [Symbol] -> IO (Either Text (Maybe Text))
+runLiteralPatternFormat env ref pat names = runFormatForHandler env ref (Right (pat, names))
 
-runParseBodyForHandler :: Env -> Reference -> Text -> IO (Either Text (ProtoTerm Symbol ()))
-runParseBodyForHandler env handlerRef body = do
-  result <- evaluateLiteralRequest env handlerRef 0 (Term.text () body)
-  pure (result >>= decodeProtoFromTerm)
+runFormatForHandler :: Env -> Reference -> Either (Term Symbol Ann) (Pattern Ann, [Symbol]) -> IO (Either Text (Maybe Text))
+runFormatForHandler env handlerRef finalExpansion = case finalExpansion of
+  Left finalTerm -> case encodeMetaTermValue (Term.amap (const ()) finalTerm) of
+    Left err -> pure (Left err)
+    Right argTerm -> do
+      result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalFormatExpressionId) argTerm
+      pure (result >>= decodeOptionalTextFromTerm)
+  Right (finalPat, binderNames) -> case encodeMetaPatternWithNames (map Var.name binderNames) (fmap (const ()) finalPat) of
+    Left err -> pure (Left err)
+    Right (_names', argTerm) -> do
+      result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalFormatPatternId) argTerm
+      pure (result >>= decodeOptionalTextFromTerm)
+
+runParseBodyForHandler :: Env -> Reference -> ExpansionSort -> Text -> IO (Either Text (Either (ProtoTerm Symbol ()) (ProtoPat Symbol ())))
+runParseBodyForHandler env handlerRef sort body = case sort of
+  ExpressionSort -> do
+    result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParseExpressionId) (Term.text () body)
+    pure (Left <$> (result >>= decodeProtoFromTerm))
+  PatternSort -> do
+    result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
+    pure (Right <$> (result >>= decodePatternFromTerm))
 
 decodeOptionalTextFromTerm :: Term Symbol () -> Either Text (Maybe Text)
 decodeOptionalTextFromTerm tm = decodeOptionalFromTerm asTextTerm tm
@@ -379,38 +473,61 @@ encodeMetaOptional f (Just x) = do
   pure (metaCtorApp DD.optionalRef DD.someId [xTm])
 
 encodeMetaPattern :: Pattern () -> Either Text (Term Symbol ())
-encodeMetaPattern pat = case pat of
-  Pat.Unbound _ -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPUnboundId [])
-  Pat.Var _ -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPVarId [])
-  Pat.Boolean _ b -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPBooleanId [Term.boolean () b])
-  Pat.Int _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPIntId [Term.int () n])
-  Pat.Nat _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPNatId [Term.nat () n])
-  Pat.Float _ n -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPFloatId [Term.float () n])
-  Pat.Text _ t -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPTextId [Term.text () t])
-  Pat.Char _ c -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPCharId [Term.char () c])
-  Pat.Bytes _ bs -> pure (metaCtorApp MetaSource.patternRef MetaSource.patternPBytesId [bytesTerm bs])
+encodeMetaPattern pat = snd <$> encodeMetaPatternWithNames (cycle [""]) pat
+
+-- | Encode an internal pattern as a @meta.Pattern@ value term,
+-- consuming binder names (for variable and as-patterns, in
+-- preorder) from the supplied list.
+encodeMetaPatternWithNames :: [Text] -> Pattern () -> Either Text ([Text], Term Symbol ())
+encodeMetaPatternWithNames names pat = case pat of
+  Pat.Unbound _ -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPUnboundId [])
+  Pat.Var _ -> case names of
+    (n : ns) -> pure (ns, metaCtorApp MetaSource.patternRef MetaSource.patternPVarId [Term.text () n])
+    [] -> pure ([], metaCtorApp MetaSource.patternRef MetaSource.patternPVarId [Term.text () ""])
+  Pat.Boolean _ b -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPBooleanId [Term.boolean () b])
+  Pat.Int _ n -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPIntId [Term.int () n])
+  Pat.Nat _ n -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPNatId [Term.nat () n])
+  Pat.Float _ n -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPFloatId [Term.float () n])
+  Pat.Text _ t -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPTextId [Term.text () t])
+  Pat.Char _ c -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPCharId [Term.char () c])
+  Pat.Bytes _ bs -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPBytesId [bytesTerm bs])
   Pat.Constructor _ (GConstructorReference.ConstructorReference ref ix) pats -> do
-    patTms <- traverse encodeMetaPattern pats
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPConstructorId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms])
-  Pat.As _ p -> do
-    pTm <- encodeMetaPattern p
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPAsId [pTm])
+    (names', patTms) <- encodeMany names pats
+    pure (names', metaCtorApp MetaSource.patternRef MetaSource.patternPConstructorId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms])
+  Pat.As _ p -> case names of
+    (n : ns) -> do
+      (ns', pTm) <- encodeMetaPatternWithNames ns p
+      pure (ns', metaCtorApp MetaSource.patternRef MetaSource.patternPAsId [Term.text () n, pTm])
+    [] -> do
+      (ns', pTm) <- encodeMetaPatternWithNames [] p
+      pure (ns', metaCtorApp MetaSource.patternRef MetaSource.patternPAsId [Term.text () "", pTm])
   Pat.EffectPure _ p -> do
-    pTm <- encodeMetaPattern p
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPEffectPureId [pTm])
+    (names', pTm) <- encodeMetaPatternWithNames names p
+    pure (names', metaCtorApp MetaSource.patternRef MetaSource.patternPEffectPureId [pTm])
   Pat.EffectBind _ (GConstructorReference.ConstructorReference ref ix) pats cont -> do
-    patTms <- traverse encodeMetaPattern pats
-    contTm <- encodeMetaPattern cont
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPEffectBindId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms, contTm])
+    (names1, patTms) <- encodeMany names pats
+    (names2, contTm) <- encodeMetaPatternWithNames names1 cont
+    pure (names2, metaCtorApp MetaSource.patternRef MetaSource.patternPEffectBindId [encodeMetaReference ref, Term.nat () (fromIntegral ix), Term.list () patTms, contTm])
   Pat.SequenceLiteral _ pats -> do
-    patTms <- traverse encodeMetaPattern pats
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceLiteralId [Term.list () patTms])
+    (names', patTms) <- encodeMany names pats
+    pure (names', metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceLiteralId [Term.list () patTms])
   Pat.SequenceOp _ l op r -> do
-    lTm <- encodeMetaPattern l
-    rTm <- encodeMetaPattern r
-    pure (metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceOpId [lTm, encodeMetaSeqOp op, rTm])
-  Pat.RecordLiteral _ _ ->
-    Left "cannot encode record literal patterns in a meta term"
+    (names1, lTm) <- encodeMetaPatternWithNames names l
+    (names2, rTm) <- encodeMetaPatternWithNames names1 r
+    pure (names2, metaCtorApp MetaSource.patternRef MetaSource.patternPSequenceOpId [lTm, encodeMetaSeqOp op, rTm])
+  Pat.RecordLiteral _ fields -> do
+    (names', fieldTms) <- encodeMany names (Map.elems fields)
+    let fieldPairs = zipWith (\name patTm -> Term.apps' (Term.constructor () (GConstructorReference.ConstructorReference (Reference.Builtin "Pair") 0)) [Term.text () name, patTm]) (Map.keys fields) fieldTms
+    pure (names', metaCtorApp MetaSource.patternRef MetaSource.patternPRecordId [Term.list () fieldPairs])
+  Pat.Marked _ _ inner -> encodeMetaPatternWithNames names inner
+  Pat.LiteralForm _ _ _ -> Left "cannot encode literal form patterns in a meta term"
+  where
+    encodeMany :: [Text] -> [Pattern ()] -> Either Text ([Text], [Term Symbol ()])
+    encodeMany ns [] = pure (ns, [])
+    encodeMany ns (q : qs) = do
+      (ns1, tm) <- encodeMetaPatternWithNames ns q
+      (ns2, tms) <- encodeMany ns1 qs
+      pure (ns2, tm : tms)
 
 encodeMetaSeqOp :: Pat.SeqOp -> Term Symbol ()
 encodeMetaSeqOp Pat.Cons = metaCtorApp MetaSource.seqOpRef MetaSource.seqOpPConsId []
@@ -786,49 +903,59 @@ decodeProtoMatchCaseFromTerm tm = do
         <*> decodeProtoFromTerm bodyTm
     else Left "expected meta.MatchCase value"
 
-decodePatternFromTerm :: Term Symbol () -> Either Text (Pattern ())
+decodePatternFromTerm :: Term Symbol () -> Either Text (ProtoPat Symbol ())
 decodePatternFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.patternRef
     then Left "expected meta.Pattern value"
     else case () of
       _
-        | cid == fromIntegral MetaSource.patternPUnboundId -> pure (Pat.Unbound ())
-        | cid == fromIntegral MetaSource.patternPVarId -> pure (Pat.Var ())
-        | cid == fromIntegral MetaSource.patternPBooleanId -> Pat.Boolean () <$> singleArgTerm asBool args
-        | cid == fromIntegral MetaSource.patternPIntId -> Pat.Int () <$> singleArgTerm asInt args
-        | cid == fromIntegral MetaSource.patternPNatId -> Pat.Nat () <$> singleArgTerm asNatTerm args
-        | cid == fromIntegral MetaSource.patternPFloatId -> Pat.Float () <$> singleArgTerm asFloat args
-        | cid == fromIntegral MetaSource.patternPTextId -> Pat.Text () <$> singleArgTerm asTextTerm args
-        | cid == fromIntegral MetaSource.patternPCharId -> Pat.Char () <$> singleArgTerm asChar args
-        | cid == fromIntegral MetaSource.patternPBytesId -> Pat.Bytes () <$> singleArgTerm asBytesTerm args
+        | cid == fromIntegral MetaSource.patternPUnboundId -> pure PPUnbound
+        | cid == fromIntegral MetaSource.patternPVarId -> PPVar <$> singleArgTerm asTextTerm args
+        | cid == fromIntegral MetaSource.patternPBooleanId -> PPBoolean <$> singleArgTerm asBool args
+        | cid == fromIntegral MetaSource.patternPIntId -> PPInt <$> singleArgTerm asInt args
+        | cid == fromIntegral MetaSource.patternPNatId -> PPNat <$> singleArgTerm asNatTerm args
+        | cid == fromIntegral MetaSource.patternPFloatId -> PPFloat <$> singleArgTerm asFloat args
+        | cid == fromIntegral MetaSource.patternPTextId -> PPText <$> singleArgTerm asTextTerm args
+        | cid == fromIntegral MetaSource.patternPCharId -> PPChar <$> singleArgTerm asChar args
+        | cid == fromIntegral MetaSource.patternPBytesId -> PPBytes <$> singleArgTerm asBytesTerm args
         | cid == fromIntegral MetaSource.patternPConstructorId -> do
             (refTm, natTm, patsTm) <- arg3 "meta.Pattern.PConstructor" args
             ref <- decodeReferenceFromTerm refTm
             n <- asNatTerm natTm
             pats <- decodeTermListFromTerm decodePatternFromTerm patsTm
-            pure (Pat.Constructor () (GConstructorReference.ConstructorReference ref (fromIntegral n)) pats)
+            pure (PPConstructor (GConstructorReference.ConstructorReference ref (fromIntegral n)) pats)
         | cid == fromIntegral MetaSource.patternPAsId -> do
-            pTm <- arg1 "meta.Pattern.PAs" args
-            Pat.As () <$> decodePatternFromTerm pTm
+            (nameTm, pTm) <- arg2 "meta.Pattern.PAs" args
+            PPAs <$> asTextTerm nameTm <*> decodePatternFromTerm pTm
         | cid == fromIntegral MetaSource.patternPEffectPureId -> do
             pTm <- arg1 "meta.Pattern.PEffectPure" args
-            Pat.EffectPure () <$> decodePatternFromTerm pTm
+            PPEffectPure <$> decodePatternFromTerm pTm
         | cid == fromIntegral MetaSource.patternPEffectBindId -> do
             (refTm, natTm, patsTm, contTm) <- arg4 "meta.Pattern.PEffectBind" args
             ref <- decodeReferenceFromTerm refTm
             n <- asNatTerm natTm
             pats <- decodeTermListFromTerm decodePatternFromTerm patsTm
             cont <- decodePatternFromTerm contTm
-            pure (Pat.EffectBind () (GConstructorReference.ConstructorReference ref (fromIntegral n)) pats cont)
+            pure (PPEffectBind (GConstructorReference.ConstructorReference ref (fromIntegral n)) pats cont)
+        | cid == fromIntegral MetaSource.patternPRecordId -> do
+            fieldsTm <- arg1 "meta.Pattern.PRecord" args
+            PPRecord <$> decodeTermListFromTerm decodeField fieldsTm
         | cid == fromIntegral MetaSource.patternPSequenceLiteralId -> do
             patsTm <- arg1 "meta.Pattern.PSequenceLiteral" args
-            Pat.SequenceLiteral () <$> decodeTermListFromTerm decodePatternFromTerm patsTm
+            PPSequenceLiteral <$> decodeTermListFromTerm decodePatternFromTerm patsTm
         | cid == fromIntegral MetaSource.patternPSequenceOpId -> do
             (lTm, opTm, rTm) <- arg3 "meta.Pattern.PSequenceOp" args
-            Pat.SequenceOp () <$> decodePatternFromTerm lTm <*> decodeSeqOpFromTerm opTm <*> decodePatternFromTerm rTm
+            PPSequenceOp <$> decodePatternFromTerm lTm <*> decodeSeqOpFromTerm opTm <*> decodePatternFromTerm rTm
+        | cid == fromIntegral MetaSource.patternPSplicedId -> do
+            (segTm, tyTm) <- arg2 "meta.Pattern.PSpliced" args
+            PPSpliced <$> decodeSegmentFromTerm segTm <*> decodeMetaTypeFromTerm tyTm
         | otherwise -> Left "unknown meta.Pattern constructor"
   where
+    decodeField tm = do
+      let (_pairId, pairArgs) = ctorSpine tm
+      (nameTm, patTm) <- arg2 "meta.Pattern.PRecord field" pairArgs
+      (,) <$> asTextTerm nameTm <*> decodePatternFromTerm patTm
     asBool (Term.Boolean' b) = Right b
     asBool _ = Left "expected Boolean term"
     asInt (Term.Int' n) = Right n

@@ -143,6 +143,12 @@ segmentRef = typeNamed "literal.Segment"
 literalAbilityRef :: R.Reference
 literalAbilityRef = R.DerivedId $ abilityNamedId "abilities.Literal"
 
+literalParseExpressionId, literalParsePatternId, literalFormatExpressionId, literalFormatPatternId :: DD.ConstructorId
+literalParseExpressionId = constructorNamed literalAbilityRef "abilities.Literal.parseExpression"
+literalParsePatternId = constructorNamed literalAbilityRef "abilities.Literal.parsePattern"
+literalFormatExpressionId = constructorNamed literalAbilityRef "abilities.Literal.formatExpression"
+literalFormatPatternId = constructorNamed literalAbilityRef "abilities.Literal.formatPattern"
+
 -- | All 14 meta-type references in declaration order. Exposed so
 -- 'Unison.Runtime.Builtin.Types' can fold them into the runtime's
 -- @builtinTypeNumbering@ map (which is what @mkTags@/@packTags@
@@ -229,7 +235,8 @@ patternPConstructorId,
   patternPEffectBindId,
   patternPRecordId,
   patternPSequenceLiteralId,
-  patternPSequenceOpId ::
+  patternPSequenceOpId,
+  patternPSplicedId ::
     DD.ConstructorId
 patternPConstructorId = constructorNamed patternRef "Pattern.PConstructor"
 patternPAsId = constructorNamed patternRef "Pattern.PAs"
@@ -238,6 +245,7 @@ patternPEffectBindId = constructorNamed patternRef "Pattern.PEffectBind"
 patternPRecordId = constructorNamed patternRef "Pattern.PRecord"
 patternPSequenceLiteralId = constructorNamed patternRef "Pattern.PSequenceLiteral"
 patternPSequenceOpId = constructorNamed patternRef "Pattern.PSequenceOp"
+patternPSplicedId = constructorNamed patternRef "Pattern.PSpliced"
 
 kindKStarId, kindKArrowId :: DD.ConstructorId
 kindKStarId = constructorNamed kindRef "Kind.KStar"
@@ -376,7 +384,7 @@ unique[e5j087ioc7sfa7ul1epkmrchbsta4udp] type SeqOp = PCons | PSnoc | PConcat
 
 unique[fhev77u0iqgr0uuqfa5kbba2cnvfbrb6] type Pattern
   = PUnbound
-  | PVar
+  | PVar Text
   | PBoolean Boolean
   | PInt Int
   | PNat Nat
@@ -385,12 +393,13 @@ unique[fhev77u0iqgr0uuqfa5kbba2cnvfbrb6] type Pattern
   | PChar Char
   | PBytes Bytes
   | PConstructor Reference Nat [Pattern]
-  | PAs Pattern
+  | PAs Text Pattern
   | PEffectPure Pattern
   | PEffectBind Reference Nat [Pattern] Pattern
   | PRecord [(Text, Pattern)]
   | PSequenceLiteral [Pattern]
   | PSequenceOp Pattern SeqOp Pattern
+  | PSpliced literal.Segment (Term TypeF)
 
 unique[g97m4j0ovcl5s1ptllnvkrqi54ioikdj] type Kind
   = KStar
@@ -570,6 +579,8 @@ Builder.typecheck code = match Builder.toTerm code with
   Right t -> Meta.typecheck t
 unique[dk2sontxtqv7a5atmyh9y9ap3q70zq5j] ability abilities.Literal t where
   parseExpression : Text -> {abilities.Literal t} Term TermF
+  parsePattern : Text -> {abilities.Literal t} Pattern
   formatExpression : Term TermF -> Optional Text
+  formatPattern : Pattern -> Optional Text
 
 |]

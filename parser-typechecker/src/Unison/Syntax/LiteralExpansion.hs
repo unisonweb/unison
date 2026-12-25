@@ -19,7 +19,9 @@
 module Unison.Syntax.LiteralExpansion
   ( Executor (..),
     ExpansionResult (..),
+    ExpansionSort (..),
     desugarUnisonBody,
+    desugarUnisonBodyPattern,
     expandLiteralsInFile,
     expandLiteralsInTerm,
   )
@@ -35,11 +37,13 @@ import Unison.ABT qualified as ABT
 import Unison.Parser.Ann (Ann)
 import Unison.Parsers qualified as Parsers
 import Unison.Prelude
+import Unison.Pattern (Pattern)
+import Unison.Pattern qualified as Pattern
 import Unison.Reference (Reference)
 import Unison.Reference qualified as Reference
-import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoTerm (..), protoFreeVars, protoSplices)
+import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoFreeVars, protoPatSplices, protoSplices, protoTermPatSplices)
 import Unison.Syntax.Parser qualified as Parser
-import Unison.Syntax.TermParser (desugarUnisonTemplate, literalFormVarName)
+import Unison.Syntax.TermParser (desugarUnisonPatternTemplate, desugarUnisonTemplate, literalFormVarName)
 import Unison.Term (MatchCase (..), Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
@@ -48,23 +52,31 @@ import Unison.Util.Bytes qualified as Bytes
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
+-- | Which sort an invocation occupies: expression position
+-- (whole terms) or pattern position (match case patterns).
+data ExpansionSort = ExpressionSort | PatternSort
+  deriving (Eq, Show)
+
 -- | The result of expanding one literal form through the executor:
 -- either an ordinary proto-expansion (with the handler's declared
--- result type), or a complete replacement term produced directly
--- by the executor (the @$unison@ desugaring route, Q48).
+-- result type), a proto-pattern expansion (stage 3), or a complete
+-- replacement term produced directly by the executor (the @$unison@
+-- desugaring route, Q48, expression position only).
 data ExpansionResult v
   = ProtoExpansion Reference (ProtoTerm v ()) (Type v ())
+  | ProtoPatternExpansion Reference (ProtoPat v ())
   | UnisonTemplate (Term v Ann)
 
 -- | Operations the expansion pass needs from the hosting
 -- environment: run a notation handler for one literal form;
--- run a handler's @formatExpression@ on a final expansion
--- (stage 2b round-trip check, Q63); and re-run a handler's
--- @parseExpression@ on formatted body text.
+-- run a handler's @formatExpression@/@formatPattern@ on a final
+-- expansion (stage 2b/3 round-trip check, Q63); and re-run a
+-- handler's @parseExpression@/@parsePattern@ on formatted body
+-- text.
 data Executor v = Executor
-  { runExpansion :: Ann -> Text -> Text -> IO (Either Text (ExpansionResult v))
-  , runFormat :: Reference -> Term v Ann -> IO (Either Text (Maybe Text))
-  , runParseBody :: Reference -> Text -> IO (Either Text (ProtoTerm v ()))
+  { runExpansion :: Ann -> ExpansionSort -> Text -> Text -> IO (Either Text (ExpansionResult v))
+  , runFormat :: Reference -> Either (Term v Ann) (Pattern Ann, [v]) -> IO (Either Text (Maybe Text))
+  , runParseBody :: Reference -> ExpansionSort -> Text -> IO (Either Text (Either (ProtoTerm v ()) (ProtoPat v ())))
   }
 
 expandLiteralsInFile ::
@@ -114,7 +126,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
   where
     scanFixpoint remaining term = do
       expandedRef <- newIORef False
-      result <- mapTermM (step expandedRef) term
+      result <- mapTermM (step expandedRef) expandPatternForms term
       case result of
         Left err -> pure (Left err)
         Right term' -> do
@@ -130,27 +142,35 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
         expandForm (ABT.annotation tm) headName body
       Nothing -> pure (Right tm)
     expandForm ann headName body = do
-      execResult <- runExpansion executor ann headName body
+      execResult <- runExpansion executor ann ExpressionSort headName body
       case execResult of
         Left err -> pure (Left (formDescription headName <> ": " <> err))
         Right (ProtoExpansion handlerRef proto declaredTy) ->
           validateAndExpand ann headName body handlerRef proto declaredTy
+        Right (ProtoPatternExpansion _ _) ->
+          pure (Left (formDescription headName <> ": pattern expansion returned for an expression form"))
         Right (UnisonTemplate template) ->
           pure (Right (markTerm ann (Reference.Builtin "unison") template))
     validateAndExpand :: Ann -> Text -> Text -> Reference -> ProtoTerm v () -> Type v () -> IO (Either Text (Term v Ann))
     validateAndExpand ann headName body handlerRef proto declaredTy = do
-      case validateSegments headName body proto of
+      case validateSegments headName body (protoSplices proto ++ protoTermPatSplices proto) of
         Left err -> pure (Left err)
         Right () -> case validateClosed headName proto of
           Left err -> pure (Left err)
-          Right () -> do
-            spliceResult <- parseSplices ann headName body (protoSplices proto)
-            case spliceResult of
-              Left err -> pure (Left err)
-              Right replacements -> do
-                let finalExpansion = ABT.substs replacements (convertProto ann proto)
-                marked <- roundtripMarker ann headName handlerRef finalExpansion
-                pure (Right (Term.ann ann marked (typeWithAnn declaredTy ann)))
+          Right () -> case validateHiddenBindings headName (protoPatsInTerm proto) of
+            Left err -> pure (Left err)
+            Right () -> do
+              spliceResult <- parseSplices ann headName body (protoSplices proto)
+              case spliceResult of
+                Left err -> pure (Left err)
+                Right replacements -> do
+                  patSpliceResult <- parsePatternSplices ann headName body (protoTermPatSplices proto)
+                  case patSpliceResult of
+                    Left err -> pure (Left err)
+                    Right (patRepls, _names) -> do
+                      let finalExpansion = ABT.substs replacements (convertProto ann patRepls proto)
+                      marked <- roundtripMarker ann headName handlerRef finalExpansion
+                      pure (Right (Term.ann ann marked (typeWithAnn declaredTy ann)))
     -- Stage 2b (Q60/Q63): run the handler's formatter on the final
     -- expansion and re-parse its output; only a body that
     -- round-trips to the same final expansion (modulo annotations)
@@ -158,26 +178,32 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
     -- expansion, so the definition still elaborates.
     roundtripMarker :: Ann -> Text -> Reference -> Term v Ann -> IO (Term v Ann)
     roundtripMarker ann headName handlerRef finalExpansion = do
-      formatResult <- runFormat executor handlerRef finalExpansion
+      formatResult <- runFormat executor handlerRef (Left finalExpansion)
       case formatResult of
         Right (Just bodyText) -> do
-          protoResult <- runParseBody executor handlerRef bodyText
+          protoResult <- runParseBody executor handlerRef ExpressionSort bodyText
           case protoResult of
-            Right proto2 -> case validateSegments headName bodyText proto2 of
+            Right (Left proto2) -> case validateSegments headName bodyText (protoSplices proto2 ++ protoTermPatSplices proto2) of
               Right () -> case validateClosed headName proto2 of
-                Right () -> do
-                  spliceResult <- parseSplices ann headName bodyText (protoSplices proto2)
-                  case spliceResult of
-                    Left _err -> pure finalExpansion
-                    Right replacements2 -> do
-                      let final2 = ABT.substs replacements2 (convertProto ann proto2)
-                      pure $
-                        if Term.amap (const ()) final2 == Term.amap (const ()) finalExpansion
-                          then markTerm ann handlerRef finalExpansion
-                          else finalExpansion
+                Right () -> case validateHiddenBindings headName (protoPatsInTerm proto2) of
+                  Right () -> do
+                    spliceResult <- parseSplices ann headName bodyText (protoSplices proto2)
+                    case spliceResult of
+                      Left _err -> pure finalExpansion
+                      Right replacements2 -> do
+                        patSpliceResult <- parsePatternSplices ann headName bodyText (protoTermPatSplices proto2)
+                        case patSpliceResult of
+                          Left _err -> pure finalExpansion
+                          Right (patRepls2, _names2) -> do
+                            let final2 = ABT.substs replacements2 (convertProto ann patRepls2 proto2)
+                            pure $
+                              if Term.amap (const ()) final2 == Term.amap (const ()) finalExpansion
+                                then markTerm ann handlerRef finalExpansion
+                                else finalExpansion
+                  Left _err -> pure finalExpansion
                 Left _err -> pure finalExpansion
               Left _err -> pure finalExpansion
-            Left _err -> pure finalExpansion
+            _ -> pure finalExpansion
         _ -> pure finalExpansion
     parseSplices ::
       Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either Text [(v, Term v Ann)])
@@ -201,6 +227,164 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
                 Left err -> pure (Left err)
                 Right expanded ->
                   go ((placeholderVar start end, Term.ann ann expanded (typeWithAnn expectedTy ann)) : acc) rest
+    expandLiteralFormPattern :: Ann -> Text -> Text -> IO (Either Text (Pattern Ann, [v]))
+    expandLiteralFormPattern ann headName body = do
+      execResult <- runExpansion executor ann PatternSort headName body
+      case execResult of
+        Left err -> pure (Left (formDescription headName <> ": " <> err))
+        Right (ProtoPatternExpansion handlerRef protoPat) ->
+          validateAndExpandPattern ann headName body handlerRef protoPat
+        Right _ ->
+          pure (Left (formDescription headName <> ": expression expansion returned for a pattern form"))
+    validateAndExpandPattern :: Ann -> Text -> Text -> Reference -> ProtoPat v () -> IO (Either Text (Pattern Ann, [v]))
+    validateAndExpandPattern ann headName body handlerRef protoPat = do
+      case validateSegments headName body (protoPatSplices protoPat) of
+        Left err -> pure (Left err)
+        Right () -> case if handlerRef == Reference.Builtin "unison" then Right () else validateHiddenBindings headName [protoPat] of
+          Left err -> pure (Left err)
+          Right () -> do
+            spliceResult <- parsePatternSplices ann headName body (protoPatSplices protoPat)
+            case spliceResult of
+              Left err -> pure (Left err)
+              Right (patRepls, namesMap) -> do
+                let finalPat = convertProtoPat ann patRepls protoPat
+                    binderNames = collectPatBinderNames protoPat namesMap
+                case dupBinderName binderNames of
+                  Just dupName -> pure (Left (formDescription headName <> ": duplicate binder `" <> Var.name dupName <> "` in spliced patterns"))
+                  Nothing -> do
+                    marked <- roundtripMarkerPattern ann headName handlerRef finalPat binderNames
+                    pure (Right (marked, binderNames))
+    roundtripMarkerPattern :: Ann -> Text -> Reference -> Pattern Ann -> [v] -> IO (Pattern Ann)
+    roundtripMarkerPattern ann headName handlerRef finalPat binderNames
+      | handlerRef == Reference.Builtin "unison" = pure (Pattern.Marked ann handlerRef finalPat)
+      | otherwise = do
+      formatResult <- runFormat executor handlerRef (Right (finalPat, binderNames))
+      case formatResult of
+        Right (Just bodyText) -> do
+          protoResult <- runParseBody executor handlerRef PatternSort bodyText
+          case protoResult of
+            Right (Right proto2) -> case validateSegments headName bodyText (protoPatSplices proto2) of
+              Right () -> case validateHiddenBindings headName [proto2] of
+                Right () -> do
+                  spliceResult <- parsePatternSplices ann headName bodyText (protoPatSplices proto2)
+                  case spliceResult of
+                    Left _err -> pure finalPat
+                    Right (patRepls2, _names2) ->
+                      pure $ if convertProtoPat ann patRepls2 proto2 == finalPat then Pattern.Marked ann handlerRef finalPat else finalPat
+                Left _err -> pure finalPat
+              Left _err -> pure finalPat
+            _ -> pure finalPat
+        _ -> pure finalPat
+    parsePatternSplices ::
+      Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either Text (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
+    parsePatternSplices _ann headName body splices = go Map.empty Map.empty (List.nub splices)
+      where
+        go :: Map.Map (Int, Int) (Pattern Ann) -> Map.Map (Int, Int) [v] -> [((Int, Int), Type v ())] -> IO (Either Text (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
+        go repls names [] = pure (Right (repls, names))
+        go repls names (((start, end), _expectedTy) : rest) = do
+          let segmentText = Text.take (end - start) (Text.drop start body)
+          parsedResult <- parseSegmentPattern headName segmentText
+          case parsedResult of
+            Left err -> pure (Left err)
+            Right (parsedPat, parsedNames) -> do
+              expandedResult <- expandPatternForms parsedNames parsedPat
+              case expandedResult of
+                Left err -> pure (Left err)
+                Right (_remaining, finalPat, allNames) ->
+                  go (Map.insert (start, end) finalPat repls) (Map.insert (start, end) allNames names) rest
+    parseSegmentPattern :: Text -> Text -> IO (Either Text (Pattern Ann, [v]))
+    parseSegmentPattern headName segmentText = do
+      let wrapped = "match () with " <> Text.unpack (Text.replace "\n" " " segmentText) <> " -> ()"
+      parseResult <- (Parsers.parseTerm wrapped penv :: IO (Either (Parser.Err v) (Term v Ann)))
+      case parseResult of
+        Left perr ->
+          pure . Left $
+            formDescription headName
+              <> ": could not parse spliced pattern segment `"
+              <> segmentText <> "`: " <> tshow perr
+        Right tm -> case tm of
+          Term.Match' _ [MatchCase pat _ (ABT.AbsN' vs _)] -> pure (Right (pat, vs))
+          _ -> pure . Left $ formDescription headName <> ": internal error parsing spliced pattern segment `" <> segmentText <> "`"
+    expandPatternForms :: [v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))
+    expandPatternForms queue0 pat0 = go queue0 pat0
+      where
+        go :: [v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))
+        go queue pat = case pat of
+          Pattern.Var _ -> case queue of
+            (n : qs) -> pure (Right (qs, pat, [n]))
+            [] -> pure (Right ([], pat, []))
+          Pattern.As loc sub -> case queue of
+            (n : qs) -> do
+              r <- go qs sub
+              pure $ case r of
+                Left err -> Left err
+                Right (qs', sub', names) -> Right (qs', Pattern.As loc sub', n : names)
+            [] -> do
+              r <- go [] sub
+              pure $ case r of
+                Left err -> Left err
+                Right (qs', sub', names) -> Right (qs', Pattern.As loc sub', names)
+          Pattern.LiteralForm loc h b -> do
+            r <- expandLiteralFormPattern loc h b
+            pure $ case r of
+              Left err -> Left err
+              Right (finalPat, names) -> Right (queue, finalPat, names)
+          Pattern.Marked loc r inner -> do
+            res <- go queue inner
+            pure $ case res of
+              Left err -> Left err
+              Right (qs, inner', names) -> Right (qs, Pattern.Marked loc r inner', names)
+          Pattern.Constructor loc cr pats -> do
+            r <- goMany queue pats
+            pure $ case r of
+              Left err -> Left err
+              Right (qs, pats', names) -> Right (qs, Pattern.Constructor loc cr pats', names)
+          Pattern.RecordLiteral loc fields -> do
+            r <- goMany queue (Map.elems fields)
+            pure $ case r of
+              Left err -> Left err
+              Right (qs, pats', names) -> Right (qs, Pattern.RecordLiteral loc (Map.fromList (zip (Map.keys fields) pats')), names)
+          Pattern.EffectPure loc sub -> do
+            r <- go queue sub
+            pure $ case r of
+              Left err -> Left err
+              Right (qs, sub', names) -> Right (qs, Pattern.EffectPure loc sub', names)
+          Pattern.EffectBind loc cr pats cont -> do
+            r1 <- goMany queue pats
+            case r1 of
+              Left err -> pure (Left err)
+              Right (qs1, pats', names1) -> do
+                r2 <- go qs1 cont
+                pure $ case r2 of
+                  Left err -> Left err
+                  Right (qs2, cont', names2) -> Right (qs2, Pattern.EffectBind loc cr pats' cont', names1 ++ names2)
+          Pattern.SequenceLiteral loc pats -> do
+            r <- goMany queue pats
+            pure $ case r of
+              Left err -> Left err
+              Right (qs, pats', names) -> Right (qs, Pattern.SequenceLiteral loc pats', names)
+          Pattern.SequenceOp loc l op r -> do
+            r1 <- go queue l
+            case r1 of
+              Left err -> pure (Left err)
+              Right (qs1, l', names1) -> do
+                r2 <- go qs1 r
+                pure $ case r2 of
+                  Left err -> Left err
+                  Right (qs2, r', names2) -> Right (qs2, Pattern.SequenceOp loc l' op r', names1 ++ names2)
+          _ -> pure (Right (queue, pat, []))
+        goMany :: [v] -> [Pattern Ann] -> IO (Either Text ([v], [Pattern Ann], [v]))
+        goMany queue [] = pure (Right (queue, [], []))
+        goMany queue (p : ps) = do
+          r1 <- go queue p
+          case r1 of
+            Left err -> pure (Left err)
+            Right (qs1, p', names1) -> do
+              r2 <- goMany qs1 ps
+              pure $ case r2 of
+                Left err -> Left err
+                Right (qs2, ps', names2) -> Right (qs2, p' : ps', names1 ++ names2)
+
 -- | Wrap an expansion in the stage 2b provenance marker:
 -- @literal.mark expansion handlerRef@, an identity application
 -- (see the @literal.mark@ builtin) carrying the provider
@@ -242,6 +426,40 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
             case desugarUnisonTemplate penv.names ann antiqs template of
             Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
             Right construction -> pure (Right construction)
+  where
+    parseAntiq (placeholder, sourceText) = do
+      parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
+      pure (placeholder, case parsed of
+        Left perr -> Left $ headDesc <> ": could not parse antiquotation {{" <> sourceText <> "}}: " <> tshow perr
+        Right tm -> Right tm)
+
+-- | Pattern-position analogue of 'desugarUnisonBody' (stage 3,
+-- Q71): split the body at antiquations, parse the template as a
+-- syntax pattern, and desugar it into a @meta.Pattern@
+-- construction expression.
+desugarUnisonBodyPattern ::
+  forall v. (Var v) =>
+  Parser.ParsingEnv IO ->
+  Ann ->
+  Text ->
+  Text ->
+  IO (Either Text (Term v Ann))
+desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body of
+  Left err -> pure (Left (headDesc <> ": " <> err))
+  Right (templateText, antiqSources) -> do
+    parsedAntiqs <- traverse parseAntiq antiqSources
+    case [err | (_, Left err) <- parsedAntiqs] of
+      (err : _) -> pure (Left err)
+      [] -> do
+        let antiqs = [(Text.pack ph, tm) | (ph, Right tm) <- parsedAntiqs]
+        templateResult <- Parsers.parsePattern (Text.unpack templateText) penv {Parser.insideQuote = True}
+        case templateResult of
+          Left perr ->
+            pure . Left $ headDesc <> ": could not parse $unison pattern template: " <> tshow perr
+          Right pat ->
+            case desugarUnisonPatternTemplate penv.names ann antiqs pat of
+              Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
+              Right construction -> pure (Right construction)
   where
     parseAntiq (placeholder, sourceText) = do
       parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
@@ -379,10 +597,10 @@ typeWithAnn ty ann = ABT.amap (const ann) ty
 tshow :: (Show a) => a -> Text
 tshow = Text.pack . show
 
-validateSegments :: Text -> Text -> ProtoTerm v () -> Either Text ()
-validateSegments headName body proto =
+validateSegments :: Text -> Text -> [((Int, Int), Type v a)] -> Either Text ()
+validateSegments headName body allSplices =
   let bodyLen = Text.length body
-      sorted = List.sortBy (\a b -> compare (fst (fst a)) (fst (fst b))) (protoSplices proto)
+      sorted = List.sortBy (\a b -> compare (fst (fst a)) (fst (fst b))) allSplices
       checkOne ((start, end), _) =
         if start < 0 || end > bodyLen
           then Left (formDescription headName <> ": segment [" <> tshow start <> ", " <> tshow end <> ") out of bounds for body of length " <> tshow bodyLen)
@@ -412,29 +630,29 @@ sentinelParts tm = case tm of
     | Var.name v == Text.pack literalFormVarName -> Just (headName, body)
   _ -> Nothing
 
-convertProto :: (Var v) => Ann -> ProtoTerm v () -> Term v Ann
-convertProto ann (ProtoTerm out) = case out of
+convertProto :: (Var v) => Ann -> Map.Map (Int, Int) (Pattern Ann) -> ProtoTerm v () -> Term v Ann
+convertProto ann patRepls (ProtoTerm out) = case out of
   PVar v -> Term.var ann v
-  PAbs v body -> ABT.abs' ann v (convertProto ann body)
-  PCycle body -> ABT.cycle' ann (convertProto ann body)
+  PAbs v body -> ABT.abs' ann v (convertProto ann patRepls body)
+  PCycle body -> ABT.cycle' ann (convertProto ann patRepls body)
   PTm f -> case f of
     PSpliced (start, end) _ty -> Term.var ann (placeholderVar start end)
-    _ -> ABT.tm' ann (convertF ann f)
+    _ -> ABT.tm' ann (convertF ann patRepls f)
 
-convertF :: (Var v) => Ann -> ProtoF v () -> Term.F v Ann Ann (Term v Ann)
-convertF ann = \case
-  PApp f x -> Term.App (convertProto ann f) (convertProto ann x)
-  PLam body -> Term.Lam (convertProto ann body)
-  PLet bnd body -> Term.Let False (convertProto ann bnd) (convertProto ann body)
-  PLetRec bs body -> Term.LetRec False (convertProto ann <$> bs) (convertProto ann body)
-  PIf c t e -> Term.If (convertProto ann c) (convertProto ann t) (convertProto ann e)
+convertF :: (Var v) => Ann -> Map.Map (Int, Int) (Pattern Ann) -> ProtoF v () -> Term.F v Ann Ann (Term v Ann)
+convertF ann patRepls = \case
+  PApp f x -> Term.App (convertProto ann patRepls f) (convertProto ann patRepls x)
+  PLam body -> Term.Lam (convertProto ann patRepls body)
+  PLet bnd body -> Term.Let False (convertProto ann patRepls bnd) (convertProto ann patRepls body)
+  PLetRec bs body -> Term.LetRec False (convertProto ann patRepls <$> bs) (convertProto ann patRepls body)
+  PIf c t e -> Term.If (convertProto ann patRepls c) (convertProto ann patRepls t) (convertProto ann patRepls e)
   PMatch scrut cases ->
-    Term.Match (convertProto ann scrut)
-      [ MatchCase (fmap (const ann) pat) (convertProto ann <$> guard) (convertProto ann body)
+    Term.Match (convertProto ann patRepls scrut)
+      [ MatchCase (convertProtoPat ann patRepls pat) (convertProto ann patRepls <$> guard) (convertProto ann patRepls body)
         | ProtoMatchCase pat guard body <- cases
       ]
-  PHandle h body -> Term.Handle (convertProto ann h) (convertProto ann body)
-  PAnn tm ty -> Term.Ann (convertProto ann tm) (typeWithAnn ty ann)
+  PHandle h body -> Term.Handle (convertProto ann patRepls h) (convertProto ann patRepls body)
+  PAnn tm ty -> Term.Ann (convertProto ann patRepls tm) (typeWithAnn ty ann)
   PRef r -> Term.Ref r
   PConstructor cr -> Term.Constructor cr
   PRequest cr -> Term.Request cr
@@ -449,19 +667,125 @@ convertF ann = \case
       Term.App
         (Term.builtin ann (Text.pack "Bytes.fromList"))
         (Term.list ann (Term.nat ann . fromIntegral <$> Bytes.toWord8s bs))
-  PList xs -> Term.List (Seq.fromList (convertProto ann <$> xs))
+  PList xs -> Term.List (Seq.fromList (convertProto ann patRepls <$> xs))
   PTermLink r -> Term.TermLink r
   PTypeLink r -> Term.TypeLink r
   PSpliced _ _ -> error "LiteralExpansion.convertF: PSpliced handled by convertProto"
+
+-- | Convert a proto-pattern to an internal pattern, substituting
+-- spliced patterns from the replacement map keyed by segment.
+convertProtoPat :: Ann -> Map.Map (Int, Int) (Pattern Ann) -> ProtoPat v () -> Pattern Ann
+convertProtoPat ann patRepls = go
+  where
+    go = \case
+      PPUnbound -> Pattern.Unbound ann
+      PPVar _name -> Pattern.Var ann
+      PPBoolean b -> Pattern.Boolean ann b
+      PPInt i -> Pattern.Int ann i
+      PPNat n -> Pattern.Nat ann n
+      PPFloat f -> Pattern.Float ann f
+      PPText t -> Pattern.Text ann t
+      PPChar c -> Pattern.Char ann c
+      PPBytes bs -> Pattern.Bytes ann bs
+      PPConstructor cr pats -> Pattern.Constructor ann cr (go <$> pats)
+      PPAs _name p -> Pattern.As ann (go p)
+      PPEffectPure p -> Pattern.EffectPure ann (go p)
+      PPEffectBind cr pats k -> Pattern.EffectBind ann cr (go <$> pats) (go k)
+      PPRecord fields -> Pattern.RecordLiteral ann (Map.fromList [(k, go p) | (k, p) <- fields])
+      PPSequenceLiteral pats -> Pattern.SequenceLiteral ann (go <$> pats)
+      PPSequenceOp l op r -> Pattern.SequenceOp ann (go l) op (go r)
+      PPSpliced seg _ty -> Map.findWithDefault (Pattern.Unbound ann) seg patRepls
+
+-- | Ordered binder names contributed by a proto-pattern, given
+-- per-segment binder name lists for its spliced patterns.
+collectPatBinderNames :: (Var v) => ProtoPat v a -> Map.Map (Int, Int) [v] -> [v]
+collectPatBinderNames protoPat namesMap = go protoPat
+  where
+    go = \case
+      PPSpliced seg _ty -> Map.findWithDefault [] seg namesMap
+      PPVar name -> [Var.named name]
+      PPAs name p -> Var.named name : go p
+      PPConstructor _ pats -> concatMap go pats
+      PPEffectPure p -> go p
+      PPEffectBind _ pats k -> concatMap go pats ++ go k
+      PPRecord fields -> concatMap (go . snd) (List.sortBy (\a b -> compare (fst a) (fst b)) fields)
+      PPSequenceLiteral pats -> concatMap go pats
+      PPSequenceOp l _op r -> go l ++ go r
+      _ -> []
+
+-- | All proto-patterns occurring in match cases of a proto-term.
+protoPatsInTerm :: ProtoTerm v a -> [ProtoPat v a]
+protoPatsInTerm (ProtoTerm out) = case out of
+  PVar _ -> []
+  PAbs _ body -> protoPatsInTerm body
+  PCycle body -> protoPatsInTerm body
+  PTm f -> protoPatsInF f
+
+protoPatsInF :: ProtoF v a -> [ProtoPat v a]
+protoPatsInF = \case
+  PApp f x -> protoPatsInTerm f ++ protoPatsInTerm x
+  PLam body -> protoPatsInTerm body
+  PLet bnd body -> protoPatsInTerm bnd ++ protoPatsInTerm body
+  PLetRec bs body -> concatMap protoPatsInTerm bs ++ protoPatsInTerm body
+  PIf c t e -> protoPatsInTerm c ++ protoPatsInTerm t ++ protoPatsInTerm e
+  PMatch scrut cases ->
+    protoPatsInTerm scrut
+      ++ concatMap (\c -> c.protoCasePattern : protoPatsInTerm c.protoCaseBody ++ maybe [] protoPatsInTerm c.protoCaseGuard) cases
+  PHandle h body -> protoPatsInTerm h ++ protoPatsInTerm body
+  PAnn tm _ty -> protoPatsInTerm tm
+  PList xs -> concatMap protoPatsInTerm xs
+  _ -> []
+
+-- | Hidden-bindings validation (Q72): variable and as-patterns
+-- may occur only inside spliced patterns, never forged directly
+-- in a proto-pattern.
+validateHiddenBindings :: Text -> [ProtoPat v a] -> Either Text ()
+validateHiddenBindings headName pats =
+  if any hasBinderForm pats
+    then Left (formDescription headName <> ": proto-pattern contains a binder outside a spliced pattern")
+    else Right ()
+  where
+    hasBinderForm = \case
+      PPVar _ -> True
+      PPAs _ _ -> True
+      PPConstructor _ ps -> any hasBinderForm ps
+      PPEffectPure p -> hasBinderForm p
+      PPEffectBind _ ps k -> any hasBinderForm ps || hasBinderForm k
+      PPRecord fs -> any (hasBinderForm . snd) fs
+      PPSequenceLiteral ps -> any hasBinderForm ps
+      PPSequenceOp l _o r -> hasBinderForm l || hasBinderForm r
+      _ -> False
+
+dupBinderName :: (Ord v) => [v] -> Maybe v
+dupBinderName = go Set.empty
+  where
+    go _ [] = Nothing
+    go seen (x : xs)
+      | Set.member x seen = Just x
+      | otherwise = go (Set.insert x seen) xs
+
+containsLiteralForm :: Pattern loc -> Bool
+containsLiteralForm pat = case pat of
+  Pattern.LiteralForm {} -> True
+  Pattern.Marked _ _ inner -> containsLiteralForm inner
+  Pattern.Constructor _ _ ps -> any containsLiteralForm ps
+  Pattern.RecordLiteral _ fields -> any containsLiteralForm (Map.elems fields)
+  Pattern.As _ p -> containsLiteralForm p
+  Pattern.EffectPure _ p -> containsLiteralForm p
+  Pattern.EffectBind _ _ ps k -> any containsLiteralForm ps || containsLiteralForm k
+  Pattern.SequenceLiteral _ ps -> any containsLiteralForm ps
+  Pattern.SequenceOp _ l _o r -> containsLiteralForm l || containsLiteralForm r
+  _ -> False
 
 -- | Outside-in term traversal in IO: @step@ is applied to each
 -- term before descending into its children.
 mapTermM ::
   forall v. (Var v) =>
   (Term v Ann -> IO (Either Text (Term v Ann))) ->
+  ([v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))) ->
   Term v Ann ->
   IO (Either Text (Term v Ann))
-mapTermM step tm = do
+mapTermM step expandPatternForms tm = do
   stepped <- step tm
   case stepped of
     Left err -> pure (Left err)
@@ -470,12 +794,12 @@ mapTermM step tm = do
     descend tm1 = case ABT.out tm1 of
       ABT.Var _ -> pure (Right tm1)
       ABT.Abs v body -> do
-        bodyResult <- mapTermM step body
+        bodyResult <- mapTermM step expandPatternForms body
         pure $ case bodyResult of
           Left err -> Left err
           Right body' -> Right (ABT.abs' (ABT.annotation tm1) v body')
       ABT.Cycle body -> do
-        bodyResult <- mapTermM step body
+        bodyResult <- mapTermM step expandPatternForms body
         pure $ case bodyResult of
           Left err -> Left err
           Right body' -> Right (ABT.cycle' (ABT.annotation tm1) body')
@@ -498,12 +822,12 @@ mapTermM step tm = do
       Term.Handle h body -> rebuild Term.Handle h body
       Term.App f x -> rebuild Term.App f x
       Term.Ann tm ty -> do
-        r <- mapTermM step tm
+        r <- mapTermM step expandPatternForms tm
         pure $ case r of
           Left err -> Left err
           Right tm' -> Right (Term.Ann tm' ty)
       Term.List xs -> do
-        results <- traverse (mapTermM step) (toList xs)
+        results <- traverse (mapTermM step expandPatternForms) (toList xs)
         pure $ case traverse id results of
           Left err -> Left err
           Right xs' -> Right (Term.List (Seq.fromList xs'))
@@ -511,7 +835,7 @@ mapTermM step tm = do
       Term.And a b -> rebuild Term.And a b
       Term.Or a b -> rebuild Term.Or a b
       Term.Lam body -> do
-        r <- mapTermM step body
+        r <- mapTermM step expandPatternForms body
         pure $ case r of
           Left err -> Left err
           Right body' -> Right (Term.Lam body')
@@ -519,14 +843,14 @@ mapTermM step tm = do
       Term.Let isTop bnd body -> rebuild (Term.Let isTop) bnd body
       Term.Match scrut cases -> rebuildMatch scrut cases
       Term.Record fields -> do
-        results <- traverse (\(k, tm) -> (k,) <$> mapTermM step tm) (Map.toList fields)
+        results <- traverse (\(k, tm) -> (k,) <$> mapTermM step expandPatternForms tm) (Map.toList fields)
         pure $ case traverse (\(k, r) -> (k,) <$> r) results of
           Left err -> Left err
           Right kts' -> Right (Term.Record (Map.fromList kts'))
       Term.RecordSet fname target value -> rebuild (Term.RecordSet fname) target value
       Term.RecordSetBlock path fields target -> do
-        fieldResults <- traverse (\(k, tm) -> (k,) <$> mapTermM step tm) fields
-        targetResult <- mapTermM step target
+        fieldResults <- traverse (\(k, tm) -> (k,) <$> mapTermM step expandPatternForms tm) fields
+        targetResult <- mapTermM step expandPatternForms target
         pure $ case traverse (\(k, r) -> (k,) <$> r) fieldResults of
           Left err -> Left err
           Right fields' -> case targetResult of
@@ -538,11 +862,11 @@ mapTermM step tm = do
       (Term v Ann -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
       Term v Ann -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
     rebuild ctor child1 child2 = do
-      r1 <- mapTermM step child1
+      r1 <- mapTermM step expandPatternForms child1
       case r1 of
         Left err -> pure (Left err)
         Right child1' -> do
-          r2 <- mapTermM step child2
+          r2 <- mapTermM step expandPatternForms child2
           pure $ case r2 of
             Left err -> Left err
             Right child2' -> Right (ctor child1' child2')
@@ -550,11 +874,11 @@ mapTermM step tm = do
       ([Term v Ann] -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
       [Term v Ann] -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
     rebuild2 ctor bs body = do
-      rs <- traverse (mapTermM step) bs
+      rs <- traverse (mapTermM step expandPatternForms) bs
       case traverse id rs of
         Left err -> pure (Left err)
         Right bs' -> do
-          rb <- mapTermM step body
+          rb <- mapTermM step expandPatternForms body
           pure $ case rb of
             Left err -> Left err
             Right body' -> Right (ctor bs' body')
@@ -562,12 +886,12 @@ mapTermM step tm = do
       (Term v Ann -> Term v Ann -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
       Term v Ann -> Term v Ann -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
     rebuild3 ctor c t e = do
-      rc <- mapTermM step c
+      rc <- mapTermM step expandPatternForms c
       case rc of
         Left err -> pure (Left err)
         Right c' -> rebuild (ctor c') t e
     rebuildMatch scrut cases = do
-      rs <- mapTermM step scrut
+      rs <- mapTermM step expandPatternForms scrut
       case rs of
         Left err -> pure (Left err)
         Right scrut' -> do
@@ -575,18 +899,37 @@ mapTermM step tm = do
           pure $ case traverse id casesResult of
             Left err -> Left err
             Right cases' -> Right (Term.Match scrut' cases')
-    descendCase (MatchCase pat guard body) = do
-      guardResult <- traverse (mapTermM step) guard
-      case guardResult of
-        Just (Left err) -> pure (Left err)
-        Just (Right guard') -> do
-          bodyResult <- mapTermM step body
-          pure $ case bodyResult of
-            Left err -> Left err
-            Right body' -> Right (MatchCase pat (Just guard') body')
-        Nothing -> do
-          bodyResult <- mapTermM step body
-          pure $ case bodyResult of
-            Left err -> Left err
-            Right body' -> Right (MatchCase pat Nothing body')
+    descendCase (MatchCase pat guard body)
+      | not (containsLiteralForm pat) = do
+          guardResult <- traverse (mapTermM step expandPatternForms) guard
+          case guardResult of
+            Just (Left err) -> pure (Left err)
+            Just (Right guard') -> do
+              bodyResult <- mapTermM step expandPatternForms body
+              pure $ case bodyResult of
+                Left err -> Left err
+                Right body' -> Right (MatchCase pat (Just guard') body')
+            Nothing -> do
+              bodyResult <- mapTermM step expandPatternForms body
+              pure $ case bodyResult of
+                Left err -> Left err
+                Right body' -> Right (MatchCase pat Nothing body')
+      | otherwise = do
+          let (binders, body0) = ABT.unabsA body
+              existingNames = snd <$> binders
+              guard0 = fmap (snd . ABT.unabsA) guard
+              absChain names t = foldr (\v acc -> ABT.abs' (ABT.annotation acc) v acc) t names
+          patResult <- expandPatternForms existingNames pat
+          case patResult of
+            Left err -> pure (Left err)
+            Right (_remaining, pat', allNames) -> do
+              guardResult <- traverse (mapTermM step expandPatternForms) guard0
+              case guardResult of
+                Just (Left err) -> pure (Left err)
+                _ -> do
+                  bodyResult <- mapTermM step expandPatternForms body0
+                  pure $ case (guardResult, bodyResult) of
+                    (_, Left err) -> Left err
+                    (Just (Right guard'), Right body') -> Right (MatchCase pat' (Just (absChain allNames guard')) (absChain allNames body'))
+                    (Nothing, Right body') -> Right (MatchCase pat' Nothing (absChain allNames body'))
 

@@ -29,6 +29,8 @@ data Pattern loc
   | PatternEffectBind loc !Reference !ConstructorId [Pattern loc] (Pattern loc)
   | PatternSequenceLiteral loc [Pattern loc]
   | PatternSequenceOp loc (Pattern loc) !SeqOp (Pattern loc)
+  | PatternMarked loc !Reference (Pattern loc)
+  | PatternLiteralForm loc !Text !Text
   deriving stock (Foldable, Functor, Generic, Ord, Show, Traversable)
 
 data SeqOp
@@ -67,6 +69,10 @@ instance H.Tokenizable (Pattern p) where
     H.Tag 15
       : (H.Nat . fromIntegral $ Map.size fields)
       : foldMap (\(fieldName, p) -> H.tokens fieldName ++ H.tokens p) (Map.toAscList fields)
+  tokens (PatternMarked _ r p) =
+    [H.Tag 16, H.accumulateToken r] ++ H.tokens p
+  tokens (PatternLiteralForm _ h b) =
+    H.Tag 17 : H.tokens h ++ H.tokens b
 
 instance Eq (Pattern loc) where
   PatternUnbound _ == PatternUnbound _ = True
@@ -84,4 +90,6 @@ instance Eq (Pattern loc) where
   PatternBytes _ b == PatternBytes _ b2 = b == b2
   PatternSequenceLiteral _ ps == PatternSequenceLiteral _ ps2 = ps == ps2
   PatternSequenceOp _ ph op pt == PatternSequenceOp _ ph2 op2 pt2 = ph == ph2 && op == op2 && pt == pt2
+  PatternMarked _ r p == PatternMarked _ r2 p2 = r == r2 && p == p2
+  PatternLiteralForm _ h b == PatternLiteralForm _ h2 b2 = h == h2 && b == b2
   _ == _ = False

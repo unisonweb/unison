@@ -14,8 +14,11 @@ module Unison.Syntax.LiteralProto
     ProtoF (..),
     ProtoLit (..),
     ProtoMatchCase (..),
+    ProtoPat (..),
     protoFreeVars,
     protoSplices,
+    protoPatSplices,
+    protoTermPatSplices,
   )
 where
 
@@ -25,7 +28,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Word (Word64)
 import Unison.ConstructorReference (GConstructorReference)
-import Unison.Pattern (Pattern)
+import Unison.Pattern (SeqOp)
 import Unison.Reference (Reference)
 import Unison.Referent (Referent)
 import Unison.Type (Type)
@@ -79,13 +82,36 @@ data ProtoLit
 
 data ProtoMatchCase v a = ProtoMatchCase
   { -- | The case pattern. `meta.Pattern` variable patterns carry no
-    -- variable name (a PR #6251 limitation), so patterns decode
-    -- with unit locations and pattern-bound variables are not
-    -- recognised by 'protoFreeVarsCase'.
-    protoCasePattern :: Pattern (),
+    -- variable name (a PR #6251 limitation), so pattern-bound
+    -- variables are not recognised by 'protoFreeVarsCase'.
+    protoCasePattern :: ProtoPat v a,
     protoCaseGuard :: Maybe (ProtoTerm v a),
     protoCaseBody :: ProtoTerm v a
   }
+  deriving (Show, Eq, Ord)
+
+-- | A proto-pattern, mirroring `meta.Pattern` plus pattern splice
+-- references `splicedp[m;n;τ]` (stage 3, Q52). Variable and
+-- as-patterns carry no name, matching the pinned `meta` encoding;
+-- validation rejects them outside spliced subpatterns (Q72).
+data ProtoPat v a
+  = PPUnbound
+  | PPVar Text
+  | PPBoolean Bool
+  | PPInt Int64
+  | PPNat Word64
+  | PPFloat Double
+  | PPText Text
+  | PPChar Char
+  | PPBytes Bytes.Bytes
+  | PPConstructor (GConstructorReference Reference) [ProtoPat v a]
+  | PPAs Text (ProtoPat v a)
+  | PPEffectPure (ProtoPat v a)
+  | PPEffectBind (GConstructorReference Reference) [ProtoPat v a] (ProtoPat v a)
+  | PPRecord [(Text, ProtoPat v a)]
+  | PPSequenceLiteral [ProtoPat v a]
+  | PPSequenceOp (ProtoPat v a) SeqOp (ProtoPat v a)
+  | PPSpliced (Int, Int) (Type v a)
   deriving (Show, Eq, Ord)
 
 -- | Free variables of a proto-term, with `PAbs` binders and match
@@ -146,4 +172,42 @@ protoSplicesF = \case
   PAnn tm _ty -> protoSplices tm
   PList xs -> concatMap protoSplices xs
   PSpliced seg ty -> [(seg, ty)]
+  _ -> []
+
+-- | All splice references in a proto-pattern, in traversal order.
+protoPatSplices :: ProtoPat v a -> [((Int, Int), Type v a)]
+protoPatSplices = \case
+  PPSpliced seg ty -> [(seg, ty)]
+  PPConstructor _ pats -> concatMap protoPatSplices pats
+  PPAs _ p -> protoPatSplices p
+  PPEffectPure p -> protoPatSplices p
+  PPEffectBind _ pats k -> concatMap protoPatSplices pats ++ protoPatSplices k
+  PPRecord fields -> concatMap (protoPatSplices . snd) fields
+  PPSequenceLiteral pats -> concatMap protoPatSplices pats
+  PPSequenceOp l _op r -> protoPatSplices l ++ protoPatSplices r
+  _ -> []
+
+-- | Splice references occurring in the patterns of match cases
+-- inside a proto-term (pattern splices, as opposed to the
+-- expression splices collected by 'protoSplices').
+protoTermPatSplices :: ProtoTerm v a -> [((Int, Int), Type v a)]
+protoTermPatSplices (ProtoTerm out) = case out of
+  PVar _ -> []
+  PAbs _ body -> protoTermPatSplices body
+  PCycle body -> protoTermPatSplices body
+  PTm f -> protoTermPatSplicesF f
+
+protoTermPatSplicesF :: ProtoF v a -> [((Int, Int), Type v a)]
+protoTermPatSplicesF = \case
+  PApp f x -> protoTermPatSplices f ++ protoTermPatSplices x
+  PLam body -> protoTermPatSplices body
+  PLet bnd body -> protoTermPatSplices bnd ++ protoTermPatSplices body
+  PLetRec bs body -> concatMap protoTermPatSplices bs ++ protoTermPatSplices body
+  PIf c t e -> protoTermPatSplices c ++ protoTermPatSplices t ++ protoTermPatSplices e
+  PMatch scrut cases ->
+    protoTermPatSplices scrut
+      ++ concatMap (\c -> protoPatSplices c.protoCasePattern ++ maybe [] protoTermPatSplices c.protoCaseGuard ++ protoTermPatSplices c.protoCaseBody) cases
+  PHandle h body -> protoTermPatSplices h ++ protoTermPatSplices body
+  PAnn tm _ty -> protoTermPatSplices tm
+  PList xs -> concatMap protoTermPatSplices xs
   _ -> []

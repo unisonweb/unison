@@ -121,6 +121,8 @@ data Pattern t r
   | PEffectBind !r !ConstructorId [Pattern t r] (Pattern t r)
   | PSequenceLiteral [Pattern t r]
   | PSequenceOp (Pattern t r) !SeqOp (Pattern t r)
+  | PMarked !r (Pattern t r)
+  | PLiteralForm !t !t
   deriving (Generic, Functor, Foldable, Traversable, Show)
 
 data SeqOp
@@ -240,6 +242,8 @@ rmapPatternM ft fr = go
       PEffectBind r i ps p -> PEffectBind <$> fr r <*> pure i <*> traverse go ps <*> go p
       PSequenceLiteral ps -> PSequenceLiteral <$> traverse go ps
       PSequenceOp p1 op p2 -> PSequenceOp <$> go p1 <*> pure op <*> go p2
+      PMarked r p -> PMarked <$> fr r <*> go p
+      PLiteralForm h b -> PLiteralForm <$> ft h <*> ft b
 
 dependencies ::
   (Ord termRef, Ord typeRef, Ord termLink, Ord typeLink, Ord v) =>
@@ -260,6 +264,7 @@ dependencies =
             PEffectBind r _i args k -> typeRef r *> Foldable.traverse_ go args *> go k
             PSequenceLiteral pats -> Foldable.traverse_ go pats
             PSequenceOp l _op r -> go l *> go r
+            PMarked _r p -> go p
             _ -> pure ()
     TermLink r -> termLink r
     TypeLink r -> typeLink r

@@ -32,6 +32,8 @@ data Pattern loc
   | SequenceLiteral loc [Pattern loc]
   | SequenceOp loc (Pattern loc) !SeqOp (Pattern loc)
   | RecordLiteral loc (Map Text (Pattern loc))
+  | Marked loc !Reference (Pattern loc)
+  | LiteralForm loc !Text !Text
   deriving (Ord, Generic, Functor, Foldable, Traversable)
 
 data SeqOp
@@ -66,6 +68,8 @@ updateDependencies tms p = case p of
   SequenceLiteral loc ps -> SequenceLiteral loc (updateDependencies tms <$> ps)
   SequenceOp loc lhs op rhs ->
     SequenceOp loc (updateDependencies tms lhs) op (updateDependencies tms rhs)
+  Marked loc r p -> Marked loc r (updateDependencies tms p)
+  LiteralForm {} -> p
 
 hasSubpattern :: Pattern loc -> Pattern loc -> Bool
 hasSubpattern (Unbound {}) _ = True
@@ -99,6 +103,8 @@ hasSubpattern needle haystack = needle == haystack || partiallyApplied || go hay
     go (EffectBind _ _ ps p) = any (hasSubpattern needle) ps || hasSubpattern needle p
     go (SequenceLiteral _ ps) = any (hasSubpattern needle) ps
     go (SequenceOp _ ph _ pt) = hasSubpattern needle ph || hasSubpattern needle pt
+    go (Marked _ _ p) = hasSubpattern needle p
+    go (LiteralForm {}) = False
 
 instance Show (Pattern loc) where
   show (Unbound _) = "Unbound"
@@ -120,6 +126,8 @@ instance Show (Pattern loc) where
     "EffectBind " <> unwords [show r, show i, show ps, show k]
   show (SequenceLiteral _ ps) = "Sequence " <> intercalate ", " (fmap show ps)
   show (SequenceOp _ ph op pt) = "Sequence " <> show ph <> " " <> show op <> " " <> show pt
+  show (Marked _ r p) = "Marked " <> show r <> " " <> show p
+  show (LiteralForm _ h b) = "LiteralForm " <> show h <> " " <> show b
 
 application :: Pattern loc -> Bool
 application (Constructor _ _ (_ : _)) = True
@@ -143,6 +151,8 @@ loc = \case
   EffectBind loc _ _ _ -> loc
   SequenceLiteral loc _ -> loc
   SequenceOp loc _ _ _ -> loc
+  Marked loc _ _ -> loc
+  LiteralForm loc _ _ -> loc
 
 setLoc :: Pattern loc -> loc -> Pattern loc
 setLoc p loc = case p of
@@ -171,6 +181,8 @@ instance Eq (Pattern loc) where
   Bytes _ b == Bytes _ b2 = b == b2
   SequenceLiteral _ ps == SequenceLiteral _ ps2 = ps == ps2
   SequenceOp _ ph op pt == SequenceOp _ ph2 op2 pt2 = ph == ph2 && op == op2 && pt == pt2
+  Marked _ r p == Marked _ r2 p2 = r == r2 && p == p2
+  LiteralForm _ h b == LiteralForm _ h2 b2 = h == h2 && b == b2
   _ == _ = False
 
 foldMap' :: (Monoid m) => (Pattern loc -> m) -> Pattern loc -> m
@@ -191,9 +203,12 @@ foldMap' f p = case p of
   EffectBind _ _ ps p' -> f p <> foldMap (foldMap' f) ps <> foldMap' f p'
   SequenceLiteral _ ps -> f p <> foldMap (foldMap' f) ps
   SequenceOp _ p1 _ p2 -> f p <> foldMap' f p1 <> foldMap' f p2
+  Marked _ _ p' -> f p <> foldMap' f p'
+  LiteralForm _ _ _ -> f p
 
 generalizedDependencies ::
   (Ord r) =>
+  (Reference -> r) ->
   (Reference -> r) ->
   (Reference -> ConstructorId -> r) ->
   (Reference -> r) ->
@@ -201,7 +216,7 @@ generalizedDependencies ::
   (Reference -> r) ->
   Pattern loc ->
   Set r
-generalizedDependencies literalType dataConstructor dataType effectConstructor effectType =
+generalizedDependencies termRef literalType dataConstructor dataType effectConstructor effectType =
   Set.fromList
     . foldMap'
       ( \case
@@ -222,11 +237,14 @@ generalizedDependencies literalType dataConstructor dataType effectConstructor e
           Text _ _ -> [literalType Type.textRef]
           Char _ _ -> [literalType Type.charRef]
           Bytes _ _ -> [literalType Type.bytesRef]
+          Marked _ r _ -> [termRef r]
+          LiteralForm _ _ _ -> mempty
       )
 
 labeledDependencies :: Pattern loc -> Set LabeledDependency
 labeledDependencies =
   generalizedDependencies
+    LD.termRef
     LD.typeRef
     (\r i -> LD.dataConstructor (ConstructorReference r i))
     LD.typeRef

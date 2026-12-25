@@ -18,6 +18,7 @@ module Unison.Syntax.TermPrinter
     prettyDoc2,
     pretty0,
     literalMarkerKey,
+    literalPatternKey,
     runPretty,
     prettyPattern,
   )
@@ -978,6 +979,17 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
           Pattern.Cons -> f Annotation "+:"
           Pattern.Snoc -> f Annotation ":+"
           Pattern.Concat -> f Annotation "++"
+  Pattern.Marked loc r inner
+    | r /= Reference.Builtin "unison",
+      Just body <- Map.lookup (literalPatternKey (Pattern.Marked loc r inner)) (PrettyPrintEnv.literalFormats n) ->
+        let headName = case HQ.toName (PrettyPrintEnv.termName n (Referent.Ref r)) of
+              Just nm -> Name.toText nm
+              Nothing -> ""
+            binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
+         in (fmt S.ControlKeyword (l ("$" <> Text.unpack headName <> "{{" <> Text.unpack body <> "}}")), drop binderCount vs)
+  Pattern.Marked _ _ inner -> prettyPattern n c p vs inner
+  Pattern.LiteralForm _ h b ->
+    (fmt S.ControlKeyword (l ("$" <> Text.unpack h <> "{{" <> Text.unpack b <> "}}")), vs)
   where
     l :: (IsString s) => String -> s
     l = fromString
@@ -1731,6 +1743,8 @@ countPatternUsages n usedTm = Pattern.foldMap' f
           else countHQ usedTm $ PrettyPrintEnv.patternName n r
       Pattern.RecordLiteral _loc fields ->
         foldMap (countPatternUsages n usedTm) fields
+      Pattern.Marked _ _ _ -> mempty
+      Pattern.LiteralForm _ _ _ -> mempty
 
 countHQ :: (HasCallStack) => Set Name -> HQ.HashQualified Name -> PrintAnnotation
 countHQ used (HQ.NameOnly n)
@@ -2074,6 +2088,8 @@ isDestructuringBind scrutinee [MatchCase pat _ (ABT.AbsN' vs _)] =
       Pattern.EffectBind _ _ ps pk -> any hasLiteral (pk : ps)
       Pattern.SequenceLiteral _ ps -> any hasLiteral ps
       Pattern.SequenceOp _ p _ p2 -> hasLiteral p || hasLiteral p2
+      Pattern.Marked _ _ p -> hasLiteral p
+      Pattern.LiteralForm _ _ _ -> False
       Pattern.Var _ -> False
       Pattern.Unbound _ -> False
 isDestructuringBind _ _ = False
@@ -2903,6 +2919,9 @@ toQuotedSource ppe = \case
             Just (Pattern.Unbound pa)
         | ctorNameEndsWith ppe "meta.Pattern.PVar" cr CT.Data ->
             Just (Pattern.Var pa)
+      App' (Constructor' cr) (Text' _name)
+        | ctorNameEndsWith ppe "meta.Pattern.PVar" cr CT.Data ->
+            Just (Pattern.Var pa)
       App' (Constructor' cr) (Boolean' b)
         | ctorNameEndsWith ppe "meta.Pattern.PBoolean" cr CT.Data ->
             Just (Pattern.Boolean pa b)
@@ -2926,7 +2945,7 @@ toQuotedSource ppe = \case
             ref <- unwrapMetaReference refTm
             pats <- unwrapList unwrapPattern patList
             Just (Pattern.Constructor pa (ConstructorReference ref (fromIntegral cid)) pats)
-      App' (Constructor' cr) inner
+      App' (App' (Constructor' cr) (Text' _name)) inner
         | ctorNameEndsWith ppe "meta.Pattern.PAs" cr CT.Data -> do
             inner' <- unwrapPattern inner
             Just (Pattern.As pa inner')
@@ -3100,6 +3119,36 @@ literalMarkerKey tm = go (0 :: Int) ([] :: [(v, Int)]) tm
       Pattern.SequenceLiteral _ pats -> "PSeqLit(" <> foldMap goPattern pats <> ")"
       Pattern.SequenceOp _ l op r -> "PSeqOp(" <> goPattern l <> tShow op <> goPattern r <> ")"
       Pattern.RecordLiteral _ fields -> "PRecord(" <> foldMap (\(name, p) -> name <> goPattern p) (Map.toAscList fields) <> ")"
+      Pattern.Marked _ r p -> "PMarked(" <> tShow r <> goPattern p <> ")"
+      Pattern.LiteralForm _ h b -> "PLiteralForm(" <> h <> b <> ")"
+
+-- | Canonical key for a stage 3 marked pattern, used to match
+-- formatted bodies precomputed by the hosting command to
+-- marked patterns at print time. The encoding ignores
+-- locations, so the stored pattern and the printer's
+-- annotated pattern agree.
+literalPatternKey :: Pattern.Pattern loc -> Text
+literalPatternKey pat = "pat:" <> go pat
+  where
+    go = \case
+      Pattern.Unbound _ -> "PUnbound"
+      Pattern.Var _ -> "PVar"
+      Pattern.Boolean _ b -> "PBool(" <> tShow b <> ")"
+      Pattern.Int _ n -> "PInt(" <> tShow n <> ")"
+      Pattern.Nat _ n -> "PNat(" <> tShow n <> ")"
+      Pattern.Float _ n -> "PFloat(" <> tShow n <> ")"
+      Pattern.Text _ t -> "PText(" <> tShow (Text.length t) <> ":" <> t <> ")"
+      Pattern.Char _ c -> "PChar(" <> tShow c <> ")"
+      Pattern.Bytes _ bs -> "PBytes(" <> tShow bs <> ")"
+      Pattern.Constructor _ cr pats -> "PCtor(" <> tShow cr <> foldMap go pats <> ")"
+      Pattern.As _ p -> "PAs(" <> go p <> ")"
+      Pattern.EffectPure _ p -> "PEffectPure(" <> go p <> ")"
+      Pattern.EffectBind _ cr pats cont -> "PEffectBind(" <> tShow cr <> foldMap go pats <> go cont <> ")"
+      Pattern.SequenceLiteral _ pats -> "PSeqLit(" <> foldMap go pats <> ")"
+      Pattern.SequenceOp _ l op r -> "PSeqOp(" <> go l <> tShow op <> go r <> ")"
+      Pattern.RecordLiteral _ fields -> "PRecord(" <> foldMap (\(name, p) -> name <> go p) (Map.toAscList fields) <> ")"
+      Pattern.Marked _ r p -> "PMarked(" <> tShow r <> go p <> ")"
+      Pattern.LiteralForm _ h b -> "PLiteralForm(" <> h <> b <> ")"
 
 -- | Recover @$unison@ template source from a stored expansion:
 -- the desugared @meta.Term meta.TermF@ construction code is
@@ -3299,6 +3348,9 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             Just (Pattern.Unbound pa)
         | isMeta "meta.Pattern.PVar" cr ->
             Just (Pattern.Var pa)
+      App' (Constructor' cr) (Text' _name)
+        | isMeta "meta.Pattern.PVar" cr ->
+            Just (Pattern.Var pa)
       App' (Constructor' cr) (Boolean' b)
         | isMeta "meta.Pattern.PBoolean" cr ->
             Just (Pattern.Boolean pa b)
@@ -3322,7 +3374,7 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             ref <- unwrapMetaReference refTm
             pats <- unwrapList unwrapPattern patList
             Just (Pattern.Constructor pa (ConstructorReference ref (fromIntegral cid)) pats)
-      App' (Constructor' cr) inner
+      App' (App' (Constructor' cr) (Text' _name)) inner
         | isMeta "meta.Pattern.PAs" cr -> do
             inner' <- unwrapPattern inner
             Just (Pattern.As pa inner')

@@ -3,6 +3,8 @@
 
 module Unison.Syntax.TermParser
   ( desugarUnisonTemplate,
+    desugarUnisonPatternTemplate,
+    parsePattern,
     binding,
     blockTerm,
     doc2Block,
@@ -299,7 +301,12 @@ parsePattern =
     pLeaf1 :: P v m (Syntax.Pattern.Pattern v)
     pLeaf1 =
       asum
-        [ -- true or false or 5 or "text" or ?c
+        [ -- $name{{...}} generalized literal form (stage 3)
+          do
+            tok <- generalizedLiteral
+            let (headName, body) = L.payload tok
+            pure (Syntax.Pattern.LiteralForm (ann tok) (Text.pack headName) (Text.pack body)),
+          -- true or false or 5 or "text" or ?c
           pLiteral,
           -- _
           do
@@ -473,6 +480,8 @@ bindConstructorsInPattern =
           <*> bindConstructorsInPattern1 lpat2
       Syntax.Pattern.RecordLiteral pos fields ->
         traverse bindConstructorsInPattern1 fields <&> Pattern.RecordLiteral pos
+      Syntax.Pattern.LiteralForm pos h b ->
+        pure (Pattern.LiteralForm pos h b)
       Syntax.Pattern.SequenceLiteral pos pats -> Pattern.SequenceLiteral pos <$> traverse bindConstructorsInPattern1 pats
       Syntax.Pattern.SequenceOp pos lpat1 op lpat2 ->
         Pattern.SequenceOp pos
@@ -1074,7 +1083,7 @@ metaPattern a = go
     go = \case
       Pattern.RecordLiteral _ fields -> con "PRecord" [metaFields a (Map.toAscList (go <$> fields))]
       Pattern.Unbound _ -> bare "PUnbound"
-      Pattern.Var _ -> bare "PVar"
+      Pattern.Var _ -> con "PVar" [Term.text a ""]
       Pattern.Boolean _ b -> con "PBoolean" [Term.boolean a b]
       Pattern.Int _ i -> con "PInt" [Term.int a i]
       Pattern.Nat _ n -> con "PNat" [Term.nat a n]
@@ -1096,7 +1105,7 @@ metaPattern a = go
             Term.nat a (fromIntegral cid),
             Term.list a (go <$> pats)
           ]
-      Pattern.As _ p -> con "PAs" [go p]
+      Pattern.As _ p -> con "PAs" [Term.text a "", go p]
       Pattern.SequenceLiteral _ pats ->
         con "PSequenceLiteral" [Term.list a (go <$> pats)]
       Pattern.SequenceOp _ l op r ->
@@ -1110,6 +1119,8 @@ metaPattern a = go
             Term.list a (go <$> pats),
             go cont
           ]
+      Pattern.Marked _ _ p -> go p
+      Pattern.LiteralForm _ _ _ -> bare "PUnbound"
 
 metaSeqOp :: forall v. (Var v) => Ann -> Pattern.SeqOp -> Term v Ann
 metaSeqOp a = \case
@@ -1258,6 +1269,85 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
       Just name ->
         let hits = Names.lookupHQTerm Names.IncludeSuffixes (HQ.NameOnly name) ns
          in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
+
+-- | Desugar a @$unison{{...}}@ template in pattern position
+-- (stage 3, Q71): the syntax pattern parsed from the template
+-- body is rewritten into a @meta.Pattern@ construction
+-- expression. Antiquotation placeholders (pattern variables
+-- named by the splitter) are replaced by the antiquated
+-- provider terms, which must compute @meta.Pattern@ values.
+-- Other pattern variables become nameless @PVar@ nodes, matching
+-- the pinned @meta.Pattern@ encoding, and the names of
+-- as-patterns are dropped for the same reason.
+desugarUnisonPatternTemplate ::
+  forall v. (Var v) =>
+  Names ->
+  Ann ->
+  [(Text, Term v Ann)] ->
+  Syntax.Pattern.Pattern v ->
+  Either String (Term v Ann)
+desugarUnisonPatternTemplate ns a antiqs source = go source
+  where
+    var' n = Term.var a (Var.nameds n)
+    bare ctor = var' ("meta.Pattern." <> ctor)
+    con ctor args = Term.apps' (bare ctor) args
+    resolvePatCtor ct hq =
+      let hits = Names.lookupHQPattern Names.IncludeSuffixes hq ct ns
+       in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
+    pctor (ConstructorReference r cid) pats =
+      con "PConstructor" [metaReference a r, Term.nat a (fromIntegral cid), Term.list a pats]
+    go = \case
+      Syntax.Pattern.As _ tok sub
+        | Just _ <- lookup (Var.name (L.payload tok)) antiqs ->
+            Left "Antiquated as-pattern names are not supported in $unison pattern templates."
+        | otherwise -> do
+            sub' <- go sub
+            pure (con "PAs" [Term.text a (Var.name (L.payload tok)), sub'])
+      Syntax.Pattern.Boolean _ b -> pure (con "PBoolean" [Term.boolean a b])
+      Syntax.Pattern.Char _ c -> pure (con "PChar" [Term.char a c])
+      Syntax.Pattern.Float _ f -> pure (con "PFloat" [Term.float a f])
+      Syntax.Pattern.Int _ i -> pure (con "PInt" [Term.int a i])
+      Syntax.Pattern.Nat _ n -> pure (con "PNat" [Term.nat a n])
+      Syntax.Pattern.Text _ t -> pure (con "PText" [Term.text a t])
+      Syntax.Pattern.Bytes _ bs ->
+        pure $ con "PBytes" [Term.app a (Term.var a (Var.nameds "Bytes.fromList")) (Term.list a (Term.nat a . fromIntegral <$> Bytes.toWord8s bs))]
+      Syntax.Pattern.Constructor _ nameTok pats ->
+        case resolvePatCtor CT.Data (L.payload nameTok) of
+          Just cr -> pctor cr <$> traverse go pats
+          Nothing -> Left ("Unknown or ambiguous constructor in $unison pattern template: " <> show (L.payload nameTok))
+      Syntax.Pattern.EffectBind _ nameTok pats cont ->
+        case resolvePatCtor CT.Effect (L.payload nameTok) of
+          Just (ConstructorReference r cid) -> do
+            pats' <- traverse go pats
+            cont' <- go cont
+            pure $ con "PEffectBind" [metaReference a r, Term.nat a (fromIntegral cid), Term.list a pats', cont']
+          Nothing -> Left ("Unknown or ambiguous effect constructor in $unison pattern template: " <> show (L.payload nameTok))
+      Syntax.Pattern.EffectPure _ sub -> con "PEffectPure" <$> sequence [go sub]
+      Syntax.Pattern.Pair _ l r ->
+        pctor (ConstructorReference DD.pairRef 0) <$> sequence [go l, go r]
+      Syntax.Pattern.SequenceLiteral _ pats ->
+        con "PSequenceLiteral" <$> sequence [Term.list a <$> traverse go pats]
+      Syntax.Pattern.SequenceOp _ l op r -> do
+        l' <- go l
+        r' <- go r
+        pure $ con "PSequenceOp" [l', metaSeqOp a (case op of Syntax.Pattern.Concat -> Pattern.Concat; Syntax.Pattern.Cons -> Pattern.Cons; Syntax.Pattern.Snoc -> Pattern.Snoc), r']
+      Syntax.Pattern.Unit _ ->
+        pure (pctor (ConstructorReference DD.unitRef 0) [])
+      Syntax.Pattern.VarOrNullaryConstructor _ nameTok
+        | Just antiq <- lookup (Name.toText (L.payload nameTok)) antiqs -> pure antiq
+        | Just cr <- resolvePatCtor CT.Data (HQ.NameOnly (L.payload nameTok)) -> pure (pctor cr [])
+        | otherwise ->
+            if lastSegmentBeginsWithCapitalLetter (L.payload nameTok)
+              then Left ("Unknown or ambiguous name in $unison pattern template: " <> Text.unpack (Name.toText (L.payload nameTok)))
+              else pure (con "PVar" [Term.text a (Name.toText (L.payload nameTok))])
+      Syntax.Pattern.RecordLiteral _ fields -> do
+        fields' <- traverse go fields
+        pure (con "PRecord" [metaFields a (Map.toAscList fields')])
+      Syntax.Pattern.Unbound _ -> pure (bare "PUnbound")
+      Syntax.Pattern.LiteralForm _ _ _ ->
+        Left "Nested generalized literal forms in $unison pattern templates are not supported."
+    lastSegmentBeginsWithCapitalLetter name =
+      not (Char.isLower (Text.head (NameSegment.toUnescapedText (Name.lastSegment name))))
 
 -- | The name of the parser sentinel variable heading a generalized
 -- literal form term (prototype/tlm): the application
