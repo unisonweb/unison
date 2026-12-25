@@ -143,7 +143,9 @@ For record literals, patterns and updates see [anonymous records](literal-mtl-qu
 ## Templates always produce syntax
 
 Antiquotations and plain identifiers are still checked: an antiquoted
-value must be a `meta.Term`, and a plain name must resolve.
+value must be a `meta.Term`, and a plain name must resolve to a
+template binder, a codebase reference, or a `meta.Term`-valued
+provider local.
 
 Type annotations inside a template are dropped by the desugarer
 (they have no meaning inside a term value), so these quote fine:

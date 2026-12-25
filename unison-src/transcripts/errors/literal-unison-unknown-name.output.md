@@ -1,8 +1,10 @@
 # `$unison` template with an unknown plain identifier
 
-Stage 2 error case: plain identifiers in a `$unison` template must
-denote template binders or codebase references (Q28); an unknown
-name is a whole-form expansion error.
+Plain identifiers in a `$unison` template that are neither
+template binders nor codebase references fall back to provider
+locals (stage 3), so an unknown name is rejected by the
+ordinary typechecker as an unbound variable of the expected
+`meta.Term TermF` type.
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
@@ -20,6 +22,18 @@ badQuote = $unison{{ nosuchname }}
 The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
-Literal expansion failed: $unison{{...}}: $unison{{...}}:
-Unknown or ambiguous name in $unison template: nosuchname
+I couldn't figure out what nosuchname refers to here:
+
+    2 | badQuote = $unison{{ nosuchname }}
+
+I think its type should be:
+
+    meta.Term TermF
+
+Some common causes of this error include:
+  * Your current namespace is too deep to contain the definition
+    in its subtree
+  * The definition is part of a library which hasn't been added
+    to this project
+  * You have a typo in the name
 ```

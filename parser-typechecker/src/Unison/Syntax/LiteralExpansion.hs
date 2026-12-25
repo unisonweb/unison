@@ -432,12 +432,14 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
       let (parseText, describe)
             | kind == AntiqKindSpliced = ("(" <> Text.unpack sourceText <> ")", "$spliced{{...}}")
             | kind == AntiqKindString = (Text.unpack sourceText, "$s{{...}}")
+            | kind == AntiqKindList = (Text.unpack sourceText, "$list{{...}}")
             | otherwise = (Text.unpack sourceText, "{{...}}")
       parsed <- Parsers.parseTerm parseText penv
       pure (placeholder, case parsed of
         Left perr -> Left $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
         Right tm -> case kind of
           AntiqKindString -> Right (AntiqString tm)
+          AntiqKindList -> Right (AntiqList tm)
           AntiqKindSpliced -> case tm of
             TupleTerm' [segTm, tyTm] -> Right (AntiqSpliced segTm tyTm)
             _ -> Left (headDesc <> ": $spliced{{...}} expects `segment, expectedType`, got: " <> sourceText)
@@ -458,7 +460,7 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
   Left err -> pure (Left (headDesc <> ": " <> err))
   Right (_, antiqSources)
     | any (\(_, _, kind) -> kind /= AntiqKindTerm) antiqSources ->
-        pure (Left (headDesc <> ": $s{{...}} and $spliced{{...}} are not supported in $unison pattern templates"))
+        pure (Left (headDesc <> ": $s{{...}}, $spliced{{...}} and $list{{...}} are not supported in $unison pattern templates"))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
     case [err | (_, Left err, _) <- parsedAntiqs] of
@@ -497,10 +499,12 @@ splitAntiquotations body
         Right (Text.pack (reverse outRev), [(ph, Text.pack (reverse src), kind) | (ph, src, kind) <- reverse antiqsRev])
 
 -- | Which flavour of antiquotation a splitter entry came from:
--- ordinary @{{...}}@, a @$s{{...}}@ string splice, or a
--- @$spliced{{...}}@ segment splice (expression templates only;
--- pattern templates reject the latter two).
-data AntiqKind = AntiqKindTerm | AntiqKindString | AntiqKindSpliced
+-- ordinary @{{...}}@, a @$s{{...}}@ string splice, a
+-- @$spliced{{...}}@ segment splice, or a @$list{{...}}@ splice
+-- plugging a computed @[meta.Term meta.TermF]@ as a @TermF.List@
+-- node (expression templates only; pattern templates reject
+-- the latter three).
+data AntiqKind = AntiqKindTerm | AntiqKindString | AntiqKindSpliced | AntiqKindList
   deriving (Eq, Show)
 
 data ScanMode
@@ -541,6 +545,12 @@ go mode input outRev bufRev antiqsRev counter = case (mode, input) of
         adv mode' out' buf' antiqs' counter' = go mode' rest out' buf' antiqs' counter'
      in case mode of
           MTop
+            | startsWith "$list{{" input ->
+                let placeholder = "literalantiq" <> show counter
+                    separation
+                      | all (== ' ') (takeWhile (/= '\n') outRev) = ""
+                      | otherwise = " "
+                 in go (MAntiq 1) (drop 7 input) (' ' : reverse placeholder ++ reverse separation ++ outRev) [] ((placeholder, "", AntiqKindList) : antiqsRev) (counter + 1)
             | startsWith "$spliced{{" input ->
                 let placeholder = "literalantiq" <> show counter
                     separation

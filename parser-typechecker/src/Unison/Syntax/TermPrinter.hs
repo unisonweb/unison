@@ -556,6 +556,17 @@ pretty0
                         <> ty'
                         <> fmt S.ControlKeyword "}}"
                     )
+            -- @($ literal list splice $) inner@ — sentinel produced by
+            -- 'toUnisonTemplateSource' for @$list@ list splices in
+            -- @$unison@ construction code. Rendered as @$list{{ ... }}@.
+            App' (Var' v) inner
+              | Var.name v == "$ literal list splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "$list{{"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}}"
+                    )
             -- Stage 2b provenance marker:
             -- @literal.mark expansion handlerRef@. For @$unison@,
             -- recover the template from construction code; for
@@ -3334,9 +3345,14 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             updates <- unwrapList (unwrapField unwrapUpdate) fields
             ABT.tm' a . RecordSetBlock labels updates <$> unwrapMetaTermNode target
       App' (Constructor' cr) elemsTm
-        | isMeta "meta.TermF.List" cr -> do
-            elems <- unwrapList unwrapMetaTermNode elemsTm
-            Just (list a elems)
+        | isMeta "meta.TermF.List" cr ->
+            case unwrapList unwrapMetaTermNode elemsTm of
+              Just elems -> Just (list a elems)
+              Nothing ->
+                -- A non-literal @TermF.List@ payload can only come
+                -- from a @$list@ list splice: keep the antiquated
+                -- provider term as-is inside the sentinel.
+                Just (app a (var a (Var.named "$ literal list splice $")) elemsTm)
       App' (App' (Constructor' cr) innerTm) _tyTm
         | isMeta "meta.TermF.Ann" cr ->
             unwrapMetaTermNode innerTm

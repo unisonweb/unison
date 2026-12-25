@@ -277,7 +277,9 @@ For record literals, patterns and updates see [anonymous records](literal-mtl-qu
 ## Templates always produce syntax
 
 Antiquotations and plain identifiers are still checked: an antiquoted
-value must be a `meta.Term`, and a plain name must resolve.
+value must be a `meta.Term`, and a plain name must resolve to a
+template binder, a codebase reference, or a `meta.Term`-valued
+provider local.
 
 Type annotations inside a template are dropped by the desugarer
 (they have no meaning inside a term value), so these quote fine:
@@ -333,7 +335,16 @@ unknownName = $unison{{ missingQuotedDefinition }}
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  Literal expansion failed: $unison{{...}}: $unison{{...}}:
-  Unknown or ambiguous name in $unison template:
-  missingQuotedDefinition
+  I couldn't figure out what missingQuotedDefinition refers to here:
+
+      1 | unknownName = $unison{{ missingQuotedDefinition }}
+
+  I also don't know what type it should be.
+
+  Some common causes of this error include:
+    * Your current namespace is too deep to contain the
+      definition in its subtree
+    * The definition is part of a library which hasn't been
+      added to this project
+    * You have a typo in the name
 ```

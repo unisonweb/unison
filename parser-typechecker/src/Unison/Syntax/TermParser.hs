@@ -1137,13 +1137,16 @@ metaLit a ctor payload =
 -- | How an antiquotation in a @$unison@ template is spliced into
 -- the desugared construction: an ordinary antiquotation plugs a
 -- computed @meta.Term@, a @$s{{...}}@ string splice plugs a
--- computed 'Text' as a @LitText@ leaf, and a @$spliced{{...}}@
+-- computed 'Text' as a @LitText@ leaf, a @$spliced{{...}}@
 -- splice plugs a computed @literal.Segment@ and expected-type
--- term as a @TermF.Spliced@ node (expression templates only).
+-- term as a @TermF.Spliced@ node, and a @$list{{...}}@ splice
+-- plugs a computed @[meta.Term meta.TermF]@ as a @TermF.List@
+-- node (expression templates only).
 data AntiqPayload v a
   = AntiqTerm (Term v a)
   | AntiqString (Term v a)
   | AntiqSpliced (Term v a) (Term v a)
+  | AntiqList (Term v a)
 
 
 -- | Desugar a @$unison{{...}}@ template (prototype/tlm stage 2,
@@ -1153,8 +1156,17 @@ data AntiqPayload v a
 -- the @meta.Builder@ route. Bound template variables become
 -- @meta.ABT.Var@ nodes; other free variables must resolve uniquely
 -- in the client names as codebase references (Q28: plain
--- identifiers denote template binders or codebase references,
--- never provider locals). Antiquotation placeholders, supplied by
+-- identifiers denote template binders or codebase references).
+-- As a stage-3 amendment, a free variable resolving to no
+-- codebase reference falls back to a provider local: it is
+-- spliced as-is under @literal.splice@, so the provider
+-- typechecker enforces that it is bound in scope and has type
+-- @meta.Term meta.TermF@. Template binders and uniquely
+-- resolving codebase references take precedence over this
+-- fallback, matching the Figure 6b discipline in which plain
+-- template identifiers are never parser-action variables and
+-- action variables enter only by antiquotation. Antiquotation
+-- placeholders, supplied by
 -- the caller as placeholder-name\/provider-term pairs, are
 -- replaced by the antiquoted provider expressions themselves.
 desugarUnisonTemplate ::
@@ -1189,6 +1201,8 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
                 pure (Term.app a (Term.ref a (Reference.Builtin "literal.splice")) tm)
               AntiqString tm ->
                 pure (node "Lit" [metaLit a "Literal.LitText" tm])
+              AntiqList tm ->
+                pure (node "List" [tm])
               AntiqSpliced segTm tyTm ->
                 pure (node "Spliced" [segTm, tyTm])
         | Set.member v bound -> pure (mvar (Var.name v))
@@ -1198,6 +1212,17 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
               pure $ node "Constructor" [metaCtorRef a r (fromIntegral cid)]
             Just (Referent.Con (ConstructorReference r cid) CT.Effect) ->
               pure $ node "Request" [metaCtorRef a r (fromIntegral cid)]
+            Nothing
+              | codebaseHitCount v == 0 ->
+                  -- Plain provider-local fallback (stage 3): no
+                  -- template binder and no codebase reference
+                  -- claims this name, so splice the provider
+                  -- variable itself. The @literal.splice@ identity
+                  -- forces the elaborator to check that the local
+                  -- is bound in scope with type
+                  -- @meta.Term meta.TermF@; the printer renders
+                  -- this back as an ordinary @{{...}}@ antiquotation.
+                  pure (Term.app a (Term.ref a (Reference.Builtin "literal.splice")) (Term.var a v))
             Nothing -> Left ("Unknown or ambiguous name in $unison template: " <> Var.nameStr v)
       Term.Ref' r ->
         pure $ node "Ref" [metaReference a r]
@@ -1287,6 +1312,11 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
       Just name ->
         let hits = Names.lookupHQTerm Names.IncludeSuffixes (HQ.NameOnly name) ns
          in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
+
+    codebaseHitCount :: v -> Int
+    codebaseHitCount v = case Name.parseText (Var.name v) of
+      Nothing -> 0
+      Just name -> Set.size (Names.lookupHQTerm Names.IncludeSuffixes (HQ.NameOnly name) ns)
 
 -- | Desugar a @$unison{{...}}@ template in pattern position
 -- (stage 3, Q71): the syntax pattern parsed from the template

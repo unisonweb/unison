@@ -145,3 +145,44 @@ splicedQ = $unison{{ $spliced{{seg1, natTyQ}} }}
 scratch/main> add
 scratch/main> view greetQ splicedQ
 ```
+
+Plain free identifiers in an expression template that are
+neither template binders nor codebase references fall back to
+provider locals, provided the local has type
+`meta.Term meta.TermF`; the elaborator enforces that through
+the `literal.splice` wrapper, and printing renders the local
+back as an ordinary antiquotation. Template binders still win
+over a provider local of the same name. List splices
+`$list{{...}}` plug a computed `[meta.Term meta.TermF]` into a
+`TermF.List` node:
+
+```unison
+wrapQ : meta.Term meta.TermF -> meta.Term meta.TermF
+wrapQ childTerm = $unison{{ (Text.++) "x" childTerm }}
+
+shadowQ : meta.Term meta.TermF -> meta.Term meta.TermF
+shadowQ childTerm = $unison{{ childTerm -> childTerm }}
+
+listQ : [meta.Term meta.TermF] -> meta.Term meta.TermF
+listQ childrenTerms = $unison{{ $list{{childrenTerms}} }}
+
+pairQ : meta.Term meta.TermF -> [meta.Term meta.TermF] -> meta.Term meta.TermF
+pairQ firstTerm restTerms = $unison{{ (Text.++) firstTerm $list{{restTerms}} }}
+
+> match wrapQ (splicedQ) with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.App _ _)) -> "app"
+    _ -> "other"
+
+> match shadowQ (splicedQ) with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lam _)) -> "lam"
+    _ -> "other"
+
+> match listQ [splicedQ, greetQ] with
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.List _)) -> "list"
+    _ -> "other"
+```
+
+```ucm
+scratch/main> add
+scratch/main> view wrapQ shadowQ listQ pairQ
+```
