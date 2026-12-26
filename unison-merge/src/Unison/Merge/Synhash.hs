@@ -327,6 +327,9 @@ hashPatternTokens ppe = \case
     H.Tag 18
       : hashLengthToken ps
       : (Map.toAscList ps >>= \(txt, p) -> H.Text txt : hashPatternTokens ppe p)
+  Pattern.Marked _ r p ->
+    H.Tag 19 : hashReferentToken ppe (Referent.Ref r) : hashPatternTokens ppe p
+  Pattern.LiteralForm _ h b -> [H.Tag 20, H.Text h, H.Text b]
 
 hashReferentToken :: PrettyPrintEnv -> Referent -> Token
 hashReferentToken ppe =

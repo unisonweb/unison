@@ -16,6 +16,8 @@
 -- a matching decoder branch here.
 module Unison.Runtime.MetaCompile
   ( compileTerm,
+    decodeProtoTerm,
+    decodeSegment,
     decodeReference,
     typecheckTerm,
     typecheckVal,
@@ -47,6 +49,7 @@ import Unison.Referent qualified as Referent
 import Unison.Result qualified as Result
 import Unison.Runtime.MetaSource qualified as Meta
 import Unison.Runtime.MetaTags qualified as TT
+import Unison.Runtime.TypeTags qualified as Tags
 import Unison.Runtime.Stack
   ( Closure (..),
     Val (..),
@@ -58,8 +61,8 @@ import Unison.Runtime.Stack
     pattern NatVal,
   )
 import Unison.Runtime.TypeNumbers qualified as TN
-import Unison.Runtime.TypeTags qualified as TT
 import Unison.Symbol (Symbol)
+import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..))
 import Unison.Term (MatchCase (..), Term)
 import Unison.Term qualified as Term
 import Unison.Type (Type)
@@ -129,6 +132,126 @@ validateBindings = go
       Pat.SequenceLiteral _ ps -> sum (arity <$> ps)
       Pat.SequenceOp _ l _ r -> arity l + arity r
       _ -> 0
+
+-- ---------------------------------------------------------------
+-- Proto-expansion decoding (prototype/tlm)
+--
+-- Like 'decodeMetaTerm', but splice references decode to
+-- 'PSpliced' nodes instead of failing, for use by the literal
+-- expansion pass.
+-- ---------------------------------------------------------------
+
+decodeProtoTerm :: Val -> Either Text (ProtoTerm Symbol ())
+decodeProtoTerm v = case v of
+  BoxedVal (Data2 tag _freeVars abtVal)
+    | tag == TT.metaTermTermTag ->
+        ProtoTerm <$> decodeProtoAbt abtVal
+  _ -> shapeError "meta.Term (proto)" v
+
+decodeProtoAbt :: Val -> Either Text (ProtoABT Symbol ())
+decodeProtoAbt = \case
+  BoxedVal (Data1 tag nameVal)
+    | tag == TT.metaAbtVarTag -> do
+        name <- decodeName nameVal
+        pure (PVar (nameToSymbol name))
+  BoxedVal (Data2 tag nameVal bodyVal)
+    | tag == TT.metaAbtAbsTag -> do
+        name <- decodeName nameVal
+        body <- decodeProtoTerm bodyVal
+        pure (PAbs (nameToSymbol name) body)
+  BoxedVal (Data1 tag bodyVal)
+    | tag == TT.metaAbtCycleTag ->
+        PCycle <$> decodeProtoTerm bodyVal
+  BoxedVal (Data1 tag fVal)
+    | tag == TT.metaAbtTmTag ->
+        PTm <$> decodeProtoTermF fVal
+  v -> shapeError "meta.ABT (proto)" v
+
+decodeProtoTermF :: Val -> Either Text (ProtoF Symbol ())
+decodeProtoTermF = \case
+  BoxedVal (Data2 tag fnVal argVal)
+    | tag == TT.metaTermFAppTag ->
+        PApp <$> decodeProtoTerm fnVal <*> decodeProtoTerm argVal
+  BoxedVal (Data1 tag absVal)
+    | tag == TT.metaTermFLamTag ->
+        PLam <$> decodeProtoTerm absVal
+  BoxedVal (Data2 tag bndVal absVal)
+    | tag == TT.metaTermFLetTag ->
+        PLet <$> decodeProtoTerm bndVal <*> decodeProtoTerm absVal
+  BoxedVal (DataC tag [cVal, tVal, eVal])
+    | tag == TT.metaTermFIfTag ->
+        PIf <$> decodeProtoTerm cVal <*> decodeProtoTerm tVal <*> decodeProtoTerm eVal
+  BoxedVal (Data2 tag hVal eVal)
+    | tag == TT.metaTermFHandleTag ->
+        PHandle <$> decodeProtoTerm hVal <*> decodeProtoTerm eVal
+  BoxedVal (Data2 tag tmVal tyVal)
+    | tag == TT.metaTermFAnnTag ->
+        PAnn <$> decodeProtoTerm tmVal <*> decodeMetaType tyVal
+  BoxedVal (Data1 tag refVal)
+    | tag == TT.metaTermFRefTag ->
+        PRef <$> decodeReference refVal
+  BoxedVal (Data1 tag crVal)
+    | tag == TT.metaTermFConstructorTag ->
+        PConstructor <$> decodeConstructorReference crVal
+  BoxedVal (Data1 tag crVal)
+    | tag == TT.metaTermFRequestTag ->
+        PRequest <$> decodeConstructorReference crVal
+  BoxedVal (Data1 tag litVal)
+    | tag == TT.metaTermFLitTag ->
+        PLit <$> decodeProtoLiteral litVal
+  BoxedVal (Data1 tag seqVal)
+    | tag == TT.metaTermFListTag ->
+        PList <$> decodeList decodeProtoTerm seqVal
+  BoxedVal (Data1 tag rVal)
+    | tag == TT.metaTermFTermLinkTag ->
+        PTermLink <$> decodeReferent rVal
+  BoxedVal (Data1 tag rVal)
+    | tag == TT.metaTermFTypeLinkTag ->
+        PTypeLink <$> decodeReference rVal
+  BoxedVal (Data2 tag bsVal bodyVal)
+    | tag == TT.metaTermFLetRecTag ->
+        PLetRec <$> decodeList decodeProtoTerm bsVal <*> decodeProtoTerm bodyVal
+  BoxedVal (Data2 tag scrutVal casesVal)
+    | tag == TT.metaTermFMatchTag ->
+        PMatch <$> decodeProtoTerm scrutVal <*> decodeList decodeProtoMatchCase casesVal
+  BoxedVal (Data2 tag segVal tyVal)
+    | tag == TT.metaTermFSplicedTag ->
+        PSpliced <$> decodeSegment segVal <*> decodeMetaType tyVal
+  v -> shapeError "meta.TermF (proto)" v
+
+decodeProtoMatchCase :: Val -> Either Text (ProtoMatchCase Symbol ())
+decodeProtoMatchCase = \case
+  BoxedVal (DataC tag [pVal, gVal, bVal])
+    | tag == TT.metaMatchCaseTag -> do
+        pat <- decodeProtoPattern pVal
+        guard <- decodeOptional decodeProtoTerm gVal
+        body <- decodeProtoTerm bVal
+        pure (ProtoMatchCase pat guard body)
+  v -> shapeError "meta.MatchCase (proto)" v
+
+decodeProtoLiteral :: Val -> Either Text ProtoLit
+decodeProtoLiteral = \case
+  BoxedVal (Data1 tag inner)
+    | TN.typeReference (Tags.typeTag tag) == Meta.literalRef ->
+        if
+          | tag == TT.metaLitNatTag, NatVal n <- inner -> pure (PNat n)
+          | tag == TT.metaLitIntTag, IntVal i <- inner -> pure (PInt (fromIntegral i))
+          | tag == TT.metaLitFloatTag, DoubleVal f <- inner -> pure (PFloat f)
+          | tag == TT.metaLitCharTag, CharVal c <- inner -> pure (PChar c)
+          | tag == TT.metaLitBooleanTag -> PBoolean <$> decodeBoolean inner
+          | tag == TT.metaLitTextTag -> PText <$> decodeText inner
+          | tag == TT.metaLitBytesTag -> PBytes <$> decodeBytes inner
+          | otherwise -> Left ("Meta.compile: unknown Literal tag (proto): " <> Text.pack (show tag))
+  v -> shapeError "meta.Literal (proto)" v
+
+decodeSegment :: Val -> Either Text (Int, Int)
+decodeSegment = \case
+  BoxedVal (Data2 tag startVal endVal)
+    | tag == TT.metaSegmentTag -> do
+        start <- decodeNat startVal
+        end <- decodeNat endVal
+        pure (fromIntegral start, fromIntegral end)
+  v -> shapeError "literal.Segment" v
 
 -- ---------------------------------------------------------------
 -- meta.Term f wrapper
@@ -394,10 +517,8 @@ decodePattern = \case
   BoxedVal (Enum tag)
     | tag == TT.metaPatternPUnboundTag ->
         pure (Pat.Unbound ())
-    | tag == TT.metaPatternPVarTag ->
-        pure (Pat.Var ())
   BoxedVal (Data1 tag inner)
-    | TN.typeReference (TT.typeTag tag) == Meta.patternRef ->
+    | TN.typeReference (Tags.typeTag tag) == Meta.patternRef ->
         if
           | tag == TT.metaPatternPBooleanTag -> do
               b <- decodeBoolean inner
@@ -420,9 +541,9 @@ decodePattern = \case
           | tag == TT.metaPatternPBytesTag -> do
               b <- decodeBytes inner
               pure (Pat.Bytes () b)
-          | tag == TT.metaPatternPAsTag -> do
-              p <- decodePattern inner
-              pure (Pat.As () p)
+          | tag == TT.metaPatternPVarTag -> do
+              _name <- decodeText inner
+              pure (Pat.Var ())
           | tag == TT.metaPatternPEffectPureTag -> do
               p <- decodePattern inner
               pure (Pat.EffectPure () p)
@@ -451,6 +572,10 @@ decodePattern = \case
         ps <- decodeList decodePattern psVal
         cont <- decodePattern contVal
         pure (Pat.EffectBind () (ConstructorReference r (fromIntegral cid)) ps cont)
+  BoxedVal (DataC tag [_nameVal, pVal])
+    | tag == TT.metaPatternPAsTag -> do
+        p <- decodePattern pVal
+        pure (Pat.As () p)
   BoxedVal (DataC tag [lVal, opVal, rVal])
     | tag == TT.metaPatternPSequenceOpTag -> do
         l <- decodePattern lVal
@@ -459,10 +584,84 @@ decodePattern = \case
         pure (Pat.SequenceOp () l op r)
   v -> shapeError "meta.Pattern" v
 
+decodeProtoPattern :: Val -> Either Text (ProtoPat Symbol ())
+decodeProtoPattern = \case
+  BoxedVal (Enum tag)
+    | tag == TT.metaPatternPUnboundTag ->
+        pure PPUnbound
+  BoxedVal (Data1 tag inner)
+    | TN.typeReference (Tags.typeTag tag) == Meta.patternRef ->
+        if
+          | tag == TT.metaPatternPBooleanTag -> do
+              b <- decodeBoolean inner
+              pure (PPBoolean b)
+          | tag == TT.metaPatternPIntTag,
+            IntVal i <- inner ->
+              pure (PPInt (fromIntegral i))
+          | tag == TT.metaPatternPNatTag,
+            NatVal n <- inner ->
+              pure (PPNat n)
+          | tag == TT.metaPatternPFloatTag,
+            DoubleVal f <- inner ->
+              pure (PPFloat f)
+          | tag == TT.metaPatternPTextTag -> do
+              t <- decodeText inner
+              pure (PPText t)
+          | tag == TT.metaPatternPCharTag,
+            CharVal c <- inner ->
+              pure (PPChar c)
+          | tag == TT.metaPatternPBytesTag -> do
+              b <- decodeBytes inner
+              pure (PPBytes b)
+          | tag == TT.metaPatternPVarTag -> do
+              name <- decodeText inner
+              pure (PPVar name)
+          | tag == TT.metaPatternPEffectPureTag -> do
+              p <- decodeProtoPattern inner
+              pure (PPEffectPure p)
+          | tag == TT.metaPatternPRecordTag -> do
+              fields <- decodeFields decodeProtoPattern inner
+              pure (PPRecord fields)
+          | tag == TT.metaPatternPSequenceLiteralTag -> do
+              ps <- decodeList decodeProtoPattern inner
+              pure (PPSequenceLiteral ps)
+          | otherwise ->
+              Left ("Meta.compile: unknown Pattern Data1 tag (proto): " <> Text.pack (show tag))
+  BoxedVal (DataC tag [rVal, cidVal, psVal])
+    | tag == TT.metaPatternPConstructorTag -> do
+        r <- decodeReference rVal
+        cid <- decodeNat cidVal
+        ps <- decodeList decodeProtoPattern psVal
+        pure (PPConstructor (ConstructorReference r (fromIntegral cid)) ps)
+  BoxedVal (DataC tag [rVal, cidVal, psVal, contVal])
+    | tag == TT.metaPatternPEffectBindTag -> do
+        r <- decodeReference rVal
+        cid <- decodeNat cidVal
+        ps <- decodeList decodeProtoPattern psVal
+        cont <- decodeProtoPattern contVal
+        pure (PPEffectBind (ConstructorReference r (fromIntegral cid)) ps cont)
+  BoxedVal (DataC tag [nameVal, pVal])
+    | tag == TT.metaPatternPAsTag -> do
+        name <- decodeText nameVal
+        p <- decodeProtoPattern pVal
+        pure (PPAs name p)
+  BoxedVal (DataC tag [lVal, opVal, rVal])
+    | tag == TT.metaPatternPSequenceOpTag -> do
+        l <- decodeProtoPattern lVal
+        op <- decodeSeqOp opVal
+        r <- decodeProtoPattern rVal
+        pure (PPSequenceOp l op r)
+  BoxedVal (Data2 tag segVal tyVal)
+    | tag == TT.metaPatternPSplicedTag -> do
+        seg <- decodeSegment segVal
+        ty <- decodeMetaType tyVal
+        pure (PPSpliced seg ty)
+  v -> shapeError "meta.Pattern (proto)" v
+
 decodeSeqOp :: Val -> Either Text SeqOp
 decodeSeqOp = \case
   BoxedVal (Enum tag)
-    | TN.typeReference (TT.typeTag tag) == Meta.seqOpRef ->
+    | TN.typeReference (Tags.typeTag tag) == Meta.seqOpRef ->
         if
           | tag == TT.metaSeqOpPConsTag -> pure Pat.Cons
           | tag == TT.metaSeqOpPSnocTag -> pure Pat.Snoc
@@ -473,9 +672,9 @@ decodeSeqOp = \case
 decodeOptional :: (Val -> Either Text a) -> Val -> Either Text (Maybe a)
 decodeOptional f = \case
   BoxedVal (Enum tag)
-    | tag == TT.noneTag -> pure Nothing
+    | tag == Tags.noneTag -> pure Nothing
   BoxedVal (Data1 tag inner)
-    | tag == TT.someTag -> Just <$> f inner
+    | tag == Tags.someTag -> Just <$> f inner
   v -> shapeError "Optional" v
 
 decodeNat :: Val -> Either Text Word64
@@ -490,7 +689,7 @@ decodeNat = \case
 decodeLiteral :: Val -> Either Text (Term Symbol ())
 decodeLiteral = \case
   BoxedVal (Data1 tag inner)
-    | TN.typeReference (TT.typeTag tag) == Meta.literalRef ->
+    | TN.typeReference (Tags.typeTag tag) == Meta.literalRef ->
         if
           | tag == TT.metaLitNatTag, NatVal n <- inner -> pure (Term.nat () n)
           | tag == TT.metaLitIntTag, IntVal i <- inner -> pure (Term.int () (fromIntegral i))
@@ -583,9 +782,9 @@ decodeFields f val = do
   pure fields
   where
     field (BoxedVal (Data2 tag label (BoxedVal (Data2 inner value (BoxedVal (Enum unit))))))
-      | tag == TT.pairTag,
-        inner == TT.pairTag,
-        unit == TT.unitTag =
+      | tag == Tags.pairTag,
+        inner == Tags.pairTag,
+        unit == Tags.unitTag =
           (,) <$> decodeText label <*> f value
     field v = shapeError "(Text, value)" v
 
@@ -602,8 +801,8 @@ decodeBytes = \case
 decodeBoolean :: Val -> Either Text Bool
 decodeBoolean = \case
   BoxedVal (Enum tag)
-    | tag == TT.trueTag -> pure True
-    | tag == TT.falseTag -> pure False
+    | tag == Tags.trueTag -> pure True
+    | tag == Tags.falseTag -> pure False
   v -> shapeError "Boolean" v
 
 decodeList :: (Val -> Either Text a) -> Val -> Either Text [a]

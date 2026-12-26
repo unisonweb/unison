@@ -2222,6 +2222,8 @@ checkPattern scrutineeType p =
           & traverse (\(fieldTyp, fieldPat) -> checkPattern fieldTyp fieldPat)
       pure $ fold vs
     Pattern.Unbound _ -> pure []
+    Pattern.Marked _ _ inner -> checkPattern scrutineeType inner
+    Pattern.LiteralForm {} -> pure []
     Pattern.Var loc -> do
       v <- getAdvance p
       v' <- lift $ freshenVar v

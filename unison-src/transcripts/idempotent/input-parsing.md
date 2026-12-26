@@ -34,7 +34,7 @@ Numbers are not expanded when used as non-structured arguments (this is command 
 ``` ucm
 scratch/main> ls
 
-  1. builtin. (1122 terms, 141 types)
+  1. builtin. (1129 terms, 143 types)
   2. main     ('{IO} Either Failure [Text])
 
 scratch/main> run main 1 2- 3-4

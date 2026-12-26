@@ -719,6 +719,34 @@ builtinsSrc =
       -- (For *dependencies* in the other direction, use the existing
       -- builtin @Code.dependencies@ on the cached Code.)
       termLink --> io (list termLink),
+    -- The $unison quasiquotation notation handler (prototype/tlm
+    -- stage 2). Literal forms headed by a reference to this builtin
+    -- (or to a simple alias of it) are intercepted by the literal
+    -- expansion pass and desugared by the compiler (Q48 in
+    -- tlm/decisions.md), so this definition is never executed as
+    -- an ordinary handler; it exists so the name resolves and the
+    -- notation has the handler type at proto-expansion type.
+    B "unison" $
+      forall2 "a" "g" $ \a g ->
+        Type.apps
+          (Type.effectType ())
+          [ ((),
+              Type.app () (Type.literalAbility ()) (Type.app () (Type.metaTerm ()) (Type.metaTermF ()))
+            ),
+            ((), a)
+          ]
+          --> Type.effect1 () (Type.effects () [g, DD.exceptionType ()]) a,
+    -- Identity marker applications inserted by the literal
+    -- expansion pass (stage 2b, tlm/decisions.md): @literal.mark@
+    -- wraps a stored expansion together with its provider
+    -- handler reference so provenance travels in the term, and
+    -- @literal.splice@ wraps antiquated subterms inside
+    -- @$unison@ construction code so the printer can recover
+    -- antiquation boundaries. Both are identity at runtime.
+    B "literal.mark" $
+      forall2 "a" "b" $ \a b -> Type.arrow () b (Type.arrow () a b),
+    B "literal.splice" $
+      forall1 "a" $ \a -> Type.arrow () a a,
     B "unsafe.coerceAbilities" $
       forall4 "a" "b" "e1" "e2" $ \a b e1 e2 ->
         (a --> Type.effect1 () e1 b) --> (a --> Type.effect1 () e2 b),

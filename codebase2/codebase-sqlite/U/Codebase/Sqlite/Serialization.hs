@@ -330,6 +330,10 @@ putSingleTerm t = putABT putSymbol putUnit putF t
       Term.PRecord fields ->
         putWord8 15
           *> putFoldable (\(name, pat) -> putText name *> putPattern pat) (Map.toList fields)
+      Term.PMarked r p ->
+        putWord8 16 *> putReference r *> putPattern p
+      Term.PLiteralForm h b ->
+        putWord8 17 *> putVarInt h *> putVarInt b
 
     putSeqOp :: (MonadPut m) => Term.SeqOp -> m ()
     putSeqOp Term.PCons = putWord8 0
@@ -431,6 +435,8 @@ getSingleTerm = getABT getSymbol getUnit getF
               bs <- getByteString n
               pure $ Term.PBytes (Bytes.fromByteString bs)
             15 -> Term.PRecord . Map.fromList <$> (getList ((,) <$> getText <*> getPattern))
+            16 -> Term.PMarked <$> getReference <*> getPattern
+            17 -> Term.PLiteralForm <$> getVarInt <*> getVarInt
             x -> unknownTag "Pattern" x
           where
             getSeqOp :: (MonadGet m) => m Term.SeqOp

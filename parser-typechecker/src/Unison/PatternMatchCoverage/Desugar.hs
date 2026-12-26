@@ -99,6 +99,8 @@ desugarPattern typ v0 pat k vs = case pat of
     pure (Grd c rest)
   SequenceLiteral {} -> handleSequence typ v0 pat k vs
   SequenceOp {} -> handleSequence typ v0 pat k vs
+  Marked _ _ inner -> desugarPattern typ v0 inner k vs
+  LiteralForm _ _ _ -> k vs
 
 handleRecord ::
   forall v vt loc m.

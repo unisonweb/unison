@@ -160,6 +160,8 @@ m2hPattern = \case
     Hashing.PatternEffectBind loc (m2hReference r) i (fmap m2hPattern ps) (m2hPattern k)
   Memory.Pattern.SequenceLiteral loc ps -> Hashing.PatternSequenceLiteral loc (fmap m2hPattern ps)
   Memory.Pattern.SequenceOp loc l op r -> Hashing.PatternSequenceOp loc (m2hPattern l) (m2hSequenceOp op) (m2hPattern r)
+  Memory.Pattern.Marked loc r p -> Hashing.PatternMarked loc (m2hReference r) (m2hPattern p)
+  Memory.Pattern.LiteralForm loc h b -> Hashing.PatternLiteralForm loc h b
 
 m2hSequenceOp :: Memory.Pattern.SeqOp -> Hashing.SeqOp
 m2hSequenceOp = \case
@@ -226,6 +228,8 @@ h2mPattern = \case
     Memory.Pattern.EffectBind loc (Memory.ConstructorReference.ConstructorReference (h2mReference r) i) (h2mPattern <$> ps) (h2mPattern k)
   Hashing.PatternSequenceLiteral loc ps -> Memory.Pattern.SequenceLiteral loc (h2mPattern <$> ps)
   Hashing.PatternSequenceOp loc l op r -> Memory.Pattern.SequenceOp loc (h2mPattern l) (h2mSequenceOp op) (h2mPattern r)
+  Hashing.PatternMarked loc r p -> Memory.Pattern.Marked loc (h2mReference r) (h2mPattern p)
+  Hashing.PatternLiteralForm loc h b -> Memory.Pattern.LiteralForm loc h b
 
 h2mSequenceOp :: Hashing.SeqOp -> Memory.Pattern.SeqOp
 h2mSequenceOp = \case

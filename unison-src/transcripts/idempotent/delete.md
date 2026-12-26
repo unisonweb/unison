@@ -62,7 +62,7 @@ scratch/main> delete Foo
 
 scratch/main> ls
 
-  1. lib. (1122 terms, 141 types)
+  1. lib. (1129 terms, 143 types)
 ```
 
 ``` ucm :hide
@@ -173,7 +173,7 @@ scratch/main> delete.force Foo.Foo
 scratch/main> ls
 
   1. Foo  (type)
-  2. lib. (1122 terms, 141 types)
+  2. lib. (1129 terms, 143 types)
 ```
 
 ``` ucm :hide
@@ -391,7 +391,7 @@ scratch/main> delete foo
 
 scratch/main> ls
 
-  1. lib. (1122 terms, 141 types)
+  1. lib. (1129 terms, 143 types)
 ```
 
 ``` ucm :hide
@@ -537,11 +537,11 @@ scratch/main> delete a b c
   still in use.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in delete-main-cbcbfc72.u.
+  definitions to fix are in delete-main-52eae145.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load delete-main-cbcbfc72.u
+      scratch/update-main> load delete-main-52eae145.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -556,7 +556,7 @@ scratch/main> delete a b c
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm delete-main-cbcbfc72.u
+``` unison :added-by-ucm delete-main-52eae145.u
 -- The definitions below depend on the deleted definitions.
 -- Please fix the errors and run `update`.
 
@@ -751,11 +751,11 @@ scratch/main> delete ping
   still in use.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in delete-main-5f10cbde.u.
+  definitions to fix are in delete-main-c3edaaf7.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load delete-main-5f10cbde.u
+      scratch/update-main> load delete-main-c3edaaf7.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -770,7 +770,7 @@ scratch/main> delete ping
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm delete-main-5f10cbde.u
+``` unison :added-by-ucm delete-main-c3edaaf7.u
 -- The definitions below depend on the deleted definitions.
 -- Please fix the errors and run `update`.
 

@@ -436,7 +436,7 @@ metaTermRef =
 metaTermFRef =
   Reference.Derived
     ( unsafeMetaHash
-        "0tla9stjsdohh609goboeoosi6idjnnbjevmst7a3s0i89vu1f334jv7q8kvukodc5g4jopmnqbchiesjfc8t24fkbcsmcecbjolao8"
+        "v551o64ssp8t79vaoscoe7fhlv5lbhlgjf4lmvl9c33ojnlgnmjcpsthqpq3hphcmoj48m0dvs1t5tudreiu7vmt7a72c109al0qs8g"
     )
     0
 metaTypeFRef =
@@ -445,6 +445,16 @@ metaTypeFRef =
         "nu5rvve7a9t69528mq7tqav6a69q7ffnaiacvvcq6v6c72ninv39v2mobuhrvbs9lfu2j0u05fvjhcpo0vmqt2tfe05fbllf2fvpehg"
     )
     0
+-- | Pinned hash of the embedded @abilities.Literal@ ability type
+-- (see 'Unison.Runtime.MetaSource'); keep in lockstep with it.
+literalRef :: TypeReference
+literalRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8"
+    )
+    0
+
 metaReferenceRef =
   Reference.Derived
     ( unsafeMetaHash
@@ -601,8 +611,9 @@ code, value :: (Ord v) => a -> Type v a
 code a = ref a codeRef
 value a = ref a valueRef
 
-metaTerm, metaTermF, metaTypeF, metaReference, metaConstructorReference :: (Ord v) => a -> Type v a
+metaTerm, metaTermF, metaTypeF, metaReference, metaConstructorReference, literalAbility :: (Ord v) => a -> Type v a
 metaTerm a = ref a metaTermRef
+literalAbility a = ref a literalRef
 metaTermF a = ref a metaTermFRef
 metaTypeF a = ref a metaTypeFRef
 metaReference a = ref a metaReferenceRef

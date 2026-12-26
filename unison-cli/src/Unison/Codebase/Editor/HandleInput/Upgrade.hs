@@ -362,7 +362,7 @@ upgradeInfosToDependencies infos currentNamespaceSansOlds =
 makeOldDepPPE :: List.NonEmpty UpgradeInfo -> Defns (Relation Referent Name) (Relation TypeReference Name) -> PrettyPrintEnvDecl
 makeOldDepPPE infos currentDeepNamesSansOlds =
   let makePPE suffixifier =
-        PPE.PrettyPrintEnv termToNames typeToNames
+        PPE.PrettyPrintEnv termToNames typeToNames Map.empty
         where
           inOldAndNewNamespaces ::
             (Ord ref) =>

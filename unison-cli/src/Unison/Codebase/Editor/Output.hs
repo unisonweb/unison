@@ -509,6 +509,7 @@ data Output
   | DeleteFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure2 !ScratchFileHandoff
+  | LiteralExpansionFailure !Text
   | UpgradeFailure !ScratchFileHandoff !(List.NonEmpty (NameSegment, NameSegment))
   | UpgradeSuccess !(List.NonEmpty (NameSegment, NameSegment)) !(Map NameSegment NameSegment)
   | -- | Whether the scratch file has conflict markers.
@@ -681,6 +682,7 @@ isFailure o = case o of
   DeleteFailure {} -> True
   UpdateTypecheckingFailure {} -> True
   UpdateTypecheckingFailure2 {} -> True
+  LiteralExpansionFailure {} -> True
   AmbiguousCloneLocal {} -> True
   AmbiguousCloneRemote {} -> True
   ClonedProjectBranch {} -> False

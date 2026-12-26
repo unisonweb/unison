@@ -17,6 +17,8 @@ module Unison.Syntax.TermPrinter
     prettyBindingSource,
     prettyDoc2,
     pretty0,
+    literalMarkerKey,
+    literalPatternKey,
     runPretty,
     prettyPattern,
   )
@@ -517,6 +519,76 @@ pretty0
                         <> inner'
                         <> fmt S.ControlKeyword "}"
                     )
+            -- @($ literal splice $) inner@ — sentinel produced by
+            -- 'toUnisonTemplateSource' for @literal.splice@ wrappers
+            -- in @$unison@ construction code. Rendered as @{{ ... }}@.
+            App' (Var' v) inner
+              | Var.name v == "$ literal splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "{{"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}}"
+                    )
+            -- @($ literal string splice $) inner@ — sentinel produced
+            -- by 'toUnisonTemplateSource' for @$s@ string splices in
+            -- @$unison@ construction code. Rendered as @$s{{ ... }}@.
+            App' (Var' v) inner
+              | Var.name v == "$ literal string splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "$s{{"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}}"
+                    )
+            -- @($ literal spliced $) seg ty@ — sentinel produced by
+            -- 'toUnisonTemplateSource' for @$spliced@ segment splices
+            -- in @$unison@ construction code. Rendered as
+            -- @$spliced{{ seg, ty }}@.
+            App' (App' (Var' v) seg) ty
+              | Var.name v == "$ literal spliced $" -> do
+                  seg' <- pretty0 (ac Bottom Normal im doc) seg
+                  ty' <- pretty0 (ac Bottom Normal im doc) ty
+                  pure
+                    ( fmt S.ControlKeyword "$spliced{{"
+                        <> seg'
+                        <> fmt S.ControlKeyword ", "
+                        <> ty'
+                        <> fmt S.ControlKeyword "}}"
+                    )
+            -- @($ literal list splice $) inner@ — sentinel produced by
+            -- 'toUnisonTemplateSource' for @$list@ list splices in
+            -- @$unison@ construction code. Rendered as @$list{{ ... }}@.
+            App' (Var' v) inner
+              | Var.name v == "$ literal list splice $" -> do
+                  inner' <- pretty0 (ac Bottom Normal im doc) inner
+                  pure
+                    ( fmt S.ControlKeyword "$list{{"
+                        <> inner'
+                        <> fmt S.ControlKeyword "}}"
+                    )
+            -- Stage 2b provenance marker:
+            -- @literal.mark expansion handlerRef@. For @$unison@,
+            -- recover the template from construction code; for
+            -- ordinary providers, use the formatted body precomputed
+            -- into the pretty-print env (keyed by 'literalMarkerKey').
+            -- Falls through to ordinary printing on any failure.
+            App' (App' (Ref' (Reference.Builtin "literal.mark")) expansion) (Ref' handlerRef) -> do
+              env <- ask
+              let fallback = notDoc go
+              if handlerRef == Reference.Builtin "unison"
+                then case toUnisonTemplateSource env.ppe expansion of
+                  Just inner -> do
+                    inner' <- pretty0 (ac Bottom Normal im doc) inner
+                    pure (PP.group (fmt S.ControlKeyword "$unison{{" <> inner' <> fmt S.ControlKeyword "}}"))
+                  Nothing -> fallback
+                else case Map.lookup (literalMarkerKey term) (PrettyPrintEnv.literalFormats env.ppe) of
+                  Just body -> do
+                    let headName = case HQ.toName (PrettyPrintEnv.termName env.ppe (Referent.Ref handlerRef)) of
+                          Just n -> Name.toText n
+                          Nothing -> ""
+                    pure (PP.string (Text.unpack (Text.pack "$" <> headName <> Text.pack "{{" <> body <> Text.pack "}}")))
+                  Nothing -> fallback
             _ -> do
               env <- ask
               case toQuotedSource env.ppe term of
@@ -944,6 +1016,17 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
           Pattern.Cons -> f Annotation "+:"
           Pattern.Snoc -> f Annotation ":+"
           Pattern.Concat -> f Annotation "++"
+  Pattern.Marked loc r inner
+    | r /= Reference.Builtin "unison",
+      Just body <- Map.lookup (literalPatternKey (Pattern.Marked loc r inner)) (PrettyPrintEnv.literalFormats n) ->
+        let headName = case HQ.toName (PrettyPrintEnv.termName n (Referent.Ref r)) of
+              Just nm -> Name.toText nm
+              Nothing -> ""
+            binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
+         in (fmt S.ControlKeyword (l ("$" <> Text.unpack headName <> "{{" <> Text.unpack body <> "}}")), drop binderCount vs)
+  Pattern.Marked _ _ inner -> prettyPattern n c p vs inner
+  Pattern.LiteralForm _ h b ->
+    (fmt S.ControlKeyword (l ("$" <> Text.unpack h <> "{{" <> Text.unpack b <> "}}")), vs)
   where
     l :: (IsString s) => String -> s
     l = fromString
@@ -1697,6 +1780,8 @@ countPatternUsages n usedTm = Pattern.foldMap' f
           else countHQ usedTm $ PrettyPrintEnv.patternName n r
       Pattern.RecordLiteral _loc fields ->
         foldMap (countPatternUsages n usedTm) fields
+      Pattern.Marked _ _ _ -> mempty
+      Pattern.LiteralForm _ _ _ -> mempty
 
 countHQ :: (HasCallStack) => Set Name -> HQ.HashQualified Name -> PrintAnnotation
 countHQ used (HQ.NameOnly n)
@@ -2040,6 +2125,8 @@ isDestructuringBind scrutinee [MatchCase pat _ (ABT.AbsN' vs _)] =
       Pattern.EffectBind _ _ ps pk -> any hasLiteral (pk : ps)
       Pattern.SequenceLiteral _ ps -> any hasLiteral ps
       Pattern.SequenceOp _ p _ p2 -> hasLiteral p || hasLiteral p2
+      Pattern.Marked _ _ p -> hasLiteral p
+      Pattern.LiteralForm _ _ _ -> False
       Pattern.Var _ -> False
       Pattern.Unbound _ -> False
 isDestructuringBind _ _ = False
@@ -2869,6 +2956,9 @@ toQuotedSource ppe = \case
             Just (Pattern.Unbound pa)
         | ctorNameEndsWith ppe "meta.Pattern.PVar" cr CT.Data ->
             Just (Pattern.Var pa)
+      App' (Constructor' cr) (Text' _name)
+        | ctorNameEndsWith ppe "meta.Pattern.PVar" cr CT.Data ->
+            Just (Pattern.Var pa)
       App' (Constructor' cr) (Boolean' b)
         | ctorNameEndsWith ppe "meta.Pattern.PBoolean" cr CT.Data ->
             Just (Pattern.Boolean pa b)
@@ -2892,7 +2982,7 @@ toQuotedSource ppe = \case
             ref <- unwrapMetaReference refTm
             pats <- unwrapList unwrapPattern patList
             Just (Pattern.Constructor pa (ConstructorReference ref (fromIntegral cid)) pats)
-      App' (Constructor' cr) inner
+      App' (App' (Constructor' cr) (Text' _name)) inner
         | ctorNameEndsWith ppe "meta.Pattern.PAs" cr CT.Data -> do
             inner' <- unwrapPattern inner
             Just (Pattern.As pa inner')
@@ -2997,6 +3087,450 @@ toQuotedSource ppe = \case
             Just (var a (Var.named name))
       _ -> Nothing
 
+-- | Canonical key for a stage 2b literal marker application,
+-- used to match formatted bodies precomputed by the hosting
+-- command to marker subterms at print time. The encoding ignores
+-- annotations and bound variable names (de Bruijn indices), so
+-- the stored term and the printer's annotated term agree.
+literalMarkerKey :: (Var v) => Term2 vt at ap v a -> Text
+literalMarkerKey tm = go (0 :: Int) ([] :: [(v, Int)]) tm
+  where
+    go depth env tm = case ABT.out tm of
+      ABT.Var v -> case lookup v env of
+        Just ix -> "V" <> tShow ix
+        Nothing -> "F" <> tShow (Text.length (Var.name v)) <> ":" <> Var.name v
+      ABT.Abs v body -> "A(" <> go (depth + 1) ((v, depth) : env) body <> ")"
+      ABT.Cycle body -> "C(" <> go depth env body <> ")"
+      ABT.Tm f -> "T(" <> goF depth env f <> ")"
+
+    goF depth env f = case f of
+      App x y -> "App(" <> go depth env x <> "," <> go depth env y <> ")"
+      Lam body -> "Lam(" <> go depth env body <> ")"
+      Let _ bnd body -> "Let(" <> go depth env bnd <> "," <> go depth env body <> ")"
+      LetRec _ bs body -> "LetRec(" <> foldMap (go depth env) bs <> ";" <> go depth env body <> ")"
+      If c t e -> "If(" <> go depth env c <> "," <> go depth env t <> "," <> go depth env e <> ")"
+      And x y -> "And(" <> go depth env x <> "," <> go depth env y <> ")"
+      Or x y -> "Or(" <> go depth env x <> "," <> go depth env y <> ")"
+      Match scrut cases -> "Match(" <> go depth env scrut <> foldMap (goCase depth env) cases <> ")"
+      Handle h body -> "Handle(" <> go depth env h <> "," <> go depth env body <> ")"
+      Ann tm _ty -> go depth env tm
+      List xs -> "List[" <> foldMap (go depth env) (toList xs) <> "]"
+      Ref r -> "Ref(" <> tShow r <> ")"
+      Constructor cr -> "Ctor(" <> tShow cr <> ")"
+      Request cr -> "Req(" <> tShow cr <> ")"
+      Int n -> "I(" <> tShow n <> ")"
+      Nat n -> "N(" <> tShow n <> ")"
+      Float n -> "Fl(" <> tShow n <> ")"
+      Boolean b -> "B(" <> tShow b <> ")"
+      Text t -> "S" <> tShow (Text.length t) <> ":" <> t
+      Char c -> "Ch(" <> tShow c <> ")"
+      Blank _ -> "Blank"
+      TermLink r -> "TL(" <> tShow r <> ")"
+      TypeLink r -> "TyL(" <> tShow r <> ")"
+      Record fields -> "Rec(" <> foldMap (\(name, tm) -> tShow (Text.length name) <> ":" <> name <> go depth env tm) (Map.toAscList fields) <> ")"
+      RecordSet field target value -> "RecSet(" <> field <> "," <> go depth env target <> "," <> go depth env value <> ")"
+      RecordSetBlock path fields target -> "RecSetBlock(" <> foldMap id path <> foldMap (\(name, tm) -> name <> go depth env tm) fields <> go depth env target <> ")"
+
+    goCase depth env mc =
+      "{"
+        <> goPattern mc.matchPattern
+        <> (case mc.matchGuard of Nothing -> ""; Just g -> "?" <> go depth env g)
+        <> go depth env mc.matchBody
+        <> "}"
+
+    goPattern :: Pattern.Pattern a -> Text
+    goPattern pat = case pat of
+      Pattern.Unbound _ -> "PUnbound"
+      Pattern.Var _ -> "PVar"
+      Pattern.Boolean _ b -> "PBool(" <> tShow b <> ")"
+      Pattern.Int _ n -> "PInt(" <> tShow n <> ")"
+      Pattern.Nat _ n -> "PNat(" <> tShow n <> ")"
+      Pattern.Float _ n -> "PFloat(" <> tShow n <> ")"
+      Pattern.Text _ t -> "PText(" <> tShow (Text.length t) <> ":" <> t <> ")"
+      Pattern.Char _ c -> "PChar(" <> tShow c <> ")"
+      Pattern.Bytes _ bs -> "PBytes(" <> tShow bs <> ")"
+      Pattern.Constructor _ cr pats -> "PCtor(" <> tShow cr <> foldMap goPattern pats <> ")"
+      Pattern.As _ p -> "PAs(" <> goPattern p <> ")"
+      Pattern.EffectPure _ p -> "PEffectPure(" <> goPattern p <> ")"
+      Pattern.EffectBind _ cr pats cont -> "PEffectBind(" <> tShow cr <> foldMap goPattern pats <> goPattern cont <> ")"
+      Pattern.SequenceLiteral _ pats -> "PSeqLit(" <> foldMap goPattern pats <> ")"
+      Pattern.SequenceOp _ l op r -> "PSeqOp(" <> goPattern l <> tShow op <> goPattern r <> ")"
+      Pattern.RecordLiteral _ fields -> "PRecord(" <> foldMap (\(name, p) -> name <> goPattern p) (Map.toAscList fields) <> ")"
+      Pattern.Marked _ r p -> "PMarked(" <> tShow r <> goPattern p <> ")"
+      Pattern.LiteralForm _ h b -> "PLiteralForm(" <> h <> b <> ")"
+
+-- | Canonical key for a stage 3 marked pattern, used to match
+-- formatted bodies precomputed by the hosting command to
+-- marked patterns at print time. The encoding ignores
+-- locations, so the stored pattern and the printer's
+-- annotated pattern agree.
+literalPatternKey :: Pattern.Pattern loc -> Text
+literalPatternKey pat = "pat:" <> go pat
+  where
+    go = \case
+      Pattern.Unbound _ -> "PUnbound"
+      Pattern.Var _ -> "PVar"
+      Pattern.Boolean _ b -> "PBool(" <> tShow b <> ")"
+      Pattern.Int _ n -> "PInt(" <> tShow n <> ")"
+      Pattern.Nat _ n -> "PNat(" <> tShow n <> ")"
+      Pattern.Float _ n -> "PFloat(" <> tShow n <> ")"
+      Pattern.Text _ t -> "PText(" <> tShow (Text.length t) <> ":" <> t <> ")"
+      Pattern.Char _ c -> "PChar(" <> tShow c <> ")"
+      Pattern.Bytes _ bs -> "PBytes(" <> tShow bs <> ")"
+      Pattern.Constructor _ cr pats -> "PCtor(" <> tShow cr <> foldMap go pats <> ")"
+      Pattern.As _ p -> "PAs(" <> go p <> ")"
+      Pattern.EffectPure _ p -> "PEffectPure(" <> go p <> ")"
+      Pattern.EffectBind _ cr pats cont -> "PEffectBind(" <> tShow cr <> foldMap go pats <> go cont <> ")"
+      Pattern.SequenceLiteral _ pats -> "PSeqLit(" <> foldMap go pats <> ")"
+      Pattern.SequenceOp _ l op r -> "PSeqOp(" <> go l <> tShow op <> go r <> ")"
+      Pattern.RecordLiteral _ fields -> "PRecord(" <> foldMap (\(name, p) -> name <> go p) (Map.toAscList fields) <> ")"
+      Pattern.Marked _ r p -> "PMarked(" <> tShow r <> go p <> ")"
+      Pattern.LiteralForm _ h b -> "PLiteralForm(" <> h <> b <> ")"
+
+-- | Recover @$unison@ template source from a stored expansion:
+-- the desugared @meta.Term meta.TermF@ construction code is
+-- unwrapped back into an ordinary term (mirroring
+-- 'toQuotedSource' for Builder quotes), with @literal.splice@
+-- wrappers becoming the @$ literal splice $@" sentinel that the
+-- printer renders as antiquotations. Returns 'Nothing' for
+-- shapes that cannot be recovered, leaving ordinary printing.
+toUnisonTemplateSource ::
+  forall v.
+  (Var v) =>
+  PrettyPrintEnv ->
+  Term3 v PrintAnnotation ->
+  Maybe (Term3 v PrintAnnotation)
+toUnisonTemplateSource ppe = unwrapMetaTermNode
+  where
+    a :: PrintAnnotation
+    a = mempty
+
+    pa :: ()
+    pa = ()
+
+    isMeta suffix cr = ctorNameEndsWith ppe suffix cr CT.Data
+
+    binder = Var.named
+
+    unwrapMetaTermNode tm = case tm of
+      App' (Ref' (Reference.Builtin "literal.splice")) inner ->
+        -- The antiquated subterm is ordinary provider code computing
+        -- a term value; keep it as-is inside the sentinel.
+        Just (app a (var a (Var.named "$ literal splice $")) inner)
+      App' (App' (Constructor' cr) _frees) abt
+        | isMeta "meta.Term.Term" cr ->
+            unwrapAbt abt
+      _ -> Nothing
+
+    unwrapAbt tm = case tm of
+      App' (Constructor' cr) nameTm
+        | isMeta "meta.ABT.Var" cr -> do
+            n <- unwrapName nameTm
+            Just (var a (binder n))
+      App' (App' (Constructor' cr) nameTm) bodyTm
+        | isMeta "meta.ABT.Abs" cr -> do
+            n <- unwrapName nameTm
+            body <- unwrapMetaTermNode bodyTm
+            Just (lam a (a, binder n) body)
+      App' (Constructor' cr) inner
+        | isMeta "meta.ABT.Cycle" cr -> do
+            let (names, innerNode) = peelMetaAbsMeta inner
+            case innerNode of
+              App' (App' (Constructor' node) _frees) (App' (App' (Constructor' cr2) xs) body)
+                | isMeta "meta.Term.Term" node,
+                  isMeta "meta.TermF.LetRec" cr2 -> do
+                    bindings <- unwrapList unwrapMetaTermNode xs
+                    body' <- unwrapMetaTermNode body
+                    let rec = ABT.tm' a (LetRec False bindings body')
+                    Just (ABT.cycle' a (foldr (ABT.abs' a . binder) rec names))
+              _ -> do
+                    inner' <- unwrapMetaTermNode innerNode
+                    pure (ABT.cycle' a (foldr (ABT.abs' a . binder) inner' names))
+      App' (Constructor' cr) f
+        | isMeta "meta.ABT.Tm" cr ->
+            unwrapTermF f
+      _ -> Nothing
+
+    unwrapName tm = case tm of
+      App' (Constructor' cr) (Text' n)
+        | isMeta "meta.Name.Name" cr -> Just n
+      _ -> Nothing
+
+    peelMetaAbsMeta tm = case tm of
+      App' (App' (Constructor' cr) _frees) abt
+        | isMeta "meta.Term.Term" cr ->
+            case abt of
+              App' (App' (Constructor' ar) nameTm) body
+                | isMeta "meta.ABT.Abs" ar ->
+                    case unwrapName nameTm of
+                      Just n ->
+                        let (rest, inner) = peelMetaAbsMeta body
+                         in (n : rest, inner)
+                      Nothing -> ([], tm)
+              _ -> ([], tm)
+      _ -> ([], tm)
+
+    unwrapTermF tm = case tm of
+      App' (App' (Constructor' cr) f) x
+        | isMeta "meta.TermF.App" cr -> do
+            f' <- unwrapMetaTermNode f
+            x' <- unwrapMetaTermNode x
+            Just (app a f' x')
+      App' (Constructor' cr) inner
+        | isMeta "meta.TermF.Lam" cr ->
+            unwrapMetaTermNode inner
+      App' (Constructor' cr) lit
+        | isMeta "meta.TermF.Lit" cr ->
+            case unwrapLit lit of
+              Just recovered -> Just recovered
+              Nothing -> case lit of
+                App' (Constructor' litCr) payload
+                  | isMeta "meta.Literal.LitText" litCr ->
+                      -- A non-literal @LitText@ payload can only come
+                      -- from a @$s@ string splice: keep the antiquated
+                      -- provider term as-is inside the sentinel.
+                      Just (app a (var a (Var.named "$ literal string splice $")) payload)
+                _ -> Nothing
+      App' (App' (Constructor' cr) segTm) tyTm
+        | isMeta "meta.TermF.Spliced" cr ->
+            -- Segment and expected-type components are antiquated
+            -- provider terms; keep them as-is inside the sentinel.
+            Just (app a (app a (var a (Var.named "$ literal spliced $")) segTm) tyTm)
+      App' (Constructor' cr) refVal
+        | isMeta "meta.TermF.Ref" cr ->
+            unwrapReferenceAsVar refVal
+      App' (Constructor' cr) ctorRefVal
+        | isMeta "meta.TermF.Constructor" cr -> do
+            (ref, cid) <- unwrapMetaCtorRef ctorRefVal
+            Just (constructor a (ConstructorReference ref cid))
+      App' (Constructor' cr) ctorRefVal
+        | isMeta "meta.TermF.Request" cr -> do
+            (ref, cid) <- unwrapMetaCtorRef ctorRefVal
+            Just (request a (ConstructorReference ref cid))
+      App' (App' (Constructor' cr) bindingTm) absTm
+        | isMeta "meta.TermF.Let" cr -> do
+            binding <- unwrapMetaTermNode bindingTm
+            let (binders, innerMeta) = peelMetaAbsMeta absTm
+            body <- unwrapMetaTermNode innerMeta
+            case binders of
+              [name] ->
+                Just
+                  (ABT.tm' a (Let False binding (ABT.abs' a (binder name) body)))
+              _ -> Nothing
+      App' (App' (App' (Constructor' cr) c) th) el
+        | isMeta "meta.TermF.If" cr -> do
+            c' <- unwrapMetaTermNode c
+            t' <- unwrapMetaTermNode th
+            el' <- unwrapMetaTermNode el
+            Just (ABT.tm' a (If c' t' el'))
+      App' (App' (Constructor' cr) h) body
+        | isMeta "meta.TermF.Handle" cr -> do
+            h' <- unwrapMetaTermNode h
+            body' <- unwrapMetaTermNode body
+            Just (ABT.tm' a (Handle h' body'))
+      App' (App' (Constructor' cr) scrut) casesTm
+        | isMeta "meta.TermF.Match" cr -> do
+            scrut' <- unwrapMetaTermNode scrut
+            cases' <- unwrapList unwrapMatchCase casesTm
+            Just (ABT.tm' a (Match scrut' cases'))
+      App' (Constructor' cr) fields
+        | isMeta "meta.TermF.Record" cr ->
+            record a <$> unwrapRecord unwrapMetaTermNode fields
+      Apps' (Constructor' cr) [Text' field, target, value]
+        | isMeta "meta.TermF.RecordSet" cr ->
+            recordSet a field <$> unwrapMetaTermNode target <*> unwrapMetaTermNode value
+      Apps' (Constructor' cr) [path, fields, target]
+        | isMeta "meta.TermF.RecordSetBlock" cr -> do
+            labels <- unwrapList (\case Text' label -> Just label; _ -> Nothing) path
+            updates <- unwrapList (unwrapField unwrapUpdate) fields
+            ABT.tm' a . RecordSetBlock labels updates <$> unwrapMetaTermNode target
+      App' (Constructor' cr) elemsTm
+        | isMeta "meta.TermF.List" cr ->
+            case unwrapList unwrapMetaTermNode elemsTm of
+              Just elems -> Just (list a elems)
+              Nothing ->
+                -- A non-literal @TermF.List@ payload can only come
+                -- from a @$list@ list splice: keep the antiquated
+                -- provider term as-is inside the sentinel.
+                Just (app a (var a (Var.named "$ literal list splice $")) elemsTm)
+      App' (App' (Constructor' cr) innerTm) _tyTm
+        | isMeta "meta.TermF.Ann" cr ->
+            unwrapMetaTermNode innerTm
+      _ -> Nothing
+
+    unwrapUpdate tm = do
+      ([name], body) <- pure (peelMetaAbsMeta tm)
+      ABT.abs' a (binder name) <$> unwrapMetaTermNode body
+
+    unwrapField f (TupleTerm' [Text' label, value]) = (,) label <$> f value
+    unwrapField _ _ = Nothing
+
+    unwrapRecord f tm = do
+      fields <- unwrapList (unwrapField f) tm
+      let result = Map.fromList fields
+      if Map.keys result == fmap fst fields then Just result else Nothing
+
+    unwrapList f tm = case tm of
+      List' xs -> traverse f (Foldable.toList xs)
+      _ -> Nothing
+
+    unwrapMatchCase tm = case tm of
+      App' (App' (App' (Constructor' cr) patTm) guardTm) bodyTm
+        | isMeta "meta.MatchCase.MatchCase" cr -> do
+            pat <- unwrapPattern patTm
+            let (bodyBinders, bodyInner) = peelMetaAbsMeta bodyTm
+            body' <- unwrapMetaTermNode bodyInner
+            let bodyVs = (\n -> (a, binder n)) <$> bodyBinders
+                bodyWrapped = ABT.absChain' bodyVs body'
+            guard' <- unwrapGuard guardTm
+            Just (MatchCase pat guard' bodyWrapped)
+      _ -> Nothing
+
+    unwrapGuard tm = case tm of
+      Constructor' cr
+        | isMeta "Optional.None" cr ->
+            Just Nothing
+      App' (Constructor' cr) inner
+        | isMeta "Optional.Some" cr -> do
+            let (binders, gInner) = peelMetaAbsMeta inner
+            g <- unwrapMetaTermNode gInner
+            let vs = (\n -> (a, binder n)) <$> binders
+            Just (Just (ABT.absChain' vs g))
+      _ -> Nothing
+
+    unwrapPattern tm = case tm of
+      Constructor' cr
+        | isMeta "meta.Pattern.PUnbound" cr ->
+            Just (Pattern.Unbound pa)
+        | isMeta "meta.Pattern.PVar" cr ->
+            Just (Pattern.Var pa)
+      App' (Constructor' cr) (Text' _name)
+        | isMeta "meta.Pattern.PVar" cr ->
+            Just (Pattern.Var pa)
+      App' (Constructor' cr) (Boolean' b)
+        | isMeta "meta.Pattern.PBoolean" cr ->
+            Just (Pattern.Boolean pa b)
+      App' (Constructor' cr) (Int' i)
+        | isMeta "meta.Pattern.PInt" cr ->
+            Just (Pattern.Int pa i)
+      App' (Constructor' cr) (Nat' n)
+        | isMeta "meta.Pattern.PNat" cr ->
+            Just (Pattern.Nat pa n)
+      App' (Constructor' cr) (Float' f)
+        | isMeta "meta.Pattern.PFloat" cr ->
+            Just (Pattern.Float pa f)
+      App' (Constructor' cr) (Text' s)
+        | isMeta "meta.Pattern.PText" cr ->
+            Just (Pattern.Text pa s)
+      App' (Constructor' cr) (Char' c)
+        | isMeta "meta.Pattern.PChar" cr ->
+            Just (Pattern.Char pa c)
+      App' (App' (App' (Constructor' cr) refTm) (Nat' cid)) patList
+        | isMeta "meta.Pattern.PConstructor" cr -> do
+            ref <- unwrapMetaReference refTm
+            pats <- unwrapList unwrapPattern patList
+            Just (Pattern.Constructor pa (ConstructorReference ref (fromIntegral cid)) pats)
+      App' (App' (Constructor' cr) (Text' _name)) inner
+        | isMeta "meta.Pattern.PAs" cr -> do
+            inner' <- unwrapPattern inner
+            Just (Pattern.As pa inner')
+      App' (Constructor' cr) fields
+        | isMeta "meta.Pattern.PRecord" cr ->
+            Pattern.RecordLiteral pa <$> unwrapRecord unwrapPattern fields
+      App' (Constructor' cr) patList
+        | isMeta "meta.Pattern.PSequenceLiteral" cr -> do
+            pats <- unwrapList unwrapPattern patList
+            Just (Pattern.SequenceLiteral pa pats)
+      App' (App' (App' (Constructor' cr) l) op) r
+        | isMeta "meta.Pattern.PSequenceOp" cr -> do
+            l' <- unwrapPattern l
+            op' <- unwrapSeqOp op
+            r' <- unwrapPattern r
+            Just (Pattern.SequenceOp pa l' op' r')
+      App' (Constructor' cr) inner
+        | isMeta "meta.Pattern.PEffectPure" cr -> do
+            inner' <- unwrapPattern inner
+            Just (Pattern.EffectPure pa inner')
+      App' (App' (App' (App' (Constructor' cr) refTm) (Nat' cid)) patList) cont
+        | isMeta "meta.Pattern.PEffectBind" cr -> do
+            ref <- unwrapMetaReference refTm
+            pats <- unwrapList unwrapPattern patList
+            cont' <- unwrapPattern cont
+            Just
+              ( Pattern.EffectBind
+                  pa
+                  (ConstructorReference ref (fromIntegral cid))
+                  pats
+                  cont'
+              )
+      _ -> Nothing
+
+    unwrapSeqOp tm = case tm of
+      Constructor' cr
+        | isMeta "meta.SeqOp.PCons" cr -> Just Pattern.Cons
+        | isMeta "meta.SeqOp.PSnoc" cr -> Just Pattern.Snoc
+        | isMeta "meta.SeqOp.PConcat" cr -> Just Pattern.Concat
+      _ -> Nothing
+
+    unwrapMetaReference tm = case tm of
+      App' (Constructor' cr) (Text' name)
+        | isMeta "meta.Reference.ReferenceBuiltin" cr ->
+            Just (Reference.Builtin name)
+      App' (App' (Constructor' cr) (App' (Constructor' hc) bytesTm)) (Nat' i)
+        | isMeta "meta.Reference.ReferenceDerived" cr,
+          isMeta "meta.Hash.Hash" hc -> do
+            ws <- unwrapBytesList bytesTm
+            let bs = Bytes.toByteString (Bytes.fromWord8s ws)
+                h = Hash.fromByteString bs
+            Just (Reference.DerivedId (Reference.Id h (fromIntegral i)))
+      _ -> Nothing
+
+    unwrapBytesList tm = case tm of
+      App' f (List' xs)
+        | isBytesFromList f -> traverse asNat (Foldable.toList xs)
+      _ -> Nothing
+      where
+        asNat (Nat' n) = Just (fromIntegral n)
+        asNat _ = Nothing
+        isBytesFromList = \case
+          Var' v -> Var.name v == "Bytes.fromList"
+          Ref' (Reference.Builtin "Bytes.fromList") -> True
+          _ -> False
+
+    unwrapMetaCtorRef tm = case tm of
+      App' (App' (Constructor' cr) refTm) (Nat' cid)
+        | isMeta "meta.ConstructorReference.ConstructorReference" cr -> do
+            ref <- unwrapMetaReference refTm
+            Just (ref, fromIntegral cid)
+      _ -> Nothing
+
+    unwrapLit tm = case tm of
+      App' (Constructor' cr) (Nat' n)
+        | isMeta "meta.Literal.LitNat" cr ->
+            Just (nat a n)
+      App' (Constructor' cr) (Int' i)
+        | isMeta "meta.Literal.LitInt" cr ->
+            Just (int a i)
+      App' (Constructor' cr) (Float' f)
+        | isMeta "meta.Literal.LitFloat" cr ->
+            Just (float a f)
+      App' (Constructor' cr) (Boolean' b)
+        | isMeta "meta.Literal.LitBoolean" cr ->
+            Just (boolean a b)
+      App' (Constructor' cr) (Text' s)
+        | isMeta "meta.Literal.LitText" cr ->
+            Just (text a s)
+      App' (Constructor' cr) (Char' c)
+        | isMeta "meta.Literal.LitChar" cr ->
+            Just (char a c)
+      _ -> Nothing
+
+    unwrapReferenceAsVar tm = case tm of
+      App' (Constructor' cr) (Text' name)
+        | isMeta "meta.Reference.ReferenceBuiltin" cr ->
+            Just (var a (Var.named name))
+      _ -> Nothing
+
 -- Modifies a PrettyPrintEnv to avoid picking a name for a term or type ref
 -- which is the same as a locally introduced variable. For example:
 --
@@ -3028,8 +3562,8 @@ toQuotedSource ppe = \case
 -- fold this logic into the core pretty-printing implementation. This conservative
 -- algorithm has the advantage of being purely a preprocessing step.
 avoidShadowing :: (Var v, Var vt) => Term2 vt at ap v a -> PrettyPrintEnv -> PrettyPrintEnv
-avoidShadowing tm (PrettyPrintEnv terms types) =
-  PrettyPrintEnv terms' types'
+avoidShadowing tm (PrettyPrintEnv terms types formats) =
+  PrettyPrintEnv terms' types' formats
   where
     terms' r = tweak usedTermNames <$> terms r
     types' r = tweak usedTypeNames <$> types r

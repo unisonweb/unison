@@ -30,6 +30,9 @@ import System.FilePath (takeExtension)
 import Unison.Builtin.Decls qualified as DD
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
+import Unison.ABT qualified as ABT
+import Unison.Cli.LiteralExpansion (runLiteralFormat, runLiteralPatternFormat)
+import Unison.Pattern qualified as Pattern
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.NamesUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
@@ -153,6 +156,86 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
         FileLocation _ _ -> Backend.IncludeCycles
         LatestFileLocation _ -> Backend.IncludeCycles
 
+-- | Stage 2b literal printing: for every provenance marker in
+-- the shown terms (other than @$unison@, whose templates the
+-- printer recovers directly), run the marker handler's
+-- @formatExpression@ on the marked expansion and key the
+-- resulting body by canonical marker key for the printer.
+computeLiteralFormats :: Cli.Env -> [Term Symbol Ann] -> IO (Map.Map Text Text)
+computeLiteralFormats env terms = go Map.empty entries
+  where
+    termEntries =
+      [ (TermPrinter.literalMarkerKey markerTm, handlerRef, Left expansion)
+        | tm <- terms,
+          markerTm <- tm : ABT.subterms tm,
+          Just (handlerRef, expansion) <- [markerParts markerTm]
+        ]
+    patternEntries =
+      [ (TermPrinter.literalPatternKey markedPat, handlerRef, Right (innerPat, binderNames))
+        | tm <- terms,
+          (markedPat, binderNames) <- collectMarkedPatterns tm,
+          Pattern.Marked _ handlerRef innerPat <- [markedPat],
+          handlerRef /= Reference.Builtin "unison"
+        ]
+    entries = termEntries ++ patternEntries
+    markerParts tm = case tm of
+      Term.App' (Term.App' (Term.Ref' (Reference.Builtin "literal.mark")) expansion) (Term.Ref' handlerRef)
+        | handlerRef /= Reference.Builtin "unison" -> Just (handlerRef, expansion)
+      _ -> Nothing
+    collectMarkedPatterns tm =
+      [ entry
+        | sub <- tm : ABT.subterms tm,
+          ABT.Tm (Term.Match _ cases) <- [ABT.out sub],
+          casePat <- cases,
+          entry <- snd (walk (snd <$> fst (ABT.unabsA casePat.matchBody)) casePat.matchPattern)
+        ]
+      where
+        binderCount pat = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) pat)
+        walk ns pat = go ns pat
+          where
+            go ns0 pat0 = case pat0 of
+              Pattern.Marked _ _ inner ->
+                let (_ns', results) = go ns0 inner
+                 in (drop (binderCount pat0) ns0, (pat0, take (binderCount pat0) ns0) : results)
+              Pattern.Var _ -> (drop 1 ns0, [])
+              Pattern.As _ p -> go (drop 1 ns0) p
+              Pattern.Constructor _ _ ps -> goMany ns0 ps
+              Pattern.RecordLiteral _ fields -> goMany ns0 (Map.elems fields)
+              Pattern.EffectPure _ p -> go ns0 p
+              Pattern.EffectBind _ _ ps k ->
+                let (ns1, r1) = goMany ns0 ps
+                    (ns2, r2) = go ns1 k
+                 in (ns2, r1 ++ r2)
+              Pattern.SequenceLiteral _ ps -> goMany ns0 ps
+              Pattern.SequenceOp _ l _op r -> goMany ns0 [l, r]
+              _ -> (ns0, [])
+            goMany ns0 [] = (ns0, [])
+            goMany ns0 (q : qs) =
+              let (ns1, r1) = go ns0 q
+                  (ns2, r2) = goMany ns1 qs
+               in (ns2, r1 ++ r2)
+    go acc [] = pure acc
+    go acc ((key, handlerRef, expansion) : rest) = do
+      result <- case expansion of
+        Left tm -> runLiteralFormat env handlerRef tm
+        Right (pat, names) -> runLiteralPatternFormat env handlerRef pat names
+      case result of
+        Right (Just body) -> go (Map.insert key body acc) rest
+        _ -> go acc rest
+
+insertLiteralFormats :: Map.Map Text Text -> PPED.PrettyPrintEnvDecl -> PPED.PrettyPrintEnvDecl
+insertLiteralFormats formats pped =
+  pped
+    { PPED.unsuffixifiedPPE = upd (PPED.unsuffixifiedPPE pped),
+      PPED.suffixifiedPPE = upd (PPED.suffixifiedPPE pped)
+    }
+  where
+    upd ppe =
+      PPE.PrettyPrintEnv
+        (PPE.termNames ppe)
+        (PPE.typeNames ppe)
+        (Map.union formats (PPE.literalFormats ppe))
+
 -- | Show the provided definitions to console or scratch file.
 -- The caller is responsible for ensuring that the definitions include cycles if that's
 -- the desired behavior.
@@ -164,8 +247,11 @@ showDefinitions ::
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
   [HQ.HashQualified Name] ->
   Cli ()
-showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
+showDefinitions outputLoc nameInOriginalQuery pped0 terms types misses = do
   Cli.Env {codebase, writeSource} <- ask
+  fullEnv <- ask
+  formats <- liftIO (computeLiteralFormats fullEnv (mapMaybe DisplayObject.toMaybe (Map.elems terms)))
+  let pped = insertLiteralFormats formats pped0
   outputPath <- getOutputPath
   -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
   case outputLoc of

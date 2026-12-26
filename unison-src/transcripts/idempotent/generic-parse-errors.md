@@ -70,6 +70,7 @@ x = a.#abc
   * do
   * false
   * force
+  * generalized literal
   * handle
   * if
   * infixApp

@@ -396,3 +396,4 @@ loopStepEmitTag, loopStepSkipTag, loopStepLastTag, loopStepStopTag :: PackedTag
         [Ty.loopStepEmitId, Ty.loopStepSkipId, Ty.loopStepLastId, Ty.loopStepStopId] =
       (e, s, l, t)
   | otherwise = internalBug [] "missing Loop.Step tags"
+

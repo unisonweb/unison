@@ -1520,6 +1520,7 @@ generalizedDependencies termRef typeRef literalType dataConstructor dataType eff
     goPat (MatchCase pat _ _) =
       Writer.tell . toList $
         Pattern.generalizedDependencies
+          termRef
           literalType
           dataConstructor
           dataType
@@ -1808,6 +1809,8 @@ matchCaseToTerm (MatchCase pat guard (ABT.unabsA -> (avs, body))) =
         k <- intop k
         pure $ apps' (builtin loc "#effect-bind") [apps' (request loc r) ps, k]
       Pattern.SequenceLiteral loc ps -> list loc <$> traverse intop ps
+      Pattern.Marked _ _ p -> intop p
+      Pattern.LiteralForm loc _ _ -> pure (blank loc)
       Pattern.SequenceOp loc p op q -> do
         p <- intop p
         q <- intop q

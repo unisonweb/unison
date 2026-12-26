@@ -1,0 +1,33 @@
+# literal-fmt: same-file handler (currently unsupported)
+
+``` ucm :hide
+scratch/main> builtins.mergeio
+```
+
+``` unison
+miniFrees : Set meta.Name
+miniFrees =
+  match $unison{{ 1 }} with
+    meta.Term.Term frees _abt -> frees
+    _ -> Set.Set Map.Tip
+
+mini : Request {abilities.Literal Text} a -> {Exception} a
+mini = cases
+  { abilities.Literal.parseExpression _body -> k } ->
+    k (meta.Term.Term miniFrees (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText "mini"))))
+  { abilities.Literal.formatExpression _term -> k } -> k None
+  { abilities.Literal.parsePattern _body -> k } -> k meta.Pattern.PUnbound
+  { abilities.Literal.formatPattern _pat -> k } -> k None
+  { a } -> a
+
+> $mini{{anything}}
+```
+
+🛑
+
+The transcript failed due to an error in the stanza above. The error is:
+
+``` 
+Literal expansion failed: $mini{{...}}: $mini{{...}}: same-file
+notation handlers are not yet supported
+```
