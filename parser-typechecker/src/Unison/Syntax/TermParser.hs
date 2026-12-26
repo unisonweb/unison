@@ -1141,7 +1141,9 @@ metaLit a ctor payload =
 -- splice plugs a computed @literal.Segment@ and expected-type
 -- term as a @TermF.Spliced@ node, and a @$list{{...}}@ splice
 -- plugs a computed @[meta.Term meta.TermF]@ as a @TermF.List@
--- node (expression templates only).
+-- node. In pattern templates, @$s{{...}}@ and @$list{{...}}@
+-- instead select quotation mode and bind inverse-lifted
+-- components (see 'desugarUnisonPatternTemplate').
 data AntiqPayload v a
   = AntiqTerm (Term v a)
   | AntiqString (Term v a)
@@ -1331,10 +1333,10 @@ desugarUnisonPatternTemplate ::
   forall v. (Var v) =>
   Names ->
   Ann ->
-  [(Text, Term v Ann)] ->
+  [(Text, AntiqPayload v Ann)] ->
   Syntax.Pattern.Pattern v ->
   Either String (Term v Ann)
-desugarUnisonPatternTemplate ns a antiqs source = go source
+desugarUnisonPatternTemplate ns a antiqs source = if quoteMode then goQTerm source else go source
   where
     var' n = Term.var a (Var.nameds n)
     bare ctor = var' ("meta.Pattern." <> ctor)
@@ -1344,6 +1346,115 @@ desugarUnisonPatternTemplate ns a antiqs source = go source
        in if Set.size hits == 1 then Just (Set.findMin hits) else Nothing
     pctor (ConstructorReference r cid) pats =
       con "PConstructor" [metaReference a r, Term.nat a (fromIntegral cid), Term.list a pats]
+    -- Quotation mode: the template contains a @$s{{...}}@ or
+    -- @$list{{...}}@ splice, so it matches a @meta.Term meta.TermF@
+    -- scrutinee by inverse lifting rather than matching a surface
+    -- value directly. Constructor applications become
+    -- @TermF.App@ spines headed by a @TermF.Constructor@ leaf
+    -- (the constructor reference itself is wildcarded), @$s{{x}}@
+    -- binds a @Text@ from a @LitText@ leaf, @$list{{xs}}@ binds
+    -- the @[meta.Term meta.TermF]@ argument of a @TermF.List@
+    -- node, and a single-identifier ordinary antiquotation binds
+    -- the whole matched subterm.
+    quoteMode = any (\(_, p) -> case p of AntiqString _ -> True; AntiqList _ -> True; _ -> False) antiqs
+    metaPctorName txt pats = case Name.parseText (Text.pack txt) of
+      Nothing -> Left ("Bad meta constructor name in $unison pattern template: " <> txt)
+      Just nm -> case resolvePatCtor CT.Data (HQ.NameOnly nm) of
+        Just cr -> Right (pctor cr pats)
+        Nothing -> Left ("Unknown or ambiguous meta constructor in $unison pattern template: " <> txt)
+    wildPat = bare "PUnbound"
+    ctorLeafPat (ConstructorReference _ cid) = do
+      refPat <- metaPctorName "meta.ConstructorReference.ConstructorReference" [wildPat, con "PNat" [Term.nat a (fromIntegral cid)]]
+      metaPctorName "meta.TermF.Constructor" [refPat]
+    appSpinePat cr argPats = do
+      headPat <- ctorLeafPat cr
+      let foldApp accF [] = Right accF
+          foldApp accF (p : ps) = do
+            accT <- wrapTermPat accF
+            accF' <- metaPctorName "meta.TermF.App" [accT, p]
+            foldApp accF' ps
+      foldApp headPat argPats
+    litPat litName payloadPat = do
+      litInner <- metaPctorName litName [payloadPat]
+      metaPctorName "meta.TermF.Lit" [litInner]
+    wrapTermPat fPat = do
+      tmPat <- metaPctorName "meta.ABT.Tm" [fPat]
+      metaPctorName "meta.Term.Term" [wildPat, tmPat]
+    -- Patterns over a @meta.Term meta.TermF@ scrutinee: the outer
+    -- layer matches the @Term@/@ABT.Tm@ wrapping, the inner layer
+    -- ('goQF') matches the @TermF@ node itself.
+    goQTerm pat = case pat of
+      Syntax.Pattern.VarOrNullaryConstructor _ nameTok
+        | Just payload <- lookup (Name.toText (L.payload nameTok)) antiqs -> case payload of
+            AntiqString tm -> case tm of
+              Term.Var' v -> do
+                p <- litPat "meta.Literal.LitText" (con "PVar" [Term.text a (Var.name v)])
+                wrapTermPat p
+              _ -> do
+                p <- litPat "meta.Literal.LitText" (con "PText" [tm])
+                wrapTermPat p
+            AntiqList tm -> case tm of
+              Term.Var' v -> do
+                p <- metaPctorName "meta.TermF.List" [con "PVar" [Term.text a (Var.name v)]]
+                wrapTermPat p
+              _ -> Left "A general $list{{...}} expression is not supported in $unison pattern templates; use a single identifier binder."
+            AntiqTerm tm -> case tm of
+              Term.Var' v -> pure (con "PVar" [Term.text a (Var.name v)])
+              _ -> pure tm
+            AntiqSpliced _ _ -> Left "$spliced{{...}} is not supported in $unison pattern templates."
+        | Just cr <- resolvePatCtor CT.Data (HQ.NameOnly (L.payload nameTok)) -> do
+            p <- ctorLeafPat cr
+            wrapTermPat p
+        | otherwise ->
+            if lastSegmentBeginsWithCapitalLetter (L.payload nameTok)
+              then Left ("Unknown or ambiguous name in $unison pattern template: " <> Text.unpack (Name.toText (L.payload nameTok)))
+              else pure (con "PVar" [Term.text a (Name.toText (L.payload nameTok))])
+      Syntax.Pattern.As _ tok sub
+        | Just _ <- lookup (Var.name (L.payload tok)) antiqs ->
+            Left "Antiquated as-pattern names are not supported in $unison pattern templates."
+        | otherwise -> do
+            sub' <- goQTerm sub
+            pure (con "PAs" [Term.text a (Var.name (L.payload tok)), sub'])
+      Syntax.Pattern.EffectBind _ _ _ _ -> Left "Effect patterns are not supported in quotation-mode $unison pattern templates."
+      Syntax.Pattern.EffectPure _ _ -> Left "Effect patterns are not supported in quotation-mode $unison pattern templates."
+      _ -> do
+        p <- goQF pat
+        wrapTermPat p
+    goQF pat = case pat of
+      Syntax.Pattern.Constructor _ nameTok pats ->
+        case resolvePatCtor CT.Data (L.payload nameTok) of
+          Just cr -> do
+            pats' <- traverse goQTerm pats
+            appSpinePat cr pats'
+          Nothing -> Left ("Unknown or ambiguous constructor in $unison pattern template: " <> show (L.payload nameTok))
+      Syntax.Pattern.Pair _ l r -> do
+        pats' <- sequence [goQTerm l, goQTerm r]
+        appSpinePat (ConstructorReference DD.pairRef 0) pats'
+      Syntax.Pattern.Boolean _ b -> litPat "meta.Literal.LitBoolean" (con "PBoolean" [Term.boolean a b])
+      Syntax.Pattern.Char _ c -> litPat "meta.Literal.LitChar" (con "PChar" [Term.char a c])
+      Syntax.Pattern.Float _ f -> litPat "meta.Literal.LitFloat" (con "PFloat" [Term.float a f])
+      Syntax.Pattern.Int _ i -> litPat "meta.Literal.LitInt" (con "PInt" [Term.int a i])
+      Syntax.Pattern.Nat _ n -> litPat "meta.Literal.LitNat" (con "PNat" [Term.nat a n])
+      Syntax.Pattern.Text _ t -> litPat "meta.Literal.LitText" (con "PText" [Term.text a t])
+      Syntax.Pattern.Bytes _ bs ->
+        let bytesLit =
+              Term.app
+                a
+                (Term.var a (Var.nameds "Bytes.fromList"))
+                (Term.list a (Term.nat a . fromIntegral <$> Bytes.toWord8s bs))
+         in litPat "meta.Literal.LitBytes" (con "PBytes" [bytesLit])
+      Syntax.Pattern.SequenceLiteral _ pats -> do
+        pats' <- traverse goQTerm pats
+        metaPctorName "meta.TermF.List" [con "PSequenceLiteral" [Term.list a pats']]
+      Syntax.Pattern.SequenceOp _ l op r -> do
+        l' <- goQTerm l
+        r' <- goQTerm r
+        metaPctorName "meta.TermF.List" [con "PSequenceOp" [l', metaSeqOp a (case op of Syntax.Pattern.Concat -> Pattern.Concat; Syntax.Pattern.Cons -> Pattern.Cons; Syntax.Pattern.Snoc -> Pattern.Snoc), r']]
+      Syntax.Pattern.RecordLiteral _ fields -> do
+        fields' <- traverse goQTerm fields
+        metaPctorName "meta.TermF.Record" [con "PRecord" [metaFields a (Map.toAscList fields')]]
+      Syntax.Pattern.Unit _ -> ctorLeafPat (ConstructorReference DD.unitRef 0)
+      _ -> Left "Unsupported pattern in quotation-mode $unison pattern template."
     go = \case
       Syntax.Pattern.As _ tok sub
         | Just _ <- lookup (Var.name (L.payload tok)) antiqs ->
@@ -1351,46 +1462,83 @@ desugarUnisonPatternTemplate ns a antiqs source = go source
         | otherwise -> do
             sub' <- go sub
             pure (con "PAs" [Term.text a (Var.name (L.payload tok)), sub'])
-      Syntax.Pattern.Boolean _ b -> pure (con "PBoolean" [Term.boolean a b])
-      Syntax.Pattern.Char _ c -> pure (con "PChar" [Term.char a c])
-      Syntax.Pattern.Float _ f -> pure (con "PFloat" [Term.float a f])
-      Syntax.Pattern.Int _ i -> pure (con "PInt" [Term.int a i])
-      Syntax.Pattern.Nat _ n -> pure (con "PNat" [Term.nat a n])
-      Syntax.Pattern.Text _ t -> pure (con "PText" [Term.text a t])
+      Syntax.Pattern.Boolean _ b -> if quoteMode then litPat "meta.Literal.LitBoolean" (con "PBoolean" [Term.boolean a b]) else pure (con "PBoolean" [Term.boolean a b])
+      Syntax.Pattern.Char _ c -> if quoteMode then litPat "meta.Literal.LitChar" (con "PChar" [Term.char a c]) else pure (con "PChar" [Term.char a c])
+      Syntax.Pattern.Float _ f -> if quoteMode then litPat "meta.Literal.LitFloat" (con "PFloat" [Term.float a f]) else pure (con "PFloat" [Term.float a f])
+      Syntax.Pattern.Int _ i -> if quoteMode then litPat "meta.Literal.LitInt" (con "PInt" [Term.int a i]) else pure (con "PInt" [Term.int a i])
+      Syntax.Pattern.Nat _ n -> if quoteMode then litPat "meta.Literal.LitNat" (con "PNat" [Term.nat a n]) else pure (con "PNat" [Term.nat a n])
+      Syntax.Pattern.Text _ t -> if quoteMode then litPat "meta.Literal.LitText" (con "PText" [Term.text a t]) else pure (con "PText" [Term.text a t])
       Syntax.Pattern.Bytes _ bs ->
-        pure $ con "PBytes" [Term.app a (Term.var a (Var.nameds "Bytes.fromList")) (Term.list a (Term.nat a . fromIntegral <$> Bytes.toWord8s bs))]
+        let bytesLit =
+              Term.app
+                a
+                (Term.var a (Var.nameds "Bytes.fromList"))
+                (Term.list a (Term.nat a . fromIntegral <$> Bytes.toWord8s bs))
+            payloadPat = con "PBytes" [bytesLit]
+         in if quoteMode then litPat "meta.Literal.LitBytes" payloadPat else pure payloadPat
       Syntax.Pattern.Constructor _ nameTok pats ->
         case resolvePatCtor CT.Data (L.payload nameTok) of
-          Just cr -> pctor cr <$> traverse go pats
+          Just cr -> do
+            pats' <- traverse go pats
+            if quoteMode then appSpinePat cr pats' else pure (pctor cr pats')
           Nothing -> Left ("Unknown or ambiguous constructor in $unison pattern template: " <> show (L.payload nameTok))
       Syntax.Pattern.EffectBind _ nameTok pats cont ->
-        case resolvePatCtor CT.Effect (L.payload nameTok) of
-          Just (ConstructorReference r cid) -> do
-            pats' <- traverse go pats
-            cont' <- go cont
-            pure $ con "PEffectBind" [metaReference a r, Term.nat a (fromIntegral cid), Term.list a pats', cont']
-          Nothing -> Left ("Unknown or ambiguous effect constructor in $unison pattern template: " <> show (L.payload nameTok))
-      Syntax.Pattern.EffectPure _ sub -> con "PEffectPure" <$> sequence [go sub]
-      Syntax.Pattern.Pair _ l r ->
-        pctor (ConstructorReference DD.pairRef 0) <$> sequence [go l, go r]
-      Syntax.Pattern.SequenceLiteral _ pats ->
-        con "PSequenceLiteral" <$> sequence [Term.list a <$> traverse go pats]
+        if quoteMode
+          then Left "Effect patterns are not supported in quotation-mode $unison pattern templates."
+          else case resolvePatCtor CT.Effect (L.payload nameTok) of
+            Just (ConstructorReference r cid) -> do
+              pats' <- traverse go pats
+              cont' <- go cont
+              pure $ con "PEffectBind" [metaReference a r, Term.nat a (fromIntegral cid), Term.list a pats', cont']
+            Nothing -> Left ("Unknown or ambiguous effect constructor in $unison pattern template: " <> show (L.payload nameTok))
+      Syntax.Pattern.EffectPure _ sub ->
+        if quoteMode
+        then Left "Effect patterns are not supported in quotation-mode $unison pattern templates."
+        else con "PEffectPure" <$> sequence [go sub]
+      Syntax.Pattern.Pair _ l r -> do
+        pats' <- sequence [go l, go r]
+        if quoteMode then appSpinePat (ConstructorReference DD.pairRef 0) pats' else pure (pctor (ConstructorReference DD.pairRef 0) pats')
+      Syntax.Pattern.SequenceLiteral _ pats -> do
+        pats' <- traverse go pats
+        if quoteMode
+          then metaPctorName "meta.TermF.List" [con "PSequenceLiteral" [Term.list a pats']]
+          else pure (con "PSequenceLiteral" [Term.list a pats'])
       Syntax.Pattern.SequenceOp _ l op r -> do
         l' <- go l
         r' <- go r
-        pure $ con "PSequenceOp" [l', metaSeqOp a (case op of Syntax.Pattern.Concat -> Pattern.Concat; Syntax.Pattern.Cons -> Pattern.Cons; Syntax.Pattern.Snoc -> Pattern.Snoc), r']
+        let seqPat = con "PSequenceOp" [l', metaSeqOp a (case op of Syntax.Pattern.Concat -> Pattern.Concat; Syntax.Pattern.Cons -> Pattern.Cons; Syntax.Pattern.Snoc -> Pattern.Snoc), r']
+        if quoteMode then metaPctorName "meta.TermF.List" [seqPat] else pure seqPat
       Syntax.Pattern.Unit _ ->
-        pure (pctor (ConstructorReference DD.unitRef 0) [])
+        if quoteMode then ctorLeafPat (ConstructorReference DD.unitRef 0) else pure (pctor (ConstructorReference DD.unitRef 0) [])
       Syntax.Pattern.VarOrNullaryConstructor _ nameTok
-        | Just antiq <- lookup (Name.toText (L.payload nameTok)) antiqs -> pure antiq
-        | Just cr <- resolvePatCtor CT.Data (HQ.NameOnly (L.payload nameTok)) -> pure (pctor cr [])
+        | Just payload <- lookup (Name.toText (L.payload nameTok)) antiqs ->
+            case payload of
+              AntiqString tm
+                | quoteMode -> case tm of
+                    Term.Var' v -> litPat "meta.Literal.LitText" (con "PVar" [Term.text a (Var.name v)])
+                    _ -> litPat "meta.Literal.LitText" (con "PText" [tm])
+              AntiqList tm
+                | quoteMode -> case tm of
+                    Term.Var' v -> metaPctorName "meta.TermF.List" [con "PVar" [Term.text a (Var.name v)]]
+                    _ -> Left "A general $list{{...}} expression is not supported in $unison pattern templates; use a single identifier binder."
+              AntiqTerm tm
+                | quoteMode -> case tm of
+                    Term.Var' v -> pure (con "PVar" [Term.text a (Var.name v)])
+                    _ -> pure tm
+              AntiqTerm tm -> pure tm
+              AntiqString _ -> Left "Internal error: $s{{...}} reached a surface-mode $unison pattern template."
+              AntiqList _ -> Left "Internal error: $list{{...}} reached a surface-mode $unison pattern template."
+              AntiqSpliced _ _ -> Left "$spliced{{...}} is not supported in $unison pattern templates."
+        | Just cr <- resolvePatCtor CT.Data (HQ.NameOnly (L.payload nameTok)) ->
+            if quoteMode then ctorLeafPat cr else pure (pctor cr [])
         | otherwise ->
             if lastSegmentBeginsWithCapitalLetter (L.payload nameTok)
               then Left ("Unknown or ambiguous name in $unison pattern template: " <> Text.unpack (Name.toText (L.payload nameTok)))
               else pure (con "PVar" [Term.text a (Name.toText (L.payload nameTok))])
       Syntax.Pattern.RecordLiteral _ fields -> do
         fields' <- traverse go fields
-        pure (con "PRecord" [metaFields a (Map.toAscList fields')])
+        let recPat = con "PRecord" [metaFields a (Map.toAscList fields')]
+        if quoteMode then metaPctorName "meta.TermF.Record" [recPat] else pure recPat
       Syntax.Pattern.Unbound _ -> pure (bare "PUnbound")
       Syntax.Pattern.LiteralForm _ _ _ ->
         Left "Nested generalized literal forms in $unison pattern templates are not supported."

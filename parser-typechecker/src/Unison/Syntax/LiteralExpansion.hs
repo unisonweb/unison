@@ -448,7 +448,12 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
 -- | Pattern-position analogue of 'desugarUnisonBody' (stage 3,
 -- Q71): split the body at antiquations, parse the template as a
 -- syntax pattern, and desugar it into a @meta.Pattern@
--- construction expression.
+-- construction expression. Ordinary antiquations and the
+-- @$s{{...}}@ and @$list{{...}}@ splices are supported, with
+-- the latter pair selecting quotation mode (matching a
+-- @meta.Term meta.TermF@ scrutinee by inverse lifting); a
+-- @$spliced{{...}}@ splice selects segment patterns in the
+-- formal pattern-expansion route and is rejected here.
 desugarUnisonBodyPattern ::
   forall v. (Var v) =>
   Parser.ParsingEnv IO ->
@@ -459,8 +464,8 @@ desugarUnisonBodyPattern ::
 desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body of
   Left err -> pure (Left (headDesc <> ": " <> err))
   Right (_, antiqSources)
-    | any (\(_, _, kind) -> kind /= AntiqKindTerm) antiqSources ->
-        pure (Left (headDesc <> ": $s{{...}}, $spliced{{...}} and $list{{...}} are not supported in $unison pattern templates"))
+    | any (\(_, _, kind) -> kind == AntiqKindSpliced) antiqSources ->
+        pure (Left (headDesc <> ": $spliced{{...}} is not supported in $unison pattern templates"))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
     case [err | (_, Left err, _) <- parsedAntiqs] of
@@ -476,11 +481,18 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
               Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
               Right construction -> pure (Right construction)
   where
-    parseAntiq (placeholder, sourceText, _) = do
-      parsed <- Parsers.parseTerm (Text.unpack sourceText) penv
+    parseAntiq (placeholder, sourceText, kind) = do
+      let (parseText, describe)
+            | kind == AntiqKindString = (Text.unpack sourceText, "$s{{...}}")
+            | kind == AntiqKindList = (Text.unpack sourceText, "$list{{...}}")
+            | otherwise = (Text.unpack sourceText, "{{...}}")
+      parsed <- Parsers.parseTerm parseText penv
       pure (placeholder, case parsed of
-        Left perr -> Left $ headDesc <> ": could not parse antiquotation {{" <> sourceText <> "}}: " <> tshow perr
-        Right tm -> Right tm, AntiqKindTerm)
+        Left perr -> Left $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
+        Right tm -> case kind of
+          AntiqKindString -> Right (AntiqString tm)
+          AntiqKindList -> Right (AntiqList tm)
+          _ -> Right (AntiqTerm tm), kind)
 
 -- | Split a @$unison@ template body at its @{{...}}@ antiquotations,
 -- replacing each antiquotation (delimiters included) with a unique
@@ -502,8 +514,9 @@ splitAntiquotations body
 -- ordinary @{{...}}@, a @$s{{...}}@ string splice, a
 -- @$spliced{{...}}@ segment splice, or a @$list{{...}}@ splice
 -- plugging a computed @[meta.Term meta.TermF]@ as a @TermF.List@
--- node (expression templates only; pattern templates reject
--- the latter three).
+-- node. In pattern templates, @$s{{...}}@ and @$list{{...}}@
+-- select quotation mode and bind inverse-lifted components;
+-- @$spliced{{...}}@ is rejected.
 data AntiqKind = AntiqKindTerm | AntiqKindString | AntiqKindSpliced | AntiqKindList
   deriving (Eq, Show)
 
