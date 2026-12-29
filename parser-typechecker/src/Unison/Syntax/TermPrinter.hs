@@ -3236,8 +3236,9 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
         | isMeta "meta.ABT.Cycle" cr -> do
             let (names, innerNode) = peelMetaAbsMeta inner
             case innerNode of
-              App' (App' (Constructor' node) _frees) (App' (App' (Constructor' cr2) xs) body)
+              App' (App' (Constructor' node) _frees) (App' (Constructor' tmNode) (App' (App' (Constructor' cr2) xs) body))
                 | isMeta "meta.Term.Term" node,
+                  isMeta "meta.ABT.Tm" tmNode,
                   isMeta "meta.TermF.LetRec" cr2 -> do
                     bindings <- unwrapList unwrapMetaTermNode xs
                     body' <- unwrapMetaTermNode body
@@ -3353,6 +3354,11 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
                 -- from a @$list@ list splice: keep the antiquated
                 -- provider term as-is inside the sentinel.
                 Just (app a (var a (Var.named "$ literal list splice $")) elemsTm)
+      App' (App' (Constructor' cr) xs) body
+        | isMeta "meta.TermF.LetRec" cr -> do
+            bindings <- unwrapList unwrapMetaTermNode xs
+            body' <- unwrapMetaTermNode body
+            Just (ABT.tm' a (LetRec False bindings body'))
       App' (App' (Constructor' cr) innerTm) _tyTm
         | isMeta "meta.TermF.Ann" cr ->
             unwrapMetaTermNode innerTm
