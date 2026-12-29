@@ -4,7 +4,7 @@ module Unison.Typechecker.GivenPlan (PlanError (..), plan, planWithVisibleGivens
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
-import Unison.Parser.Ann (Ann, SiteId)
+import Unison.Parser.Ann (Ann (External), SiteId)
 import Unison.Prelude
 import Unison.Term (Term)
 import Unison.Typechecker.Context qualified as Context
@@ -70,7 +70,9 @@ buildPlan visibility ambient notes = do
           when (any unresolved (ABT.allVars typ)) (Left (GivenNeedsAnnotation location v))
           pure (Given.givenFromType (Given.Local v) scope (TypeVar.lowerType typ))
         tree <- first (GoalFailure location) (Goal.resolveIn namespace lexical goal)
-        pure (Map.insert site (Pending parameters (Map.insert slot (Apply.dictionaryTerm location tree) arguments)) pending)
+        -- Generated dictionary leaves are not occurrences in the source file.
+        -- Reusing the call span makes LSP queries select its dictionary argument.
+        pure (Map.insert site (Pending parameters (Map.insert slot (Apply.dictionaryTerm External tree) arguments)) pending)
       _ -> pure pending
     unresolved TypeVar.Existential {} = True
     unresolved _ = False
