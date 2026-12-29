@@ -14,11 +14,13 @@ import Text.Megaparsec qualified as P
 import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls qualified as DD
 import Unison.HashQualified qualified as HQ
+import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.NamesWithHistory qualified as Names
 import Unison.Parser.Ann (Ann (..))
 import Unison.Prelude
 import Unison.Syntax.Lexer qualified as L
-import Unison.Syntax.Name qualified as Name (toVar)
+import Unison.Syntax.Lexer.Unison qualified as LU
+import Unison.Syntax.Name qualified as Name (toText, toVar)
 import Unison.Syntax.Parser
 import Unison.Type (Type)
 import Unison.Type qualified as Type
@@ -32,7 +34,37 @@ type TypeP v m = P v m (Type v Ann)
 -- the right of a function arrow:
 --   valueType ::= Int | Text | App valueType valueType | Arrow valueType computationType
 valueType :: (Monad m, Var v) => TypeP v m
-valueType = forAll type1 <|> type1
+valueType = do
+  enabled <- asks allowImplicitSyntax
+  if enabled then forAll qualifiedType <|> qualifiedType else forAll type1 <|> type1
+
+-- Parse the entire context speculatively, so ordinary parentheses and tuples
+-- retain their existing meaning when there is no constraint arrow.
+qualifiedType :: (Monad m, Var v) => TypeP v m
+qualifiedType = do
+  constraints <- optional (P.try context)
+  body <- case constraints of
+    Nothing -> type1
+    Just _ -> valueType
+  pure (foldr (\c rest -> Type.implicitArrow (ann c <> ann rest) c rest) body (fromMaybe [] constraints))
+  where
+    context = do
+      constraints <- P.try parenthesized <|> single
+      _ <- queryToken \case
+        LU.SymbolyId (HQ'.NameOnly name) | Name.toText name == "=>" -> Just ()
+        _ -> Nothing
+      pure constraints
+    single =
+      type2 >>= \case
+        DD.TupleType' _ -> empty
+        typ -> pure [typ]
+    parenthesized = do
+      _ <- openBlockWith "("
+      _ <- optional semi
+      constraints <- sepBy1 (P.try (optional semi *> reserved "," <* optional semi)) type2
+      _ <- optional semi
+      _ <- closeBlock
+      pure constraints
 
 -- Computation
 -- computationType ::= [{effect*}] valueType

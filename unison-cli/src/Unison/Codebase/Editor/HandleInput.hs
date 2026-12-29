@@ -1352,7 +1352,8 @@ parseType input src = do
             uniqueTypeGuid = \_ -> pure Nothing,
             names,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax = False
           }
   typ <-
     Parsers.parseType (Text.unpack (fst lexed)) parsingEnv & onLeftM \err ->

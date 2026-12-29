@@ -43,7 +43,8 @@ parsingEnv =
       uniqueTypeGuid = \_ -> pure Nothing,
       names = Builtin.names,
       maybeNamespace = Nothing,
-      localNamespacePrefixedTypesAndConstructors = mempty
+      localNamespacePrefixedTypesAndConstructors = mempty,
+      allowImplicitSyntax = False
     }
 
 typecheckingEnv :: Typechecker.Env Symbol Ann

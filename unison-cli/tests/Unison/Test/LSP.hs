@@ -499,7 +499,8 @@ typecheckSrc name src = do
                 uniqueTypeGuid = \_ -> pure Nothing,
                 names = parseNames,
                 maybeNamespace = Nothing,
-                localNamespacePrefixedTypesAndConstructors = mempty
+                localNamespacePrefixedTypesAndConstructors = mempty,
+                allowImplicitSyntax = False
               }
       Codebase.runTransaction codebase do
         Parsers.parseFile name (Text.unpack src) parsingEnv >>= \case

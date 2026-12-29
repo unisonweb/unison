@@ -128,6 +128,7 @@ prettyRaw im p tp = go im p tp
       t@(ImplicitArrow' _ _) ->
         let (cs, conclusion) = splitImplicitConstraints t
             renderConstraints = case cs of
+              [c@(DD.TupleType' _)] -> PP.parenthesize <$> go im 0 c
               [c] -> go im 0 c
               _ -> PP.parenthesizeCommas <$> traverse (go im 0) cs
          in PP.parenthesizeIf (p >= 0)

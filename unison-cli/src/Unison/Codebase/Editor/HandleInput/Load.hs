@@ -577,7 +577,8 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
             uniqueTypeGuid = Cli.loadUniqueTypeGuid pp,
             names,
             maybeNamespace = Nothing,
-            localNamespacePrefixedTypesAndConstructors = mempty
+            localNamespacePrefixedTypesAndConstructors = mempty,
+            allowImplicitSyntax = False
           }
   unisonFile0 <-
     Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text) parsingEnv)
