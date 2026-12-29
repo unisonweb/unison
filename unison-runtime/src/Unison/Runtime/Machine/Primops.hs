@@ -118,6 +118,7 @@ prim1 _env !stk MLOD _ = pure stk
 prim1 _env !stk MSTR _ = pure stk
 prim1 _env !stk MDDS _ = pure stk
 prim1 _env !stk MLNR _ = pure stk
+prim1 _env !stk MHTX _ = pure stk
 prim1 _env !stk MDTM _ = pure stk
 prim1 _env !stk MLKP _ = pure stk
 prim1 _env !stk MDPS _ = pure stk

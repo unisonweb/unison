@@ -646,6 +646,9 @@ meta'data'decl'shape = unop0 0 $ \[x] -> TPrm MDDS [x]
 meta'link'ref :: SuperNormal ref Symbol
 meta'link'ref = unop0 0 $ \[x] -> TPrm MLNR [x]
 
+meta'hash'text :: SuperNormal ref Symbol
+meta'hash'text = unop0 0 $ \[x] -> TPrm MHTX [x]
+
 meta'alias'term :: SuperNormal ref Symbol
 meta'alias'term = binop0 0 $ \[x, y] -> TPrm MATM [x, y]
 
@@ -954,6 +957,7 @@ builtinLookup =
         ("Meta.store.v2", (Tracked, meta'store)),
         ("Meta.dataDeclShape.v2", (Tracked, meta'data'decl'shape)),
         ("Meta.linkRef", (Tracked, meta'link'ref)),
+        ("Meta.hashText", (Untracked, meta'hash'text)),
         ("Meta.aliasTerm", (Tracked, meta'alias'term)),
         ("Meta.aliasType", (Tracked, meta'alias'type)),
         ("Meta.deleteTerm", (Tracked, meta'delete'term)),

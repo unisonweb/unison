@@ -426,7 +426,7 @@ valueRef = Reference.Builtin "Value"
 -- @TermF@, and @TypeF@ types. Update these in lockstep with
 -- 'Unison.Runtime.MetaSource' if those declarations change. See
 -- 'Unison.Runtime.MetaSource' for the warning header and rationale.
-metaTermRef, metaTermFRef, metaTypeFRef, metaReferenceRef, metaConstructorReferenceRef :: TypeReference
+metaTermRef, metaTermFRef, metaTypeFRef, metaReferenceRef, metaConstructorReferenceRef, metaHashRef :: TypeReference
 metaTermRef =
   Reference.Derived
     ( unsafeMetaHash
@@ -465,6 +465,12 @@ metaConstructorReferenceRef =
   Reference.Derived
     ( unsafeMetaHash
         "vm23ecflceu98bgshtqcsg1fp95j04ptv8lmv61b6hqbqdc5q5tad8bp36rhlq7ulqs9q6gsich87d56j3297dhic30l3iupjfaiju0"
+    )
+    0
+metaHashRef =
+  Reference.Derived
+    ( unsafeMetaHash
+        "issi2rb0bn6tq0vba6ft62vel3kqjd6ff9ch4mvokg2n9ce8pqpvv59uvadf3p1f12i5s8esmbk2c03sem25vm0kghug1stdecl9fl0"
     )
     0
 
@@ -611,13 +617,14 @@ code, value :: (Ord v) => a -> Type v a
 code a = ref a codeRef
 value a = ref a valueRef
 
-metaTerm, metaTermF, metaTypeF, metaReference, metaConstructorReference, literalAbility :: (Ord v) => a -> Type v a
+metaTerm, metaTermF, metaTypeF, metaReference, metaConstructorReference, metaHash, literalAbility :: (Ord v) => a -> Type v a
 metaTerm a = ref a metaTermRef
 literalAbility a = ref a literalRef
 metaTermF a = ref a metaTermFRef
 metaTypeF a = ref a metaTypeFRef
 metaReference a = ref a metaReferenceRef
 metaConstructorReference a = ref a metaConstructorReferenceRef
+metaHash a = ref a metaHashRef
 
 app :: (Ord v) => a -> Type v a -> Type v a -> Type v a
 app a f arg = ABT.tm' a (App f arg)

@@ -194,6 +194,7 @@ data POp
   | MLKP -- Meta.lookup
   | MDPS -- Meta.dependents
   | MNOR -- Meta.normalize
+  | MHTX -- Meta.hashText
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -- | What running an operation involves besides computing a result from its
@@ -370,6 +371,7 @@ opKind op = case op of
   MEVL -> CallingOp
   MRUN -> CallingOp
   MNOR -> PureOp
+  MHTX -> PureOp
   MLOD -> EffectfulOp
   MSTR -> EffectfulOp
   MDDS -> EffectfulOp
@@ -553,6 +555,7 @@ pOpCode op = case op of
   MTYC -> 168
   MRUN -> 169
   MNOR -> 170
+  MHTX -> 171
 
 pOpAssoc :: [(POp, Word16)]
 pOpAssoc = map (\op -> (op, pOpCode op)) [minBound .. maxBound]

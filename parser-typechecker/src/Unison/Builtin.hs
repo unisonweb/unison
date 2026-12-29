@@ -691,6 +691,10 @@ builtinsSrc =
     B "Meta.linkRef" $
       -- Link.Term -> meta.Reference (the underlying type/term reference)
       termLink --> Type.metaReference (),
+    B "Meta.hashText" $
+      -- meta.Hash -> Text (the hash's `#<base32>` source form, so
+      -- pure formatters can render derived references reparseably)
+      Type.metaHash () --> text,
     B "Meta.aliasTerm" $
       -- Link.Term -> Text -> {IO} ()
       -- Schedule an @alias.term@ binding the existing reference under
