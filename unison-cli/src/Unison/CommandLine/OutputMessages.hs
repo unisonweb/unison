@@ -814,6 +814,15 @@ notifyUser dir issueFn = \case
     pure . P.wrap $ "Unmarked" <> P.syntaxToColor (prettyHashQualified' name) <> "as a given."
   NotMarkedGiven name ->
     pure . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is not marked as a given."
+  ListGivens hashLength entries ->
+    pure $
+      if null entries
+        then P.wrap "No definitions in the current namespace are marked as givens."
+        else
+          P.lines
+            [ P.wrap "Definitions marked as givens (excluding libraries):",
+              P.indentN 2 (P.lines [P.syntaxToColor (prettyNamedReferent hashLength name ref) | (name, ref) <- entries])
+            ]
   GivenConstructorUnsupported name ->
     pure . P.warnCallout . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is a constructor. Create a term using the constructor, then mark that term as a given."
   TermNotFound _ ->

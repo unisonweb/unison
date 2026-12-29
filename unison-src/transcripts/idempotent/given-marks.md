@@ -174,3 +174,51 @@ structural type Token = Token
   Token.Token is a constructor. Create a term using the
   constructor, then mark that term as a given.
 ```
+
+``` ucm
+> givens
+
+  Definitions marked as givens (excluding libraries):
+    dictionary#qkhkl0n238
+    dictionaryAlias#qkhkl0n238
+
+> mark.given text
+
+  Marked text as a given.
+
+> givens
+
+  Definitions marked as givens (excluding libraries):
+    dictionary#o06tmbnjbn
+    dictionary#qkhkl0n238
+    dictionaryAlias#qkhkl0n238
+    text#o06tmbnjbn
+
+> alias.term dictionaryAlias lib.example.dictionary
+
+  Done.
+
+> mark.given lib.example.dictionary
+
+  Marked lib.example.dictionary as a given.
+
+> givens
+
+  Definitions marked as givens (excluding libraries):
+    dictionary#o06tmbnjbn
+    dictionary#qkhkl0n238
+    dictionaryAlias#qkhkl0n238
+    text#o06tmbnjbn
+
+> unmark.given dictionaryAlias
+
+  Unmarked dictionaryAlias as a given.
+
+> unmark.given text
+
+  Unmarked text as a given.
+
+> givens
+
+  No definitions in the current namespace are marked as givens.
+```
