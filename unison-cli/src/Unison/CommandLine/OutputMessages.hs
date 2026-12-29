@@ -732,13 +732,7 @@ notifyUser dir issueFn = \case
                 <> "to replace the definitions currently in this namespace."
           ]
   DisplayDefinitions code -> pure code
-  SourceFileRenderingFailure failure -> pure . P.warnCallout . P.wrap $ case failure of
-    SourceFilePrinter.MissingClassFields name ->
-      "I couldn't recover the fields of class" <> P.syntaxToColor (prettyName name) <> ". Restore its field names before writing this source."
-    SourceFilePrinter.MissingGivenAnnotation name ->
-      "The rewrite removed the required type annotation on given" <> P.syntaxToColor (prettyName name) <> ". Preserve that annotation in the rewrite rule."
-    SourceFilePrinter.MissingTermAnnotation name ->
-      "I couldn't recover the checked type of" <> P.syntaxToColor (prettyHashQualified name) <> ". Reload its definition before writing source."
+  SourceFileRenderingFailure failure -> pure (P.warnCallout (P.wrap (P.text (SourceFilePrinter.describeError failure))))
   OutputRewrittenFile dest backup vs -> displayOutputRewrittenFile dest backup vs
   DisplayRendered outputLoc pp ->
     displayRendered outputLoc pp
