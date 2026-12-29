@@ -1,4 +1,4 @@
-module Unison.Codebase.Editor.HandleInput.Givens (handleMarkGiven) where
+module Unison.Codebase.Editor.HandleInput.Givens (handleMarkGiven, handleUnmarkGiven) where
 
 import Data.Set qualified as Set
 import Unison.Cli.Monad (Cli)
@@ -18,7 +18,13 @@ import Unison.Referent qualified as Referent
 import Unison.Syntax.Name qualified as Name
 
 handleMarkGiven :: HQ'.HashQualified (Path.Split Path') -> Cli ()
-handleMarkGiven hq = do
+handleMarkGiven = setGiven True
+
+handleUnmarkGiven :: HQ'.HashQualified (Path.Split Path') -> Cli ()
+handleUnmarkGiven = setGiven False
+
+setGiven :: Bool -> HQ'.HashQualified (Path.Split Path') -> Cli ()
+setGiven marked hq = do
   resolved <- traverse Cli.resolveSplit' hq
   matches <- Cli.getTermsAt resolved
   let name = Path.nameFromSplit <$> hq
@@ -31,9 +37,11 @@ handleMarkGiven hq = do
       Cli.returnEarly (LabeledReferenceAmbiguous hashLength (HQ'.toHQ name) (LD.referents matches))
   let (parent, segment) = first (view PP.absPath_) (HQ'.toName resolved)
   root <- Cli.getCurrentProjectRoot0
-  if Givens.isGivenAt referent segment (Branch.getAt0 (Path.unabsolute parent) root)
-    then Cli.respond (AlreadyMarkedGiven name)
+  if Givens.isGivenAt referent segment (Branch.getAt0 (Path.unabsolute parent) root) == marked
+    then Cli.respond (if marked then AlreadyMarkedGiven name else NotMarkedGiven name)
     else do
       project <- Cli.getCurrentProjectBranch
-      Cli.stepManyAt project ("mark.given " <> HQ'.toTextWith Name.toText name) [(parent, Givens.markGivenAt referent segment)]
-      Cli.respond (MarkedGiven name)
+      let command = if marked then "mark.given " else "unmark.given "
+          update = if marked then Givens.markGivenAt else Givens.unmarkGivenAt
+      Cli.stepManyAt project (command <> HQ'.toTextWith Name.toText name) [(parent, update referent segment)]
+      Cli.respond (if marked then MarkedGiven name else UnmarkedGiven name)
