@@ -113,6 +113,17 @@ test =
         check (inner [text] : both) (expectAmbiguous text ["first", "second"])
         check (inner [other] : bridge : both) (expectAmbiguous text ["first", "second"])
         for_ (permutations [text, other]) \ps -> check (inner ps : both) (expectChoice "outer"),
+      scope "rank-before-reporting-ambiguous-premises" do
+        let a = Var.named "a"
+            goal = app "C" nat
+            candidate ty = Given (Global (Reference.Builtin "derived")) [a] [text] ty Ambient
+            generic = app "C" (Type.var () a)
+            check derived direct assertion =
+              for_ (permutations [candidate derived, Given (Global (Reference.Builtin "direct")) [a] [] direct Ambient, ambient "x" text, ambient "y" text]) \pool ->
+                assertion (resolve pool goal)
+        check generic goal (expectChoice "direct")
+        check goal generic (expectAmbiguous text ["x", "y"])
+        check goal goal (expectAmbiguous goal ["derived", "direct"]),
       scope "cycles-do-not-hide-ambiguity" do
         let ty = Type.builtin ()
             edge name premise conclusion = Given (Global (Reference.Builtin name)) [] [ty premise] (ty conclusion) Ambient
@@ -140,7 +151,7 @@ test =
         let f = Var.named "f"
             variable = Given (Global (Reference.Builtin "variable")) [f] [] (Type.app () (Type.var () f) nat) Ambient
             named = ambient "named" (app "C" nat)
-        expectAmbiguous (app "C" nat) ["named", "variable"] (resolve [variable, named] (app "C" nat))
+        expectChoice "named" (resolve [variable, named] (app "C" nat))
         expectChoice "variable" (resolve [variable, named] (app "D" nat))
         expectChoice "variable" (resolve [variable, named] (Type.app () (Type.var () f) nat)),
       scope "work-limit-and-aliases" do
@@ -156,7 +167,59 @@ test =
             local = Given (Local a) [] [] (app "C" nat) (Lexical 0)
         case resolveWith (Limits 5 1) [grow, local] (app "C" nat) of
           Right tree -> expectEqual (Local a) (resolvedGiven tree)
-          Left _ -> crash "a matching local dictionary must shadow the unbounded ambient search"
+          Left _ -> crash "a matching local dictionary must shadow the unbounded ambient search",
+      scope "more-specific-declared-conclusion" do
+        let a = Var.named "a"
+            va = Type.var () a
+            generic = Given (Global (Reference.Builtin "generic")) [a] [] (app "C" va) Ambient
+            concrete = ambient "concrete" (app "C" nat)
+        for_ (permutations [generic, concrete]) \pool ->
+          expectChoice "concrete" (resolve pool (app "C" nat)),
+      scope "rigid-name-cannot-capture-a-quantifier-during-ranking" do
+        let a = Var.named "a"
+            va = Type.var () a
+            generic = Given (Global (Reference.Builtin "generic")) [a] [] (app "C" va) Ambient
+            rigid = ambient "rigid" (app "C" va)
+        for_ (permutations [generic, rigid]) \pool -> expectChoice "rigid" (resolve pool (app "C" va)),
+      scope "specificity-spends-the-shared-budget" do
+        let a = Var.named "a"
+            generic = Given (Global (Reference.Builtin "generic")) [a] [] (app "C" (Type.var () a)) Ambient
+            goal = app "C" nat
+        for_ (permutations [generic, ambient "rigid" goal]) \pool -> do
+          case resolveWith (Limits 5 2) pool goal of
+            Left (SearchLimit chain) -> expectEqual [goal] chain
+            _ -> crash "an unfinished comparison must not decide the result"
+          expectChoice "rigid" (resolveWith (Limits 5 3) pool goal),
+      scope "large-equivalent-groups" do
+        let a = Var.named "a"
+            pool vars ty = [Given (Global (Reference.Builtin (Text.pack (show i)))) vars [] ty Ambient | i <- [1 .. 800 :: Int]]
+            check budget candidates = case resolveWith (Limits 5 budget) candidates (app "C" nat) of
+              Left (Ambiguous _ names) -> expectEqual 800 (length names)
+              _ -> crash "equivalent heads should require at most one comparison per insertion"
+        check 800 (pool [] (app "C" nat))
+        check 1599 (pool [a] (app "C" (Type.var () a))),
+      scope "equivalent-patterns-stay-ambiguous" do
+        let a = Var.named "a"
+            b = Var.named "b"
+            generic name v = Given (Global (Reference.Builtin name)) [v] [] (app "C" (Type.var () v)) Ambient
+        case resolve [generic "first" a, generic "second" b] (app "C" nat) of
+          Left (Ambiguous _ names) -> expectEqual 2 (length names)
+          _ -> crash "alpha-equivalent patterns must tie",
+      scope "incomparable-patterns-stay-ambiguous" do
+        let a = Var.named "a"
+            va = Type.var () a
+            pair x y = Type.app () (app "Pair" x) y
+            repeated = Given (Global (Reference.Builtin "repeated")) [a] [] (pair va va) Ambient
+            fixed = Given (Global (Reference.Builtin "fixed")) [a] [] (pair va nat) Ambient
+        case resolve [repeated, fixed] (pair nat nat) of
+          Left (Ambiguous _ _) -> ok
+          _ -> crash "overlapping patterns need not be ordered by specificity",
+      scope "lexical-scope-precedes-specificity" do
+        let a = Var.named "a"
+            generic = Given (Local a) [a] [] (app "C" (Type.var () a)) (Lexical 0)
+        case resolve [generic, ambient "concrete" (app "C" nat)] (app "C" nat) of
+          Right tree -> expectEqual (Local a) (resolvedGiven tree)
+          Left _ -> crash "the local generic dictionary must shadow the ambient concrete one"
     ]
   where
     nat, text :: Type.Type Symbol ()
