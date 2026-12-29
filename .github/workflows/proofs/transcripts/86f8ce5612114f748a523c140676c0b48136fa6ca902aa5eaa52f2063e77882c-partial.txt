@@ -1,3 +1,0 @@
-# transcripts run for the partial attestation 86f8ce5612114f748a523c140676c0b48136fa6ca902aa5eaa52f2063e77882c
-2d0b5e1453518f21e16df01097903502e844dc17608642372c4a7729ca327694 unison-src/transcripts/idempotent/blocks.md
-09a1c75c2a0c581795e2fc8915bcb3b3eea70198a1c59ed20407a25483baf5c5 unison-src/transcripts/idempotent/record-row-corners.md

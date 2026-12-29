@@ -806,6 +806,12 @@ notifyUser dir issueFn = \case
               Just (TypeDefn ()) -> "types"
             <> "that match the name"
             <> P.group (P.syntaxToColor (prettyHashQualified' name) <> ".")
+  MarkedGiven name ->
+    pure . P.wrap $ "Marked" <> P.syntaxToColor (prettyHashQualified' name) <> "as a given."
+  AlreadyMarkedGiven name ->
+    pure . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is already marked as a given."
+  GivenConstructorUnsupported name ->
+    pure . P.warnCallout . P.wrap $ P.syntaxToColor (prettyHashQualified' name) <> "is a constructor. Create a term using the constructor, then mark that term as a given."
   TermNotFound _ ->
     pure . P.warnCallout $ "I don't know about that term."
   TypeNotFound _ ->
