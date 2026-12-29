@@ -765,6 +765,7 @@ wellformedTypeIn sc c = go Set.empty
       Type.Var' (TypeVar.Universal v) -> Ctx.universalIn sc v c
       Type.Ref' _ -> True
       Type.Arrow' i o -> go bnd i && go bnd o
+      Type.ImplicitArrow' i o -> go bnd i && go bnd o
       Type.Ann' t' _ -> go bnd t'
       Type.App' x y -> go bnd x && go bnd y
       Type.Effect1' e a -> go bnd e && go bnd a

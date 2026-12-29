@@ -146,3 +146,6 @@ unhashComponent componentHash refToVar m =
             Type.Forall a -> ABT.tm () $ Type.Forall a
             Type.IntroOuter a -> ABT.tm () $ Type.IntroOuter a
             Type.Record fb fields -> ABT.tm () $ Type.Record fb fields
+            -- Implicit arrows round-trip through the V2 codebase
+            -- representation.
+            Type.ImplicitArrow a b -> ABT.tm () $ Type.ImplicitArrow a b
