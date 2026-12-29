@@ -552,7 +552,7 @@ loop e = do
         EditNamespaceI outputLoc paths -> handleEditNamespace outputLoc paths
         ExecuteI prof main args -> handleRun prof main args
         FindShallowI pathArg -> handleLs pathArg
-        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws input
+        FindI isVerbose fscope ws -> handleFindI isVerbose fscope ws
         ForkLocalBranchI src0 dest0 -> do
           (srcb, branchEmpty) <-
             case src0 of
@@ -964,9 +964,8 @@ handleFindI ::
   Bool ->
   FindScope ->
   [String] ->
-  Input ->
   Cli ()
-handleFindI isVerbose fscope ws input = do
+handleFindI isVerbose fscope ws = do
   Cli.Env {codebase} <- ask
   case fscope of
     FindLocal p -> do
@@ -1025,7 +1024,7 @@ handleFindI isVerbose fscope ws input = do
         [] -> pure (List.sortBy SR.compareByName (SR.fromNames names))
         -- type query
         ":" : ws -> do
-          typ <- parseSearchType (show input) (unwords ws)
+          typ <- parseSearchType (unwords ws)
           let keepNamed = Set.intersection (Branch.deepReferents searchBranch)
           (noExactTypeMatches, matches) <- do
             Cli.runTransaction do
@@ -1338,22 +1337,13 @@ printWhatIsDocumented src = do
     ([], signatures) -> True <$ Cli.respond (DisplayDefinitions (P.lines signatures))
     (headings, _) -> True <$ Cli.respond (DisplayDefinitions (P.lines headings))
 
-lexedSource :: Text -> Text -> Cli (Text, [L.Token L.Lexeme])
-lexedSource name src = do
-  let tokens = L.lexer (Text.unpack name) (Text.unpack src)
-  pure (src, tokens)
+parseSearchType :: String -> Cli (Type Symbol Ann)
+parseSearchType src = Type.removeAllEffectVars <$> parseType src
 
-parseSearchType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseSearchType srcLoc typ = Type.removeAllEffectVars <$> parseType srcLoc typ
-
--- | A description of where the given parse was triggered from, for error messaging purposes.
-type SrcLoc = String
-
-parseType :: SrcLoc -> String -> Cli (Type Symbol Ann)
-parseType input src = do
-  -- `show Input` is the name of the "file" being lexed
-  lexed <- lexedSource (Text.pack input) (Text.pack src)
+parseType :: String -> Cli (Type Symbol Ann)
+parseType src = do
   names <- Cli.currentNames
+  allowImplicitSyntax <- Cli.implicitSyntaxEnabled
   let parsingEnv =
         Parser.ParsingEnv
           { uniqueNames = mempty,
@@ -1361,10 +1351,10 @@ parseType input src = do
             names,
             maybeNamespace = Nothing,
             localNamespacePrefixedTypesAndConstructors = mempty,
-            allowImplicitSyntax = False
+            allowImplicitSyntax
           }
   typ <-
-    Parsers.parseType (Text.unpack (fst lexed)) parsingEnv & onLeftM \err ->
+    Parsers.parseType src parsingEnv & onLeftM \err ->
       Cli.returnEarly (TypeParseError src err)
 
   Type.bindNames Name.unsafeParseVar Name.toVar Set.empty names (Type.generalizeLowercase mempty typ) & onLeft \errs ->

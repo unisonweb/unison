@@ -64,5 +64,6 @@ dummyLoopState =
       lastInput = Nothing,
       numberedArgs = [],
       lastRunResult = Nothing,
-      uniqueNameSeed = Cli.DeterministicUniqueNameSeed 0
+      uniqueNameSeed = Cli.DeterministicUniqueNameSeed 0,
+      implicitMode = False
     }
