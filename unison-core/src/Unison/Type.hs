@@ -588,6 +588,13 @@ implicitArrow a i o = ABT.tm' a (ImplicitArrow i o)
 implicitArrow' :: (Semigroup a, Ord v) => Type v a -> Type v a -> Type v a
 implicitArrow' i o = implicitArrow (ABT.annotation i <> ABT.annotation o) i o
 
+-- | Expose dictionaries as ordinary arrows throughout a type, including
+-- higher-order arguments. This is the type of explicit core dictionary passing.
+toExplicitArrows :: (Ord v) => Type v a -> Type v a
+toExplicitArrows = ABT.transform \case
+  ImplicitArrow input output -> Arrow input output
+  other -> other
+
 ann :: (Ord v) => a -> Type v a -> K.Kind -> Type v a
 ann a e t = ABT.tm' a (Ann e t)
 

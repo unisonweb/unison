@@ -1421,9 +1421,7 @@ explicitlyPassed term = do
     Set.member site . explicitDictionarySites <$> config
 
 explicitType :: (Ord v) => Type v loc -> Type v loc
-explicitType = ABT.transform \case
-  Type.ImplicitArrow input output -> Type.Arrow input output
-  other -> other
+explicitType = Type.toExplicitArrows
 
 -- | Helper function for turning an ability request's type into the
 -- results used by type checking.
