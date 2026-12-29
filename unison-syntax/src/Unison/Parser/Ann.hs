@@ -10,6 +10,7 @@ module Unison.Parser.Ann
     SourceRole (..),
     sourceRole,
     withSourceRole,
+    clearSourceRole,
     isFileAnn,
     startingLine,
     contains,
