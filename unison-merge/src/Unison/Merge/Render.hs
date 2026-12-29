@@ -1,5 +1,7 @@
 module Unison.Merge.Render
   ( renderUnisonFiles,
+    renderUnisonFilesWith,
+    RenderDefinitions,
   )
 where
 
@@ -42,6 +44,14 @@ import Unison.Util.Pretty (ColorText, Pretty)
 import Unison.Util.Pretty qualified as Pretty
 import Prelude hiding (unzip)
 
+-- | A renderer receives references as well as bodies so it can resolve exact
+-- source provenance before producing a file. Errors propagate before any write.
+type HydratedDefinitions = DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)
+
+type RenderedDefinitions = DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
+
+type RenderDefinitions f = DeclNameLookup -> PrettyPrintEnvDecl -> Set Name -> HydratedDefinitions -> f RenderedDefinitions
+
 renderUnisonFiles ::
   TwoWay Text ->
   GThreeWay PartialDeclNameLookup DeclNameLookup ->
@@ -52,31 +62,40 @@ renderUnisonFiles ::
   TwoWay (DefnsF Set Name Name) ->
   (Pretty ColorText, ThreeWay (Pretty ColorText), ThreeWay (Map Name Text))
 renderUnisonFiles authors declNameLookups defnsByName hydratedDefns libdepsNames conflicts dependents =
+  runIdentity (renderUnisonFilesWith render authors declNameLookups defnsByName hydratedDefns libdepsNames conflicts dependents)
+  where
+    render lookup ppe needsGuid = pure . renderDefnsForUnisonFile lookup ppe needsGuid . over (#terms . mapped) snd
+
+renderUnisonFilesWith ::
+  (Monad f) =>
+  RenderDefinitions f ->
+  TwoWay Text ->
+  GThreeWay PartialDeclNameLookup DeclNameLookup ->
+  ThreeWay (DefnsF (Map Name) Referent TypeReference) ->
+  ThreeWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
+  Updated Names ->
+  TwoWay (DefnsF Set Name Name) ->
+  TwoWay (DefnsF Set Name Name) ->
+  f (Pretty ColorText, ThreeWay (Pretty ColorText), ThreeWay (Map Name Text))
+renderUnisonFilesWith render authors declNameLookups defnsByName hydratedDefns libdepsNames conflicts dependents = do
   let pped :: PrettyPrintEnvDecl
       pped =
         makePrettyPrintEnv
           (Names.fromUnconflicted <$> defnsByName)
           libdepsNames
 
-      renderedConflicts :: TwoWay (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
-      renderedDependents :: TwoWay (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
-      (renderedConflicts, renderedDependents) =
-        renderConflictsAndDependents
-          (ThreeWay.gforgetLca declNameLookups)
-          (ThreeWay.forgetLca hydratedDefns)
-          conflicts
-          dependents
-          pped
+  (renderedConflicts, renderedDependents) <-
+    renderConflictsAndDependents
+      render
+      (ThreeWay.gforgetLca declNameLookups)
+      (ThreeWay.forgetLca hydratedDefns)
+      conflicts
+      dependents
+      pped
+  renderedLcaConflicts <-
+    renderLcaConflicts render declNameLookups.lca hydratedDefns.lca conflicts pped
 
-      renderedLcaConflicts :: DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
-      renderedLcaConflicts =
-        renderLcaConflicts
-          declNameLookups.lca
-          hydratedDefns.lca
-          conflicts
-          pped
-
-      unparsedFile :: Pretty ColorText
+  let unparsedFile :: Pretty ColorText
       unparsedFile =
         makePrettyUnisonFile authors renderedConflicts renderedDependents
 
@@ -97,7 +116,7 @@ renderUnisonFiles authors declNameLookups defnsByName hydratedDefns libdepsNames
             lca = renderedLcaConflicts
           }
           <&> \defns -> Map.union (Pretty.toPlain 80 <$> defns.terms) (Pretty.toPlain 80 <$> defns.types)
-   in (unparsedFile, unparsedSoloFiles, conflictTexts)
+  pure (unparsedFile, unparsedSoloFiles, conflictTexts)
 
 -- Create a PPE that uses Alice's names whenever possible, falling back to Bob's names only when Alice doesn't have any,
 -- and falling back to the LCA after that.
@@ -128,19 +147,22 @@ makePrettyPrintEnv defns libdeps =
     (PPE.suffixifyByName (fold defns <> libdeps.new))
 
 renderConflictsAndDependents ::
+  (Applicative f) =>
+  RenderDefinitions f ->
   TwoWay DeclNameLookup ->
   TwoWay (DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann)) ->
   TwoWay (DefnsF Set Name Name) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
-  ( TwoWay (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)),
-    TwoWay (DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText))
-  )
-renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents ppe =
-  unzip $
+  f
+    ( TwoWay RenderedDefinitions,
+      TwoWay RenderedDefinitions
+    )
+renderConflictsAndDependents renderDefinitions declNameLookups hydratedDefns conflicts dependents ppe =
+  fmap unzip . sequenceA $
     ( \declNameLookup (conflicts, dependents) ->
-        let render needsGuid = renderDefnsForUnisonFile declNameLookup ppe needsGuid . over (#terms . mapped) snd
-         in (render uniqueTypeConflictsWithDifferentGuids conflicts, render Set.empty dependents)
+        let render = renderDefinitions declNameLookup ppe
+         in (,) <$> render uniqueTypeConflictsWithDifferentGuids conflicts <*> render Set.empty dependents
     )
       <$> declNameLookups
       <*> hydratedConflictsAndDependents
@@ -184,18 +206,19 @@ renderConflictsAndDependents declNameLookups hydratedDefns conflicts dependents 
         hydratedConflictsAndDependents
 
 renderLcaConflicts ::
+  RenderDefinitions f ->
   PartialDeclNameLookup ->
   DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
   TwoWay (DefnsF Set Name Name) ->
   PrettyPrintEnvDecl ->
-  DefnsF (Map Name) (Pretty ColorText) (Pretty ColorText)
-renderLcaConflicts partialDeclNameLookup hydratedDefns conflicts ppe =
+  f RenderedDefinitions
+renderLcaConflicts render partialDeclNameLookup hydratedDefns conflicts ppe =
   let hydratedConflicts = zipDefnsWith Map.restrictKeys Map.restrictKeys hydratedDefns (fold conflicts)
-   in renderDefnsForUnisonFile
+   in render
         (PartialDeclNameLookup.toDeclNameLookup Name.unsafeParseText partialDeclNameLookup)
         ppe
         Set.empty
-        (over (#terms . mapped) snd hydratedConflicts)
+        hydratedConflicts
 
 makePrettyUnisonFile ::
   TwoWay Text ->

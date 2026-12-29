@@ -108,6 +108,7 @@ test-suite merge-tests
   main-is: Main.hs
   other-modules:
       Unison.Test.Merge.NamespaceMarks
+      Unison.Test.Merge.Render
   hs-source-dirs:
       tests
   default-extensions:
@@ -149,6 +150,10 @@ test-suite merge-tests
       base
     , containers
     , easytest
+    , text
+    , unison-core1
+    , unison-hash
+    , unison-pretty-printer
     , unison-merge
     , unison-prelude
     , unison-syntax

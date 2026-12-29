@@ -40,6 +40,10 @@ tests:
       - base
       - containers
       - easytest
+      - text
+      - unison-core1
+      - unison-hash
+      - unison-pretty-printer
       - unison-merge
       - unison-prelude
       - unison-syntax
