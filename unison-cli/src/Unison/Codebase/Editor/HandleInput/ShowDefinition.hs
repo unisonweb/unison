@@ -5,6 +5,8 @@ module Unison.Codebase.Editor.HandleInput.ShowDefinition
     renderToFileWith,
     DefinitionPrinters (..),
     ordinaryPrinters,
+    implicitPrinters,
+    mapPrinters,
     renderCodePrettyWith,
   )
 where
@@ -12,6 +14,7 @@ where
 import Control.Lens
 import Control.Monad.Reader (ask)
 import Control.Monad.State qualified as State
+import Control.Monad.Writer (runWriter)
 import Data.Foldable qualified as Foldable
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as List (NonEmpty)
@@ -36,6 +39,7 @@ import Unison.Codebase.Editor.DisplayObject (DisplayObject)
 import Unison.Codebase.Editor.DisplayObject qualified as DisplayObject
 import Unison.Codebase.Editor.Input (OutputLocation (..), RelativeToFold (..), ShowDefinitionScope (..))
 import Unison.Codebase.Editor.Output
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration (Decl)
 import Unison.HashQualified qualified as HQ
 import Unison.Name (Name)
@@ -48,6 +52,7 @@ import Unison.Parsers qualified as Parsers
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
+import Unison.PrettyPrintEnv.Util qualified as PPE
 import Unison.PrettyPrintEnvDecl qualified as PPED
 import Unison.Reference (TermReference, TermReferenceId, TypeReference)
 import Unison.Reference qualified as Reference
@@ -55,10 +60,13 @@ import Unison.Referent qualified as Referent
 import Unison.Server.Backend qualified as Backend
 import Unison.Server.NameSearch.FromNames qualified as NameSearch
 import Unison.Symbol (Symbol)
+import Unison.Syntax.DeclPrinter qualified as DeclPrinter
 import Unison.Syntax.Name qualified as Name (toVar)
 import Unison.Syntax.NamePrinter (SyntaxText)
+import Unison.Syntax.SourceFilePrinter (SourcePrintingError (..))
 import Unison.Syntax.TermPrinter qualified as TermPrinter
 import Unison.Term (Term)
+import Unison.Term qualified as Term
 import Unison.Type (Type)
 import Unison.UnisonFile qualified as UnisonFile
 import Unison.Util.Defns (Defns (..))
@@ -223,6 +231,44 @@ ordinaryPrinters pped isSourceFile isTest =
       typ = \definition -> pure (Pretty.prettyType pped definition, Set.empty),
       inlineDoc = const True
     }
+
+-- | Canonical source makes every checked dictionary application explicit.
+-- Exact name/reference membership controls only the given/class declarations.
+implicitPrinters :: SourceMarks.Marks -> PPED.PrettyPrintEnvDecl -> Bool -> (TermReferenceId -> Bool) -> DefinitionPrinters (Either SourcePrintingError)
+implicitPrinters marks pped isSourceFile isTest =
+  let ordinary = ordinaryPrinters pped isSourceFile isTest
+      marked members name ref = maybe False (\n -> Set.member (n, ref) members) (HQ.toName name)
+      guid = if isSourceFile then DeclPrinter.RenderUniqueTypeGuids'Yes else DeclPrinter.RenderUniqueTypeGuids'No
+   in DefinitionPrinters
+        { term = \definition@(name, ref, display) -> case display of
+            DisplayObject.UserObject (Term.Ann' body typ) ->
+              let given = marked marks.terms name ref
+                  test = not given && maybe False isTest (Reference.toId ref)
+                  printer
+                    | given = TermPrinter.prettyGivenBindingExplicit
+                    | test = TermPrinter.prettyBindingExplicitWithoutTypeSignature
+                    | otherwise = TermPrinter.prettyBindingExplicit
+                  ppe = PPE.biasTo (maybeToList (HQ.toName name)) (PPE.declarationPPE pped ref)
+               in Right ((if test then "test> " else mempty) <> printer ppe name body typ)
+            DisplayObject.UserObject _ -> Left (MissingTermAnnotation name)
+            _ -> ordinary.term definition,
+          typ = \definition@(name, ref, display) -> case display of
+            DisplayObject.UserObject decl -> do
+              printer <-
+                if marked marks.types name ref
+                  then case (HQ.toName name, decl) of
+                    (Just className, Right dataDecl) -> maybe (Left (MissingClassFields className)) Right (DeclPrinter.prettyClassDeclW pped guid ref name dataDecl)
+                    (Just className, _) -> Left (MissingClassFields className)
+                    _ -> Right (DeclPrinter.prettyDeclW pped guid ref name decl)
+                  else Right (DeclPrinter.prettyDeclW pped guid ref name decl)
+              pure (runWriter printer)
+            _ -> ordinary.typ definition,
+          inlineDoc = \ref -> not (any ((== ref) . snd) marks.terms)
+        }
+
+mapPrinters :: (forall a. m a -> n a) -> DefinitionPrinters m -> DefinitionPrinters n
+mapPrinters transform printers =
+  DefinitionPrinters (transform . printers.term) (transform . printers.typ) printers.inlineDoc
 
 renderCodePretty ::
   (HQ.HashQualified Name -> Bool) ->
