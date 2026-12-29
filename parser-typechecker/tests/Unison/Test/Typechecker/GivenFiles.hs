@@ -218,6 +218,19 @@ test =
                         source = Text.unpack (Pretty.toPlain 80 (Pretty.syntaxToColor (Printer.prettyBindingExplicit ppe (HQ.NameOnly (Name.unsafeParseText "f")) body typ)))
                     success [] source \again -> expectEqual (hashes again) (hashes checked)
                   Nothing -> crash "missing checked definition",
+            scope "record-constraint-remains-determined" $
+              success [] "f : {value: Nat} => Nat\nf = (test.summon : {value: Nat})@value\ngiven dictionary : {value: Nat} = {value: 42}\nresult : Nat\nresult = f" \_ -> ok,
+            scope "unused-record-constraint-can-resolve" $
+              success [] "ignore : {value: Nat} => Nat\nignore = 42\ngiven dictionary : {value: Nat} = {value: 1}\nresult : Nat\nresult = ignore" \_ -> ok,
+            scope "record-constraint-accepts-explicit-passing" $
+              success [] "ignore : {value: Nat} => Nat\nignore = 42\ngiven dictionary : {value: Nat} = {value: 1}\nresult = give ignore dictionary" \_ -> ok,
+            scope "ordinary-record-arguments-still-open-after-a-constraint" $
+              success [] "f : Nat => {value: Nat} -> Nat\nf r = r@value\ngiven dictionary : Nat = 42\nresult = f {value: 1, extra: 2}" \_ -> ok,
+            scope "record-search-does-not-infer-a-row-from-a-wider-given" $
+              check [] "f : {value: Nat} => Nat\nf = 42\ngiven dictionary : {value: Nat, extra: Nat} = {value: 1, extra: 2}\nresult : Nat\nresult = f" \case
+                Result.Result notes Nothing ->
+                  expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ (Goal.ResolutionFailed (Given.NoGiven _))) _) <- toList notes]))
+                Result.Result _ (Just _) -> crash "dictionary search widened a closed record goal",
             scope "run-watch-validation-is-retained" $
               check [] "run> 42" \case
                 Result.Result notes Nothing ->
