@@ -27,6 +27,7 @@ import Unison.Test.ParsedClassPrinting qualified as ParsedClassPrinting
 import Unison.Test.PrintError qualified as PrintError
 import Unison.Test.Referent qualified as Referent
 import Unison.Test.SourceBindingPrinting qualified as SourceBindingPrinting
+import Unison.Test.SourceFilePrinting qualified as SourceFilePrinting
 import Unison.Test.Syntax.FileParser qualified as FileParser
 import Unison.Test.Syntax.TermParser qualified as TermParser
 import Unison.Test.Syntax.TypePrinter qualified as TypePrinter
@@ -60,7 +61,8 @@ import Unison.Test.Var qualified as Var
 test :: Test ()
 test =
   tests
-    [ ClassFields.test,
+    [ SourceFilePrinting.test,
+      ClassFields.test,
       ClassHashes.test,
       ClassPrinting.test,
       SourceBindingPrinting.test,
