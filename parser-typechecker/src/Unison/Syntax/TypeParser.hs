@@ -45,7 +45,7 @@ qualifiedType = do
   constraints <- optional (P.try context)
   body <- case constraints of
     Nothing -> type1
-    Just _ -> valueType
+    Just _ -> computationType
   pure (foldr (\c rest -> Type.implicitArrow (ann c <> ann rest) c rest) body (fromMaybe [] constraints))
   where
     context = do
