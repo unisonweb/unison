@@ -9,9 +9,11 @@ module Unison.Cli.LiteralExpansion
   )
 where
 
+import Control.Concurrent (threadDelay)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
+import UnliftIO (race)
 import Unison.ABT qualified as ABT
 import Unison.Cli.Monad (Env (..))
 import Unison.Codebase qualified as Codebase
@@ -262,6 +264,36 @@ evaluateHandler env termRef declaredTy body = do
     Left err -> Left err
     Right proto -> Right (proto, declaredTy)
 
+-- | Wall-clock budget for one literal-executor evaluation
+-- (handler request, formatter request, or @$unison@ construction
+-- term), in microseconds. Generous on purpose: providers are
+-- ordinary parsers that finish in milliseconds, and the bound
+-- exists only so a nonterminating handler fails promptly with
+-- an expansion error instead of hanging elaboration (issue #10,
+-- Q23/Q66). Enforcement is by racing the evaluation against a
+-- timer and cancelling the loser, since the runtime's top-level
+-- watch evaluation path does not thread `KnownLimits` fuel
+-- through `Runtime.evaluateTerm`.
+literalEvalTimeoutMicros :: Int
+literalEvalTimeoutMicros = 10000000
+
+-- | Evaluate a term with the sandboxed runtime under
+-- 'literalEvalTimeoutMicros', returning the decompiled result
+-- term or a failure message. Timeout surfaces as an ordinary
+-- failure so expansion reports it at the literal form.
+boundedEvaluate :: Env -> Term Symbol () -> IO (Either Text (Term Symbol ()))
+boundedEvaluate env tm = do
+  let codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
+      action = Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime tm
+      timer = threadDelay literalEvalTimeoutMicros
+  raced <- race timer action
+  case raced of
+    Left () ->
+      pure (Left "notation evaluation exceeded the time limit; the handler may not terminate")
+    Right (Left err) ->
+      pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
+    Right (Right (_response, resultTerm)) -> pure (Right resultTerm)
+
 -- | Evaluate `handle handler (request Literal.<ctor> arg)` with
 -- the sandboxed runtime, returning the decompiled result term.
 evaluateLiteralRequest :: Env -> Reference -> Word64 -> Term Symbol () -> IO (Either Text (Term Symbol ()))
@@ -271,23 +303,14 @@ evaluateLiteralRequest env termRef ctorIx argTerm = do
           (Term.request () (GConstructorReference.ConstructorReference MetaSource.literalAbilityRef ctorIx))
           argTerm
       appTerm = Term.handle () (Term.ref () termRef) requestTerm
-      codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
-  result <- Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime appTerm
-  case result of
-    Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
-    Right (_response, resultTerm) -> pure (Right resultTerm)
+  boundedEvaluate env appTerm
 
 -- | Evaluate a plain provider/code term with the sandboxed
 -- runtime, returning the decompiled result term (used for
 -- @$unison@ pattern templates, which compute a @meta.Pattern@
 -- value, stage 3 Q71).
 evaluatePlainTerm :: Env -> Term Symbol Ann -> IO (Either Text (Term Symbol ()))
-evaluatePlainTerm env tm = do
-  let codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
-  result <- Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime (Term.amap (const ()) tm)
-  case result of
-    Left err -> pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
-    Right (_response, resultTerm) -> pure (Right resultTerm)
+evaluatePlainTerm env tm = boundedEvaluate env (Term.amap (const ()) tm)
 
 -- | Run a handler's @formatExpression@ (constructor 2) on a final
 -- expansion, encoding the expansion as a @meta.Term meta.TermF@
