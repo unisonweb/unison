@@ -6,6 +6,7 @@ import Data.Text qualified as Text
 import EasyTest
 import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
+import Unison.DataDeclaration qualified as DD
 import Unison.FileParsers qualified as Files
 import Unison.HashQualified qualified as HQ
 import Unison.Names qualified as Names
@@ -133,6 +134,47 @@ test =
                 case runIdentity (Files.computeTypecheckingEnvironmentWithGivens Files.ShouldUseTndr'No [] (const (pure mempty)) (Map.singleton dictionary (Set.singleton (Name.unsafeParseText "dictionary"))) file) of
                   Left missing -> expectEqual missing (Set.singleton dictionary)
                   Right _ -> crash "missing marked dictionary was silently dropped",
+            scope "class-methods-use-exactly-one-dictionary" $
+              success [] "structural class Box a = { get : a }\ngiven box : Box Nat = Box.Box 42\nresult : Nat\nresult = Box.get" \file -> do
+                expectEqual (Map.keysSet (UF.allTerms file)) (Set.fromList (Var.named <$> ["Box.get", "box", "result"]))
+                body <- bodyOf "result" file
+                expect (Set.member (Var.named "box") (ABT.freeVars body)),
+            scope "class-provenance-survives-file-checking" $
+              success [] "structural class Box = { get : Nat }" \file ->
+                case Map.lookup (Var.named "Box") (UF.dataDeclarations' file) of
+                  Just (_, decl) -> expectEqual (sourceRole (DD.annotation decl)) (Just ClassDeclaration)
+                  Nothing -> crash "missing class",
+            scope "ordinary-records-preserve-qualified-fields" $
+              success [] "structural type Box = { value : Nat => Nat }" \file ->
+                expectEqual (Map.size (UF.allTerms file)) 3,
+            scope "class-getters-preserve-qualified-field-functions" $
+              success [] "structural class Box = { value : Nat => Nat }" \file ->
+                expectEqual (Map.size (UF.allTerms file)) 1,
+            scope "qualified-class-field-is-resolved-at-its-use" $
+              success [] "structural class Box = { value : Nat => Nat }\ngiven nat : Nat = 42\ngiven box : Box = Box.Box (give (x -> x))\nresult : Nat\nresult = Box.value" \file ->
+                expectEqual (Map.size (UF.allTerms file)) 4,
+            scope "class-fields-retain-inner-quantifiers" $
+              success [] "structural class Poly = { identity : forall a. a -> a }\ngiven poly : Poly = Poly.Poly (x -> x)\nresult : Nat\nresult = Poly.identity 42" \file ->
+                expectEqual (Map.size (UF.allTerms file)) 3,
+            scope "class-fields-resolve-file-types" $
+              success [] "structural type Token = Token\nstructural class Box = { get : Token }\ngiven box : Box = Box.Box Token.Token\nresult : Token\nresult = Box.get" \_ -> ok,
+            scope "class-methods-accept-explicit-dictionaries" $
+              success [] "structural class Box = { get : Nat }\nresult : Nat\nresult = give Box.get (Box.Box 42)" \_ -> ok,
+            scope "class-methods-retain-abilities-and-higher-kinded-parameters" $
+              for_ ["structural class Action = { run : Nat ->{IO} Nat }", "structural class Functor f = { map : forall a b. (a -> b) -> f a -> f b }"] \source ->
+                success [] source \_ -> ok,
+            scope "classes-require-nonempty-record-bodies" $
+              for_ ["structural class Bad = Bad Nat", "structural class Bad where\n  Bad : Bad", "structural class Bad = {}"] \source ->
+                case runIdentity (Parsers.parseFile "bad-class.u" source parsingEnv) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
+                  Left _ -> ok
+                  Right _ -> crash "non-record class accepted",
+            scope "disabled-class-remains-an-identifier" $
+              case runIdentity (Parsers.parseFile "ordinary-class.u" "class = 42" parsingEnv {Parser.allowImplicitSyntax = False}) :: Either (Parser.Err Symbol) (UF.UnisonFile Symbol Ann) of
+                Left err -> crash (show err)
+                Right file -> expectEqual (length (UF.termBindings file)) 1,
+            scope "namespaced-class-methods" $
+              success [] "namespace nested\nstructural class Box = { get : Nat }\ngiven box : Box = Box.Box 42\nresult : Nat\nresult = Box.get" \file ->
+                expectEqual (Map.keysSet (UF.allTerms file)) (Set.fromList (Var.named <$> ["nested.Box.get", "nested.box", "nested.result"])),
             scope "nested-qualified-ascriptions-preserve-stored-hashes" $
               success [] "f : Nat => Nat\nf = ((x -> x) : Nat => Nat -> Nat) 42" \checked ->
                 case Map.lookup (Var.named "f") (UF.hashTerms checked) of

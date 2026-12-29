@@ -14,7 +14,7 @@ import Text.Megaparsec qualified as P
 import Unison.ABT qualified as ABT
 import Unison.DataDeclaration (DataDeclaration (..), EffectDeclaration)
 import Unison.DataDeclaration qualified as DataDeclaration
-import Unison.DataDeclaration.Records (generateRecordAccessors)
+import Unison.DataDeclaration.Records (generateRecordAccessors, generateRecordGetters)
 import Unison.Name qualified as Name
 import Unison.NameSegment qualified as NameSegment
 import Unison.Names qualified as Names
@@ -119,18 +119,30 @@ file = do
                     -- the inputs are the field types in declaration
                     -- order.
                     let resolvedFieldTypes = resolveFieldTypes dataDecl fields
-                     in generateRecordAccessors
-                          Var.namespaced
-                          Ann.GeneratedFrom
-                          (toTriple <$> resolvedFieldTypes)
-                          decl.tyvars
-                          decl.name.payload
-                          ref
+                        generate = if decl.isClass then generateRecordGetters else generateRecordAccessors
+                     in (if decl.isClass then map qualifyGetter else id) $
+                          generate
+                            Var.namespaced
+                            Ann.GeneratedFrom
+                            (toTriple <$> resolvedFieldTypes)
+                            decl.tyvars
+                            decl.name.payload
+                            ref
               _ -> []
           )
           unNamespacedSynDecls
         where
           toTriple (tok, typ) = (tok.payload, ann tok <> ann typ, typ)
+          qualifyGetter (name, location, Term.Ann' body typ) =
+            let qualify (Type.ForallNamed' v inner) = Type.forAll (ann typ) v (qualify inner)
+                qualify (Type.Arrow' input result) = Type.implicitArrow (ann typ) input result
+                qualify _ = error "record getter lacks its dictionary argument"
+             in (name, location, Term.ann location (explicit (ABT.rebuildUp' explicitVariable body)) (qualify typ))
+          qualifyGetter _ = error "record getter lacks its type annotation"
+          explicit node = ABT.annotate (Ann.withSourceRole Ann.ExplicitDictionaries (ann node)) node
+          explicitVariable node = case node of
+            Term.Var' _ -> explicit node
+            _ -> node
 
   let accessors :: [(v, Ann, Term v Ann)]
       accessors =
