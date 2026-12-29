@@ -67,7 +67,10 @@ import Unison.Server.Backend qualified as Backend
 import Unison.Server.NameSearch.FromNames qualified as NameSearch
 import Unison.Symbol (Symbol)
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
-import Unison.Syntax.Name qualified as Name (toVar)
+import Unison.ConstructorReference qualified as GConstructorReference
+import Unison.ConstructorType qualified as CT
+import Unison.Hash32 qualified as Hash32
+import Unison.Syntax.Name qualified as Name (toText, toVar)
 import Unison.Syntax.NamePrinter (SyntaxText)
 import Unison.Syntax.SourceFilePrinter (SourcePrintingError (..))
 import Unison.Syntax.TermPrinter qualified as TermPrinter
@@ -161,8 +164,8 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
 -- printer recovers directly), run the marker handler's
 -- @formatExpression@ on the marked expansion and key the
 -- resulting body by canonical marker key for the printer.
-computeLiteralFormats :: Cli.Env -> [Term Symbol Ann] -> IO (Map.Map Text Text)
-computeLiteralFormats env terms = go Map.empty entries
+computeLiteralFormats :: Cli.Env -> PPE.PrettyPrintEnv -> [Term Symbol Ann] -> IO (Map.Map Text Text)
+computeLiteralFormats env ppe terms = go Map.empty entries
   where
     termEntries =
       [ (TermPrinter.literalMarkerKey markerTm, handlerRef, Left expansion)
@@ -220,8 +223,46 @@ computeLiteralFormats env terms = go Map.empty entries
         Left tm -> runLiteralFormat env handlerRef tm
         Right (pat, names) -> runLiteralPatternFormat env handlerRef pat names
       case result of
-        Right (Just body) -> go (Map.insert key body acc) rest
+        Right (Just body) ->
+          let body' = case expansion of
+                Left tm -> demangleHashes ppe tm body
+                Right _ -> body
+           in go (Map.insert key body' acc) rest
         _ -> go acc rest
+
+-- | Display-time demangling of hash references in a formatted
+-- literal body: a pure formatter can only emit a derived
+-- reference's hash text (see `Meta.hashText`), which is opaque
+-- to readers. Replace full and short (`#<10 chars>`) hash forms
+-- of derived references occurring in the expansion with the
+-- preferred name for that reference in the current branch, as
+-- the printer itself would print the reference. This is
+-- display-only: the stored term and its hash are unaffected,
+-- and a name that resolves differently in another branch can
+-- never change semantics, only this rendering.
+demangleHashes :: PPE.PrettyPrintEnv -> Term Symbol Ann -> Text -> Text
+demangleHashes ppe tm body = List.foldl' step body (derivedRefsOf tm)
+  where
+    step acc ref = case PPE.termFQN ppe ref of
+      Nothing -> acc
+      Just name ->
+        let full = "#" <> hashTextOf (Referent.toReference ref)
+            short = Text.take 11 full
+            nameText = Name.toText name
+         in Text.replace short nameText (Text.replace full nameText acc)
+    hashTextOf r = case Reference.toHash r of
+      Just h -> Hash32.toText (Hash32.fromHash h)
+      Nothing -> ""
+    derivedRefsOf t =
+      [ r
+      | sub <- t : ABT.subterms t,
+        r <- refsOf sub
+      ]
+    refsOf sub = case sub of
+      Term.Ref' ref@(Reference.DerivedId _) -> [Referent.Ref ref]
+      Term.Constructor' cr@(GConstructorReference.ConstructorReference (Reference.DerivedId _) _) ->
+        [Referent.Con cr CT.Data, Referent.Con cr CT.Effect]
+      _ -> []
 
 insertLiteralFormats :: Map.Map Text Text -> PPED.PrettyPrintEnvDecl -> PPED.PrettyPrintEnvDecl
 insertLiteralFormats formats pped =
@@ -250,7 +291,7 @@ showDefinitions ::
 showDefinitions outputLoc nameInOriginalQuery pped0 terms types misses = do
   Cli.Env {codebase, writeSource} <- ask
   fullEnv <- ask
-  formats <- liftIO (computeLiteralFormats fullEnv (mapMaybe DisplayObject.toMaybe (Map.elems terms)))
+  formats <- liftIO (computeLiteralFormats fullEnv (PPED.suffixifiedPPE pped0) (mapMaybe DisplayObject.toMaybe (Map.elems terms)))
   let pped = insertLiteralFormats formats pped0
   outputPath <- getOutputPath
   -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
