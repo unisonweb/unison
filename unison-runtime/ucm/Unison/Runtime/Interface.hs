@@ -480,6 +480,7 @@ checkCacheability cl ctx (r, sg) =
     hasArrows abt = case ABT.out' abt of
       (ABT.Tm f) -> case f of
         Type.Arrow _ _ -> True
+        Type.ImplicitArrow _ _ -> True
         other -> or other
       t -> or t
 

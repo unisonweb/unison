@@ -2,6 +2,7 @@ module Unison.FileParsers
   ( ShouldUseTndr (..),
     computeTypecheckingEnvironment,
     synthesizeFile,
+    synthesizeFileWithGivens,
   )
 where
 
@@ -41,6 +42,9 @@ import Unison.Type qualified as Type
 import Unison.Typechecker qualified as Typechecker
 import Unison.Typechecker.Context qualified as Context
 import Unison.Typechecker.Extractor (RedundantTypeAnnotation)
+import Unison.Typechecker.GivenElaboration qualified as GivenElaboration
+import Unison.Typechecker.GivenFinish qualified as GivenFinish
+import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.Typechecker.Variance qualified as Variance
 import Unison.UnisonFile (definitionLocation)
@@ -311,36 +315,7 @@ synthesizeFile env0 uf = do
                     & doTdnrInComponent
                     & \(v, t, tp) -> (v, fromMaybe (error $ "Symbol from typechecked file not present in parsed file" <> show v) (definitionLocation v uf), t, tp)
               )
-    let (watches', terms') = partition isWatch tdnredTlcs
-        isWatch = all (\(v, _, _, _) -> Set.member v watchedVars)
-        watchedVars = Set.fromList [v | (v, _a, _) <- UF.allWatches uf]
-        tlcKind [] = error "empty TLC, should never occur"
-        tlcKind tlc@((v, _, _, _) : _) =
-          let hasE :: WatchKind -> Bool
-              hasE k = elem v . fmap (view _1) $ Map.findWithDefault [] k (UF.watches uf)
-           in case Foldable.find hasE (Map.keys $ UF.watches uf) of
-                Nothing -> error "wat"
-                Just kind -> (kind, tlc)
-        watchTlcs = map tlcKind watches'
-    -- `run>` watches must have a type that fits `'{IO, Exception} a` (the same
-    -- type the `run` command accepts), since they are forced during evaluation.
-    -- The thunk itself typechecks as an ordinary pure binding, so we validate
-    -- the inferred type here and emit a located type error if it doesn't fit.
-    let badRunWatches =
-          [ (loc, typ)
-          | (WK.RunWatch, tlc) <- watchTlcs,
-            (_v, loc, _tm, typ) <- tlc,
-            not (Typechecker.fitsScheme typ (MainTerm.builtinMain loc))
-          ]
-    for_ badRunWatches \(loc, typ) ->
-      Result.tell1 (TypeError (Context.ErrorNote (Context.RunWatchTypeMismatch loc typ) mempty))
-    unless (null badRunWatches) empty
-    pure $
-      UF.typecheckedUnisonFile
-        (UF.dataDeclarationsId uf)
-        (UF.effectDeclarationsId uf)
-        terms'
-        watchTlcs
+    finishFile uf tdnredTlcs
   where
     applyTdnrDecisions ::
       [Context.InfoNote v Ann] ->
@@ -357,3 +332,72 @@ synthesizeFile env0 uf = do
                 -- Decision
                 Just $ replacement
           _ -> Nothing
+
+-- | Opt-in file elaboration. The lookup must include the ambient dictionaries
+-- as well as the file's ordinary dependencies. Accept only verified core, with
+-- the qualified public signatures and dependency groups produced after insertion.
+synthesizeFileWithGivens ::
+  (Monad m, Var v) =>
+  Typechecker.Env v Ann ->
+  [Given.Given v Ann] ->
+  UnisonFile v ->
+  ResultT (Seq (Note v Ann)) m (UF.TypecheckedUnisonFile v Ann)
+synthesizeFileWithGivens env _ uf
+  | Map.null (UF.terms uf) && null (UF.allWatches uf) =
+      synthesizeFile env uf
+synthesizeFileWithGivens env ambient uf =
+  let term = UF.typecheckingTerm uf
+      ppe = PPE.makePPE (PPE.hqNamer 10 (Names.shadowing (UF.toNames uf) Builtin.names)) PPE.dontSuffixify
+   in case GivenElaboration.synthesize ppe env ambient term of
+        Left problem -> Result.makeResult (convertNotes (GivenElaboration.errorNotes problem)) Nothing
+        Right (verified, notes) -> do
+          _ <- Result.makeResult (convertNotes notes) (Just ())
+          located <- for (GivenFinish.components verified) $ traverse \(v, body, typ) ->
+            case definitionLocation v uf of
+              Nothing -> Result.compilerBug (TopLevelComponentNotFound v term)
+              Just loc ->
+                -- Internal ascriptions describe explicit core. Keep a root
+                -- public annotation; hashing supplies the checked signature.
+                let core = case body of
+                      Term.Ann' inner signature -> Term.ann (ABT.annotation body) (Term.typeMap Type.toExplicitArrows inner) signature
+                      _ -> Term.typeMap Type.toExplicitArrows body
+                 in pure (v, loc, core, typ)
+          finishFile uf located
+
+-- Shared watch classification and validation for both checking entry points.
+finishFile ::
+  (Monad m, Var v) =>
+  UnisonFile v ->
+  [[(v, Ann, Term v, Type v)]] ->
+  ResultT (Seq (Note v Ann)) m (UF.TypecheckedUnisonFile v Ann)
+finishFile uf tdnredTlcs = do
+  let (watches', terms') = partition isWatch tdnredTlcs
+      isWatch = all (\(v, _, _, _) -> Set.member v watchedVars)
+      watchedVars = Set.fromList [v | (v, _a, _) <- UF.allWatches uf]
+      tlcKind [] = error "empty TLC, should never occur"
+      tlcKind tlc@((v, _, _, _) : _) =
+        let hasE :: WatchKind -> Bool
+            hasE k = elem v . fmap (view _1) $ Map.findWithDefault [] k (UF.watches uf)
+         in case Foldable.find hasE (Map.keys $ UF.watches uf) of
+              Nothing -> error "wat"
+              Just kind -> (kind, tlc)
+      watchTlcs = map tlcKind watches'
+  -- `run>` watches must have a type that fits `'{IO, Exception} a` (the same
+  -- type the `run` command accepts), since they are forced during evaluation.
+  -- The thunk itself typechecks as an ordinary pure binding, so we validate
+  -- the inferred type here and emit a located type error if it doesn't fit.
+  let badRunWatches =
+        [ (loc, typ)
+        | (WK.RunWatch, tlc) <- watchTlcs,
+          (_v, loc, _tm, typ) <- tlc,
+          not (Typechecker.fitsScheme typ (MainTerm.builtinMain loc))
+        ]
+  for_ badRunWatches \(loc, typ) ->
+    Result.tell1 (TypeError (Context.ErrorNote (Context.RunWatchTypeMismatch loc typ) mempty))
+  unless (null badRunWatches) empty
+  pure $
+    UF.typecheckedUnisonFile
+      (UF.dataDeclarationsId uf)
+      (UF.effectDeclarationsId uf)
+      terms'
+      watchTlcs
