@@ -9,6 +9,9 @@ module Unison.Typechecker.GivenResolver
     givenFromType,
     resolve,
     resolveWith,
+    Index,
+    indexGivens,
+    resolveIn,
   )
 where
 
@@ -20,7 +23,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.ABT qualified as ABT
 import Unison.Prelude
-import Unison.Reference (TermReference)
+import Unison.Reference (TermReference, TypeReference)
 import Unison.Type (Type)
 import Unison.Type qualified as Type
 import Unison.Var (Var)
@@ -91,26 +94,47 @@ givenFromType name scope original = go (Set.fromList (ABT.allVars cleaned)) [] [
 -- | Only matching candidates participate in shadowing. Repeated namespace
 -- aliases identify the same dictionary and do not create ambiguity.
 resolve :: (Var v) => [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
-resolve = resolveWith (Limits 50 10000)
+resolve = resolveWith defaultLimits
+
+defaultLimits :: Limits
+defaultLimits = Limits 50 10000
 
 -- | A search limit is inconclusive, so it cannot be treated as a failed
 -- candidate when deciding that another candidate is the unique winner.
-resolveWith :: forall v loc. (Var v) => Limits -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
-resolveWith limits pool goal = join (evalStateT (search [] goal) 0)
+resolveWith :: (Var v) => Limits -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+resolveWith limits pool = searchIndex limits (indexGivens pool)
+
+newtype Index v loc = Index (Map (Maybe TypeReference) (Map Scope (Map (GivenName v) (Given v loc))))
+
+-- A named head survives every substitution. Variable-headed applications
+-- and other shapes must still be matched structurally at every goal.
+headRef :: Type v loc -> Maybe TypeReference
+headRef (Type.App' f _) = headRef f
+headRef (Type.Ref' r) = Just r
+headRef _ = Nothing
+
+indexGivens :: (Var v) => [Given v loc] -> Index v loc
+indexGivens pool =
+  Index $
+    Map.fromListWith
+      (Map.unionWith Map.union)
+      [ (headRef (givenConclusion g), Map.singleton (givenScope g) (Map.singleton (givenName g) g))
+      | g <- candidates
+      ]
   where
     candidates = Map.elems (Map.fromListWith deeperGiven [(givenName g, g) | g <- pool])
     deeperGiven g h = if givenScope g >= givenScope h then g else h
-    -- A named head survives every substitution. Variable-headed applications
-    -- and other shapes must still be matched structurally at every goal.
-    headRef (Type.App' f _) = headRef f
-    headRef (Type.Ref' r) = Just r
-    headRef _ = Nothing
-    index =
-      Map.fromListWith
-        (Map.unionWith Map.union)
-        [ (headRef (givenConclusion g), Map.singleton (givenScope g) (Map.singleton (givenName g) g))
-        | g <- candidates
-        ]
+
+-- The shared namespace contains only Global references. Source bindings
+-- and parameters are Local, so identities cannot overlap across the indexes.
+resolveIn :: (Var v) => Index v loc -> [Given v loc] -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+resolveIn (Index ambient) lexical =
+  let Index local = indexGivens lexical
+   in searchIndex defaultLimits (Index (Map.unionWith (Map.unionWith Map.union) local ambient))
+
+searchIndex :: forall v loc. (Var v) => Limits -> Index v loc -> Type v loc -> Either (ResolveError v loc) (ResolutionTree v loc)
+searchIndex limits (Index index) goal = join (evalStateT (search [] goal) 0)
+  where
     bucket key = Map.findWithDefault Map.empty key index
     scopes goal = map (Map.elems . snd) . Map.toDescList $ case headRef goal of
       Nothing -> bucket Nothing
