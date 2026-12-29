@@ -12,7 +12,7 @@ import Language.LSP.Protocol.Types qualified as LSP
 import Language.LSP.Server (sendRequest)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
-import Unison.Codebase.Editor.HandleInput.ShowDefinition (implicitPrinters, mapPrinters, ordinaryPrinters, renderToFileWith)
+import Unison.Codebase.Editor.HandleInput.ShowDefinition (guardedPrinters, implicitPrinters, mapPrinters, renderToFileWith)
 import Unison.Codebase.Editor.Input (RelativeToFold (..))
 import Unison.Codebase.ProjectPath qualified as ProjectPath
 import Unison.Codebase.SourceMarks qualified as SourceMarks
@@ -75,6 +75,6 @@ editDefinitionByFQN fileURI fqn = do
         let absolute = bimap (Set.map (first Name.makeAbsolute)) (Set.map (first Name.makeAbsolute)) (SourceMarks.fromBranch root)
             marks = SourceMarks.fromBranch current <> absolute
         pure (mapPrinters (either (throwError . SourceFilePrinter.describeError) pure) . implicitPrinters marks pped True)
-      else pure (ordinaryPrinters pped True)
+      else pure (guardedPrinters codebase (throwError . SourceFilePrinter.describeError) pped True)
   numRendered <- renderToFileWith printers codebase (const True) appendText mayUnisonFile fp WithinFold pped termResults typeResults
   pure (numRendered > 0)

@@ -5,6 +5,7 @@ module Unison.Codebase.Editor.HandleInput.ShowDefinition
     renderToFileWith,
     DefinitionPrinters (..),
     ordinaryPrinters,
+    guardedPrinters,
     implicitPrinters,
     mapPrinters,
     cliDefinitionPrinters,
@@ -32,6 +33,7 @@ import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.NamesUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
+import Unison.Cli.UpdateUtils (requiresImplicitSyntax)
 import Unison.Codebase (Codebase)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch qualified as Branch
@@ -236,6 +238,33 @@ ordinaryPrinters pped isSourceFile isTest =
       inlineDoc = const True
     }
 
+-- | A disabled parser cannot reload explicit dictionary syntax. Check the
+-- entire rendered selection before allowing the caller to write any text.
+guardedPrinters ::
+  (MonadIO m) =>
+  Codebase IO Symbol Ann ->
+  (forall a. SourcePrintingError -> m a) ->
+  PPED.PrettyPrintEnvDecl ->
+  Bool ->
+  (TermReferenceId -> Bool) ->
+  DefinitionPrinters m
+guardedPrinters cb abort pped source isTest =
+  let ordinary = ordinaryPrinters pped source isTest
+      check terms types =
+        whenM (liftIO (Codebase.runTransaction cb (requiresImplicitSyntax cb terms types))) (abort ImplicitSyntaxDisabled)
+   in ordinary
+        { term = \definition@(_, _, display) -> do
+            case display of
+              DisplayObject.UserObject (Term.Ann' body ty) -> check [(body, ty)] []
+              _ -> pure ()
+            ordinary.term definition,
+          typ = \definition@(_, _, display) -> do
+            case display of
+              DisplayObject.UserObject decl -> check [] [decl]
+              _ -> pure ()
+            ordinary.typ definition
+        }
+
 -- | Canonical source makes every checked dictionary application explicit.
 -- Exact name/reference membership controls only the given/class declarations.
 implicitPrinters :: SourceMarks.Marks -> PPED.PrettyPrintEnvDecl -> Bool -> (TermReferenceId -> Bool) -> DefinitionPrinters (Either SourcePrintingError)
@@ -280,7 +309,9 @@ cliDefinitionPrinters :: PPED.PrettyPrintEnvDecl -> Bool -> Cli ((TermReferenceI
 cliDefinitionPrinters pped isSourceFile = do
   implicitSyntax <- Cli.implicitSyntaxEnabled
   if not implicitSyntax
-    then pure (ordinaryPrinters pped isSourceFile)
+    then do
+      env <- ask
+      pure (guardedPrinters env.codebase (Cli.returnEarly . SourceFileRenderingFailure) pped isSourceFile)
     else do
       current <- Cli.getCurrentBranch0
       root <- Branch.head <$> Cli.getCurrentProjectRoot
