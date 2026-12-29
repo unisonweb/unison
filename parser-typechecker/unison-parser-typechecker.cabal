@@ -23,6 +23,7 @@ library
       U.Codebase.Projects
       Unison.Builtin
       Unison.Builtin.Decls
+      Unison.Builtin.Implicits
       Unison.Builtin.Terms
       Unison.Codebase
       Unison.Codebase.Branch

@@ -6,9 +6,11 @@ import Data.Text qualified as Text
 import EasyTest
 import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
+import Unison.Builtin.Implicits qualified as Implicits
 import Unison.DataDeclaration qualified as DD
 import Unison.FileParsers qualified as Files
 import Unison.HashQualified qualified as HQ
+import Unison.Hashing.V2.Convert qualified as Hashing
 import Unison.Names qualified as Names
 import Unison.Parser.Ann (Ann (..), SourceRole (..), sourceRole)
 import Unison.Parsers qualified as Parsers
@@ -24,6 +26,7 @@ import Unison.Syntax.TermPrinter qualified as Printer
 import Unison.Term qualified as Term
 import Unison.Type qualified as Type
 import Unison.Typechecker.Context qualified as Context
+import Unison.Typechecker.GivenCore qualified as Core
 import Unison.Typechecker.GivenGoal qualified as Goal
 import Unison.Typechecker.GivenResolver qualified as Given
 import Unison.Typechecker.TypeLookup qualified as TL
@@ -35,13 +38,14 @@ import Unison.Var qualified as Var
 
 test :: Test ()
 test =
-  let summon = Reference.Builtin "test.summon"
+  let summon = Reference.DerivedId Implicits.summonReference
       dictionary = Reference.Builtin "test.dictionary"
       b = Var.named "a" :: Symbol
       n = Type.nat External
       namespace = Builtin.names <> Names.Names (Relation.fromList [(Name.unsafeParseText "test.summon", Referent.Ref summon)]) mempty
       parsingEnv = Parser.ParsingEnv mempty (const (pure Nothing)) namespace Nothing mempty True
-      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, Type.forAll External b (Type.implicitArrow External (Type.var External b) (Type.var External b))), (dictionary, n)]) Map.empty Map.empty
+      (_, _, summonBody, summonType) = Implicits.summonDefinition External
+      lookup = Builtin.typeLookup <> TL.TypeLookup (Map.fromList [(summon, summonType), (dictionary, n)]) Map.empty Map.empty
       prepare source action =
         case runIdentity (Parsers.parseFile "given-files.u" source parsingEnv) of
           Left err -> crash (show err)
@@ -69,7 +73,18 @@ test =
         Right (_, pool) -> expectEqual (Given.givenName <$> pool) expected
    in scope "given-files" $
         tests
-          [ scope "pure-qualified-given-supplies-its-result" $
+          [ scope "summon-is-verified-ordinary-identity-code" $
+              case Core.verifyBindings mempty [] Builtin.typeLookup [(Var.named "summon", External, summonBody, summonType)] of
+                Context.Success _ () -> ok
+                Context.TypeError errors _ -> crash (show errors)
+                Context.CompilerBug bug errors _ -> crash (show (bug, errors)),
+            scope "summon-signature-distinguishes-it-from-explicit-identity" $ do
+              let explicitType = Type.forAll External b (Type.arrow External (Type.var External b) (Type.var External b))
+                  hashed = Hashing.crashOnHashingWarning (Hashing.hashTermComponents (Map.singleton (Var.named "identity") (summonBody, explicitType, ())))
+              case Map.elems hashed of
+                [(ref, _, _, _)] -> expect (ref /= Implicits.summonReference)
+                _ -> crash "missing explicit identity",
+            scope "pure-qualified-given-supplies-its-result" $
               success [] "given flag : Boolean = true\ngiven inner : Boolean => Nat = 2\nanswer : Nat\nanswer = test.summon" \file -> do
                 body <- bodyOf "answer" file
                 expectEqual (ABT.freeVars body) (Set.fromList [Var.named "inner", Var.named "flag"]),
