@@ -1,5 +1,8 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE TypeApplications #-}
+-- Lets the decoders of compiled programs be specialised to their monad: passed
+-- dictionaries instead, loading a program allocates many times more.
+{-# OPTIONS_GHC -fexpose-all-unfoldings -fspecialise-aggressively #-}
 
 -- | Compiled programs: the format of a .uc file, and loading one to run.
 -- Both ucm (run.compiled) and unisonrt run them through here.

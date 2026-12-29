@@ -1,4 +1,7 @@
 {-# LANGUAGE PatternSynonyms #-}
+-- Lets the decoders of compiled programs be specialised to their monad: passed
+-- dictionaries instead, loading a program allocates many times more.
+{-# OPTIONS_GHC -fexpose-all-unfoldings -fspecialise-aggressively #-}
 
 module Unison.Runtime.Serialize where
 

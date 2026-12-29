@@ -106,3 +106,4 @@ The format for this list: name, GitHub handle
 * Giovanni d'Amelio (@giodamelio)
 * Shu Chen (@shu-chen-dot-ca)
 * Chetan Conikee (@conikeec)
+* Shunsuke Kirino (@skirino)
