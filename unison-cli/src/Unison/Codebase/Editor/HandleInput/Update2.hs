@@ -28,7 +28,7 @@ import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
 import Unison.Cli.ProjectUtils qualified as ProjectUtils
 import Unison.Cli.ScratchFile qualified as ScratchFile
-import Unison.Cli.UpdateUtils (getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
+import Unison.Cli.UpdateUtils (checkDependentSyntax, getNamespaceDependentsOf, hydrateRefs, makeUniqueTypeGuids, nameHydratedRefIds, parseAndTypecheck, subtractDependents)
 import Unison.Codebase qualified as Codebase
 import Unison.Codebase.Branch (Branch, Branch0)
 import Unison.Codebase.Branch qualified as Branch
@@ -210,6 +210,7 @@ handleUpdate2 = do
               let ppe = makePPE 10 namesIncludingLibdeps (UF.typecheckedToNames tuf) dependents
                   provenance = SourceMarks.fromBranch currentBranch0
                   renderingFailure name = Cli.returnEarly (Output.SourceFileRenderingFailure (SourceFilePrinter.MissingClassFields name))
+              unless (Parser.allowImplicitSyntax parsingEnv) (checkDependentSyntax env.codebase hydratedDependents)
               prettyUnisonFile <-
                 if Parser.allowImplicitSyntax parsingEnv
                   then do

@@ -9,6 +9,8 @@ module Unison.Cli.UpdateUtils
 
     -- * Hydrating definitions
     hydrateRefs,
+    requiresImplicitSyntax,
+    checkDependentSyntax,
     nameHydratedRefIds,
     nameHydratedRefIds2,
 
@@ -30,13 +32,16 @@ import Data.Text qualified as Text
 import U.Codebase.Decl qualified as V2.Decl
 import U.Codebase.Reference (Reference' (..), TermReferenceId, TypeReferenceId)
 import U.Codebase.Sqlite.Operations qualified as Operations
+import Unison.ABT qualified as ABT
 import Unison.Cli.Monad (Cli, Env (..))
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.TypeCheck (computeTypecheckingEnvironment)
 import Unison.Codebase (Codebase)
 import Unison.Codebase qualified as Codebase
+import Unison.Codebase.Editor.Output qualified as Output
 import Unison.ConstructorReference (GConstructorReference (..))
 import Unison.DataDeclaration (Decl)
+import Unison.DataDeclaration qualified as DD
 import Unison.Debug qualified as Debug
 import Unison.FileParsers qualified as FileParsers
 import Unison.Hash (Hash)
@@ -53,8 +58,11 @@ import Unison.Result qualified as Result
 import Unison.Sqlite (Transaction)
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Parser qualified as Parser
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Term (Term)
+import Unison.Term qualified as Term
 import Unison.Type (Type)
+import Unison.Type qualified as Type
 import Unison.UnisonFile (TypecheckedUnisonFile)
 import Unison.Util.BiMultimap (BiMultimap)
 import Unison.Util.BiMultimap qualified as BiMultimap
@@ -109,6 +117,37 @@ subtractDependents dependents =
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Hydrating definitions
+
+-- | A plain result (e.g. answer : Nat) can contain an application of a
+-- qualified function. Its stored body must still be printed with "give".
+-- Check direct calls as well as signatures, local annotations and fields.
+requiresImplicitSyntax ::
+  Codebase IO Symbol Ann ->
+  [(Term Symbol Ann, Type Symbol Ann)] ->
+  [Decl Symbol Ann] ->
+  Transaction Bool
+requiresImplicitSyntax cb terms decls
+  | any (any qualifiedType . DD.constructorTypes . DD.asDataDecl) decls = pure True
+  | any (\(body, ty) -> qualifiedType ty || annotated body) terms = pure True
+  | otherwise = checkRefs (Set.toList (foldMap (Term.termDependencies . fst) terms))
+  where
+    qualifiedType Type.ImplicitArrow' {} = True
+    qualifiedType t = any qualifiedType (ABT.out t)
+    annotated (Term.Ann' body ty) = qualifiedType ty || annotated body
+    annotated tm = any annotated (ABT.out tm)
+    checkRefs [] = pure False
+    checkRefs (Reference.Builtin _ : rest) = checkRefs rest
+    checkRefs (ref : rest) = do
+      ty <- Codebase.getTypeOfTerm cb ref
+      if any qualifiedType ty then pure True else checkRefs rest
+
+checkDependentSyntax ::
+  Codebase IO Symbol Ann ->
+  DefnsF (Map Name) (TermReferenceId, (Term Symbol Ann, Type Symbol Ann)) (TypeReferenceId, Decl Symbol Ann) ->
+  Cli ()
+checkDependentSyntax cb defs =
+  whenM (Cli.runTransaction (requiresImplicitSyntax cb (snd <$> Map.elems defs.terms) (snd <$> Map.elems defs.types))) $
+    Cli.returnEarly (Output.SourceFileRenderingFailure SourceFilePrinter.ImplicitSyntaxDisabled)
 
 -- | Hydrate term/type references to actual terms/types.
 hydrateRefs ::

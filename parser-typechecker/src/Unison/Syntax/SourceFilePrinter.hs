@@ -26,12 +26,13 @@ import Unison.Util.Pretty qualified as Pretty
 import Unison.Var (Var)
 import Unison.Var qualified as Var
 
-data SourcePrintingError = MissingClassFields Name | MissingGivenAnnotation Name | MissingTermAnnotation (HQ.HashQualified Name)
+data SourcePrintingError = ImplicitSyntaxDisabled | MissingClassFields Name | MissingGivenAnnotation Name | MissingTermAnnotation (HQ.HashQualified Name)
   deriving stock (Eq, Show)
 
 -- | Shared by CLI file writers and editor diagnostics.
 describeError :: SourcePrintingError -> Text
 describeError = \case
+  ImplicitSyntaxDisabled -> "This source needs explicit dictionary syntax. Run `config.set experimental.implicits true` and retry."
   MissingClassFields name -> "I couldn't recover the fields of class " <> Name.toText name <> ". Restore its field names before writing this source."
   MissingGivenAnnotation name -> "The rewrite removed the required type annotation on given " <> Name.toText name <> ". Preserve that annotation in the rewrite rule."
   MissingTermAnnotation name -> "I couldn't recover the checked type of " <> HQ.toTextWith Name.toText name <> ". Reload its definition before writing source."
