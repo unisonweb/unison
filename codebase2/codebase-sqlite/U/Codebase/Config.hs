@@ -14,7 +14,7 @@ import Data.Text qualified as Text
 import Unison.Prelude
 import Unison.Sqlite qualified as Sqlite
 
-data ConfigKey = AuthorNameKey
+data ConfigKey = AuthorNameKey | ExperimentalImplicitsKey
   deriving stock (Eq, Enum, Bounded)
 
 instance Show ConfigKey where
@@ -29,14 +29,16 @@ allKeysText = keyToText <$> allKeys
 keyToText :: ConfigKey -> Text
 keyToText = \case
   AuthorNameKey -> "author.name"
+  ExperimentalImplicitsKey -> "experimental.implicits"
 
 keyFromText :: Text -> Maybe ConfigKey
 keyFromText t = case t of
   "author.name" -> Just AuthorNameKey
+  "experimental.implicits" -> Just ExperimentalImplicitsKey
   _ -> Nothing
 
 instance Sqlite.ToField ConfigKey where
-  toField AuthorNameKey = Sqlite.toField (keyToText AuthorNameKey)
+  toField = Sqlite.toField . keyToText
 
 mkAuthorName :: Text -> Either Text AuthorName
 mkAuthorName name

@@ -2786,6 +2786,8 @@ configSet =
           value' <- unsupportedStructuredArgument configSet "a config value" value
           case Config.keyFromText (Text.pack key') of
             Nothing -> Left . P.text $ "I don't recognize that config key. Available keys are: " <> Text.intercalate ", " Config.allKeysText
+            Just Config.ExperimentalImplicitsKey
+              | value' `notElem` ["true", "false"] -> Left "experimental.implicits accepts only true or false."
             Just pkey -> Right $ Input.ConfigSetI pkey (Text.pack value')
         args -> wrongArgsLength "exactly two arguments" args
     }

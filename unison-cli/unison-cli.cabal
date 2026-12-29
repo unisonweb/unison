@@ -394,6 +394,7 @@ test-suite cli-tests
   other-modules:
       Unison.Test.ClearCache
       Unison.Test.Cli.DefinitionPrinting
+      Unison.Test.Cli.Implicits
       Unison.Test.Cli.Monad
       Unison.Test.Cli.NamespaceMarks
       Unison.Test.LSP
@@ -462,6 +463,7 @@ test-suite cli-tests
     , text
     , these
     , unison-cli
+    , unison-codebase-sqlite
     , unison-core
     , unison-core1
     , unison-merge

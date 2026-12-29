@@ -30,11 +30,11 @@ formatRangeRequest m respond = do
 formatDefs :: Uri -> Maybe (Set Range {- the ranges to format, if Nothing then format the whole file. -}) -> Lsp [TextEdit]
 formatDefs fileUri mayRangesToFormat =
   fromMaybe [] <$> runMaybeT do
-    FileAnalysis {parsedFile = mayParsedFile, typecheckedFile = mayTypecheckedFile} <- getFileAnalysis fileUri
+    FileAnalysis {implicitMode, parsedFile = mayParsedFile, typecheckedFile = mayTypecheckedFile} <- getFileAnalysis fileUri
     pp <- lift getCurrentProjectPath
     Config {formattingWidth} <- lift getConfig
     MaybeT $
-      Formatting.formatFile False (\uf tf -> FileAnalysis.ppedForFileHelper uf tf) formattingWidth (pp ^. PP.absPath_) mayParsedFile mayTypecheckedFile (Set.map lspToURange <$> mayRangesToFormat)
+      Formatting.formatFile implicitMode (\uf tf -> FileAnalysis.ppedForFileHelper uf tf) formattingWidth (pp ^. PP.absPath_) mayParsedFile mayTypecheckedFile (Set.map lspToURange <$> mayRangesToFormat)
         <&> (fmap . fmap) uTextReplacementToLSP
   where
     uTextReplacementToLSP :: Formatting.TextReplacement -> TextEdit
