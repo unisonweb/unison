@@ -67,6 +67,7 @@ import Unison.Codebase.Path (Path)
 import Unison.Codebase.Path qualified as Path
 import Unison.Codebase.ProjectPath (ProjectPathG (..))
 import Unison.Codebase.ProjectPath qualified as PP
+import Unison.Codebase.SourceMarks qualified as SourceMarks
 import Unison.DataDeclaration (Decl)
 import Unison.DataDeclaration qualified as DataDeclaration
 import Unison.Debug qualified as Debug
@@ -101,6 +102,7 @@ import Unison.Sqlite (Transaction)
 import Unison.Sqlite qualified as Sqlite
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Name qualified as Name
+import Unison.Syntax.SourceFilePrinter qualified as SourceFilePrinter
 import Unison.Term (Term)
 import Unison.Type (Type)
 import Unison.UnconflictedLocalDefnsView qualified as UnconflictedLocalDefnsView
@@ -187,6 +189,7 @@ doMerge info = do
   let mergeSourceAndTarget = MergeSourceAndTarget {alice = aliceBranchNames, bob = info.bob.source}
 
   env <- ask
+  implicitSyntax <- Cli.implicitSyntaxEnabled
 
   finalOutput <-
     Cli.label \done -> do
@@ -317,8 +320,13 @@ doMerge info = do
                             Merge.Alice defn -> Output.MergeConflictedAliases mergeTarget defn
                             Merge.Bob defn -> Output.MergeConflictedAliases mergeSource defn
                         Merge.MergeblobError'ConflictedBuiltin defn -> Output.MergeConflictInvolvingBuiltin defn
+                        Merge.MergeblobError'MissingClassFields name -> Output.SourceFileRenderingFailure (SourceFilePrinter.MissingClassFields name)
                 onLeftM handleMergeblobError do
                   Merge.makeMergeblob
+                    ( if implicitSyntax
+                        then Just (SourceMarks.fromBranch <$> Merge.ThreeWay (maybe Branch.empty0 Branch.head branches.lca) (Branch.head branches.alice) (Branch.head branches.bob))
+                        else Nothing
+                    )
                     (hydrate "Loading more definitions...")
                     Operations.transitiveDependentsWithinScope
                     (pure (Updated.map Branch.toNames libdepsBranches))
