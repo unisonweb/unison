@@ -405,5 +405,5 @@ The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
 Literal expansion failed: $nosuch{{...}}: unknown notation head
-$nosuch
+$nosuch (at line 1, columns 3-15)
 ```

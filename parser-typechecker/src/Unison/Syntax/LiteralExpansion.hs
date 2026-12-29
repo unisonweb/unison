@@ -17,7 +17,13 @@
 -- recursively, and the whole converted expansion is re-scanned so
 -- provider-constructed sentinels also expand, to a fixpoint.
 module Unison.Syntax.LiteralExpansion
-  ( Executor (..),
+  ( ExpansionError,
+    plainErr,
+    errAt,
+    stampAnn,
+    prefixErr,
+    segmentErr,
+    Executor (..),
     ExpansionResult (..),
     ExpansionSort (..),
     desugarUnisonBody,
@@ -35,13 +41,15 @@ import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls (pattern TupleTerm')
-import Unison.Parser.Ann (Ann)
+import Unison.Lexer.Pos (Pos (..))
+import Unison.Parser.Ann (Ann (..))
 import Unison.Parsers qualified as Parsers
 import Unison.Prelude
 import Unison.Pattern (Pattern)
 import Unison.Pattern qualified as Pattern
 import Unison.Reference (Reference)
 import Unison.Reference qualified as Reference
+import Unison.Syntax.Lexer.Token (Token (..))
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoFreeVars, protoPatSplices, protoSplices, protoTermPatSplices)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.TermParser (AntiqPayload (..), desugarUnisonPatternTemplate, desugarUnisonTemplate, literalFormVarName)
@@ -52,6 +60,48 @@ import Unison.UnisonFile (UnisonFile (..))
 import Unison.Util.Bytes qualified as Bytes
 import Unison.Var (Var)
 import Unison.Var qualified as Var
+
+-- | Internal error type for the expansion pass: a message token
+-- carrying a source span (start and end 'Pos'). Errors without a
+-- precise location use the zero span and are stamped with the
+-- enclosing form's annotation at the boundary that knows it
+-- ('stampAnn'), or with a segment span computed from body offsets
+-- ('segmentErr', issue #12).
+type ExpansionError = Token Text
+
+plainErr :: Text -> ExpansionError
+plainErr msg = Token msg (Pos 0 0) (Pos 0 0)
+
+annPositions :: Ann -> (Pos, Pos)
+annPositions (Ann s e) = (s, e)
+annPositions _ = (Pos 0 0, Pos 0 0)
+
+errAt :: Ann -> Text -> ExpansionError
+errAt ann msg = let (s, e) = annPositions ann in Token msg s e
+
+stampAnn :: Ann -> ExpansionError -> ExpansionError
+stampAnn ann tok@(Token _ s _)
+  | s == Pos 0 0 = let (s', e') = annPositions ann in case tok of Token msg _ _ -> Token msg s' e'
+  | otherwise = tok
+
+prefixErr :: Text -> ExpansionError -> ExpansionError
+prefixErr prefix (Token msg s e) = Token (prefix <> msg) s e
+
+-- | An error located at a segment of a literal body: segment
+-- offsets are code-point offsets into the body (Q46), converted to
+-- a 'Pos' span from the form's starting position (the body begins
+-- after "$" + head name + "{{" on the form's first line; head
+-- names contain no newlines).
+segmentErr :: Ann -> Text -> Text -> (Int, Int) -> Text -> ExpansionError
+segmentErr ann headName bodyText (segStart, segEnd) msg =
+  Token msg (posAt segStart) (posAt segEnd)
+  where
+    (formStart, _) = annPositions ann
+    origin = Pos (line formStart) (column formStart + 1 + Text.length headName + 2)
+    posAt offset = Text.foldl' step origin (Text.take offset bodyText)
+    step (Pos l c) ch
+      | ch == '\n' = Pos (l + 1) 1
+      | otherwise = Pos l (c + 1)
 
 -- | Which sort an invocation occupies: expression position
 -- (whole terms) or pattern position (match case patterns).
@@ -75,9 +125,9 @@ data ExpansionResult v
 -- handler's @parseExpression@/@parsePattern@ on formatted body
 -- text.
 data Executor v = Executor
-  { runExpansion :: Ann -> ExpansionSort -> Text -> Text -> IO (Either Text (ExpansionResult v))
-  , runFormat :: Reference -> Either (Term v Ann) (Pattern Ann, [v]) -> IO (Either Text (Maybe Text))
-  , runParseBody :: Reference -> ExpansionSort -> Text -> IO (Either Text (Either (ProtoTerm v ()) (ProtoPat v ())))
+  { runExpansion :: Ann -> ExpansionSort -> Text -> Text -> IO (Either ExpansionError (ExpansionResult v))
+  , runFormat :: Reference -> Either (Term v Ann) (Pattern Ann, [v]) -> IO (Either ExpansionError (Maybe Text))
+  , runParseBody :: Reference -> ExpansionSort -> Text -> IO (Either ExpansionError (Either (ProtoTerm v ()) (ProtoPat v ())))
   }
 
 expandLiteralsInFile ::
@@ -85,7 +135,7 @@ expandLiteralsInFile ::
   Parser.ParsingEnv IO ->
   Executor v ->
   UnisonFile v Ann ->
-  IO (Either Text (UnisonFile v Ann))
+  IO (Either ExpansionError (UnisonFile v Ann))
 expandLiteralsInFile penv executor uf = case uf of
   UnisonFileId fn ds es terms watches -> do
     termsResult <- goTerms (Map.toList terms) Map.empty
@@ -122,7 +172,7 @@ expandLiteralsInTerm ::
   Parser.ParsingEnv IO ->
   Executor v ->
   Term v Ann ->
-  IO (Either Text (Term v Ann))
+  IO (Either ExpansionError (Term v Ann))
 expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
   where
     scanFixpoint remaining term = do
@@ -135,7 +185,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
           if not expanded
             then pure (Right term')
             else if remaining <= 0
-              then pure (Left "literal expansion did not reach a fixpoint")
+              then pure (Left (plainErr "literal expansion did not reach a fixpoint"))
               else scanFixpoint (remaining - 1) term'
     step expandedRef tm = case sentinelParts tm of
       Just (headName, body) -> do
@@ -145,16 +195,16 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
     expandForm ann headName body = do
       execResult <- runExpansion executor ann ExpressionSort headName body
       case execResult of
-        Left err -> pure (Left (formDescription headName <> ": " <> err))
+        Left err -> pure (Left (stampAnn ann (prefixErr (formDescription headName <> ": ") err)))
         Right (ProtoExpansion handlerRef proto declaredTy) ->
           validateAndExpand ann headName body handlerRef proto declaredTy
         Right (ProtoPatternExpansion _ _) ->
-          pure (Left (formDescription headName <> ": pattern expansion returned for an expression form"))
+          pure (Left (plainErr (formDescription headName <> ": pattern expansion returned for an expression form")))
         Right (UnisonTemplate template) ->
           pure (Right (markTerm ann (Reference.Builtin "unison") template))
-    validateAndExpand :: Ann -> Text -> Text -> Reference -> ProtoTerm v () -> Type v () -> IO (Either Text (Term v Ann))
+    validateAndExpand :: Ann -> Text -> Text -> Reference -> ProtoTerm v () -> Type v () -> IO (Either ExpansionError (Term v Ann))
     validateAndExpand ann headName body handlerRef proto declaredTy = do
-      case validateSegments headName body (protoSplices proto ++ protoTermPatSplices proto) of
+      case validateSegments ann headName body (protoSplices proto ++ protoTermPatSplices proto) of
         Left err -> pure (Left err)
         Right () -> case validateClosed headName proto of
           Left err -> pure (Left err)
@@ -184,7 +234,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
         Right (Just bodyText) -> do
           protoResult <- runParseBody executor handlerRef ExpressionSort bodyText
           case protoResult of
-            Right (Left proto2) -> case validateSegments headName bodyText (protoSplices proto2 ++ protoTermPatSplices proto2) of
+            Right (Left proto2) -> case validateSegments ann headName bodyText (protoSplices proto2 ++ protoTermPatSplices proto2) of
               Right () -> case validateClosed headName proto2 of
                 Right () -> case validateHiddenBindings headName (protoPatsInTerm proto2) of
                   Right () -> do
@@ -207,10 +257,10 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
             _ -> pure finalExpansion
         _ -> pure finalExpansion
     parseSplices ::
-      Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either Text [(v, Term v Ann)])
+      Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either ExpansionError [(v, Term v Ann)])
     parseSplices ann headName body splices = go [] (List.nub splices)
       where
-        go :: [(v, Term v Ann)] -> [((Int, Int), Type v ())] -> IO (Either Text [(v, Term v Ann)])
+        go :: [(v, Term v Ann)] -> [((Int, Int), Type v ())] -> IO (Either ExpansionError [(v, Term v Ann)])
         go acc [] = pure (Right (reverse acc))
         go acc (((start, end), expectedTy) : rest) = do
           let segmentText = Text.take (end - start) (Text.drop start body)
@@ -218,28 +268,29 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
           case parseResult of
             Left perr ->
               pure . Left $
-                formDescription headName
-                  <> ": could not parse spliced segment ["
-                  <> tshow start <> ", " <> tshow end <> ") `"
-                  <> segmentText <> "`: " <> tshow perr
+                segmentErr ann headName body (start, end) $
+                  formDescription headName
+                    <> ": could not parse spliced segment ["
+                    <> tshow start <> ", " <> tshow end <> ") `"
+                    <> segmentText <> "`: " <> tshow perr
             Right parsed -> do
               expandedResult <- expandLiteralsInTerm penv executor parsed
               case expandedResult of
                 Left err -> pure (Left err)
                 Right expanded ->
                   go ((placeholderVar start end, Term.ann ann expanded (typeWithAnn expectedTy ann)) : acc) rest
-    expandLiteralFormPattern :: Ann -> Text -> Text -> IO (Either Text (Pattern Ann, [v]))
+    expandLiteralFormPattern :: Ann -> Text -> Text -> IO (Either ExpansionError (Pattern Ann, [v]))
     expandLiteralFormPattern ann headName body = do
       execResult <- runExpansion executor ann PatternSort headName body
       case execResult of
-        Left err -> pure (Left (formDescription headName <> ": " <> err))
+        Left err -> pure (Left (stampAnn ann (prefixErr (formDescription headName <> ": ") err)))
         Right (ProtoPatternExpansion handlerRef protoPat) ->
           validateAndExpandPattern ann headName body handlerRef protoPat
         Right _ ->
-          pure (Left (formDescription headName <> ": expression expansion returned for a pattern form"))
-    validateAndExpandPattern :: Ann -> Text -> Text -> Reference -> ProtoPat v () -> IO (Either Text (Pattern Ann, [v]))
+          pure (Left (plainErr (formDescription headName <> ": expression expansion returned for a pattern form")))
+    validateAndExpandPattern :: Ann -> Text -> Text -> Reference -> ProtoPat v () -> IO (Either ExpansionError (Pattern Ann, [v]))
     validateAndExpandPattern ann headName body handlerRef protoPat = do
-      case validateSegments headName body (protoPatSplices protoPat) of
+      case validateSegments ann headName body (protoPatSplices protoPat) of
         Left err -> pure (Left err)
         Right () -> case if handlerRef == Reference.Builtin "unison" then Right () else validateHiddenBindings headName [protoPat] of
           Left err -> pure (Left err)
@@ -251,7 +302,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
                 let finalPat = convertProtoPat ann patRepls protoPat
                     binderNames = collectPatBinderNames protoPat namesMap
                 case dupBinderName binderNames of
-                  Just dupName -> pure (Left (formDescription headName <> ": duplicate binder `" <> Var.name dupName <> "` in spliced patterns"))
+                  Just dupName -> pure (Left (plainErr (formDescription headName <> ": duplicate binder `" <> Var.name dupName <> "` in spliced patterns")))
                   Nothing -> do
                     marked <- roundtripMarkerPattern ann headName handlerRef finalPat binderNames
                     pure (Right (marked, binderNames))
@@ -264,7 +315,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
         Right (Just bodyText) -> do
           protoResult <- runParseBody executor handlerRef PatternSort bodyText
           case protoResult of
-            Right (Right proto2) -> case validateSegments headName bodyText (protoPatSplices proto2) of
+            Right (Right proto2) -> case validateSegments ann headName bodyText (protoPatSplices proto2) of
               Right () -> case validateHiddenBindings headName [proto2] of
                 Right () -> do
                   spliceResult <- parsePatternSplices ann headName bodyText (protoPatSplices proto2)
@@ -277,39 +328,39 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
             _ -> pure finalPat
         _ -> pure finalPat
     parsePatternSplices ::
-      Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either Text (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
-    parsePatternSplices _ann headName body splices = go Map.empty Map.empty (List.nub splices)
+      Ann -> Text -> Text -> [((Int, Int), Type v ())] -> IO (Either ExpansionError (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
+    parsePatternSplices ann headName body splices = go Map.empty Map.empty (List.nub splices)
       where
-        go :: Map.Map (Int, Int) (Pattern Ann) -> Map.Map (Int, Int) [v] -> [((Int, Int), Type v ())] -> IO (Either Text (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
+        go :: Map.Map (Int, Int) (Pattern Ann) -> Map.Map (Int, Int) [v] -> [((Int, Int), Type v ())] -> IO (Either ExpansionError (Map.Map (Int, Int) (Pattern Ann), Map.Map (Int, Int) [v]))
         go repls names [] = pure (Right (repls, names))
         go repls names (((start, end), _expectedTy) : rest) = do
           let segmentText = Text.take (end - start) (Text.drop start body)
           parsedResult <- parseSegmentPattern headName segmentText
           case parsedResult of
-            Left err -> pure (Left err)
+            Left err -> pure (Left (segmentErr ann headName body (start, end) (payload err)))
             Right (parsedPat, parsedNames) -> do
               expandedResult <- expandPatternForms parsedNames parsedPat
               case expandedResult of
                 Left err -> pure (Left err)
                 Right (_remaining, finalPat, allNames) ->
                   go (Map.insert (start, end) finalPat repls) (Map.insert (start, end) allNames names) rest
-    parseSegmentPattern :: Text -> Text -> IO (Either Text (Pattern Ann, [v]))
+    parseSegmentPattern :: Text -> Text -> IO (Either ExpansionError (Pattern Ann, [v]))
     parseSegmentPattern headName segmentText = do
       let wrapped = "match () with " <> Text.unpack (Text.replace "\n" " " segmentText) <> " -> ()"
       parseResult <- (Parsers.parseTerm wrapped penv :: IO (Either (Parser.Err v) (Term v Ann)))
       case parseResult of
         Left perr ->
-          pure . Left $
+          pure . Left . plainErr $
             formDescription headName
               <> ": could not parse spliced pattern segment `"
               <> segmentText <> "`: " <> tshow perr
         Right tm -> case tm of
           Term.Match' _ [MatchCase pat _ (ABT.AbsN' vs _)] -> pure (Right (pat, vs))
-          _ -> pure . Left $ formDescription headName <> ": internal error parsing spliced pattern segment `" <> segmentText <> "`"
-    expandPatternForms :: [v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))
+          _ -> pure . Left . plainErr $ formDescription headName <> ": internal error parsing spliced pattern segment `" <> segmentText <> "`"
+    expandPatternForms :: [v] -> Pattern Ann -> IO (Either ExpansionError ([v], Pattern Ann, [v]))
     expandPatternForms queue0 pat0 = go queue0 pat0
       where
-        go :: [v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))
+        go :: [v] -> Pattern Ann -> IO (Either ExpansionError ([v], Pattern Ann, [v]))
         go queue pat = case pat of
           Pattern.Var _ -> case queue of
             (n : qs) -> pure (Right (qs, pat, [n]))
@@ -374,7 +425,7 @@ expandLiteralsInTerm penv executor tm = scanFixpoint (100 :: Int) tm
                   Left err -> Left err
                   Right (qs2, r', names2) -> Right (qs2, Pattern.SequenceOp loc l' op r', names1 ++ names2)
           _ -> pure (Right (queue, pat, []))
-        goMany :: [v] -> [Pattern Ann] -> IO (Either Text ([v], [Pattern Ann], [v]))
+        goMany :: [v] -> [Pattern Ann] -> IO (Either ExpansionError ([v], [Pattern Ann], [v]))
         goMany queue [] = pure (Right (queue, [], []))
         goMany queue (p : ps) = do
           r1 <- go queue p
@@ -410,9 +461,9 @@ desugarUnisonBody ::
   Ann ->
   Text ->
   Text ->
-  IO (Either Text (Term v Ann))
+  IO (Either ExpansionError (Term v Ann))
 desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
-  Left err -> pure (Left (headDesc <> ": " <> err))
+  Left err -> pure (Left (prefixErr (headDesc <> ": ") err))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
     case [err | (_, Left err) <- parsedAntiqs] of
@@ -422,10 +473,10 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
         templateResult <- Parsers.parseTerm (Text.unpack templateText) penv {Parser.insideQuote = True}
         case templateResult of
           Left perr ->
-            pure . Left $ headDesc <> ": could not parse $unison template: " <> tshow perr
+            pure . Left . errAt ann $ headDesc <> ": could not parse $unison template: " <> tshow perr
           Right template ->
             case desugarUnisonTemplate penv.names ann antiqs template of
-            Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
+            Left err -> pure (Left (plainErr (headDesc <> ": " <> Text.pack err)))
             Right construction -> pure (Right construction)
   where
     parseAntiq (placeholder, sourceText, kind) = do
@@ -436,13 +487,13 @@ desugarUnisonBody penv ann headDesc body = case splitAntiquotations body of
             | otherwise = (Text.unpack sourceText, "{{...}}")
       parsed <- Parsers.parseTerm parseText penv
       pure (placeholder, case parsed of
-        Left perr -> Left $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
+        Left perr -> Left . errAt ann $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
         Right tm -> case kind of
           AntiqKindString -> Right (AntiqString tm)
           AntiqKindList -> Right (AntiqList tm)
           AntiqKindSpliced -> case tm of
             TupleTerm' [segTm, tyTm] -> Right (AntiqSpliced segTm tyTm)
-            _ -> Left (headDesc <> ": $spliced{{...}} expects `segment, expectedType`, got: " <> sourceText)
+            _ -> Left (plainErr (headDesc <> ": $spliced{{...}} expects `segment, expectedType`, got: " <> sourceText))
           AntiqKindTerm -> Right (AntiqTerm tm))
 
 -- | Pattern-position analogue of 'desugarUnisonBody' (stage 3,
@@ -460,12 +511,12 @@ desugarUnisonBodyPattern ::
   Ann ->
   Text ->
   Text ->
-  IO (Either Text (Term v Ann))
+  IO (Either ExpansionError (Term v Ann))
 desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body of
-  Left err -> pure (Left (headDesc <> ": " <> err))
+  Left err -> pure (Left (prefixErr (headDesc <> ": ") err))
   Right (_, antiqSources)
     | any (\(_, _, kind) -> kind == AntiqKindSpliced) antiqSources ->
-        pure (Left (headDesc <> ": $spliced{{...}} is not supported in $unison pattern templates"))
+        pure (Left (plainErr (headDesc <> ": $spliced{{...}} is not supported in $unison pattern templates")))
   Right (templateText, antiqSources) -> do
     parsedAntiqs <- traverse parseAntiq antiqSources
     case [err | (_, Left err, _) <- parsedAntiqs] of
@@ -475,10 +526,10 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
         templateResult <- Parsers.parsePattern (Text.unpack templateText) penv {Parser.insideQuote = True}
         case templateResult of
           Left perr ->
-            pure . Left $ headDesc <> ": could not parse $unison pattern template: " <> tshow perr
+            pure . Left . errAt ann $ headDesc <> ": could not parse $unison pattern template: " <> tshow perr
           Right pat ->
             case desugarUnisonPatternTemplate penv.names ann antiqs pat of
-              Left err -> pure (Left (headDesc <> ": " <> Text.pack err))
+              Left err -> pure (Left (plainErr (headDesc <> ": " <> Text.pack err)))
               Right construction -> pure (Right construction)
   where
     parseAntiq (placeholder, sourceText, kind) = do
@@ -488,7 +539,7 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
             | otherwise = (Text.unpack sourceText, "{{...}}")
       parsed <- Parsers.parseTerm parseText penv
       pure (placeholder, case parsed of
-        Left perr -> Left $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
+        Left perr -> Left . errAt ann $ headDesc <> ": could not parse antiquotation " <> describe <> " (source: " <> sourceText <> "): " <> tshow perr
         Right tm -> case kind of
           AntiqKindString -> Right (AntiqString tm)
           AntiqKindList -> Right (AntiqList tm)
@@ -501,10 +552,10 @@ desugarUnisonBodyPattern penv ann headDesc body = case splitAntiquotations body 
 -- states for strings, character literals, and comments are tracked
 -- both at template level and inside antiquotations, so braces in
 -- literals do not count as antiquotation delimiters.
-splitAntiquotations :: Text -> Either Text (Text, [(String, Text, AntiqKind)])
+splitAntiquotations :: Text -> Either ExpansionError (Text, [(String, Text, AntiqKind)])
 splitAntiquotations body
   | "literalantiq" `Text.isInfixOf` body =
-      Left "template already uses the reserved literalantiq prefix"
+      Left (plainErr "template already uses the reserved literalantiq prefix")
   | otherwise = case go MTop (Text.unpack body) [] [] [] 0 of
       Left err -> Left err
       Right (outRev, antiqsRev, _, _, _) ->
@@ -547,11 +598,11 @@ go ::
   String ->
   [(String, String, AntiqKind)] ->
   Int ->
-  Either Text (String, [(String, String, AntiqKind)], String, String, Int)
+  Either ExpansionError (String, [(String, String, AntiqKind)], String, String, Int)
 go mode input outRev bufRev antiqsRev counter = case (mode, input) of
   (_, []) -> case mode of
     MTop -> Right (outRev, antiqsRev, bufRev, "", counter)
-    _ -> Left "unterminated antiquotation, string, character literal, or comment in $unison template"
+    _ -> Left (plainErr "unterminated antiquotation, string, character literal, or comment in $unison template")
   (_, c : rest) ->
     let emit ch = if inAntiq mode then (outRev, ch : bufRev) else (ch : outRev, bufRev)
         emitStr str = if inAntiq mode then (outRev, reverse str ++ bufRev) else (reverse str ++ outRev, bufRev)
@@ -652,15 +703,15 @@ typeWithAnn ty ann = ABT.amap (const ann) ty
 tshow :: (Show a) => a -> Text
 tshow = Text.pack . show
 
-validateSegments :: Text -> Text -> [((Int, Int), Type v a)] -> Either Text ()
-validateSegments headName body allSplices =
+validateSegments :: Ann -> Text -> Text -> [((Int, Int), Type v a)] -> Either ExpansionError ()
+validateSegments ann headName body allSplices =
   let bodyLen = Text.length body
       sorted = List.sortBy (\a b -> compare (fst (fst a)) (fst (fst b))) allSplices
       checkOne ((start, end), _) =
         if start < 0 || end > bodyLen
-          then Left (formDescription headName <> ": segment [" <> tshow start <> ", " <> tshow end <> ") out of bounds for body of length " <> tshow bodyLen)
+          then Left (segmentErr ann headName body (start, end) (formDescription headName <> ": segment [" <> tshow start <> ", " <> tshow end <> ") out of bounds for body of length " <> tshow bodyLen))
           else if end <= start
-            then Left (formDescription headName <> ": segment [" <> tshow start <> ", " <> tshow end <> ") has non-positive length")
+            then Left (segmentErr ann headName body (start, end) (formDescription headName <> ": segment [" <> tshow start <> ", " <> tshow end <> ") has non-positive length"))
             else Right ()
       ranges = map fst sorted
    in case traverse checkOne sorted of
@@ -668,16 +719,16 @@ validateSegments headName body allSplices =
         Right _ ->
           if separatedPairs ranges
             then Right ()
-            else Left (formDescription headName <> ": segments overlap or are not separated")
+            else Left (plainErr (formDescription headName <> ": segments overlap or are not separated"))
   where
     separatedPairs [] = True
     separatedPairs [_] = True
     separatedPairs ((_, e1) : rest@((s2, _) : _)) = s2 > e1 && separatedPairs rest
-validateClosed :: (Var v) => Text -> ProtoTerm v () -> Either Text ()
+validateClosed :: (Var v) => Text -> ProtoTerm v () -> Either ExpansionError ()
 validateClosed headName proto =
   case Set.toList (protoFreeVars proto) of
     [] -> Right ()
-    freeVars -> Left (formDescription headName <> ": proto-expansion has free variables: " <> Text.intercalate ", " (map Var.name freeVars))
+    freeVars -> Left (plainErr (formDescription headName <> ": proto-expansion has free variables: " <> Text.intercalate ", " (map Var.name freeVars)))
 
 sentinelParts :: (Var v) => Term v Ann -> Maybe (Text, Text)
 sentinelParts tm = case tm of
@@ -794,10 +845,10 @@ protoPatsInF = \case
 -- | Hidden-bindings validation (Q72): variable and as-patterns
 -- may occur only inside spliced patterns, never forged directly
 -- in a proto-pattern.
-validateHiddenBindings :: Text -> [ProtoPat v a] -> Either Text ()
+validateHiddenBindings :: Text -> [ProtoPat v a] -> Either ExpansionError ()
 validateHiddenBindings headName pats =
   if any hasBinderForm pats
-    then Left (formDescription headName <> ": proto-pattern contains a binder outside a spliced pattern")
+    then Left (plainErr (formDescription headName <> ": proto-pattern contains a binder outside a spliced pattern"))
     else Right ()
   where
     hasBinderForm = \case
@@ -836,10 +887,10 @@ containsLiteralForm pat = case pat of
 -- term before descending into its children.
 mapTermM ::
   forall v. (Var v) =>
-  (Term v Ann -> IO (Either Text (Term v Ann))) ->
-  ([v] -> Pattern Ann -> IO (Either Text ([v], Pattern Ann, [v]))) ->
+  (Term v Ann -> IO (Either ExpansionError (Term v Ann))) ->
+  ([v] -> Pattern Ann -> IO (Either ExpansionError ([v], Pattern Ann, [v]))) ->
   Term v Ann ->
-  IO (Either Text (Term v Ann))
+  IO (Either ExpansionError (Term v Ann))
 mapTermM step expandPatternForms tm = do
   stepped <- step tm
   case stepped of
@@ -915,7 +966,7 @@ mapTermM step expandPatternForms tm = do
       Term.TypeLink r -> pure (Right (Term.TypeLink r))
     rebuild ::
       (Term v Ann -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
-      Term v Ann -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
+      Term v Ann -> Term v Ann -> IO (Either ExpansionError (Term.F v Ann Ann (Term v Ann)))
     rebuild ctor child1 child2 = do
       r1 <- mapTermM step expandPatternForms child1
       case r1 of
@@ -927,7 +978,7 @@ mapTermM step expandPatternForms tm = do
             Right child2' -> Right (ctor child1' child2')
     rebuild2 ::
       ([Term v Ann] -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
-      [Term v Ann] -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
+      [Term v Ann] -> Term v Ann -> IO (Either ExpansionError (Term.F v Ann Ann (Term v Ann)))
     rebuild2 ctor bs body = do
       rs <- traverse (mapTermM step expandPatternForms) bs
       case traverse id rs of
@@ -939,7 +990,7 @@ mapTermM step expandPatternForms tm = do
             Right body' -> Right (ctor bs' body')
     rebuild3 ::
       (Term v Ann -> Term v Ann -> Term v Ann -> Term.F v Ann Ann (Term v Ann)) ->
-      Term v Ann -> Term v Ann -> Term v Ann -> IO (Either Text (Term.F v Ann Ann (Term v Ann)))
+      Term v Ann -> Term v Ann -> Term v Ann -> IO (Either ExpansionError (Term.F v Ann Ann (Term v Ann)))
     rebuild3 ctor c t e = do
       rc <- mapTermM step expandPatternForms c
       case rc of

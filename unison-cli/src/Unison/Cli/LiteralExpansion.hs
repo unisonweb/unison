@@ -42,7 +42,7 @@ import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralExpansion (Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile)
+import Unison.Syntax.LiteralExpansion (ExpansionError, Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile, plainErr, prefixErr)
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoPatSplices)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Name qualified as SyntaxName
@@ -62,7 +62,7 @@ runLiteralExpansion ::
   Names ->
   Parser.ParsingEnv IO ->
   UnisonFile Symbol Ann ->
-  IO (Either Text (UnisonFile Symbol Ann))
+  IO (Either ExpansionError (UnisonFile Symbol Ann))
 runLiteralExpansion env names penv uf =
   expandLiteralsInFile penv executor uf
   where
@@ -103,7 +103,7 @@ runLiteralExpansion env names penv uf =
                   Left err -> Left err
                   Right protoPat
                     | null (protoPatSplices protoPat) -> Right (ProtoPatternExpansion (Reference.Builtin "unison") protoPat)
-                    | otherwise -> Left ("$" <> headName <> "{{...}}: $unison pattern template result contains a splice reference")
+                    | otherwise -> Left (plainErr ("$" <> headName <> "{{...}}: $unison pattern template result contains a splice reference"))
         else case resolveHead names uf headName of
           Left err -> pure (Left err)
           Right handlerRef -> do
@@ -152,40 +152,40 @@ routesUnisonTemplate env names uf headName
       Term.Ref' r -> r == Reference.Builtin "unison"
       _ -> False
 
-resolveHead :: Names -> UnisonFile Symbol Ann -> Text -> Either Text Referent
+resolveHead :: Names -> UnisonFile Symbol Ann -> Text -> Either ExpansionError Referent
 resolveHead names uf headName
   | headName `elem` fileTermNames =
-      Left ("$" `Text.append` headName `Text.append` "{{...}}: same-file notation handlers are not yet supported")
+      Left (plainErr ("$" `Text.append` headName `Text.append` "{{...}}: same-file notation handlers are not yet supported"))
   | otherwise =
       case SyntaxName.parseText headName of
-        Nothing -> Left ("invalid notation head $" `Text.append` headName)
+        Nothing -> Left (plainErr ("invalid notation head $" `Text.append` headName))
         Just parsedName ->
           case NamesWithHistory.lookupHQTerm NamesWithHistory.IncludeSuffixes (HQ.NameOnly parsedName) shadowedNames of
             refs
               | Set.null refs ->
-                  Left ("unknown notation head $" `Text.append` headName)
+                  Left (plainErr ("unknown notation head $" `Text.append` headName))
               | Set.size refs > 1 ->
-                  Left ("ambiguous notation head $" `Text.append` headName)
+                  Left (plainErr ("ambiguous notation head $" `Text.append` headName))
               | otherwise ->
                   case Set.findMin refs of
                     Referent.Ref r -> Right (Referent.Ref r)
-                    Referent.Con _ _ -> Left ("notation head $" `Text.append` headName `Text.append` " is not a term handler")
+                    Referent.Con _ _ -> Left (plainErr ("notation head $" `Text.append` headName `Text.append` " is not a term handler"))
   where
     fileTermNames = [Var.name v | v <- Map.keys (UF.terms uf)]
     shadowedNames = Names.shadowing (UFNames.toNames uf) names
 
-runHandler :: Env -> Referent -> Text -> Text -> IO (Either Text (Reference, ProtoTerm Symbol (), Type Symbol ()))
+runHandler :: Env -> Referent -> Text -> Text -> IO (Either ExpansionError (Reference, ProtoTerm Symbol (), Type Symbol ()))
 runHandler env handlerRef headName body = case handlerRef of
   Referent.Ref termRef -> do
     mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
     case mTy of
-      Nothing -> pure (Left (headDescription <> ": handler has no known type"))
+      Nothing -> pure (Left (plainErr (headDescription <> ": handler has no known type")))
       Just ty -> case declaredResultType ty of
-        Left err -> pure (Left (headDescription <> ": " <> err))
+        Left err -> pure (Left (prefixErr (headDescription <> ": ") err))
         Right declaredTy -> do
           result <- evaluateHandler env termRef declaredTy body
           pure ((\(proto, ty') -> (termRef, proto, ty')) <$> result)
-  Referent.Con _ _ -> pure (Left (headDescription <> ": notation head is not a term handler"))
+  Referent.Con _ _ -> pure (Left (plainErr (headDescription <> ": notation head is not a term handler")))
   where
     headDescription = "$" <> headName <> "{{...}}"
 
@@ -196,7 +196,7 @@ runHandler env handlerRef headName body = case handlerRef of
 -- constructors and closed antiquation code) must be resolved
 -- against the client names first. Antiquations referencing
 -- client locals cannot be evaluated this way and are rejected.
-resolveFreeVars :: Names -> Term Symbol Ann -> Either Text (Term Symbol Ann)
+resolveFreeVars :: Names -> Term Symbol Ann -> Either ExpansionError (Term Symbol Ann)
 resolveFreeVars names tm =
   let freeVarsList = Set.toList (ABT.freeVars tm)
       resolve v = case SyntaxName.parseText (Var.name v) of
@@ -210,30 +210,30 @@ resolveFreeVars names tm =
               | otherwise -> Left v
       resolved = zip freeVarsList (map resolve freeVarsList)
    in case [v | (v, Left _) <- resolved] of
-        (v : _) -> Left ("$" <> Var.name v <> "{{...}}: unresolved variable `" <> Var.name v <> "` in $unison pattern template (antiquations must be closed provider code)")
+        (v : _) -> Left (plainErr ("$" <> Var.name v <> "{{...}}: unresolved variable `" <> Var.name v <> "` in $unison pattern template (antiquations must be closed provider code)"))
         [] -> Right (ABT.substs [(v, tm') | (v, Right tm') <- resolved] tm)
 
-runPatternHandler :: Env -> Referent -> Text -> Text -> IO (Either Text (Reference, ProtoPat Symbol ()))
+runPatternHandler :: Env -> Referent -> Text -> Text -> IO (Either ExpansionError (Reference, ProtoPat Symbol ()))
 runPatternHandler env handlerRef headName body = case handlerRef of
   Referent.Ref termRef -> do
     mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
     case mTy of
-      Nothing -> pure (Left (headDescription <> ": handler has no known type"))
+      Nothing -> pure (Left (plainErr (headDescription <> ": handler has no known type")))
       Just ty -> case declaredResultType ty of
-        Left err -> pure (Left (headDescription <> ": " <> err))
+        Left err -> pure (Left (prefixErr (headDescription <> ": ") err))
         Right _declaredTy -> do
           result <- evaluateLiteralRequest env termRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
           pure $ case result >>= decodePatternFromTerm of
             Left err -> Left err
             Right protoPat -> Right (termRef, protoPat)
-  Referent.Con _ _ -> pure (Left (headDescription <> ": notation head is not a term handler"))
+  Referent.Con _ _ -> pure (Left (plainErr (headDescription <> ": notation head is not a term handler")))
   where
     headDescription = "$" <> headName <> "{{...}}"
 
-declaredResultType :: Type Symbol Ann -> Either Text (Type Symbol ())
+declaredResultType :: Type Symbol Ann -> Either ExpansionError (Type Symbol ())
 declaredResultType ty = go ty
   where
-    notHandler = Left "handler does not handle the Literal ability"
+    notHandler = Left $ plainErr $ "handler does not handle the Literal ability"
     go t = case ABT.out t of
       ABT.Abs _ body -> go body
       ABT.Tm (Type.Forall body) -> go body
@@ -257,7 +257,7 @@ declaredResultType ty = go ty
         | r == MetaSource.literalAbilityRef -> Just resultTy
       _ -> findLiteralResultType rest
 
-evaluateHandler :: Env -> Reference -> Type Symbol () -> Text -> IO (Either Text (ProtoTerm Symbol (), Type Symbol ()))
+evaluateHandler :: Env -> Reference -> Type Symbol () -> Text -> IO (Either ExpansionError (ProtoTerm Symbol (), Type Symbol ()))
 evaluateHandler env termRef declaredTy body = do
   result <- evaluateLiteralRequest env termRef (fromIntegral MetaSource.literalParseExpressionId) (Term.text () body)
   pure $ case result >>= decodeProtoFromTerm of
@@ -281,7 +281,7 @@ literalEvalTimeoutMicros = 10000000
 -- 'literalEvalTimeoutMicros', returning the decompiled result
 -- term or a failure message. Timeout surfaces as an ordinary
 -- failure so expansion reports it at the literal form.
-boundedEvaluate :: Env -> Term Symbol () -> IO (Either Text (Term Symbol ()))
+boundedEvaluate :: Env -> Term Symbol () -> IO (Either ExpansionError (Term Symbol ()))
 boundedEvaluate env tm = do
   let codeLookup = const () <$> Exec.codebaseToCodeLookup env.codebase
       action = Runtime.evaluateTerm codeLookup PPE.empty NoProf env.sandboxedRuntime tm
@@ -289,14 +289,14 @@ boundedEvaluate env tm = do
   raced <- race timer action
   case raced of
     Left () ->
-      pure (Left "notation evaluation exceeded the time limit; the handler may not terminate")
+      pure (Left $ plainErr $ "notation evaluation exceeded the time limit; the handler may not terminate")
     Right (Left err) ->
-      pure (Left (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err))))
+      pure (Left (plainErr (Pretty.toANSI 80 (runIdentity (RuntimeInterface.prettyError (const (pure mempty)) err)))))
     Right (Right (_response, resultTerm)) -> pure (Right resultTerm)
 
 -- | Evaluate `handle handler (request Literal.<ctor> arg)` with
 -- the sandboxed runtime, returning the decompiled result term.
-evaluateLiteralRequest :: Env -> Reference -> Word64 -> Term Symbol () -> IO (Either Text (Term Symbol ()))
+evaluateLiteralRequest :: Env -> Reference -> Word64 -> Term Symbol () -> IO (Either ExpansionError (Term Symbol ()))
 evaluateLiteralRequest env termRef ctorIx argTerm = do
   let requestTerm =
         Term.app ()
@@ -309,7 +309,7 @@ evaluateLiteralRequest env termRef ctorIx argTerm = do
 -- runtime, returning the decompiled result term (used for
 -- @$unison@ pattern templates, which compute a @meta.Pattern@
 -- value, stage 3 Q71).
-evaluatePlainTerm :: Env -> Term Symbol Ann -> IO (Either Text (Term Symbol ()))
+evaluatePlainTerm :: Env -> Term Symbol Ann -> IO (Either ExpansionError (Term Symbol ()))
 evaluatePlainTerm env tm = boundedEvaluate env (Term.amap (const ()) tm)
 
 -- | Run a handler's @formatExpression@ (constructor 2) on a final
@@ -317,13 +317,13 @@ evaluatePlainTerm env tm = boundedEvaluate env (Term.amap (const ()) tm)
 -- value term for the request argument (stage 2b, Q62/Q63).
 -- Also used at print time to recompute literal bodies (Q61).
 -- With a pattern argument, runs @formatPattern@ (constructor 3).
-runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either Text (Maybe Text))
+runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either ExpansionError (Maybe Text))
 runLiteralFormat env ref tm = runFormatForHandler env ref (Left tm)
 
-runLiteralPatternFormat :: Env -> Reference -> Pattern Ann -> [Symbol] -> IO (Either Text (Maybe Text))
+runLiteralPatternFormat :: Env -> Reference -> Pattern Ann -> [Symbol] -> IO (Either ExpansionError (Maybe Text))
 runLiteralPatternFormat env ref pat names = runFormatForHandler env ref (Right (pat, names))
 
-runFormatForHandler :: Env -> Reference -> Either (Term Symbol Ann) (Pattern Ann, [Symbol]) -> IO (Either Text (Maybe Text))
+runFormatForHandler :: Env -> Reference -> Either (Term Symbol Ann) (Pattern Ann, [Symbol]) -> IO (Either ExpansionError (Maybe Text))
 runFormatForHandler env handlerRef finalExpansion = case finalExpansion of
   Left finalTerm -> case encodeMetaTermValue (Term.amap (const ()) finalTerm) of
     Left err -> pure (Left err)
@@ -336,7 +336,7 @@ runFormatForHandler env handlerRef finalExpansion = case finalExpansion of
       result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalFormatPatternId) argTerm
       pure (result >>= decodeOptionalTextFromTerm)
 
-runParseBodyForHandler :: Env -> Reference -> ExpansionSort -> Text -> IO (Either Text (Either (ProtoTerm Symbol ()) (ProtoPat Symbol ())))
+runParseBodyForHandler :: Env -> Reference -> ExpansionSort -> Text -> IO (Either ExpansionError (Either (ProtoTerm Symbol ()) (ProtoPat Symbol ())))
 runParseBodyForHandler env handlerRef sort body = case sort of
   ExpressionSort -> do
     result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParseExpressionId) (Term.text () body)
@@ -345,7 +345,7 @@ runParseBodyForHandler env handlerRef sort body = case sort of
     result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
     pure (Right <$> (result >>= decodePatternFromTerm))
 
-decodeOptionalTextFromTerm :: Term Symbol () -> Either Text (Maybe Text)
+decodeOptionalTextFromTerm :: Term Symbol () -> Either ExpansionError (Maybe Text)
 decodeOptionalTextFromTerm tm = decodeOptionalFromTerm asTextTerm tm
 
 -- ---------------------------------------------------------------
@@ -372,12 +372,12 @@ bytesTerm bs =
   Term.app () (Term.ref () (Reference.Builtin "Bytes.fromList"))
     (Term.list () (map (\w -> Term.nat () (fromIntegral w)) (Bytes.toWord8s bs)))
 
-encodeMetaTermValue :: Term Symbol () -> Either Text (Term Symbol ())
+encodeMetaTermValue :: Term Symbol () -> Either ExpansionError (Term Symbol ())
 encodeMetaTermValue tm = do
   abt <- encodeMetaAbt tm
   pure (metaCtorApp MetaSource.termRef MetaSource.termTermId [emptyNameSetTerm, abt])
 
-encodeMetaAbt :: Term Symbol () -> Either Text (Term Symbol ())
+encodeMetaAbt :: Term Symbol () -> Either ExpansionError (Term Symbol ())
 encodeMetaAbt tm = case ABT.out tm of
   ABT.Var v -> pure (metaCtorApp MetaSource.abtRef MetaSource.abtVarId [metaNameTerm (Var.name v)])
   ABT.Abs v body -> do
@@ -393,12 +393,12 @@ encodeMetaAbt tm = case ABT.out tm of
 pairTerm :: Term Symbol () -> Term Symbol () -> Term Symbol ()
 pairTerm x y = metaCtorApp (Reference.Builtin "Pair") 0 [x, y]
 
-encodeFieldList :: Map.Map Text (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeFieldList :: Map.Map Text (Term Symbol ()) -> Either ExpansionError (Term Symbol ())
 encodeFieldList fields = do
   pairs <- traverse (\(name, tm) -> pairTerm (Term.text () name) <$> encodeMetaTermValue tm) (Map.toAscList fields)
   pure (Term.list () pairs)
 
-encodeMetaF :: Term.F Symbol () () (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaF :: Term.F Symbol () () (Term Symbol ()) -> Either ExpansionError (Term Symbol ())
 encodeMetaF f = case f of
   Term.App tf tx -> do
     fTm <- encodeMetaTermValue tf
@@ -462,7 +462,7 @@ encodeMetaF f = case f of
   Term.Char c ->
     pure (metaCtorApp MetaSource.termFRef MetaSource.termFLitId [metaLitTerm (MetaSource.litCharId, Term.char () c)])
   Term.Blank _ ->
-    Left "cannot encode Blank in a meta term"
+    Left $ plainErr $ "cannot encode Blank in a meta term"
   Term.TermLink r ->
     pure (metaCtorApp MetaSource.termFRef MetaSource.termFTermLinkId [encodeMetaReferent r])
   Term.TypeLink r ->
@@ -482,26 +482,26 @@ encodeMetaF f = case f of
 metaLitTerm :: (Word64, Term Symbol ()) -> Term Symbol ()
 metaLitTerm (cid, payload) = metaCtorApp MetaSource.literalRef cid [payload]
 
-encodeMetaMatchCase :: Term.MatchCase () (Term Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaMatchCase :: Term.MatchCase () (Term Symbol ()) -> Either ExpansionError (Term Symbol ())
 encodeMetaMatchCase mc = do
   patTm <- encodeMetaPattern mc.matchPattern
   guardTm <- encodeMetaOptional encodeMetaTermValue mc.matchGuard
   bodyTm <- encodeMetaTermValue mc.matchBody
   pure (metaCtorApp MetaSource.matchCaseRef MetaSource.matchCaseCtorId [patTm, guardTm, bodyTm])
 
-encodeMetaOptional :: (a -> Either Text (Term Symbol ())) -> Maybe a -> Either Text (Term Symbol ())
+encodeMetaOptional :: (a -> Either ExpansionError (Term Symbol ())) -> Maybe a -> Either ExpansionError (Term Symbol ())
 encodeMetaOptional _ Nothing = pure (metaCtorApp DD.optionalRef DD.noneId [])
 encodeMetaOptional f (Just x) = do
   xTm <- f x
   pure (metaCtorApp DD.optionalRef DD.someId [xTm])
 
-encodeMetaPattern :: Pattern () -> Either Text (Term Symbol ())
+encodeMetaPattern :: Pattern () -> Either ExpansionError (Term Symbol ())
 encodeMetaPattern pat = snd <$> encodeMetaPatternWithNames (cycle [""]) pat
 
 -- | Encode an internal pattern as a @meta.Pattern@ value term,
 -- consuming binder names (for variable and as-patterns, in
 -- preorder) from the supplied list.
-encodeMetaPatternWithNames :: [Text] -> Pattern () -> Either Text ([Text], Term Symbol ())
+encodeMetaPatternWithNames :: [Text] -> Pattern () -> Either ExpansionError ([Text], Term Symbol ())
 encodeMetaPatternWithNames names pat = case pat of
   Pat.Unbound _ -> pure (names, metaCtorApp MetaSource.patternRef MetaSource.patternPUnboundId [])
   Pat.Var _ -> case names of
@@ -543,9 +543,9 @@ encodeMetaPatternWithNames names pat = case pat of
     let fieldPairs = zipWith (\name patTm -> Term.apps' (Term.constructor () (GConstructorReference.ConstructorReference (Reference.Builtin "Pair") 0)) [Term.text () name, patTm]) (Map.keys fields) fieldTms
     pure (names', metaCtorApp MetaSource.patternRef MetaSource.patternPRecordId [Term.list () fieldPairs])
   Pat.Marked _ _ inner -> encodeMetaPatternWithNames names inner
-  Pat.LiteralForm _ _ _ -> Left "cannot encode literal form patterns in a meta term"
+  Pat.LiteralForm _ _ _ -> Left $ plainErr $ "cannot encode literal form patterns in a meta term"
   where
-    encodeMany :: [Text] -> [Pattern ()] -> Either Text ([Text], [Term Symbol ()])
+    encodeMany :: [Text] -> [Pattern ()] -> Either ExpansionError ([Text], [Term Symbol ()])
     encodeMany ns [] = pure (ns, [])
     encodeMany ns (q : qs) = do
       (ns1, tm) <- encodeMetaPatternWithNames ns q
@@ -577,12 +577,12 @@ encodeMetaReferent (Referent.Ref r) =
 encodeMetaReferent (Referent.Con cr _ct) =
   metaCtorApp MetaSource.referentRef MetaSource.referentRefConId [encodeMetaCtorRef cr]
 
-encodeMetaTypeValue :: Type Symbol () -> Either Text (Term Symbol ())
+encodeMetaTypeValue :: Type Symbol () -> Either ExpansionError (Term Symbol ())
 encodeMetaTypeValue ty = do
   abt <- encodeMetaTypeAbt ty
   pure (metaCtorApp MetaSource.termRef MetaSource.termTermId [emptyNameSetTerm, abt])
 
-encodeMetaTypeAbt :: Type Symbol () -> Either Text (Term Symbol ())
+encodeMetaTypeAbt :: Type Symbol () -> Either ExpansionError (Term Symbol ())
 encodeMetaTypeAbt ty = case ABT.out ty of
   ABT.Var v -> pure (metaCtorApp MetaSource.abtRef MetaSource.abtVarId [metaNameTerm (Var.name v)])
   ABT.Abs v body -> do
@@ -595,7 +595,7 @@ encodeMetaTypeAbt ty = case ABT.out ty of
     fTm <- encodeMetaTypeF tf
     pure (metaCtorApp MetaSource.abtRef MetaSource.abtTmId [fTm])
 
-encodeMetaTypeF :: Type.F (Type Symbol ()) -> Either Text (Term Symbol ())
+encodeMetaTypeF :: Type.F (Type Symbol ()) -> Either ExpansionError (Term Symbol ())
 encodeMetaTypeF tf = case tf of
   Type.App f x -> do
     fTm <- encodeMetaTypeValue f
@@ -653,55 +653,55 @@ ctorSpine tm = go tm []
     go (Term.App' f x) acc = go f (x : acc)
     go t acc = (t, acc)
 
-ctorIdOf :: Term Symbol () -> Either Text (Reference, Word64, [Term Symbol ()])
+ctorIdOf :: Term Symbol () -> Either ExpansionError (Reference, Word64, [Term Symbol ()])
 ctorIdOf tm = case ctorSpine tm of
   (Term.Constructor' (GConstructorReference.ConstructorReference r cid), args) ->
     Right (r, fromIntegral cid, args)
-  _ -> Left "expected constructor application"
+  _ -> Left $ plainErr $ "expected constructor application"
 
-expectArgs :: String -> Int -> [Term Symbol ()] -> Either Text [Term Symbol ()]
+expectArgs :: String -> Int -> [Term Symbol ()] -> Either ExpansionError [Term Symbol ()]
 expectArgs _name n args
   | length args == n = Right args
-  | otherwise = Left ("wrong number of constructor arguments: " <> Text.pack (show (length args)))
+  | otherwise = Left (plainErr ("wrong number of constructor arguments: " <> Text.pack (show (length args))))
 
-arg1 :: String -> [Term Symbol ()] -> Either Text (Term Symbol ())
+arg1 :: String -> [Term Symbol ()] -> Either ExpansionError (Term Symbol ())
 arg1 name args = case expectArgs name 1 args of
   Right [x] -> Right x
   Left err -> Left err
-  _ -> Left "arg1: unexpected"
+  _ -> Left $ plainErr $ "arg1: unexpected"
 
-arg2 :: String -> [Term Symbol ()] -> Either Text (Term Symbol (), Term Symbol ())
+arg2 :: String -> [Term Symbol ()] -> Either ExpansionError (Term Symbol (), Term Symbol ())
 arg2 name args = case expectArgs name 2 args of
   Right [x, y] -> Right (x, y)
   Left err -> Left err
-  _ -> Left "arg2: unexpected"
+  _ -> Left $ plainErr $ "arg2: unexpected"
 
-arg3 :: String -> [Term Symbol ()] -> Either Text (Term Symbol (), Term Symbol (), Term Symbol ())
+arg3 :: String -> [Term Symbol ()] -> Either ExpansionError (Term Symbol (), Term Symbol (), Term Symbol ())
 arg3 name args = case expectArgs name 3 args of
   Right [x, y, z] -> Right (x, y, z)
   Left err -> Left err
-  _ -> Left "arg3: unexpected"
+  _ -> Left $ plainErr $ "arg3: unexpected"
 
-arg4 :: String -> [Term Symbol ()] -> Either Text (Term Symbol (), Term Symbol (), Term Symbol (), Term Symbol ())
+arg4 :: String -> [Term Symbol ()] -> Either ExpansionError (Term Symbol (), Term Symbol (), Term Symbol (), Term Symbol ())
 arg4 name args = case expectArgs name 4 args of
   Right [w, x, y, z] -> Right (w, x, y, z)
   Left err -> Left err
-  _ -> Left "arg4: unexpected"
+  _ -> Left $ plainErr $ "arg4: unexpected"
 
-decodeProtoFromTerm :: Term Symbol () -> Either Text (ProtoTerm Symbol ())
+decodeProtoFromTerm :: Term Symbol () -> Either ExpansionError (ProtoTerm Symbol ())
 decodeProtoFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.termRef && cid == fromIntegral MetaSource.termTermId
     then do
       (_frees, abt) <- arg2 "meta.Term" args
       ProtoTerm <$> decodeProtoAbtFromTerm abt
-    else Left "expected meta.Term value"
+    else Left $ plainErr $ "expected meta.Term value"
 
-decodeProtoAbtFromTerm :: Term Symbol () -> Either Text (ProtoABT Symbol ())
+decodeProtoAbtFromTerm :: Term Symbol () -> Either ExpansionError (ProtoABT Symbol ())
 decodeProtoAbtFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.abtRef
-    then Left "expected meta.ABT value"
+    then Left $ plainErr $ "expected meta.ABT value"
     else
       if cid == fromIntegral MetaSource.abtVarId
         then do
@@ -719,13 +719,13 @@ decodeProtoAbtFromTerm tm = do
               then do
                 fTm <- arg1 "meta.ABT.Tm" args
                 PTm <$> decodeProtoTermFFromTerm fTm
-              else Left "unknown meta.ABT constructor"
+              else Left $ plainErr $ "unknown meta.ABT constructor"
 
-decodeProtoTermFFromTerm :: Term Symbol () -> Either Text (ProtoF Symbol ())
+decodeProtoTermFFromTerm :: Term Symbol () -> Either ExpansionError (ProtoF Symbol ())
 decodeProtoTermFFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.termFRef
-    then Left "expected meta.TermF value"
+    then Left $ plainErr $ "expected meta.TermF value"
     else do
       let cidOf = fromIntegral
       case () of
@@ -778,38 +778,38 @@ decodeProtoTermFFromTerm tm = do
           | cid == cidOf MetaSource.termFSplicedId -> do
               (segTm, tyTm) <- arg2 "meta.TermF.Spliced" args
               PSpliced <$> decodeSegmentFromTerm segTm <*> decodeMetaTypeFromTerm tyTm
-          | otherwise -> Left "unknown meta.TermF constructor"
+          | otherwise -> Left $ plainErr $ "unknown meta.TermF constructor"
 
-asNatTerm :: Term Symbol () -> Either Text Word64
+asNatTerm :: Term Symbol () -> Either ExpansionError Word64
 asNatTerm (Term.Nat' n) = Right n
-asNatTerm _ = Left "expected Nat term"
+asNatTerm _ = Left $ plainErr $ "expected Nat term"
 
-asTextTerm :: Term Symbol () -> Either Text Text
+asTextTerm :: Term Symbol () -> Either ExpansionError Text
 asTextTerm (Term.Text' t) = Right t
-asTextTerm _ = Left "expected Text term"
+asTextTerm _ = Left $ plainErr $ "expected Text term"
 
-asBytesTerm :: Term Symbol () -> Either Text Bytes.Bytes
+asBytesTerm :: Term Symbol () -> Either ExpansionError Bytes.Bytes
 asBytesTerm tm = case tm of
   Term.App' (Term.Ref' r) listTm
     | r == Reference.Builtin "Bytes.fromList" -> do
         ns <- decodeTermListFromTerm asNatTerm listTm
         pure (Bytes.fromWord8s (map fromIntegral ns))
-  _ -> Left "expected Bytes term"
+  _ -> Left $ plainErr $ "expected Bytes term"
 
-decodeTermListFromTerm :: (Term Symbol () -> Either Text a) -> Term Symbol () -> Either Text [a]
+decodeTermListFromTerm :: (Term Symbol () -> Either ExpansionError a) -> Term Symbol () -> Either ExpansionError [a]
 decodeTermListFromTerm f (Term.List' xs) = traverse f (toList xs)
-decodeTermListFromTerm _ _ = Left "expected list term"
+decodeTermListFromTerm _ _ = Left $ plainErr $ "expected list term"
 
-decodeNameFromTerm :: Term Symbol () -> Either Text Text
+decodeNameFromTerm :: Term Symbol () -> Either ExpansionError Text
 decodeNameFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.nameRef && cid == fromIntegral MetaSource.nameNameId
     then do
       textTm <- arg1 "meta.Name" args
       asTextTerm textTm
-    else Left "expected meta.Name value"
+    else Left $ plainErr $ "expected meta.Name value"
 
-decodeHashFromTerm :: Term Symbol () -> Either Text Hash.Hash
+decodeHashFromTerm :: Term Symbol () -> Either ExpansionError Hash.Hash
 decodeHashFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.hashRef && cid == fromIntegral MetaSource.hashHashId
@@ -817,13 +817,13 @@ decodeHashFromTerm tm = do
       bytesTm <- arg1 "meta.Hash" args
       bs <- asBytesTerm bytesTm
       pure (Hash.fromByteString (Bytes.toByteString bs))
-    else Left "expected meta.Hash value"
+    else Left $ plainErr $ "expected meta.Hash value"
 
-decodeReferenceFromTerm :: Term Symbol () -> Either Text Reference
+decodeReferenceFromTerm :: Term Symbol () -> Either ExpansionError Reference
 decodeReferenceFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.referenceRef
-    then Left "expected meta.Reference value"
+    then Left $ plainErr $ "expected meta.Reference value"
     else if cid == fromIntegral MetaSource.referenceBuiltinId
       then do
         textTm <- arg1 "meta.Reference.ReferenceBuiltin" args
@@ -834,9 +834,9 @@ decodeReferenceFromTerm tm = do
           h <- decodeHashFromTerm hashTm
           n <- asNatTerm natTm
           pure (Reference.DerivedId (Reference.Id h (fromIntegral n)))
-        else Left "unknown meta.Reference constructor"
+        else Left $ plainErr $ "unknown meta.Reference constructor"
 
-decodeConstructorReferenceFromTerm :: Term Symbol () -> Either Text (GConstructorReference Reference)
+decodeConstructorReferenceFromTerm :: Term Symbol () -> Either ExpansionError (GConstructorReference Reference)
 decodeConstructorReferenceFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.constructorReferenceRef && cid == fromIntegral MetaSource.constructorReferenceCtorId
@@ -845,13 +845,13 @@ decodeConstructorReferenceFromTerm tm = do
       ref <- decodeReferenceFromTerm refTm
       n <- asNatTerm natTm
       pure (GConstructorReference.ConstructorReference ref (fromIntegral n))
-    else Left "expected meta.ConstructorReference value"
+    else Left $ plainErr $ "expected meta.ConstructorReference value"
 
-decodeReferentFromTerm :: Term Symbol () -> Either Text Referent
+decodeReferentFromTerm :: Term Symbol () -> Either ExpansionError Referent
 decodeReferentFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.referentRef
-    then Left "expected meta.Referent value"
+    then Left $ plainErr $ "expected meta.Referent value"
     else if cid == fromIntegral MetaSource.referentRefRefId
       then do
         refTm <- arg1 "meta.Referent.RefRef" args
@@ -860,18 +860,18 @@ decodeReferentFromTerm tm = do
         then do
           crTm <- arg1 "meta.Referent.RefCon" args
           Referent.Con <$> decodeConstructorReferenceFromTerm crTm <*> pure CT.Data
-        else Left "unknown meta.Referent constructor"
+        else Left $ plainErr $ "unknown meta.Referent constructor"
 
-singleArgTerm :: (Term Symbol () -> Either Text a) -> [Term Symbol ()] -> Either Text a
+singleArgTerm :: (Term Symbol () -> Either ExpansionError a) -> [Term Symbol ()] -> Either ExpansionError a
 singleArgTerm f args = do
   payloadTm <- arg1 "single-arg constructor" args
   f payloadTm
 
-decodeProtoLitFromTerm :: Term Symbol () -> Either Text ProtoLit
+decodeProtoLitFromTerm :: Term Symbol () -> Either ExpansionError ProtoLit
 decodeProtoLitFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.literalRef
-    then Left "expected meta.Literal value"
+    then Left $ plainErr $ "expected meta.Literal value"
     else case () of
       _
         | cid == fromIntegral MetaSource.litNatId -> PNat <$> singleArgTerm asNatTerm args
@@ -881,18 +881,18 @@ decodeProtoLitFromTerm tm = do
         | cid == fromIntegral MetaSource.litTextId -> PText <$> singleArgTerm asTextTerm args
         | cid == fromIntegral MetaSource.litCharId -> PChar <$> singleArgTerm asCharTerm args
         | cid == fromIntegral MetaSource.litBytesId -> PBytes <$> singleArgTerm asBytesTerm args
-        | otherwise -> Left "unknown meta.Literal constructor"
+        | otherwise -> Left $ plainErr $ "unknown meta.Literal constructor"
   where
     asIntTerm (Term.Int' n) = Right n
-    asIntTerm _ = Left "expected Int term"
+    asIntTerm _ = Left $ plainErr $ "expected Int term"
     asFloatTerm (Term.Float' f) = Right f
-    asFloatTerm _ = Left "expected Float term"
+    asFloatTerm _ = Left $ plainErr $ "expected Float term"
     asBoolTerm (Term.Boolean' b) = Right b
-    asBoolTerm _ = Left "expected Boolean term"
+    asBoolTerm _ = Left $ plainErr $ "expected Boolean term"
     asCharTerm (Term.Char' c) = Right c
-    asCharTerm _ = Left "expected Char term"
+    asCharTerm _ = Left $ plainErr $ "expected Char term"
 
-decodeSegmentFromTerm :: Term Symbol () -> Either Text (Int, Int)
+decodeSegmentFromTerm :: Term Symbol () -> Either ExpansionError (Int, Int)
 decodeSegmentFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.segmentRef && cid == fromIntegral MetaSource.segmentCtorId
@@ -901,9 +901,9 @@ decodeSegmentFromTerm tm = do
       start <- asNatTerm startTm
       end <- asNatTerm endTm
       pure (fromIntegral start, fromIntegral end)
-    else Left "expected literal.Segment value"
+    else Left $ plainErr $ "expected literal.Segment value"
 
-decodeOptionalFromTerm :: (Term Symbol () -> Either Text a) -> Term Symbol () -> Either Text (Maybe a)
+decodeOptionalFromTerm :: (Term Symbol () -> Either ExpansionError a) -> Term Symbol () -> Either ExpansionError (Maybe a)
 decodeOptionalFromTerm f tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == DD.optionalRef && cid == fromIntegral DD.noneId
@@ -912,9 +912,9 @@ decodeOptionalFromTerm f tm = do
       then do
         xTm <- arg1 "Optional.Some" args
         Just <$> f xTm
-      else Left "expected Optional value"
+      else Left $ plainErr $ "expected Optional value"
 
-decodeProtoMatchCaseFromTerm :: Term Symbol () -> Either Text (ProtoMatchCase Symbol ())
+decodeProtoMatchCaseFromTerm :: Term Symbol () -> Either ExpansionError (ProtoMatchCase Symbol ())
 decodeProtoMatchCaseFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.matchCaseRef && cid == fromIntegral MetaSource.matchCaseCtorId
@@ -924,13 +924,13 @@ decodeProtoMatchCaseFromTerm tm = do
         <$> decodePatternFromTerm patTm
         <*> decodeOptionalFromTerm decodeProtoFromTerm guardTm
         <*> decodeProtoFromTerm bodyTm
-    else Left "expected meta.MatchCase value"
+    else Left $ plainErr $ "expected meta.MatchCase value"
 
-decodePatternFromTerm :: Term Symbol () -> Either Text (ProtoPat Symbol ())
+decodePatternFromTerm :: Term Symbol () -> Either ExpansionError (ProtoPat Symbol ())
 decodePatternFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.patternRef
-    then Left "expected meta.Pattern value"
+    then Left $ plainErr $ "expected meta.Pattern value"
     else case () of
       _
         | cid == fromIntegral MetaSource.patternPUnboundId -> pure PPUnbound
@@ -973,57 +973,57 @@ decodePatternFromTerm tm = do
         | cid == fromIntegral MetaSource.patternPSplicedId -> do
             (segTm, tyTm) <- arg2 "meta.Pattern.PSpliced" args
             PPSpliced <$> decodeSegmentFromTerm segTm <*> decodeMetaTypeFromTerm tyTm
-        | otherwise -> Left "unknown meta.Pattern constructor"
+        | otherwise -> Left $ plainErr $ "unknown meta.Pattern constructor"
   where
     decodeField tm = do
       let (_pairId, pairArgs) = ctorSpine tm
       (nameTm, patTm) <- arg2 "meta.Pattern.PRecord field" pairArgs
       (,) <$> asTextTerm nameTm <*> decodePatternFromTerm patTm
     asBool (Term.Boolean' b) = Right b
-    asBool _ = Left "expected Boolean term"
+    asBool _ = Left $ plainErr $ "expected Boolean term"
     asInt (Term.Int' n) = Right n
-    asInt _ = Left "expected Int term"
+    asInt _ = Left $ plainErr $ "expected Int term"
     asFloat (Term.Float' f) = Right f
-    asFloat _ = Left "expected Float term"
+    asFloat _ = Left $ plainErr $ "expected Float term"
     asChar (Term.Char' c) = Right c
-    asChar _ = Left "expected Char term"
+    asChar _ = Left $ plainErr $ "expected Char term"
 
-decodeSeqOpFromTerm :: Term Symbol () -> Either Text Pat.SeqOp
+decodeSeqOpFromTerm :: Term Symbol () -> Either ExpansionError Pat.SeqOp
 decodeSeqOpFromTerm tm = do
   (r, cid, _args) <- ctorIdOf tm
   if r /= MetaSource.seqOpRef
-    then Left "expected meta.SeqOp value"
+    then Left $ plainErr $ "expected meta.SeqOp value"
     else if cid == fromIntegral MetaSource.seqOpPConsId then Right Pat.Cons
     else if cid == fromIntegral MetaSource.seqOpPSnocId then Right Pat.Snoc
     else if cid == fromIntegral MetaSource.seqOpPConcatId then Right Pat.Concat
-    else Left "unknown meta.SeqOp constructor"
+    else Left $ plainErr $ "unknown meta.SeqOp constructor"
 
-decodeKindFromTerm :: Term Symbol () -> Either Text Kind.Kind
+decodeKindFromTerm :: Term Symbol () -> Either ExpansionError Kind.Kind
 decodeKindFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.kindRef
-    then Left "expected meta.Kind value"
+    then Left $ plainErr $ "expected meta.Kind value"
     else if cid == fromIntegral MetaSource.kindKStarId then Right Kind.Star
     else if cid == fromIntegral MetaSource.kindKArrowId
       then do
         (aTm, bTm) <- arg2 "meta.Kind.KArrow" args
         Kind.Arrow <$> decodeKindFromTerm aTm <*> decodeKindFromTerm bTm
-      else Left "unknown meta.Kind constructor"
+      else Left $ plainErr $ "unknown meta.Kind constructor"
 
-decodeMetaTypeFromTerm :: Term Symbol () -> Either Text (Type Symbol ())
+decodeMetaTypeFromTerm :: Term Symbol () -> Either ExpansionError (Type Symbol ())
 decodeMetaTypeFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r == MetaSource.termRef && cid == fromIntegral MetaSource.termTermId
     then do
       (_frees, abt) <- arg2 "meta.Term (TypeF)" args
       decodeTypeAbtFromTerm abt
-    else Left "expected meta.Term TypeF value"
+    else Left $ plainErr $ "expected meta.Term TypeF value"
 
-decodeTypeAbtFromTerm :: Term Symbol () -> Either Text (Type Symbol ())
+decodeTypeAbtFromTerm :: Term Symbol () -> Either ExpansionError (Type Symbol ())
 decodeTypeAbtFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.abtRef
-    then Left "expected meta.ABT (TypeF) value"
+    then Left $ plainErr $ "expected meta.ABT (TypeF) value"
     else if cid == fromIntegral MetaSource.abtVarId
       then do
         nameTm <- arg1 "meta.ABT.Var (TypeF)" args
@@ -1040,13 +1040,13 @@ decodeTypeAbtFromTerm tm = do
             then do
               fTm <- arg1 "meta.ABT.Tm (TypeF)" args
               decodeTypeFFromTerm fTm
-            else Left "unknown meta.ABT (TypeF) constructor"
+            else Left $ plainErr $ "unknown meta.ABT (TypeF) constructor"
 
-decodeTypeFFromTerm :: Term Symbol () -> Either Text (Type Symbol ())
+decodeTypeFFromTerm :: Term Symbol () -> Either ExpansionError (Type Symbol ())
 decodeTypeFFromTerm tm = do
   (r, cid, args) <- ctorIdOf tm
   if r /= MetaSource.typeFRef
-    then Left "expected meta.TypeF value"
+    then Left $ plainErr $ "expected meta.TypeF value"
     else case () of
       _
         | cid == fromIntegral MetaSource.typeFRefId -> do
@@ -1085,4 +1085,4 @@ decodeTypeFFromTerm tm = do
               a <- decodeMetaTypeFromTerm aTm
               k <- decodeKindFromTerm kTm
               pure (ABT.tm' () (Type.Ann a k))
-        | otherwise -> Left "unknown meta.TypeF constructor"
+        | otherwise -> Left $ plainErr $ "unknown meta.TypeF constructor"

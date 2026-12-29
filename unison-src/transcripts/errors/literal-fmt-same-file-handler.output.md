@@ -29,5 +29,6 @@ The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
 Literal expansion failed: $mini{{...}}: $mini{{...}}: same-file
-notation handlers are not yet supported
+notation handlers are not yet supported (at line 16, columns
+3-20)
 ```

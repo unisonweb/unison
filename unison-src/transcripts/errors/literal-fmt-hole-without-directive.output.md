@@ -409,5 +409,5 @@ with an unhandled exception: [0m[95m#r29dja8j9d#0[0m
 ([0m[95mtypeLink #k90nc4iaot[0m) "printf: hole without a
 preceding %i or %s directive" ([0m[95m##Any.Any[0m
 ([0m[95m#k90nc4iaot#0[0m 6 8)) Stack trace:
-[0m[95m##raise[0m
+[0m[95m##raise[0m (at line 1, columns 3-25)
 ```
