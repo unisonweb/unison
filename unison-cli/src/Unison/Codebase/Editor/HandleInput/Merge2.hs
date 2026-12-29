@@ -58,6 +58,7 @@ import Unison.Codebase.Branch qualified as Branch
 import Unison.Codebase.Branch.Names qualified as Branch
 import Unison.Codebase.BranchUtil qualified as BranchUtil
 import Unison.Codebase.Editor.HandleInput.Branch qualified as HandleInput.Branch
+import Unison.Codebase.Editor.NamespaceMarks qualified as NamespaceMarks
 import Unison.Codebase.Editor.Output (Output)
 import Unison.Codebase.Editor.Output qualified as Output
 import Unison.Codebase.Editor.RemoteRepo (ReadShareLooseCode (..))
@@ -347,6 +348,9 @@ doMerge info = do
               let unconflictedBranch =
                     Branch.fromUnconflictedDefns mergeblob.unconflictedDefns
                       & Branch.setLibdeps libdepsBranches.new
+                      & NamespaceMarks.restore
+                        (Merge.ThreeWay (maybe Branch.empty0 Branch.head branches.lca) (Branch.head branches.alice) (Branch.head branches.bob))
+                        mergeblob.unconflictedDefns
                in \f ->
                     Branch.mergeNode
                       (f unconflictedBranch)

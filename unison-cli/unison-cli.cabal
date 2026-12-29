@@ -112,6 +112,7 @@ library
       Unison.Codebase.Editor.HandleInput.Update2
       Unison.Codebase.Editor.HandleInput.Upgrade
       Unison.Codebase.Editor.Input
+      Unison.Codebase.Editor.NamespaceMarks
       Unison.Codebase.Editor.Output
       Unison.Codebase.Editor.Output.BranchDiff
       Unison.Codebase.Editor.Output.DumpNamespace
