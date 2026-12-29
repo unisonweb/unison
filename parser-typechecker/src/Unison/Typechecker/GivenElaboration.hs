@@ -1,5 +1,5 @@
 -- | The provisional checker and resolver have one verified exit point.
-module Unison.Typechecker.GivenElaboration (ElaborationError (..), synthesize, errorNotes) where
+module Unison.Typechecker.GivenElaboration (ElaborationError (..), synthesize, synthesizeWith, errorNotes) where
 
 import Control.Monad.State (runStateT)
 import Data.Map.Strict qualified as Map
@@ -58,12 +58,24 @@ synthesize ::
   [Given.Given v Ann] ->
   Term v Ann ->
   Either (ElaborationError v) (Finish.VerifiedBindings v, TC.Notes v Ann)
-synthesize ppe env ambient source =
+synthesize = synthesizeWith Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled
+
+-- | Generated record getters can be reconstructed without loading declarations
+-- for their opaque field types. Ordinary source always uses full checking above.
+synthesizeWith ::
+  (Var v, BuiltinAnnotation Ann) =>
+  Context.PatternMatchCoverageCheckAndKindInferenceSwitch ->
+  PrettyPrintEnv ->
+  TC.Env v Ann ->
+  [Given.Given v Ann] ->
+  Term v Ann ->
+  Either (ElaborationError v) (Finish.VerifiedBindings v, TC.Notes v Ann)
+synthesizeWith coverage ppe env ambient source =
   let prepared = Sites.prepare (Term.prepareTDNR source)
       marked = Sites.markedBinders prepared
       config = Context.ParameterConfig (Sites.expressionDepths prepared) (Set.fromList (Map.elems (Sites.binderRenamings prepared))) (Sites.explicitSites prepared)
       check current term =
-        case Context.synthesizeClosedWithParameters siteId marked config ppe Context.PatternMatchCoverageCheckAndKindInferenceSwitch'Enabled (TC.variances current) (TV.liftType <$> TC.ambientAbilities current) (TC.typeLookup current) (TV.liftTerm term) of
+        case Context.synthesizeClosedWithParameters siteId marked config ppe coverage (TC.variances current) (TV.liftType <$> TC.ambientAbilities current) (TC.typeLookup current) (TV.liftTerm term) of
           Context.Success notes typ -> Result (TC.Notes mempty mempty notes) (Just (TV.lowerType typ))
           Context.TypeError errors notes -> Result (TC.Notes mempty (Seq.fromList (toList errors)) notes) Nothing
           Context.CompilerBug bug errors notes -> Result (TC.Notes (Seq.singleton bug) errors notes) Nothing
@@ -78,7 +90,7 @@ synthesize ppe env ambient source =
         Result notes Nothing -> Left (CheckingFailed notes)
         Result notes (Just (_, resolved)) -> do
           resolved <- maybe (Left ResolutionChangedSource) Right (Sites.acceptResolvedTerm prepared resolved)
-          verified <- first VerificationFailed (Finish.finish ppe (TC.ambientAbilities env) (TC.typeLookup env) resolved (Map.keysSet marked) ambient (toList (TC.infos notes)))
+          verified <- first VerificationFailed (Finish.finishWith coverage ppe (TC.ambientAbilities env) (TC.typeLookup env) resolved (Map.keysSet marked) ambient (toList (TC.infos notes)))
           let components = [Context.TopLevelComponent [(v, typ, False) | (v, _, typ) <- group] | group <- Finish.components verified]
               keep = \case
                 Context.TopLevelComponent {} -> False
