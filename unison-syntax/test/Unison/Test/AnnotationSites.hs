@@ -2,7 +2,7 @@ module Unison.Test.AnnotationSites (test) where
 
 import EasyTest
 import Unison.Lexer.Pos (Pos (..))
-import Unison.Parser.Ann (Ann (..), SiteId (..), atSite, contains, encompasses, isFileAnn, siteId, startingLine)
+import Unison.Parser.Ann (Ann (..), SiteId (..), SourceRole (..), atSite, contains, encompasses, isFileAnn, siteId, sourceRole, startingLine, withSourceRole)
 
 test :: Test ()
 test =
@@ -44,6 +44,20 @@ test =
                     expectEqual ((x' <> y') <> z') (x' <> (y' <> z'))
                 )
                 [(x, y, z) | x <- locations, y <- locations, z <- locations],
+            scope "source-role-survives-numbering-only-on-its-node" $ do
+              let marked = withSourceRole GivenBinder a
+              expectEqual (sourceRole (atSite (SiteId 7) marked)) (Just GivenBinder)
+              expectEqual (siteId (withSourceRole ExplicitDictionaries tagged)) (Just (SiteId 7))
+              expectEqual (show marked) (show a)
+              expectEqual marked a
+              expectEqual (sourceRole (GeneratedFrom marked)) Nothing,
+            scope "source-role-never-propagates-through-composition" $
+              mapM_
+                ( \(role, x, y) -> do
+                    expectEqual (sourceRole (withSourceRole role x <> y)) Nothing
+                    expectEqual (sourceRole (y <> withSourceRole role x)) Nothing
+                )
+                [(role, x, y) | role <- [GivenBinder, ExplicitDictionaries], x <- locations, y <- locations],
             scope "generated-source-is-still-visible" $ do
               let g = atSite (SiteId 9) (GeneratedFrom tagged)
               expectEqual (startingLine g) (startingLine a)
