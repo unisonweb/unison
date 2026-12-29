@@ -9,6 +9,7 @@ module Unison.Syntax.TermPrinter
     prettyBindingForDiff,
     prettyBindingWithoutTypeSignature,
     prettyBindingExplicit,
+    prettyBindingExplicitWithoutTypeSignature,
     prettyGivenBindingExplicit,
     prettyDoc2,
     pretty0,
@@ -1077,17 +1078,23 @@ prettyBinding =
 -- Use this when a binding or one of its dependencies has implicit arrows.
 prettyBindingExplicit ::
   (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
-prettyBindingExplicit = prettyBindingExplicitWith False
+prettyBindingExplicit = prettyBindingExplicitWith False renderPrettyBinding
 
 -- | Canonical source for a marked given, preserving both its public type and
 -- its already chosen dictionaries. The given marker is namespace provenance.
 prettyGivenBindingExplicit ::
   (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
-prettyGivenBindingExplicit = prettyBindingExplicitWith True
+prettyGivenBindingExplicit = prettyBindingExplicitWith True renderPrettyBinding
+
+-- | Test watches acquire their fixed type annotation when parsed. Omitting the
+-- printed signature avoids adding a second annotation and changing their hash.
+prettyBindingExplicitWithoutTypeSignature ::
+  (Var v) => PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
+prettyBindingExplicitWithoutTypeSignature = prettyBindingExplicitWith False renderPrettyBindingWithoutTypeSignature
 
 prettyBindingExplicitWith ::
-  (Var v) => Bool -> PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
-prettyBindingExplicitWith isGiven ppe name body typ =
+  (Var v) => Bool -> (PrettyBinding -> Pretty SyntaxText) -> PrettyPrintEnv -> HQ.HashQualified Name -> Term v a -> Type v a -> Pretty SyntaxText
+prettyBindingExplicitWith isGiven render ppe name body typ =
   runPretty (avoidShadowing body ppe) $ do
     let core = printableLocals . typeMap Type.toExplicitArrows $ case body of
           Ann' inner _ -> inner
@@ -1101,7 +1108,7 @@ prettyBindingExplicitWith isGiven ppe name body typ =
         expression <- pretty0 (ac Basement Block Map.empty MaybeDoc) explicit
         let binder = parenIfInfix name NonInfix (styleHashQualified'' (fmt (S.HashQualifier name)) name)
         pure $ PP.group (fmt S.ControlKeyword "given " <> binder <> fmt S.TypeAscriptionColon " :" `PP.hang` signature <> fmt S.BindingEquals " =") `PP.hang` expression
-      else renderPrettyBinding <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
+      else render <$> prettyBinding0' (ac Basement Block Map.empty MaybeDoc) name annotated
   where
     mark term = case term of
       Var' _ -> tagged
