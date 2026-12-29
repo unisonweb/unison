@@ -136,6 +136,26 @@ test =
                         body <- bodyOf "result" checked
                         expect (Set.member dictionary (Term.termDependencies body))
                       Result.Result notes Nothing -> crash (show notes),
+            scope "namespace-checking-loads-and-verifies-in-both-modes" $
+              prepare "result : Nat\nresult = test.summon" \file _ ->
+                for_ [Files.ShouldUseTndr'No, Files.ShouldUseTndr'Yes parsingEnv] \mode ->
+                  case runIdentity (Files.synthesizeFileInNamespace mode [] (const (pure lookup)) (Map.singleton dictionary (Set.singleton (Name.unsafeParseText "dictionary"))) file) of
+                    Result.Result _ (Just checked) -> do
+                      body <- bodyOf "result" checked
+                      expect (Set.member dictionary (Term.termDependencies body))
+                    Result.Result notes Nothing -> crash (show notes),
+            scope "namespace-checking-rejects-missing-types" $
+              prepare "" \file _ ->
+                case runIdentity (Files.synthesizeFileInNamespace Files.ShouldUseTndr'No [] (const (pure mempty)) (Map.singleton dictionary (Set.singleton (Name.unsafeParseText "dictionary"))) file) of
+                  Result.Result notes Nothing ->
+                    expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ (Goal.MissingGivenTypes refs)) _) <- toList notes, refs == Set.singleton dictionary]))
+                  Result.Result _ (Just _) -> crash "a partial dictionary pool was accepted",
+            scope "namespace-checking-never-infers-goal-from-pool" $
+              prepare "result = test.summon" \file _ ->
+                case runIdentity (Files.synthesizeFileInNamespace (Files.ShouldUseTndr'Yes parsingEnv) [] (const (pure lookup)) (Map.singleton dictionary (Set.singleton (Name.unsafeParseText "dictionary"))) file) of
+                  Result.Result notes Nothing ->
+                    expect (not (null [() | Result.TypeError (Context.ErrorNote (Context.ImplicitGoalFailure _ Goal.AnnotationRequired {}) _) <- toList notes]))
+                  Result.Result _ (Just _) -> crash "dictionary pool inferred an unresolved goal",
             scope "file-given-shadows-only-matching-aliases" $
               prepare "given dictionary : Nat = 42" \file _ -> do
                 expectPool [] (ambientEnv Files.ShouldUseTndr'No ["dictionary"] file)

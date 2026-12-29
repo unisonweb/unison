@@ -2,6 +2,7 @@ module Unison.Cli.TypeCheck
   ( computeTypecheckingEnvironment,
     computeTypecheckingEnvironmentWithGivens,
     typecheckTerm,
+    typecheckFileWithGivens,
   )
 where
 
@@ -55,6 +56,17 @@ computeTypecheckingEnvironmentWithGivens tdnr codebase abilities branch =
     abilities
     (Codebase.typeLookupForDependencies codebase)
     (Givens.givenTermNames branch)
+
+-- | Check a source file against the visible namespace's exact dictionary set.
+typecheckFileWithGivens ::
+  FileParsers.ShouldUseTndr Sqlite.Transaction ->
+  Codebase IO Symbol Ann ->
+  [Type Symbol Ann] ->
+  Branch0 m ->
+  UnisonFile Symbol Ann ->
+  Sqlite.Transaction (Result.Result (Seq (Result.Note Symbol Ann)) (UF.TypecheckedUnisonFile Symbol Ann))
+typecheckFileWithGivens tdnr codebase abilities branch =
+  FileParsers.synthesizeFileInNamespace tdnr abilities (Codebase.typeLookupForDependencies codebase) (Givens.givenTermNames branch)
 
 typecheckTerm ::
   Codebase IO Symbol Ann ->
