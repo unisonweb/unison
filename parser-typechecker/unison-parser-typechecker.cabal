@@ -140,6 +140,7 @@ library
       Unison.Typechecker.Extractor
       Unison.Typechecker.GivenApply
       Unison.Typechecker.GivenCore
+      Unison.Typechecker.GivenElaboration
       Unison.Typechecker.GivenFinish
       Unison.Typechecker.GivenGoal
       Unison.Typechecker.GivenPlan
@@ -284,6 +285,7 @@ test-suite parser-typechecker-tests
       Unison.Test.Typechecker.GivenApply
       Unison.Test.Typechecker.GivenBindings
       Unison.Test.Typechecker.GivenCore
+      Unison.Test.Typechecker.GivenElaboration
       Unison.Test.Typechecker.GivenFinish
       Unison.Test.Typechecker.GivenGoal
       Unison.Test.Typechecker.GivenGoals

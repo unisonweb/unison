@@ -51,7 +51,7 @@ test =
               }
           )
         pure typ
-      run e term = runStateT (TC.synthesizeAndResolveWith check PPE.empty e) term
+      run e term = runStateT (TC.synthesizeAndResolveWith Just (const id) check PPE.empty e) term
       inspect term action = case run env term of
         Result notes (Just (_, resolved)) -> action (toList (TC.infos notes)) resolved
         Result notes Nothing -> crash (show notes)
