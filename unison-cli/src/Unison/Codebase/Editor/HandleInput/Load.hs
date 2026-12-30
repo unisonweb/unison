@@ -30,6 +30,7 @@ import U.Codebase.Sqlite.ProjectBranch qualified as Sqlite
 import U.Codebase.Sqlite.Queries qualified as Queries
 import Unison.ABT qualified as ABT
 import Unison.Builtin qualified as Builtin
+import Unison.Cli.Dialect (getActiveDialect)
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
@@ -61,7 +62,6 @@ import Unison.Names qualified as Names
 import Unison.OrBuiltin (OrBuiltin (..))
 import Unison.Parser.Ann (Ann)
 import Unison.Parser.Ann qualified as Ann
-import Unison.Parsers qualified as Parsers
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
 import Unison.PrettyPrintEnv.Names qualified as PPE
@@ -74,6 +74,7 @@ import Unison.Result qualified as Result
 import Unison.Runtime (Error)
 import Unison.Sqlite qualified as Sqlite
 import Unison.Symbol (Symbol)
+import Unison.Syntax.Dialect qualified as Dialect
 import Unison.Syntax.Name qualified as Name
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Term (Term)
@@ -380,6 +381,7 @@ getTermAliases existingTerms slurpTerms =
 -- and the codebase's through that definition. The same goes for what those definitions use, transitively, as long as
 -- it depends on the redefinition.
 pullInDependentsOfRedefinitions ::
+  Dialect.Dialect ->
   Codebase IO Symbol Ann ->
   Names ->
   Parser.ParsingEnv Sqlite.Transaction ->
@@ -388,13 +390,14 @@ pullInDependentsOfRedefinitions ::
   UF.UnisonFile Symbol Ann ->
   -- | The text and the file as typechecked, and what was pulled in
   Cli (Text, UF.UnisonFile Symbol Ann, Maybe PulledIn)
-pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text uf =
-  liftIO (pulledInDefinitions codebase names uf) >>= \case
+pullInDependentsOfRedefinitions dialect codebase names parsingEnv sourceName text uf = do
+  let pd = Dialect.printDialect dialect
+  liftIO (pulledInDefinitions pd codebase names uf) >>= \case
     Nothing -> pure (text, uf, Nothing)
     Just (pulledNames, redefinedNames, source) -> do
-      let (text', firstLine, lastLine) = insertAboveFold text (pulledInHeader redefinedNames <> source)
+      let (text', firstLine, lastLine) = insertAboveFold text (pulledInHeader pd redefinedNames <> source)
       uf' <-
-        Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text') parsingEnv)
+        Cli.runTransaction (Dialect.parseFile dialect (Text.unpack sourceName) (Text.unpack text') parsingEnv)
           & onLeftM \err -> Cli.returnEarly (Output.ParseErrors sourceName text' [err])
       -- When the source is a real file, the definitions go into it, so that errors point at lines the user can see and
       -- the user edits them like the rest. A `unison` block of a transcript has no file to write.
@@ -412,25 +415,25 @@ pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text uf =
 
 -- | The comment that goes above pulled-in definitions in a file, naming what the file changes. Lines of at most 70
 -- characters.
-pulledInHeader :: [Name] -> Text
-pulledInHeader changed =
-  Text.unlines (wrapComment 70 sentence) <> "\n"
+pulledInHeader :: Dialect.PrintDialect -> [Name] -> Text
+pulledInHeader pd changed =
+  Text.unlines (wrapComment (Dialect.pdLineComment pd) 70 sentence) <> "\n"
   where
     sentence =
       "Added these definitions from the branch, since they depend on "
         <> Text.intercalate ", " (map (\n -> "`" <> Name.toText n <> "`") changed)
         <> ", which this file changes. Edit them here if they no longer typecheck, and `update` will save them with the rest."
 
--- | A sentence as comment lines (`-- ` and the words), none longer than the width unless a word is.
-wrapComment :: Int -> Text -> [Text]
-wrapComment width = go [] . Text.words
+-- | A sentence as comment lines (prefix and words), none longer than the width unless a word is.
+wrapComment :: Text -> Int -> Text -> [Text]
+wrapComment prefix width = go [] . Text.words
   where
     go line [] = [render line | not (null line)]
     go line (w : ws)
       | null line = go [w] ws
       | Text.length (render (line ++ [w])) <= width = go (line ++ [w]) ws
       | otherwise = render line : go [w] ws
-    render ws = "-- " <> Text.unwords ws
+    render ws = prefix <> " " <> Text.unwords ws
 
 -- | What 'pullInDependentsOfRedefinitions' added to a file: the names, where each starts in the text as typechecked
 -- (1-based lines), and the first and last line of the added region.
@@ -497,8 +500,8 @@ typeErrorLine note =
 
 -- | The definitions of the codebase to make part of a parsed file (see 'pullInDependentsOfRedefinitions'): their names,
 -- and their source, rendered with the given names. The LSP uses this too, on the file as it is being edited.
-pulledInDefinitions :: Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
-pulledInDefinitions codebase names uf = do
+pulledInDefinitions :: Dialect.PrintDialect -> Codebase IO Symbol Ann -> Names -> UF.UnisonFile Symbol Ann -> IO (Maybe ([Name], [Name], Text))
+pulledInDefinitions pd codebase names uf = do
   let fileTermNames = Set.map Name.unsafeParseVar (UFN.toTermAndWatchNames uf)
       fileTypeNames = Set.map Name.unsafeParseVar (Map.keysSet (UF.dataDeclarationsId uf) <> Map.keysSet (UF.effectDeclarationsId uf))
       redefined =
@@ -549,7 +552,7 @@ pulledInDefinitions codebase names uf = do
         then pure Nothing
         else do
           rendered <- newIORef Nothing
-          _ <- renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
+          _ <- renderToFile pd codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "pulled" AboveFold ppe terms types
           let redefinedNames =
                 Set.toList (Set.filter (not . Set.null . Names.refTermsNamed names) fileTermNames)
                   <> Set.toList (Set.filter (not . Set.null . Names.typesNamed names) fileTypeNames)
@@ -571,6 +574,7 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
       & (#latestTypecheckedFile .~ Nothing)
   Cli.Env {codebase} <- ask
   uniqueName <- Cli.generateUniqueName
+  dialect <- getActiveDialect
   let parsingEnv =
         Parser.ParsingEnv
           { uniqueNames = uniqueName,
@@ -580,9 +584,9 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
             localNamespacePrefixedTypesAndConstructors = mempty
           }
   unisonFile0 <-
-    Cli.runTransaction (Parsers.parseFile (Text.unpack sourceName) (Text.unpack text) parsingEnv)
+    Cli.runTransaction (Dialect.parseFile dialect (Text.unpack sourceName) (Text.unpack text) parsingEnv)
       & onLeftM \err -> Cli.returnEarly (Output.ParseErrors sourceName text [err])
-  (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions codebase names parsingEnv sourceName text unisonFile0
+  (text, unisonFile, pulledIn) <- pullInDependentsOfRedefinitions dialect codebase names parsingEnv sourceName text unisonFile0
   -- set that the file at least parsed (but didn't typecheck)
   State.modify' (& #latestTypecheckedFile .~ Just (Left unisonFile))
   typecheckingEnv <-

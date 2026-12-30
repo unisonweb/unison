@@ -71,6 +71,7 @@ import Unison.Referent qualified as Referent
 import Unison.Result (Note)
 import Unison.Result qualified as Result
 import Unison.Symbol (Symbol)
+import Unison.Syntax.Dialect qualified as Dialect
 import Unison.Syntax.HashQualifiedPrime qualified as HQ' (toText)
 import Unison.Syntax.Lexer.Unison qualified as L
 import Unison.Syntax.Name qualified as Name
@@ -126,10 +127,10 @@ checkFileContents fileUri sourceName fileVersion contents = do
       -- typechecked as part of the file, so that the editor reports what UCM would.
       (parseResult, pulledIn) <- case Result.fromParsing parseResult of
         Result.Result _ (Just parsedFile0) ->
-          pulledInDefinitions cb parseNames parsedFile0 >>= \case
+          pulledInDefinitions Dialect.defaultPrintDialect cb parseNames parsedFile0 >>= \case
             Nothing -> pure (parseResult, Nothing)
             Just (names, redefined, source) -> do
-              let (srcText', firstLine, lastLine) = insertAboveFold srcText (pulledInHeader redefined <> source)
+              let (srcText', firstLine, lastLine) = insertAboveFold srcText (pulledInHeader Dialect.defaultPrintDialect redefined <> source)
               Codebase.runTransaction cb (Parsers.parseFile (Text.unpack sourceName) (Text.unpack srcText') parsingEnv) <&> \case
                 Left _ -> (parseResult, Nothing)
                 withPulled -> (withPulled, Just (names, firstLine, lastLine))

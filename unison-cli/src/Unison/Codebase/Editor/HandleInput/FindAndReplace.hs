@@ -19,6 +19,7 @@ import System.Directory qualified as Directory
 import System.FilePath (normalise, takeBaseName, takeDirectory, takeFileName, (</>))
 import Unison.ABT qualified as ABT
 import Unison.Builtin.Decls qualified as DD
+import Unison.Cli.Dialect (getActiveDialect, getActivePrintDialect)
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
 import Unison.Cli.MonadUtils qualified as Cli
@@ -42,7 +43,6 @@ import Unison.Names (Names (..))
 import Unison.Names qualified as Names
 import Unison.NamesWithHistory qualified as Names
 import Unison.Parser.Ann (Ann (..))
-import Unison.Parsers qualified as Parsers
 import Unison.Pattern qualified as Pattern
 import Unison.Prelude
 import Unison.PrettyPrintEnv qualified as PPE
@@ -53,6 +53,7 @@ import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Symbol (Symbol)
+import Unison.Syntax.Dialect qualified as Dialect
 import Unison.Syntax.HashQualified qualified as HQ (toText, toVar)
 import Unison.Syntax.Name qualified as Name (toVar, unsafeParseText, unsafeParseVar)
 import Unison.Term (Term)
@@ -103,9 +104,10 @@ handleStructuredFindReplaceI spec target = do
                 types = mempty
               }
       (types, terms) <- Cli.runTransaction (getNamesForEdit codebase ppe matchingNames)
+      dialect <- getActiveDialect
       rendered <- liftIO (newIORef Nothing)
       _ <-
-        renderToFile codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
+        renderToFile (Dialect.printDialect dialect) codebase (const True) (\_ txt _ -> writeIORef rendered (Just txt)) Nothing "rewrites" AboveFold ppe terms types
       branchNames <- Branch.toNames <$> Cli.getCurrentBranch0
       pp <- Cli.getCurrentProjectPath
       liftIO (readIORef rendered) >>= \case
@@ -113,7 +115,7 @@ handleStructuredFindReplaceI spec target = do
         Just text -> do
           parsingEnv <- Cli.makeParsingEnv pp branchNames
           uf0 <-
-            Cli.runTransaction (Parsers.parseFile "rewrites" (Text.unpack text) parsingEnv)
+            Cli.runTransaction (Dialect.parseFile dialect "rewrites" (Text.unpack text) parsingEnv)
               & onLeftM \err -> Cli.returnEarly (ParseErrors "rewrites" text [err])
           dest <- newRewritesPath "rewrites" Nothing
           applyRewrites True ruleTerms ruleNames branchNames (NewFile dest) uf0
@@ -194,9 +196,10 @@ applyRewrites onlyChanged ruleTerms0 ruleNames branchNames destination uf0 = do
       #latestFile ?= (dest, True)
       -- A file rewritten in place gets no header: it is the user's own file, and a comment naming the rules would be
       -- one more thing to strip out (and a trap for a script that looks for the rules by name).
+      pd <- getActivePrintDialect
       let rendered = P.toPlain 80 case destination of
-            NewFile _ -> renderRewrittenFile ppe header uf'
-            InPlace {} -> P.prettyUnisonFile ppe (snd uf')
+            NewFile _ -> renderRewrittenFile pd ppe header uf'
+            InPlace {} -> P.prettyUnisonFile pd ppe (snd uf')
       liftIO do
         case destination of
           NewFile _ -> pure ()
@@ -239,6 +242,7 @@ newRewritesPath dir mfile = do
 -- | Parse a file, without typechecking it: its text, and the parse.
 loadAndParse :: FilePath -> Cli (Text, UF.UnisonFile Symbol Ann)
 loadAndParse path = do
+  dialect <- getActiveDialect
   env <- ask
   currentBranch <- Cli.getCurrentBranch0
   pp <- Cli.getCurrentProjectPath
@@ -249,7 +253,7 @@ loadAndParse path = do
       Cli.LoadSuccess text -> pure text
   parsingEnv <- Cli.makeParsingEnv pp (Branch.toNames currentBranch)
   uf <-
-    Cli.runTransaction (Parsers.parseFile path (Text.unpack text) parsingEnv)
+    Cli.runTransaction (Dialect.parseFile dialect path (Text.unpack text) parsingEnv)
       & onLeftM \err -> Cli.returnEarly (ParseErrors (Text.pack path) text [err])
   pure (text, uf)
 
@@ -429,9 +433,10 @@ extractRules onErr prepare ruleTerms =
             _ -> Cli.returnEarly (onErr rule)
     extractOuter [] tm
 
-renderRewrittenFile :: (Ord a, Var v) => PPED.PrettyPrintEnvDecl -> [Text] -> ([v], UF.UnisonFile v a) -> P.Pretty P.ColorText
-renderRewrittenFile ppe headerLines (vs, uf) = do
+renderRewrittenFile :: (Ord a, Var v) => Dialect.PrintDialect -> PPED.PrettyPrintEnvDecl -> [Text] -> ([v], UF.UnisonFile v a) -> P.Pretty P.ColorText
+renderRewrittenFile pd ppe headerLines (vs, uf) = do
   let prettyVar = P.text . Var.name
       modifiedDefs = P.sep " " (P.blue . prettyVar <$> vs)
-      header = P.lines (("-- " <>) . P.text <$> headerLines) <> "\n" <> "-- | Modified definition(s): " <> modifiedDefs
-   in (header <> "\n\n" <> P.prettyUnisonFile ppe uf)
+      prefix = P.text (Dialect.pdLineComment pd) <> " "
+      header = P.lines ((prefix <>) . P.text <$> headerLines) <> "\n" <> prefix <> "| Modified definition(s): " <> modifiedDefs
+   in (header <> "\n\n" <> P.prettyUnisonFile pd ppe uf)
