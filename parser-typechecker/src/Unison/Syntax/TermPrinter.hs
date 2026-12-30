@@ -273,9 +273,12 @@ pretty0
               fmt S.LinkKeyword "typeLink "
                 <> parenIfInfix name ic (styleHashQualified'' (fmt $ S.TypeReference (PrettyPrintEnv.typeFQN env.ppe r) r) name)
           Ann' tm t -> do
+            let marked = case tm of
+                  App' (App' (Ref' (Reference.Builtin "literal.mark")) _) _ -> True
+                  _ -> False
             tm' <- pretty0 (ac Application Normal im doc) tm
             tp' <- (if preserveAbilityAnnotations (annotation term) then TypePrinter.prettyRaw else TypePrinter.pretty0) im 0 t
-            pure . paren (p >= Annotation) $ tm' <> PP.hang (fmt S.TypeAscriptionColon " :") tp'
+            pure . paren (p >= Annotation || marked) $ tm' <> PP.hang (fmt S.TypeAscriptionColon " :") tp'
           Int' i -> pure . fmt S.NumericLiteral . l $ (if i >= 0 then ("+" ++ show i) else (show i))
           Nat' u -> pure . fmt S.NumericLiteral . l $ show u
           Float' f -> pure . fmt S.NumericLiteral . l $ show f
@@ -584,11 +587,8 @@ pretty0
                     pure (PP.group (fmt S.ControlKeyword "$unison{{" <> inner' <> fmt S.ControlKeyword "}}"))
                   Nothing -> fallback
                 else case Map.lookup (literalMarkerKey term) (PrettyPrintEnv.literalFormats env.ppe) of
-                  Just body -> do
-                    let headName = case HQ.toName (PrettyPrintEnv.termName env.ppe (Referent.Ref handlerRef)) of
-                          Just n -> Name.toText n
-                          Nothing -> ""
-                    pure (PP.string (Text.unpack (Text.pack "$" <> headName <> Text.pack "{{" <> body <> Text.pack "}}")))
+                  Just body ->
+                    pure (PP.string (Text.unpack (Text.pack "{{" <> body <> Text.pack "}}")))
                   Nothing -> fallback
             _ -> do
               env <- ask
@@ -1020,11 +1020,8 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
   Pattern.Marked loc r inner
     | r /= Reference.Builtin "unison",
       Just body <- Map.lookup (literalPatternKey (Pattern.Marked loc r inner)) (PrettyPrintEnv.literalFormats n) ->
-        let headName = case HQ.toName (PrettyPrintEnv.termName n (Referent.Ref r)) of
-              Just nm -> Name.toText nm
-              Nothing -> ""
-            binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
-         in (fmt S.ControlKeyword (l ("$" <> Text.unpack headName <> "{{" <> Text.unpack body <> "}}")), drop binderCount vs)
+        let binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
+         in (fmt S.ControlKeyword (l ("{{" <> Text.unpack body <> "}}")), drop binderCount vs)
   Pattern.Marked _ r inner
     | r == Reference.Builtin "unison" ->
         -- For @$unison@, render the expanded inner pattern back inside
@@ -1036,7 +1033,7 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
          in (PP.group (fmt S.ControlKeyword "$unison{{" <> printed <> fmt S.ControlKeyword "}}"), eventual_tail)
   Pattern.Marked _ _ inner -> prettyPattern n c p vs inner
   Pattern.LiteralForm _ h b ->
-    (fmt S.ControlKeyword (l ("$" <> Text.unpack h <> "{{" <> Text.unpack b <> "}}")), vs)
+    (fmt S.ControlKeyword (l ((if Text.null h then "" else "$" <> Text.unpack h) <> "{{" <> Text.unpack b <> "}}")), vs)
   where
     l :: (IsString s) => String -> s
     l = fromString

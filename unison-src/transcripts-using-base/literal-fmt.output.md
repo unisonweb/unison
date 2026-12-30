@@ -1,7 +1,7 @@
 # Typed literal notation: `fmt` acceptance test
 
 Stage 1 of the TLM prototype (`prototype/tlm`): generalized literal
-forms `$name{{...}}` with the `fmt` notation handler defined in
+forms `{{...}}`, selected by expected type, with the `fmt` notation handler defined in
 Unison against the pinned `abilities.Literal` / `literal.Segment`
 builtin surface and the `meta.Term meta.TermF` proto-expansion type.
 
@@ -288,7 +288,7 @@ fmtFormatNatHole term =
         Some (refTerm, hole) ->
           if fmtIsRefBuiltin "Nat.toText" refTerm then
             match fmtUnparseTerm hole with
-              Some src -> Some ("%i{{" ++ src ++ "}}")
+              Some src -> Some ("%i {{" ++ src ++ "}}")
               None -> None
           else None
         None -> None
@@ -314,7 +314,7 @@ fmtFormatTerm term =
             Some s -> Some s
             None ->
               match fmtUnparseTerm term with
-                Some src -> Some ("%s{{" ++ src ++ "}}")
+                Some src -> Some ("%s {{" ++ src ++ "}}")
                 None -> None
 
 fmtFormat : meta.Term meta.TermF -> Optional Text
@@ -512,12 +512,12 @@ scratch/main> view viewable viewable2
   viewable =
     use Text ++
     greeting = "hi"
-    ($fmt{{ %s{{greeting}} world%%!}} : Text)
+    ({{ %s {{greeting}} world%%!}} : Text)
 
   viewable2 : Text -> Text
   viewable2 greeting =
     use Text ++
-    $fmt{{ %s{{greeting}} world}} : Text
+    ({{ %s {{greeting}} world}} : Text)
 ```
 
 ``` unison
@@ -537,6 +537,30 @@ localTest =
   Run `update` to apply these changes to your codebase.
 
     6 | > localTest
+          ⧩
+          " hi world"
+```
+
+The printed form reloads as a bare form:
+
+``` unison
+viewable3 : Text -> Text
+viewable3 greeting =
+  use Text ++
+  ({{ %s {{greeting}} world}} : Text)
+
+> viewable3 "hi"
+```
+
+``` ucm :added-by-ucm
+  Loading changes detected in scratch.u.
+
+  + viewable3 : Text -> Text
+      (also named viewable2)
+
+  Run `update` to apply these changes to your codebase.
+
+    6 | > viewable3 "hi"
           ⧩
           " hi world"
 ```

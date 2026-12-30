@@ -1,7 +1,7 @@
 # Typed literal notation: `fmt` acceptance test
 
 Stage 1 of the TLM prototype (`prototype/tlm`): generalized literal
-forms `$name{{...}}` with the `fmt` notation handler defined in
+forms `{{...}}`, selected by expected type, with the `fmt` notation handler defined in
 Unison against the pinned `abilities.Literal` / `literal.Segment`
 builtin surface and the `meta.Term meta.TermF` proto-expansion type.
 
@@ -288,7 +288,7 @@ fmtFormatNatHole term =
         Some (refTerm, hole) ->
           if fmtIsRefBuiltin "Nat.toText" refTerm then
             match fmtUnparseTerm hole with
-              Some src -> Some ("%i{{" ++ src ++ "}}")
+              Some src -> Some ("%i {{" ++ src ++ "}}")
               None -> None
           else None
         None -> None
@@ -314,7 +314,7 @@ fmtFormatTerm term =
             Some s -> Some s
             None ->
               match fmtUnparseTerm term with
-                Some src -> Some ("%s{{" ++ src ++ "}}")
+                Some src -> Some ("%s {{" ++ src ++ "}}")
                 None -> None
 
 fmtFormat : meta.Term meta.TermF -> Optional Text
@@ -401,4 +401,15 @@ localTest =
       {{ %s {{greeting}} world}}
 
 > localTest
+```
+
+The printed form reloads as a bare form:
+
+```unison
+viewable3 : Text -> Text
+viewable3 greeting =
+  use Text ++
+  ({{ %s {{greeting}} world}} : Text)
+
+> viewable3 "hi"
 ```

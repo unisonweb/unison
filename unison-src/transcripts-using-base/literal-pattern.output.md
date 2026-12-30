@@ -324,18 +324,18 @@ scratch/main> add
 scratch/main> view sumFirstTwo literalPair matchLit unisonPat
 
   literalPair : [Nat]
-  literalPair = $twice{{3, 4}}
+  literalPair = {{3, 4}}
 
   matchLit : [Nat] -> Nat
   matchLit = cases
-    $twice{{{{5}}, {{6}}}} -> 56
-    $twice{{{{x}}, {{_}}}} -> x Nat.+ 100
-    _                      -> 0
+    {{{{5}}, {{6}}}} -> 56
+    {{{{x}}, {{_}}}} -> x Nat.+ 100
+    _                -> 0
 
   sumFirstTwo : [Nat] -> Nat
   sumFirstTwo = cases
-    $twice{{{{x}}, {{y}}}} -> x Nat.+ y
-    _                      -> 0
+    {{{{x}}, {{y}}}} -> x Nat.+ y
+    _                -> 0
 
   unisonPat : [Nat] -> Nat
   unisonPat = cases
