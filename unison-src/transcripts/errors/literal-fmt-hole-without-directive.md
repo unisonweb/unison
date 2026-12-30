@@ -307,16 +307,16 @@ fmtFormat term =
       Some (fmtEscapePercent t)
     _ -> fmtFormatTerm term
 
-fmt : Request {abilities.Literal Text} a -> {Exception} a
-fmt = cases
+Text.fmt : Request {abilities.Literal Text} a -> {Exception} a
+Text.fmt = cases
   { abilities.Literal.parseExpression body -> k } ->
-    handle (k (fmtExpand body)) with fmt
+    handle (k (fmtExpand body)) with Text.fmt
   { abilities.Literal.formatExpression term -> k } ->
-    handle (k (fmtFormat term)) with fmt
+    handle (k (fmtFormat term)) with Text.fmt
   { abilities.Literal.parsePattern _body -> k } ->
-    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with fmt
+    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with Text.fmt
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with fmt
+    handle (k None) with Text.fmt
   { a } -> a
 
 name : Text
@@ -331,5 +331,6 @@ scratch/main> add
 ```
 
 ```unison
-> $fmt{{Hello {{name}}}}
+badGreeting : Text
+badGreeting = {{Hello {{name}}}}
 ```

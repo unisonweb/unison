@@ -10,6 +10,7 @@ module Unison.Cli.LiteralExpansion
 where
 
 import Control.Concurrent (threadDelay)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -23,12 +24,15 @@ import Unison.Builtin.Decls qualified as DD
 import Unison.ConstructorReference (GConstructorReference)
 import Unison.ConstructorReference qualified as GConstructorReference
 import Unison.ConstructorType qualified as CT
+import Unison.DataDeclaration qualified as DDecl
 import Unison.Hash qualified as Hash
 import Unison.Kind qualified as Kind
 import Unison.Pattern (Pattern)
 import Unison.Pattern qualified as Pat
 import Unison.Codebase.Runtime.Profile (ProfileSpec (NoProf))
 import Unison.HashQualified qualified as HQ
+import Unison.Name qualified as Name
+import Unison.NameSegment qualified as NameSegment
 import Unison.Names (Names (..))
 import Unison.Names qualified as Names
 import Unison.NamesWithHistory qualified as NamesWithHistory
@@ -42,7 +46,7 @@ import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
-import Unison.Syntax.LiteralExpansion (ExpansionError, Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile, plainErr, prefixErr)
+import Unison.Syntax.LiteralExpansion (ExpansionError, Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile, plainErr)
 import Unison.Syntax.LiteralProto (ProtoABT (..), ProtoF (..), ProtoLit (..), ProtoMatchCase (..), ProtoPat (..), ProtoTerm (..), protoPatSplices)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.Name qualified as SyntaxName
@@ -55,37 +59,43 @@ import Unison.UnisonFile qualified as UF
 import Unison.UnisonFile.Names qualified as UFNames
 import Unison.Util.Bytes qualified as Bytes
 import Unison.Util.Pretty qualified as Pretty
+import Unison.Util.Relation qualified as Relation
 import Unison.Var qualified as Var
 
 runLiteralExpansion ::
   Env ->
   Names ->
   Parser.ParsingEnv IO ->
+  Text ->
   UnisonFile Symbol Ann ->
   IO (Either ExpansionError (UnisonFile Symbol Ann))
-runLiteralExpansion env names penv uf =
-  expandLiteralsInFile penv executor uf
+runLiteralExpansion env names penv source uf = do
+  typedHandlerCache <- newIORef Map.empty
+  let executor :: Executor Symbol
+      executor =
+        Executor
+          { runExpansion = \ann sort headName body -> case sort of
+              ExpressionSort -> runExpansionExpression ann headName body
+              PatternSort -> runExpansionPattern ann headName body
+          , runTypedExpansion = \ann sort expectedTy body ->
+              runTypedExpansionFor env names uf typedHandlerCache ann sort expectedTy body
+          , runTermType = lookupNameType env names uf
+          , runRefType = \r -> do
+              mty <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase r)
+              pure (ABT.amap (const ()) <$> mty)
+          , runCtorType = lookupCtorType env
+          , runFormat = runFormatForHandler env
+          , runParseBody = runParseBodyForHandler env
+          }
+  expandLiteralsInFile penv executor source uf
   where
-    executor :: Executor Symbol
-    executor =
-      Executor
-        { runExpansion = \ann sort headName body -> case sort of
-            ExpressionSort -> runExpansionExpression ann headName body
-            PatternSort -> runExpansionPattern ann headName body
-        , runFormat = runFormatForHandler env
-        , runParseBody = runParseBodyForHandler env
-        }
     runExpansionExpression ann headName body = do
       isUnison <- routesUnisonTemplate env names uf headName
       if isUnison
         then do
           result <- desugarUnisonBody penv ann ("$" <> headName <> "{{...}}") body
           pure (UnisonTemplate <$> result)
-        else case resolveHead names uf headName of
-          Left err -> pure (Left err)
-          Right handlerRef -> do
-            result <- runHandler env handlerRef headName body
-            pure ((\(ref, proto, declaredTy) -> ProtoExpansion ref proto declaredTy) <$> result)
+        else pure (Left (explicitHeadError headName))
     runExpansionPattern ann headName body = do
       isUnison <- routesUnisonTemplate env names uf headName
       if isUnison
@@ -104,11 +114,7 @@ runLiteralExpansion env names penv uf =
                   Right protoPat
                     | null (protoPatSplices protoPat) -> Right (ProtoPatternExpansion (Reference.Builtin "unison") protoPat)
                     | otherwise -> Left (plainErr ("$" <> headName <> "{{...}}: $unison pattern template result contains a splice reference"))
-        else case resolveHead names uf headName of
-          Left err -> pure (Left err)
-          Right handlerRef -> do
-            result <- runPatternHandler env handlerRef headName body
-            pure ((\(ref, protoPat) -> ProtoPatternExpansion ref protoPat) <$> result)
+        else pure (Left (explicitHeadError headName))
 
 
 -- | Whether a literal head routes to the @$unison@ desugaring
@@ -152,42 +158,107 @@ routesUnisonTemplate env names uf headName
       Term.Ref' r -> r == Reference.Builtin "unison"
       _ -> False
 
-resolveHead :: Names -> UnisonFile Symbol Ann -> Text -> Either ExpansionError Referent
-resolveHead names uf headName
-  | headName `elem` fileTermNames =
-      Left (plainErr ("$" `Text.append` headName `Text.append` "{{...}}: same-file notation handlers are not yet supported"))
-  | otherwise =
-      case SyntaxName.parseText headName of
-        Nothing -> Left (plainErr ("invalid notation head $" `Text.append` headName))
-        Just parsedName ->
-          case NamesWithHistory.lookupHQTerm NamesWithHistory.IncludeSuffixes (HQ.NameOnly parsedName) shadowedNames of
-            refs
-              | Set.null refs ->
-                  Left (plainErr ("unknown notation head $" `Text.append` headName))
-              | Set.size refs > 1 ->
-                  Left (plainErr ("ambiguous notation head $" `Text.append` headName))
-              | otherwise ->
-                  case Set.findMin refs of
-                    Referent.Ref r -> Right (Referent.Ref r)
-                    Referent.Con _ _ -> Left (plainErr ("notation head $" `Text.append` headName `Text.append` " is not a term handler"))
-  where
-    fileTermNames = [Var.name v | v <- Map.keys (UF.terms uf)]
-    shadowedNames = Names.shadowing (UFNames.toNames uf) names
+explicitHeadError :: Text -> ExpansionError
+explicitHeadError headName =
+  plainErr ("$" <> headName <> "{{...}}: explicit notation heads are no longer supported; register the handler in the namespace of its result type (for example Text." <> headName <> ") and apply it with a bare {{...}} form")
 
-runHandler :: Env -> Referent -> Text -> Text -> IO (Either ExpansionError (Reference, ProtoTerm Symbol (), Type Symbol ()))
-runHandler env handlerRef headName body = case handlerRef of
-  Referent.Ref termRef -> do
-    mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
-    case mTy of
-      Nothing -> pure (Left (plainErr (headDescription <> ": handler has no known type")))
-      Just ty -> case declaredResultType ty of
-        Left err -> pure (Left (prefixErr (headDescription <> ": ") err))
-        Right declaredTy -> do
-          result <- evaluateHandler env termRef declaredTy body
-          pure ((\(proto, ty') -> (termRef, proto, ty')) <$> result)
-  Referent.Con _ _ -> pure (Left (plainErr (headDescription <> ": notation head is not a term handler")))
-  where
-    headDescription = "$" <> headName <> "{{...}}"
+shadowedNamesOf :: Names -> UnisonFile Symbol Ann -> Names
+shadowedNamesOf names uf = Names.shadowing (UFNames.toNames uf) names
+
+typeHeadRef :: Type Symbol () -> Maybe Reference
+typeHeadRef ty = case ty of
+  Type.Ref' r -> Just r
+  Type.Apps' f _ -> typeHeadRef f
+  Type.Arrow' i _ -> typeHeadRef i
+  _ -> Nothing
+
+lastSegmentText :: Name.Name -> Text
+lastSegmentText n = NameSegment.toUnescapedText (Name.lastSegment n)
+
+secondLastSegmentText :: Name.Name -> Maybe Text
+secondLastSegmentText n = case toList (Name.reverseSegments n) of
+  _seg1 : seg2 : _rest -> Just (NameSegment.toUnescapedText seg2)
+  _ -> Nothing
+
+typeLeafName :: Names -> Reference -> Maybe Text
+typeLeafName shadowed r = case [lastSegmentText n | (n, r2) <- Relation.toList shadowed.types, r2 == r] of
+  (x : _) -> Just x
+  [] -> case r of
+    Reference.Builtin s -> Just (last (Text.splitOn "." s))
+    _ -> Nothing
+
+lookupNameType :: Env -> Names -> UnisonFile Symbol Ann -> Text -> IO (Maybe (Type Symbol ()))
+lookupNameType env names uf nameText = case SyntaxName.parseText nameText of
+  Nothing -> pure Nothing
+  Just parsedName -> do
+    let refs = NamesWithHistory.lookupHQTerm NamesWithHistory.IncludeSuffixes (HQ.NameOnly parsedName) (shadowedNamesOf names uf)
+    if Set.size refs /= 1
+      then pure Nothing
+      else case Set.findMin refs of
+        Referent.Ref r -> do
+          mty <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase r)
+          pure (ABT.amap (const ()) <$> mty)
+        Referent.Con cr _ -> lookupCtorType env cr
+
+lookupCtorType :: Env -> GConstructorReference Reference -> IO (Maybe (Type Symbol ()))
+lookupCtorType env (GConstructorReference.ConstructorReference r cid) = case r of
+  Reference.DerivedId rid -> do
+    mdecl <- Codebase.runTransaction env.codebase (Codebase.getTypeDeclaration env.codebase rid)
+    pure $ case mdecl of
+      Nothing -> Nothing
+      Just decl -> ABT.amap (const ()) <$> DDecl.typeOfConstructor (either DDecl.toDataDecl id decl) cid
+  _ -> pure Nothing
+
+runTypedExpansionFor :: Env -> Names -> UnisonFile Symbol Ann -> IORef (Map.Map Text (Either ExpansionError (Maybe (Reference, Type Symbol ())))) -> Ann -> ExpansionSort -> Type Symbol Ann -> Text -> IO (Either ExpansionError (Maybe (ExpansionResult Symbol)))
+runTypedExpansionFor env names uf cache _ann sort expectedTyAnn body = do
+  let expectedTy = ABT.amap (const ()) expectedTyAnn
+      key = Text.pack (show expectedTy)
+  cached <- readIORef cache
+  found <- case Map.lookup key cached of
+    Just r -> pure r
+    Nothing -> do
+      r <- scanTypedHandler env names uf expectedTy
+      writeIORef cache (Map.insert key r cached)
+      pure r
+  case found of
+    Left err -> pure (Left err)
+    Right Nothing -> pure (Right Nothing)
+    Right (Just (handlerRef, declaredTy)) -> case sort of
+      ExpressionSort -> do
+        result <- evaluateHandler env handlerRef declaredTy body
+        pure ((\(proto, ty') -> Just (ProtoExpansion handlerRef proto ty')) <$> result)
+      PatternSort -> do
+        result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
+        pure $ case result >>= decodePatternFromTerm of
+          Left err -> Left err
+          Right protoPat -> Right (Just (ProtoPatternExpansion handlerRef protoPat))
+
+scanTypedHandler :: Env -> Names -> UnisonFile Symbol Ann -> Type Symbol () -> IO (Either ExpansionError (Maybe (Reference, Type Symbol ())))
+scanTypedHandler env names uf expectedTy = case typeHeadRef expectedTy of
+  Nothing -> pure (Right Nothing)
+  Just href -> case typeLeafName (shadowedNamesOf names uf) href of
+    Nothing -> pure (Right Nothing)
+    Just leaf
+      | leaf == "Doc2" -> pure (Right Nothing)
+      | otherwise -> do
+          let shadowed = shadowedNamesOf names uf
+              candidateNames = [(n, r) | (n, Referent.Ref r) <- Relation.toList shadowed.terms, secondLastSegmentText n == Just leaf]
+              byRef = Map.fromListWith (++) [(r, [n]) | (n, r) <- candidateNames]
+          checked <- traverse checkCandidate (Map.toList byRef)
+          case catMaybes checked of
+            [] -> pure (Right Nothing)
+            [(ref, declaredTy, _ns)] -> pure (Right (Just (ref, declaredTy)))
+            matches ->
+              pure (Left (plainErr ("multiple notation handlers registered for " <> leaf <> ": " <> Text.intercalate ", " [renderName n | (_r, _t, ns) <- matches, n <- ns] <> "; a bare {{...}} form is ambiguous")))
+          where
+            renderName n = Text.intercalate "." (NameSegment.toUnescapedText <$> toList (Name.segments n))
+            checkCandidate (ref, ns) = do
+              mty <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase ref)
+              pure $ case mty of
+                Nothing -> Nothing
+                Just ty -> case declaredResultType ty of
+                  Right declaredTy | normalizeForCompare declaredTy == normalizeForCompare expectedTy -> Just (ref, declaredTy, ns)
+                  _ -> Nothing
 
 -- | Substituting resolved references for the free variables of a
 -- @$unison@ pattern-template construction term (stage 3, Q71):
@@ -213,22 +284,20 @@ resolveFreeVars names tm =
         (v : _) -> Left (plainErr ("$" <> Var.name v <> "{{...}}: unresolved variable `" <> Var.name v <> "` in $unison pattern template (antiquations must be closed provider code)"))
         [] -> Right (ABT.substs [(v, tm') | (v, Right tm') <- resolved] tm)
 
-runPatternHandler :: Env -> Referent -> Text -> Text -> IO (Either ExpansionError (Reference, ProtoPat Symbol ()))
-runPatternHandler env handlerRef headName body = case handlerRef of
-  Referent.Ref termRef -> do
-    mTy <- Codebase.runTransaction env.codebase (Codebase.getTypeOfTerm env.codebase termRef)
-    case mTy of
-      Nothing -> pure (Left (plainErr (headDescription <> ": handler has no known type")))
-      Just ty -> case declaredResultType ty of
-        Left err -> pure (Left (prefixErr (headDescription <> ": ") err))
-        Right _declaredTy -> do
-          result <- evaluateLiteralRequest env termRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
-          pure $ case result >>= decodePatternFromTerm of
-            Left err -> Left err
-            Right protoPat -> Right (termRef, protoPat)
-  Referent.Con _ _ -> pure (Left (plainErr (headDescription <> ": notation head is not a term handler")))
+-- | Compare handler result types modulo effect rows and top-level
+-- foralls (declared types carry a generalised effect variable where
+-- source annotations write an empty row).
+normalizeForCompare :: Type Symbol () -> Type Symbol ()
+normalizeForCompare ty = eraseEffects (stripForalls ty)
   where
-    headDescription = "$" <> headName <> "{{...}}"
+    stripForalls t = case Type.unForalls t of
+      Just (_vs, body) -> stripForalls body
+      Nothing -> t
+    eraseEffects = ABT.visitPure go
+      where
+        go t = case Type.stripEffect t of
+          ([], _) -> Nothing
+          (_, body) -> Just body
 
 declaredResultType :: Type Symbol Ann -> Either ExpansionError (Type Symbol ())
 declaredResultType ty = go ty

@@ -18,43 +18,32 @@ two = $unison{{ (Nat.+) 40 2 }}
 plusOne : meta.Term meta.TermF -> meta.Term meta.TermF
 plusOne t = $unison{{ (Nat.+) {{t}} 1 }}
 
-adder : Request {abilities.Literal Nat} a -> {Exception} a
-adder = cases
+Nat.adder : Request {abilities.Literal Nat} a -> {Exception} a
+Nat.adder = cases
   { abilities.Literal.parseExpression _body -> k } ->
-    handle (k (plusOne two)) with adder
+    handle (k (plusOne two)) with Nat.adder
   { abilities.Literal.formatExpression _term -> k } ->
-    handle (k None) with adder
+    handle (k None) with Nat.adder
   { abilities.Literal.parsePattern _body -> k } ->
-    handle (k meta.Pattern.PUnbound) with adder
+    handle (k meta.Pattern.PUnbound) with Nat.adder
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with adder
+    handle (k None) with Nat.adder
   { a } -> a
 
-inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
-inc = cases
+Nat.inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
+Nat.inc = cases
   { abilities.Literal.parseExpression _body -> k } ->
-    handle (k $unison{{ x -> (Nat.+) x 1 }}) with inc
+    handle (k $unison{{ x -> (Nat.+) x 1 }}) with Nat.inc
   { abilities.Literal.formatExpression _term -> k } ->
-    handle (k None) with inc
+    handle (k None) with Nat.inc
   { abilities.Literal.parsePattern _body -> k } ->
-    handle (k meta.Pattern.PUnbound) with inc
+    handle (k meta.Pattern.PUnbound) with Nat.inc
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with inc
+    handle (k None) with Nat.inc
   { a } -> a
 
 codebaseAlias = unison
 
-adder2 : Request {abilities.Literal Nat} a -> {Exception} a
-adder2 = cases
-  { abilities.Literal.parseExpression _body -> k } ->
-    handle (k $codebaseAlias{{ (Nat.+) 40 2 }}) with adder2
-  { abilities.Literal.formatExpression _term -> k } ->
-    handle (k None) with adder2
-  { abilities.Literal.parsePattern _body -> k } ->
-    handle (k meta.Pattern.PUnbound) with adder2
-  { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with adder2
-  { a } -> a
 ```
 
 ```ucm :hide
@@ -65,19 +54,30 @@ Templates with antiquoted computed pieces build the handler's
 proto-expansion:
 
 ```unison
-> $adder{{ignored}}
+adderResult : Nat
+adderResult = {{ignored}}
+
+> adderResult
 ```
 
 A template lambda binder quotes as a proto-expansion lambda:
 
 ```unison
-> $inc{{ignored}} 41
+incResult : Nat -> Nat
+incResult = {{ignored}}
+
+> incResult 41
 ```
 
 A codebase alias of `$unison` routes to the same desugaring:
 
 ```unison
-> $adder2{{ignored}}
+codebaseAlias2 = unison
+
+aliasDemo : meta.Term meta.TermF
+aliasDemo = $codebaseAlias2{{ (Nat.+) 40 2 }}
+
+> aliasDemo
 ```
 
 A same-file alias of `$unison` also routes to the desugaring, and

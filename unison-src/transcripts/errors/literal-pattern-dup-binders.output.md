@@ -177,16 +177,16 @@ twiceFormat tm =
         None -> None
     _ -> None
 
-twice : Request {abilities.Literal [Nat]} a -> {Exception} a
-twice = cases
+List.twice : Request {abilities.Literal [Nat]} a -> {Exception} a
+List.twice = cases
   { abilities.Literal.parseExpression body -> k } ->
-    handle (k (twiceExpand body)) with twice
+    handle (k (twiceExpand body)) with List.twice
   { abilities.Literal.parsePattern body -> k } ->
-    handle (k (twiceParsePattern body)) with twice
+    handle (k (twiceParsePattern body)) with List.twice
   { abilities.Literal.formatExpression term -> k } ->
-    handle (k (twiceFormat term)) with twice
+    handle (k (twiceFormat term)) with List.twice
   { abilities.Literal.formatPattern pat -> k } ->
-    handle (k (twiceFormatPattern pat)) with twice
+    handle (k (twiceFormatPattern pat)) with List.twice
   { a } -> a
 
 
@@ -203,6 +203,8 @@ twice = cases
                          -> [(Nat, Nat)]
   + findSegments       : Text -> [(Nat, Nat)]
   + joinText           : Text -> [Text] -> Text
+  + List.twice         : Request {abilities.Literal [Nat]} a
+                         ->{Exception} a
   + mapOptList         : (a ->{g} Optional b)
                          -> [a]
                          ->{g} Optional [b]
@@ -221,8 +223,6 @@ twice = cases
   + revList            : [a] -> [a]
   + scanClose          : Nat -> [Char] -> (Nat, [Char], Boolean)
   + splicedPat         : Nat -> Nat -> meta.Pattern
-  + twice              : Request {abilities.Literal [Nat]} a
-                         ->{Exception} a
   + twiceExpand        : Text ->{Exception} meta.Term TermF
   + twiceFormat        : meta.Term TermF -> Optional Text
   + twiceFormatPattern : meta.Pattern -> Optional Text
@@ -240,7 +240,7 @@ scratch/main> add
 ``` unison
 dupBinders : [Nat] -> Nat
 dupBinders xs = match xs with
-  $twice{{{{x}}, {{x}}}} -> x
+  {{{{x}}, {{x}}}} -> x
   _ -> 0
 ```
 
@@ -249,6 +249,6 @@ dupBinders xs = match xs with
 The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
-Literal expansion failed: $twice{{...}}: duplicate binder `x` in
+Literal expansion failed: {{...}}: duplicate binder `x` in
 spliced patterns
 ```

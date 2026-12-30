@@ -7,8 +7,8 @@ scratch/main> builtins.mergeio
 ```
 
 ``` unison
-forge : Request {abilities.Literal [Nat]} a -> {Exception} a
-forge = cases
+List.forge : Request {abilities.Literal [Nat]} a -> {Exception} a
+List.forge = cases
   { abilities.Literal.parsePattern _body -> k } ->
     k (meta.Pattern.PVar "z")
   { abilities.Literal.parseExpression _body -> k } ->

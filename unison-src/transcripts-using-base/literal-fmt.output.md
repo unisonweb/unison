@@ -76,10 +76,22 @@ fmtParseChars chars offset =
         else if c1 == ?% && (c2 == ?s || c2 == ?i)
           then
             match rest2 with
-              c3 +: (c4 +: rest4) ->
-                if c3 == ?{ && c4 == ?{
-                  then fmtHole (c2 == ?i) offset rest4
-                  else raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
+              c3 +: rest3 ->
+                if (Universal.==) (Char.toNat c3) 32
+                  then
+                    match rest3 with
+                      c4 +: (c5 +: rest4) ->
+                        if c4 == ?{ && c5 == ?{
+                          then fmtHole (c2 == ?i) (offset Nat.+ 1) rest4
+                          else raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
+                      _ -> raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
+                  else
+                    match rest3 with
+                      c4 +: rest4 ->
+                        if c3 == ?{ && c4 == ?{
+                          then fmtHole (c2 == ?i) offset rest4
+                          else raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
+                      _ -> raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
               _ -> raiseParseError offset (offset Nat.+ 2) "printf: directive without a following hole"
         else if c1 == ?%
           then raiseParseError offset (offset Nat.+ 1) "printf: '%' must be followed by 'i', 's', or '%'"
@@ -312,16 +324,16 @@ fmtFormat term =
       Some (fmtEscapePercent t)
     _ -> fmtFormatTerm term
 
-fmt : Request {abilities.Literal Text} a -> {Exception} a
-fmt = cases
+Text.fmt : Request {abilities.Literal Text} a -> {Exception} a
+Text.fmt = cases
   { abilities.Literal.parseExpression body -> k } ->
-    handle (k (fmtExpand body)) with fmt
+    handle (k (fmtExpand body)) with Text.fmt
   { abilities.Literal.formatExpression term -> k } ->
-    handle (k (fmtFormat term)) with fmt
+    handle (k (fmtFormat term)) with Text.fmt
   { abilities.Literal.parsePattern _body -> k } ->
-    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with fmt
+    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with Text.fmt
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with fmt
+    handle (k None) with Text.fmt
   { a } -> a
 
 name : Text
@@ -337,8 +349,6 @@ count = 42
   + type FmtPart
 
   + count            : Nat
-  + fmt              : Request {abilities.Literal Text} a
-                       ->{Exception} a
   + fmtAppendTerm    : meta.Term TermF
                        -> meta.Term TermF
                        -> meta.Term TermF
@@ -387,6 +397,8 @@ count = 42
   + lengthOf         : [a] -> Nat
   + name             : Text
   + raiseParseError  : Nat -> Nat -> Text ->{Exception} x
+  + Text.fmt         : Request {abilities.Literal Text} a
+                       ->{Exception} a
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -401,29 +413,39 @@ scratch/main> add
 ```
 
 ``` unison
-> $fmt{{Hello %s{{name}}! You have %i{{count}} messages. 100%% sure.}}
+fmtHello : Text
+fmtHello = {{Hello %s {{name}}! You have %i {{count}} messages. 100%% sure.}}
+
+> fmtHello
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  No changes found.
+  + fmtHello : Text
 
-    1 | > $fmt{{Hello %s{{name}}! You have %i{{count}} messages. 100%% sure.}}
+  Run `update` to apply these changes to your codebase.
+
+    4 | > fmtHello
           ⧩
           "Hello Ada! You have 42 messages. 100% sure."
 ```
 
 ``` unison
-> $fmt{{  <p>%s{{name}}</p>  }}
+fmtHtml : Text
+fmtHtml = {{  <p>%s {{name}}</p>  }}
+
+> fmtHtml
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  No changes found.
+  + fmtHtml : Text
 
-    1 | > $fmt{{  <p>%s{{name}}</p>  }}
+  Run `update` to apply these changes to your codebase.
+
+    4 | > fmtHtml
           ⧩
           "  <p>Ada</p>  "
 ```
@@ -431,15 +453,20 @@ scratch/main> add
 Nested forms expand to a fixpoint:
 
 ``` unison
-> $fmt{{outer: %s{{$fmt{{inner %i{{count}}}}}}}}
+fmtNested : Text
+fmtNested = {{outer: %s {{{{inner %i {{count}}}}}}}}
+
+> fmtNested
 ```
 
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  No changes found.
+  + fmtNested : Text
 
-    1 | > $fmt{{outer: %s{{$fmt{{inner %i{{count}}}}}}}}
+  Run `update` to apply these changes to your codebase.
+
+    4 | > fmtNested
           ⧩
           "outer: inner 42"
 ```
@@ -455,11 +482,11 @@ name.
 viewable : Text
 viewable =
   let greeting = "hi"
-      $fmt{{%s{{greeting}} world%%!}}
+      {{ %s {{greeting}} world%%!}}
 
 viewable2 : Text -> Text
 viewable2 greeting =
-  $fmt{{%s{{greeting}} world}}
+  {{ %s {{greeting}} world}}
 ```
 
 ``` ucm :added-by-ucm
@@ -485,19 +512,19 @@ scratch/main> view viewable viewable2
   viewable =
     use Text ++
     greeting = "hi"
-    ($fmt{{%s{{greeting}} world%%!}} : Text)
+    ($fmt{{ %s{{greeting}} world%%!}} : Text)
 
   viewable2 : Text -> Text
   viewable2 greeting =
     use Text ++
-    $fmt{{%s{{greeting}} world}} : Text
+    $fmt{{ %s{{greeting}} world}} : Text
 ```
 
 ``` unison
 localTest : Text
 localTest =
   let greeting = "hi"
-      $fmt{{%s{{greeting}} world}}
+      {{ %s {{greeting}} world}}
 
 > localTest
 ```
@@ -511,5 +538,5 @@ localTest =
 
     6 | > localTest
           ⧩
-          "hi world"
+          " hi world"
 ```

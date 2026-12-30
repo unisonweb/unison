@@ -586,7 +586,7 @@ parseAndTypecheckUnisonFile names sourceName text0 = do
             allowImplicitSyntax = parsingEnv.allowImplicitSyntax
           }
   unisonFile <-
-    liftIO (runLiteralExpansion envForExpansion names expansionPenv unisonFile)
+    liftIO (runLiteralExpansion envForExpansion names expansionPenv text unisonFile)
       >>= \case
         Left err -> Cli.returnEarly (Output.LiteralExpansionFailure err)
         Right expandedFile -> pure expandedFile

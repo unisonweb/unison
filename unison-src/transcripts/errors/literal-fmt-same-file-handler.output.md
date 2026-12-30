@@ -1,4 +1,4 @@
-# literal-fmt: same-file handler (currently unsupported)
+# literal-fmt: explicit notation heads are removed
 
 ``` ucm :hide
 scratch/main> builtins.mergeio
@@ -28,7 +28,8 @@ mini = cases
 The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
-Literal expansion failed: $mini{{...}}: $mini{{...}}: same-file
-notation handlers are not yet supported (at line 16, columns
-3-20)
+Literal expansion failed: $mini{{...}}: $mini{{...}}: explicit
+notation heads are no longer supported; register the handler in
+the namespace of its result type (for example Text.mini) and
+apply it with a bare {{...}} form (at line 16, columns 3-20)
 ```

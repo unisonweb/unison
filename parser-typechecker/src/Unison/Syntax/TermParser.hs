@@ -308,6 +308,13 @@ parsePattern =
             tok <- generalizedLiteral
             let (headName, body) = L.payload tok
             pure (Syntax.Pattern.LiteralForm (ann tok) (Text.pack headName) (Text.pack body)),
+          -- bare {{...}} form (issue #1): a type-directed pattern
+          -- placeholder; the expansion pass recovers the verbatim
+          -- body from the source span and selects a handler by the
+          -- scrutinee type, or rejects the form if none applies
+          do
+            tok <- doc
+            pure (Syntax.Pattern.LiteralForm (ann tok) "" ""),
           -- true or false or 5 or "text" or ?c
           pLiteral,
           -- _

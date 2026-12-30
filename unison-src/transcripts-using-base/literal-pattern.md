@@ -4,8 +4,8 @@ Stage 3 of the TLM prototype (`prototype/tlm-stage3`): generalized
 literal forms in pattern position, with the `twice` notation handler
 defined in Unison against the four-constructor `abilities.Literal`
 surface. The same handler serves both sorts: in expression position
-`$twice{{3, 4}}` denotes the list `[3, 4]`, and in pattern position
-`$twice{{{{x}}, {{y}}}}` matches a two-element list, binding `x` and
+`{{3, 4}}` denotes the list `[3, 4]`, and in pattern position
+`{{{{x}}, {{y}}}}` matches a two-element list, binding `x` and
 `y` from the spliced patterns. The pattern body grammar here is two
 spliced patterns separated by a comma, claimed by the provider's own
 segmentation of the body text.
@@ -185,16 +185,16 @@ twiceFormat tm =
         None -> None
     _ -> None
 
-twice : Request {abilities.Literal [Nat]} a -> {Exception} a
-twice = cases
+List.twice : Request {abilities.Literal [Nat]} a -> {Exception} a
+List.twice = cases
   { abilities.Literal.parseExpression body -> k } ->
-    handle (k (twiceExpand body)) with twice
+    handle (k (twiceExpand body)) with List.twice
   { abilities.Literal.parsePattern body -> k } ->
-    handle (k (twiceParsePattern body)) with twice
+    handle (k (twiceParsePattern body)) with List.twice
   { abilities.Literal.formatExpression term -> k } ->
-    handle (k (twiceFormat term)) with twice
+    handle (k (twiceFormat term)) with List.twice
   { abilities.Literal.formatPattern pat -> k } ->
-    handle (k (twiceFormatPattern pat)) with twice
+    handle (k (twiceFormatPattern pat)) with List.twice
   { a } -> a
 
 ```
@@ -206,16 +206,16 @@ scratch/main> add
 ```unison
 sumFirstTwo : [Nat] -> Nat
 sumFirstTwo xs = match xs with
-  $twice{{{{x}}, {{y}}}} -> x Nat.+ y
+  {{{{x}}, {{y}}}} -> x Nat.+ y
   _ -> 0
 
 literalPair : [Nat]
-literalPair = $twice{{3, 4}}
+literalPair = {{3, 4}}
 
 matchLit : [Nat] -> Nat
 matchLit xs = match xs with
-  $twice{{{{5}}, {{6}}}} -> 56
-  $twice{{{{x}}, {{_}}}} -> x Nat.+ 100
+  {{{{5}}, {{6}}}} -> 56
+  {{{{x}}, {{_}}}} -> x Nat.+ 100
   _ -> 0
 
 unisonPat : [Nat] -> Nat

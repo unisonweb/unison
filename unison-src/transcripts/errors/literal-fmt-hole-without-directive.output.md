@@ -307,16 +307,16 @@ fmtFormat term =
       Some (fmtEscapePercent t)
     _ -> fmtFormatTerm term
 
-fmt : Request {abilities.Literal Text} a -> {Exception} a
-fmt = cases
+Text.fmt : Request {abilities.Literal Text} a -> {Exception} a
+Text.fmt = cases
   { abilities.Literal.parseExpression body -> k } ->
-    handle (k (fmtExpand body)) with fmt
+    handle (k (fmtExpand body)) with Text.fmt
   { abilities.Literal.formatExpression term -> k } ->
-    handle (k (fmtFormat term)) with fmt
+    handle (k (fmtFormat term)) with Text.fmt
   { abilities.Literal.parsePattern _body -> k } ->
-    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with fmt
+    handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with Text.fmt
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with fmt
+    handle (k None) with Text.fmt
   { a } -> a
 
 name : Text
@@ -332,8 +332,6 @@ count = 42
   + type FmtPart
 
   + count            : Nat
-  + fmt              : Request {abilities.Literal Text} a
-                       ->{Exception} a
   + fmtAppendTerm    : meta.Term TermF
                        -> meta.Term TermF
                        -> meta.Term TermF
@@ -382,6 +380,8 @@ count = 42
   + lengthOf         : [a] -> Nat
   + name             : Text
   + raiseParseError  : Nat -> Nat -> Text ->{Exception} x
+  + Text.fmt         : Request {abilities.Literal Text} a
+                       ->{Exception} a
 
   Run `update` to apply these changes to your codebase.
 ```
@@ -396,7 +396,8 @@ scratch/main> add
 ```
 
 ``` unison
-> $fmt{{Hello {{name}}}}
+badGreeting : Text
+badGreeting = {{Hello {{name}}}}
 ```
 
 🛑
@@ -404,10 +405,10 @@ scratch/main> add
 The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
-Literal expansion failed: $fmt{{...}}: 💔💥 The program halted
-with an unhandled exception: [0m[95m#r29dja8j9d#0[0m
+Literal expansion failed: {{...}}: 💔💥 The program halted with an
+unhandled exception: [0m[95m#r29dja8j9d#0[0m
 ([0m[95mtypeLink #k90nc4iaot[0m) "printf: hole without a
 preceding %i or %s directive" ([0m[95m##Any.Any[0m
 ([0m[95m#k90nc4iaot#0[0m 6 8)) Stack trace:
-[0m[95m##raise[0m (at line 1, columns 3-25)
+[0m[95m##raise[0m (at line 2, columns 15-33)
 ```

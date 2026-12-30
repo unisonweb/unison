@@ -404,6 +404,9 @@ scratch/main> add
 The transcript failed due to an error in the stanza above. The error is:
 
 ``` 
-Literal expansion failed: $nosuch{{...}}: unknown notation head
-$nosuch (at line 1, columns 3-15)
+Literal expansion failed: $nosuch{{...}}: $nosuch{{...}}:
+explicit notation heads are no longer supported; register the
+handler in the namespace of its result type (for example
+Text.nosuch) and apply it with a bare {{...}} form (at line 1,
+columns 3-15)
 ```

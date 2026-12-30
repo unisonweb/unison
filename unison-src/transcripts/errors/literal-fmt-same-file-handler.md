@@ -1,4 +1,4 @@
-# literal-fmt: same-file handler (currently unsupported)
+# literal-fmt: explicit notation heads are removed
 
 ```ucm :hide
 scratch/main> builtins.mergeio
