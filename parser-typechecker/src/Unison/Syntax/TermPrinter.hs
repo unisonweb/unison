@@ -1025,6 +1025,15 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
               Nothing -> ""
             binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
          in (fmt S.ControlKeyword (l ("$" <> Text.unpack headName <> "{{" <> Text.unpack body <> "}}")), drop binderCount vs)
+  Pattern.Marked _ r inner
+    | r == Reference.Builtin "unison" ->
+        -- For @$unison@, render the expanded inner pattern back inside
+        -- @$unison{{...}}@ (issue #9). Antiquotation boundaries and
+        -- quotation-mode sugar were evaluated away during expansion,
+        -- so they are shown at their expanded value; exact recovery
+        -- is tracked separately (issue #14).
+        let (printed, eventual_tail) = prettyPattern n c Bottom vs inner
+         in (PP.group (fmt S.ControlKeyword "$unison{{" <> printed <> fmt S.ControlKeyword "}}"), eventual_tail)
   Pattern.Marked _ _ inner -> prettyPattern n c p vs inner
   Pattern.LiteralForm _ h b ->
     (fmt S.ControlKeyword (l ("$" <> Text.unpack h <> "{{" <> Text.unpack b <> "}}")), vs)

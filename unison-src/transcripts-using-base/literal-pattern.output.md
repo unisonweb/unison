@@ -340,6 +340,6 @@ scratch/main> view sumFirstTwo literalPair matchLit unisonPat
 
   unisonPat : [Nat] -> Nat
   unisonPat = cases
-    [a, b] -> a Nat.+ b
-    _      -> 0
+    $unison{{[a, b]}} -> a Nat.+ b
+    _                 -> 0
 ```
