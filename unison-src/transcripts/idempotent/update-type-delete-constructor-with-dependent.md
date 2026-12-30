@@ -59,11 +59,11 @@ unique type Foo
   definitions would no longer typecheck.
 
   You're now on a temporary branch, update-main, and the
-  definitions to fix are in update-main-ab1fad48.u.
+  definitions to fix are in update-main-173a69ea.u.
 
   Edit the file, then run:
 
-      scratch/update-main> load update-main-ab1fad48.u
+      scratch/update-main> load update-main-173a69ea.u
 
   If `load` reports errors, fix them and run it again. When the
   file loads with no errors, run:
@@ -78,7 +78,7 @@ unique type Foo
   until a successful `update`.
 ```
 
-``` unison :added-by-ucm update-main-ab1fad48.u
+``` unison :added-by-ucm update-main-173a69ea.u
 type Foo = Bar Nat
 
 -- The definitions below no longer typecheck with the changes above.
