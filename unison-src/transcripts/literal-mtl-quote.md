@@ -147,8 +147,12 @@ value must be a `meta.Term`, and a plain name must resolve to a
 template binder, a codebase reference, or a `meta.Term`-valued
 provider local.
 
-Type annotations inside a template are dropped by the desugarer
-(they have no meaning inside a term value), so these quote fine:
+Type annotations inside a template are preserved as `TermF.Ann`
+syntax in the quoted term (issue #5), so `view` shows them again.
+An annotation is not checked against the quoted term when the
+template is defined, because the template only produces syntax;
+it is enforced later, when that syntax is typechecked or
+evaluated. These quote fine, and the annotations survive:
 
 ```unison
 annotated = $unison{{ (42 : Nat) }}
@@ -158,6 +162,7 @@ nestedAnnotation = $unison{{ 1 Nat.+ (2 : Nat) }}
 
 ```ucm
 scratch/main> add
+scratch/main> view annotated nestedAnnotation
 ```
 
 

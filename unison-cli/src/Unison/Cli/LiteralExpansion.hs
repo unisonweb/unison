@@ -1079,6 +1079,11 @@ decodeTypeFFromTerm tm = do
         | cid == fromIntegral MetaSource.typeFIntroOuterId -> do
             bodyTm <- arg1 "meta.TypeF.IntroOuter" args
             (ABT.tm' () . Type.IntroOuter) <$> decodeMetaTypeFromTerm bodyTm
+        | cid == fromIntegral MetaSource.typeFRecordId -> do
+            (rowTm, fieldsTm) <- arg2 "meta.TypeF.Record" args
+            row <- decodeOptionalFromTerm decodeMetaTypeFromTerm rowTm
+            fields <- decodeTermListFromTerm decodeTypeField fieldsTm
+            pure (Type.record () (maybe Type.NoExtraFields Type.HasExtraFields row) (Map.fromList fields))
         | cid == fromIntegral MetaSource.typeFAnnId -> do
             (aTm, kTm) <- arg2 "meta.TypeF.Ann" args
             do
@@ -1086,3 +1091,8 @@ decodeTypeFFromTerm tm = do
               k <- decodeKindFromTerm kTm
               pure (ABT.tm' () (Type.Ann a k))
         | otherwise -> Left $ plainErr $ "unknown meta.TypeF constructor"
+  where
+    decodeTypeField tm = do
+      let (_pairId, pairArgs) = ctorSpine tm
+      (nameTm, tyTm) <- arg2 "meta.TypeF.Record field" pairArgs
+      (,) <$> asTextTerm nameTm <*> decodeMetaTypeFromTerm tyTm

@@ -44,6 +44,7 @@ import Unison.ConstructorType qualified as CT
 import Unison.Hash qualified as Hash
 import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
+import Unison.Kind qualified as Kind
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.NameSegment qualified as NameSegment
@@ -1190,6 +1191,64 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
     node ctor args =
       mterm (Term.apps' (var' "meta.ABT.Tm") [Term.apps' (var' ("meta.TermF." <> ctor)) args])
     bind v inner = mabs (Var.name v) inner
+    tnode ctor args =
+      mterm (Term.apps' (var' "meta.ABT.Tm") [Term.apps' (var' ("meta.TypeF." <> ctor)) args])
+
+    -- Desugar an annotation type into a @meta.Term meta.TypeF@
+    -- construction (issue #5), so annotations inside @$unison@
+    -- templates survive as @TermF.Ann@ nodes in the quoted syntax
+    -- instead of being discarded. Plain type names resolve
+    -- against the client names like template term variables;
+    -- type variables bound by an enclosing @forall@ (and names
+    -- resolving to no type) become @meta.ABT.Var@ nodes.
+    goType :: Set v -> Type v Ann -> Either String (Term v Ann)
+    goType bound ty = case ABT.out ty of
+      ABT.Var v
+        | Set.member v bound -> pure (mvar (Var.name v))
+        | otherwise -> case resolveTypeVar v of
+            Right (Just r) -> pure (tnode "Ref" [metaReference a r])
+            Right Nothing -> pure (mvar (Var.name v))
+            Left err -> Left err
+      ABT.Abs v body -> mabs (Var.name v) <$> goType (Set.insert v bound) body
+      ABT.Cycle body -> mcycle <$> goType bound body
+      ABT.Tm tf -> case tf of
+        Type.Ref r -> pure (tnode "Ref" [metaReference a r])
+        Type.App f x -> tnode "App" <$> sequence [goType bound f, goType bound x]
+        Type.Arrow i o -> tnode "Arrow" <$> sequence [goType bound i, goType bound o]
+        Type.ImplicitArrow i o ->
+          tnode "ImplicitArrow" <$> sequence [goType bound i, goType bound o]
+        Type.Effect e t -> tnode "Effect" <$> sequence [goType bound e, goType bound t]
+        Type.Effects es ->
+          (\elems -> tnode "Effects" [Term.list a elems]) <$> traverse (goType bound) es
+        Type.Forall body -> tnode "Forall" <$> sequence [goType bound body]
+        Type.IntroOuter body -> tnode "IntroOuter" <$> sequence [goType bound body]
+        Type.Record row fields -> do
+          rowTm <- case row of
+            Type.HasExtraFields rest ->
+              Term.app a (var' "Optional.Some") <$> goType bound rest
+            Type.NoExtraFields -> pure (var' "Optional.None")
+          fieldTms <-
+            traverse (\(fieldName, fieldTy) -> (fieldName,) <$> goType bound fieldTy) (Map.toAscList fields)
+          pure (tnode "Record" [rowTm, metaFields a fieldTms])
+        Type.Ann inner kind ->
+          (\innerTm -> tnode "Ann" [innerTm, goKind kind]) <$> goType bound inner
+
+    goKind :: Kind.Kind -> Term v Ann
+    goKind kind = case kind of
+      Kind.Star -> var' "meta.Kind.KStar"
+      Kind.Arrow k1 k2 -> Term.apps' (var' "meta.Kind.KArrow") [goKind k1, goKind k2]
+
+    resolveTypeVar :: v -> Either String (Maybe Reference)
+    resolveTypeVar v = case Name.parseText (Var.name v) of
+      Nothing -> Right Nothing
+      Just name ->
+        let hits = Names.lookupHQType Names.IncludeSuffixes (HQ.NameOnly name) ns
+         in if Set.size hits == 1
+              then Right (Just (Set.findMin hits))
+              else
+                if Set.null hits
+                  then Right Nothing
+                  else Left ("Unknown or ambiguous type name in $unison template annotation: " <> Var.nameStr v)
 
     go :: Set v -> Term v Ann -> Either String (Term v Ann)
     go bound t = case t of
@@ -1289,7 +1348,7 @@ desugarUnisonTemplate ns a antiqs source = go Set.empty source
         scrutDes <- go bound scrut
         caseTerms <- traverse (lowerCase bound) cases
         pure $ node "Match" [scrutDes, Term.list a caseTerms]
-      Term.Ann' inner _ty -> go bound inner
+      Term.Ann' inner ty -> node "Ann" <$> sequence [go bound inner, goType Set.empty ty]
       _ -> Left "Unsupported expression inside $unison template."
 
     lowerCase bnd (Term.MatchCase pat guardOpt body) = do

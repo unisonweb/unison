@@ -50,6 +50,7 @@ import Unison.ConstructorType qualified as CT
 import Unison.Hash qualified as Hash
 import Unison.HashQualified qualified as HQ
 import Unison.HashQualifiedPrime qualified as HQ'
+import Unison.Kind qualified as Kind
 import Unison.Name (Name)
 import Unison.Name qualified as Name
 import Unison.Parser.Ann qualified as Ann
@@ -3359,9 +3360,11 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             bindings <- unwrapList unwrapMetaTermNode xs
             body' <- unwrapMetaTermNode body
             Just (ABT.tm' a (LetRec False bindings body'))
-      App' (App' (Constructor' cr) innerTm) _tyTm
-        | isMeta "meta.TermF.Ann" cr ->
-            unwrapMetaTermNode innerTm
+      App' (App' (Constructor' cr) innerTm) tyTm
+        | isMeta "meta.TermF.Ann" cr -> do
+            inner' <- unwrapMetaTermNode innerTm
+            ty' <- unwrapMetaType tyTm
+            Just (ABT.tm' a (Ann inner' ty'))
       _ -> Nothing
 
     unwrapUpdate tm = do
@@ -3489,6 +3492,95 @@ toUnisonTemplateSource ppe = unwrapMetaTermNode
             let bs = Bytes.toByteString (Bytes.fromWord8s ws)
                 h = Hash.fromByteString bs
             Just (Reference.DerivedId (Reference.Id h (fromIntegral i)))
+      _ -> Nothing
+
+    -- Recover an annotation type from a @meta.Term meta.TypeF@
+    -- construction (issue #5), mirroring 'unwrapMetaTermNode' for
+    -- @TermF.Ann@ type arguments. Types are built with the unit
+    -- annotation @pa@, matching the 'Term3' erased-type form.
+    -- Returns 'Nothing' for shapes
+    -- that cannot be inverted, leaving ordinary printing.
+    unwrapMetaType tm = case tm of
+      App' (App' (Constructor' cr) _frees) abt
+        | isMeta "meta.Term.Term" cr ->
+            unwrapTypeAbt abt
+      _ -> Nothing
+
+    unwrapTypeAbt tm = case tm of
+      App' (Constructor' cr) nameTm
+        | isMeta "meta.ABT.Var" cr -> do
+            n <- unwrapName nameTm
+            Just (Type.var pa (binder n))
+      App' (App' (Constructor' cr) nameTm) bodyTm
+        | isMeta "meta.ABT.Abs" cr -> do
+            n <- unwrapName nameTm
+            body <- unwrapMetaType bodyTm
+            Just (ABT.abs' pa (binder n) body)
+      App' (Constructor' cr) inner
+        | isMeta "meta.ABT.Cycle" cr ->
+            ABT.cycle' pa <$> unwrapMetaType inner
+      App' (Constructor' cr) f
+        | isMeta "meta.ABT.Tm" cr ->
+            unwrapTypeF f
+      _ -> Nothing
+
+    unwrapTypeF tm = case tm of
+      App' (Constructor' cr) refVal
+        | isMeta "meta.TypeF.Ref" cr ->
+            Type.ref pa <$> unwrapMetaReference refVal
+      App' (App' (Constructor' cr) f) x
+        | isMeta "meta.TypeF.App" cr ->
+            Type.app pa <$> unwrapMetaType f <*> unwrapMetaType x
+      App' (App' (Constructor' cr) i) o
+        | isMeta "meta.TypeF.Arrow" cr ->
+            Type.arrow pa <$> unwrapMetaType i <*> unwrapMetaType o
+      App' (App' (Constructor' cr) i) o
+        | isMeta "meta.TypeF.ImplicitArrow" cr -> do
+            i' <- unwrapMetaType i
+            o' <- unwrapMetaType o
+            Just (ABT.tm' pa (Type.ImplicitArrow i' o'))
+      App' (App' (Constructor' cr) e) t
+        | isMeta "meta.TypeF.Effect" cr -> do
+            e' <- unwrapMetaType e
+            t' <- unwrapMetaType t
+            Just (ABT.tm' pa (Type.Effect e' t'))
+      App' (Constructor' cr) elemsTm
+        | isMeta "meta.TypeF.Effects" cr ->
+            ABT.tm' pa . Type.Effects <$> unwrapList unwrapMetaType elemsTm
+      App' (App' (Constructor' cr) rowTm) fieldsTm
+        | isMeta "meta.TypeF.Record" cr -> do
+            row' <- unwrapRecordTail rowTm
+            fields <- unwrapRecord unwrapMetaType fieldsTm
+            Just (Type.record pa row' fields)
+      App' (Constructor' cr) bodyTm
+        | isMeta "meta.TypeF.Forall" cr ->
+            ABT.tm' pa . Type.Forall <$> unwrapMetaType bodyTm
+      App' (Constructor' cr) bodyTm
+        | isMeta "meta.TypeF.IntroOuter" cr ->
+            ABT.tm' pa . Type.IntroOuter <$> unwrapMetaType bodyTm
+      App' (App' (Constructor' cr) innerTm) kindTm
+        | isMeta "meta.TypeF.Ann" cr -> do
+            inner' <- unwrapMetaType innerTm
+            kind' <- unwrapMetaKind kindTm
+            Just (ABT.tm' pa (Type.Ann inner' kind'))
+      _ -> Nothing
+
+    unwrapRecordTail tm = case tm of
+      Constructor' cr
+        | isMeta "Optional.None" cr ->
+            Just Type.NoExtraFields
+      App' (Constructor' cr) inner
+        | isMeta "Optional.Some" cr ->
+            Type.HasExtraFields <$> unwrapMetaType inner
+      _ -> Nothing
+
+    unwrapMetaKind tm = case tm of
+      Constructor' cr
+        | isMeta "meta.Kind.KStar" cr ->
+            Just Kind.Star
+      App' (App' (Constructor' cr) k1) k2
+        | isMeta "meta.Kind.KArrow" cr ->
+            Kind.Arrow <$> unwrapMetaKind k1 <*> unwrapMetaKind k2
       _ -> Nothing
 
     unwrapBytesList tm = case tm of
