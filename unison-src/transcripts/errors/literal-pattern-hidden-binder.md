@@ -13,8 +13,8 @@ List.forge = cases
     k (meta.Pattern.PVar "z")
   { abilities.Literal.parseExpression _body -> k } ->
     k (meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Tm (meta.TermF.List [])))
-  { abilities.Literal.formatExpression _term -> k } -> k None
-  { abilities.Literal.formatPattern _pat -> k } -> k None
+  { abilities.Literal.formatExpression _term -> k } -> k Pretty.empty
+  { abilities.Literal.formatPattern _pat -> k } -> k Pretty.empty
   { a } -> a
 ```
 

@@ -17,8 +17,8 @@ Text.mini = cases
     handle (k (meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText body))))) with Text.mini
   { abilities.Literal.parsePattern _body -> k } ->
     handle (k meta.Pattern.PUnbound) with Text.mini
-  { abilities.Literal.formatExpression _term -> k } -> handle (k None) with Text.mini
-  { abilities.Literal.formatPattern _pat -> k } -> handle (k None) with Text.mini
+  { abilities.Literal.formatExpression _term -> k } -> handle (k Pretty.empty) with Text.mini
+  { abilities.Literal.formatPattern _pat -> k } -> handle (k Pretty.empty) with Text.mini
   { a } -> a
 ```
 

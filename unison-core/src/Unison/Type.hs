@@ -451,7 +451,7 @@ literalRef :: TypeReference
 literalRef =
   Reference.Derived
     ( unsafeMetaHash
-        "fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8"
+        "7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g"
     )
     0
 

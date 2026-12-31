@@ -44,6 +44,7 @@ import Unison.Reference qualified as Reference
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
 import Unison.Runtime.Interface qualified as RuntimeInterface
+import Unison.Runtime.IOSource qualified as IOI
 import Unison.Runtime.MetaSource qualified as MetaSource
 import Unison.Symbol (Symbol)
 import Unison.Syntax.LiteralExpansion (ExpansionError, Executor (..), ExpansionResult (..), ExpansionSort (..), desugarUnisonBody, desugarUnisonBodyPattern, expandLiteralsInFile, plainErr)
@@ -386,24 +387,24 @@ evaluatePlainTerm env tm = boundedEvaluate env (Term.amap (const ()) tm)
 -- value term for the request argument (stage 2b, Q62/Q63).
 -- Also used at print time to recompute literal bodies (Q61).
 -- With a pattern argument, runs @formatPattern@ (constructor 3).
-runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either ExpansionError (Maybe Text))
+runLiteralFormat :: Env -> Reference -> Term Symbol Ann -> IO (Either ExpansionError (Pretty.Pretty Text))
 runLiteralFormat env ref tm = runFormatForHandler env ref (Left tm)
 
-runLiteralPatternFormat :: Env -> Reference -> Pattern Ann -> [Symbol] -> IO (Either ExpansionError (Maybe Text))
+runLiteralPatternFormat :: Env -> Reference -> Pattern Ann -> [Symbol] -> IO (Either ExpansionError (Pretty.Pretty Text))
 runLiteralPatternFormat env ref pat names = runFormatForHandler env ref (Right (pat, names))
 
-runFormatForHandler :: Env -> Reference -> Either (Term Symbol Ann) (Pattern Ann, [Symbol]) -> IO (Either ExpansionError (Maybe Text))
+runFormatForHandler :: Env -> Reference -> Either (Term Symbol Ann) (Pattern Ann, [Symbol]) -> IO (Either ExpansionError (Pretty.Pretty Text))
 runFormatForHandler env handlerRef finalExpansion = case finalExpansion of
   Left finalTerm -> case encodeMetaTermValue (Term.amap (const ()) finalTerm) of
     Left err -> pure (Left err)
     Right argTerm -> do
       result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalFormatExpressionId) argTerm
-      pure (result >>= decodeOptionalTextFromTerm)
+      pure (result >>= decodePrettyTextFromTerm)
   Right (finalPat, binderNames) -> case encodeMetaPatternWithNames (map Var.name binderNames) (fmap (const ()) finalPat) of
     Left err -> pure (Left err)
     Right (_names', argTerm) -> do
       result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalFormatPatternId) argTerm
-      pure (result >>= decodeOptionalTextFromTerm)
+      pure (result >>= decodePrettyTextFromTerm)
 
 runParseBodyForHandler :: Env -> Reference -> ExpansionSort -> Text -> IO (Either ExpansionError (Either (ProtoTerm Symbol ()) (ProtoPat Symbol ())))
 runParseBodyForHandler env handlerRef sort body = case sort of
@@ -414,8 +415,35 @@ runParseBodyForHandler env handlerRef sort body = case sort of
     result <- evaluateLiteralRequest env handlerRef (fromIntegral MetaSource.literalParsePatternId) (Term.text () body)
     pure (Right <$> (result >>= decodePatternFromTerm))
 
-decodeOptionalTextFromTerm :: Term Symbol () -> Either ExpansionError (Maybe Text)
-decodeOptionalTextFromTerm tm = decodeOptionalFromTerm asTextTerm tm
+-- | Decode a mandatory @Pretty Text@ result (issue #13) from a
+-- decompiled @builtin.Pretty@ value term: unwrap the @Pretty@
+-- constructor and walk the @Pretty.Annotated () Text@ tree using
+-- the pattern synonyms from "Unison.Runtime.IOSource", mirroring
+-- @DisplayValues.displayPretty@ but with plain text leaves. An
+-- empty result is how a handler declines to format.
+decodePrettyTextFromTerm :: Term Symbol () -> Either ExpansionError (Pretty.Pretty Text)
+decodePrettyTextFromTerm tm = go (unwrapPretty tm)
+  where
+    unwrapPretty tm0 = case ctorSpine tm0 of
+      (Term.Constructor' (GConstructorReference.ConstructorReference r _), [arg])
+        | r == IOI.prettyRef -> arg
+      _ -> tm0
+    go = \case
+      IOI.PrettyEmpty -> Right mempty
+      IOI.PrettyLit _ (Term.Text' t) -> Right (Pretty.lit t)
+      IOI.PrettyGroup _ p -> Pretty.group <$> go p
+      IOI.PrettyWrap _ p -> Pretty.wrap' (pure . Pretty.lit) <$> go p
+      IOI.PrettyOrElse _ p1 p2 -> Pretty.orElse <$> go p1 <*> go p2
+      IOI.PrettyIndent _ initial afterNl p -> do
+        initial' <- go initial
+        afterNl' <- go afterNl
+        p' <- go p
+        pure $ initial' <> Pretty.indentAfterNewline afterNl' p'
+      IOI.PrettyAppend _ ps -> mconcat <$> traverse go (toList ps)
+      IOI.PrettyTable _ rows -> Pretty.table <$> traverse goRow (toList rows)
+      _ -> Left $ plainErr "expected Pretty Text term"
+    goRow (Term.List' row) = traverse go (toList row)
+    goRow _ = Left $ plainErr "expected Pretty table row term"
 
 -- ---------------------------------------------------------------
 -- Encode an internal term as a @meta.Term meta.TermF@ value term

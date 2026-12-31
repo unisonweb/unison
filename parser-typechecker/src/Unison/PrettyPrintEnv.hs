@@ -40,6 +40,8 @@ import Unison.Prelude hiding (empty)
 import Unison.Reference (Reference)
 import Unison.Referent (Referent)
 import Unison.Referent qualified as Referent
+import Unison.Util.Pretty (Pretty)
+import Unison.Util.SyntaxText qualified as ST
 
 data PrettyPrintEnv = PrettyPrintEnv
   { -- names for terms, constructors, and requests; e.g. [(original name, relativized and/or suffixified pretty name)]
@@ -49,8 +51,11 @@ data PrettyPrintEnv = PrettyPrintEnv
     -- Stage 2b literal printing: formatted literal bodies keyed by
     -- canonical marker-term keys (see TermPrinter.literalMarkerKey),
     -- computed by the hosting command (@view@) via provider
-    -- @formatExpression@ runs; empty in most printing contexts.
-    literalFormats :: Map.Map Text Text
+    -- @formatExpression@ runs; bodies are structured
+    -- @Pretty SyntaxText@ values (issue #13) so that the printer
+    -- can lay them out and indent them according to their
+    -- context. Empty in most printing contexts.
+    literalFormats :: Map.Map Text (Pretty (ST.SyntaxText' Reference))
   }
   deriving stock (Generic)
 

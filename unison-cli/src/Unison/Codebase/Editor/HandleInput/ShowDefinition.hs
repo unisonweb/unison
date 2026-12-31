@@ -82,6 +82,7 @@ import Unison.Util.Defns (Defns (..))
 import Unison.Util.Pretty (Pretty)
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Set qualified as Set
+import Unison.Util.SyntaxText qualified as ST
 import Unison.WatchKind qualified as WatchKind
 
 -- | Handle a @ShowDefinitionI@ input command, i.e. `view` or `edit`.
@@ -164,7 +165,7 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
 -- printer recovers directly), run the marker handler's
 -- @formatExpression@ on the marked expansion and key the
 -- resulting body by canonical marker key for the printer.
-computeLiteralFormats :: Cli.Env -> PPE.PrettyPrintEnv -> [Term Symbol Ann] -> IO (Map.Map Text Text)
+computeLiteralFormats :: Cli.Env -> PPE.PrettyPrintEnv -> [Term Symbol Ann] -> IO (Map.Map Text (Pretty SyntaxText))
 computeLiteralFormats env ppe terms = go Map.empty entries
   where
     termEntries =
@@ -223,11 +224,12 @@ computeLiteralFormats env ppe terms = go Map.empty entries
         Left tm -> runLiteralFormat env handlerRef tm
         Right (pat, names) -> runLiteralPatternFormat env handlerRef pat names
       case result of
-        Right (Just body) ->
-          let body' = case expansion of
-                Left tm -> demangleHashes ppe tm body
-                Right _ -> body
-           in go (Map.insert key body' acc) rest
+        Right bodyPretty
+          | not (Pretty.isEmpty bodyPretty) ->
+            let body' = case expansion of
+                  Left tm -> prettyTextToSyntax (fmap (demangleHashes ppe tm) bodyPretty)
+                  Right _ -> prettyTextToSyntax bodyPretty
+             in go (Map.insert key body' acc) rest
         _ -> go acc rest
 
 -- | Display-time demangling of hash references in a formatted
@@ -264,7 +266,15 @@ demangleHashes ppe tm body = List.foldl' step body (derivedRefsOf tm)
         [Referent.Con cr CT.Data, Referent.Con cr CT.Effect]
       _ -> []
 
-insertLiteralFormats :: Map.Map Text Text -> PPED.PrettyPrintEnvDecl -> PPED.PrettyPrintEnvDecl
+-- | Convert a handler's @Pretty Text@ result (issue #13) into
+-- the structured @Pretty SyntaxText@ bodies stored in the
+-- 'PPE.literalFormats' map, annotating each text leaf as a text
+-- literal. Hash demangling is applied to the text leaves before
+-- conversion (see 'demangleHashes').
+prettyTextToSyntax :: Pretty Text -> Pretty SyntaxText
+prettyTextToSyntax = fmap (\t -> ST.syntax ST.TextLiteral (fromString (Text.unpack t)))
+
+insertLiteralFormats :: Map.Map Text (Pretty SyntaxText) -> PPED.PrettyPrintEnvDecl -> PPED.PrettyPrintEnvDecl
 insertLiteralFormats formats pped =
   pped
     { PPED.unsuffixifiedPPE = upd (PPED.unsuffixifiedPPE pped),

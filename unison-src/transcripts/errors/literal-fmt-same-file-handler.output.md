@@ -15,9 +15,9 @@ mini : Request {abilities.Literal Text} a -> {Exception} a
 mini = cases
   { abilities.Literal.parseExpression _body -> k } ->
     k (meta.Term.Term miniFrees (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText "mini"))))
-  { abilities.Literal.formatExpression _term -> k } -> k None
+  { abilities.Literal.formatExpression _term -> k } -> k Pretty.empty
   { abilities.Literal.parsePattern _body -> k } -> k meta.Pattern.PUnbound
-  { abilities.Literal.formatPattern _pat -> k } -> k None
+  { abilities.Literal.formatPattern _pat -> k } -> k Pretty.empty
   { a } -> a
 
 > $mini{{anything}}

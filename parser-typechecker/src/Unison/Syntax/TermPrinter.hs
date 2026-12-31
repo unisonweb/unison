@@ -588,7 +588,7 @@ pretty0
                   Nothing -> fallback
                 else case Map.lookup (literalMarkerKey term) (PrettyPrintEnv.literalFormats env.ppe) of
                   Just body ->
-                    pure (PP.string (Text.unpack (Text.pack "{{" <> body <> Text.pack "}}")))
+                    pure (PP.group (fmt S.DocDelimiter "{{" <> body <> fmt S.DocDelimiter "}}"))
                   Nothing -> fallback
             _ -> do
               env <- ask
@@ -1021,7 +1021,7 @@ prettyPattern n c@AmbientContext {imports = im} p vs patt = case patt of
     | r /= Reference.Builtin "unison",
       Just body <- Map.lookup (literalPatternKey (Pattern.Marked loc r inner)) (PrettyPrintEnv.literalFormats n) ->
         let binderCount = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) inner)
-         in (fmt S.ControlKeyword (l ("{{" <> Text.unpack body <> "}}")), drop binderCount vs)
+         in (PP.group (fmt S.DocDelimiter "{{" <> body <> fmt S.DocDelimiter "}}"), drop binderCount vs)
   Pattern.Marked _ r inner
     | r == Reference.Builtin "unison" ->
         -- For @$unison@, render the expanded inner pattern back inside

@@ -156,8 +156,8 @@ unparsePat pat =
     meta.Pattern.PUnbound -> Some "_"
     _ -> None
 
-twiceFormatPattern : meta.Pattern -> Optional Text
-twiceFormatPattern pat =
+twiceFormatPatternText : meta.Pattern -> Optional Text
+twiceFormatPatternText pat =
   match pat with
     meta.Pattern.PSequenceLiteral [p1, p2] ->
       match unparsePat p1 with
@@ -168,6 +168,14 @@ twiceFormatPattern pat =
         None -> None
     _ -> None
 
+-- Issue #13: format operations return a mandatory `Pretty Text`;
+-- `Pretty.empty` declines to format.
+twiceFormatPattern : meta.Pattern -> Pretty Text
+twiceFormatPattern pat =
+  match twiceFormatPatternText pat with
+    Some s -> Pretty.lit s
+    None -> Pretty.empty
+
 unparseNatTerm : meta.Term meta.TermF -> Optional Text
 unparseNatTerm tm =
   match tm with
@@ -175,15 +183,21 @@ unparseNatTerm tm =
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n))) -> Some (Nat.toText n)
     _ -> None
 
-twiceFormat : meta.Term meta.TermF -> Optional Text
-twiceFormat tm =
+twiceFormatText : meta.Term meta.TermF -> Optional Text
+twiceFormatText tm =
   match tm with
-    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann inner _ty)) -> twiceFormat inner
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann inner _ty)) -> twiceFormatText inner
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.List xs)) ->
       match mapOptList unparseNatTerm xs with
         Some parts -> Some (joinText ", " parts)
         None -> None
     _ -> None
+
+twiceFormat : meta.Term meta.TermF -> Pretty Text
+twiceFormat tm =
+  match twiceFormatText tm with
+    Some s -> Pretty.lit s
+    None -> Pretty.empty
 
 List.twice : Request {abilities.Literal [Nat]} a -> {Exception} a
 List.twice = cases
@@ -202,40 +216,44 @@ List.twice = cases
 ``` ucm :added-by-ucm
   Loading changes detected in scratch.u.
 
-  + digitValue         : Char -> Optional Nat
-  + emptyFrees         : Set Name
-  + findSegGo          : Nat
-                         -> [Char]
-                         -> [(Nat, Nat)]
-                         -> [(Nat, Nat)]
-  + findSegments       : Text -> [(Nat, Nat)]
-  + joinText           : Text -> [Text] -> Text
-  + List.twice         : Request {abilities.Literal [Nat]} a
-                         ->{Exception} a
-  + mapOptList         : (a ->{g} Optional b)
-                         -> [a]
-                         ->{g} Optional [b]
-  + natsGo             : Nat
-                         -> Boolean
-                         -> [Nat]
-                         -> [Char]
-                         -> [Nat]
-  + natsIn             : Text -> [Nat]
-  + natTerm            : Nat -> meta.Term TermF
-  + natTypeTerm        : meta.Term TypeF
-  + parseNatGo         : Nat -> [Char] -> Nat
-  + parseNatText       : Text -> Nat
-  + raiseParseError    : Nat -> Nat -> Text ->{Exception} x
-  + revGo              : [a] -> [a] -> [a]
-  + revList            : [a] -> [a]
-  + scanClose          : Nat -> [Char] -> (Nat, [Char], Boolean)
-  + splicedPat         : Nat -> Nat -> meta.Pattern
-  + twiceExpand        : Text ->{Exception} meta.Term TermF
-  + twiceFormat        : meta.Term TermF -> Optional Text
-  + twiceFormatPattern : meta.Pattern -> Optional Text
-  + twiceParsePattern  : Text ->{Exception} meta.Pattern
-  + unparseNatTerm     : meta.Term TermF -> Optional Text
-  + unparsePat         : meta.Pattern -> Optional Text
+  + digitValue             : Char -> Optional Nat
+  + emptyFrees             : Set Name
+  + findSegGo              : Nat
+                             -> [Char]
+                             -> [(Nat, Nat)]
+                             -> [(Nat, Nat)]
+  + findSegments           : Text -> [(Nat, Nat)]
+  + joinText               : Text -> [Text] -> Text
+  + List.twice             : Request {abilities.Literal [Nat]} a
+                             ->{Exception} a
+  + mapOptList             : (a ->{g} Optional b)
+                             -> [a]
+                             ->{g} Optional [b]
+  + natsGo                 : Nat
+                             -> Boolean
+                             -> [Nat]
+                             -> [Char]
+                             -> [Nat]
+  + natsIn                 : Text -> [Nat]
+  + natTerm                : Nat -> meta.Term TermF
+  + natTypeTerm            : meta.Term TypeF
+  + parseNatGo             : Nat -> [Char] -> Nat
+  + parseNatText           : Text -> Nat
+  + raiseParseError        : Nat -> Nat -> Text ->{Exception} x
+  + revGo                  : [a] -> [a] -> [a]
+  + revList                : [a] -> [a]
+  + scanClose              : Nat
+                             -> [Char]
+                             -> (Nat, [Char], Boolean)
+  + splicedPat             : Nat -> Nat -> meta.Pattern
+  + twiceExpand            : Text ->{Exception} meta.Term TermF
+  + twiceFormat            : meta.Term TermF -> Pretty Text
+  + twiceFormatPattern     : meta.Pattern -> Pretty Text
+  + twiceFormatPatternText : meta.Pattern -> Optional Text
+  + twiceFormatText        : meta.Term TermF -> Optional Text
+  + twiceParsePattern      : Text ->{Exception} meta.Pattern
+  + unparseNatTerm         : meta.Term TermF -> Optional Text
+  + unparsePat             : meta.Pattern -> Optional Text
 
   Run `update` to apply these changes to your codebase.
 ```

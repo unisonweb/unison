@@ -148,8 +148,8 @@ unparsePat pat =
     meta.Pattern.PUnbound -> Some "_"
     _ -> None
 
-twiceFormatPattern : meta.Pattern -> Optional Text
-twiceFormatPattern pat =
+twiceFormatPatternText : meta.Pattern -> Optional Text
+twiceFormatPatternText pat =
   match pat with
     meta.Pattern.PSequenceLiteral [p1, p2] ->
       match unparsePat p1 with
@@ -160,6 +160,14 @@ twiceFormatPattern pat =
         None -> None
     _ -> None
 
+-- Issue #13: format operations return a mandatory `Pretty Text`;
+-- `Pretty.empty` declines to format.
+twiceFormatPattern : meta.Pattern -> Pretty Text
+twiceFormatPattern pat =
+  match twiceFormatPatternText pat with
+    Some s -> Pretty.lit s
+    None -> Pretty.empty
+
 unparseNatTerm : meta.Term meta.TermF -> Optional Text
 unparseNatTerm tm =
   match tm with
@@ -167,15 +175,21 @@ unparseNatTerm tm =
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitNat n))) -> Some (Nat.toText n)
     _ -> None
 
-twiceFormat : meta.Term meta.TermF -> Optional Text
-twiceFormat tm =
+twiceFormatText : meta.Term meta.TermF -> Optional Text
+twiceFormatText tm =
   match tm with
-    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann inner _ty)) -> twiceFormat inner
+    meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Ann inner _ty)) -> twiceFormatText inner
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.List xs)) ->
       match mapOptList unparseNatTerm xs with
         Some parts -> Some (joinText ", " parts)
         None -> None
     _ -> None
+
+twiceFormat : meta.Term meta.TermF -> Pretty Text
+twiceFormat tm =
+  match twiceFormatText tm with
+    Some s -> Pretty.lit s
+    None -> Pretty.empty
 
 List.twice : Request {abilities.Literal [Nat]} a -> {Exception} a
 List.twice = cases

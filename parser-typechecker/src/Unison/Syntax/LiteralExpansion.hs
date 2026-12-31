@@ -64,6 +64,7 @@ import Unison.Type qualified as Type
 import Unison.UnisonFile (UnisonFile (..))
 import Unison.UnisonFile qualified as UF
 import Unison.Util.Bytes qualified as Bytes
+import Unison.Util.Pretty qualified as Pretty
 import Unison.Referent qualified as Referent
 import Unison.Var (Var)
 import Unison.Util.Relation qualified as Relation
@@ -138,7 +139,7 @@ data Executor v = Executor
   , runTermType :: Text -> IO (Maybe (Type v ()))
   , runRefType :: Reference -> IO (Maybe (Type v ()))
   , runCtorType :: GConstructorReference Reference -> IO (Maybe (Type v ()))
-  , runFormat :: Reference -> Either (Term v Ann) (Pattern Ann, [v]) -> IO (Either ExpansionError (Maybe Text))
+  , runFormat :: Reference -> Either (Term v Ann) (Pattern Ann, [v]) -> IO (Either ExpansionError (Pretty.Pretty Text))
   , runParseBody :: Reference -> ExpansionSort -> Text -> IO (Either ExpansionError (Either (ProtoTerm v ()) (ProtoPat v ())))
   }
 
@@ -260,12 +261,17 @@ expandLiteralsInTerm penv executor source rootExpected typeEnv tm = do
     -- expansion and re-parse its output; only a body that
     -- round-trips to the same final expansion (modulo annotations)
     -- earns a provenance marker. Any failure leaves the plain
-    -- expansion, so the definition still elaborates.
+    -- expansion, so the definition still elaborates. The mandatory
+    -- @Pretty Text@ result is rendered at width zero here, which
+    -- deterministically selects the first alternative of every
+    -- @Pretty.orElse@ and never breaks a @Pretty.wrap@, and an
+    -- empty result is the handler declining to format (issue #13).
     roundtripMarker :: Ann -> Text -> Reference -> Term v Ann -> IO (Term v Ann)
     roundtripMarker ann headName handlerRef finalExpansion = do
       formatResult <- runFormat executor handlerRef (Left finalExpansion)
       case formatResult of
-        Right (Just bodyText) -> do
+        Right bodyPretty
+          | not (Pretty.isEmpty bodyPretty), let bodyText = Pretty.render (Pretty.Width 0) bodyPretty -> do
           protoResult <- runParseBody executor handlerRef ExpressionSort bodyText
           case protoResult of
             Right (Left proto2) -> case validateSegments ann headName bodyText (protoSplices proto2 ++ protoTermPatSplices proto2) of
@@ -550,7 +556,8 @@ expandLiteralsInTerm penv executor source rootExpected typeEnv tm = do
       | otherwise = do
       formatResult <- runFormat executor handlerRef (Right (finalPat, binderNames))
       case formatResult of
-        Right (Just bodyText) -> do
+        Right bodyPretty
+          | not (Pretty.isEmpty bodyPretty), let bodyText = Pretty.render (Pretty.Width 0) bodyPretty -> do
           protoResult <- runParseBody executor handlerRef PatternSort bodyText
           case protoResult of
             Right (Right proto2) -> case validateSegments ann headName bodyText (protoPatSplices proto2) of

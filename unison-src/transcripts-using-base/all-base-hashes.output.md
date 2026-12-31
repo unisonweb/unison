@@ -2822,23 +2822,23 @@ This transcript is intended to make visible accidental changes to the hashing al
   771.  -- #nk9jfsoidsc5h3nhcf1p6528t6c5hqui3hridbvaqnruel4jns3qo6plgups2sgi82c9jgt9ba1qlkum1bdjdgp75h7si2thbo7tcfg#1
         builtin.Map.Tip, Map.Tip : Map k v
         
-  772.  -- #fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8
+  772.  -- #7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g
         ability builtin.meta.abilities.Literal t
         
-  773.  -- #fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8#2
+  773.  -- #7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g#0
         builtin.meta.abilities.Literal.formatExpression : meta.Term
           TermF
-        ->{abilities.Literal t} Optional Text
+        ->{abilities.Literal t} Pretty Text
         
-  774.  -- #fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8#0
+  774.  -- #7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g#3
         builtin.meta.abilities.Literal.formatPattern : meta.Pattern
-        ->{abilities.Literal t} Optional Text
+        ->{abilities.Literal t} Pretty Text
         
-  775.  -- #fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8#3
+  775.  -- #7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g#1
         builtin.meta.abilities.Literal.parseExpression : Text
         ->{abilities.Literal t} meta.Term TermF
         
-  776.  -- #fchmo1j4q5fvjcokk3irrria9jobnhc0fto47f49evmcjeb19bcmstojkoigahors1c94tfg50addlvcmi5j2mb9ncglhpsupvgnga8#1
+  776.  -- #7akhtq3ocssalk8lrsq4c833r38eor9dsbmihbeh1vads6u3f2k482e416pvcpf7fvnlv39tos404sv001vkski2b5i4hujlpkk565g#2
         builtin.meta.abilities.Literal.parsePattern : Text
         ->{abilities.Literal t} meta.Pattern
         

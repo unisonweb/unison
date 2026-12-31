@@ -300,12 +300,20 @@ fmtFormatTerm term =
                 Some src -> Some ("%s{{" ++ src ++ "}}")
                 None -> None
 
-fmtFormat : meta.Term meta.TermF -> Optional Text
-fmtFormat term =
+fmtFormatText : meta.Term meta.TermF -> Optional Text
+fmtFormatText term =
   match term with
     meta.Term.Term _ (meta.ABT.Tm (meta.TermF.Lit (meta.Literal.LitText t))) ->
       Some (fmtEscapePercent t)
     _ -> fmtFormatTerm term
+
+-- Issue #13: format operations return a mandatory `Pretty Text`;
+-- `Pretty.empty` declines to format.
+fmtFormat : meta.Term meta.TermF -> Pretty Text
+fmtFormat term =
+  match fmtFormatText term with
+    Some s -> Pretty.lit s
+    None -> Pretty.empty
 
 fmt : Request {abilities.Literal Text} a -> {Exception} a
 fmt = cases
@@ -316,7 +324,7 @@ fmt = cases
   { abilities.Literal.parsePattern _body -> k } ->
     handle (k (raiseParseError 0 0 "fmt: pattern forms are not supported")) with fmt
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with fmt
+    handle (k Pretty.empty) with fmt
   { a } -> a
 
 name : Text

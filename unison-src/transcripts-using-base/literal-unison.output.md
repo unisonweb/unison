@@ -23,11 +23,11 @@ Nat.adder = cases
   { abilities.Literal.parseExpression _body -> k } ->
     handle (k (plusOne two)) with Nat.adder
   { abilities.Literal.formatExpression _term -> k } ->
-    handle (k None) with Nat.adder
+    handle (k Pretty.empty) with Nat.adder
   { abilities.Literal.parsePattern _body -> k } ->
     handle (k meta.Pattern.PUnbound) with Nat.adder
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with Nat.adder
+    handle (k Pretty.empty) with Nat.adder
   { a } -> a
 
 Nat.inc : Request {abilities.Literal (Nat -> Nat)} a -> {Exception} a
@@ -35,11 +35,11 @@ Nat.inc = cases
   { abilities.Literal.parseExpression _body -> k } ->
     handle (k $unison{{ x -> (Nat.+) x 1 }}) with Nat.inc
   { abilities.Literal.formatExpression _term -> k } ->
-    handle (k None) with Nat.inc
+    handle (k Pretty.empty) with Nat.inc
   { abilities.Literal.parsePattern _body -> k } ->
     handle (k meta.Pattern.PUnbound) with Nat.inc
   { abilities.Literal.formatPattern _pat -> k } ->
-    handle (k None) with Nat.inc
+    handle (k Pretty.empty) with Nat.inc
   { a } -> a
 
 codebaseAlias = unison
