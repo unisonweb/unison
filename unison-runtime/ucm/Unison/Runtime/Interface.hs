@@ -100,7 +100,7 @@ import Unison.Runtime.Machine
     refNumsTm,
     refNumsTy,
   )
-import Unison.Runtime.Machine.Types (MetaCallbacksRT (..))
+import Unison.Runtime.Machine.Types (MetaCallbacksRT (..), noMetaCallbacks)
 import Unison.Runtime.MetaCompile qualified as MetaC
 import Unison.Runtime.MetaDecompile qualified as MetaDecomp
 import Unison.Runtime.MetaTags qualified as TT
@@ -581,7 +581,15 @@ interpEvalDirect ::
   IO (Either Error (Response DecompError, Term Symbol))
 interpEvalDirect activeThreads cleanupThreads ctxVar prof cl metaPut ppe tm =
   catchErrors $ do
-    ctx <- readIORef ctxVar
+    ctx0 <- readIORef ctxVar
+    -- Loading the batch pre-evaluates top-level constants
+    -- through the cache (preEvalTopLevelConstants) before
+    -- evalInContext installs the EvalCtx-aware callbacks, so
+    -- install the pure static callbacks first: pure primops
+    -- called from constants (Meta.linkRef and Meta.normalize
+    -- in literal provider helpers) must already work there,
+    -- in sandboxed evaluations as well as ordinary ones.
+    let ctx = ctx0 {ccache = (ccache ctx0) {metaCallbacks = staticMetaCallbacks}}
     (tyrs, tmrs) <- collectDeps cl tm
     (ctx, _) <- loadDeps cl ppe ctx tyrs tmrs
     (ctx, _, init) <- prepareEvaluation ppe tm ctx
@@ -1240,6 +1248,33 @@ evalInContext ppe cl metaPut ctx prof activeThreads w = do
   case outcome of
     Left failed -> pure (Left (failed decom))
     Right () -> Right . first mkResponse . decom <$> readIORef r
+
+-- | Pure 'Meta.linkRef' without EvalCtx backmapping, for
+-- pre-evaluation of top-level constants (see
+-- 'staticMetaCallbacks'). The identity backmap is exact for
+-- references that are already codebase references, but a
+-- termLink of a user term inside a constant carries its
+-- intermediate hash here rather than the canonical hash
+-- produced during evaluation proper, so consumers must not
+-- assume the two references compare equal.
+metaLinkRefPure :: Val -> IO Val
+metaLinkRefPure = \case
+  BoxedVal (Foreign (WrapReferent (RF.Ref r))) -> pure (encodeMetaReference r)
+  _ -> pure (encodeMetaReference (RF.Builtin "Meta.linkRef: bad input"))
+
+-- | The pure Meta callbacks, installed on the cache before
+-- evaluation proper (see 'interpEvalDirect'): batch loading
+-- pre-evaluates top-level constants through the cache before
+-- 'evalInContext' installs its EvalCtx-aware callbacks, and
+-- pure primops called from those constants must work there.
+-- All other callbacks keep the stub behaviour until
+-- 'evalInContext' replaces the whole record.
+staticMetaCallbacks :: MetaCallbacksRT
+staticMetaCallbacks =
+  noMetaCallbacks
+    { metaNormalize = either metaLeftText (metaRight . MetaDecomp.convertTerm) . MetaC.compileTerm,
+      metaLinkRef = metaLinkRefPure
+    }
 
 -- | @Left t@ as a runtime @Either Text x@ closure.
 metaLeftText :: Text -> Val
