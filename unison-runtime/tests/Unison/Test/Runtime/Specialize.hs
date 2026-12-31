@@ -138,7 +138,12 @@ effectfulByType =
 -- | Builtins whose type has an ability and that known code may use all
 -- the same, each with the reason.
 effectfulButRunnable :: [Text]
-effectfulButRunnable = []
+effectfulButRunnable =
+  -- The @$unison@ notation handler: it is intercepted by the literal
+  -- expansion pass and never executed as an ordinary handler, so it
+  -- occurs in known code only as the handler reference carried by
+  -- @literal.mark@ wrappers, which is inert data.
+  ["unison"]
 
 -- | A builtin that can do IO or touch mutable state must be one the
 -- runtime refuses to run while specializing. This fails when such a

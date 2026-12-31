@@ -129,7 +129,7 @@ duplicates : 'Boolean
 duplicates _ = rejected (meta.Builder.Node (meta.TermF.Record [("x", [| 1 |]), ("x", [| 2 |])]))
 unsorted : 'Boolean
 unsorted _ =
-  pat = meta.Pattern.PRecord [("z", meta.Pattern.PVar), ("a", meta.Pattern.PVar)]
+  pat = meta.Pattern.PRecord [("z", (meta.Pattern.PVar "")), ("a", (meta.Pattern.PVar ""))]
   body = meta.Builder.Bind "z" (z -> meta.Builder.Bind "a" (_ -> z))
   branch = meta.MatchCase.MatchCase pat None body
   rejected (meta.Builder.Node (meta.TermF.Match [| { z: 3, a: 4 } |] [branch]))

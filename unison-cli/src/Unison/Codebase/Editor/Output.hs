@@ -93,6 +93,7 @@ import Unison.ShortHash (ShortHash)
 import Unison.Symbol (Symbol)
 import Unison.Sync.Types qualified as Share (DownloadEntitiesError, UploadEntitiesError)
 import Unison.SyncV2.Types qualified as SyncV2
+import Unison.Syntax.Lexer.Token (Token)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.SourceFilePrinter (SourcePrintingError)
 import Unison.Term (Term)
@@ -509,6 +510,7 @@ data Output
   | DeleteFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure !ScratchFileHandoff
   | UpdateTypecheckingFailure2 !ScratchFileHandoff
+  | LiteralExpansionFailure !(Token Text)
   | UpgradeFailure !ScratchFileHandoff !(List.NonEmpty (NameSegment, NameSegment))
   | UpgradeSuccess !(List.NonEmpty (NameSegment, NameSegment)) !(Map NameSegment NameSegment)
   | -- | Whether the scratch file has conflict markers.
@@ -681,6 +683,7 @@ isFailure o = case o of
   DeleteFailure {} -> True
   UpdateTypecheckingFailure {} -> True
   UpdateTypecheckingFailure2 {} -> True
+  LiteralExpansionFailure {} -> True
   AmbiguousCloneLocal {} -> True
   AmbiguousCloneRemote {} -> True
   ClonedProjectBranch {} -> False

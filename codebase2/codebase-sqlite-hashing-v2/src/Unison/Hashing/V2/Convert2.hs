@@ -226,6 +226,8 @@ v2ToH2Term = ABT.transform convertF
       V2.Term.PEffectBind r conId pats pat -> H2.PatternEffectBind () (v2ToH2Reference r) conId (convertPattern <$> pats) (convertPattern pat)
       V2.Term.PSequenceLiteral pats -> H2.PatternSequenceLiteral () (convertPattern <$> pats)
       V2.Term.PSequenceOp l op r -> H2.PatternSequenceOp () (convertPattern l) (convertSequenceOp op) (convertPattern r)
+      V2.Term.PMarked r p -> H2.PatternMarked () (v2ToH2Reference r) (convertPattern p)
+      V2.Term.PLiteralForm h b -> H2.PatternLiteralForm () h b
 
     convertSequenceOp :: V2.Term.SeqOp -> H2.SeqOp
     convertSequenceOp = \case

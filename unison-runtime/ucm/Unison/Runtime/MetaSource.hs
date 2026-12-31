@@ -7,6 +7,11 @@
 -- dependent types. Keep the pins in Unison.Type and the versions of
 -- builtins using these types in sync. Use UCM's find.verbose on the
 -- declarations alone to obtain the new hashes before checking the builders.
+--
+-- The @abilities.Literal@ format operations return a mandatory
+-- @Pretty Text@ (issue #13), using the builtin @Pretty@ type from
+-- "Unison.Runtime.IOSource"; a handler that declines to format
+-- returns @Pretty.empty@, which consumers treat as no format.
 module Unison.Runtime.MetaSource where
 
 import Control.Monad.Morph (hoist)
@@ -28,10 +33,13 @@ import Unison.PrettyPrintEnv.Names qualified as PPE
 import Unison.PrintError qualified as PrintError
 import Unison.Reference qualified as R
 import Unison.Result qualified as Result
+import Unison.Runtime.IOSource qualified as IOSource
 import Unison.Symbol (Symbol)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Typechecker qualified as Typechecker
+import Unison.Typechecker.TypeLookup qualified as TL
 import Unison.UnisonFile qualified as UF
+import Unison.UnisonFile.Names qualified as UFNames
 import Unison.Util.Monoid (intercalateMap)
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Var qualified as Var
@@ -41,12 +49,37 @@ parsingEnv =
   Parser.ParsingEnv
     { uniqueNames = mempty,
       uniqueTypeGuid = \_ -> pure Nothing,
-      names = Builtin.names,
+      names = Builtin.names <> UFNames.typecheckedToNames IOSource.typecheckedFile',
       maybeNamespace = Nothing,
       insideQuote = False,
       localNamespacePrefixedTypesAndConstructors = mempty,
       allowImplicitSyntax = False
     }
+
+-- | The external declarations available when typechecking this
+-- file: the Haskell builtins plus the declarations from
+-- "Unison.Runtime.IOSource", whose names are also merged into
+-- 'parsingEnv'. The IOSource types are needed here because the
+-- @abilities.Literal@ format operations return the builtin
+-- @Pretty Text@ type (issue #13), which is defined there.
+mergedTypeLookup :: TL.TypeLookup Symbol Ann
+mergedTypeLookup =
+  TL.TypeLookup
+    { TL.typeOfTerms =
+        Map.union
+          (Map.fromList [(ref, ty) | (_, ref, _, _, ty) <- Map.elems (UF.hashTerms ioFile)])
+          (TL.typeOfTerms Builtin.typeLookup)
+    , TL.dataDecls =
+        Map.union
+          (Map.fromList [pair | pair <- Map.elems (UF.dataDeclarations' ioFile)])
+          (TL.dataDecls Builtin.typeLookup)
+    , TL.effectDecls =
+        Map.union
+          (Map.fromList [pair | pair <- Map.elems (UF.effectDeclarations' ioFile)])
+          (TL.effectDecls Builtin.typeLookup)
+    }
+  where
+    ioFile = IOSource.typecheckedFile'
 
 typecheckingEnv :: Typechecker.Env Symbol Ann
 typecheckingEnv =
@@ -54,7 +87,7 @@ typecheckingEnv =
     computeTypecheckingEnvironment
       (ShouldUseTndr'Yes parsingEnv)
       []
-      (\_ -> pure (External <$ Builtin.typeLookup))
+      (\_ -> pure (External <$ mergedTypeLookup))
       parsedFile
 
 parsedFile :: UF.UnisonFile Symbol Ann
@@ -79,6 +112,12 @@ typeNamedId :: String -> R.Id
 typeNamedId s =
   case Map.lookup (Var.nameds s) (UF.dataDeclarationsId' typecheckedFile) of
     Nothing -> error $ "No meta-builtin type called: " <> s
+    Just (rid, _) -> rid
+
+abilityNamedId :: String -> R.Id
+abilityNamedId s =
+  case Map.lookup (Var.nameds s) (UF.effectDeclarationsId' typecheckedFile) of
+    Nothing -> error $ "No meta-builtin ability called: " <> s
     Just (rid, _) -> rid
 
 typeNamed :: String -> R.Reference
@@ -128,6 +167,21 @@ termRef = typeNamed "Term"
 termFRef = typeNamed "TermF"
 typeFRef = typeNamed "TypeF"
 
+-- | Typed-literal-notation additions (prototype/tlm): the segment
+-- type carried by splice references, and the `Literal` ability
+-- whose `parseExpression` operation a notation handler implements.
+segmentRef :: R.Reference
+segmentRef = typeNamed "literal.Segment"
+
+literalAbilityRef :: R.Reference
+literalAbilityRef = R.DerivedId $ abilityNamedId "abilities.Literal"
+
+literalParseExpressionId, literalParsePatternId, literalFormatExpressionId, literalFormatPatternId :: DD.ConstructorId
+literalParseExpressionId = constructorNamed literalAbilityRef "abilities.Literal.parseExpression"
+literalParsePatternId = constructorNamed literalAbilityRef "abilities.Literal.parsePattern"
+literalFormatExpressionId = constructorNamed literalAbilityRef "abilities.Literal.formatExpression"
+literalFormatPatternId = constructorNamed literalAbilityRef "abilities.Literal.formatPattern"
+
 -- | All 14 meta-type references in declaration order. Exposed so
 -- 'Unison.Runtime.Builtin.Types' can fold them into the runtime's
 -- @builtinTypeNumbering@ map (which is what @mkTags@/@packTags@
@@ -147,7 +201,9 @@ typeReferences =
     abtRef,
     termRef,
     termFRef,
-    typeFRef
+    typeFRef,
+    segmentRef,
+    literalAbilityRef
   ]
 
 -- ---------------------------------------------------------------
@@ -212,7 +268,8 @@ patternPConstructorId,
   patternPEffectBindId,
   patternPRecordId,
   patternPSequenceLiteralId,
-  patternPSequenceOpId ::
+  patternPSequenceOpId,
+  patternPSplicedId ::
     DD.ConstructorId
 patternPConstructorId = constructorNamed patternRef "Pattern.PConstructor"
 patternPAsId = constructorNamed patternRef "Pattern.PAs"
@@ -221,6 +278,7 @@ patternPEffectBindId = constructorNamed patternRef "Pattern.PEffectBind"
 patternPRecordId = constructorNamed patternRef "Pattern.PRecord"
 patternPSequenceLiteralId = constructorNamed patternRef "Pattern.PSequenceLiteral"
 patternPSequenceOpId = constructorNamed patternRef "Pattern.PSequenceOp"
+patternPSplicedId = constructorNamed patternRef "Pattern.PSpliced"
 
 kindKStarId, kindKArrowId :: DD.ConstructorId
 kindKStarId = constructorNamed kindRef "Kind.KStar"
@@ -265,7 +323,8 @@ termFRefId,
   termFRecordSetBlockId,
   termFListId,
   termFTermLinkId,
-  termFTypeLinkId ::
+  termFTypeLinkId,
+  termFSplicedId ::
     DD.ConstructorId
 termFRefId = constructorNamed termFRef "TermF.Ref"
 termFConstructorId = constructorNamed termFRef "TermF.Constructor"
@@ -277,6 +336,10 @@ termFRecordSetBlockId = constructorNamed termFRef "TermF.RecordSetBlock"
 termFListId = constructorNamed termFRef "TermF.List"
 termFTermLinkId = constructorNamed termFRef "TermF.TermLink"
 termFTypeLinkId = constructorNamed termFRef "TermF.TypeLink"
+termFSplicedId = constructorNamed termFRef "TermF.Spliced"
+
+segmentCtorId :: DD.ConstructorId
+segmentCtorId = constructorNamed segmentRef "literal.Segment.literal.Segment"
 
 typeFArrowId,
   typeFImplicitArrowId,
@@ -354,7 +417,7 @@ unique[e5j087ioc7sfa7ul1epkmrchbsta4udp] type SeqOp = PCons | PSnoc | PConcat
 
 unique[fhev77u0iqgr0uuqfa5kbba2cnvfbrb6] type Pattern
   = PUnbound
-  | PVar
+  | PVar Text
   | PBoolean Boolean
   | PInt Int
   | PNat Nat
@@ -363,12 +426,13 @@ unique[fhev77u0iqgr0uuqfa5kbba2cnvfbrb6] type Pattern
   | PChar Char
   | PBytes Bytes
   | PConstructor Reference Nat [Pattern]
-  | PAs Pattern
+  | PAs Text Pattern
   | PEffectPure Pattern
   | PEffectBind Reference Nat [Pattern] Pattern
   | PRecord [(Text, Pattern)]
   | PSequenceLiteral [Pattern]
   | PSequenceOp Pattern SeqOp Pattern
+  | PSpliced literal.Segment (Term TypeF)
 
 unique[g97m4j0ovcl5s1ptllnvkrqi54ioikdj] type Kind
   = KStar
@@ -385,6 +449,8 @@ unique[vf7u61ih3hqiie7tcllu65j97jhv1hvc] type ABT f a
 
 unique[h18fbo09gcagjvueom878lurtosfq5q0] type Term f =
   Term (Set Name) (ABT f (Term f))
+
+unique[ahl6qy0hlqm4eyczbswh9kbxqdvebv3h] type literal.Segment = literal.Segment Nat Nat
 
 unique[a3c5nm68h7v8hb8ngbb87fgijjp16nha] type TermF a
   = App a a
@@ -405,6 +471,7 @@ unique[a3c5nm68h7v8hb8ngbb87fgijjp16nha] type TermF a
   | RecordSetBlock [Text] [(Text, a)] a
   | TermLink Referent
   | TypeLink Reference
+  | Spliced literal.Segment (Term TypeF)
 
 unique[jju6gn1j4easdp7sf3681ui4iha1fhde] type TypeF a
   = Arrow a a
@@ -490,6 +557,7 @@ Builder.mapLayer go layer =
     TermF.RecordSetBlock path fields r -> TermF.RecordSetBlock path (Builder.mapList field fields) (go r)
     TermF.TermLink l -> TermF.TermLink l
     TermF.TypeLink l -> TermF.TypeLink l
+    TermF.Spliced seg ty -> TermF.Spliced seg ty
 
 Builder.reify : [(Builder.Key, Text)] -> Builder ->{Scope s, Builder.Invalid} Term TermF
 Builder.reify env = cases
@@ -542,5 +610,10 @@ Builder.typecheck : Builder ->{IO} Either Text (Term TypeF)
 Builder.typecheck code = match Builder.toTerm code with
   Left e -> Left e
   Right t -> Meta.typecheck t
+unique[dk2sontxtqv7a5atmyh9y9ap3q70zq5j] ability abilities.Literal t where
+  parseExpression : Text -> {abilities.Literal t} Term TermF
+  parsePattern : Text -> {abilities.Literal t} Pattern
+  formatExpression : Term TermF -> Pretty Text
+  formatPattern : Pattern -> Pretty Text
 
 |]

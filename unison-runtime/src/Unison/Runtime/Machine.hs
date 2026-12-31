@@ -78,6 +78,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Timeout (timeout)
 import Unison.ABT.Normalized qualified as ABTN
 import Unison.Hash qualified as Hash
+import Unison.Hash32 qualified as Hash32
 import Unison.Prelude hiding (Text)
 import Unison.Reference
   ( Reference,
@@ -355,6 +356,21 @@ exec ::
   CombIx ->
   MInstr ->
   IO (Bool, HEnv, Stack, K)
+-- | `Meta.hashText`: a `meta.Hash` value (a `Data1`-wrapped
+-- `Bytes` payload) rendered as its `#<base32>` source form, so
+-- pure formatters can emit reparseable derived references.
+-- Non-hash inputs render as empty text.
+metaHashText :: Val -> Val
+metaHashText = \case
+  BoxedVal (Data1 _ (BoxedVal (BytesC b))) ->
+    BoxedVal
+      ( TextC
+          ( Util.Text.fromText
+              ("#" <> Hash32.toText (Hash32.fromHash (Hash.fromByteString (Bytes.toByteString b))))
+          )
+      )
+  _ -> BoxedVal (TextC Util.Text.empty)
+
 #ifdef STACK_CHECK
 exec _ _ !_ !stk !_ !_ instr
   | debugger stk "exec" instr = undefined
@@ -494,6 +510,11 @@ exec env henv !_activeThreads !stk !k _ (Prim1 MLNR i) = do
   v <- peekOff stk i
   stk <- bump stk
   poke stk =<< metaLinkRef (metaCallbacks env) v
+  pure (False, henv, stk, k)
+exec _env henv !_activeThreads !stk !k _ (Prim1 MHTX i) = do
+  v <- peekOff stk i
+  stk <- bump stk
+  poke stk (metaHashText v)
   pure (False, henv, stk, k)
 exec env henv !_activeThreads !stk !k _ (Prim1 MDTM i) = do
   v <- peekOff stk i

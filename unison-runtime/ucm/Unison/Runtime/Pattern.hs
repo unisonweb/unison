@@ -139,6 +139,7 @@ choose (h : hs) m
 refutable :: P.Pattern a -> Bool
 refutable (P.Unbound _) = False
 refutable (P.Var _) = False
+refutable (P.Marked _ _ p) = refutable p
 refutable _ = True
 
 noMatches :: PatternRow v -> Bool
@@ -647,6 +648,7 @@ normalizeSeqP (P.SequenceOp a p0 op q0) =
     (op, p, q) -> P.SequenceOp a p op q
 normalizeSeqP (P.RecordLiteral a fields) =
   P.RecordLiteral a (normalizeSeqP <$> fields)
+normalizeSeqP (P.Marked a r p) = P.Marked a r (normalizeSeqP p)
 normalizeSeqP p = p
 
 -- Prepares a pattern for compilation, like `preparePattern`. This
@@ -673,6 +675,7 @@ prepareAs (P.SequenceOp _ p op q) u = do
   flip (P.SequenceOp u) op
     <$> preparePattern p
     <*> preparePattern q
+prepareAs (P.Marked _ _ p) u = prepareAs p u
 prepareAs p u = pure $ u <$ p
 
 -- Prepares a pattern for compilation. This removes the existing
@@ -957,6 +960,7 @@ determineType :: (Show a) => [P.Pattern a] -> PType
 determineType = foldMap f
   where
     f (P.As _ p) = f p
+    f (P.Marked _ _ p) = f p
     f P.Int {} = PData Rf.intRef
     f P.Nat {} = PData Rf.natRef
     f P.Float {} = PData Rf.floatRef

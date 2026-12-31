@@ -31,7 +31,7 @@ where
 
 import Control.Lens qualified as Lens
 import Control.Monad.State qualified as S
-import Data.Char (digitToInt, isAlphaNum, isDigit, isHexDigit, isOctDigit, isSpace, ord, toLower)
+import Data.Char (digitToInt, isAlphaNum, isDigit, isHexDigit, isLower, isOctDigit, isSpace, ord, toLower)
 import Data.Foldable qualified as Foldable
 import Data.Functor.Classes (Show1 (..), showsPrec1)
 import Data.List qualified as List
@@ -137,6 +137,10 @@ data Lexeme
     Hash ShortHash
   | Err Err
   | Doc (Doc.UntitledSection (Doc.Tree (Token (ReferenceType, HQ'.HashQualified Name)) [Token Lexeme]))
+  | -- | a generalized literal form @$name{{body}}@ (prototype/tlm):
+    -- the notation head name and the verbatim body text between the
+    -- outer delimiters
+    GeneralizedLiteral String String
   deriving stock (Eq, Show, Ord)
 
 type IsVirtual = Bool -- is it a virtual semi or an actual semi?
@@ -360,6 +364,7 @@ displayLexeme = \case
   Hash h -> Text.unpack (SH.toText h)
   Err e -> show e
   Doc _ -> "doc structure"
+  GeneralizedLiteral head _body -> "$" <> head <> "{{...}}"
 
 -- | The `Doc` lexer as documented on unison-lang.org
 doc2 :: P [Token Lexeme]
@@ -428,6 +433,120 @@ doc2 = do
       where
         ok s = length [() | '\n' <- s] < 2
 
+-- | Lex a generalized literal form @$name{{...}}@ (prototype/tlm).
+--
+-- The lexer only recognises the outer form: a @$@ immediately
+-- followed by a qualified name whose final segment begins with a
+-- lowercase letter, then @{\{}@ immediately after the name. The
+-- body is the verbatim source between the outer delimiters, found
+-- by counting @{\{}@ / @}}@ balance. While inside nested
+-- @{\{}...}}@ regions (where host code conventionally appears),
+-- Unison lexical rules for strings, character literals, and
+-- comments are applied so braces inside them do not affect the
+-- balance; at the outermost level the body is treated purely as
+-- raw provider text.
+generalizedLiteral :: P Lexeme
+generalizedLiteral = do
+  headName <- P.try generalizedHead
+  body <- scanBody (1 :: Int) []
+  pure $ GeneralizedLiteral headName body
+  where
+    -- The opening parse, in the same idiom as `open` in the reserved
+    -- token alternatives below (a single tokenP-wrapped literal),
+    -- except that no Open token or layout block is produced,
+    -- because the body is raw provider text. The surrounding P.try
+    -- restores the input on failure so the identifier alternative
+    -- can still tokenize a `$name` that is not a literal head.
+    generalizedHead = do
+      _ <- tokenP (char '$')
+      name <- qualifiedName
+      _ <- tokenP (lit "{{")
+      pure name
+    lowerStart c = wordyIdStartChar c && isLower c
+    segment startPred = do
+      c <- P.satisfy startPred
+      cs <- P.takeWhileP (Just "identifier") wordyIdChar
+      pure (c : cs)
+    qualifiedName = do
+      first <- segment wordyIdStartChar
+      rest <- many (char '.' *> segment lowerStart)
+      if null rest && not (lowerStart (case first of (c : _) -> c; [] -> '_' ))
+        then fail "generalized literal head must begin with a lowercase letter"
+        else pure $ first <> concat rest
+    scanBody depth accRev =
+      (do _ <- P.try (lit "}}")
+          if depth == 1
+            then pure $ reverse accRev
+            else scanBody (depth - 1) ('}': '}' : accRev))
+        <|> (do _ <- P.try (lit "{{")
+                scanBody (depth + 1) ('{': '{' : accRev))
+        <|> nestedOpeners
+        <|> do
+          c <- P.anySingle
+          scanBody depth (c : accRev)
+      where
+        -- Inside a nested {{...}} region (depth > 1), where host code
+        -- conventionally appears, skip Unison strings, char literals,
+        -- and comments so their braces do not affect the balance. Each
+        -- opener is a P.try alternative tried before consuming a
+        -- single character; at the outermost level the body is raw.
+        nestedOpeners =
+          if depth > 1
+            then
+              (do _ <- P.try (lit "--")
+                  skipLineComment ('-': '-': accRev)
+                    >>= scanBody depth)
+                <|> (do _ <- P.try (lit "{-")
+                        skipBlockComment (1 :: Int) ('-': '{': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (lit "\"\"\"")
+                        goTriple ('"': '"': '"': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (lit "\"")
+                        goSingle ('"': accRev)
+                          >>= scanBody depth)
+                <|> (do _ <- P.try (char '?')
+                        scanCharLit ('?': accRev)
+                          >>= scanBody depth)
+            else fail "outermost body is raw provider text"
+    goSingle acc = do
+      c <- P.anySingle
+      case c of
+        '"' -> pure (c : acc)
+        '\\' -> do
+          c2 <- P.anySingle
+          goSingle (c2 : c : acc)
+        _ -> goSingle (c : acc)
+    goTriple acc =
+      (do _ <- P.try (lit "\"\"\"")
+          pure ('"': '"': '"': acc))
+        <|> do
+          c <- P.anySingle
+          goTriple (c : acc)
+    scanCharLit accRev = do
+      c <- P.anySingle
+      if c == '\\'
+        then do
+          c2 <- P.anySingle
+          pure (c2 : c : accRev)
+        else pure (c : accRev)
+    skipLineComment accRev =
+      (do c <- P.anySingle
+          if c == '\n'
+            then pure (c : accRev)
+            else skipLineComment (c : accRev))
+        <|> pure accRev
+    skipBlockComment nest accRev =
+      (do _ <- P.try (lit "{-")
+          skipBlockComment (nest + 1) ('-': '{': accRev))
+        <|> (do _ <- P.try (lit "-}")
+                if nest == 1
+                  then pure ('}': '-': accRev)
+                  else skipBlockComment (nest - 1) ('}': '-': accRev))
+        <|> do
+          c <- P.anySingle
+          skipBlockComment nest (c : accRev)
+
 typeOrTerm :: (Monad m) => P.ParsecT (Token Err) String m (ReferenceType, HQ'.HashQualified Name)
 typeOrTerm = do
   mtype <- P.optional $ typeOrAbility' <* CP.space
@@ -465,7 +584,7 @@ lexemes eof =
         <|> token numeric
         <|> token character
         <|> reserved
-        <|> token identifierLexemeP
+        <|> token (generalizedLiteral <|> identifierLexemeP)
         <|> (asum . map token) [semi, textual, hash]
 
     semi = char ';' $> Semi False
@@ -1035,6 +1154,7 @@ instance P.VisualStream [Token Lexeme] where
       pretty (Semi True) = "<virtual semicolon>"
       pretty (Semi False) = ";"
       pretty (Doc d) = show d
+      pretty (GeneralizedLiteral h b) = "$" <> h <> "{{" <> b <> "}}"
       pad (Pos line1 col1) (Pos line2 col2) =
         if line1 == line2
           then replicate (col2 - col1) ' '

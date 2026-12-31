@@ -20,6 +20,7 @@ module Unison.Syntax.Parser
     closeBlock,
     optionalCloseBlock,
     doc,
+    generalizedLiteral,
     failCommitted,
     failureIf,
     hqInfixId,
@@ -538,6 +539,14 @@ doc ::
   P v m (L.Token (Doc.UntitledSection (Doc.Tree (L.Token (ReferenceType, HQ'.HashQualified Name)) [L.Token L.Lexeme])))
 doc = queryToken \case
   L.Doc d -> pure d
+  _ -> Nothing
+
+-- | A generalized literal form @$name{{body}}@ (prototype/tlm),
+-- as a token carrying the notation head name and the verbatim
+-- body text.
+generalizedLiteral :: (Ord v) => P v m (L.Token (String, String))
+generalizedLiteral = queryToken \case
+  L.GeneralizedLiteral headName body -> pure (headName, body)
   _ -> Nothing
 
 -- | Parses a tuple of 'a's, or a single parenthesized 'a'

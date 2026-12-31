@@ -193,7 +193,7 @@ patternVal = \case
   Pat.RecordLiteral _ fields ->
     BoxedVal $ Data1 TT.metaPatternPRecordTag (fieldsVal patternVal (Map.toAscList fields))
   Pat.Unbound _ -> BoxedVal $ Enum TT.metaPatternPUnboundTag
-  Pat.Var _ -> BoxedVal $ Enum TT.metaPatternPVarTag
+  Pat.Var _ -> BoxedVal $ Data1 TT.metaPatternPVarTag (textVal "")
   Pat.Boolean _ b ->
     BoxedVal $ Data1 TT.metaPatternPBooleanTag (boolVal b)
   Pat.Int _ i ->
@@ -209,7 +209,7 @@ patternVal = \case
   Pat.Bytes _ b ->
     BoxedVal $ Data1 TT.metaPatternPBytesTag (bytesVal b)
   Pat.As _ p ->
-    BoxedVal $ Data1 TT.metaPatternPAsTag (patternVal p)
+    BoxedVal $ DataC TT.metaPatternPAsTag [textVal "", patternVal p]
   Pat.EffectPure _ p ->
     BoxedVal $ Data1 TT.metaPatternPEffectPureTag (patternVal p)
   Pat.EffectBind _ (ConstructorReference r cid) ps cont ->
@@ -245,6 +245,8 @@ patternVal = \case
             patternVal r
           ]
         )
+  Pat.Marked _ _ p -> patternVal p
+  Pat.LiteralForm _ _ _ -> BoxedVal $ Enum TT.metaPatternPUnboundTag
 
 seqOpVal :: SeqOp -> Val
 seqOpVal = \case

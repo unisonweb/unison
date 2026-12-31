@@ -100,6 +100,7 @@ import Unison.HistoryComment (HistoryComment (..), HistoryCommentRevision (..), 
 import Unison.LabeledDependency (LabeledDependency)
 import Unison.LabeledDependency qualified as LD
 import Unison.Lexer.Pos (Pos (..))
+import Unison.Syntax.Lexer.Token (Token (..))
 import Unison.Merge (GUpdated (..), TwoWay (..))
 import Unison.Merge qualified as Merge
 import Unison.Merge.DiffOp qualified as Merge.DiffOp
@@ -2315,6 +2316,15 @@ notifyUser dir issueFn = \case
                        <> P.group (P.backticked "cancel" <> ".")
                  ]
           )
+  LiteralExpansionFailure err@(Token _ s e) ->
+    pure . P.wrap $
+      "Literal expansion failed: " <> P.text err.payload <> P.text suffix
+    where
+      suffix = case (s, e) of
+        (Pos 0 0, _) -> ""
+        (Pos l1 c1, Pos l2 c2)
+          | l1 == l2 -> Text.pack $ " (at line " <> show l1 <> ", columns " <> show c1 <> "-" <> show c2 <> ")"
+        (Pos l1 _, Pos l2 _) -> Text.pack $ " (at lines " <> show l1 <> "-" <> show l2 <> ")"
   UpdateTypecheckingFailure2 handoff ->
     pure $
       P.wrap "I couldn't complete the update, because some existing definitions would no longer typecheck."

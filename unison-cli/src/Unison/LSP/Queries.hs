@@ -193,6 +193,8 @@ refInPattern = \case
   Pattern.EffectBind _loc conRef _ _ -> Just (LD.ConReference conRef CT.Effect)
   Pattern.SequenceLiteral {} -> Nothing
   Pattern.SequenceOp {} -> Nothing
+  Pattern.Marked {} -> Nothing
+  Pattern.LiteralForm {} -> Nothing
   Pattern.RecordLiteral {} -> Nothing
 
 data SourceNode a
@@ -340,6 +342,8 @@ findSmallestEnclosingPatternMatching pos pred pat
             Pattern.SequenceLiteral _loc pats -> altSum (findSmallestEnclosingPatternMatching pos pred <$> pats)
             Pattern.SequenceOp _loc p1 _op p2 -> findSmallestEnclosingPatternMatching pos pred p1 <|> findSmallestEnclosingPatternMatching pos pred p2
             Pattern.RecordLiteral _loc fields -> altSum (findSmallestEnclosingPatternMatching pos pred <$> fields)
+            Pattern.Marked _loc _r p -> findSmallestEnclosingPatternMatching pos pred p
+            Pattern.LiteralForm {} -> guardInFile *> pred pat
       let fallback = if annIsFilePosition (ann pat) then pred pat else empty
       bestChild <|> fallback
   where

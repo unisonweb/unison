@@ -7,6 +7,7 @@ import Unison.Prelude
 import Unison.PrintError (defaultWidth, prettyParseError)
 import Unison.Symbol (Symbol)
 import Unison.Syntax.FileParser qualified as FileParser
+import Unison.Syntax.Pattern (Pattern)
 import Unison.Syntax.Parser qualified as Parser
 import Unison.Syntax.TermParser qualified as TermParser
 import Unison.Syntax.TypeParser qualified as TypeParser
@@ -34,6 +35,13 @@ parseTerm ::
   Parser.ParsingEnv m ->
   m (Either (Parser.Err v) (Term v Ann))
 parseTerm = parse TermParser.term
+
+parsePattern ::
+  (Monad m, Var v) =>
+  String ->
+  Parser.ParsingEnv m ->
+  m (Either (Parser.Err v) (Pattern v))
+parsePattern = parse TermParser.parsePattern
 
 parseType ::
   (Monad m, Var v) =>

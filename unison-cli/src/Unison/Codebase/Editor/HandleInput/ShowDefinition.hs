@@ -30,6 +30,9 @@ import System.FilePath (takeExtension)
 import Unison.Builtin.Decls qualified as DD
 import Unison.Cli.Monad (Cli)
 import Unison.Cli.Monad qualified as Cli
+import Unison.ABT qualified as ABT
+import Unison.Cli.LiteralExpansion (runLiteralFormat, runLiteralPatternFormat)
+import Unison.Pattern qualified as Pattern
 import Unison.Cli.MonadUtils qualified as Cli
 import Unison.Cli.NamesUtils qualified as Cli
 import Unison.Cli.Pretty qualified as Pretty
@@ -64,7 +67,10 @@ import Unison.Server.Backend qualified as Backend
 import Unison.Server.NameSearch.FromNames qualified as NameSearch
 import Unison.Symbol (Symbol)
 import Unison.Syntax.DeclPrinter qualified as DeclPrinter
-import Unison.Syntax.Name qualified as Name (toVar)
+import Unison.ConstructorReference qualified as GConstructorReference
+import Unison.ConstructorType qualified as CT
+import Unison.Hash32 qualified as Hash32
+import Unison.Syntax.Name qualified as Name (toText, toVar)
 import Unison.Syntax.NamePrinter (SyntaxText)
 import Unison.Syntax.SourceFilePrinter (SourcePrintingError (..))
 import Unison.Syntax.TermPrinter qualified as TermPrinter
@@ -76,6 +82,7 @@ import Unison.Util.Defns (Defns (..))
 import Unison.Util.Pretty (Pretty)
 import Unison.Util.Pretty qualified as Pretty
 import Unison.Util.Set qualified as Set
+import Unison.Util.SyntaxText qualified as ST
 import Unison.WatchKind qualified as WatchKind
 
 -- | Handle a @ShowDefinitionI@ input command, i.e. `view` or `edit`.
@@ -153,6 +160,133 @@ handleShowDefinition outputLoc showDefinitionScope originalQuery = do
         FileLocation _ _ -> Backend.IncludeCycles
         LatestFileLocation _ -> Backend.IncludeCycles
 
+-- | Stage 2b literal printing: for every provenance marker in
+-- the shown terms (other than @$unison@, whose templates the
+-- printer recovers directly), run the marker handler's
+-- @formatExpression@ on the marked expansion and key the
+-- resulting body by canonical marker key for the printer.
+computeLiteralFormats :: Cli.Env -> PPE.PrettyPrintEnv -> [Term Symbol Ann] -> IO (Map.Map Text (Pretty SyntaxText))
+computeLiteralFormats env ppe terms = go Map.empty entries
+  where
+    termEntries =
+      [ (TermPrinter.literalMarkerKey markerTm, handlerRef, Left expansion)
+        | tm <- terms,
+          markerTm <- tm : ABT.subterms tm,
+          Just (handlerRef, expansion) <- [markerParts markerTm]
+        ]
+    patternEntries =
+      [ (TermPrinter.literalPatternKey markedPat, handlerRef, Right (innerPat, binderNames))
+        | tm <- terms,
+          (markedPat, binderNames) <- collectMarkedPatterns tm,
+          Pattern.Marked _ handlerRef innerPat <- [markedPat],
+          handlerRef /= Reference.Builtin "unison"
+        ]
+    entries = termEntries ++ patternEntries
+    markerParts tm = case tm of
+      Term.App' (Term.App' (Term.Ref' (Reference.Builtin "literal.mark")) expansion) (Term.Ref' handlerRef)
+        | handlerRef /= Reference.Builtin "unison" -> Just (handlerRef, expansion)
+      _ -> Nothing
+    collectMarkedPatterns tm =
+      [ entry
+        | sub <- tm : ABT.subterms tm,
+          ABT.Tm (Term.Match _ cases) <- [ABT.out sub],
+          casePat <- cases,
+          entry <- snd (walk (snd <$> fst (ABT.unabsA casePat.matchBody)) casePat.matchPattern)
+        ]
+      where
+        binderCount pat = length (Pattern.foldMap' (\case Pattern.Var _ -> [()]; Pattern.As _ _ -> [()]; _ -> []) pat)
+        walk ns pat = go ns pat
+          where
+            go ns0 pat0 = case pat0 of
+              Pattern.Marked _ _ inner ->
+                let (_ns', results) = go ns0 inner
+                 in (drop (binderCount pat0) ns0, (pat0, take (binderCount pat0) ns0) : results)
+              Pattern.Var _ -> (drop 1 ns0, [])
+              Pattern.As _ p -> go (drop 1 ns0) p
+              Pattern.Constructor _ _ ps -> goMany ns0 ps
+              Pattern.RecordLiteral _ fields -> goMany ns0 (Map.elems fields)
+              Pattern.EffectPure _ p -> go ns0 p
+              Pattern.EffectBind _ _ ps k ->
+                let (ns1, r1) = goMany ns0 ps
+                    (ns2, r2) = go ns1 k
+                 in (ns2, r1 ++ r2)
+              Pattern.SequenceLiteral _ ps -> goMany ns0 ps
+              Pattern.SequenceOp _ l _op r -> goMany ns0 [l, r]
+              _ -> (ns0, [])
+            goMany ns0 [] = (ns0, [])
+            goMany ns0 (q : qs) =
+              let (ns1, r1) = go ns0 q
+                  (ns2, r2) = goMany ns1 qs
+               in (ns2, r1 ++ r2)
+    go acc [] = pure acc
+    go acc ((key, handlerRef, expansion) : rest) = do
+      result <- case expansion of
+        Left tm -> runLiteralFormat env handlerRef tm
+        Right (pat, names) -> runLiteralPatternFormat env handlerRef pat names
+      case result of
+        Right bodyPretty
+          | not (Pretty.isEmpty bodyPretty) ->
+            let body' = case expansion of
+                  Left tm -> prettyTextToSyntax (fmap (demangleHashes ppe tm) bodyPretty)
+                  Right _ -> prettyTextToSyntax bodyPretty
+             in go (Map.insert key body' acc) rest
+        _ -> go acc rest
+
+-- | Display-time demangling of hash references in a formatted
+-- literal body: a pure formatter can only emit a derived
+-- reference's hash text (see `Meta.hashText`), which is opaque
+-- to readers. Replace full and short (`#<10 chars>`) hash forms
+-- of derived references occurring in the expansion with the
+-- preferred name for that reference in the current branch, as
+-- the printer itself would print the reference. This is
+-- display-only: the stored term and its hash are unaffected,
+-- and a name that resolves differently in another branch can
+-- never change semantics, only this rendering.
+demangleHashes :: PPE.PrettyPrintEnv -> Term Symbol Ann -> Text -> Text
+demangleHashes ppe tm body = List.foldl' step body (derivedRefsOf tm)
+  where
+    step acc ref = case PPE.termFQN ppe ref of
+      Nothing -> acc
+      Just name ->
+        let full = "#" <> hashTextOf (Referent.toReference ref)
+            short = Text.take 11 full
+            nameText = Name.toText name
+         in Text.replace short nameText (Text.replace full nameText acc)
+    hashTextOf r = case Reference.toHash r of
+      Just h -> Hash32.toText (Hash32.fromHash h)
+      Nothing -> ""
+    derivedRefsOf t =
+      [ r
+      | sub <- t : ABT.subterms t,
+        r <- refsOf sub
+      ]
+    refsOf sub = case sub of
+      Term.Ref' ref@(Reference.DerivedId _) -> [Referent.Ref ref]
+      Term.Constructor' cr@(GConstructorReference.ConstructorReference (Reference.DerivedId _) _) ->
+        [Referent.Con cr CT.Data, Referent.Con cr CT.Effect]
+      _ -> []
+
+-- | Convert a handler's @Pretty Text@ result (issue #13) into
+-- the structured @Pretty SyntaxText@ bodies stored in the
+-- 'PPE.literalFormats' map, annotating each text leaf as a text
+-- literal. Hash demangling is applied to the text leaves before
+-- conversion (see 'demangleHashes').
+prettyTextToSyntax :: Pretty Text -> Pretty SyntaxText
+prettyTextToSyntax = fmap (\t -> ST.syntax ST.TextLiteral (fromString (Text.unpack t)))
+
+insertLiteralFormats :: Map.Map Text (Pretty SyntaxText) -> PPED.PrettyPrintEnvDecl -> PPED.PrettyPrintEnvDecl
+insertLiteralFormats formats pped =
+  pped
+    { PPED.unsuffixifiedPPE = upd (PPED.unsuffixifiedPPE pped),
+      PPED.suffixifiedPPE = upd (PPED.suffixifiedPPE pped)
+    }
+  where
+    upd ppe =
+      PPE.PrettyPrintEnv
+        (PPE.termNames ppe)
+        (PPE.typeNames ppe)
+        (Map.union formats (PPE.literalFormats ppe))
+
 -- | Show the provided definitions to console or scratch file.
 -- The caller is responsible for ensuring that the definitions include cycles if that's
 -- the desired behavior.
@@ -164,8 +298,11 @@ showDefinitions ::
   Map TypeReference (DisplayObject () (Decl Symbol Ann)) ->
   [HQ.HashQualified Name] ->
   Cli ()
-showDefinitions outputLoc nameInOriginalQuery pped terms types misses = do
+showDefinitions outputLoc nameInOriginalQuery pped0 terms types misses = do
   Cli.Env {codebase, writeSource} <- ask
+  fullEnv <- ask
+  formats <- liftIO (computeLiteralFormats fullEnv (PPED.suffixifiedPPE pped0) (mapMaybe DisplayObject.toMaybe (Map.elems terms)))
+  let pped = insertLiteralFormats formats pped0
   outputPath <- getOutputPath
   -- Don't clobber a file that isn't Unison code, if a command is given one by mistake.
   case outputLoc of

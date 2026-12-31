@@ -34,6 +34,7 @@ data Pattern v
     -- so we can't commit to one or the other yet.
     VarOrNullaryConstructor Ann !(Token Name)
   | RecordLiteral Ann (Map Text (Pattern v))
+  | LiteralForm Ann !Text !Text
   deriving stock (Show)
 
 instance Annotated (Pattern v) where
@@ -56,6 +57,7 @@ instance Annotated (Pattern v) where
     Unit pos -> pos
     VarOrNullaryConstructor pos _ -> pos
     RecordLiteral pos _ -> pos
+    LiteralForm pos _ _ -> pos
 
 setPos :: Ann -> Pattern v -> Pattern v
 setPos pos = \case
@@ -77,6 +79,7 @@ setPos pos = \case
   Unit _ -> Unit pos
   VarOrNullaryConstructor _ a -> VarOrNullaryConstructor pos a
   RecordLiteral _ a -> RecordLiteral pos a
+  LiteralForm _ h b -> LiteralForm pos h b
 
 data SeqOp
   = Concat

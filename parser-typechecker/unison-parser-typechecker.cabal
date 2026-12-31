@@ -134,6 +134,8 @@ library
       Unison.Syntax.FileParser
       Unison.Syntax.FilePrinter
       Unison.Syntax.ImplicitFilePrinter
+      Unison.Syntax.LiteralExpansion
+      Unison.Syntax.LiteralProto
       Unison.Syntax.NamePrinter
       Unison.Syntax.Precedence
       Unison.Syntax.SourceFilePrinter
@@ -287,10 +289,10 @@ test-suite parser-typechecker-tests
       Unison.Test.CodebaseInit
       Unison.Test.Common
       Unison.Test.DataDeclaration
-      Unison.Test.ParsedClassPrinting
-      Unison.Test.PrintError
       Unison.Test.GivenBindingPrinting
       Unison.Test.ImplicitFilePrinting
+      Unison.Test.ParsedClassPrinting
+      Unison.Test.PrintError
       Unison.Test.Referent
       Unison.Test.SourceBindingPrinting
       Unison.Test.SourceFilePrinting

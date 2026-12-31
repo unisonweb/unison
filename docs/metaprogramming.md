@@ -7,22 +7,26 @@ denotes, and the `Meta.*` builtins that bridge the two.
 
 ## Builders and syntax
 
-A quote produces a `meta.Builder`. Use `meta.Builder.toTerm` to obtain
-first-order syntax, a `meta.Term meta.TermF` value you can pattern match
-on, rewrite and store. Unison's existing `Code` type represents compiled programs.
+A `$unison{{...}}` quote (the typed-literal-notation quasiquotation
+surface) produces first-order syntax directly: a `meta.Term meta.TermF`
+value you can pattern match on, rewrite and store. The older
+`[|...|]` surface produces a `meta.Builder`; use
+`meta.Builder.toTerm` to obtain the same first-order syntax from it.
+Unison's existing `Code` type represents compiled programs.
 
 ```unison
-gen : (meta.Builder -> meta.Builder) -> meta.Builder
-gen k = [| x -> ${k [| x |]} |]
+gen : (meta.Term meta.TermF -> meta.Term meta.TermF) -> meta.Term meta.TermF
+gen k = $unison{{ x -> {{k (meta.Term.Term (Set.Set Map.Tip) (meta.ABT.Var (meta.Name.Name "x")))}} }}
 
 pickFirst  = gen (x -> gen (_ -> x))
 pickSecond = gen (_ -> gen (x -> x))
 ```
 
-Each call to `gen` introduces its own binder. Applying these functions
-to `7` and `9` gives `7` and `9` respectively. In higher-order abstract
-syntax (HOAS), a lambda in the generator represents a binder in the
-generated program. The example works like `gen k = meta.Builder.lam k`.
+Each call to `gen` introduces its own binder in the generated program:
+the quoted `x -> ...` becomes a `meta.TermF.Lam` whose body is an
+`meta.ABT.Abs`, and occurrences of the bound variable quote as
+`meta.ABT.Var` nodes. Applying these functions to `7` and `9` gives
+`7` and `9` respectively.
 
 All constructors are public. During reification, `meta.Builder.Bind`
 allocates a fresh `Scope.ref` and passes its body a `meta.Builder.Var`
@@ -50,19 +54,22 @@ same syntax and content hash.
 
 Both conversions check closure and binding structure and rebuild cached
 free-variable sets from the tree. They leave type inference to
-`Meta.typecheck`, `Meta.run` and `Meta.store`. For example, `[| 1 2 |]`
+`Meta.typecheck`, `Meta.run` and `Meta.store`. For example, `$unison{{ 1 2 }}`
 can be inspected, but fails typechecking. `Meta.decompile`, `Meta.eval`
 and `Meta.load` produce first-order syntax. Use `meta.Builder.fromTerm`
 before splicing such a result.
 
 ## Surface syntax
 
-### Quote — `[| e |]`
+### Quote — `$unison{{ e }}`
 
-The parser translates a quote to builder calls. A binder in generated
-code and a host variable of the same name are independent. For example,
-`wrap x = [| x -> ${x} |]` returns a function whose result is the
-supplied expression. `[| x -> x |]` generates the identity function.
+The compiler desugars a `$unison` template body into `meta.*`
+construction code. A binder in generated code and a host variable of
+the same name are independent. For example,
+`wrap x = $unison{{ y -> {{x}} }}` returns a function whose result is
+the supplied expression: the antiquoted `x` (a `meta.Term` value) is
+spliced under the quoted binder `y`. `$unison{{ x -> x }}` generates
+the identity function.
 
 Supported expression forms inside a quote: literals (`Nat`, `Int`,
 `Float`, `Boolean`, `Text`, `Char`); lambdas (HOAS — the binder is
@@ -73,24 +80,26 @@ constructors (codebase definitions resolve to `meta.TermF.Ref` /
 including the `cases` shorthand and effect patterns (`{ op args ->
 k }` / `{ x }`).
 
-A quote first looks for a binder in the enclosing quoted code, even
-when the reference appears inside a nested quote in a splice. In
-`[| y -> ${power 7 [| y |]} |]` the inner `y` denotes the lambda
-argument even if the codebase already contains a definition called `y`.
-The nested quote receives the variable through the surrounding builder.
+Plain identifiers in a template denote template binders or codebase
+references, never provider locals; provider values enter a template
+only through antiquotations (below). Other names must resolve uniquely
+in the codebase. Use `meta.ABT.Var` to construct open syntax
+explicitly. Hand-built syntax uses names for binding, so its author
+is responsible for avoiding accidental capture.
 
-Other names must resolve uniquely in the codebase. Use `meta.ABT.Var`
-to construct open syntax explicitly. Hand-built syntax uses names for
-binding, so its author is responsible for avoiding accidental capture.
+The desugarer rejects unsupported expressions. Type annotations in a
+template are dropped (they have no meaning inside a term value);
+ordinary expressions inside antiquotations can use annotations.
 
-The parser rejects unsupported expressions, including type annotations
-inside quotes. Ordinary expressions inside splices can use annotations.
+### Antiquotation — `{{ e }}`
 
-### Splice — `${ e }`
-
-A splice inserts another `meta.Builder`. Its argument is ordinary
-Unison code. A splice beneath a binder runs when the body is built,
-so it must be pure. Perform any IO before constructing the quote.
+An antiquotation inserts a computed `meta.Term meta.TermF` value. Its
+argument is ordinary Unison code evaluated afresh on each use of the
+surrounding template, so it may compute or fail like any provider
+expression; a failure is that use's expansion failure. There is no
+automatic lifting of literal values into terms. A splice beneath a
+binder in provider code runs when the body is built, so it must be
+pure with respect to the provider's effect row.
 
 ### Anonymous records
 
@@ -99,8 +108,8 @@ record patterns. For example, this generator swaps two fields of a
 nested record and keeps all other fields.
 
 ```unison
-swap = [| r -> r@p@{ y: @x, x: @y } |]
-example = [| ${swap} { p: { x: 4, y: 9 }, color: "red" } |]
+swap = $unison{{ r -> r@p@{ y: @x, x: @y } }}
+example = $unison{{ {{swap}} { p: { x: 4, y: 9 }, color: "red" } }}
 ```
 
 Both `@x` and `@y` read the original `p`. Each update expression binds
@@ -147,7 +156,7 @@ print as data so reading them back preserves their type.
 retrieves the stored source. `Meta.typecheck` and `Meta.run` never
 expose a runtime-only reference as a `Link.Term`.
 
-To apply a generated function `f` to `2`, use `meta.Builder.run [| ${f} 2 |]`
+To apply a generated function `f` to `2`, use `Meta.run $unison{{ {{f}} 2 }}`
 and match the resulting syntax. See the
 [staged power example](../unison-src/transcripts/meta-quote-run.md).
 `Meta.eval` returns `Left` for a constructor, a cache miss, or a

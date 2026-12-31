@@ -21,6 +21,7 @@ module Unison.PrettyPrintEnv.Names
   )
 where
 
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Unison.HashQualifiedPrime qualified as HQ'
 import Unison.Name (Name)
@@ -140,7 +141,8 @@ hashQualifyShadowed :: Int -> Names -> PrettyPrintEnv -> PrettyPrintEnv
 hashQualifyShadowed hashLen shadowing ppe =
   PrettyPrintEnv
     { termNames = \ref -> go (`Relation.memberDom` Names.terms shadowing) (`HQ'.fromNamedReferent` ref) (termNames ppe ref),
-      typeNames = \ref -> go (`Relation.memberDom` Names.types shadowing) (`HQ'.fromNamedReference` ref) (typeNames ppe ref)
+      typeNames = \ref -> go (`Relation.memberDom` Names.types shadowing) (`HQ'.fromNamedReference` ref) (typeNames ppe ref),
+      literalFormats = literalFormats ppe
     }
   where
     go ::
@@ -159,7 +161,8 @@ makePPE :: Namer -> Suffixifier -> PrettyPrintEnv
 makePPE namer suffixifier =
   PrettyPrintEnv
     { termNames = makeTermNames namer suffixifier,
-      typeNames = makeTypeNames namer suffixifier
+      typeNames = makeTypeNames namer suffixifier,
+      literalFormats = Map.empty
     }
 
 makeTermNames :: Namer -> Suffixifier -> Referent -> [(HQ'.HashQualified Name, HQ'.HashQualified Name)]

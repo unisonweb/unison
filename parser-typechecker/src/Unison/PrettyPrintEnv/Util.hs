@@ -17,7 +17,7 @@ import Unison.Referent qualified as Referent
 -- and not
 -- foo.bar x = bar x
 declarationPPE :: PrettyPrintEnvDecl -> Reference -> PrettyPrintEnv
-declarationPPE ppe ref = PrettyPrintEnv tm ty
+declarationPPE ppe ref = PrettyPrintEnv tm ty (PPE.literalFormats (unsuffixifiedPPE ppe))
   where
     rootH = hash ref
     hash Reference.Builtin {} = Nothing

@@ -306,7 +306,7 @@ mkFunctorCase selfRef fmapWithRef instances tup =
       meta.ConstructorReference.ConstructorReference _ cid -> cid
     arity = List.size fieldTypes
     pat = meta.Pattern.PConstructor ctorRef ctorCid
-            (List.replicate arity meta.Pattern.PVar)
+            (List.replicate arity (meta.Pattern.PVar ""))
     varNames =
       List.map (n -> "x" ++ Nat.toText n) (List.range 0 arity)
     pairs = List.zip varNames fieldTypes

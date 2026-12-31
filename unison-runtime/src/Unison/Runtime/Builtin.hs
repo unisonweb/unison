@@ -576,6 +576,19 @@ specialize =
 
 -- specialize.boundary f x: f x, a call the specializer keeps as a call;
 -- the optimizer inlines it away everywhere else
+-- | Placeholder runtime for the @$unison@ notation builtin
+-- (prototype/tlm stage 2): literal forms headed by it are
+-- intercepted and desugared by the compiler, so it is never
+-- applied; the identity lambda merely lets the builtin be cached
+-- when a stored alias references it.
+unisonNotation :: SuperNormal ref Symbol
+unisonNotation = unop0 0 $ \[x] -> TVar x
+
+-- | Runtime identity for @literal.mark@: returns the expansion,
+-- ignoring the handler reference argument.
+literal'mark :: SuperNormal ref Symbol
+literal'mark = binop0 0 $ \[x, _] -> TVar x
+
 specialize'boundary :: SuperNormal ref Symbol
 specialize'boundary = binop0 0 $ \[f, x] -> TApp (FVar f) [x]
 
@@ -632,6 +645,9 @@ meta'data'decl'shape = unop0 0 $ \[x] -> TPrm MDDS [x]
 
 meta'link'ref :: SuperNormal ref Symbol
 meta'link'ref = unop0 0 $ \[x] -> TPrm MLNR [x]
+
+meta'hash'text :: SuperNormal ref Symbol
+meta'hash'text = unop0 0 $ \[x] -> TPrm MHTX [x]
 
 meta'alias'term :: SuperNormal ref Symbol
 meta'alias'term = binop0 0 $ \[x, y] -> TPrm MATM [x, y]
@@ -941,12 +957,16 @@ builtinLookup =
         ("Meta.store.v2", (Tracked, meta'store)),
         ("Meta.dataDeclShape.v2", (Tracked, meta'data'decl'shape)),
         ("Meta.linkRef", (Tracked, meta'link'ref)),
+        ("Meta.hashText", (Untracked, meta'hash'text)),
         ("Meta.aliasTerm", (Tracked, meta'alias'term)),
         ("Meta.aliasType", (Tracked, meta'alias'type)),
         ("Meta.deleteTerm", (Tracked, meta'delete'term)),
         ("Meta.moveTerm", (Tracked, meta'move'term)),
         ("Meta.lookup", (Tracked, meta'lookup)),
         ("Meta.dependents", (Tracked, meta'dependents)),
+        ("unison", (Untracked, unisonNotation)),
+        ("literal.mark", (Untracked, literal'mark)),
+        ("literal.splice", (Untracked, unisonNotation)),
         ("unsafe.coerceAbilities", (Untracked, poly'coerce)),
         ("Char.toNat", (Untracked, coerceType NatTag)),
         ("Char.fromNat", (Untracked, coerceType CharTag)),

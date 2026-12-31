@@ -99,6 +99,8 @@ desugarPattern typ v0 pat k vs = case pat of
     pure (Grd c rest)
   SequenceLiteral {} -> handleSequence typ v0 pat k vs
   SequenceOp {} -> handleSequence typ v0 pat k vs
+  Marked _ _ inner -> desugarPattern typ v0 inner k vs
+  LiteralForm _ _ _ -> k vs
 
 handleRecord ::
   forall v vt loc m.
@@ -246,6 +248,10 @@ normalizeList pat0 = case goCons pat0 of
       -- only have boolean guards, but this needs to be fixed if we
       -- introduce pattern guards
       As _loc pat -> goCons pat
+      -- Marked patterns are transparent here, as in 'desugarPattern',
+      -- so nested literal-form patterns in sequence position
+      -- normalize like their inner patterns (issue #9).
+      Marked _loc _ref pat -> goCons pat
       _ -> error "goCons: unexpected pattern"
 
     goSnoc :: Pattern loc -> NormalizedList loc -> NormalizedList loc
@@ -260,6 +266,7 @@ normalizeList pat0 = case goCons pat0 of
         Concat ->
           goSnoc rhs (goSnoc lhs nlp)
       As _loc pat -> goSnoc pat nlp
+      Marked _loc _ref pat -> goSnoc pat nlp
       _ -> error "goSnoc: unexpected pattern"
 
 assignFreshPatternVars :: (Pmc vt v loc m) => [Pattern loc] -> m [(v, Pattern loc)]

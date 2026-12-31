@@ -57,7 +57,7 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   48.  Loop.                  (37 terms, 5 types)
   49.  Map                    (type)
   50.  Map.                   (2 terms)
-  51.  Meta.                  (15 terms)
+  51.  Meta.                  (16 terms)
   52.  MutableArray           (builtin type)
   53.  MutableArray.          (6 terms)
   54.  MutableByteArray       (builtin type)
@@ -112,10 +112,16 @@ The `builtins.merge` command adds the known builtins to the specified subnamespa
   103. bug                    (a -> b)
   104. crypto.                (22 terms, 2 types)
   105. io2.                   (162 terms, 33 types)
-  106. metadata.              (2 terms)
-  107. runtime.               (1 term)
-  108. specialize             ((a ->{g} b) -> a ->{g} b)
-  109. specialize.            (1 term)
-  110. todo                   (a -> b)
-  111. unsafe.                (1 term)
+  106. literal.               (2 terms)
+  107. metadata.              (2 terms)
+  108. runtime.               (1 term)
+  109. specialize             ((a ->{g} b) -> a ->{g} b)
+  110. specialize.            (1 term)
+  111. todo                   (a -> b)
+  112. unison                 (Request
+                                (#fchmo1j4q5
+                                  (#mk73ln9u11 #v551o64ssp))
+                                a
+                              ->{Exception} a)
+  113. unsafe.                (1 term)
 ```

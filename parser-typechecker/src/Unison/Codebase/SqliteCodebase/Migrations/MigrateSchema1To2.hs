@@ -790,6 +790,8 @@ patternReferences_ f = \case
     Pattern.SequenceLiteral loc <$> (patterns & traversed . patternReferences_ %%~ f)
   Pattern.SequenceOp loc pat seqOp pat2 -> do
     Pattern.SequenceOp loc <$> patternReferences_ f pat <*> pure seqOp <*> patternReferences_ f pat2
+  Pattern.Marked {} -> error "Impossible: encountered marked patterns in old code"
+  Pattern.LiteralForm {} -> error "Impossible: encountered literal form patterns in old code"
 
 referentAsSomeTermReference_ :: Traversal' Referent.Referent SomeReferenceId
 referentAsSomeTermReference_ f = \case

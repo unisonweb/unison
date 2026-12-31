@@ -1,0 +1,67 @@
+# Meta.store writes a typechecked meta.Term back to the codebase (literal-mtl migration of `meta-store.md`)
+
+`Meta.store : meta.Term meta.TermF -> {IO} Either Text Link.Term`
+typechecks a meta term against the live codebase, hashes the result,
+persists the @(Reference.Id, Term, Type)@ triple via the runtime's
+write callback, and returns a `Link.Term` to the freshly-stored hash.
+
+```ucm :hide
+scratch/main> builtins.mergeio
+```
+
+Decompile a user-defined term, then store the result. Then load it
+back via `Meta.load` to confirm the term is actually persisted at the
+hash `Meta.store` reported.
+
+```unison
+helper : Nat -> Nat
+helper n = n + 1
+```
+
+```ucm
+scratch/main> add
+```
+
+```unison
+roundTrip : '{IO} Either Text Boolean
+roundTrip _ =
+  metaTerm = Meta.decompile helper
+  match Meta.store metaTerm with
+    Left e -> Left e
+    Right newLink ->
+      -- If store wrote the term, load should find it back at the
+      -- new Link.Term.
+      Right (match Meta.load newLink with
+        None -> false
+        Some _ -> true)
+```
+
+```ucm
+scratch/main> run roundTrip
+```
+
+## Ordinary and generated definitions agree
+
+```unison
+ordinary : Nat
+ordinary = 42
+```
+
+```ucm
+scratch/main> add
+```
+
+```unison
+sameDefinition : '{IO} Either Text Boolean
+sameDefinition _ = match Meta.store $unison{{ 42 }} with
+  Left e -> Left e
+  Right link -> match Meta.load link with
+    None -> Left "missing stored source"
+    Some source -> match Meta.store source with
+      Left e -> Left e
+      Right again -> Right (Meta.lookup "ordinary" == Some link && link == again)
+```
+
+```ucm
+scratch/main> run sameDefinition
+```
