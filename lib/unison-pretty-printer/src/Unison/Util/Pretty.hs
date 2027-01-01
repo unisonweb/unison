@@ -185,6 +185,9 @@ data F s r
   | Wrap (Seq r)
   | OrElse r r
   | Append (Seq r)
+  | -- | @Indent by p@: @p@ with the single-line @by@ inserted after each of its
+    -- newlines. Applied while rendering, so nested indents don't copy @p@.
+    Indent r r
   deriving (Eq, Show, Foldable, Traversable, Functor)
 
 isEmpty :: (Eq s) => (IsString s) => Pretty s -> Bool
@@ -197,6 +200,7 @@ mapLit _ (Group r) = Group r
 mapLit _ (Wrap s) = Wrap s
 mapLit _ (OrElse r s) = OrElse r s
 mapLit _ (Append s) = Append s
+mapLit _ (Indent by p) = Indent by p
 
 lit :: (IsString s, LL.ListLike s Char) => s -> Pretty s
 lit s = lit' (foldMap chDelta $ LL.toList s) s
@@ -241,7 +245,7 @@ wrapString s = wrap (lit $ fromString s)
 paragraphyText :: (LL.ListLike s Char, IsString s) => Text -> Pretty s
 paragraphyText = sep "\n" . fmap (wrapPreserveSpaces . text) . Text.splitOn "\n"
 
-wrap' :: (IsString s) => (s -> [Pretty s]) -> Pretty s -> Pretty s
+wrap' :: (LL.ListLike s Char, IsString s) => (s -> [Pretty s]) -> Pretty s -> Pretty s
 wrap' wordify p = wrapImpl (toLeaves [p])
   where
     toLeaves [] = []
@@ -252,6 +256,7 @@ wrap' wordify p = wrapImpl (toLeaves [p])
       OrElse a _ -> toLeaves (a : tl)
       Wrap _ -> hd : toLeaves tl
       Append hds -> toLeaves (toList hds ++ tl)
+      Indent by b -> toLeaves (expandIndent by b : tl)
 
 wrap :: (LL.ListLike s Char, IsString s) => Pretty s -> Pretty s
 wrap = wrap' wordify
@@ -278,6 +283,7 @@ wrapPreserveSpaces p = wrapImplPreserveSpaces (toLeaves [p])
       OrElse a _ -> toLeaves (a : tl)
       Wrap _ -> hd : toLeaves tl
       Append hds -> toLeaves (toList hds ++ tl)
+      Indent by b -> toLeaves (expandIndent by b : tl)
 
 -- | Cut a list every time a predicate changes. Produces a list of non-empty lists.
 alternations :: (LL.ListLike s c) => (c -> Bool) -> s -> [s]
@@ -317,38 +323,52 @@ withSyntax e = fmap $ ST.syntax e
 --
 --   Since `Width` less than @1@ is invalid, those values result in rendering without introducing any automatic line
 --   breaks.
-render :: (Monoid s, IsString s) => Width -> Pretty s -> s
-render availableWidth p = go mempty [Right p]
+render :: (LL.ListLike s Char, IsString s) => Width -> Pretty s -> s
+render availableWidth p = go mempty [((mempty, 0), Right p)]
   where
+    -- Each item carries the indent in effect for it: the text inserted after
+    -- its newlines, and that text's width.
     go _ [] = mempty
-    go cur (p : rest) = case p of
+    go cur ((ind@(_, w), p) : rest) = case p of
       Right p ->
         -- `p` might fit, let's try it!
-        if p `fits` cur
-          then flow p <> go (cur <> delta p) rest
-          else go cur (Left p : rest) -- nope, switch to breaking mode
+        let d = indentDelta w (delta p)
+         in if fits d cur
+              then flow ind p <> go (cur <> d) rest
+              else go cur ((ind, Left p) : rest) -- nope, switch to breaking mode
       Left p -> case out p of -- `p` requires breaking
-        Append ps -> go cur ((Left <$> toList ps) <> rest)
+        Append ps -> go cur (((ind,) . Left <$> toList ps) <> rest)
         Empty -> go cur rest
-        Group p -> go cur (Right p : rest)
+        Group p -> go cur ((ind, Right p) : rest)
         -- Note: literals can't be broken further so they're
         -- added to output unconditionally
-        Lit l -> l <> go (cur <> delta p) rest
-        OrElse _ p -> go cur (Right p : rest)
-        Wrap ps -> go cur ((Right <$> toList ps) <> rest)
+        Lit l -> indentLit ind l <> go (cur <> indentDelta w (delta p)) rest
+        OrElse _ p -> go cur ((ind, Right p) : rest)
+        Wrap ps -> go cur (((ind,) . Right <$> toList ps) <> rest)
+        Indent by p -> go cur ((enter ind by, Left p) : rest)
 
-    flow p = case out p of
-      Append ps -> foldMap flow ps
+    enter ind@(pre, w) by = (pre <> flow ind by, w + lastCol (delta by))
+
+    indentLit (pre, w) s0
+      | w == 0 = s0
+      | otherwise = case LL.break (== '\n') s0 of
+          (hd, s)
+            | LL.null s -> s0
+            | otherwise -> LL.take (LL.length hd) s0 <> "\n" <> pre <> indentLit (pre, w) (LL.drop 1 s)
+
+    flow ind p = case out p of
+      Append ps -> foldMap (flow ind) ps
       Empty -> mempty
-      Group p -> flow p
-      Lit s -> s
-      OrElse p _ -> flow p
-      Wrap ps -> foldMap flow ps
+      Group p -> flow ind p
+      Lit s -> indentLit ind s
+      OrElse p _ -> flow ind p
+      Wrap ps -> foldMap (flow ind) ps
+      Indent by p -> flow (enter ind by) p
 
-    fits p cur =
+    fits d cur =
       if availableWidth <= 0
         then True
-        else maxCol (surgery cur <> delta p) < availableWidth
+        else maxCol (surgery cur <> d) < availableWidth
       where
         -- Surgically modify 'cur' to pretend it has not exceeded availableWidth.
         -- This is necessary because sometimes things cannot be split and *must*
@@ -377,7 +397,7 @@ render availableWidth p = go mempty [Right p]
         --
         surgery = \case
           SingleLine c -> SingleLine (min c (availableWidth - 1))
-          MultiLine fc lc mc -> MultiLine fc lc (min mc (availableWidth - 1))
+          MultiLine fc lc mc -> MultiLine (min fc (availableWidth - 1)) lc (min mc (availableWidth - 1))
 
 newline :: (IsString s) => Pretty s
 newline = "\n"
@@ -905,7 +925,16 @@ indentNAfterNewline by =
 
 indentAfterNewline ::
   (LL.ListLike s Char, IsString s) => Pretty s -> Pretty s -> Pretty s
-indentAfterNewline by = flatMap f
+indentAfterNewline by p = case (delta by, out p) of
+  (_, Empty) -> p
+  (_, Lit _) -> expandIndent by p
+  (SingleLine w, _) -> Pretty (indentDelta w (delta p)) (Indent by p)
+  _ -> expandIndent by p
+
+-- | 'indentAfterNewline' done eagerly, by rewriting every literal in @p@.
+expandIndent ::
+  (LL.ListLike s Char, IsString s) => Pretty s -> Pretty s -> Pretty s
+expandIndent by = flatMap f
   where
     f s0 = case LL.break (== '\n') s0 of
       (hd, s) ->
@@ -933,15 +962,14 @@ instance Monoid (Pretty s) where
 data Delta
   = -- | The number of columns.
     SingleLine !Width
-  | -- | The number of columns in the first, last, and longest lines.
+  | -- | The number of columns in the first line, the last line, and the longest
+    -- line after the first. The first is kept apart so 'indentDelta' is exact.
     MultiLine !Width !Width !Width
   deriving stock (Eq, Ord, Show)
 
 instance Semigroup Delta where
   SingleLine c <> SingleLine c2 = SingleLine (c + c2)
-  SingleLine c <> MultiLine fc lc mc =
-    let fc' = c + fc
-     in MultiLine fc' lc (max fc' mc)
+  SingleLine c <> MultiLine fc lc mc = MultiLine (c + fc) lc mc
   MultiLine fc lc mc <> SingleLine c =
     let lc' = lc + c
      in MultiLine fc lc' (max lc' mc)
@@ -954,7 +982,13 @@ instance Monoid Delta where
 maxCol :: Delta -> Width
 maxCol = \case
   SingleLine c -> c
-  MultiLine _ _ c -> c
+  MultiLine fc _ c -> max fc c
+
+-- | The delta of text whose lines after the first are prefixed by @w@ columns.
+indentDelta :: Width -> Delta -> Delta
+indentDelta w = \case
+  MultiLine fc lc mc -> MultiLine fc (lc + w) (mc + w)
+  d -> d
 
 lastCol :: Delta -> Width
 lastCol = \case
@@ -1177,6 +1211,9 @@ metaPretty = go (0 :: Int)
         parenthesizeIf (prec > 0) $
           "OrElse" `hang` spaced [go 1 a, go 1 b]
       Append s -> surroundCommas "[" "]" (go 1 <$> s)
+      Indent by b ->
+        parenthesizeIf (prec > 0) $
+          "Indent" `hang` spaced [go 1 by, go 1 b]
 
 map :: (LL.ListLike s2 Char) => (s -> s2) -> Pretty s -> Pretty s2
 map f p = case out p of
@@ -1186,8 +1223,12 @@ map f p = case out p of
   Lit s -> lit' (foldMap chDelta $ LL.toList s2) s2 where s2 = f s
   OrElse p1 p2 -> orElse (map f p1) (map f p2)
   Wrap p -> wrap_ (map f <$> p)
+  Indent by p ->
+    let by' = map f by
+        p' = map f p
+     in Pretty (indentDelta (lastCol (delta by')) (delta p')) (Indent by' p')
 
-flatMap :: (s -> Pretty s2) -> Pretty s -> Pretty s2
+flatMap :: (LL.ListLike s Char, IsString s) => (s -> Pretty s2) -> Pretty s -> Pretty s2
 flatMap f p = case out p of
   Append ps -> foldMap (flatMap f) ps
   Empty -> mempty
@@ -1195,3 +1236,4 @@ flatMap f p = case out p of
   Lit s -> f s
   OrElse p1 p2 -> orElse (flatMap f p1) (flatMap f p2)
   Wrap p -> wrap_ (flatMap f <$> p)
+  Indent by p -> flatMap f (expandIndent by p)
