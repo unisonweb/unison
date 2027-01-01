@@ -146,6 +146,7 @@ lmap' f = cases
   Loading changes detected in scratch.u.
 
   + lmap'   : (a ->{g} b) -> [a] ->{g} [b]
+      (also named builtin.meta.Builder.mapList)
   + sharing : '{IO, Exception} ([Nat], [Nat])
 
   Run `update` to apply these changes to your codebase.
